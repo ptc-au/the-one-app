@@ -38,14 +38,23 @@ async function page(request: Request, env: Env, answer: Response | Promise<Respo
   return answered.status === 404 && browsing(request) ? clientPage(request, env) : answered;
 }
 
+/** A page as it's sent, with `no-transform`, which says it isn't to be changed on its way: Cloudflare adds its Web
+ * Analytics beacon to the pages of a zone that has that on (ptcau.app's), which the policy of every page here refuses. */
+function unchanged(answer: Response): Response {
+  if (!answer.headers.get("content-type")?.startsWith("text/html")) return answer;
+  const page = new Response(answer.body, answer);
+  page.headers.append("cache-control", "no-transform");
+  return page;
+}
+
 export default {
-  fetch(request, env, ctx) {
+  async fetch(request, env, ctx) {
     const first = new URL(request.url).pathname.split("/")[1];
     const piece = PATHS[first as keyof typeof PATHS];
-    if (piece) return page(request, env, PIECES[piece as keyof typeof PIECES].fetch(request, env, ctx));
+    if (piece) return unchanged(await page(request, env, PIECES[piece as keyof typeof PIECES].fetch(request, env, ctx)));
     const part = env.PARTS[first];
-    if (part) return page(request, env, (env[part as keyof Env] as unknown as Fetcher).fetch(request));
-    return web.fetch(request, env);
+    if (part) return unchanged(await page(request, env, (env[part as keyof Env] as unknown as Fetcher).fetch(request)));
+    return unchanged(await web.fetch(request, env));
   },
   // Every few minutes, what the core has released, which the network's servers take (`updater/core.ts`).
   scheduled(_controller, env, ctx) {
