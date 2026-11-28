@@ -40,7 +40,9 @@ export async function followCore(env: Env): Promise<string | undefined> {
   const [lists, own] = await Promise.all([
     Promise.all(
       TARGETS.map(async (target) => {
-        const response = await fetch(`${RELEASES}/${target}.json`);
+        // A list by its link is served as it was for minutes after a release replaces it (28 Nov: over 80 s), as GitHub
+        // keeps what it served for each address, so each read asks for an address it hasn't served.
+        const response = await fetch(`${RELEASES}/${target}.json?${Date.now()}`);
         return [target, response.ok ? ((await response.json()) as Record<string, Listed>) : {}] as const;
       }),
     ),
