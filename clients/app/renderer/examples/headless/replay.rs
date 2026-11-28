@@ -114,11 +114,14 @@ pub(crate) fn replay(windows: &mut Windows, id: renderer::platform::WindowId, re
         let tick = if boundary - now < 0.001 { boundary + refresh } else { boundary } - begun;
         between(windows);
         // What the display shows at a refresh is the frame drawn last before it (on the refresh before, or at once as
-        // input came since), so each is read just before its refresh, and the refresh then taken. Input that comes
-        // between the two (a trace's at the refresh itself, as every move of a press along `moves` is, and a mouse's
-        // notch each 50 ms is every third refresh at 60 Hz) is delivered after the read, just before the refresh's frame,
-        // never by running the clock past the read, which read that frame a refresh early and the next one again.
-        let read = tick - JUST_BEFORE;
+        // input came since), a quarter of a refresh before it at the latest: one presented in the quarter before is too
+        // late for it and shows at the next (`FrameClock::shows`), as the loop waits for it, so a notch 0.67 ms before
+        // a refresh drew a frame that was read in it and was then held a refresh, with the loop's next frame drawn
+        // just after. Each is read then, and the refresh taken. Input that comes after the read, up to the refresh (a
+        // trace's, as every move of a press along `moves` is, and a mouse's notch each 50 ms is every third refresh at
+        // 60 Hz), is delivered at its own time, never by running the clock past the read, which read that frame a
+        // refresh early and the next one again.
+        let read = tick - refresh / 4.0;
         while let Some((t, event)) = samples.get(next).filter(|(t, _)| *t <= read) {
             windows.run((t - elapsed()).max(0.0));
             deliver(windows, id, event)?;
@@ -252,15 +255,11 @@ pub(crate) fn replay(windows: &mut Windows, id: renderer::platform::WindowId, re
             }
         }
         frames.push(frame);
-        // Halfway to the refresh, so what it draws is after the read, as what the loop's own clock draws a refresh on
-        // from it is after the next: drawn at the read itself, it was read in that refresh's frame. Its time is the
-        // refresh's within a microsecond, as sums of ms land a hair either side of it: a press's move at
-        // 250.00000000000003 ms waited for the next, which drew two moves at once.
-        let due = |(t, _): &&(f64, Value)| *t <= tick + 0.001;
-        if samples.get(next).is_some_and(|sample| due(&sample)) {
-            windows.run((read + JUST_BEFORE / 2.0 - elapsed()).max(0.0));
-        }
-        while let Some((_, event)) = samples.get(next).filter(due) {
+        // Its time is the refresh's within a microsecond, as sums of ms land a hair either side of it: a press's move at
+        // 250.00000000000003 ms waited for the next, which drew two moves at once. One at the refresh is delivered a
+        // few microseconds before it, so what it draws is the loop's for that refresh, not after it.
+        while let Some((t, event)) = samples.get(next).filter(|(t, _)| *t <= tick + 0.001) {
+            windows.run((t.min(tick - 0.005) - elapsed()).max(0.0));
             deliver(windows, id, event)?;
             next += 1;
         }
@@ -295,9 +294,6 @@ pub(crate) fn replay(windows: &mut Windows, id: renderer::platform::WindowId, re
 
 /// No moves: a trace's replay has its events instead.
 pub(crate) static EMPTY: Vec<Value> = Vec::new();
-
-/// How long before a refresh what the display shows at it is read: what's drawn after is shown at the next.
-pub(crate) const JUST_BEFORE: f64 = 0.01;
 
 /// How window `id`'s frame as presented differs from the same scene drawn whole (`Windows::whole`), where it does by
 /// more than a level in a channel: how many pixels, by how much at most, where, and the pictures drawn whole and presented.
