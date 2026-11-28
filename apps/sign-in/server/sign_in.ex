@@ -366,6 +366,7 @@ defmodule SignIn do
                   command: %{type: ["string", "null"], description: "The command a person types to run the program that was let in, if it's run from a terminal (`ptc`): a CLI, not the app"},
                   target: %{type: "string", description: "The kind of machine an app that has connected runs on, as `builds` names them (`macos-aarch64`, `windows-x86_64`, `ios-aarch64`)"},
                   added: %{type: "string", description: "When, ISO 8601"},
+                  from: %{type: ["string", "null"], description: "For a browser a phone's code signed in, the id of the browser that showed it (`phone_code`)"},
                   connected: %{type: "boolean", description: "Whether an app is connected now"},
                   last_seen: %{type: "string", description: "When an app that isn't connected was last, or a browser was last used, ISO 8601"}
                 },
@@ -554,6 +555,22 @@ defmodule SignIn do
           type: "object",
           properties: %{cookies: %{type: "array", items: %{type: "object"}}, origins: %{type: "array"}},
           required: ["cookies", "origins"]
+        }
+      },
+      %{
+        name: "phone_code",
+        description:
+          "Makes a link for a phone's browser that signs it in as you with no passkey, as a QR code shows it: good once and for two minutes, " <>
+            "and only from a browser you're signed in on. The phone is then one of your browsers in `devices` (`from` says which browser's code " <>
+            "signed it in), signed out with `remove_device`. It reaches what you do, but approves nothing, and holds no passkey, so the Vault stays locked on it",
+        inputs: none,
+        outputs: %{
+          type: "object",
+          properties: %{
+            link: %{type: "string", description: "What the phone opens"},
+            expires_in: %{type: "integer", description: "How long the link lasts, in seconds"}
+          },
+          required: ["link", "expires_in"]
         }
       },
       %{
@@ -937,6 +954,13 @@ defmodule SignIn do
 
   def call("browser", _inputs, call), do: ask(%{ask: "browser", who: person(call)})
 
+  def call("phone_code", _inputs, call) do
+    case device(call) do
+      %{"kind" => "browser", "id" => session} -> Map.take(ask(%{ask: "phone_code", who: person(call), device: session}), ["link", "expires_in"])
+      _ -> raise "A code for a phone is shown by a browser you're signed in on."
+    end
+  end
+
   def call("remove_device", %{"device" => device}, call) do
     %{"removed" => name, "device" => key} = ask(%{ask: "remove_device", who: person(call), device: device})
     OneCore.Events.emit(call, "device_removed", %{"device" => key, "who" => person(call)})
@@ -1163,7 +1187,7 @@ defmodule SignIn do
   # What's asked that changes something once isn't sent again if its connection is closed partway
   # (`OneCore.Edge.send!/1`): a code approved twice is refused the second time, a device or passkey removed twice
   # isn't there to remove, and an invitation or a passkey's link asked for twice is made twice.
-  @once ~w(approve remove_device remove_passkey remove_person invite owner passkey)
+  @once ~w(approve remove_device remove_passkey remove_person invite owner passkey phone_code)
 
   defp ask(what) do
     # A network being built acts as whoever a client says, who joined nowhere, so the edge makes them as it's asked.

@@ -10,13 +10,15 @@
 import { env, waitUntil } from "cloudflare:workers";
 import { betterAuth, getCurrentAdapter } from "better-auth";
 import { APIError, createAuthEndpoint, createAuthMiddleware, getAuthoritativeSessionFromCtx, getOAuthState, getSessionFromCtx } from "better-auth/api";
-import { jwt, testUtils } from "better-auth/plugins";
+import { setSessionCookie } from "better-auth/cookies";
+import { jwt, oneTimeToken, testUtils } from "better-auth/plugins";
 import { cimd } from "@better-auth/cimd";
 import { mcp } from "@better-auth/mcp";
 import { DEVICE_CODE_GRANT_TYPE, getIssuer, oauthDeviceAuthorization, verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import { passkey } from "@better-auth/passkey";
 import { bytesToHex, randomBytes } from "@noble/hashes/utils.js";
 import Bowser from "bowser";
+import { serializeSignedCookie } from "better-call";
 import * as z from "zod";
 import { keepGoogle, keepNetwork, MOST, removeAll, setOwn } from "./pictures.ts";
 import type { BetterAuthOptions, BetterAuthPlugin, DBAdapter, GenericEndpointContext, User as AuthUser } from "better-auth";
@@ -140,6 +142,8 @@ export const BELIEVED = 60;
  * its end on each day it's used, and one not used for this long ends and leaves the list of devices.
  */
 const UNUSED = 30 * 24 * 60 * 60;
+/** How long the code a browser shows for a phone to scan lasts, in minutes. */
+const PHONE_CODE = 2;
 /** How long an invitation lasts, in milliseconds. */
 const INVITED_FOR = 7 * 24 * 60 * 60 * 1000;
 /**
@@ -368,7 +372,9 @@ async function usedJustNow(ctx: { body?: { credential?: unknown } } & Parameters
  */
 async function signedInJustNow(ctx: Parameters<typeof getAuthoritativeSessionFromCtx>[0]) {
   const session = await getAuthoritativeSessionFromCtx(ctx);
-  if (!session || Date.now() - new Date(session.session.createdAt).getTime() >= FRESH * 1000)
+  // A phone signed in by a code (`PHONE_CODE`) used neither, so what it was given isn't an approval.
+  const made = session as { session: { codeFrom?: string | null } } | null;
+  if (!session || made!.session.codeFrom || Date.now() - new Date(session.session.createdAt).getTime() >= FRESH * 1000)
     throw new APIError("FORBIDDEN", { message: "Sign in again to approve this." });
 }
 
@@ -414,8 +420,9 @@ const devices = () => ({
     // derives, empty for a passkey that said it has none, and their key, encrypted to it by a device that holds it.
     // A passkey made to replace one that can't unlock (`replaces`) takes its place once it unlocks the key.
     passkey: { fields: { prfKey: { type: "string", required: false }, encryptedKey: { type: "string", required: false }, replaces: { type: "string", required: false }, device: { type: "string", required: false } } },
-    // The passkey a browser's session was made with, by its credential ID.
-    session: { fields: { passkey: { type: "string", required: false } } },
+    // The passkey a browser's session was made with, by its credential ID, or, for a phone signed in by the code a
+    // browser showed (`PHONE_CODE`), that browser's session.
+    session: { fields: { passkey: { type: "string", required: false }, codeFrom: { type: "string", required: false } } },
   },
   endpoints: {
     /**
@@ -442,6 +449,22 @@ const devices = () => ({
     socialProviders: createAuthEndpoint("/social-providers", { method: "GET" }, async (ctx) =>
       ctx.json({ providers: env.GOOGLE_CLIENT_ID ? ["google"] : [] }),
     ),
+    /**
+     * What the sign-in page opens a phone's code with (`phone_code`): the code is used up, and this browser is signed in
+     * as the person whose browser showed it, in a session of its own, which says whose code it came from. Better Auth's own
+     * `/one-time-token/verify` gives the one who showed it theirs, so it's off (`disabledPaths`).
+     */
+    oneTimeTokenSignIn: createAuthEndpoint("/one-time-token/sign-in", { method: "POST", body: z.object({ token: z.string() }) }, async (ctx) => {
+      const { internalAdapter } = ctx.context;
+      const used = await internalAdapter.consumeVerificationValue(`one-time-token:${await sha256(ctx.body.token)}`);
+      if (!used) throw new APIError("BAD_REQUEST", { message: "This code was already used or has expired. Show a new one on your computer." });
+      // The computer that showed it has to still be signed in.
+      const from = await internalAdapter.findSession(used.value);
+      if (!from || from.session.expiresAt < new Date()) throw new APIError("BAD_REQUEST", { message: "The computer that showed this code signed out. Sign in there and show a new one." });
+      const session = await internalAdapter.createSession(from.user.id, false, { codeFrom: from.session.id });
+      await setSessionCookie(ctx, { session, user: from.user });
+      return ctx.json({});
+    }),
     // The sign-in page says which key a passkey's PRF output derives, or that it gave none, as it's just been used.
     passkeyPrfKey: createAuthEndpoint("/passkey/prf-key", { method: "POST" }, async (ctx) => {
       const { passkey } = await usedJustNow(ctx);
@@ -639,7 +662,7 @@ export function options(origin: string, secret: string, database: BetterAuthOpti
     database,
     // The JWT plugin signs the tokens an assistant is given, and hands out none of its own. A device asks for its
     // answer at the token endpoint, which passes it on to `/device/token` once it's checked its signature.
-    disabledPaths: ["/token", "/device/token"],
+    disabledPaths: ["/token", "/device/token", "/one-time-token/generate", "/one-time-token/verify"],
     session: { expiresIn: UNUSED, freshAge: FRESH, cookieCache: { enabled: true, maxAge: BELIEVED } },
     // The name a person chose as they joined, which they can change: the one they're `users/<name>` by is chosen
     // for them, as they're invited, and never changes.
@@ -765,6 +788,9 @@ export function options(origin: string, secret: string, database: BetterAuthOpti
       // whether the code they're shown matches. The metadata names where it asks (RFC 8628).
       // A device's `client_id` is its key, which it signed what it asked with (`onRequest` in `devices`).
       oauthDeviceAuthorization({ verificationUri: SIGN_IN, validateClient: async () => true }),
+      // The code a browser shows for a phone to scan (`phone_code`): hashed where it's kept, one use, and good for
+      // `PHONE_CODE` minutes. `asked` makes it, and `oneTimeTokenSignIn` uses it.
+      oneTimeToken({ expiresIn: PHONE_CODE, storeToken: { type: "custom-hasher", hash: sha256 } }),
       devices(),
     ],
   } satisfies BetterAuthOptions;
@@ -1156,6 +1182,17 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
     return { cookies: await test.getCookies({ userId: user.id }), origins: [] };
   }
 
+  // The code a browser shows for a phone to scan: made as that browser, by Better Auth's one-time token, so only a
+  // browser that's signed in here makes one, for the person it's signed in as.
+  if (ask === "phone_code") {
+    const session = (await internalAdapter.listSessions(user.id, { onlyActiveSessions: true })).find(({ id }) => id === about.device);
+    if (!session) return { error: "Only a browser you're signed in on shows a code for a phone." };
+    const { authCookies, secret } = await auth.$context;
+    const cookie = await serializeSignedCookie(authCookies.sessionToken.name, session.token, secret);
+    const { token } = await auth.api.generateOneTimeToken({ headers: new Headers({ cookie }) });
+    return { link: `${origin}/sign-in/#phone=${token}`, expires_in: PHONE_CODE * 60 };
+  }
+
   // A picture a person sets for themselves: any picture, made small and square, which is theirs from then on, or null.
   if (ask === "picture") {
     if (about.image === null) {
@@ -1201,7 +1238,11 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
         ...devices.map(({ id, kind, name, command, createdAt }) => ({ id, kind, name, command, added: createdAt, ...when(id) })),
         // A browser that's signed in is a device too, named by what it says it is, and last used when Better Auth last
         // moved the end of its session.
-        ...browsers.map(({ id, userAgent, createdAt, updatedAt }) => ({ id, kind: "browser", name: browser(userAgent), added: createdAt, last_seen: updatedAt })),
+        ...browsers.map((session) => {
+          const { id, userAgent, createdAt, updatedAt, codeFrom } = session as typeof session & { codeFrom?: string | null };
+          // `from` is the browser whose code signed this one in, as a phone's is.
+          return { id, kind: "browser", name: browser(userAgent), added: createdAt, last_seen: updatedAt, from: codeFrom ?? null };
+        }),
       ],
       // Whether each unlocks its person's key on a new device, and what a device that holds the key encrypts it to.
       passkeys: passkeys.map(({ id, name, createdAt, credentialID, prfKey, encryptedKey, device }) => ({

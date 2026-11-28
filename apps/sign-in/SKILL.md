@@ -35,6 +35,10 @@ that one question for it, and a new device when they also say the code it shows 
   passkey, but never your last. `add_passkey` lets your person make another passkey: whoever opens its link makes
   one of theirs, so the link goes only to their own screen, and you're given none. They're notified, and Sign-In &
   Security makes it there.
+- `phone_code` is for a browser's own screen (the web client's Get the App): a link, as a QR code shows it, that signs a
+  phone's browser in as its person once, within two minutes, with no passkey. That phone is a browser of its own in
+  `devices` (`from` says whose code signed it in), signed out by `remove_device` without signing out the one that showed
+  it. It reaches what its person does, but approves no device or assistant and holds no key, so the Vault stays locked.
 - A passkey with WebAuthn's PRF unlocks its person's key, and only it hands the key to their devices and servers
   (the encryption app's skill says how). `devices` says which do (`unlocks`). Whoever uses one has the key, so a
   device that holds it encrypts it to a passkey only once its person allows that passkey there, by name and when it

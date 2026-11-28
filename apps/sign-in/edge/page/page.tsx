@@ -7,7 +7,8 @@
 // whose Home Screen it goes on to when there's nothing else to answer. In the app's own window, the page shows the
 // device's code, its button goes on to the passkey there (one the app may use, its network's, as `/.well-known`
 // says), and Use Another Device gives the link and the code to open where they're signed in, for a passkey the app
-// can't reach. Every passkey is asked for its PRF output, which unlocks its person's key (`passkey.ts`): a device
+// can't reach. Opened from the code a computer showed for a phone (`#phone=`), it signs the phone in, with no passkey,
+// and says why when the code was used or has ended. Every passkey is asked for its PRF output, which unlocks its person's key (`passkey.ts`): a device
 // approved with one that can holds the key as it comes in, and a device that's in but doesn't hold it opens this page
 // to Unlock with Passkey. Where the network signs people in with Google too, Continue with Google is the first way,
 // and the passkey the second: Google sends them back here, to carry on with what the page was opened for.
@@ -89,6 +90,7 @@ type Flow =
   | { flow: "device"; code: string }
   | { flow: "deviceInApp"; code: string }
   | { flow: "unlock"; device?: string; scope?: string }
+  | { flow: "phone"; token: string }
   | { flow: "signIn" }
 
 // What it's opened for is read once, as it loads: a browser that opens another link to it in the same tab, which
@@ -103,6 +105,8 @@ const flow: Flow = params.has("client_id")
       ? { flow: "addPasskey", another: opened.get("passkey")!, replaces: opened.get("replaces") || undefined }
       : opened.has("unlock")
       ? { flow: "unlock", device: opened.get("unlock") || undefined, scope: opened.get("scope") || undefined }
+      : opened.has("phone")
+      ? { flow: "phone", token: opened.get("phone")! }
       : params.has("user_code")
         ? { flow: params.has("app") ? "deviceInApp" : "device", code: params.get("user_code")! }
         : { flow: "signIn" }
@@ -209,6 +213,11 @@ async function begin() {
           person: user && (user.called || user.name),
         },
       })
+    }
+    // A code a computer showed for this phone signs it in, once: its page is this one, which shows why it didn't.
+    if (flow.flow === "phone") {
+      await ask("/one-time-token/sign-in", { token: flow.token })
+      return location.replace("/")
     }
     if (flow.flow === "join") {
       const response = await fetch(`/sign-in/auth/invite/state?invite=${encodeURIComponent(flow.invite)}`)
@@ -622,6 +631,8 @@ function shows(): Shows {
           return next ? { heading, problem: failed, button: "Approve the New Code", onSignIn: () => location.assign(new URL(`?${new URLSearchParams({ ...Object.fromEntries(params), user_code: next })}`, location.href).href) } : { heading, problem: failed }
         }
       }
+    case "phone":
+      return now.stage === "failed" ? { heading: "Sign in", problem: failed } : { heading: "Sign in", status: "Signing you in…" }
     case "assistant":
       switch (now.stage) {
         case "ready": {
