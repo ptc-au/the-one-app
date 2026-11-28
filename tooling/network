@@ -5,6 +5,11 @@
 #     tooling/network start <folder> [the same flags]
 #     tooling/network stop <folder>
 #     tooling/network restart <folder> [the same flags]
+#     tooling/network pages <folder>
+#
+# `pages` builds again, in the running network's edge, the pages it serves: the web client's, and the sign-in page and
+# every other app's of its own (`core/edge/edge.js`), where they're built as it starts and a change to one took a
+# start again.
 #
 # `start` runs it in the background, as `pg_ctl start -w` does: it returns once the network answers, with a line
 # `READY <address>` and how to use it, or at once with the reason of the first thing that failed and exit status 1.
@@ -45,9 +50,9 @@ set -euo pipefail
 set -m # What's started is a job with a process group of its own, so all of it is stopped at once.
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-usage="tooling/network [start|stop|restart] <folder> [--standby] [--owner <name>] [--live-edge]"
+usage="tooling/network [start|stop|restart|pages] <folder> [--standby] [--owner <name>] [--live-edge]"
 action=
-case ${1-} in start | stop | restart) action=$1 && shift ;; esac
+case ${1-} in start | stop | restart | pages) action=$1 && shift ;; esac
 original=("$@")
 folder= standby= owner= live=()
 while (($#)); do
@@ -107,6 +112,12 @@ start() {
 }
 
 case $action in
+  pages)
+    running || { echo "No network is running in $folder." >&2 && exit 1; }
+    command -v bun >/dev/null || exec mise exec -C "$root" -- "$0" pages "${original[@]}"
+    gateway=$(grep -o 'gateway=[0-9]*' "$folder/edge.env" | cut -d= -f2)
+    cd "$root/core/edge" && bun edge.js pages --port "$gateway" && echo "The pages of $folder's edge are built again." && exit 0
+    exit 1 ;;
   stop) stop && exit 0 ;;
   start) start && exit 0 || exit 1 ;;
   restart) stop && start && exit 0 || exit 1 ;;

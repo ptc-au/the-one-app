@@ -25,11 +25,11 @@ Put the folder in your scratch folder. Without `start`, it runs in the foregroun
   and app NIFs), the UI library built again and served, and an app deployed as `one deploy --files-from` deploys
   it. A build error is that request's error, saying so. A changed One Core NIF is loaded as a new build beside the one before.
   What only a start builds (a supervisor's children) stays as it was until then.
-- The client's page (`clients/app/page`, `clients/web`) is built as the network starts, minified as a deploy builds it, so
-  a change to it takes a start again.
-- The edge (`core/edge/`, an app's `edge/`) changed: start it with `--live-edge`, and `wrangler dev` builds each Worker
-  again as it's saved. Without it, the edge runs its Workers bundled as they're deployed, which saves about 110 MB,
-  and an edge change takes a start again.
+- The client's page (`clients/app/page`, `clients/web`), or the pages of an app's edge function (the sign-in page,
+  Privacy, Downloads): `tooling/network pages <folder>` builds them again in the running edge in about 2 s. A Worker's
+  code (`core/edge/`, an app's `edge/`) is the edge changed: start it with `--live`, and `wrangler dev` builds each
+  Worker again as it's saved. Without it, the edge runs its Workers bundled as they're deployed, which saves about
+  110 MB, and a change to one takes a restart.
 - The deps or the config changed, or a request says to: `tooling/network restart <folder>`.
 - A commit, or a rebase that moves it, builds `one` again once (about 5 s): a build is named by its commit.
 

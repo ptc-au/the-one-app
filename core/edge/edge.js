@@ -1,8 +1,14 @@
 // Runs a network's edge on this machine, with nothing deployed, builds it to be deployed, or deploys it to Cloudflare:
 //
 //     bun edge.js dev [--live] [what `wrangler dev` takes]
+//     bun edge.js pages [--port <port>]
 //     bun edge.js build <folder>
 //     bun edge.js deploy https://<the network's address> [--allow-downgrade]
+//
+// `pages` builds again, in place, the pages a local network's edge (`dev`, on that port) is serving: the web client's files and
+// page, and each app's edge function's own pages (`files/`), which `wrangler dev` serves as they change on disk. What
+// isn't a page, a Worker's code or the renderer's WebAssembly, is built as `dev` starts, and so is the UI library, which
+// a local network's code reloader builds again (`tooling/code_reloader.exs`).
 //
 // A build is the edge as `deploy.js` deploys it, with nothing of the repo: each Worker bundled, as Wrangler bundles
 // it, and the web client's files. `tooling/release` ships it in `server-code`, so each server has the edge of the
@@ -39,7 +45,7 @@ import { $, Glob } from "bun";
 const here = import.meta.dir;
 const root = resolve(here, "../..");
 const [what, ...rest] = process.argv.slice(2);
-if (!["dev", "build", "deploy"].includes(what)) throw new Error("bun edge.js dev, bun edge.js build <folder>, or bun edge.js deploy https://<address>");
+if (!["dev", "pages", "build", "deploy"].includes(what)) throw new Error("bun edge.js dev, bun edge.js pages, bun edge.js build <folder>, or bun edge.js deploy https://<address>");
 if (what === "build" && !rest[0]) throw new Error("bun edge.js build <folder>: a build is made in a folder");
 if (what === "deploy" && !rest[0]) throw new Error("bun edge.js deploy https://<address>: a deploy is to a network, by its address");
 const at = what === "deploy" ? new URL(rest[0]) : null;
@@ -62,8 +68,10 @@ const PIECES = await Bun.file(`${here}/paths.json`).json();
 // A local network's edge is built in a folder of its own, by the port it listens on (`--port`, 8787 where `wrangler dev`
 // takes none), so networks side by side in one checkout don't build over each other's.
 const port = rest.includes("--port") ? rest[rest.indexOf("--port") + 1] : "8787";
-const built = `${root}/target/edge-${what === "dev" ? `dev-${port}` : "deploy"}`;
-rmSync(built, { recursive: true, force: true });
+const dev = what === "dev" || what === "pages";
+const built = `${root}/target/edge-${dev ? `dev-${port}` : "deploy"}`;
+if (what === "pages" && !existsSync(built)) throw new Error(`No local edge is built for port ${port}: start the network first`);
+if (what !== "pages") rmSync(built, { recursive: true, force: true });
 mkdirSync(built, { recursive: true });
 
 // The web client is the app's own page, the files its window is given (`clients/app/tauri.conf.json`), with the
@@ -76,7 +84,7 @@ const web = `${built}/web`;
 const app = `${root}/clients/app`;
 const pageFiles = (await Bun.file(`${app}/tauri.conf.json`).json()).build.frontendDist;
 const place = (/** @type {string} */ from, /** @type {string} */ to) => cpSync(from, to, { recursive: true });
-mkdirSync(`${web}/ui`, { recursive: true });
+if (what !== "pages") mkdirSync(`${web}/ui`, { recursive: true });
 for (const file of pageFiles) place(`${app}/${file}`, `${web}/${basename(file)}`);
 for (const file of readdirSync(`${root}/clients/web`).filter((file) => !["dist", "node_modules", "renderer"].includes(file))) {
   rmSync(`${web}/${file}`, { force: true });
@@ -112,11 +120,13 @@ await $`bun install --frozen-lockfile && bun build sw.js --format iife --minify 
   if (!built.success) throw new AggregateError(built.logs, "The web client's page didn't build");
 }
 // Built here, so a deploy never ships whatever build of the UI library was left on disk.
-await $`bun install --frozen-lockfile && bun build.js`.cwd(`${root}/core/ui`).quiet();
-if (what === "dev") symlinkSync(`${root}/core/ui/dist/client`, `${web}/ui/client`);
-else cpSync(`${root}/core/ui/dist/client`, `${web}/ui/client`, { recursive: true });
-// The renderer's frame, with the renderer built for it as WebAssembly, and its check page, built with the UI library.
-await $`bun build.js ${web}/renderer`.cwd(`${root}/clients/web/renderer`).quiet();
+if (what !== "pages") {
+  await $`bun install --frozen-lockfile && bun build.js`.cwd(`${root}/core/ui`).quiet();
+  if (what === "dev") symlinkSync(`${root}/core/ui/dist/client`, `${web}/ui/client`);
+  else cpSync(`${root}/core/ui/dist/client`, `${web}/ui/client`, { recursive: true });
+  // The renderer's frame, with the renderer built for it as WebAssembly, and its check page, built with the UI library.
+  await $`bun build.js ${web}/renderer`.cwd(`${root}/clients/web/renderer`).quiet();
+}
 // The app's own page, as its window has it, at `/page/`, which the app keeps and loads from its next start if it's
 // newer than its own and it runs on it (`clients/app/src/page.rs`), with what's said of it in `update.json`: its
 // version, the lowest build of the app it runs on (`clients/app/page/update.json`), and each file's SHA-256. As
@@ -136,7 +146,7 @@ const version = (await $`sh ${root}/tooling/version`.text()).trim();
   const update = { version, ...(await Bun.file(`${app}/page/update.json`).json()), files };
   const said = Buffer.from(JSON.stringify(update));
   await Bun.write(`${web}/page/update.json`, said);
-  const key = what === "dev" && !process.env.PAGE_SIGNING_KEY
+  const key = dev && !process.env.PAGE_SIGNING_KEY
     ? generateKeyPairSync("ed25519").privateKey
     : createPrivateKey({ key: Buffer.from(process.env.PAGE_SIGNING_KEY || (await $`op read ${"op://van-tonder-nosudo/The One App page signing key/credential"}`.text()).trim(), "base64"), format: "der", type: "pkcs8" });
   await Bun.write(`${web}/page/update.json.sig`, sign(null, said, key).toString("base64"));
@@ -150,12 +160,15 @@ let who = null;
 for (const config of new Glob("*/edge/wrangler.jsonc").scanSync(`${root}/apps`)) {
   const app = dirname(dirname(config));
   const part = `${built}/${app}`;
-  cpSync(`${root}/apps/${dirname(config)}`, part, { recursive: true });
+  // A running edge has each part's config as it wrote it (`--live`), which `pages` leaves as it is.
+  cpSync(`${root}/apps/${dirname(config)}`, part, { recursive: true, filter: (from) => what !== "pages" || basename(from) !== "wrangler.jsonc" });
   const about = await Bun.file(`${part}/package.json`).json();
   await $`bun install --frozen-lockfile`.cwd(part).quiet();
   if (about.scripts?.build) await $`bun run build`.cwd(part).quiet();
 
   const worker = (await import(`${part}/wrangler.jsonc`)).default;
+  // Its pages, which the Worker `wrangler dev` runs was bundled with a copy of (`bundle` below).
+  if (what === "pages" && worker.assets) cpSync(`${part}/${worker.assets.directory}`, `${built}/workers/${worker.name}/assets`, { recursive: true });
   const binding = `PART_${app.toUpperCase().replace(/-/g, "_")}`;
   for (const path of about.paths ?? []) {
     if (paths[path]) throw new Error(`${app} answers /${path}, which ${paths[path]} answers already`);
@@ -173,6 +186,7 @@ for (const config of new Glob("*/edge/wrangler.jsonc").scanSync(`${root}/apps`))
   ];
   workers.push({ app, binding, part, worker, tail: about.tail === true });
 }
+if (what === "pages") process.exit(0);
 for (const { app, worker } of workers) {
   if (who && app !== who.app) worker.services.push({ binding: "WHO", service: who.service, entrypoint: who.entrypoint });
   if (app === who?.app) worker.services.push({ binding: "SERVERS", service: edge.name, entrypoint: "Servers" });
