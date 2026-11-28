@@ -543,14 +543,14 @@ defmodule Chrome.Browser do
     %{b | wall: status, mcp_port: nil}
   end
 
-  # Whether a program in the wall can make a user namespace of its own, as Chrome's sandbox does to wall in its renderers.
+  # Whether a program in the wall can make namespaces of its own, as Chrome's sandbox does to wall in its renderers.
   # Most can; Ubuntu's AppArmor (`kernel.apparmor_restrict_unprivileged_userns`) lets bubblewrap make its own and no
   # child of it, so there Chrome is told it has no sandbox of its own (`--no-sandbox`) and the wall is the only one. The
   # machine says which by trying it, each time a browser starts (a tenth of a second).
   defp nested? do
     walled =
       OneCore.Apps.run(["network"], "sandbox", fn _at, versions ->
-        versions["sandbox"].app.start("/usr/bin/unshare", ["--user", "--", "/usr/bin/true"], %{read: ["/usr/bin/unshare", "/usr/bin/true"], env: %{}, memory: 256 * 1024 * 1024})
+        versions["sandbox"].app.start("/usr/bin/unshare", ["--user", "--pid", "--net", "--fork", "--", "/usr/bin/true"], %{read: ["/usr/bin/unshare", "/usr/bin/true"], env: %{}, memory: 256 * 1024 * 1024})
       end)
 
     with {:ok, port} <- walled do
