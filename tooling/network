@@ -238,8 +238,7 @@ bucket=$(cat "$store/address")
   WRANGLER_SEND_METRICS=false exec bun edge.js dev "${live[@]}" --port "$gateway" \
   --inspector-port "$(free_port)" --persist-to "$folder/edge") >"$folder/edge.log" 2>&1 &
 started+=($!) names+=(edge)
-answers "$!" "http://localhost:$gateway/ping" "$folder/edge.log"
-say "the edge answers"
+edge=$!
 # A passkey is for a name, which on one machine is `localhost`.
 at_address=(--address "http://localhost:$gateway" --first "$first")
 
@@ -250,11 +249,15 @@ node_name() { echo "$1-$(printf %s "$folder" | cksum | cut -d' ' -f1)"; }
 
 # Each server asks the code reloader before it answers a client's request, and it loads what changed in this
 # checkout into every server, as Phoenix's does in development (`tooling/code_reloader.exs`). It compiles first.
-say "starts the code reloader, which compiles"
+say "starts the edge and the code reloader, which compiles"
 (cd "$root/core/server" && exec elixir --sname "$(node_name reloader)" --cookie "$(cat "$folder/cookie")" -S \
   mix run --no-start --no-halt ../../tooling/code_reloader.exs "$folder") >"$folder/reloader.log" 2>&1 &
 started+=($!) names+=(reloader)
+# The edge starts while it compiles, and the first server, which needs both, once each is up.
 wait_for "The code reloader is running" "$folder/reloader.log" || { cat "$folder/reloader.log" >&2 && exit 1; }
+say "the code reloader is running"
+answers "$edge" "http://localhost:$gateway/ping" "$folder/edge.log"
+say "the edge answers"
 
 # Starts a server, and returns once it's running. One that isn't one of the network's yet says how to let it in,
 # which is then done as it says, and it's started again.
