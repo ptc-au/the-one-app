@@ -168,7 +168,8 @@ addEventListener("message", ({ data, source }) => {
   }
   // A method no answer names isn't answered, as record.js's and the headless renderer's aren't.
   const answer = own(data.method)
-  reply(answer === undefined ? { error: { code: -32601, message: data.method + " isn't answered here" } } : { result: answer })
+  // Except a link it's asked to open, which a client opens and tells the page nothing of, as the headless renderer's does.
+  reply(answer === undefined && data.method !== "ui/open-link" ? { error: { code: -32601, message: data.method + " isn't answered here" } } : { result: answer ?? {} })
 })
 </script>`
 

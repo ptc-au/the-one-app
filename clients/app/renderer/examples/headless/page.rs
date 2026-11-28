@@ -93,6 +93,8 @@ pub(crate) fn answered(answers: &Value, id: Value, method: &str, params: &Value)
         },
         _ => match answers.get(method) {
             Some(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+            // A client opens a link and tells the page nothing of it (a window opens, or a browser): no scene says so.
+            None if method == "ui/open-link" => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
             None => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("{method} isn't answered here")}}),
         },
     })

@@ -44,7 +44,7 @@ export async function record(folder, answers) {
   globalThis.host = {
     post({ id, method, params }) {
       if (id === undefined) return
-      if (method !== "tools/call") return method in answers ? tell({ id, result: answers[method] }) : tell({ id, error: { message: `${method} isn't answered here` } })
+      if (method !== "tools/call") return method in answers || method === "ui/open-link" ? tell({ id, result: answers[method] ?? {} }) : tell({ id, error: { message: `${method} isn't answered here` } })
       // `{ "$error": … }` is its refusal and `{ "$image": "data:…" }` a picture, as screenshot.js answers them.
       const answer = answers[params.name]
       if (answer?.$code) return tell({ id, error: { code: answer.$code, message: answer.$error } })

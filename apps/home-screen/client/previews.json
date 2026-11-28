@@ -876,9 +876,6 @@
   "App Library": {
     "like": "Home, two pages",
     "page": "client/index.html#library",
-    "answers": {
-      "ui/open-link": {}
-    },
     "motions": {
       "Open a category": {
         "from": {
@@ -957,8 +954,7 @@
         "theme": null,
         "launcher": true,
         "mac": true
-      },
-      "ui/open-link": {}
+      }
     }
   },
   "Launcher, two networks on the computer": {
