@@ -9,8 +9,8 @@ TestFlight by `tooling/testflight <the network's repo>`, a Mac's made by `toolin
 finished by `tooling/android-apk`, which puts in its name, icon and address and signs it with the platform's Android
 release key: its identifier and link hosts stay the One App's, built into its manifest and Rust. `tooling/installers`
 publishes each of these for the network's download page. Its link hosts are where its web view uses the network's
-passkeys (`webcredentials:`) and which of its links open in it (`applinks:`), as the network's edge says it may
-(`apps/sign-in/edge/wrangler.jsonc`). `tooling/network` starts a network on this machine and opens an app built from
+passkeys (`webcredentials:`) and its links (`applinks:`), all but those that finish in the browser, as the network's edge says
+(`apps/sign-in/edge/links/browser-paths.json`). `tooling/network` starts a network on this machine and opens an app built from
 here on it.
 
 Android needs an Android SDK and its NDK (`ANDROID_HOME`, `NDK_HOME`), and iPhone a Mac with Xcode, `xcodegen` and

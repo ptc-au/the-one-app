@@ -6,6 +6,7 @@
 import { env, WorkerEntrypoint } from "cloudflare:workers";
 import { requireMcpAuth } from "@better-auth/mcp";
 import { bytesToHex } from "@noble/hashes/utils.js";
+import BROWSER from "./links/browser-paths.json";
 import { asked, assistant, at, BELIEVED, browserDevice, expire, keep, network, ONE_APP, pictures, who, type Ask, type Auth } from "./auth.ts";
 
 export default {
@@ -31,8 +32,11 @@ export default {
 
 /**
  * What tells iOS and Android which apps are this network's (`APPLE_APPS`, `ANDROID_APPS` and the network's own apps,
- * `apple_app` and `android_package` in `network`), so that their web views offer its passkeys and its links (`APP_LINKS`) open in
- * them: Apple's app site association and Google's Digital Asset Links.
+ * `apple_app` and `android_package` in `network`), so that their web views offer its passkeys and its links open in
+ * them: Apple's app site association and Google's Digital Asset Links. Every link of the network opens in its app
+ * but those that finish in the browser (`BROWSER`: signing in and its callbacks, the download page, the pages anyone
+ * reads), which an Android app tells apart itself (`Links.kt`) as an Android manifest can't say what it
+ * leaves out.
  */
 const ASSOCIATIONS: Record<string, () => unknown> = {
   "/.well-known/apple-app-site-association": async () => {
@@ -40,7 +44,7 @@ const ASSOCIATIONS: Record<string, () => unknown> = {
     const apps = [...new Set([...env.APPLE_APPS, ...(apple_app ? [apple_app] : [])])];
     return {
       webcredentials: { apps },
-      applinks: { details: [{ appIDs: apps, components: env.APP_LINKS.map((path) => ({ "/": path })) }] },
+      applinks: { details: [{ appIDs: apps, components: [...BROWSER.map((path) => ({ "/": path, exclude: true })), { "/": "/*" }] }] },
     };
   },
   "/.well-known/assetlinks.json": async () => {

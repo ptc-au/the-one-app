@@ -54,7 +54,6 @@ declare global {
       APPLE_APPS: string[];
       ANDROID_APPS: string[];
       ANDROID_KEYS: string[];
-      APP_LINKS: string[];
       /**
        * The network's Google OAuth client, a web application's, whose redirect URI is
        * `<address>/sign-in/auth/callback/google`: secrets the network's own deploy sets, if it signs people in with
