@@ -83,6 +83,9 @@ done | sort -k1,1nr -k2,2n -k3,3nr | cut -d' ' -f4- | while read -r there; do
   for folder in $folders; do rm -rf "./$folder"; done
 done
 # Nothing to copy from: the build starts from nothing, in folders that can be cloned from by the next worktree.
-[[ -e target/debug ]] || for folder in target core/server/_build core/server/deps; do
-  mkdir -p "$folder" && { chattr -C "$folder" 2>/dev/null || true; }
-done
+if [[ ! -e target/debug ]]; then
+  for folder in target core/server/_build core/server/deps; do
+    mkdir -p "$folder" && { chattr -C "$folder" 2>/dev/null || true; }
+  done
+  echo "No build to copy: the first build here is of the whole Rust workspace, which takes many minutes. Once it's built, it's what a new worktree copies." >&2
+fi
