@@ -249,6 +249,8 @@ defmodule CodeReloader do
     folder = Path.join([@root, "apps", name])
     {:ok, paths} = Folder.files(folder)
     files = Map.new(paths, &{&1, File.read!(Path.join(folder, &1))})
+    # As the network's start deploys it: a server here downloads only the builds for this kind of machine.
+    files = if sums = files["server/checksums.json"], do: %{files | "server/checksums.json" => Mix.Tasks.Network.built_here(sums)}, else: files
 
     case :erpc.call(server, Deploy, :deploy, ["network", name, files], :infinity) do
       {:ok, _number, _warnings} ->

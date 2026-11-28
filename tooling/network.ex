@@ -112,7 +112,9 @@ defmodule Mix.Tasks.Network do
     end
   end
 
-  defp built_here(sums) do
+  @doc false
+  # An app's `server/checksums.json` as a network on this machine alone needs it, here and in the code reloader.
+  def built_here(sums) do
     kind = OneCore.Builds.target()
     sums |> JSON.decode!() |> Map.filter(fn {path, _build} -> Path.basename(path, ".so") == kind end) |> JSON.encode!()
   end
