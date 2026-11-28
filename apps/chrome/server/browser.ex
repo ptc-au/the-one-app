@@ -214,7 +214,9 @@ defmodule Chrome.Browser do
 
     task =
       Task.async(fn ->
-        with chrome when is_binary(chrome) <- ensure_chrome(service), %{} = node <- ensure_node(service), do: Map.put(node, :chrome, chrome)
+        with chrome when is_binary(chrome) <- ensure_chrome(service),
+             %{} = node <- ensure_node(service),
+             do: Map.merge(node, %{chrome: chrome, sandbox: nested?()})
       end)
 
     %{state | ready: task}
@@ -385,7 +387,7 @@ defmodule Chrome.Browser do
 
   # Starts Chrome behind the wall, its gate and its DevTools address, then the MCP server beside it: the browser's
   # whole state.
-  defp start(session, url, user_data, %{chrome: chrome, node: node, mcp: cli}, old) do
+  defp start(session, url, user_data, %{chrome: chrome, node: node, mcp: cli, sandbox: nested}, old) do
     folder = folder(self(), session)
     profile = Path.join(folder, "profile")
     home = Path.join(folder, "home")
@@ -414,6 +416,7 @@ defmodule Chrome.Browser do
         ["--proxy-bypass-list=<-loopback>", "--no-first-run", "--no-default-browser-check", "--window-size=1280,800"] ++
         ["--user-agent=#{agent}", "--disable-blink-features=AutomationControlled"] ++
         if(gpu?, do: ~w(--use-angle=vulkan --enable-features=Vulkan --ignore-gpu-blocklist), else: []) ++
+        if(nested, do: [], else: ["--no-sandbox"]) ++
         [url || "about:blank"]
 
     wall =
@@ -540,6 +543,27 @@ defmodule Chrome.Browser do
     for pid <- [b.gate, b.bridge], do: Process.exit(pid, :kill)
     File.rm_rf(b.run)
     %{b | wall: status, mcp_port: nil}
+  end
+
+  # Whether a program in the wall can make a user namespace of its own, as Chrome's sandbox does to wall in its renderers.
+  # Most can; Ubuntu's AppArmor (`kernel.apparmor_restrict_unprivileged_userns`) lets bubblewrap make its own and no
+  # child of it, so there Chrome is told it has no sandbox of its own (`--no-sandbox`) and the wall is the only one. The
+  # machine says which by trying it.
+  defp nested? do
+    walled =
+      OneCore.Apps.run(["network"], "sandbox", fn _at, versions ->
+        versions["sandbox"].app.start("/usr/bin/unshare", ["--user", "--", "/usr/bin/true"], %{read: ["/usr/bin/unshare", "/usr/bin/true"], env: %{}, memory: 256 * 1024 * 1024})
+      end)
+
+    with {:ok, port} <- walled do
+      receive do
+        {^port, {:exit_status, status}} -> status == 0
+      after
+        15_000 -> false
+      end
+    else
+      _ -> false
+    end
   end
 
   # --- Chrome and Node, fetched
