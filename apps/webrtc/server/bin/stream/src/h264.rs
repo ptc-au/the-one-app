@@ -8,12 +8,10 @@ use openh264::encoder::{BitRate, Encoder, EncoderConfig, FrameRate, UsageType};
 use openh264::formats::{BgraSliceU8, YUVBuffer, YUVSource};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-#[cfg(not(target_os = "linux"))]
 use std::sync::{
     Mutex,
     mpsc::{Receiver, RecvTimeoutError, Sender},
 };
-#[cfg(not(target_os = "linux"))]
 use std::time::Duration;
 
 /// The widest picture sent: a wider screen's are halved until they fit, as more costs the encoder and the viewer
@@ -58,7 +56,6 @@ impl H264 {
 
     /// The last picture again, whole, if the viewer asked for one since: for a screen that sends a picture only as
     /// it changes.
-    #[cfg(not(target_os = "linux"))]
     pub fn again(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
         if self.last.0.is_empty() || !self.keyframe.swap(false, Ordering::Relaxed) {
             return Ok(None);
@@ -111,7 +108,6 @@ fn halved(bgra: &[u8], width: usize, height: usize) -> (Vec<u8>, usize, usize) {
 }
 
 /// A picture as a screen gave it: BGRA rows `stride` bytes apart.
-#[cfg(not(target_os = "linux"))]
 pub struct Picture {
     pub bgra: Vec<u8>,
     pub width: usize,
@@ -122,7 +118,6 @@ pub struct Picture {
 /// Each picture of a screen that gives them only as it changes, encoded as it comes, and the last again when the
 /// viewer asks for a whole one; `size` is kept the size of those sent, which the viewer's positions are in. Gives
 /// why it ended.
-#[cfg(not(target_os = "linux"))]
 pub fn encoded(pictures: Receiver<Picture>, keyframe: Arc<AtomicBool>, size: &Mutex<(usize, usize)>, events: &Sender<crate::Event>) -> anyhow::Result<String> {
     let mut h264 = H264::new(keyframe);
     loop {

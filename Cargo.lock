@@ -9232,6 +9232,7 @@ name = "stream"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "core-graphics",
  "libc",
  "openh264",
@@ -9244,10 +9245,12 @@ dependencies = [
  "tokio-stream",
  "tonic",
  "tonic-prost",
+ "tungstenite 0.30.0",
  "turn-client-proto",
  "windows-capture",
  "windows-sys 0.61.2",
  "x11rb 0.14.0",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -10287,7 +10290,7 @@ dependencies = [
  "rustls-pki-types",
  "tokio",
  "tokio-rustls",
- "tungstenite",
+ "tungstenite 0.29.0",
  "webpki-roots 0.26.11",
 ]
 
@@ -10650,6 +10653,22 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "sha1 0.10.7",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "tungstenite"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e48ac77174b19c110a50ab2128b24215ac9cb40e0e12e093fb602d175c569d22"
+dependencies = [
+ "bytes",
+ "data-encoding",
+ "http",
+ "httparse",
+ "log",
+ "rand 0.10.3",
+ "sha1 0.11.0",
  "thiserror 2.0.21",
 ]
 

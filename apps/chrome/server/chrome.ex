@@ -223,7 +223,7 @@ defmodule Chrome do
   def own, do: :installed
 
   @impl true
-  def requires, do: %{"core" => ">= 0.22.18", "containers" => "to run each browser in a container", "sandbox" => "to run each browser behind the wall"}
+  def requires, do: %{"core" => ">= 0.22.18", "containers" => "to run each browser in a container", "sandbox" => "to run each browser behind the wall", "webrtc" => "to show a browser's screen live"}
 
   @impl true
   def offers do
@@ -887,8 +887,23 @@ defmodule Chrome do
     case action do
       "screenshot" -> {:blob, "image/png", run.("screenshot", %{}) |> JSON.decode!() |> Map.fetch!("png") |> Base.decode64!()}
       "resize" -> run.("resize", inputs) && %{done: "Resized to #{inputs["width"]}×#{inputs["height"]}"}
-      "stream" -> raise "A browser's live video isn't offered yet."
+      "stream" -> streamed(call, record, where, inputs["offer"])
       _ -> run.(action, inputs) && %{done: did(action, inputs)}
+    end
+  end
+
+  # A stream's ICE servers, for the app, then, with its offer, WebRTC's sender run beside the browser's machine's service
+  # with its own, and its answer.
+  defp streamed(call, record, where, offer) do
+    ice_servers = Call.tool(call, "webrtc", "ice_servers", %{})
+
+    case offer do
+      nil ->
+        ice_servers
+
+      offer ->
+        request = Map.merge(ice_servers, %{"offer" => offer, "sender" => Call.tool(call, "webrtc", "sender", %{})})
+        %{"answer" => on_machine(call, record, :stream, [where, JSON.encode!(request)])}
     end
   end
 

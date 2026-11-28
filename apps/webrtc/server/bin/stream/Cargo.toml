@@ -20,6 +20,10 @@ str0m = { version = "0.25", default-features = false, features = ["rust-crypto"]
 turn-client-proto = "0.8"
 # H.264 for a display's screen: Cisco's OpenH264, built from its source.
 openh264 = "0.9"
+# A Chrome behind the wall's screen: DevTools' WebSocket, and the JPEG its screencast sends.
+tungstenite = "0.30"
+zune-jpeg = "0.5"
+base64 = "0.23.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

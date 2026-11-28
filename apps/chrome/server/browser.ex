@@ -141,6 +141,43 @@ defmodule Chrome.Browser do
   end
 
 
+  @doc """
+  Streams the browser's page as WebRTC video, to the app whose SDP offer `request` has, as JSON, with the ICE servers to
+  use and WebRTC's sender for each kind of machine (`webrtc`'s `sender`): this machine's, run here beside the service,
+  reaching Chrome by its DevTools address as Playwright's MCP server does, answers it and carries on by itself until the
+  app goes or the browser stops. Gives the SDP answer.
+  """
+  def stream(service, session, request) do
+    %{cdp: cdp, folder: folder} = GenServer.call(service, {:use, session}) || raise "#{session} isn't running"
+    request = JSON.decode!(request)
+    sender = sender(service, request["sender"])
+    config = Map.merge(Map.take(request, ["offer", "iceServers"]), %{"log" => Path.join(folder, "stream.log"), "source" => %{"kind" => "cdp", "port" => cdp}})
+    file = Path.join(folder, "stream-#{System.unique_integer([:positive])}.json")
+    File.write!(file, JSON.encode!(config))
+
+    case Command.run([sender, file], 30) do
+      %{exit: 0, stdout: answer} -> answer
+      %{stderr: why} -> raise "Couldn't stream the browser's screen: #{String.trim(why)}"
+    end
+  end
+
+  # WebRTC's sender for this kind of machine, downloaded the first time, and checked.
+  defp sender(service, senders) do
+    kind = OneCore.Builds.target()
+    %{"url" => url, "sha256" => sha256} = senders[kind] || raise "WebRTC has no sender for #{kind}"
+    file = Path.join(OneCore.Service.folder(service), "stream-#{sha256}" <> if(match?({:win32, _}, :os.type()), do: ".exe", else: ""))
+
+    if not File.exists?(file) do
+      %{status: 200, body: body} = Req.get!(url, decode_body: false, retry: false, receive_timeout: 300_000)
+      if Base.encode16(:crypto.hash(:sha256, body), case: :lower) != sha256, do: raise("#{url} isn't the file expected")
+      File.write!(file <> ".part", body)
+      File.chmod!(file <> ".part", 0o755)
+      File.rename!(file <> ".part", file)
+    end
+
+    file
+  end
+
   @doc "Sends the tarball `quit/2` packed by `link`, sealed with `key`: its size."
   def send_profile(service, session, link, key) do
     %{folder: folder} = GenServer.call(service, {:use, session}) || %{folder: folder(service, session)}

@@ -8,13 +8,15 @@
 //!
 //! The source is where the frames come from and where what the viewer does goes (`source`): `scrcpy`, an Android
 //! phone's own H.264 from scrcpy's server; `idb`, an iOS Simulator's own, from idb's companion; `x11`, a Linux
-//! display's, `screencapturekit`, a Mac's, and `graphicscapture`, a Windows PC's, encoded here.
+//! display's, `screencapturekit`, a Mac's, and `graphicscapture`, a Windows PC's, encoded here; `cdp`, a browser's page
+//! (Chrome behind Sandbox's wall), from its DevTools Protocol's screencast.
 //!
 //! The data channel (id 0, negotiated) carries what the UI library's LiveScreen sends (`input::Input`).
 #[cfg(target_os = "macos")]
 mod idb;
 #[cfg(windows)]
 mod graphicscapture;
+mod cdp;
 mod h264;
 mod input;
 mod scrcpy;
@@ -47,6 +49,7 @@ pub struct IceServer {
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum SourceConfig {
     Scrcpy(scrcpy::Config),
+    Cdp(cdp::Config),
     #[cfg(target_os = "macos")]
     Idb(idb::Config),
     #[cfg(target_os = "macos")]
@@ -76,6 +79,7 @@ pub trait Source {
 fn start(config: SourceConfig, events: Sender<Event>) -> anyhow::Result<Box<dyn Source>> {
     Ok(match config {
         SourceConfig::Scrcpy(config) => Box::new(scrcpy::Scrcpy::start(config, events)?),
+        SourceConfig::Cdp(config) => Box::new(cdp::Cdp::start(config, events)?),
         #[cfg(target_os = "macos")]
         SourceConfig::Idb(config) => Box::new(idb::Idb::start(config, events)?),
         #[cfg(target_os = "macos")]
