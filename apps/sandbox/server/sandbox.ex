@@ -103,6 +103,9 @@ defmodule Sandbox do
       File.mkdir_p!(folder)
       folder = real(folder)
       paths = &Enum.map_join(&1, " ", fn path -> ~s|(subpath "#{real(path)}")| end)
+      # A socket is matched by the path it's named with, which isn't followed through symlinks as a file's is: a Mac's
+      # /var is /private/var, and a program told one writes there.
+      sockets = &Enum.map_join(&1, " ", fn path -> ~s|(subpath "#{real(path)}") (subpath "#{path}")| end)
       loopback = fn filter -> Enum.map_join(ports, " ", &~s|(#{filter} ip "localhost:#{&1}")|) end
 
       profile = """
@@ -115,8 +118,8 @@ defmodule Sandbox do
       (allow file-read-metadata)
       (allow file-read* file-write* (subpath "#{folder}") #{paths.(write)})
       (allow file-write-data (literal "/dev/null"))
-      (allow network-bind network-inbound (local unix-socket #{paths.([folder | write])}))
-      (allow network-outbound (remote unix-socket #{paths.([folder | write])}))
+      (allow network-bind network-inbound (local unix-socket #{sockets.([folder | write])}))
+      (allow network-outbound (remote unix-socket #{sockets.([folder | write])}))
       #{if ports != [], do: "(allow network-bind network-inbound #{loopback.("local")})\n      (allow network-outbound #{loopback.("remote")})"}
       (allow sysctl-read)
       (allow signal (target self))
