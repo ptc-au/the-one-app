@@ -159,11 +159,13 @@ publish() {
     }
     const out = mkdtempSync(`${tmpdir()}/release-`);
     try {
-      for (const { path, sha256 } of builds.filter(({ name, sha256 }) => published.has(name) && !have.has(sha256))) {
+      // In one call, which gh uploads the files of at once.
+      const uploads = builds.filter(({ name, sha256 }) => published.has(name) && !have.has(sha256)).map(({ path, sha256 }) => {
         copyFileSync(path, `${out}/${sha256}`);
-        gh("release", "upload", TAG, `${out}/${sha256}`);
         have.add(sha256);
-      }
+        return `${out}/${sha256}`;
+      });
+      if (uploads.length) gh("release", "upload", TAG, ...uploads);
       const changed = TARGETS.filter((target) => lists[target] && JSON.stringify(lists[target]) !== JSON.stringify(before[target]));
       for (const target of changed) writeFileSync(`${out}/${target}.json`, JSON.stringify(lists[target], null, 2));
       if (changed.length) gh("release", "upload", TAG, "--clobber", ...changed.map((target) => `${out}/${target}.json`));
