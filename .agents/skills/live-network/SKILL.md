@@ -12,6 +12,30 @@ anything you build, use a network of your own (`local-network`).
 - Read: `one builds`, `one --help`, `ONE_SUBJECT=network one code --name <app>`, an app's read-only tools.
 - Release your own change, once it's on `main`, by the smallest path (`release`).
 
+## Try a change on one device
+
+An app of this repo is live on the owner's network about 3 seconds after you deploy it, with no server release:
+
+    ONE_SUBJECT=network one deploy --name <app> --files-from apps/<app>     # what's pushed to main
+    files=$(cd apps/<app> && for f in $(git ls-files .); do jq -n --arg k "$f" --rawfile v "$f" '{($k):$v}'; done | jq -s add)
+    ONE_SUBJECT=network one deploy --name <app> --files "$files"             # your worktree, not committed (text files)
+
+It compiles first and refuses with the compile error, keeping the version that runs. It reaches this network's servers
+only: every other network takes the app at its next server release (`release`). Put back with the first form, from
+`main` (a clean worktree of it), which replaces the worktree's copy. Don't leave a try deployed.
+
+`ONE_SERVER=<machine's name, or the server's key>` before any command (or in the environment of the `one mcp` an
+agent's MCP entry runs) has an app's tool run on that server, which only that server runs, where otherwise the
+narrowest server that's up takes it, and the Linux ones always win. One it doesn't run (no such machine, or the app
+isn't run there for you) says which machines do; one it can't reach says why, fast. It's an ordinary call from there
+on, so what needs another server's lease asks for it from there. One Core's own tools (`builds`, `deploy`…) ignore it.
+
+    ONE_SERVER=surface one remote-shell run --command "ver"
+
+A Windows device has Remote Shell: its commands run in the logged-in session where the server runs, and it copies
+files, so a program built for it (`tooling/cached-build … --target x86_64-pc-windows-msvc`) is `one remote-shell
+upload`ed and run there with one call each, which wait and give its exit and output: no ssh, scheduled task or polling.
+
 ## You may not, without the owner saying so
 
 - Delete or rewrite anything stored: blobs, databases, Recently Deleted, backups.
