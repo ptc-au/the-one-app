@@ -403,8 +403,9 @@ pub struct Client {
     reach: Mutex<Reach>,
     notifications: broadcast::Sender<(String, Value)>,
     /// What every request says of who it's from and for, where the environment says: `ONE_LINK` is a sharing link,
-    /// whose holder asks, `ONE_AS` names a user to act as, which only a server of a network being built allows, and
-    /// `ONE_SUBJECT` names the group it's for (`groups/family`), or `network`.
+    /// whose holder asks, `ONE_AS` names a user to act as, which only a server of a network being built allows,
+    /// `ONE_SUBJECT` names the group it's for (`groups/family`), or `network`, and `ONE_SERVER` the server, by its
+    /// machine's name or its key, that runs each app's tool it calls, which only that server runs (`rpc::PINS`).
     says: Vec<(&'static str, String)>,
     /// Whether this client is to hear what changes, so its servers are to tell it.
     watching: AtomicBool,
@@ -491,7 +492,7 @@ impl Client {
             },
         };
         let link = Link::run(&key, network, who).await?;
-        let says = [("as", "ONE_AS"), ("link", "ONE_LINK"), ("subject", "ONE_SUBJECT")];
+        let says = [("as", "ONE_AS"), ("link", "ONE_LINK"), ("subject", "ONE_SUBJECT"), ("server", "ONE_SERVER")];
         let says = says.into_iter().filter_map(|(says, variable)| Some((says, env::var(variable).ok()?))).collect();
         let notifications = broadcast::channel(16).0;
         let endpoint = link.endpoint.clone();

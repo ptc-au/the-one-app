@@ -20,13 +20,14 @@ defmodule OneCore.Apps.Calls do
   `{:ok, answer}`, or `{:error, why}` with what the caller is told. A call another server ran instead gives
   `{:forwarded, result}`, that server's result. `forwarded` says another server passed this call on to this one,
   and `:forwarding_loop` that this one would pass it on in turn. `caller` is the app that called it, if one did
-  (`OneCore.Call.tool/5`).
+  (`OneCore.Call.tool/5`). `server`, a machine's name or a server's key, is the one the person asked to run it, as
+  `ONE_SERVER` has `one` ask (`_meta.server`): it's run there, if it's one of those that run the app (`pinned/5`).
   """
-  def call(name, tool, inputs, principal, forwarded \\ false, caller \\ nil) do
+  def call(name, tool, inputs, principal, forwarded \\ false, caller \\ nil, server \\ nil) do
     principal = principal(principal)
 
     State.run(fn ->
-      case run(name, tool, inputs, principal, forwarded, caller) do
+      case run(name, tool, inputs, principal, forwarded, caller, server) do
         {:ran, ended} ->
           ended
 
@@ -42,7 +43,7 @@ defmodule OneCore.Apps.Calls do
 
   # `{:ran, ended}` where the app and the tool are there, `{:error, why}` where they aren't, and what `call/5`
   # gives where another server runs it.
-  defp run(name, tool, inputs, {_actor, subject} = principal, forwarded, caller) do
+  defp run(name, tool, inputs, {_actor, subject} = principal, forwarded, caller, server) do
     Apps.run(Apps.chain(subject), name, fn at, versions ->
       version = versions[name]
 
@@ -65,7 +66,9 @@ defmodule OneCore.Apps.Calls do
             {:ran, refuse(about, principal, -32000, why)}
           else
             try do
-              call = %{called(at, name, versions, ask, principal, forwarded) | caller: caller, state: State.id()}
+              # What a tool asked of another's, an app calling an app, runs where it's asked, not where a person said.
+              pin = if caller == nil and forwarded == false, do: server
+              call = %{called(at, name, versions, ask, principal, forwarded, pin) | caller: caller, state: State.id()}
               result = tool(found, about, principal, Map.values(versions), &invoked(versions, name, {:tool, tool, &1}, call))
               owners = Enum.uniq([at | Apps.chain(subject)])
 
@@ -554,11 +557,14 @@ defmodule OneCore.Apps.Calls do
   # those answers, this one runs it, as it may. One whose app waits here for this server's update, only described
   # (`OneCore.Apps.Store.loaded/2`), runs where it's loaded: passed on to this one, it says it would pass it on, so
   # whoever passed it asks the next.
-  defp called(at, name, versions, ask, {_actor, subject} = principal, forwarded) do
+  defp called(at, name, versions, ask, {_actor, subject} = principal, forwarded, pin \\ nil) do
     call = new_call(at, name, versions, ask, principal, forwarded)
     {trusted, whose} = {versions[name].trusted, whose(at, versions[name], subject)}
 
     cond do
+      pin != nil ->
+        pinned(call, ask, principal, Apps.servers(at, trusted, whose), pin)
+
       not Apps.runs?(at, trusted, whose) or Version.runs(versions[name]) == :elsewhere ->
         servers = Apps.servers(at, trusted, whose)
         if servers == [] and not trusted, do: raise(Apps.unwalled(name, whose))
@@ -570,6 +576,24 @@ defmodule OneCore.Apps.Calls do
       true ->
         Call.forward(call, Enum.take_while(Apps.servers(at, trusted, whose), &(&1 != Server.key())))
         call
+    end
+  end
+
+  # A call run by the server the person named, `pin`, by its machine's name (whatever its case) or its key, where it's
+  # one of those that run the app for whose data it keeps (`Apps.servers/3`): this one, or the one it's passed on to,
+  # as a call is that this server doesn't run, which then runs it at once, so what it needs of other servers is as
+  # asked of them from there. Not narrowest-first: that's what a person who names one doesn't want. A server that
+  # doesn't run it for them is none that can be named, so naming one reaches nothing a call wouldn't.
+  defp pinned(call, ask, principal, servers, pin) do
+    named = &String.downcase(OneCore.Servers.name(&1) || "")
+
+    case Enum.find(servers, &(&1 == pin or named.(&1) == String.downcase(pin))) do
+      nil ->
+        raise "No server called #{pin} runs #{call.app} for #{call.installed}. " <>
+                if(servers == [], do: "None does.", else: "They're #{Enum.map_join(servers, ", ", &(OneCore.Servers.name(&1) || &1))}.")
+
+      server ->
+        if server == Server.key(), do: call, else: Call.run_on(ask, principal, server)
     end
   end
 

@@ -439,7 +439,12 @@ defmodule OneCore.Mcp do
     with {:ok, principal, params} <- whose(name, params, principal, forwarded),
          {:ok, caller} <- caller(name, meta(params), principal, from) do
       {_actor, subject} = principal
-      request = %{mode: mode(params), tools: fn -> scripted(principal) end, call: called(from, principal, forwarded)}
+      request = %{
+        mode: mode(params),
+        tools: fn -> scripted(principal) end,
+        call: called(from, principal, forwarded),
+        server: meta(params)["server"]
+      }
 
       found = tool(name, subject)
 
@@ -995,7 +1000,7 @@ defmodule OneCore.Mcp do
   defp call(name, inputs, principal, forwarded, caller, request) do
     with :none <- Tools.call(name, inputs, principal, forwarded, request),
          [app, tool] <- String.split(name, "_", parts: 2),
-         {:ok, result} <- Calls.call(app, tool, inputs, principal, forwarded, caller) do
+         {:ok, result} <- Calls.call(app, tool, inputs, principal, forwarded, caller, request[:server]) do
       {:ok, result}
     else
       [_] -> {:error, "#{name} isn't a tool. tools/list says what there is."}

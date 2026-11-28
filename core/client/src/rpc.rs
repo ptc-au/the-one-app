@@ -138,6 +138,10 @@ const HEDGE: Duration = Duration::from_secs(3);
 /// speaks, so a server from before refuses it rather than run it again.
 const KEYS: u64 = 2;
 
+/// The protocol from which servers run a tool on the server a request names (`_meta.server`), which alone a request
+/// that names one says it speaks, so a server from before refuses it rather than run it wherever it likes.
+const PINS: u64 = 5;
+
 /// Has `request`, a write, say an idempotency key, as Stripe's API and the IETF's `Idempotency-Key` have one, unless it
 /// says one already: the time it's made, which says when it's past its day, and 128 random bits. Gives it, and the same
 /// request as it's asked again of another server, which says so and speaks only the protocol that keeps to keys.
@@ -151,8 +155,15 @@ fn idempotent(request: &mut Value) -> (String, Value) {
     let key = meta["idempotencyKey"].as_str().expect("it was made one").to_owned();
     let mut again = request.clone();
     again["params"]["_meta"]["resent"] = json!(true);
-    again["params"]["_meta"]["protocol"] = json!({"oldest": KEYS, "newest": KEYS});
+    // The one protocol that keeps to keys, or the one that keeps to the server it names where it names one.
+    let only = meta_oldest(&again).max(KEYS);
+    again["params"]["_meta"]["protocol"] = json!({"oldest": only, "newest": only});
     (key, again)
+}
+
+/// The oldest protocol `request` says it speaks.
+fn meta_oldest(request: &Value) -> u64 {
+    request["params"]["_meta"]["protocol"]["oldest"].as_u64().unwrap_or(1)
 }
 
 /// What a server answered a write it found was done already, which it kept encrypted to this device: the answer it
@@ -431,6 +442,9 @@ impl Client {
             if request["params"]["_meta"][says].is_null() {
                 request["params"]["_meta"][says] = json!(value);
             }
+        }
+        if request["method"] == "tools/call" && request["params"]["_meta"]["server"].is_string() {
+            request["params"]["_meta"]["protocol"] = json!({"oldest": PINS, "newest": PROTOCOL["newest"]});
         }
     }
 
