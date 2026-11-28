@@ -1,0 +1,9 @@
+[
+  "/sign-in*",
+  "/.well-known/*",
+  "/download*",
+  "/privacy*",
+  "/unsupported",
+  "/vault/start",
+  "/vault/callback"
+]

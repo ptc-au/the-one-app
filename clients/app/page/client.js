@@ -11,7 +11,7 @@
 import { address, asksToReload, invoke, listen, pathOf, sandbox } from "./host.js"
 import { appStore, bySubject, icons, launcher, list, listed, names, needs, settings } from "./apps.js"
 import { post } from "./bridge.js"
-import { opens } from "./path.js"
+import { linkOf, opens } from "./path.js"
 import { chosen, dress, heardTheme, titled } from "./chrome.js"
 import { draw } from "./draw.js"
 import { gestures } from "./gestures.js"
@@ -374,6 +374,17 @@ export function opened(view) {
 /// here.
 /** @param {string} link @param {string} [subject] @param {boolean} [behind] @param {Rect} [from] */
 export function go(link, subject, behind, from) {
+  // A link to an address of the network (`/my-week/week/2026-11-23?x=1`, as its web client is at it) opens the place its tools
+  // say that is (`linkOf`), once they're listed: the app it names, or the Home Screen where that is none (`/`, or a
+  // part with no app of this person's).
+  if (link.startsWith("/")) {
+    const at = new URL(link, "https://address.invalid")
+    invoke("request", { view: "client", method: "tools/list", params: {} }).then((listed) => {
+      const to = linkOf(at.pathname, at.search, /** @type {{ tools: import("./path.js").Tool[] }} */ (listed).tools)
+      if (to && bySubject.get("")?.first.has(to.split(/[#/]/, 1)[0])) go(to, subject, behind, from)
+    })
+    return true
+  }
   // A group's apps aren't in this user's own list (`files`), so check that group's list where it's been listed,
   // or list it first when the link names only an app (as App Store's Open does) rather than a page.
   const scope = bySubject.get(subject ?? "")

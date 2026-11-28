@@ -695,8 +695,9 @@ const commands = {
   /// with its address not answering it's still opening, and asks again by itself (`tryAgain`).
   /// Where the address it was opened at is, an app's screen (`/my-week/week/2026-11-23`, as `pathOf` makes it), is
   /// opened once it's signed in, as a link to it (`my-week#week&start=2026-11-23`) by the tools it lists, kept in
-  /// this tab while its person signs in (`OPEN`). A request's link in Vault still leads to `/?open=<one: link>`, as
-  /// a phone's app follows it there (clients/app/src/mobile.rs), until phones read a path.
+  /// this tab while its person signs in (`OPEN`), as a phone's app opens a link of the network's (`go` in
+  /// clients/app/page/client.js). A request's link in Vault leads to `/?open=<one: link>` first (`apps/vault/edge/worker.ts`),
+  /// which a phone's app follows too (clients/app/src/mobile.rs).
   async start() {
     const asked = opening
     if (!(await drawable)) {

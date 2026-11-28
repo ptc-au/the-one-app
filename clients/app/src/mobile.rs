@@ -22,7 +22,8 @@ pub(crate) const APP_MAY_LOAD: &str = "default-src 'none'; script-src 'self' 'un
 /// does, and brings the window forward. The link the app was started with is the page's to ask for (`start`). A
 /// computer's program that isn't a developer's build takes the device's `one:` links: Linux and Windows have a
 /// program say so itself (a Mac's and an iPhone's say so in their bundles, and Android's in its manifest). A phone
-/// takes some of its network's own links too, its app links (`APP_LINKS` in `apps/sign-in/edge/wrangler.jsonc`).
+/// takes its network's own links too, its app links, all but those the browser keeps
+/// (`apps/sign-in/edge/links/browser-paths.json`).
 #[cfg(mobile)]
 pub(crate) fn links(app: &tauri::App) -> tauri::Result<()> {
     use tauri_plugin_deep_link::DeepLinkExt;
@@ -45,23 +46,26 @@ pub(crate) fn network_links(context: &mut tauri::Context) {
     }
 }
 
-/// Opens what `url` links to: a `one:` link says so itself, and one of the network's own pages leads there, as the
-/// network's edge sends it on to the web client's link to an app's place (`/?open=<one: link>`), as a request's link
-/// in Vault does (`apps/vault/edge/worker.ts`).
+/// Opens what `url` links to: a `one:` link says so itself, and one of the network's own addresses opens as its web
+/// client opens it, at its path (`go` in client.js). The network's edge sends some on first (a request's link in Vault
+/// leads to `/?open=<one: link>`, `apps/vault/edge/worker.ts`), which is asked where it leads, and an address that
+/// can't be asked is opened as it is.
 #[cfg(mobile)]
 pub(crate) fn open_link(url: String) {
     if let Some(opens) = link(&url) {
         return app().shell.emit("open", json!(opens));
     }
     spawn(async move {
-        let led = async { anyhow::Ok(::client::web()?.get(&url).send().await?.url().clone()) };
-        match led.await {
-            Ok(to) => match to.query_pairs().find(|(name, _)| name == "open") {
-                Some((_, opens)) => app().shell.emit("open", json!(opens)),
-                None => eprintln!("{url} leads to no app's place, but {to}"),
-            },
-            Err(error) => eprintln!("couldn't learn where {url} leads: {error:#}"),
-        }
+        let Ok(address) = Url::parse(&url) else { return eprintln!("{url} is no link") };
+        let to = match ::client::web().map(|web| web.head(&url)) {
+            Ok(head) => head.send().await.map(|answer| answer.url().clone()).unwrap_or(address),
+            Err(_) => address,
+        };
+        let opens = match to.query_pairs().find(|(name, _)| name == "open") {
+            Some((_, opens)) => opens.into_owned(),
+            None => to.query().map_or_else(|| to.path().to_owned(), |query| format!("{}?{query}", to.path())),
+        };
+        app().shell.emit("open", json!(opens));
     });
 }
 

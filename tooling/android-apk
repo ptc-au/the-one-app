@@ -10,7 +10,7 @@
 #   push messages it gets, and it's named to the network's edge as its own (`android_package`, which `tooling/installers`
 #   sets), whose assetlinks let it use the network's passkeys and open its links;
 # - its app links (the deep-link plugin's `mobile` entries with `appLink`), as Tauri's build puts them in the manifest:
-#   a Vault request's link opens in the app;
+#   every link of the network opens in the app (`Links` hands those that finish in the browser to it);
 # - its name (`productName`), which takes the One App's place in its strings, and its icon (`icons/icon.png`, square,
 #   filling its square as its own background), which `cargo tauri icon` makes Android's launcher icons of, on its own
 #   colour; a network that names neither keeps the One App's.
@@ -76,11 +76,13 @@ def data(attribute, values):
 links = "".join(
     '<intent-filter android:autoVerify="true"><action android:name="android.intent.action.VIEW"/>'
     '<category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/>'
-    + data("scheme", link.get("scheme", ["https"])) + data("host", [link["host"]]) + data("pathPrefix", link.get("pathPrefix", []))
+    + data("scheme", link.get("scheme", ["https"])) + data("host", [link["host"]])
     + "</intent-filter>"
     for link in config.get("plugins", {}).get("deep-link", {}).get("mobile", []) if link.get("appLink") and link.get("host")
 )
-main = manifest.index('android:name="app.theone.client.MainActivity"')
+# An activity with nothing in it is one tag, as apktool writes it.
+manifest = re.sub(r'(<activity [^>]*android:name="app\.theone\.client\.Links"[^>]*?)\s*/>', r"\1></activity>", manifest)
+main = manifest.index('android:name="app.theone.client.Links"')
 end = manifest.index("</activity>", main)
 manifest = manifest[:end] + links + manifest[end:]
 with open(f"{decoded}/AndroidManifest.xml", "w") as file:
