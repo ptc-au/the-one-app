@@ -103,7 +103,11 @@ defmodule Mix.Tasks.Network do
 
     with {:ok, paths} <- Folder.files(folder) do
       files = Map.new(paths, &{&1, File.read!(Path.join(folder, &1))})
-      files = if sums = files["server/checksums.json"], do: %{files | "server/checksums.json" => built_here(sums)}, else: files
+
+      files =
+        if sums = files["server/checksums.json"],
+          do: %{files | "server/checksums.json" => built_here(sums)},
+          else: files
 
       case Deploy.deploy("network", name, files, nil, true, fn _version -> false end) do
         {:ok, _number, _warnings} -> Logger.info("#{name} is deployed for the network")
@@ -131,6 +135,12 @@ defmodule Mix.Tasks.Network do
     Application.put_env(:one_core, :name, options[:name])
     Application.put_env(:one_core, :ui, Path.join(@root, "core/ui/dist"))
     Mix.Task.run("app.config")
+
+    # Where a request to an outside service goes instead, in a network that runs its emulators (`tooling/emulate`).
+    if file = System.get_env("ONE_OUTSIDE") do
+      %{"rewrite" => rewrite} = file |> File.read!() |> JSON.decode!()
+      Req.default_options(plugins: [&Network.Outside.attach(&1, rewrite)])
+    end
 
     case Application.ensure_all_started(:one_core) do
       {:ok, _started} ->
@@ -199,5 +209,28 @@ defmodule Mix.Tasks.Network do
 
     Mix.shell().info("A server is running in #{folder}: #{Server.key()}. Its client: ONE_HOME=#{client}")
     System.no_halt(true)
+  end
+end
+
+defmodule Network.Outside do
+  @moduledoc """
+  A Req plugin that sends a request to an outside service's address (`https://gmail.googleapis.com/`) to its
+  emulator's (`http://127.0.0.1:4001/`) instead, as `tooling/emulate/start.ts` says in the network's `outside.json`:
+  the address that starts the request's URL for longest is the one. It's the one place a request leaves, whichever app
+  makes it (`OneCore.Call.fetch`, `Vault.Fetch`), and comes after any check of where an app may send one.
+  """
+  def attach(request, rewrite) do
+    Req.Request.prepend_request_steps(request, outside: &send_to(&1, rewrite))
+  end
+
+  defp send_to(request, rewrite) do
+    url = to_string(request.url)
+
+    case rewrite
+         |> Enum.filter(fn {from, _to} -> String.starts_with?(url, from) end)
+         |> Enum.max_by(fn {from, _} -> byte_size(from) end, fn -> nil end) do
+      {from, to} -> %{request | url: URI.parse(to <> String.replace_prefix(url, from, ""))}
+      nil -> request
+    end
   end
 end

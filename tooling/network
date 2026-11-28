@@ -6,15 +6,15 @@
 #     tooling/network stop <folder>
 #     tooling/network restart <folder> [the same flags]
 #     tooling/network pages <folder>
+#     tooling/network google <folder>
+#     tooling/network allow <folder> <item> <app>
 #
-# `pages` builds again, in the running network's edge, the pages it serves: the web client's, and the sign-in page and
-# every other app's of its own (`core/edge/edge.js`), where they're built as it starts and a change to one took a
-# start again.
+# `google` installs the Google apps in a running network, signs `owner`, `alice` and `bob` in to the emulated Google
+# its apps reach (`tooling/emulate`: Google, GitHub and AI models are emulators here, so a request to one leaves for
+# it, with no change to an app), and sets up its Chat app, which Board Google Chat Sync maps a channel to.
 #
-# `start` runs it in the background, as `pg_ctl start -w` does: it returns once the network answers, with a line
-# `READY <address>` and how to use it, or at once with the reason of the first thing that failed and exit status 1.
-# What runs in the background says what it does in `<folder>/network.log`. Started where it's running already, it
-# says `READY` again. `stop` ends all of it and returns once it has, and clears what a kill left behind.
+# `allow` switches a Vault item of the user ONE_AS names (`owner`) on for an app, which the Vault leaves to a person's own
+# screen (an agent asks with `vault_request`, and the person answers on their device): here, as their signed-in browser.
 #
 # It needs what `mise install` and `rustup` install, and on Linux WebKitGTK (`libwebkit2gtk-4.1-dev`), which the
 # app's window is built on.
@@ -50,23 +50,24 @@ set -euo pipefail
 set -m # What's started is a job with a process group of its own, so all of it is stopped at once.
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-usage="tooling/network [start|stop|restart|pages] <folder> [--standby] [--owner <name>] [--live-edge]"
+usage="tooling/network [start|stop|restart|pages|google|allow] <folder> [<item> <app>] [--standby] [--owner <name>] [--live-edge]"
 action=
-case ${1-} in start | stop | restart | pages) action=$1 && shift ;; esac
+case ${1-} in start | stop | restart | pages | google | allow) action=$1 && shift ;; esac
 original=("$@")
-folder= standby= owner= live=()
+positional=() standby= owner= live=()
 while (($#)); do
   case $1 in
     --standby) standby=yes ;;
     --owner) owner=${2-} && shift ;;
     --live-edge) live=(--live) ;;
     -*) echo "$usage" >&2 && exit 1 ;;
-    *) folder=$1 ;;
+    *) positional+=("$1") ;;
   esac
   shift
 done
+folder=${positional[0]-} named=${positional[1]-} third=${positional[2]-}
 # People sign in at an address, and a standby is let in by a client, which there is someone's signed-in device.
-[[ -n $folder && (-z $owner || -z $standby) ]] || { echo "$usage" >&2 && exit 1; }
+[[ -n $folder && ${#positional[@]} -le 3 && (-z $owner || -z $standby) ]] || { echo "$usage" >&2 && exit 1; }
 mkdir -p "$folder"
 folder=$(cd "$folder" && pwd)
 # What a `pg_ctl`-like command runs here is the foreground form, in the background, so it's the one thing there is.
@@ -118,6 +119,15 @@ case $action in
     gateway=$(grep -o 'gateway=[0-9]*' "$folder/edge.env" | cut -d= -f2)
     cd "$root/core/edge" && bun edge.js pages --port "$gateway" && echo "The pages of $folder's edge are built again." && exit 0
     exit 1 ;;
+  google)
+    # The network's emulated Google (`tooling/emulate`): its apps installed, its people signed in, its Chat app set up.
+    running || { echo "No network is running in $folder." >&2 && exit 1; }
+    command -v bun >/dev/null || exec mise exec -C "$root" -- "$0" "${original[@]}"
+    cd "$root/tooling/emulate" && exec bun setup.ts "$folder" "$root/target/debug/one" ;;
+  allow)
+    running || { echo "No network is running in $folder." >&2 && exit 1; }
+    command -v bun >/dev/null || exec mise exec -C "$root" -- "$0" "${original[@]}"
+    cd "$root/tooling/emulate" && exec bun setup.ts "$folder" "$root/target/debug/one" allow "${ONE_AS:-owner}" "$named" "$third" ;;
   stop) stop && exit 0 ;;
   start) start && exit 0 || exit 1 ;;
   restart) stop && start && exit 0 || exit 1 ;;
@@ -179,6 +189,7 @@ free_port() { bun -e 'const server = Bun.serve({ port: 0, fetch: () => new Respo
 random() { od -An -tx1 -N"$1" /dev/urandom | tr -d ' \n'; }
 
 step "installs the edge's packages" "$root/core/edge" bun install --frozen-lockfile
+step "installs the emulators' packages" "$root/tooling/emulate" bun install --frozen-lockfile
 # Each app's edge function's packages too, in its own folder, which `bun edge.js dev` copies with them: the ones
 # `tooling/copy-build` copied from a worktree beside this one may be another commit's.
 for edge in "$root"/apps/*/edge/; do step "installs the packages of ${edge#"$root/"}" "$edge" bun install --frozen-lockfile; done
@@ -239,6 +250,12 @@ bucket=$(cat "$store/address")
   --inspector-port "$(free_port)" --persist-to "$folder/edge") >"$folder/edge.log" 2>&1 &
 started+=($!) names+=(edge)
 edge=$!
+# The outside services its apps reach (Google, GitHub, AI models) are emulators here, started beside the edge, which
+# its server sends their requests to (`outside.json`, `tooling/emulate`).
+rm -f "$folder/outside.json"
+(cd "$root/tooling/emulate" && exec bun start.ts "$folder" "$gateway") >"$folder/emulate.log" 2>&1 &
+started+=($!) names+=(emulate)
+emulate=$!
 # A passkey is for a name, which on one machine is `localhost`.
 at_address=(--address "http://localhost:$gateway" --first "$first")
 
@@ -258,11 +275,13 @@ wait_for "The code reloader is running" "$folder/reloader.log" || { cat "$folder
 say "the code reloader is running"
 answers "$edge" "http://localhost:$gateway/ping" "$folder/edge.log"
 say "the edge answers"
+grep -q -m1 "^READY " <("$tail" -F --pid="$emulate" -n +1 "$folder/emulate.log") || { cat "$folder/emulate.log" >&2 && exit 1; }
+say "the emulators are running"
 
 # Starts a server, and returns once it's running. One that isn't one of the network's yet says how to let it in,
 # which is then done as it says, and it's started again.
 start() {
-  (cd "$root/core/server" && ONE_PROGRAM=$one exec elixir --sname "$(node_name "$1")" --cookie "$(cat "$folder/cookie")" -S \
+  (cd "$root/core/server" && ONE_PROGRAM=$one ONE_OUTSIDE=$folder/outside.json exec elixir --sname "$(node_name "$1")" --cookie "$(cat "$folder/cookie")" -S \
     mix network "$folder" "$1" --name "$1" --reloader "$(node_name reloader)" "${as[@]}" "${at_address[@]}") \
     >"$folder/$1.log" 2>&1 &
   started+=($!) names+=("$1")

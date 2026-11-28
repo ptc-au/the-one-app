@@ -6,6 +6,7 @@ description: Use to run a whole network of your own on this machine, to try a ch
     tooling/network start <folder> [--standby] [--owner <name>] [--live-edge]
     tooling/network stop <folder>
     tooling/network restart <folder> [the same flags]
+    tooling/network pages|google|allow <folder> ...
 
 Its header says what each flag does. `start` returns once the network answers, printing `READY <address>` and how to
 use it, or at once with why it failed and exit status 1; it prints how long each part took, and `network.log` in
@@ -123,6 +124,46 @@ app is faulted the same way, by its own PID.
   network change does, with iptables `DROP` on `lo` for its port both ways. A new `GET /relay` in `edge.log` is it
   connecting again: within seconds of a reset, and of a silent drop once its pings go unanswered.
 
+## Outside services
+
+A network's apps reach Google, GitHub and AI models, which a local network can't sign in to. They're emulators here
+(emulate, https://emulate.dev, and `tooling/emulate/google-chat.ts` for what it has none of), started by
+`tooling/network` and told in `<folder>/outside.json`: its `rewrite` maps the address an app calls
+(`https://gmail.googleapis.com/`) to its emulator's, which the server sends the request to as every one of them
+leaves (`Network.Outside`, a Req plugin in `tooling/network.ex`, so no app changes), and its `emulators` says where each
+is. Their state starts empty each time the network starts.
+
+| Emulated | What answers |
+|---|---|
+| Google sign-in, Gmail, Calendar, Drive | emulate's `google`; a Calendar event can't be changed (`update_event`), only made, read and deleted |
+| Google Chat, Workspace Events, the Pub/Sub push, a Chat app's service account token | `google-chat.ts`: a space, `spaces/AAAAteam`; a subscription lasts 4 hours; a message over 4,096 characters is refused |
+| ai-gateway's `https://api.openai.com/v1` and `api.anthropic.com` | emulate's `ai`, which echoes the last message unless a rule says otherwise (`POST <ai>/_ai/rules`) |
+| GitHub (`https://api.github.com/`) | emulate's `github` |
+| Docs, Sheets, Slides | nothing: they reach the real Google, and are refused |
+
+    tooling/network google <folder>
+
+installs the Google apps, signs `owner`, `alice` and `bob` in to `owner@example.com`, `alice@example.com` and
+`bob@example.com` (as a browser does, which picks the account on emulate's page), and sets the Chat app up, so
+`board-google-chat map --space spaces/AAAAteam --channel <channel>` mirrors a Board channel. Run it again after a start.
+An AI endpoint is a Vault item (`url` `https://api.openai.com/v1`, `api_key` anything, site `api.openai.com`), which
+only a person's screen switches on for an app: `tooling/network allow <folder> <item> ai-gateway` is that, as the
+signed-in browser.
+
+The Chat emulator is told what to do over HTTP, at `jq -r '.emulators["google-chat"]' <folder>/outside.json`:
+
+    POST /_chat/messages  {"space": "spaces/AAAAteam", "text": "..."}   a person writes: its watchers get the push
+    POST /_chat/fault     {"down": true, "status": 503}                  every Chat and Workspace Events call fails
+    POST /_chat/fault     {"ttl": 20}                                    subscriptions made or renewed now last 20 s
+    POST /_chat/expire    {}                                             ends every subscription (a lapsed one)
+    POST /_chat/forget    {}                                             forgets them, so a renewal answers 404
+    GET  /_chat/state                                                    spaces, messages, subscriptions, pushes sent
+
+Checked this way: Chat down and Board's outbox retrying once it's back; a message over 4,096 characters sent as two;
+a lapsed subscription made again by `google-chat-app renew_subscriptions`, with what was said while it lapsed lost; a
+person's message in Chat on the board. A browser opening a sign-in link goes to the real accounts.google.com: send
+it to emulate's as `outside.json` says (`tooling/emulate/setup.ts`'s `signIn` is that, with no browser).
+
 ## Logs and stopping
 
 Everything is in the folder: `server.log`, `reloader.log`, `edge.log` (and `standby.log` with that flag), the servers'
@@ -146,5 +187,6 @@ ports, so a server installed with `one serve on` there reconnects by itself.
   (`tooling/network` does it itself).
 - Restarting the network to try a change to an app, rather than deploying it into the running one.
 - Starting the app where there's no desktop without `dbus-run-session` (see `qa`'s Screens).
+- Writing a fake Google, or Chat, or Pub/Sub, to try an app against: they're emulated here (Outside services).
 - Setting `CARGO_TARGET_DIR`: `tooling/network` runs `target/debug/one` from the repo, and worktrees sharing one run
   each other's builds.

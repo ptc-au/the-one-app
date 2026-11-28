@@ -1,0 +1,8 @@
+{
+  "name": "emulate-network",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "emulate": "0.15.0"
+  }
+}
