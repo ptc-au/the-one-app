@@ -8,7 +8,7 @@
 # 12 minutes, Rust built from nothing).
 # `tooling/network` and `mix compile` (`core/server/mix.exs`) run it in a worktree with no `target/`; run it yourself
 # before a first `cargo build`. Of the worktrees beside it, one that builds from the same Cargo manifests is copied
-# first, as only its own crates differ, and then the one that built last.
+# first, as only its own crates differ, and of those the one whose commit is nearest, then the one that built last.
 #
 # The build of Android's app comes with it, when the worktree it's copied from built one: Cargo's builds for Android's
 # targets are in `target/`, and Gradle's (`gen/android/.gradle`, `build`, `app/build`, `buildSrc/build`) and the project
@@ -34,8 +34,13 @@ head=$(git rev-parse HEAD)
 git worktree list --porcelain | sed -n 's/^worktree //p' | while read -r there; do
   [[ $there != "$here" ]] && built=$(stat -c %Y "$there"/$marker 2>/dev/null) || continue
   same=0 && git -C "$there" diff --quiet "$head" -- Cargo.lock ':(glob)**/Cargo.toml' && same=1
-  echo "$same $built $there"
-done | sort -k1,1nr -k2,2nr | cut -d' ' -f3- | while read -r there; do
+  # How many commits Cargo and Mix build again here: those between the two checkouts, and those since the build was
+  # made, which a checkout that was moved without building again (a release's) has more of than its checkout says. A
+  # build of a commit weeks away took four minutes to catch up (28 Nov), one of a commit beside it, seconds.
+  apart=$(git rev-list --count "$head...$(git -C "$there" rev-parse HEAD)" 2>/dev/null) || continue
+  since=$(git rev-list --count --after="$built" "$head")
+  echo "$same $((apart > since ? apart : since)) $built $there"
+done | sort -k1,1nr -k2,2n -k3,3nr | cut -d' ' -f4- | while read -r there; do
   # Cargo holds this lock while it builds there, and a copy taken meanwhile could be half of a build.
   lock=$there/target/debug/.cargo-build-lock
   [[ -e $lock ]] || continue
@@ -50,9 +55,17 @@ done | sort -k1,1nr -k2,2nr | cut -d' ' -f3- | while read -r there; do
       fi
     done || true)
   # shellcheck disable=SC2086 # one folder per word
-  if flock -n -s "$lock" sh -c 'from=$1 && shift && for folder; do
-       mkdir -p "$(dirname "$folder")" && cp -a --reflink=always "$from/$folder" "$folder" || exit 1
-     done' sh "$there" $folders; then
+  # A folder is made with copy-on-write on (`chattr -C`, which only a folder with nothing in it takes), where a T3
+  # worktree has it off for what's made in it, and a file with it off can't be cloned: every build in a T3 worktree
+  # failed here with "Invalid argument", and a new worktree built from nothing or from a release's, weeks behind.
+  if flock -n -s "$lock" sh -c 'from=$1 && shift && mkdir -p target && chattr -C target 2>/dev/null
+     for folder; do
+       if [ -d "$from/$folder" ]; then
+         mkdir -p "$folder" && { chattr -C "$folder" 2>/dev/null || true; } && cp -a --reflink=always "$from/$folder/." "$folder/" || exit 1
+       else
+         mkdir -p "$(dirname "$folder")" && cp -a --reflink=always "$from/$folder" "$folder" || exit 1
+       fi
+     done' sh "$there" $folders 2>/dev/null; then
     changed=$( { differs "$here"; git -C "$there" diff --no-renames --name-only -z "$(git rev-parse HEAD)"; } | tr '\0' '\n' | sort -u)
     git ls-files | grep -vxF -e "$changed" | while read -r file; do touch -h -r "$there/$file" "$file"; done
     [[ -z $changed ]] || echo "$changed" | xargs -d '\n' touch -c --
@@ -65,6 +78,11 @@ done | sort -k1,1nr -k2,2nr | cut -d' ' -f3- | while read -r there; do
     echo "Copied the build of $there"
     exit 0
   fi
+  echo "Not copied from $there: its files can't be cloned, as a worktree's are whose folders have copy-on-write off." >&2
   # shellcheck disable=SC2086
   for folder in $folders; do rm -rf "./$folder"; done
+done
+# Nothing to copy from: the build starts from nothing, in folders that can be cloned from by the next worktree.
+[[ -e target/debug ]] || for folder in target core/server/_build core/server/deps; do
+  mkdir -p "$folder" && { chattr -C "$folder" 2>/dev/null || true; }
 done
