@@ -30,7 +30,12 @@ defmodule Sandbox do
 
   - `read`: paths it may read, each where it is on this machine. It can read nothing else of the machine's files
     but its system libraries, and write only a folder of its own, which `TMPDIR` names and which goes when it stops.
-  - `write`, if it's given: paths it may also write, each where it is on this machine.
+  - `write`, if it's given: paths it may also write, each where it is on this machine. A unix socket in one (or in
+    its own folder) is how it talks to this server: the wall gives it no network, and the sockets of these folders
+    are what it reaches (the relay, `relay/0`, joins them to the ports a program speaks).
+  - `ports`, if it's given: ports of its own loopback it may listen on and connect to, as a program joined to those
+    sockets does. Linux and Windows give it a loopback of its own already; a Mac has only this machine's, so the
+    profile names these.
   - `env`: its environment, by name. Nothing else of this server's is passed on.
   - `memory`: the most memory it may have, in bytes, where the machine can say so (Linux and Windows), or `nil` for
     no limit but the machine's.
@@ -40,10 +45,11 @@ defmodule Sandbox do
   """
   def start(program, arguments, %{read: read, env: env, memory: memory} = policy) do
     write = Map.get(policy, :write, [])
+    ports = Map.get(policy, :ports, [])
 
     case :os.type() do
       {:unix, :linux} -> linux(program, arguments, read, write, env, memory)
-      {:unix, :darwin} -> mac(program, arguments, read, write, env)
+      {:unix, :darwin} -> mac(program, arguments, read, write, ports, env)
       {:win32, _} -> windows(program, arguments, read, write, env, memory)
       other -> {:error, "This server's machine (#{inspect(other)}) has no sandbox for apps yet"}
     end
@@ -81,7 +87,7 @@ defmodule Sandbox do
 
   # Seatbelt reads its profile from the command line. Paths go into it as string literals, which a path can't break
   # out of: they're quoted, and a quote or backslash in one is refused.
-  defp mac(program, arguments, read, write, env) do
+  defp mac(program, arguments, read, write, ports, env) do
     folder = Path.join(System.tmp_dir!(), "one-sandbox-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower))
 
     if Enum.any?([folder | read ++ write], &String.contains?(&1, ["\"", "\\"])) do
@@ -90,6 +96,7 @@ defmodule Sandbox do
       File.mkdir_p!(folder)
       folder = real(folder)
       paths = &Enum.map_join(&1, " ", fn path -> ~s|(subpath "#{real(path)}")| end)
+      loopback = fn filter -> Enum.map_join(ports, " ", &~s|(#{filter} ip "localhost:#{&1}")|) end
 
       profile = """
       (version 1)
@@ -101,6 +108,9 @@ defmodule Sandbox do
       (allow file-read-metadata)
       (allow file-read* file-write* (subpath "#{folder}") #{paths.(write)})
       (allow file-write-data (literal "/dev/null"))
+      (allow network-bind network-inbound (local unix-socket #{paths.([folder | write])}))
+      (allow network-outbound (remote unix-socket #{paths.([folder | write])}))
+      #{if ports != [], do: "(allow network-bind network-inbound #{loopback.("local")})\n      (allow network-outbound #{loopback.("remote")})"}
       (allow sysctl-read)
       (allow signal (target self))
       """
@@ -129,20 +139,31 @@ defmodule Sandbox do
   This app's program on Windows, the wall, written out where the server keeps its own files the first time, by its
   SHA-256: its path.
   """
-  def wall do
-    built = OneCore.App.file(__MODULE__, "server/bin/wall/windows-x86_64")
-    wall = Path.join([OneCore.Server.home(), "sandbox", "wall-#{Base.encode16(:crypto.hash(:sha256, built), case: :lower)}.exe"])
+  def wall, do: written("wall", "windows-x86_64", ".exe")
 
-    if not File.exists?(wall) do
-      File.mkdir_p!(Path.dirname(wall))
-      File.write!(wall <> ".part", built)
-      File.rename!(wall <> ".part", wall)
+  @doc """
+  This app's relay for this kind of machine, written out the same way: its path, to be read by the program behind the
+  wall and run as `relay [--serve <socket>=<port>]... [--forward <port>=<socket>]... -- <program> [<argument>]...`
+  (`server/bin/relay/src/main.rs` says what each does). It's how a program that talks over a port, as Chrome does,
+  reaches this server with no network.
+  """
+  def relay, do: written("relay", OneCore.Builds.target(), "")
+
+  defp written(program, kind, extension) do
+    built = OneCore.App.file(__MODULE__, "server/bin/#{program}/#{kind}")
+    path = Path.join([OneCore.Server.home(), "sandbox", "#{program}-#{Base.encode16(:crypto.hash(:sha256, built), case: :lower)}#{extension}"])
+
+    if not File.exists?(path) do
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path <> ".part", built)
+      File.chmod!(path <> ".part", 0o755)
+      File.rename!(path <> ".part", path)
     end
 
     # An older build's goes. Windows doesn't remove one a running child still has: it goes with the next.
-    for old <- Path.wildcard(Path.join(Path.dirname(wall), "wall-*.exe")), old != wall, do: File.rm(old)
+    for old <- Path.wildcard(Path.join(Path.dirname(path), "#{program}-*#{extension}")), old != path, do: File.rm(old)
 
-    wall
+    path
   end
 
   # Each of this server's environment variables, unset.
