@@ -30,7 +30,7 @@ defmodule RemoteShell do
             command: %{
               type: "string",
               description:
-                ~s(the command line, run by sh -c (cmd.exe /c on Windows), like "df -h" or "cd src && git status"; it reads no input)
+                ~s|the command line, run by sh -c (cmd.exe /c on Windows), like "df -h" or "cd src && git status"; it reads no input|
             },
             dir: %{type: "string", description: "the folder to run it in, as an absolute path; default the home folder"},
             secrets: %{
