@@ -1,4 +1,20 @@
 {
+  "server/bin/relay/linux-aarch64": {
+    "sha256": "c084718669b23638c886afa1713fca135c187fad9f8f111913c94cc5813f9aed",
+    "url": "https://github.com/ptc-au/the-one-app/releases/download/nifs-fc5c0d6a214e/relay-2c33782279b25e44c966565034c5f86791b01b4520ec0223fead6f765061e822-linux-aarch64"
+  },
+  "server/bin/relay/linux-x86_64": {
+    "sha256": "74735e0fb63734dff32e194442ae666a107e23ec155d090a863828e7860a5aa2",
+    "url": "https://github.com/ptc-au/the-one-app/releases/download/nifs-fc5c0d6a214e/relay-7fcf8c9703311c978691ae6a84817d48e81a24d322f6828af46e2c89497f589e-linux-x86_64"
+  },
+  "server/bin/relay/macos-aarch64": {
+    "sha256": "69bddbf5f34ab35db4dd9257646b207808900325b9feb37da12bf11c99b9de78",
+    "url": "https://github.com/ptc-au/the-one-app/releases/download/nifs-fc5c0d6a214e/relay-59bcdca7108371557798484325b104469bf4940030e0c1e45878828e5207cadc-macos-aarch64"
+  },
+  "server/bin/relay/windows-x86_64": {
+    "sha256": "d1ed7f864ed13e4c7f995e187d1a48ba90de64402a1025eb504d783c1753418e",
+    "url": "https://github.com/ptc-au/the-one-app/releases/download/nifs-fc5c0d6a214e/relay-e5ac03bce6a63daff7b2c2d73f4ddae5fb570ab6c4d266d0cd74f4882b7db252-windows-x86_64"
+  },
   "server/bin/wall/linux-aarch64": {
     "sha256": "c52516fdc2649b1c9b5b410bedc101e3fd4e08e4b0dcb51449116ac930e28f8a",
     "url": "https://github.com/ptc-au/the-one-app/releases/download/nifs-616aa9ac808e/wall-116910ed1ddd7621d86d4f6e2015de246b487158f911b34964c6ebbd8e131d12-linux-aarch64"
