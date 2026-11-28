@@ -2,6 +2,14 @@
 # Starts a whole network on this machine, to build or test with, and says how to use it:
 #
 #     tooling/network <folder> [--standby] [--owner <name>] [--live-edge]
+#     tooling/network start <folder> [the same flags]
+#     tooling/network stop <folder>
+#     tooling/network restart <folder> [the same flags]
+#
+# `start` runs it in the background, as `pg_ctl start -w` does: it returns once the network answers, with a line
+# `READY <address>` and how to use it, or at once with the reason of the first thing that failed and exit status 1.
+# What runs in the background says what it does in `<folder>/network.log`. Started where it's running already, it
+# says `READY` again. `stop` ends all of it and returns once it has, and clears what a kill left behind.
 #
 # It needs what `mise install` and `rustup` install, and on Linux WebKitGTK (`libwebkit2gtk-4.1-dev`), which the
 # app's window is built on.
@@ -10,8 +18,8 @@
 # keeps goes but its bucket: each server's home, its edge's, a client's home and the logs. A new network has every app of this
 # repo deployed for it, and installs the ones a network starts with (`OneCore.Apps.Lifecycle.make_first_owner/1`); after that,
 # deploy an app you change into it. Starting again in the same folder carries on with what's there, on the same
-# ports. Its PID is in the folder's `pid`, and `kill $(cat <folder>/pid)` (or Ctrl-C) stops all of it. Each server's
-# is in `<folder>/<server>.pid`.
+# ports. Without `start`, it runs in the foreground, as `docker compose up` does, and says `READY <address>` once it
+# answers; Ctrl-C stops it. Its PID is in the folder's `pid`, and each server's is in `<folder>/<server>.pid`.
 #
 # It's a network being built, so a client says which user it acts as: ONE_AS=<name> before a command acts as that
 # user, and ONE_SUBJECT=groups/<name> or ONE_SUBJECT=network has it run for a group or the network. Its first owner is
@@ -37,17 +45,10 @@ set -euo pipefail
 set -m # What's started is a job with a process group of its own, so all of it is stopped at once.
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-# Where systemd runs the user's processes, as on a Linux machine many agents share, an agent's own are in a slice
-# weighted far below the renderer's runs, so a network started there, which answers within deadlines as any server does
-# (a database reads its log from the bucket through the edge in 2 s, or is refused: "Sign-In couldn't be reached just
-# now"), got too little of the CPU to meet them. It runs in a slice of its own, beside theirs, as the machine's servers do.
-if command -v systemd-run >/dev/null && ! grep -q /networks.slice/ /proc/self/cgroup; then
-  exec systemd-run --user --scope --quiet --slice=networks.slice -- "$0" "$@"
-fi
-# The tools this needs are the ones `mise.toml` names.
-command -v mix >/dev/null || exec mise exec -C "$root" -- "$0" "$@"
-
-usage="tooling/network <folder> [--standby] [--owner <name>] [--live-edge]"
+usage="tooling/network [start|stop|restart] <folder> [--standby] [--owner <name>] [--live-edge]"
+action=
+case ${1-} in start | stop | restart) action=$1 && shift ;; esac
+original=("$@")
 folder= standby= owner= live=()
 while (($#)); do
   case $1 in
@@ -61,29 +62,103 @@ while (($#)); do
 done
 # People sign in at an address, and a standby is let in by a client, which there is someone's signed-in device.
 [[ -n $folder && (-z $owner || -z $standby) ]] || { echo "$usage" >&2 && exit 1; }
-if [[ -n $owner ]]; then as=(--owner "$owner"); else as=(--development --owner owner); fi
 mkdir -p "$folder"
 folder=$(cd "$folder" && pwd)
-# As `pg_ctl` does, the folder holds the PID of what's running in it, whatever started it (`setsid` forks, for one).
-if [[ -s $folder/pid ]] && kill -0 "$(cat "$folder/pid")" 2>/dev/null; then
-  echo "A network is already running in $folder: kill $(cat "$folder/pid") stops it." >&2 && exit 1
+# What a `pg_ctl`-like command runs here is the foreground form, in the background, so it's the one thing there is.
+running() { [[ -s $folder/pid ]] && kill -0 "$(cat "$folder/pid")" 2>/dev/null; }
+# systemd's transient scope of a network, named for its folder, holds everything it started, so a stop that finds
+# a PID file left by a `kill -9` can end what was left.
+unit=one-network-$(printf %s "$folder" | cksum | cut -d' ' -f1)
+
+stop() {
+  if running; then
+    pid=$(cat "$folder/pid")
+    kill "$pid"
+    # What's started is stopped by its own handler, which takes a few seconds: waits for the process itself.
+    timeout 60 tail -f --pid="$pid" /dev/null || echo "It didn't stop in 60 s: ending what's left of it." >&2
+  fi
+  command -v systemctl >/dev/null && systemctl --user stop "$unit.scope" 2>/dev/null || true
+  rm -f "$folder/pid" "$folder/ready"
+}
+
+started_before() { running && [[ -e $folder/ready ]]; }
+start() {
+  if started_before; then
+    cat "$folder/ready"
+    return 0
+  fi
+  running && { echo "A network is starting in $folder: $folder/network.log says what it's doing." >&2 && return 1; }
+  # What a `kill -9` of its process left, which holds its ports.
+  command -v systemctl >/dev/null && systemctl --user stop "$unit.scope" 2>/dev/null || true
+  rm -f "$folder/ready"
+  : >"$folder/network.log"
+  # Not a job of its own (`set +m`), so `setsid` doesn't fork and `$!` is the network's own PID.
+  set +m
+  setsid "$0" "${original[@]}" </dev/null >"$folder/network.log" 2>&1 &
+  set -m
+  # It's READY, or its process ends, which says why: the last of what it said, where it stopped.
+  if grep -q -m1 '^READY ' <(tail -F --pid=$! -n +1 "$folder/network.log" 2>/dev/null); then
+    sed -n '/^READY /,$p' "$folder/network.log"
+  else
+    echo "It didn't start; what it said last, from $folder/network.log:" >&2
+    tail -n 40 "$folder/network.log" >&2
+    return 1
+  fi
+}
+
+case $action in
+  stop) stop && exit 0 ;;
+  start) start && exit 0 || exit 1 ;;
+  restart) stop && start && exit 0 || exit 1 ;;
+esac
+
+# Where systemd runs the user's processes, as on a Linux machine many agents share, an agent's own are in a slice
+# weighted far below the renderer's runs, so a network started there, which answers within deadlines as any server does
+# (a database reads its log from the bucket through the edge in 2 s, or is refused: "Sign-In couldn't be reached just
+# now"), got too little of the CPU to meet them. It runs in a slice of its own, beside theirs, as the machine's servers do.
+if command -v systemd-run >/dev/null && ! grep -q /networks.slice/ /proc/self/cgroup; then
+  exec systemd-run --user --scope --quiet --slice=networks.slice --unit="$unit" -- "$0" "${original[@]}"
 fi
+# The tools this needs are the ones `mise.toml` names.
+command -v mix >/dev/null || exec mise exec -C "$root" -- "$0" "${original[@]}"
+
+if [[ -n $owner ]]; then as=(--owner "$owner"); else as=(--development --owner owner); fi
+# As `pg_ctl` does, the folder holds the PID of what's running in it, whatever started it (`setsid` forks, for one).
+if running; then
+  echo "A network is already running in $folder: tooling/network stop $folder stops it." >&2 && exit 1
+fi
+rm -f "$folder/ready"
 echo $$ >"$folder/pid"
-started=()
-trap 'for job in "${started[@]}"; do kill -- "-$job" 2>/dev/null || true; done; wait; rm -f "$folder/pid"' EXIT
+started=() names=()
+trap 'for job in "${started[@]}"; do kill -- "-$job" 2>/dev/null || true; done; wait; rm -f "$folder/pid" "$folder/ready"' EXIT
 trap exit TERM INT HUP
 one=$root/target/debug/one
 # Its Erlang nodes' schedulers sleep when they've nothing to do, as RabbitMQ advises where a machine runs more than
 # one thing: by default each spins a while first, which on a machine many networks share takes CPU the others need.
 export ERL_FLAGS="+sbwt none +sbwtdcpu none +sbwtdio none ${ERL_FLAGS-}"
 
-[[ -e $root/target ]] || "$root/tooling/copy-build"
-(cd "$root/core/codemode" && bun install --frozen-lockfile && bun run build)
+say() { echo "[$SECONDS s] $1"; }
+# What a step prints is kept in `setup.log`, and shown only if the step fails, with what to do, as the first thing
+# that fails stops it. `SECONDS` is bash's own clock, which says how long each part of a start took.
+step() {
+  local label=$1 dir=$2
+  shift 2
+  say "$label"
+  (cd "$dir" && "$@") >>"$folder/setup.log" 2>&1 || {
+    echo "FAILED $label (in ${dir#"$root/"}, \`$*\`):" >&2
+    tail -n 30 "$folder/setup.log" >&2
+    echo "Its whole output is in $folder/setup.log." >&2
+    exit 1
+  }
+}
+: >"$folder/setup.log"
+[[ -e $root/target ]] || step "copies the build of a worktree beside this one" "$root" "$root/tooling/copy-build"
+step "builds the code mode's bundle" "$root/core/codemode" bash -c 'bun install --frozen-lockfile && bun run build'
 # The UI library's packages, which its code reloader builds it with (`bun build.js`).
-(cd "$root/core/ui" && bun install --frozen-lockfile)
+step "installs the UI library's packages" "$root/core/ui" bun install --frozen-lockfile
 # Each server compiles what changed as it starts (`mix network`), the Rust workspace too: `one`, and the NIFs
 # (`core/server/mix.exs`).
-(cd "$root/core/server" && mix deps.get)
+step "fetches the server's dependencies" "$root/core/server" mix deps.get
 
 # Waits for a line in a log that the job just started is still writing. Fails if the job ends without it.
 # GNU's tail follows a file for as long as a process runs, which on a Mac is Homebrew's coreutils' `gtail`.
@@ -92,15 +167,15 @@ wait_for() { grep -q -m1 -E "$1" <("$tail" -F --pid="${started[-1]}" -n +1 "$2")
 free_port() { bun -e 'const server = Bun.serve({ port: 0, fetch: () => new Response() }); console.log(server.port); server.stop()'; }
 random() { od -An -tx1 -N"$1" /dev/urandom | tr -d ' \n'; }
 
-(cd "$root/core/edge" && bun install --frozen-lockfile)
+step "installs the edge's packages" "$root/core/edge" bun install --frozen-lockfile
 # Each app's edge function's packages too, in its own folder, which `bun edge.js dev` copies with them: the ones
 # `tooling/copy-build` copied from a worktree beside this one may be another commit's.
-for edge in "$root"/apps/*/edge/; do (cd "$edge" && bun install --frozen-lockfile); done
+for edge in "$root"/apps/*/edge/; do step "installs the packages of ${edge#"$root/"}" "$edge" bun install --frozen-lockfile; done
 # Waits until `$2` answers, however long the process `$1` that serves it takes to start on a busy machine, and stops
 # if that process exits first, saying where its log `$3` is.
 answers() {
   until curl -s -o /dev/null "$2"; do
-    kill -0 "$1" 2>/dev/null || { echo "It stopped as it started: $3 says why" >&2 && exit 1; }
+    kill -0 "$1" 2>/dev/null || { echo "FAILED: it stopped as it started; the end of $3:" >&2 && tail -n 30 "$3" >&2 && exit 1; }
     sleep 1
   done
 }
@@ -151,8 +226,9 @@ bucket=$(cat "$store/address")
 (cd "$root/core/edge" && BUCKET=http://$bucket/$name ACCESS_KEY_ID=$access SECRET_ACCESS_KEY=$secret FIRST_SERVER=$first \
   WRANGLER_SEND_METRICS=false exec bun edge.js dev "${live[@]}" --port "$gateway" \
   --inspector-port "$(free_port)" --persist-to "$folder/edge") >"$folder/edge.log" 2>&1 &
-started+=($!)
+started+=($!) names+=(edge)
 answers "$!" "http://localhost:$gateway/ping" "$folder/edge.log"
+say "the edge answers"
 # A passkey is for a name, which on one machine is `localhost`.
 at_address=(--address "http://localhost:$gateway" --first "$first")
 
@@ -163,9 +239,10 @@ node_name() { echo "$1-$(printf %s "$folder" | cksum | cut -d' ' -f1)"; }
 
 # Each server asks the code reloader before it answers a client's request, and it loads what changed in this
 # checkout into every server, as Phoenix's does in development (`tooling/code_reloader.exs`). It compiles first.
+say "starts the code reloader, which compiles"
 (cd "$root/core/server" && exec elixir --sname "$(node_name reloader)" --cookie "$(cat "$folder/cookie")" -S \
   mix run --no-start --no-halt ../../tooling/code_reloader.exs "$folder") >"$folder/reloader.log" 2>&1 &
-started+=($!)
+started+=($!) names+=(reloader)
 wait_for "The code reloader is running" "$folder/reloader.log" || { cat "$folder/reloader.log" >&2 && exit 1; }
 
 # Starts a server, and returns once it's running. One that isn't one of the network's yet says how to let it in,
@@ -174,7 +251,7 @@ start() {
   (cd "$root/core/server" && ONE_PROGRAM=$one exec elixir --sname "$(node_name "$1")" --cookie "$(cat "$folder/cookie")" -S \
     mix network "$folder" "$1" --name "$1" --reloader "$(node_name reloader)" "${as[@]}" "${at_address[@]}") \
     >"$folder/$1.log" 2>&1 &
-  started+=($!)
+  started+=($!) names+=("$1")
   # Its node's program, which a fault is made in (the skill local-network's Faults).
   echo $! >"$folder/$1.pid"
   if ! wait_for "A server is running" "$folder/$1.log"; then
@@ -183,7 +260,9 @@ start() {
     start "$1"
   fi
 }
+say "starts the server"
 start server
+say "the server is running"
 
 # Its client is its first owner's device, signed in at its address by a code as any device is, so it's someone's
 # however it reaches the network: `ONE_AS` says who it acts as to a server alone, and a device whose servers don't
@@ -214,6 +293,7 @@ ready() {
   "$one" vault list >/dev/null 2>&1 || true
   ONE_PROGRAM=$one bun "$root/tooling/keys.ts" servers >/dev/null
 }
+say "sets up its people's encryption"
 if [[ -z $owner ]]; then
   users=(owner alice bob)
   for user in "${users[@]}"; do ready "$user" & readying+=($!); done
@@ -223,8 +303,11 @@ if [[ -z $owner ]]; then
   [[ -s $folder/browser.json ]] || ONE_AS=owner ONE_HOME=$folder/client "$one" sign-in browser >"$folder/browser.json"
 fi
 
+say "ready"
 # The program as whoever started this would type it.
 one=${one#"$PWD/"}
+# Said whole at once, so whoever waits for READY has the rest of it with it.
+said=$(
 [[ -z $owner ]] || cat <<SAID
 
 A network is running in $folder, at ${at_address[1]}.
@@ -236,7 +319,7 @@ Its client's home is $folder/client, which is nobody's device until they sign in
     $one                                             opens the app, which signs in
     $one sign-in devices                             shows the code and link that let this device in
 
-What each part says is in $folder/*.log. kill \$(cat $folder/pid) stops it.
+What each part says is in $folder/*.log. tooling/network stop $folder stops it.
 SAID
 [[ -n $owner ]] || cat <<SAID
 
@@ -256,6 +339,12 @@ $folder/browser.json signs a browser in as owner at ${at_address[1]} (Playwright
                                                      attaches to the server, with :recon and :observer_cli
 Its address is ${at_address[1]}.
 
-What each part says is in $folder/*.log. kill \$(cat $folder/pid) stops it.
+What each part says is in $folder/*.log. tooling/network stop $folder stops it.
 SAID
-wait
+)
+printf 'READY %s\n%s\n' "${at_address[1]}" "$said" | tee "$folder/ready"
+# If any of what it started stops, the rest does, saying which, so nobody waits on a network that isn't there.
+wait -n || true
+for at in "${!started[@]}"; do
+  kill -0 "${started[at]}" 2>/dev/null || { echo "FAILED ${names[at]} stopped: ${names[at]}.log says why" >&2 && exit 1; }
+done

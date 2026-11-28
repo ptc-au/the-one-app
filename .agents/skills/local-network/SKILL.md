@@ -3,14 +3,19 @@ name: local-network
 description: Use to run a whole network of your own on this machine, to try a change, call its tools as different users, or open the app against it, without touching the owner's live network.
 ---
 
-    tooling/network <folder> [--standby] [--owner <name>] [--live-edge]
+    tooling/network start <folder> [--standby] [--owner <name>] [--live-edge]
+    tooling/network stop <folder>
+    tooling/network restart <folder> [the same flags]
 
-Its header says what each flag does. It builds what isn't built (the UI library, then the server's `mix compile` as it
+Its header says what each flag does. `start` returns once the network answers, printing `READY <address>` and how to
+use it, or at once with why it failed and exit status 1; it prints how long each part took, and `network.log` in
+the folder has the rest. Don't wait for a start with `sleep` or a log's last line: a command that returns is ready.
+`stop` returns once everything is stopped, and clears what a `kill -9` left; start it again straight after. It builds what isn't built (the UI library, then the server's `mix compile` as it
 starts, which builds the Rust workspace's debug build with `cargo build`), starts the server, and prints how to use it once it's
 running. A worktree's first build starts from a copy of the build of a worktree beside it (`tooling/copy-build`, which
 `tooling/network` and `mix compile` run; run it yourself before a first `cargo`), so its first network builds only what
 differs, and starts in about a minute on the shared Linux machine (23 Nov), its own crates rebuilt.
-Run it in the background and let your harness tell you when it ends; put the folder in your scratch folder.
+Put the folder in your scratch folder. Without `start`, it runs in the foreground, as `docker compose up` does.
 
 ## The fastest loop
 
@@ -25,7 +30,7 @@ Run it in the background and let your harness tell you when it ends; put the fol
 - The edge (`core/edge/`, an app's `edge/`) changed: start it with `--live-edge`, and `wrangler dev` builds each Worker
   again as it's saved. Without it, the edge runs its Workers bundled as they're deployed, which saves about 110 MB,
   and an edge change takes a start again.
-- The deps or the config changed, or a request says to: stop it and start it again in the same folder.
+- The deps or the config changed, or a request says to: `tooling/network restart <folder>`.
 - A commit, or a rebase that moves it, builds `one` again once (about 5 s): a build is named by its commit.
 
 ## Acting as someone
@@ -129,9 +134,8 @@ yourself, as other agents' networks are in it. What its servers build of its app
 and downloaded NIFs) is every server's on the machine, in `~/.cache/one_core` (`OneCore.BuildCache`), so a new network
 beside another builds none of it again; it's safe to delete, and goes by itself once unused for a month.
 
-Start it in the background, however you like (`setsid`, `mise exec`); its PID is then in `<folder>/pid`.
-Stop it with `kill $(cat <folder>/pid)`, which stops all of it. Started again in the same folder it keeps its ports,
-so a server installed with `one serve on` there reconnects by itself.
+Stop it with `tooling/network stop <folder>`, which stops all of it. Started again in the same folder it keeps its
+ports, so a server installed with `one serve on` there reconnects by itself.
 
 ## Mistakes already made
 
