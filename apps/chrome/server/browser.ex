@@ -277,8 +277,8 @@ defmodule Chrome.Browser do
       Task.async(fn ->
         with chrome when is_binary(chrome) <- ensure_chrome(service),
              %{} = node <- ensure_node(service),
-             fonts when is_binary(fonts) <- ensure_fonts(service),
-             do: node |> Map.put(:chrome, chrome) |> Map.put(:fonts, fonts)
+             :ok <- ensure_fonts(service),
+             do: Map.put(node, :chrome, chrome)
       end)
 
     %{state | ready: task}
@@ -449,8 +449,9 @@ defmodule Chrome.Browser do
 
   # Starts Chrome behind the wall, its gate and its DevTools address, then the MCP server beside it: the browser's
   # whole state.
-  defp start(session, url, user_data, %{chrome: chrome, node: node, mcp: cli, fonts: fonts}, old) do
+  defp start(session, url, user_data, %{chrome: chrome, node: node, mcp: cli}, old) do
     folder = folder(self(), session)
+    fonts = Path.join(OneCore.Service.folder(self()), "fonts")
     profile = Path.join(folder, "profile")
     home = Path.join(folder, "home")
     File.mkdir_p!(profile)
@@ -686,8 +687,8 @@ defmodule Chrome.Browser do
     e -> {:error, "Couldn't get Google's Chrome: #{Exception.message(e)}"}
   end
 
-  # The folder of Noto's fonts for what the machine's own don't draw (as a browser behind the wall sees them: only the
-  # folders it may read), each downloaded once and checked. It's empty where the machine has them all.
+  # The service's folder `fonts` of Noto's fonts for what the machine's own don't draw (as a browser behind the wall sees
+  # them: only the folders it may read), each downloaded once and checked. It's empty where the machine has them all.
   defp ensure_fonts(service) do
     folder = Path.join(OneCore.Service.folder(service), "fonts")
     File.mkdir_p!(folder)
@@ -706,7 +707,7 @@ defmodule Chrome.Browser do
     end
     |> then(fn wanted -> for old <- File.ls!(folder), old not in wanted, do: File.rm(Path.join(folder, old)) end)
 
-    folder
+    :ok
   rescue
     e -> {:error, "Couldn't get Noto's fonts: #{Exception.message(e)}"}
   end
@@ -761,6 +762,11 @@ defmodule Chrome.Browser do
   rescue
     e -> {:error, "Couldn't get Node and Playwright's MCP server: #{Exception.message(e)}"}
   end
+
+  # An app's update changes what a machine must have fetched (Chrome, Node, fonts), which is looked at again; the browsers
+  # that are running carry on.
+  @impl GenServer
+  def code_change(_old, state, _extra), do: {:ok, if(match?(%Task{}, state.ready), do: state, else: prepare(state))}
 
   @impl GenServer
   def terminate(_reason, state), do: for({_, %{wall: port} = b} <- state.browsers, is_port(port), do: stop(b, nil))
