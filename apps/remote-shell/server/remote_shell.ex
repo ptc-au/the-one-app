@@ -22,14 +22,15 @@ defmodule RemoteShell do
       %{
         name: "run",
         description:
-          ~s|Run a shell command on one of your devices, as its owner, and wait for it to finish. Gives { exit, stdout, stderr }: exit 0 when it worked, and what it printed, the last 64 KB of each when longer. To leave a process running in the background after the call ends, start it detached with its output redirected (like "nohup python3 -m http.server 8123 >/tmp/http.log 2>&1 & echo $!"); stop it later with "kill <pid>". Only the call's own foreground process group is stopped if it times out. Every command is logged on the device it ran on.|,
+          ~s|Run a shell command on one of your devices, as its owner, and wait for it to finish. Gives { exit, stdout, stderr }: exit 0 when it worked, and what it printed, the last 64 KB of each when longer. To leave a process running in the background after the call ends, start it detached with its output redirected (like "nohup python3 -m http.server 8123 >/tmp/http.log 2>&1 & echo $!"); stop it later with "kill <pid>". Only the call's own foreground process group (on Windows its process tree) is stopped if it times out. Every command is logged on the device it ran on. On Windows it runs in the session of the user the server runs as, so what it opens is on their screen.|,
         inputs: %{
           type: "object",
           required: ["command"],
           properties: %{
             command: %{
               type: "string",
-              description: ~s(the command line, run by sh -c, like "df -h" or "cd src && git status"; it reads no input)
+              description:
+                ~s(the command line, run by sh -c (cmd.exe /c on Windows), like "df -h" or "cd src && git status"; it reads no input)
             },
             dir: %{type: "string", description: "the folder to run it in, as an absolute path; default the home folder"},
             secrets: %{

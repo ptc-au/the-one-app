@@ -13,6 +13,11 @@ running RemoteShell.Runner, to choose which, or it runs on the device asked if t
 on the first that's up. It runs as the user that device's server runs as, in their home folder unless `dir` says,
 and reads no input. Every command and transfer is logged on the device it ran on.
 
+A Linux or Mac device runs the command with `sh -c`. A Windows device runs it with `cmd.exe /c`, as OpenSSH's server
+does, in the logged-in session of the user the server runs as, so a window it opens is on their screen and it needs no
+scheduled task: `run` waits and gives `exit`, `stdout` and `stderr` as on the others. For PowerShell, run it:
+`powershell -NoProfile -Command "Get-Process"`. Paths are Windows' (`C:\Users\me\x`), and what it prints has `\r\n`.
+
 ## Background processes
 
 To leave a process running after `run` returns (as with `ssh`), detach it and redirect its output, and print its PID
@@ -20,7 +25,9 @@ so you can stop it later:
 
     nohup python3 -m http.server 8123 >/tmp/http.log 2>&1 & echo $!
 
-Stop it later with `kill <pid>`. Only the call's own foreground process group is stopped if the call times out.
+Stop it later with `kill <pid>`. Only the call's own foreground process group is stopped if the call times out. On
+Windows, `start /b <program> >C:\Users\me\out.log 2>&1` does it (with the output redirected, as there, or the
+call keeps the file open), and `taskkill /F /PID <pid>` stops one; a call that times out stops its whole process tree.
 
 ## Copying and transferring files
 

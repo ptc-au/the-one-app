@@ -4,8 +4,12 @@ defmodule RemoteShell.Runner do
   `ran.jsonl`: when, what ran, its folder/path, its outcome and who asked.
 
   Commands write stdout and stderr to temporary files rather than the port's pipe, so a background process the
-  command detached (`nohup … >/tmp/log 2>&1 &`, `setsid … &`) doesn't hold the call open until its timeout, and keeps
-  running after the call ends. If the command itself times out, its foreground process group is killed.
+  command detached (`nohup … >/tmp/log 2>&1 &`, `setsid … &`, `start /b …`) doesn't hold the call open until its
+  timeout, and keeps running after the call ends. If the command itself times out, its foreground process group is
+  killed, and on Windows, which has none, its tree.
+
+  A Windows command is run by `cmd.exe /c`, as OpenSSH's server runs one, by this server's own process, so in the
+  session of the user it's running in: what it opens is on that person's screen.
   """
   use GenServer
   @behaviour OneCore.Service
@@ -18,18 +22,22 @@ defmodule RemoteShell.Runner do
   def called, do: "Remote Shell's runner"
 
   @impl OneCore.Service
-  def os, do: ["linux", "darwin"]
+  def os, do: ["linux", "darwin", "win32"]
 
   @impl OneCore.Service
   def needs do
-    "A Linux or Mac machine, with sh. It runs any command and copies any file it's given, as the user this server runs as, for everyone this server acts for, and keeps a log of each on this machine."
+    "A Linux, Mac or Windows machine, with sh (cmd.exe on Windows). It runs any command and copies any file it's given, as the user this server runs as (on Windows in their logged-in session, where the server runs), for everyone this server acts for, and keeps a log of each on this machine."
   end
 
   @impl GenServer
   def init(_) do
-    System.find_executable("sh") || raise "This machine has no sh to run commands with"
+    shell() || raise "This machine has no #{shell_name()} to run commands with"
     {:ok, nil}
   end
+
+  defp windows?, do: match?({:win32, _}, :os.type())
+  defp shell_name, do: if(windows?(), do: "cmd.exe", else: "sh")
+  defp shell, do: System.find_executable(shell_name())
 
   @doc """
   Runs `command` in `dir`, the home folder if `nil`, for at most `timeout` seconds, for `by`, with `secrets`, values by
@@ -234,26 +242,17 @@ defmodule RemoteShell.Runner do
     end
   end
 
-  # Runs `sh -c command` with stdout and stderr redirected to temp files so background processes don't hold the
-  # port's stdout pipe open until timeout. Only if `sh` itself outlives `timeout` is its process group killed.
+  # Runs `sh -c command` (on Windows `cmd.exe /c`) with stdout and stderr redirected to temp files so background
+  # processes don't hold the port's stdout pipe open until timeout. Only if the shell itself outlives `timeout` is
+  # its process group (on Windows its tree) killed.
   defp exec_sh(command, timeout, dir, env) do
     id = System.unique_integer([:positive])
     out_file = Path.join(System.tmp_dir!(), "one-rs-out-#{id}")
     err_file = Path.join(System.tmp_dir!(), "one-rs-err-#{id}")
     env = for {name, value} <- env, do: {String.to_charlist(name), if(value, do: String.to_charlist(value), else: false)}
 
-    port =
-      Port.open(
-        {:spawn_executable, System.find_executable("sh")},
-        [
-          :binary,
-          :exit_status,
-          :hide,
-          cd: dir,
-          env: env,
-          args: ["-c", ~s(exec </dev/null >"$0" 2>"$1"; shift 1; exec "$@"), out_file, err_file, "sh", "-c", command]
-        ]
-      )
+    {program, options} = program(command, out_file, err_file)
+    port = Port.open(program, [:binary, :exit_status, :hide, cd: dir, env: env] ++ options)
 
     exit_code = wait_exit(port, System.monotonic_time(:millisecond) + timeout * 1000)
     stdout = read_tail(out_file, @max_bytes)
@@ -272,6 +271,19 @@ defmodule RemoteShell.Runner do
     %{exit: exit_code, stdout: stdout, stderr: stderr}
   end
 
+  # What the port runs, and how. `{:spawn, line}` hands Windows the command line as it is, which `cmd` reads as it would
+  # a person's (`/s` takes only the outer quotes off): the command is in parentheses so its input and outputs are those
+  # of all of it, not only its last command. `spawn_executable`'s arguments would be quoted as a program reads them,
+  # which `cmd` doesn't.
+  defp program(command, out_file, err_file) do
+    if windows?() do
+      {{:spawn, "cmd.exe /d /s /c \"(#{command}) <NUL >\"#{out_file}\" 2>\"#{err_file}\"\""}, []}
+    else
+      {{:spawn_executable, shell()},
+       args: ["-c", ~s(exec </dev/null >"$0" 2>"$1"; shift 1; exec "$@"), out_file, err_file, "sh", "-c", command]}
+    end
+  end
+
   defp wait_exit(port, until) do
     receive do
       {^port, {:data, _}} -> wait_exit(port, until)
@@ -279,7 +291,9 @@ defmodule RemoteShell.Runner do
     after
       max(0, until - System.monotonic_time(:millisecond)) ->
         with {:os_pid, pid} <- Port.info(port, :os_pid) do
-          System.cmd("kill", ["-KILL", "--", "-#{pid}"])
+          if windows?(),
+            do: System.cmd("taskkill", ["/T", "/F", "/PID", to_string(pid)], stderr_to_stdout: true),
+            else: System.cmd("kill", ["-KILL", "--", "-#{pid}"])
         end
 
         receive do
