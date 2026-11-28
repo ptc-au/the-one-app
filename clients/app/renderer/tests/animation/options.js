@@ -52,7 +52,26 @@ export const present = flag("--present")
 /// with every other pass on it (`machine`).
 export const jobs = ssh ? 1 : Number(option("--jobs") ?? Math.max(2, Math.floor(machineJobs / 2)))
 const local = pLimit(jobs)
-export const slot = (job) => local(() => machine(job))
+export const slot = (job) => {
+  waiting++
+  return local(() =>
+    machine(async () => {
+      waiting--
+      running++
+      try {
+        return await job()
+      } finally {
+        running--
+        finished++
+      }
+    }),
+  )
+}
+// A pass says where it is every 10 s, its output coming in the order of what it draws, which a slow first scene holds back.
+let waiting = 0
+let running = 0
+let finished = 0
+setInterval(() => (running + waiting > 0 ? console.error(`… ${Math.round(performance.now() / 1000)} s: ${finished} runs done, ${running} running, ${waiting} waiting for a core`) : undefined), 10_000).unref()
 // For clients/app/renderer/tests/mutants.js, which runs passes a few at once, and has no packages of its own.
 export { pLimit }
 export let headless = ssh ? option("--headless") && resolve(option("--headless")) : undefined
