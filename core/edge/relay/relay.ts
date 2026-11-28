@@ -4,8 +4,8 @@
 // part through `RelayEntrypoint`, which `edge.js` binds it to as RELAY. It reaches the relay's Durable Object by its
 // binding RELAY, and the relay's Worker by RELAY_WORKER, to which it passes the relay's own paths.
 //
-// A server says what it is here as that changes (`/relay/seen`), and a build published and Update Now
-// (`/relay/update`), which the relay tells the network's updater (`updater/updater.ts`); only a ready server is sent
+// A server says what it is here as that changes (`/relay/seen`), and Update Now (`/relay/update`) and a build
+// published (`/relay/released`) are told to the network's updater (`updater/updater.ts`); only a ready server is sent
 // calls.
 //
 // Parts of the platform talk where the protocols they speak overlap (`OneCore.Protocol`): a server says the range it
@@ -14,6 +14,7 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { verifiedKey, hex } from "../ask.ts";
 import { admits, reader } from "../presigner/presigner.ts";
+import { followCore } from "../updater/core.ts";
 import type { Input, Reported } from "../updater/updater.ts";
 import { relay as relayed, spoken, talk, SPEAKS, type Presence, type Protocol, type ServerDaemonStatus, type ServerMembership } from "./common.ts";
 import type { Relay } from "./worker.ts";
@@ -95,6 +96,7 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === "/relay/seen") return handleSeen(env, request, url);
     if (url.pathname === "/relay/update") return handleUpdate(env, request);
+    if (url.pathname === "/relay/released") return handleReleased(env, request);
     return env.RELAY_WORKER.fetch(request);
   },
 } satisfies ExportedHandler<Env>;
@@ -288,6 +290,16 @@ async function handleUpdate(env: Env, request: Request) {
     input = { now: true };
   }
   return Response.json(await relay(env, (relay) => relay.updated(input)), { headers: { "one-version": env.VERSION } });
+}
+
+/**
+ * A release says it has published (`tooling/release`), with a POST of nothing: the edge reads what the core has released
+ * now (`../updater/core.ts`), as it does every few minutes, and says the newest build it found. It names no build, so
+ * whoever asks, a network takes only the core's own release.
+ */
+async function handleReleased(env: Env, request: Request) {
+  if (request.method !== "POST") return refuse(405, "A release says it has published with a POST");
+  return Response.json({ published: (await followCore(env)) ?? null }, { headers: { "one-version": env.VERSION } });
 }
 
 /** Gives what `call` gives of the network's one relay, as the relay's Worker reaches it (`worker.ts`). */

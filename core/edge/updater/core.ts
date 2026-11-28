@@ -1,8 +1,9 @@
 // What the core has released, which every network takes (`OneCore.Builds`): its release's list for each kind of
-// machine, `builds` on GitHub, as `tooling/release` keeps it. The edge reads them every few minutes (`wrangler.jsonc`'s
-// cron) and tells the network's updater, through the relay, as a build published to the network told it before, so a
-// release reaches every network without naming any. Only a newer build moves the updater, so telling it again is
-// nothing. A network's own app is the build its own installer is, which `tooling/installers` makes from the platform's
+// machine, `builds` on GitHub, as `tooling/release` keeps it. The edge reads them as a release says it has published
+// (`/relay/released`, from `tooling/release`) and every few minutes (`wrangler.jsonc`'s cron), for a network the
+// release doesn't know of, and tells the network's updater, through the relay, as a build published to the network
+// told it before. What's read is always the core's own release, whoever asks, so no one can make a network take
+// anything else. Only a newer build moves the updater, so telling it again is nothing. A network's own app is the build its own installer is, which `tooling/installers` makes from the platform's
 // after it publishes that, so a network's `latest` for a kind of machine moves once its installer is published, and a
 // client is never told of a build its network has no app of.
 import { networkApp } from "../presigner/presigner.ts";
@@ -35,11 +36,11 @@ const count = (build: string) => Number(build.split("+")[1]?.split(".")[0] ?? 0)
  * server build and each `one` that runs one, by the build that first ran a server as it runs it, so one that changed
  * only the app around `one serve run` restarts no server (`OneCore.Builds`). `published` is the newest of those.
  */
-export async function followCore(env: Env) {
+export async function followCore(env: Env): Promise<string | undefined> {
   const [lists, own] = await Promise.all([
     Promise.all(
       TARGETS.map(async (target) => {
-        const response = await fetch(`${RELEASES}/${target}.json`, { cf: { cacheTtl: 60 } });
+        const response = await fetch(`${RELEASES}/${target}.json`);
         return [target, response.ok ? ((await response.json()) as Record<string, Listed>) : {}] as const;
       }),
     ),
@@ -61,6 +62,7 @@ export async function followCore(env: Env) {
   }
   const published = Object.values(serving).sort((a, b) => count(b) - count(a))[0];
   if (published) await relay(env.RELAY, (relay) => relay.updated({ published, latest, serving }));
+  return published;
 }
 
 /**
