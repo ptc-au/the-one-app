@@ -214,9 +214,9 @@ for want in "${wanted[@]}"; do
 done
 if ((${#want_servers[@]} && ${#want_clients[@]})); then
   pair=$(mktemp -d) && trap 'rm -rf "$pair"' EXIT
-  ONE_RELEASE_PAIR=$pair "$0" ${dry:+--dry-run} "${want_servers[@]}" > >(sed 's/^/server: /') 2>&1 &
+  ONE_RELEASE_PAIR=$pair "$0" ${dry:+--dry-run} "${want_servers[@]}" > >(sed -u 's/^/server: /') 2>&1 &
   server=$!
-  ONE_RELEASE_PAIR=$pair "$0" ${dry:+--dry-run} "${want_clients[@]}" > >(sed 's/^/client: /') 2>&1 &
+  ONE_RELEASE_PAIR=$pair "$0" ${dry:+--dry-run} "${want_clients[@]}" > >(sed -u 's/^/client: /') 2>&1 &
   client=$!
   # Each has built once it says where, or has ended; the iPhone's app goes on to TestFlight after.
   for part in server client; do
@@ -271,7 +271,7 @@ iphones=() networks=()
 if [[ $part == client && " ${wanted[*]} " == *" client "* && -z $dry ]]; then
   mapfile -t networks < <(tooling/networks)
   for network in "${networks[@]}"; do
-    tooling/testflight "$network" > >(sed "s|^|iphone $(basename "$network"): |") 2>&1 &
+    tooling/testflight "$network" > >(sed -u "s|^|iphone $(basename "$network"): |") 2>&1 &
     iphones+=($!)
   done
 fi
@@ -285,7 +285,7 @@ fi
 iphone_done() {
   local status=$1 failed= at network again=() installing=()
   exec 9>&-
-  installers() { tooling/installers "$1" > >(sed "s|^|installers $(basename "$1"): |") 2>&1; }
+  installers() { tooling/installers "$1" > >(sed -u "s|^|installers $(basename "$1"): |") 2>&1; }
   # Every network's at once, as each waits most of its time for Apple's notary and needs nothing of the others'.
   if [[ $status == 0 ]]; then
     for network in "${networks[@]}"; do
