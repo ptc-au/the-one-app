@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Builds server and client builds from the commit checked out, which is on main, and publishes them as the core's
 # release, which every network takes them from (`publish`): its servers by themselves, as its update
-# (`core/edge/updater/updater.ts`) says, and a device
-# with `one update`. Publishing is all this does:
+# (`core/edge/updater/updater.ts`) says, and a device with `one update`. A release of servers ends, with its exit status,
+# once the network has them (`live`): every server that's on runs a build with its changes, said in its last line, so
+# nothing waits for it after. Run again after it was cut off, it does what's left and says what was done already:
 #
+
 #     tooling/release [server] [client] [--dry-run]
 #     tooling/release <name>...
 #
@@ -29,8 +31,8 @@
 # doesn't undo a newer one (and `publish` leaves out of a list any build older than the one in it, by the count in its name, for one that
 # was covered by none when it began and by one that published while it built), and one of this commit is published again, so a network that didn't hear of it does. That's
 # the first thing a release looks at, and a release waiting for another looks again as it waits, and ends at once, with
-# the exit status 0, when the one it waits for is of a commit that has its changes, saying which to follow with `one
-# builds`: only a release whose commit nothing covers waits to publish. So is a client built from
+# the exit status 0, when the one it waits for is of a commit that has its changes, once the network has that one
+# (`live`): only a release whose commit nothing covers waits to publish. So is a client built from
 # the same as the network's latest: it keeps its build, which `one --version` says, rather than being built again for
 # a version it wouldn't differ in. A client's `inputs` are what
 # `client_inputs` says, kept with it as a runtime's are.
@@ -174,6 +176,33 @@ publish() {
   ' "$@"
 }
 
+# The count of commits in a build's name (`+5977.`), which only grows on main, so a build has the changes of every build
+# with a lower one.
+count() { sed -n 's/.*+\([0-9]*\)\..*/\1/p' <<<"$1"; }
+
+# Ends once the network has taken a server build with the changes of the one with the count `$1`, as `one builds` says:
+# every server that's on runs it, and the network's update is done. Its update starts as its edge hears of a build, within
+# five minutes, and goes through the servers one at a time, a few seconds each, with nothing to subscribe to from here,
+# so `one builds` is asked every 10 s. A server that's off (a laptop asleep, `connected` is false) isn't waited for: it
+# catches up once it's back (`OneCore.Servers.Aside`). It fails, saying which servers aren't on it and why, at the
+# deadline, which is a server that went back (`went_back`) or didn't answer.
+live() {
+  local want=$1 begun=$SECONDS deadline=$((SECONDS + ${ONE_RELEASE_LIVE_SECONDS:-1500})) said behind
+  until said=$(one builds 2>/dev/null) && behind=$(jq -r --argjson want "$want" '
+      def count: try (capture("\\+(?<n>[0-9]+)\\.").n | tonumber) catch 0;
+      ([.servers[] | select(.connected == true and (.build | count) < $want)
+        | "\(.name) is on \(.build)\(if .went_back then ", went back: \(.went_back.why // .went_back)" else "" end)"][]),
+      (select(.network.network_update_status != "up_to_date") | "the network update is \(.network.network_update_status)")' <<<"$said") &&
+    [[ -z $behind ]]; do
+    if ((SECONDS >= deadline)); then
+      echo "Not live after $(((SECONDS - begun) / 60)) minutes: $(tr '\n' ';' <<<"${behind:-no answer from \`one builds\`}")" >&2
+      return 1
+    fi
+    sleep 10
+  done
+  echo "Live after $(((SECONDS - begun) / 60)) min $(((SECONDS - begun) % 60)) s: every server that's on runs a build with $build's changes (\`one builds\`)."
+}
+
 # Servers and clients share nothing but the release they publish to, so each is its own release, with its own lock and
 # checkout (below), and one that asks for both builds the two at once. What they build is published together, as one
 # update, so a server takes the server build and the `one` that runs it as one pair: published apart, a server took the
@@ -200,7 +229,10 @@ if ((${#want_servers[@]} && ${#want_clients[@]})); then
   if ((${#built[@]})); then
     build=$(tooling/version)
     publish "${built[@]}" || status=1
-    echo "Every network's servers take $build by themselves within five minutes (\`one builds\` says how far), and a device with \`one update\`."
+    # While the client part goes on to the installers and TestFlight.
+    if ((status)); then :
+    elif ((${#want_servers[@]})); then live "$(count "$build")" || status=1
+    else echo "A device takes the clients by itself, or with \`one update\`."; fi
   fi
   wait "$server" || status=1
   wait "$client" || status=1
@@ -414,14 +446,16 @@ survey() {
 covered() {
   ((${#mine[@]})) && return
   printf '%s\n' "${notes[@]}"
-  exit 0
+  # The build that covers it is the one to wait for.
+  [[ $part != server || -n $dry ]] || live "$(count "$(jq -r '.latest["server-code"].build // ""' <<<"$builds")")"
+  exit
 }
 
 # Whether the release holding the lock is of a commit with this one's changes, for each build this one has left, so
 # its wait is for nothing: it says so, and this one ends as a covered one does. The holder keeps what it releases
 # beside the lock for as long as it holds it.
 holding() {
-  local held held_build held_commit held_wanted name want ok
+  local held held_commit held_wanted name want ok
   held=$(cat "$kept.releasing" 2>/dev/null) && read -r held_build held_commit held_wanted <<<"$held" || return 1
   [[ $commit == "$held_commit" ]] || { git cat-file -e "$held_commit^{commit}" 2>/dev/null && git merge-base --is-ancestor "$commit" "$held_commit"; } || return 1
   for name in "${mine[@]}"; do
@@ -431,7 +465,7 @@ holding() {
     done
     [[ -n $ok ]] || return 1
   done
-  echo "$held_build from ${held_commit:0:12}, which has $build's changes, is publishing now: follow it with \`one builds\`."
+  echo "$held_build from ${held_commit:0:12}, which has $build's changes, is publishing now."
 }
 
 survey && covered
@@ -442,7 +476,7 @@ if [[ -z $dry ]]; then
   # It waits 30 s at a time, to look again at what the network has and what the holder releases, which is what it
   # waits for the end of.
   while ! flock -n 9; do
-    holding && exit 0
+    if holding; then [[ $part != server ]] || live "$(count "$held_build")"; exit; fi
     [[ -n ${waiting:-} ]] || echo "Waiting for the $part release of $(cat "$kept.lock") on this machine to finish"
     waiting=yes
     flock -w 30 9 || { survey && covered; }
@@ -729,5 +763,5 @@ if [[ -n ${ONE_RELEASE_PAIR:-} ]]; then
   echo "Built: published with the $([[ $part == server ]] && echo clients || echo server) as one update"
 else
   ! ((${#mine[@]})) || publish "$out"
-  echo "Every network's servers take $build by themselves within five minutes (\`one builds\` says how far), and a device with \`one update\`."
+  if [[ $part == server ]]; then live "$(count "$build")"; else echo "A device takes the clients by itself, or with \`one update\`."; fi
 fi
