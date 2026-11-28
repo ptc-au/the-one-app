@@ -294,6 +294,8 @@ fn run(args: &[String], context: &Context, bytecode: Option<&std::path::Path>, o
     // (`Screen::splash`), as an app's window has it.
     let icon = flag("--icon").and_then(|path| std::fs::read(&path).ok().map(|bytes| format!("data:image/png;base64,{}", data_encoding::BASE64.encode(&bytes))));
     screen.title = title.clone().map(|name| renderer::Title { icon: icon.clone(), name, start: 12.0 });
+    // A page that draws nothing is what such a scene shows, its app's window as long as its page loads: no blank window.
+    let launching = icon.is_some();
     screen.splash = icon;
     // A picture its page names by its path (Settings' `updates.svg`) is one of its files, read as an app's window
     // fetches it from its app's (`OneCore.Entrypoint` serves them as deployed), a `data:` address, or none where it
@@ -581,7 +583,7 @@ fn run(args: &[String], context: &Context, bytecode: Option<&std::path::Path>, o
     if let Some(why) = crashed.borrow().as_ref() {
         anyhow::bail!("its page crashed: {why}");
     }
-    if let Some(why) = blank.borrow().as_ref() {
+    if let Some(why) = blank.borrow().as_ref().filter(|_| !launching) {
         anyhow::bail!("its window was blank: {why}");
     }
     // What the display showed that it mustn't have, last, as its failure.
