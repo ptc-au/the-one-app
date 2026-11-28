@@ -40,7 +40,8 @@ export function folderOf(name) {
   if (!found) throw new Error(`No folder "${name}": name an app (settings), \`gallery\`, or a folder (apps/settings), as ${candidates.join(", ")} say`)
   return found
 }
-export const folders = args.filter((arg, at) => !arg.startsWith("--") && !["--out", "--against", "--hz", "--scene", "--seeds", "--ssh", "--headless", "--glass", "--atlas", "--generated", "--from", "--jobs"].includes(args[at - 1])).map(folderOf)
+/// The folders named, which only a pass asks for (mutants.js, which takes mutants' names, imports this file too).
+export const folders = () => args.filter((arg, at) => !arg.startsWith("--") && !["--out", "--against", "--hz", "--scene", "--seeds", "--ssh", "--headless", "--glass", "--atlas", "--generated", "--from", "--jobs"].includes(args[at - 1])).map(folderOf)
 // On a device of devices.json's tiers over ssh (the one whose `measured` it is), with a headless renderer built for it, its own
 // GPU and CPU draw each frame, as calibrate.js has them, and its tier is judged by the times it took there.
 export const ssh = option("--ssh")

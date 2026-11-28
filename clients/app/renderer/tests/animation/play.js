@@ -167,7 +167,9 @@ async function play(built, scene, name, motion, hz, folder) {
   // faded, grown or scrolled, its picture is, as Core Animation moves a layer. Painted again a frame after it was drawn
   // from its surface, it was dropped and made again (`view::Surfaced`).
   const drew = frames.filter((frame) => frame.drawn)
-  const repainted = drew.findIndex((frame, n) => n > 0 && frame.surface === "painted" && drew[n - 1].surface)
+  // Not where a field in it has the keyboard, whose caret is drawn as it blinks, and which a surface cross-dissolving with less
+  // motion is made again for each frame, as a snapshot is taken then (`Transitions::dissolving`).
+  const repainted = drew.findIndex((frame, n) => n > 0 && frame.surface === "painted" && drew[n - 1].surface && !frame.caret)
   if (repainted >= 0) failed.push(`frame ${frames.indexOf(drew[repainted])} (${drew[repainted].at} ms) painted what's in ${JSON.stringify(motion.follow)} again, though it was drawn from its surface the frame before, which only moves`)
   const cutting = motion.reducedMotion && cut(lifting)
   if (cutting) failed.push(cutting)

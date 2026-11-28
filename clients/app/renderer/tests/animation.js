@@ -111,15 +111,15 @@ if (import.meta.main) {
     process.exit(failed ? 1 : 0)
   }
   if (checking) {
-    const { said, failed } = await checks(folders.length ? folders : everything())
+    const { said, failed } = await checks(folders().length ? folders() : everything())
     console.log(said.join("\n"), `\nin ${Math.round(performance.now() - started)} ms`)
     process.exit(failed ? 1 : 0)
   }
-  console.log((await round(folders.length ? folders : everything())).join("\n"), `\nin ${Math.round(performance.now() - started)} ms`)
+  console.log((await round(folders().length ? folders() : everything())).join("\n"), `\nin ${Math.round(performance.now() - started)} ms`)
 
   if (flag("--watch")) {
     // What changed, played again: the UI library's own source rebuilds it first and plays everything.
-    const watched = folders.length ? folders : every()
+    const watched = folders().length ? folders() : every()
     let pending
     const changed = new Set()
     const again = async () => {
