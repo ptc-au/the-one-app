@@ -8,7 +8,8 @@
 #     tooling/installers <the network's repo>
 #
 # An installer whose build is the one published already is left as it is. `tooling/release client` runs it for every
-# network once it has published. From then on the app updates itself.
+# network once it has published. From then on the app updates itself. Each kind of computer's and phone's is made at once
+# with the others, as a Mac's notarising by Apple, minutes of waiting, needs nothing of the rest.
 set -euo pipefail
 [[ -d ${1:-} ]] || { echo "tooling/installers <the network's repo>" >&2 && exit 1; }
 network=$(cd "$1" && pwd)
@@ -40,69 +41,74 @@ has() { jq -e --arg platform "$1" --arg build "$2" 'any(.installers[]; .platform
 # installer's, the program's and, beside it as `icon.ico`, its windows', which an update, replacing the program alone,
 # leaves. The program, named so, is signed again, and the installer with its uninstaller (`tooling/windows-sign`).
 # The program is published beside it too, with its SHA-256 (`windows-program`), as the app's updates take it
-# (`fetched_program` in clients/cli), so an update keeps its name and icon. It's first, as a Mac's takes minutes to
-# notarise.
-one=$(latest windows-x86_64 one) build=$(jq -r .build <<<"$one")
-if has windows "$build" && has windows-program "$build"; then
-  echo "windows: $name Setup.exe is $build already"
-else
-  windows=$(jq -s '.[0] * (.[1] // {})' "$work/app/tauri.conf.json" $([[ -f $work/app/tauri.windows.conf.json ]] && echo "$work/app/tauri.windows.conf.json"))
-  program=$work/$(jq -r '.mainBinaryName // "one"' <<<"$windows").exe
-  fetched "$one" "$program"
-  jq -c --arg address "$address" \
-    '{address: $address, name: .productName, identifier, command: .mainBinaryName} | with_entries(select(.value != null))' \
-    <<<"$windows" >"$work/network"
-  named=(-DNETWORK="$work/network")
-  for define in NAME:productName IDENTIFIER:identifier COMMAND:mainBinaryName; do
-    value=$(jq -r ".${define#*:} // empty" <<<"$windows")
-    [[ -z $value ]] || named+=(-D"${define%%:*}=$value")
-  done
-  icon=
-  if [[ -f $work/app/icons/icon.png ]]; then
-    icon=$work/icon.ico && convert "$work/app/icons/icon.png" -define icon:auto-resize=256,128,64,48,32,24,16 "$icon"
-    named+=(-DICON="$icon")
+# (`fetched_program` in clients/cli), so an update keeps its name and icon.
+windows() {
+  one=$(latest windows-x86_64 one) build=$(jq -r .build <<<"$one")
+  if has windows "$build" && has windows-program "$build"; then
+    echo "windows: $name Setup.exe is $build already"
+  else
+    windows=$(jq -s '.[0] * (.[1] // {})' "$work/app/tauri.conf.json" $([[ -f $work/app/tauri.windows.conf.json ]] && echo "$work/app/tauri.windows.conf.json"))
+    program=$work/$(jq -r '.mainBinaryName // "one"' <<<"$windows").exe
+    fetched "$one" "$program"
+    jq -c --arg address "$address" \
+      '{address: $address, name: .productName, identifier, command: .mainBinaryName} | with_entries(select(.value != null))' \
+      <<<"$windows" >"$work/network"
+    named=(-DNETWORK="$work/network")
+    for define in NAME:productName IDENTIFIER:identifier COMMAND:mainBinaryName; do
+      value=$(jq -r ".${define#*:} // empty" <<<"$windows")
+      [[ -z $value ]] || named+=(-D"${define%%:*}=$value")
+    done
+    icon=
+    if [[ -f $work/app/icons/icon.png ]]; then
+      icon=$work/icon.ico && convert "$work/app/icons/icon.png" -define icon:auto-resize=256,128,64,48,32,24,16 "$icon"
+      named+=(-DICON="$icon")
+    fi
+    ICON=$icon NAME=$(jq -r '.productName // empty' <<<"$windows") VERSION=${build%%+*} "$root/tooling/windows-name" "$program"
+    "$root/tooling/windows-sign" "$program"
+    makensis -V2 -DVERSION="${build%%+*}" -DPROGRAM="$program" "${named[@]}" -DOUTFILE="$work/$name Setup.exe" -DSIGN="$root/tooling/windows-sign" \
+      -DCOPYRIGHT="$(grep -m1 '^Copyright' "$root/LICENSE")" "$root/clients/app/installer.nsi"
+    one software-update publish_installer --platform windows-program --name "$(basename "$program")" --build "$build" --file-from "$program" \
+      --sha256 "$(sha256sum "$program" | cut -d' ' -f1)" >/dev/null
+    one software-update publish_installer --platform windows --name "$name Setup.exe" --build "$build" --file-from "$work/$name Setup.exe" >/dev/null
+    echo "windows: published $name Setup.exe and $(basename "$program"), $build"
   fi
-  ICON=$icon NAME=$(jq -r '.productName // empty' <<<"$windows") VERSION=${build%%+*} "$root/tooling/windows-name" "$program"
-  "$root/tooling/windows-sign" "$program"
-  makensis -V2 -DVERSION="${build%%+*}" -DPROGRAM="$program" "${named[@]}" -DOUTFILE="$work/$name Setup.exe" -DSIGN="$root/tooling/windows-sign" \
-    -DCOPYRIGHT="$(grep -m1 '^Copyright' "$root/LICENSE")" "$root/clients/app/installer.nsi"
-  one software-update publish_installer --platform windows-program --name "$(basename "$program")" --build "$build" --file-from "$program" \
-    --sha256 "$(sha256sum "$program" | cut -d' ' -f1)" >/dev/null
-  one software-update publish_installer --platform windows --name "$name Setup.exe" --build "$build" --file-from "$work/$name Setup.exe" >/dev/null
-  echo "windows: published $name Setup.exe and $(basename "$program"), $build"
-fi
+}
 
 # Linux on x86-64: the platform's program as it is, as nothing of a network is in it, named the network's command,
 # with its `network` beside it, as Windows' (`tauri.linux.conf.json` over Tauri's config), packed by makeself
 # (`apt install makeself`) with `clients/app/install.sh`, which puts it in place for whoever runs it. Its updates are
 # the platform's program, as its `network` stays where it is.
-linux=$(jq -s '.[0] * (.[1] // {})' "$work/app/tauri.conf.json" $([[ -f $work/app/tauri.linux.conf.json ]] && echo "$work/app/tauri.linux.conf.json"))
-command=$(jq -r '.mainBinaryName // "one"' <<<"$linux")
-one=$(latest linux-x86_64 one) build=$(jq -r .build <<<"$one") file=$command-linux.run
-if has linux "$build"; then
-  echo "linux: $file is $build already"
-else
-  mkdir "$work/linux"
-  fetched "$one" "$work/$command" && mv "$work/$command" "$work/linux/$command"
-  jq -c --arg address "$address" \
-    '{address: $address, name: .productName, identifier, command: .mainBinaryName} | with_entries(select(.value != null))' \
-    <<<"$linux" >"$work/linux/network"
-  cp "$root/clients/app/install.sh" "$work/linux/install"
-  makeself --quiet --nox11 --noprogress "$work/linux" "$work/$file" "$name" ./install "$command" \
-    "$(jq -r --arg one "$(jq -r .identifier "$root/clients/app/tauri.conf.json")" '.identifier // $one' <<<"$linux")"
-  one software-update publish_installer --platform linux --name "$file" --build "$build" --file-from "$work/$file" >/dev/null
-  echo "linux: published $file, $build"
-fi
+linux() {
+  linux=$(jq -s '.[0] * (.[1] // {})' "$work/app/tauri.conf.json" $([[ -f $work/app/tauri.linux.conf.json ]] && echo "$work/app/tauri.linux.conf.json"))
+  command=$(jq -r '.mainBinaryName // "one"' <<<"$linux")
+  one=$(latest linux-x86_64 one) build=$(jq -r .build <<<"$one") file=$command-linux.run
+  if has linux "$build"; then
+    echo "linux: $file is $build already"
+  else
+    mkdir "$work/linux"
+    fetched "$one" "$work/$command" && mv "$work/$command" "$work/linux/$command"
+    jq -c --arg address "$address" \
+      '{address: $address, name: .productName, identifier, command: .mainBinaryName} | with_entries(select(.value != null))' \
+      <<<"$linux" >"$work/linux/network"
+    cp "$root/clients/app/install.sh" "$work/linux/install"
+    makeself --quiet --nox11 --noprogress "$work/linux" "$work/$file" "$name" ./install "$command" \
+      "$(jq -r --arg one "$(jq -r .identifier "$root/clients/app/tauri.conf.json")" '.identifier // $one' <<<"$linux")"
+    one software-update publish_installer --platform linux --name "$file" --build "$build" --file-from "$work/$file" >/dev/null
+    echo "linux: published $file, $build"
+  fi
+}
 
 # A Mac with Apple silicon: the app in a disk image, notarised (`tooling/mac-dmg`).
-build=$(latest macos-aarch64 one | jq -r .build)
-if has mac "$build"; then
-  echo "mac: $name.dmg is $build already"
-else
-  build=$("$root/tooling/mac-dmg" "$network" "$work/$name.dmg" | tail -1)
-  one software-update publish_installer --platform mac --name "$name.dmg" --build "$build" --file-from "$work/$name.dmg" >/dev/null
-  echo "mac: published $name.dmg, $build"
-fi
+mac() {
+  build=$(latest macos-aarch64 one | jq -r .build)
+  if has mac "$build"; then
+    echo "mac: $name.dmg is $build already"
+  else
+    build=$("$root/tooling/mac-dmg" "$network" "$work/$name.dmg" | tail -1)
+    one software-update publish_installer --platform mac --name "$name.dmg" --build "$build" --file-from "$work/$name.dmg" >/dev/null
+    echo "mac: published $name.dmg, $build"
+  fi
+}
 
 # iPhone: its app is made and uploaded by `tooling/testflight`, not published here, but its network's edge is told which
 # it is, its team's and its bundle identifier as Tauri's config says it, which trusts it with the network's passkeys and
@@ -115,12 +121,24 @@ one sign-in set_network --apple_app "X96JC3HCV7.${identifier:-$(jq -r .identifie
 # network, whose assetlinks trust it with the network's passkeys and links.
 android=$(jq -s '.[0] * (.[1] // {}) | .identifier // "app.theone.client"' -r "$work/app/tauri.conf.json" $([[ -f $work/app/tauri.android.conf.json ]] && echo "$work/app/tauri.android.conf.json"))
 one sign-in set_network --android_package "$android" >/dev/null
-one=$(latest android-aarch64 one) build=$(jq -r .build <<<"$one")
-if has android "$build"; then
-  echo "android: $name.apk is $build already"
-else
-  fetched "$one" "$work/plain.apk"
-  "$root/tooling/android-apk" "$network" "$work/plain.apk" "$work/$name.apk" >/dev/null
-  one software-update publish_installer --platform android --name "$name.apk" --build "$build" --file-from "$work/$name.apk" >/dev/null
-  echo "android: published $name.apk, $build"
-fi
+android() {
+  one=$(latest android-aarch64 one) build=$(jq -r .build <<<"$one")
+  if has android "$build"; then
+    echo "android: $name.apk is $build already"
+  else
+    fetched "$one" "$work/plain.apk"
+    "$root/tooling/android-apk" "$network" "$work/plain.apk" "$work/$name.apk" >/dev/null
+    one software-update publish_installer --platform android --name "$name.apk" --build "$build" --file-from "$work/$name.apk" >/dev/null
+    echo "android: published $name.apk, $build"
+  fi
+}
+
+# Each at once, and the release ends only once each has: a failure is said by the one that had it, and fails this.
+pids=()
+for platform in windows linux mac android; do
+  "$platform" &
+  pids+=($!)
+done
+failed=
+for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+[[ -z $failed ]] || exit 1

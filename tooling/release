@@ -251,12 +251,19 @@ fi
 # failed was passing, as the Vault while its servers restarted, an R2 500, and Apple's notary log (25 Nov, both
 # networks'), and what was published already is left as it is.
 iphone_done() {
-  local status=$1 failed= at network again=()
+  local status=$1 failed= at network again=() installing=()
   exec 9>&-
   installers() { tooling/installers "$1" > >(sed "s|^|installers $(basename "$1"): |") 2>&1; }
-  [[ $status != 0 ]] || for network in "${networks[@]}"; do
-    installers "$network" || { echo "$(basename "$network")'s installers weren't all published: they're made again once the uploads are done." >&2 && again+=("$network"); }
-  done
+  # Every network's at once, as each waits most of its time for Apple's notary and needs nothing of the others'.
+  if [[ $status == 0 ]]; then
+    for network in "${networks[@]}"; do
+      installers "$network" &
+      installing+=($!)
+    done
+    for at in "${!installing[@]}"; do
+      wait "${installing[at]}" || { echo "$(basename "${networks[at]}")'s installers weren't all published: they're made again once the uploads are done." >&2 && again+=("${networks[at]}"); }
+    done
+  fi
   for at in "${!iphones[@]}"; do
     wait "${iphones[at]}" || { echo "$(basename "${networks[at]}")'s iPhone app didn't reach TestFlight." >&2 && failed=1; }
   done
