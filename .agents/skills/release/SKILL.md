@@ -7,10 +7,25 @@ Release from `main` as it is now, never an older commit, and only what your chan
 
 Check `one builds` first: if the build for your part is from a commit that has yours, you're live and run nothing.
 `tooling/release` checks the same before it builds, and a release of a commit that a build the network has, or the
-release holding the machine's lock, already contains ends on its own with exit status 0, saying which build to follow
-with `one builds`. Only a release whose commit nothing covers waits, one release of a kind at a time.
+release holding the machine's lock, already contains builds nothing: a release of servers waits, as any does, until the
+network has that build. Only a release whose commit nothing covers publishes, one release of a kind at a time.
 
 A release is part of your change: it isn't done until it's live.
+
+## Running it
+
+`tooling/release server` ends, with its exit status, once every server that's on runs a build with your changes
+(`Live after 4 min 28 s: ...` is its last line), or after 25 minutes saying which server isn't and why. Run it in the
+foreground, or with `run_in_background` and wait for it with your harness's own wait (`t3_background_wait`), and read
+its last line: nothing else is needed to know it's live. Never wrap it in `timeout` (a release cut off while it
+publishes was redone from the start, 24 Nov), never `tail -f` it into a `grep`, and run no loop over `one builds`.
+A servers asleep isn't waited for; it catches up as it's back.
+
+Run it again if it was cut off (a restart of your harness, a lost connection): it picks up where it stopped, and each
+stage says what was done already: `<build> is published already` for a build, `<platform>: <installer> is <build>
+already` for each of a network's installers, and for each network's iPhone `TestFlight has <n>, which has <build>'s
+changes`. A client release of something no client is built from differently (a window's page, a server, an app) builds
+nothing and ends in seconds, saying `built from the same as <build>, which stays the latest` for each.
 
 ## Versions
 
@@ -51,7 +66,7 @@ place; a server asleep or gone is caught up once it's back; one that goes back h
 a newer build or Update Now (the `update` tool). A server behind the network's build with none prepared, as a laptop
 that slept through releases, steps aside until it's on it (`OneCore.Servers.Aside`): it takes no calls and runs no
 services or jobs, so what only it runs (a Mac's iMessage, Remote Shell there) waits for its update. Run no
-`one update` for a release. `one builds` says how far it is
+`one update` for a release. `tooling/release` waits for it, and `one builds` says how far it is
 (`network`: its `network_update_status`, the servers `behind` it, and when each step was reached, in `timings`).
 Nothing is watched after a release: each server verifies a build before it keeps it, and a bug found later is fixed
 forward.
