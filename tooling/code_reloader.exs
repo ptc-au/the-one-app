@@ -14,7 +14,7 @@ defmodule CodeReloader do
   - One Core's code is compiled here and its modules that changed loaded into every server, as Phoenix's code
     reloader loads what Mix compiled: a process carries on in the new code from its next call into its module, and
     what only starting builds again, as a supervisor's children, is the code before until the network starts again.
-    One Core's NIFs aren't loaded: where one changed, the request is refused, saying the network starts again for it.
+    A NIF built again is loaded beside the one before as a new build (`OneCore.Nif`), as an app's is.
   - The UI library (`core/ui`), where a file of it changed, is built again and is the one every server serves, as a
     release's is (`OneCore.Apps.Deploy.ui/1`).
   - An app of this repo whose files changed is deployed for the network again, as `one deploy --files-from` deploys
@@ -85,25 +85,21 @@ defmodule CodeReloader do
 
   defp reloaded(core, state) do
     began = System.monotonic_time(:millisecond)
+    natives = natives()
 
     with {:compiled, {compiled, _diagnostics}} when compiled in [:ok, :noop] <- {:compiled, compiled()},
-         {:natives, natives} when natives == state.natives <- {:natives, natives()},
-         {removed, changed} when removed != [] or changed != [] <- changes(state.copy),
-         [] <- for(server <- state.servers, (why = load(server, removed, changed)) != :ok, do: "#{server}: #{why}") do
+         {removed, changed} = changes(state.copy),
+         [] <- for(server <- state.servers, (why = load(server, removed, changed)) != :ok, do: "#{server}: #{why}"),
+         [] <-
+           for(server <- state.servers, (why = load_nifs(server, natives, state.natives)) != :ok, do: "#{server}: #{why}") do
       copy(state)
       took = System.monotonic_time(:millisecond) - began
-      loaded = removed ++ Enum.map(changed, &elem(&1, 0))
-      Mix.shell().info("Loaded #{Enum.map_join(loaded, ", ", &inspect/1)} in #{took} ms")
-      {:ok, %{state | core: core}}
+      loaded = removed ++ Enum.map(changed, &elem(&1, 0)) ++ Enum.map(nifs(natives, state.natives), &Path.basename/1)
+      if loaded != [], do: Mix.shell().info("Loaded #{Enum.map_join(loaded, ", ", &to_string/1)} in #{took} ms")
+      {:ok, %{state | core: core, natives: natives}}
     else
       {:compiled, {:error, diagnostics}} ->
         {:error, "One Core didn't compile:\n" <> Enum.map_join(diagnostics, "\n", &diagnostic/1), state}
-
-      {:natives, _natives} ->
-        {:error, "One Core's NIFs changed: stop tooling/network and start it again in the same folder.", state}
-
-      {[], []} ->
-        {:ok, %{state | core: core}}
 
       failed ->
         {:error, "One Core's change didn't load: #{Enum.join(failed, "; ")}", state}
@@ -128,6 +124,8 @@ defmodule CodeReloader do
 
   # Loads `changed` into the server whose node is `server`, and deletes `removed`, as IEx's `r/1` reloads a module:
   # what runs the code before the one before is ended as it's purged.
+  defp load(_server, [], []), do: :ok
+
   defp load(server, removed, changed) do
     for module <- removed ++ Enum.map(changed, &elem(&1, 0)), do: :erpc.call(server, :code, :purge, [module])
 
@@ -139,8 +137,45 @@ defmodule CodeReloader do
     kind, why -> Exception.format(kind, why)
   end
 
-  # One Core's NIFs as built, by their contents: a server goes on with the build of each it loaded.
-  defp natives, do: hashes(Path.wildcard(Path.join(@build, "priv/native/*")))
+  # One Core's NIFs that were built again, by their contents.
+  defp nifs(natives, was), do: for({file, md5} <- natives, was[file] != md5, do: file)
+
+  # A NIF's build has a module of its own, named for what it's built from, so a changed one is loaded beside the one
+  # before, as an app's new build is, and what calls it reaches the newest (`OneCore.Nif`). Those of its modules that
+  # have loaded one: the others load the new one when first called.
+  defp load_nifs(server, natives, was) do
+    folder = Path.join(@build, "priv/native")
+
+    for file <- nifs(natives, was) do
+      library = Path.basename(file, ".so")
+
+      code = """
+      for {module, _file} <- :code.all_loaded(),
+          function_exported?(module, :__nif__, 0),
+          {#{inspect(library)}, source} <- [module.__nif__()],
+          :persistent_term.get({OneCore.Nif, module}, []) != [] do
+        OneCore.Nif.load(source, File.read!(#{inspect(file)}), :one_core, #{inspect(folder)})
+      end
+      """
+
+      {results, _bindings} = :erpc.call(server, Code, :eval_string, [code], :infinity)
+      for {:error, why} <- results, do: why
+    end
+    |> List.flatten()
+    |> case do
+      [] -> :ok
+      whys -> Enum.join(whys, "; ")
+    end
+  catch
+    kind, why -> Exception.format(kind, why)
+  end
+
+  # One Core's NIFs as built, by their contents, not the builds a server wrote beside them as it loaded them.
+  defp natives do
+    tomls = Path.wildcard(Path.join(@root, "core/server/nif/*/Cargo.toml"))
+    crates = for toml <- tomls, do: Path.basename(Path.dirname(toml))
+    hashes(for crate <- crates, do: Path.join(@build, "priv/native/#{crate}.so"))
+  end
 
   # Each compiler runs once in a VM unless it's run again, as Phoenix's code reloader runs them.
   defp compiled do

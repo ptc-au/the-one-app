@@ -23,7 +23,7 @@ Put the folder in your scratch folder. Without `start`, it runs in the foregroun
   page. Before a client's request, the network's code reloader (`tooling/code_reloader.exs`) loads what changed into
   every server, as Phoenix's code reloader does: One Core's changed modules, the Rust workspace built again (`one`
   and app NIFs), the UI library built again and served, and an app deployed as `one deploy --files-from` deploys
-  it. A build error is that request's error, saying so, as is a changed One Core NIF, which needs a start again.
+  it. A build error is that request's error, saying so. A changed One Core NIF is loaded as a new build beside the one before.
   What only a start builds (a supervisor's children) stays as it was until then.
 - The client's page (`clients/app/page`, `clients/web`) is built as the network starts, minified as a deploy builds it, so
   a change to it takes a start again.
