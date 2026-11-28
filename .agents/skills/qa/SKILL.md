@@ -170,14 +170,16 @@ protocol). Find nodes by role and text, tap, type, `settle`, then `snap`, never 
   (after `bun build.js`), then `cargo run -p renderer --example headless --features fake -- <out> <png> <json>
   --ui core/ui/dist/client --answers <answers.json> --requests <requests.jsonl>`, its header says how. Its clock is
   paused: `clock` `step` moves it.
-- On Windows (the Surface, `ssh surface`): build with `cargo xwin build --target x86_64-pc-windows-msvc` (the
-  headless renderer as `--example headless --features fake`, the app as `-p app`) and copy it to a folder of your own in `%TEMP%`; the headless renderer
-  runs over ssh as it is (Direct3D 12 draws offscreen without a desktop). The app's windows need the logged-in
-  session: start it there with a scheduled task (`schtasks /Create … /IT`, `conhost.exe --headless <a .cmd setting
-  ONE_HOME>`), and a second `one.exe one:<app>` with the same `ONE_HOME`, even over ssh, hands it the link. A local
+- On Windows (the Surface, `one remote-shell` with `--device surface`, which runs in the logged-in session, waits, and
+  copies files: `upload`, `copy`): build with `cargo xwin build --target x86_64-pc-windows-msvc` (the
+  headless renderer as `--example headless --features fake`, the app as `-p app`) and upload it to a folder of your
+  own in `%TEMP%`; the headless renderer runs as it is (Direct3D 12 draws offscreen without a desktop). The app's
+  windows are drawn in that session too: start it there detached, with its output redirected (`start /b <program>
+  >out.log 2>&1`, with `ONE_HOME` set in the command), and a second `one.exe one:<app>` with the same `ONE_HOME` hands
+  it the link. A local
   network's edge is on this machine's localhost: `ssh -N -R <port>:localhost:<port> surface` puts it at the same
   address there. Its screen is often locked: `computer-use screenshot` with the window's `pid` and `window_id`
-  still pictures it. Delete the folder, the tasks and the debug build's `%LOCALAPPDATA%\app.theone.client.dev` after.
+  still pictures it. Delete the folder and the debug build's `%LOCALAPPDATA%\app.theone.client.dev` after.
 - In the app on a local network (about 9 s to a picture), with your worktree's build, `target/debug/one` (the
   `one` on your PATH is the live release, which hasn't your change; the app and the CLI are that one program):
   install the Inspector once (`target/debug/one install --app network/apps/inspector`), start `openbox` and
