@@ -791,6 +791,9 @@ export type Client = {
   target?: string
   /** Whether it's a browser, which the network's download page has the app for. */
   web?: boolean
+  /** A browser's operating system, as its own page says it: an app's own code runs in the renderer, whose `navigator` is the
+   * host's, not the browser's. */
+  os?: "ios" | "android" | "macos" | "windows" | "chromeos" | "linux"
 }
 /** What `client(change)` changes. */
 export type ClientChange = {
