@@ -79,7 +79,7 @@ import { round } from "./animation/play.js"
 import { cpuName, hostScore } from "./animation/tiers.js"
 
 // What screenshot.js and calibrate.js import from here.
-export { built, env, FACES, glass, headless, jobs, lavapipe, pLimit, setHeadless, slot } from "./animation/options.js"
+export { built, env, folderOf, FACES, glass, headless, jobs, lavapipe, pLimit, setHeadless, slot } from "./animation/options.js"
 export { stopped, work } from "./animation/workers.js"
 export { decoded, differs } from "./animation/output.js"
 export { machine } from "./animation/machine.js"

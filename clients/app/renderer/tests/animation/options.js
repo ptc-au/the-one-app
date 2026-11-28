@@ -1,6 +1,7 @@
 // What a run is asked (the command line), where it runs, and the most a headless renderer may use.
 import { fileURLToPath } from "node:url"
 import { machine, machineJobs } from "./machine.js"
+import { existsSync } from "node:fs"
 import { join, resolve } from "node:path"
 import pLimit from "p-limit"
 
@@ -31,7 +32,15 @@ export const seeds = Number(option("--seeds") ?? 3)
 /// How many generated scenes to play (`--generated`), from which seed (`--from`).
 export const generating = option("--generated") && Number(option("--generated"))
 export const firstSeed = Number(option("--from") ?? 1)
-export const folders = args.filter((arg, at) => !arg.startsWith("--") && !["--out", "--against", "--hz", "--scene", "--seeds", "--ssh", "--headless", "--glass", "--atlas", "--generated", "--from", "--jobs"].includes(args[at - 1])).map((folder) => resolve(folder))
+/// A folder a pass is asked for, from any directory: as given (`apps/settings` from the repo's root, a path from where you
+/// are), else an app by its name (`settings`), the gallery as `gallery`, or a folder of the repo's.
+export function folderOf(name) {
+  const candidates = [resolve(name), join(root, name), join(root, "apps", name), here(name)]
+  const found = candidates.find((path) => existsSync(path))
+  if (!found) throw new Error(`No folder "${name}": name an app (settings), \`gallery\`, or a folder (apps/settings), as ${candidates.join(", ")} say`)
+  return found
+}
+export const folders = args.filter((arg, at) => !arg.startsWith("--") && !["--out", "--against", "--hz", "--scene", "--seeds", "--ssh", "--headless", "--glass", "--atlas", "--generated", "--from", "--jobs"].includes(args[at - 1])).map(folderOf)
 // On a device of devices.json's tiers over ssh (the one whose `measured` it is), with a headless renderer built for it, its own
 // GPU and CPU draw each frame, as calibrate.js has them, and its tier is judged by the times it took there.
 export const ssh = option("--ssh")
