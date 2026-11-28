@@ -271,6 +271,9 @@ start() {
   if ! wait_for "A server is running" "$folder/$1.log"; then
     approve=$(grep -o 'add_server --key [0-9a-f]*' "$folder/$1.log") || { cat "$folder/$1.log" >&2 && exit 1; }
     ONE_AS=owner ONE_SUBJECT=network ONE_HOME=$folder/client "$one" $approve
+    # The one that stopped is no part of the network that's running: only the one started again is.
+    wait "${started[-1]}" 2>/dev/null || true
+    unset 'started[-1]' 'names[-1]'
     start "$1"
   fi
 }
@@ -358,7 +361,10 @@ SAID
 )
 printf 'READY %s\n%s\n' "${at_address[1]}" "$said" | tee "$folder/ready"
 # If any of what it started stops, the rest does, saying which, so nobody waits on a network that isn't there.
-wait -n || true
-for at in "${!started[@]}"; do
-  kill -0 "${started[at]}" 2>/dev/null || { echo "FAILED ${names[at]} stopped: ${names[at]}.log says why" >&2 && exit 1; }
+# `wait -n` also returns for a job that isn't one of them, so it waits again until one of them is gone.
+while :; do
+  wait -n || true
+  for at in "${!started[@]}"; do
+    kill -0 "${started[at]}" 2>/dev/null || { echo "FAILED ${names[at]} stopped: ${names[at]}.log says why" >&2 && exit 1; }
+  done
 done
