@@ -1,15 +1,18 @@
 defmodule Chrome.Browser do
   @moduledoc """
   Runs browsers on its machine, each Google Chrome behind the wall (`Sandbox`) with Microsoft's Playwright MCP server
-  beside it, outside, driving it over its DevTools Protocol. Its machine is a Linux one.
+  beside it, outside, driving it over its DevTools Protocol. Its machine is a Linux one or a Mac.
 
-  A browser is a Chrome the machine already has (Google's package, at `/opt/google/chrome`), read-only, or else
-  Google's own, which it downloads into its folder (`dpkg -x` of Google's .deb, so a person's browser is the one they'd
-  install) and looks at again each day for a newer one. It's started `--headless=new` with the normal user agent of its
-  version and none of what Playwright's launch adds (`--enable-automation`), so sites see a person's Chrome, with the GPU
-  where the machine has one, and Chrome's own sandbox on, which nests in the wall's on Linux. It has no network, not even
-  this machine's own: its web is a proxy (`Chrome.Gate`) it reaches by a unix socket, and its DevTools port reaches this
-  service by another, which the wall's relay (`Sandbox.relay/0`) joins to the ports Chrome speaks. It may read its own
+  A browser is a Chrome the machine already has (Google's package on Linux, at `/opt/google/chrome`; `/Applications` on
+  a Mac), read-only, or else Google's own, which it downloads into its folder (`dpkg -x` of Google's .deb, or a Mac's
+  .pkg expanded, so a person's browser is the one they'd install) and looks at again each day for a newer one. It's
+  started `--headless=new`, so nothing is drawn on anyone's screen and nothing takes focus, with the normal user agent of
+  its version and none of what Playwright's launch adds (`--enable-automation`), so sites see a person's Chrome, with the
+  GPU where the machine has one, and Chrome's own sandbox on where it nests in the wall's (Linux; on a Mac the wall is the
+  only sandbox, as Seatbelt can't be applied inside Seatbelt). It has no network, not even this machine's own: its web is
+  a proxy (`Chrome.Gate`) it reaches by a unix socket, and its DevTools port reaches this service by another, which the
+  wall's relay (`Sandbox.relay/0`) joins to the ports Chrome speaks (ports of the browser's own, picked as it starts: a
+  Mac has one loopback for everything on it). It may read its own
   program, the machine's fonts (and Noto's, which it downloads for what the machine has none of) and the machine's Chrome
   policies, and write only its own folder, `browsers/<session>`, whose
   `profile` is its user data dir.
@@ -24,17 +27,12 @@ defmodule Chrome.Browser do
 
   # What a browser may hold in memory, as a medium container's was.
   @memory 4 * 1024 * 1024 * 1024
-  @installed "/opt/google/chrome/chrome"
   @mcp "@playwright/mcp@0.0.85"
   # How long a browser may go unused before it's stopped: its folder, so its profile, stays.
   @idle :timer.hours(2)
-  @cdp 9222
-  @proxy 3128
   # Chrome's profile is `Local State` and `Default`, without its caches. A Service Worker's ScriptCache stays: it's the
   # only copy of an extension's background script.
   @pack [
-    "--anchored",
-    "--warning=no-file-changed",
     "--exclude=./Default/Cache",
     "--exclude=./Default/Code Cache",
     "--exclude=./Default/GPUCache",
@@ -80,25 +78,51 @@ defmodule Chrome.Browser do
   def called, do: "Chrome's browsers"
 
   @impl OneCore.Service
-  def os, do: ["linux"]
+  def os, do: ["linux", "darwin"]
 
   @impl OneCore.Service
   def needs do
     "A Linux machine with the wall (bubblewrap and systemd, as Sandbox's service says), and either Google Chrome " <>
       "installed from Google's package or dpkg, to unpack the one this downloads from Google, and the libraries Chrome " <>
-      "needs. Node and Playwright's MCP server are downloaded here the first time, which takes the network."
+      "needs; or a Mac, with Google Chrome in Applications or pkgutil, to expand the one this downloads from Google. " <>
+      "Node and Playwright's MCP server are downloaded here the first time, which takes the network."
   end
 
-  # A machine runs browsers where it has the wall and a Chrome it can run: Google's package, or dpkg to unpack the one
-  # it downloads. What a Chrome that's here lacks of the machine's libraries is said by `ldd`.
+  # A machine runs browsers where it has the wall and a Chrome it can run: Google's package, or the tool to unpack the one
+  # it downloads. What a Chrome that's here lacks of a Linux machine's libraries is said by `ldd`.
   @impl OneCore.Service
   def lacks do
-    cond do
-      System.find_executable("bwrap") == nil -> "bubblewrap isn't installed, which is the wall a browser runs behind"
-      System.find_executable("systemd-run") == nil -> "systemd-run isn't installed, which limits a browser's memory"
-      not File.exists?(@installed) and System.find_executable("dpkg") == nil -> "Google Chrome isn't installed, and dpkg isn't either, to unpack the one this would download"
-      not File.exists?(@installed) -> nil
-      true -> missing(@installed)
+    case platform() do
+      :linux ->
+        cond do
+          System.find_executable("bwrap") == nil -> "bubblewrap isn't installed, which is the wall a browser runs behind"
+          System.find_executable("systemd-run") == nil -> "systemd-run isn't installed, which limits a browser's memory"
+          not File.exists?(installed()) and System.find_executable("dpkg") == nil -> "Google Chrome isn't installed, and dpkg isn't either, to unpack the one this would download"
+          not File.exists?(installed()) -> nil
+          true -> missing(installed())
+        end
+
+      :mac ->
+        cond do
+          not File.exists?("/usr/bin/sandbox-exec") -> "sandbox-exec isn't on this Mac, which is the wall a browser runs behind"
+          not File.exists?(installed()) and System.find_executable("pkgutil") == nil -> "Google Chrome isn't in Applications, and pkgutil isn't here either, to expand the one this would download"
+          true -> nil
+        end
+    end
+  end
+
+  defp platform do
+    case :os.type() do
+      {:unix, :linux} -> :linux
+      {:unix, :darwin} -> :mac
+    end
+  end
+
+  # Where Google's package puts Chrome's program on this machine.
+  defp installed do
+    case platform() do
+      :linux -> "/opt/google/chrome/chrome"
+      :mac -> "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
     end
   end
 
@@ -158,7 +182,10 @@ defmodule Chrome.Browser do
     if File.exists?(preferences), do: File.write!(preferences, String.replace(File.read!(preferences), ~s("exit_type":"Crashed"), ~s("exit_type":"Normal")))
     tarball = Path.join(folder, "user-data.tar.gz")
 
-    case Command.run(["tar", "-czf", tarball, "-C", profile] ++ @pack ++ ["./Local State", "./Default"], 120) do
+    # GNU tar is told to keep patterns whole and not to mind a file Chrome writes as it's read; a Mac's tar knows neither.
+    gnu = if platform() == :linux, do: ["--anchored", "--warning=no-file-changed"], else: []
+
+    case Command.run(["tar", "-czf", tarball, "-C", profile] ++ gnu ++ @pack ++ ["./Local State", "./Default"], 120) do
       %{exit: code} when code in [0, 1] -> %{"user_data" => tarball, "size" => File.stat!(tarball).size, "closed" => ended.exit == 0}
       %{stderr: why} -> raise "Couldn't pack #{session}'s user data dir: #{String.trim(why)}"
     end
@@ -472,25 +499,30 @@ defmodule Chrome.Browser do
     File.mkdir_p!(run)
     {:ok, gate} = Chrome.Gate.start_link(Path.join(run, "proxy.sock"), session)
     {major, agent} = agent(chrome)
-    gpu? = File.dir?("/dev/dri")
+    gpu? = platform() == :linux and File.dir?("/dev/dri")
+    # Ports of the browser's own: the wall's loopback is its own on Linux, but a Mac has one for all that runs on it.
+    {cdp_port, proxy_port} = {free_port(), free_port()}
 
     flags =
-      ["--headless=new", "--user-data-dir=#{profile}", "--remote-debugging-port=#{@cdp}", "--proxy-server=http://127.0.0.1:#{@proxy}"] ++
+      ["--headless=new", "--user-data-dir=#{profile}", "--remote-debugging-port=#{cdp_port}", "--proxy-server=http://127.0.0.1:#{proxy_port}"] ++
         ["--proxy-bypass-list=<-loopback>", "--no-first-run", "--no-default-browser-check", "--window-size=1280,800"] ++
         ["--user-agent=#{agent}", "--disable-blink-features=AutomationControlled"] ++
         if(gpu?, do: ~w(--use-angle=vulkan --enable-features=Vulkan --ignore-gpu-blocklist), else: []) ++
-        if(nested?(), do: [], else: ["--no-sandbox"]) ++
+        platform_flags(platform()) ++
         [url || "about:blank"]
 
     wall =
       OneCore.Apps.run(["network"], "sandbox", fn _at, versions ->
         sandbox = versions["sandbox"].app
+        arguments = ["--serve", "#{run}/cdp.sock=#{cdp_port}", "--forward", "#{proxy_port}=#{run}/proxy.sock", "--", chrome | flags]
 
-        sandbox.start(sandbox.relay(), ["--serve", "#{run}/cdp.sock=#{@cdp}", "--forward", "#{@proxy}=#{run}/proxy.sock", "--", chrome | flags], %{
-          read: Enum.filter([Path.dirname(chrome), sandbox.relay(), "/etc/opt/chrome/policies", fonts] ++ font_reads() ++ gpu_reads(gpu?), &File.exists?/1),
+        sandbox.start(sandbox.relay(), arguments, %{
+          read: Enum.filter([program(chrome), sandbox.relay(), "/etc/opt/chrome/policies", fonts] ++ font_reads(platform()) ++ gpu_reads(gpu?), &File.exists?/1),
           write: [run, profile, home],
+          ports: [cdp_port, proxy_port],
           devices: if(gpu?, do: Enum.filter(["/dev/dri", "/dev/nvidia0", "/dev/nvidiactl", "/dev/nvidia-uvm"], &File.exists?/1), else: []),
-          env: %{"HOME" => home, "LANG" => "C.UTF-8", "FONTCONFIG_FILE" => fontconfig(home, fonts)},
+          seatbelt: seatbelt(platform()),
+          env: environment(platform(), home, fonts),
           memory: @memory
         })
       end)
@@ -511,12 +543,68 @@ defmodule Chrome.Browser do
     %{wall: wall, run: run, gate: gate, bridge: bridge, cdp: cdp, mcp: mcp_port, mcp_port: mcp, folder: folder, said: "", version: major, waiters: []}
   end
 
+  # A free port of this machine's loopback.
+  defp free_port do
+    {:ok, probe} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+    {:ok, port} = :inet.port(probe)
+    :gen_tcp.close(probe)
+    port
+  end
+
+  # What's read of Chrome's own files: its folder on Linux, a Mac's whole application.
+  defp program(chrome) do
+    case platform() do
+      :linux -> Path.dirname(chrome)
+      :mac ->
+        parts = Path.split(chrome)
+        parts |> Enum.take(Enum.find_index(parts, &String.ends_with?(&1, ".app")) + 1) |> Path.join()
+    end
+  end
+
+  # Chrome's own sandbox nests in the wall's on Linux where namespaces can be made; on a Mac it can't be applied inside
+  # Seatbelt at all, and its keychain must never prompt on a person's screen.
+  defp platform_flags(:linux), do: if(nested?(), do: [], else: ["--no-sandbox"])
+  defp platform_flags(:mac), do: ~w(--no-sandbox --use-mock-keychain --disable-breakpad --disable-crash-reporter)
+
+  defp environment(:linux, home, fonts), do: %{"HOME" => home, "LANG" => "C.UTF-8", "FONTCONFIG_FILE" => fontconfig(home, fonts)}
+  defp environment(:mac, home, _fonts), do: %{"HOME" => home, "LANG" => "en_US.UTF-8"}
+
+  # What a Mac's wall lets Chrome do beyond its own (`Sandbox.start/3`'s `seatbelt`), found by running it under
+  # `deny default` and reading what Seatbelt refused: Chrome's own names in the per-user folders it finds by `confstr`
+  # (not `TMPDIR`), the system services it asks for, the GPU's Metal, a few files it reads. Never a person's own Chrome.
+  defp seatbelt(:linux), do: ""
+
+  defp seatbelt(:mac) do
+    ~s"""
+    (deny mach-lookup (with no-log) (global-name "com.apple.diagnosticd"))
+    (allow file-read* file-write* network-bind network-outbound (regex #"^/private/var/folders/[^/]+/[^/]+/(T/\.?com\.google\.Chrome\.|T/scoped_dir|C/com\.google\.Chrome\.helper/|X/com\.google\.Chrome\.code_sign_clone)"))
+    (allow file-read* (literal "/private/etc/passwd") (subpath "/usr/share/icu") (literal "/Library/Preferences/.GlobalPreferences.plist") (subpath "/Library/Fonts") (literal "#{Path.join(System.user_home!(), ".CFUserTextEncoding")}"))
+    (allow file-read-data file-write-data (literal "/dev/autofs_nowait") (literal "/dev/dtracehelper"))
+    (allow file-ioctl (literal "/dev/dtracehelper"))
+    (allow system-info)
+    (allow process-info* (target self))
+    (allow process-info-pidinfo process-info-setcontrol process-info-dirtycontrol)
+    (allow ipc-posix-shm*)
+    (allow signal (target children))
+    (allow file-issue-extension)
+    (allow iokit-get-properties)
+    (allow network-outbound (literal "/private/var/run/syslog"))
+    (allow mach-register (global-name-regex #"^com\.google\.Chrome\.MachPortRendezvousServer\."))
+    (allow mach-lookup (global-name-regex #"^com\.google\.Chrome\.MachPortRendezvousServer\."))
+    (allow mach-lookup (global-name "com.apple.system.notification_center" "com.apple.system.opendirectoryd.libinfo" "com.apple.coreservices.launchservicesd" "com.apple.distributed_notifications@Uv3" "com.apple.logd" "com.apple.tccd.system" "com.apple.windowserver.active" "com.apple.CARenderServer" "com.apple.CoreServices.coreservicesd" "com.apple.DiskArbitration.diskarbitrationd" "com.apple.analyticsd" "com.apple.bsd.dirhelper" "com.apple.coreservices.quarantine-resolver" "com.apple.dock.server" "com.apple.lsd.mapdb" "com.apple.lsd.modifydb" "com.apple.pasteboard.1" "com.apple.system.opendirectoryd.membership" "com.apple.tccd" "com.apple.MTLCompilerService"))
+    (allow iokit-open-user-client (iokit-user-client-class "AGXDeviceUserClient" "IOSurfaceRootUserClient"))
+    (allow iokit-open (iokit-registry-entry-class "AGXAccelerator" "IOSurfaceRoot"))
+    (deny file-read* file-write* (subpath "#{Path.join(System.user_home!(), "Library/Application Support/Google")}"))
+    """
+  end
+
   # What Chrome's the GPU wants: its drivers' files, which the wall otherwise has none of.
   defp gpu_reads(true), do: ["/sys", "/usr/share/glvnd", "/usr/share/vulkan"]
   defp gpu_reads(false), do: []
 
   # The machine's fonts, which fontconfig reads, and its cache of them.
-  defp font_reads, do: ["/etc/fonts", "/usr/share/fonts", "/usr/local/share/fonts", "/var/cache/fontconfig"]
+  defp font_reads(:linux), do: ["/etc/fonts", "/usr/share/fonts", "/usr/local/share/fonts", "/var/cache/fontconfig"]
+  defp font_reads(:mac), do: []
 
   # Fontconfig's configuration for a browser: the machine's, and the folder of Noto's fonts too.
   defp fontconfig(home, fonts) do
@@ -654,30 +742,24 @@ defmodule Chrome.Browser do
   # Google's Chrome as the machine has it, else Google's own, in this service's folder, by its ETag so that a newer one
   # is fetched beside it and the one before goes once it's in.
   defp ensure_chrome(service) do
-    if File.exists?(@installed) do
-      @installed
+    if File.exists?(installed()) do
+      installed()
     else
       folder = Path.join(OneCore.Service.folder(service), "chrome")
       File.mkdir_p!(folder)
-      arch = if String.starts_with?(to_string(:erlang.system_info(:system_architecture)), "aarch64"), do: "arm64", else: "amd64"
-      url = "https://dl.google.com/linux/direct/google-chrome-stable_current_#{arch}.deb"
+      {url, relative} = download(platform())
       etag = Req.head!(url, retry: false, redirect: true).headers["etag"] |> List.wrap() |> Enum.join() |> String.replace(~r/[^A-Za-z0-9]/, "")
       target = Path.join(folder, etag)
-      chrome = Path.join(target, "opt/google/chrome/chrome")
+      chrome = Path.join(target, relative)
 
       if not File.exists?(chrome) do
-        deb = Path.join(folder, "chrome.deb")
-        %{status: 200, body: body} = Req.get!(url, decode_body: false, retry: false, receive_timeout: 600_000)
-        File.write!(deb, body)
+        package = Path.join(folder, "chrome-package")
+        Req.get!(url, into: File.stream!(package), retry: false, receive_timeout: 600_000)
         File.rm_rf!(target <> ".part")
         File.mkdir_p!(target <> ".part")
-
-        case Command.run(["dpkg", "-x", deb, target <> ".part"], 300) do
-          %{exit: 0} -> File.rename!(target <> ".part", target)
-          %{stderr: why} -> raise "Couldn't unpack Google's Chrome: #{String.trim(why)}"
-        end
-
-        File.rm(deb)
+        unpacked!(platform(), package, target <> ".part")
+        File.rename!(target <> ".part", target)
+        File.rm(package)
         for old <- File.ls!(folder), old != etag, do: File.rm_rf(Path.join(folder, old))
       end
 
@@ -687,9 +769,45 @@ defmodule Chrome.Browser do
     e -> {:error, "Couldn't get Google's Chrome: #{Exception.message(e)}"}
   end
 
+  # Google's own Chrome for this machine: where it comes from, and where its program is once unpacked.
+  defp download(:linux) do
+    arch = if String.starts_with?(to_string(:erlang.system_info(:system_architecture)), "aarch64"), do: "arm64", else: "amd64"
+    {"https://dl.google.com/linux/direct/google-chrome-stable_current_#{arch}.deb", "opt/google/chrome/chrome"}
+  end
+
+  defp download(:mac), do: {"https://dl.google.com/chrome/mac/universal/stable/gcem/GoogleChrome.pkg", "Google Chrome.app/Contents/MacOS/Google Chrome"}
+
+  defp unpacked!(:linux, package, into) do
+    case Command.run(["dpkg", "-x", package, into], 300) do
+      %{exit: 0} -> :ok
+      %{stderr: why} -> raise "Couldn't unpack Google's Chrome: #{String.trim(why)}"
+    end
+  end
+
+  # A Mac's .pkg expands with `pkgutil`, its application among what's inside.
+  defp unpacked!(:mac, package, into) do
+    expanded = into <> "-expanded"
+    File.rm_rf!(expanded)
+
+    case Command.run(["pkgutil", "--expand-full", package, expanded], 600) do
+      %{exit: 0} ->
+        [app | _] = Path.wildcard(Path.join(expanded, "**/Google Chrome.app"))
+        File.rename!(app, Path.join(into, "Google Chrome.app"))
+        File.rm_rf!(expanded)
+
+      %{stderr: why} ->
+        raise "Couldn't expand Google's Chrome: #{String.trim(why)}"
+    end
+  end
+
   # The service's folder `fonts` of Noto's fonts for what the machine's own don't draw (as a browser behind the wall sees
   # them: only the folders it may read), each downloaded once and checked. It's empty where the machine has them all.
   defp ensure_fonts(service) do
+    # A Mac's own fonts are read through the wall's profile, and Noto's are for fontconfig, which Chrome uses on Linux.
+    if platform() == :linux, do: noto(service), else: :ok
+  end
+
+  defp noto(service) do
     folder = Path.join(OneCore.Service.folder(service), "fonts")
     File.mkdir_p!(folder)
 
@@ -730,9 +848,10 @@ defmodule Chrome.Browser do
     folder = Path.join(OneCore.Service.folder(service), "node")
     File.mkdir_p!(folder)
     arch = if String.starts_with?(to_string(:erlang.system_info(:system_architecture)), "aarch64"), do: "arm64", else: "x64"
+    os = if platform() == :mac, do: "darwin", else: "linux"
     base = "https://nodejs.org/dist/latest-v22.x/"
     sums = Req.get!(base <> "SHASUMS256.txt", retry: false).body
-    [sha, file] = Regex.run(~r/^(\w+)\s+(node-v[\d.]+-linux-#{arch}\.tar\.gz)$/m, sums, capture: :all_but_first)
+    [sha, file] = Regex.run(~r/^(\w+)\s+(node-v[\d.]+-#{os}-#{arch}\.tar\.gz)$/m, sums, capture: :all_but_first)
     unpacked = Path.join(folder, String.replace_suffix(file, ".tar.gz", ""))
     node = Path.join(unpacked, "bin/node")
 

@@ -6,7 +6,7 @@ defmodule Chrome do
   `session`.
 
   On a machine that has the wall (the Sandbox app's) and runs Chrome's service (`Chrome.Browser`), which is each Linux
-  one, a browser is not a container but Google Chrome behind that wall, with the same Playwright MCP server beside it,
+  one and each Mac, a browser is not a container but Google Chrome behind that wall, with the same Playwright MCP server beside it,
   outside, driving it over its DevTools Protocol; its record says which server it's on (`server`). Everything below
   that says container is for a machine that has none of that. A browser that's behind the wall is stopped with
   `close`, its profile with it, and left alone to stop by itself once it's gone unused.
@@ -257,7 +257,7 @@ defmodule Chrome do
         name: "open",
         task_support: :optional,
         description:
-          "Open a browser: a Google Chrome of yours, signed in to nothing, behind the wall on a Linux machine, or in a " <>
+          "Open a browser: a Google Chrome of yours, signed in to nothing, behind the wall on a Linux machine or a Mac, or in a " <>
             "container on any other. Opening one that's open already, or that was stopped after going unused, carries on " <>
             "with it. It takes a second or two, or about a minute in the minute after Chrome first starts on a machine, " <>
             "which fetches Chrome then (a container's image builds then).",
@@ -266,7 +266,7 @@ defmodule Chrome do
             %{
               description: %{type: "string", description: "what it's for, in a few words"},
               url: %{type: "string", description: "the page to open"},
-              machine: %{type: "string", description: "the Linux machine to run it on, by its name (`services` lists them); default this one, or the first that's on. A browser stays on the machine it was started on"}
+              machine: %{type: "string", description: "the machine to run it on, by its name (`services` lists them); default this one, or the first that's on. A browser stays on the machine it was started on"}
             },
             [
             "description"

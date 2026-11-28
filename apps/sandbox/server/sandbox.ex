@@ -37,6 +37,9 @@ defmodule Sandbox do
   - `ports`, if it's given: ports of its own loopback it may listen on and connect to, as a program joined to those
     sockets does. Linux and Windows give it a loopback of its own already; a Mac has only this machine's, so the
     profile names these.
+  - `seatbelt`, if it's given, on a Mac: more rules for its profile, in Seatbelt's own language, for what a program
+    needs of the system that the rest doesn't say (a browser's mach services and GPU). They follow the rules above, so
+    a `deny` among them holds.
   - `env`: its environment, by name. Nothing else of this server's is passed on.
   - `memory`: the most memory it may have, in bytes, where the machine can say so (Linux and Windows), or `nil` for
     no limit but the machine's.
@@ -48,10 +51,11 @@ defmodule Sandbox do
     write = Map.get(policy, :write, [])
     ports = Map.get(policy, :ports, [])
     devices = Map.get(policy, :devices, [])
+    seatbelt = Map.get(policy, :seatbelt, "")
 
     case :os.type() do
       {:unix, :linux} -> linux(program, arguments, read, write, devices, env, memory)
-      {:unix, :darwin} -> mac(program, arguments, read, write, ports, env)
+      {:unix, :darwin} -> mac(program, arguments, read, write, ports, seatbelt, env)
       {:win32, _} -> windows(program, arguments, read, write, env, memory)
       other -> {:error, "This server's machine (#{inspect(other)}) has no sandbox for apps yet"}
     end
@@ -90,7 +94,7 @@ defmodule Sandbox do
 
   # Seatbelt reads its profile from the command line. Paths go into it as string literals, which a path can't break
   # out of: they're quoted, and a quote or backslash in one is refused.
-  defp mac(program, arguments, read, write, ports, env) do
+  defp mac(program, arguments, read, write, ports, seatbelt, env) do
     folder = Path.join(System.tmp_dir!(), "one-sandbox-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower))
 
     if Enum.any?([folder | read ++ write], &String.contains?(&1, ["\"", "\\"])) do
@@ -116,6 +120,7 @@ defmodule Sandbox do
       #{if ports != [], do: "(allow network-bind network-inbound #{loopback.("local")})\n      (allow network-outbound #{loopback.("remote")})"}
       (allow sysctl-read)
       (allow signal (target self))
+      #{seatbelt}
       """
 
       # Nothing of this server's environment is passed on.
