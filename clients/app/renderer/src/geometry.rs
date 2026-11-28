@@ -354,32 +354,59 @@ impl<T: Default> From<Bounds<T>> for ContentMask<T> {
 impl ContentMask<f32> {
     /// What both clip to, as one mask: their boxes' overlap, each of its corners rounded as whichever of them cuts it
     /// most. Where their corners meet, as a rounded box's and what scrolls in it do, that's exact; where one's corner
-    /// is only a little inside the other's rounding, it's rounded as little as keeps it inside the other's arc.
+    /// is only a little inside the other's rounding, it's rounded as little as keeps it inside the other's arc; and
+    /// where it's outside the other's arc, with no rounding of its own that keeps it in (a small box's whose side is
+    /// along a rounded edge's, as a pill's avatar passing a pane's corner), its side is pulled in to the arc, which
+    /// cuts a sliver more than the two do.
     pub fn intersect(&self, other: &ContentMask<f32>) -> ContentMask<f32> {
-        let bounds = self.bounds.intersect(&other.bounds);
-        let corner = |at: usize| self.cut(&bounds, at).max(other.cut(&bounds, at));
+        let mut bounds = self.bounds.intersect(&other.bounds);
+        for _ in 0..4 {
+            let before = bounds;
+            for mask in [self, other] {
+                for at in 0..4 {
+                    if mask.cut(&bounds, at).is_none() {
+                        bounds = mask.pulled(&bounds, at);
+                    }
+                }
+            }
+            if bounds == before {
+                break;
+            }
+        }
+        let corner = |at: usize| self.cut(&bounds, at).unwrap_or(0.0).max(other.cut(&bounds, at).unwrap_or(0.0));
         ContentMask { bounds, corner_radii: Corners { top_left: corner(0), top_right: corner(1), bottom_right: corner(2), bottom_left: corner(3) } }
     }
 
-    /// How round corner `at` (the top left first, clockwise) of `inside`, a box inside this mask, must be to keep it
-    /// inside this mask's rounding there.
-    fn cut(&self, inside: &Bounds<f32>, at: usize) -> f32 {
+    /// Where corner `at` (the top left first, clockwise) of `inside`, a box inside this mask, is in from this mask's
+    /// corner, across and down as if both were top left, and the radius of this mask's rounding there.
+    fn reach(&self, inside: &Bounds<f32>, at: usize) -> (f32, f32, f32) {
         let radii = &self.corner_radii;
         let radius = [radii.top_left, radii.top_right, radii.bottom_right, radii.bottom_left][at];
-        if radius <= 0.0 {
-            return 0.0;
-        }
-        // Where its corner is, in from this mask's corner, across and down as if both were top left.
         let (mask, inside_end) = (self.bounds.bottom_right(), inside.bottom_right());
         let across = if at == 1 || at == 2 { mask.x - inside_end.x } else { inside.origin.x - self.bounds.origin.x }.max(0.0);
         let down = if at >= 2 { mask.y - inside_end.y } else { inside.origin.y - self.bounds.origin.y }.max(0.0);
-        // Inside its arc, a circle's. The mask is clipped with a continuous corner (`corner_reach`), which is inside
-        // that circle, so a box kept inside the circle reaches at most 2.3% of the radius past the mask; one radius
-        // per corner of the box can't follow the mask's own curve where their corners don't meet.
-        let kept = |x: f32, y: f32| x >= radius || y >= radius || (radius - x).hypot(radius - y) <= radius + 0.01;
+        (across, down, radius)
+    }
+
+    /// Whether a corner `in` from this mask's corner, across `x` and down `y`, is inside its rounding's arc, a circle's.
+    /// The mask is clipped with a continuous corner (`corner_reach`), which is inside that circle, so a box kept inside
+    /// the circle reaches at most 2.3% of the radius past the mask; one radius per corner of the box can't follow the
+    /// mask's own curve where their corners don't meet.
+    fn kept(radius: f32, x: f32, y: f32) -> bool {
+        x >= radius || y >= radius || (radius - x).hypot(radius - y) <= radius + 0.01
+    }
+
+    /// How round corner `at` of `inside`, a box inside this mask, must be to keep it inside this mask's rounding
+    /// there; none if even its roundest isn't enough.
+    fn cut(&self, inside: &Bounds<f32>, at: usize) -> Option<f32> {
+        let (across, down, radius) = self.reach(inside, at);
+        if radius <= 0.0 {
+            return Some(0.0);
+        }
+        let kept = |x: f32, y: f32| Self::kept(radius, x, y);
         // Its corner is clear of the rounding (past it along an edge, or inside its arc), and so is the rest of it.
         if kept(across, down) {
-            return 0.0;
+            return Some(0.0);
         }
         // Rounded `round`, its arc is inside this mask's: it's convex, as this mask is, so its arc's points tell.
         let keeps = |round: f32| {
@@ -390,7 +417,7 @@ impl ContentMask<f32> {
         };
         let most = (inside.size.width.min(inside.size.height) / 2.0).max(0.0);
         if !keeps(most) {
-            return most;
+            return None;
         }
         let (mut low, mut high) = (0.0, most);
         for _ in 0..12 {
@@ -401,7 +428,42 @@ impl ContentMask<f32> {
                 low = middle;
             }
         }
-        high
+        Some(high)
+    }
+
+    /// `inside` with the side at its corner `at` that's nearer this mask's arc pulled in as little as lets some rounding
+    /// of the corner keep it inside the arc (at most until the corner is on it), where none does.
+    fn pulled(&self, inside: &Bounds<f32>, at: usize) -> Bounds<f32> {
+        let (across, down, radius) = self.reach(inside, at);
+        // How far in from the mask's side the arc is, at `from` in from the other: where a corner at that depth is on it.
+        let arc = |from: f32| radius - (radius * radius - (radius - from) * (radius - from)).max(0.0).sqrt();
+        let (sideways, upwards) = (arc(down) - across, arc(across) - down);
+        let along = sideways <= upwards;
+        let pulled = |by: f32| {
+            let mut pulled = *inside;
+            if along {
+                pulled.size.width = (pulled.size.width - by).max(0.0);
+                if at == 0 || at == 3 {
+                    pulled.origin.x += by;
+                }
+            } else {
+                pulled.size.height = (pulled.size.height - by).max(0.0);
+                if at < 2 {
+                    pulled.origin.y += by;
+                }
+            }
+            pulled
+        };
+        let (mut low, mut high) = (0.0, if along { sideways } else { upwards });
+        for _ in 0..12 {
+            let middle = (low + high) / 2.0;
+            if self.cut(&pulled(middle), at).is_some() {
+                high = middle;
+            } else {
+                low = middle;
+            }
+        }
+        pulled(high)
     }
 }
 
