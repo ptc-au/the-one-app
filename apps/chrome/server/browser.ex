@@ -214,9 +214,7 @@ defmodule Chrome.Browser do
 
     task =
       Task.async(fn ->
-        with chrome when is_binary(chrome) <- ensure_chrome(service),
-             %{} = node <- ensure_node(service),
-             do: Map.merge(node, %{chrome: chrome, sandbox: nested?()})
+        with chrome when is_binary(chrome) <- ensure_chrome(service), %{} = node <- ensure_node(service), do: Map.put(node, :chrome, chrome)
       end)
 
     %{state | ready: task}
@@ -387,7 +385,7 @@ defmodule Chrome.Browser do
 
   # Starts Chrome behind the wall, its gate and its DevTools address, then the MCP server beside it: the browser's
   # whole state.
-  defp start(session, url, user_data, %{chrome: chrome, node: node, mcp: cli, sandbox: nested}, old) do
+  defp start(session, url, user_data, %{chrome: chrome, node: node, mcp: cli}, old) do
     folder = folder(self(), session)
     profile = Path.join(folder, "profile")
     home = Path.join(folder, "home")
@@ -416,7 +414,7 @@ defmodule Chrome.Browser do
         ["--proxy-bypass-list=<-loopback>", "--no-first-run", "--no-default-browser-check", "--window-size=1280,800"] ++
         ["--user-agent=#{agent}", "--disable-blink-features=AutomationControlled"] ++
         if(gpu?, do: ~w(--use-angle=vulkan --enable-features=Vulkan --ignore-gpu-blocklist), else: []) ++
-        if(nested, do: [], else: ["--no-sandbox"]) ++
+        if(nested?(), do: [], else: ["--no-sandbox"]) ++
         [url || "about:blank"]
 
     wall =
@@ -548,7 +546,7 @@ defmodule Chrome.Browser do
   # Whether a program in the wall can make a user namespace of its own, as Chrome's sandbox does to wall in its renderers.
   # Most can; Ubuntu's AppArmor (`kernel.apparmor_restrict_unprivileged_userns`) lets bubblewrap make its own and no
   # child of it, so there Chrome is told it has no sandbox of its own (`--no-sandbox`) and the wall is the only one. The
-  # machine says which by trying it.
+  # machine says which by trying it, each time a browser starts (a tenth of a second).
   defp nested? do
     walled =
       OneCore.Apps.run(["network"], "sandbox", fn _at, versions ->
