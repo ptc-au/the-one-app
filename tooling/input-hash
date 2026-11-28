@@ -12,6 +12,9 @@
 # Given Cargo's options for a build (`--profile <name>` or `--release`, `--features`, `--no-default-features`,
 # `--example <name>`), it's that build's: the profile they name and the ones it inherits, the features, an example's
 # dev-dependencies, and the options themselves (`tooling/cached-build`).
+#
+# Files that are in a crate's folder but that a build of it doesn't need to change for are named in INPUT_HASH_EXCLUDE,
+# git pathspecs from the repo's root, separated by spaces: a change to them leaves the hash as it was.
 set -euo pipefail
 
 manifest=$(realpath "$1")/Cargo.toml
@@ -38,6 +41,8 @@ profiles=$profile
 while inherits=$(awk -v table="[profile.${profiles##* }]" '/^\[/ { on = $0 == table } on && /^inherits *=/' Cargo.toml | cut -d'"' -f2) && [[ -n $inherits ]]; do
   profiles+=" $inherits"
 done
+excluded=()
+for path in ${INPUT_HASH_EXCLUDE:-}; do excluded+=(":(exclude)$path"); done
 {
   echo "$target" && rustc -V
   ((${#options[@]} == 0)) || echo "${options[*]}"
@@ -53,6 +58,6 @@ done
       grep -F "$root/$dir " <<<"$editions" | cut -d' ' -f2
       # A folder in it with a package.json of its own is JS (the renderer's checks), which Cargo builds nothing from.
       git ls-files -co --exclude-standard -z -- "$dir" $(git ls-files -co --exclude-standard -- "$dir/*/package.json" |
-        sed 's|/package.json$||; s|^|:(exclude)|') | xargs -0r sha256sum
+        sed 's|/package.json$||; s|^|:(exclude)|') "${excluded[@]}" | xargs -0r sha256sum
     done
 } | sha256sum | cut -d' ' -f1

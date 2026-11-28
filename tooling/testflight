@@ -112,12 +112,13 @@ build=$(tooling/version)
 number=${build#*+} && number=${number%%.*}
 commit=$(git rev-parse HEAD)
 
-# The phone's native code at commit `$1`: what Rust builds for it, its Xcode project and the protocols it speaks.
+# The phone's native code at commit `$1`: what Rust builds for it, its Xcode project and the protocols it speaks. Its
+# window's page (`clients/app/page`) isn't in it: the app takes that from its network's edge (`clients/app/src/page.rs`).
 native() {
   local at
   at=$(mktemp -d)
   git worktree add -q --detach "$at" "$1"
-  (cd "$at" && tooling/input-hash clients/app aarch64-apple-ios && git ls-files -s clients/app/gen/apple core/protocol.json) | sha256sum | cut -d' ' -f1
+  (cd "$at" && INPUT_HASH_EXCLUDE=clients/app/page tooling/input-hash clients/app aarch64-apple-ios && git ls-files -s clients/app/gen/apple core/protocol.json) | sha256sum | cut -d' ' -f1
   git worktree remove --force "$at"
 }
 
