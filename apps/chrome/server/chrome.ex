@@ -257,11 +257,18 @@ defmodule Chrome do
         name: "open",
         task_support: :optional,
         description:
-          "Open a browser: a Google Chrome of yours in a container, signed in to nothing. Opening one that's open " <>
-            "already, or that was stopped after going unused, carries on with it. It takes a few seconds, or about a " <>
-            "minute in the minute after Containers starts on a machine, which builds its image then.",
+          "Open a browser: a Google Chrome of yours, signed in to nothing, behind the wall on a Linux machine, or in a " <>
+            "container on any other. Opening one that's open already, or that was stopped after going unused, carries on " <>
+            "with it. It takes a second or two, or about a minute in the minute after Chrome first starts on a machine, " <>
+            "which fetches Chrome then (a container's image builds then).",
         inputs:
-          object(%{description: %{type: "string", description: "what it's for, in a few words"}, url: %{type: "string", description: "the page to open"}}, [
+          object(
+            %{
+              description: %{type: "string", description: "what it's for, in a few words"},
+              url: %{type: "string", description: "the page to open"},
+              machine: %{type: "string", description: "the Linux machine to run it on, by its name (`services` lists them); default this one, or the first that's on. A browser stays on the machine it was started on"}
+            },
+            [
             "description"
           ]),
         outputs: %{
@@ -767,7 +774,7 @@ defmodule Chrome do
   # A browser behind the wall: started on a machine that runs Chrome's service, from its profile folder if it has one (a
   # stopped one starts again from where it was), else from what an app hands it as it's made (`chrome.starting`).
   defp behind_wall(call, %{"session" => session} = inputs, record) do
-    server = record["server"] || machine(call)
+    server = record["server"] || machine(call, inputs["machine"])
     key = wall_key(call, session)
     machine = Service.name(server)
 
@@ -811,7 +818,9 @@ defmodule Chrome do
   end
 
   # The machine a new browser starts on: this server where it runs Chrome's service, else the first of those that's on.
-  defp machine(call) do
+  defp machine(call, name) when is_binary(name), do: Service.machine!(call, Chrome.Browser, name)
+
+  defp machine(call, nil) do
     servers = Service.servers(call, Chrome.Browser)
     Enum.find(servers, &(&1 == call.server)) || Enum.find(servers, &(not is_integer(Service.seen(&1)))) || raise(Call.Refused, "No computer that runs browsers is on")
   end
