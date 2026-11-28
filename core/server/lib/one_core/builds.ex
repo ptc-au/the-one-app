@@ -165,7 +165,10 @@ defmodule OneCore.Builds do
   # makes no builds for.
   defp listed(target) do
     Cache.fetch(__MODULE__, target, fn ->
-      case Req.get("#{@releases}/#{target}.json", decode_body: false, retry: :transient) do
+      # GitHub serves a list by its link as it was for minutes after a release replaces it (28 Nov: over 80 s, and
+      # every server took that long to hear of a build), as it keeps what it served for each address, so each read
+      # asks for one it hasn't served.
+      case Req.get("#{@releases}/#{target}.json?#{System.os_time()}", decode_body: false, retry: :transient) do
         {:ok, %{status: 200, body: body}} -> {:commit, {:ok, Map.delete(JSON.decode!(body), "server")}, expire: 60_000}
         {:ok, %{status: 404}} -> {:commit, {:ok, %{}}, expire: 60_000}
         {:ok, %{status: status}} -> {:ignore, {:error, "the release answered #{status}"}}
