@@ -3,10 +3,10 @@ name: local-network
 description: Use to run a whole network of your own on this machine, to try a change, call its tools as different users, or open the app against it, without touching the owner's live network.
 ---
 
-    tooling/network start <folder> [--standby] [--owner <name>] [--live-edge]
+    tooling/network start <folder> [--standby | --standby-from <checkout>] [--owner <name>] [--live-edge]
     tooling/network stop <folder>
     tooling/network restart <folder> [the same flags]
-    tooling/network pages|google|allow <folder> ...
+    tooling/network pages|google|allow|freeze|unfreeze|suspend|resume|gap <folder> ...
 
 Its header says what each flag does. `start` returns once the network answers, printing `READY <address>` and how to
 use it, or at once with why it failed and exit status 1; it prints how long each part took, and `network.log` in
@@ -106,11 +106,11 @@ the fault in `standby` and call tools as the client does, which asks `server`. E
 that do, naming the one that didn't in `failed`, or fail fast saying why; never hang or answer nothing. A device's
 app is faulted the same way, by its own PID.
 
-- Frozen, as a machine asleep: `kill -STOP $(cat <folder>/standby.pid)`, and `-CONT` after. Its connections go
+- Frozen, as a machine asleep: `tooling/network freeze <folder> standby`, and `unfreeze` after. Its connections go
   silent and are given up in 4 s (`SILENT`, `core/client/src/transport.rs`), so a frozen one is the easy case.
-- Stuck, as a server that's connected and says it's still running, but never answers: its apps' process suspended,
-  `elixir --sname f$$ --cookie $(cat <folder>/cookie) --rpc-eval <its node> ':sys.suspend(OneCore.Apps)'`, and
-  `:sys.resume` after. Nothing below the app gives up on that, so only a deadline does: this is the one that hangs.
+- Stuck, as a server that's connected and says it's still running, but never answers: `tooling/network suspend <folder>
+  standby` (its apps' process, `:sys.suspend(OneCore.Apps)`), and `resume` after. Nothing below the app gives up on
+  that, so only a deadline does: this is the one that hangs.
 - Slow: `cpulimit -p $(cat <folder>/standby.pid) -l 2` (apt's or Homebrew's `cpulimit`), which stops and continues
   it, and leaves it stopped if it's killed, so `kill -CONT` it after.
 - Packets dropped: the UDP of its port (`<folder>/standby/port`), both ways, as under A network path that's open one
@@ -119,7 +119,20 @@ app is faulted the same way, by its own PID.
   the other servers can't in time. Drop every UDP port it listens on (`ss -uanp`, by its PID), and delay its relay
   connection 1.5 s each way with netem on `lo` for that connection's port alone (a `prio` qdisc with a `u32` filter
   on `sport` and `dport`).
-- Its relay connection lost: the relay connection is the one to the edge's port (`gateway` in `<folder>/edge.env`)
+- The edge gone for a few seconds, as while it's deployed: `tooling/network gap <folder> 8`. Every connection to the
+  network's address is reset and a new one is refused (a `connection refused`, as a deploy gives) until it's over, then
+  the servers' relay connections are made again. The address is `tooling/gateway.ts`, which passes each connection on
+  to the edge (`edge_port` in `<folder>/edge.env`), so no restart of the edge is needed. Calls made by a client that
+  reaches a server directly keep working in it; what goes through the edge, and a server finding the relay again,
+  doesn't until it's back.
+- A server of another build, or of a protocol the others don't speak: `--standby-from <checkout>` is `--standby` with
+  the second server running that checkout, a `git worktree add --detach <path> <commit>` of an older commit, or of this
+  one with `core/protocol.json` changed (`{ "oldest": 6, "newest": 6 }`). It's built from a copy of this build as a
+  worktree's is (`tooling/copy-build`), and the code reloader doesn't load this checkout into it. Servers of ranges
+  that don't overlap say so (`server speaks protocol 1 to 5 and standby 6, so they don't talk until one is updated`) and
+  ask each other nothing; `ONE_HOME=<folder>/only-standby` asks it alone, which answers that what asked is older.
+  Joins last, after the people's keys are made: one of a protocol the others don't speak can't be handed any.
+- Its relay connection lost: the relay connection is the one to the network's address (`gateway` in `<folder>/edge.env`)
   with the most `segs_out` in `ss -tnpi`. Reset it with `ss -K` on that port, or drop it silently, as a sleep or a
   network change does, with iptables `DROP` on `lo` for its port both ways. A new `GET /relay` in `edge.log` is it
   connecting again: within seconds of a reset, and of a silent drop once its pings go unanswered.

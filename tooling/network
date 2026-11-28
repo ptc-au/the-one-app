@@ -8,6 +8,8 @@
 #     tooling/network pages <folder>
 #     tooling/network google <folder>
 #     tooling/network allow <folder> <item> <app>
+#     tooling/network freeze|unfreeze|suspend|resume <folder> [<server>]
+#     tooling/network gap <folder> [<seconds>]
 #
 # `google` installs the Google apps in a running network, signs `owner`, `alice` and `bob` in to the emulated Google
 # its apps reach (`tooling/emulate`: Google, GitHub and AI models are emulators here, so a request to one leaves for
@@ -15,6 +17,19 @@
 #
 # `allow` switches a Vault item of the user ONE_AS names (`owner`) on for an app, which the Vault leaves to a person's own
 # screen (an agent asks with `vault_request`, and the person answers on their device): here, as their signed-in browser.
+#
+# `freeze` stops a server as a machine asleep is, and `unfreeze` lets it go on; `suspend` suspends its apps' process
+# while it still answers the relay, and `resume` lets that go on. `gap` has the edge go away for `seconds`, as a deploy
+# of it does: its connections are reset and a new one is refused, until it's back.
+#
+# `pages` builds again, in the running network's edge, the pages it serves: the web client's, and the sign-in page and
+# every other app's of its own (`core/edge/edge.js`), where they're built as it starts and a change to one took a
+# start again.
+#
+# `start` runs it in the background, as `pg_ctl start -w` does: it returns once the network answers, with a line
+# `READY <address>` and how to use it, or at once with the reason of the first thing that failed and exit status 1.
+# What runs in the background says what it does in `<folder>/network.log`. Started where it's running already, it
+# says `READY` again. `stop` ends all of it and returns once it has, and clears what a kill left behind.
 #
 # It needs what `mise install` and `rustup` install, and on Linux WebKitGTK (`libwebkit2gtk-4.1-dev`), which the
 # app's window is built on.
@@ -39,6 +54,9 @@
 #
 # --standby starts a second server, which takes over when the first stops. Each server is called after its folder,
 #   `server` and `standby`, as two machines would be called what each is.
+# --standby-from <checkout> is --standby, with the second server running that checkout's build (a `git worktree` of an
+#   older commit, or of this one with `core/protocol.json` changed) in place of this one's, which the code reloader
+#   doesn't load this one's changes into: a server of another build or protocol, as a network has while it's updated.
 # --owner <name> starts a network people sign in to instead: that user is its first owner, it says
 #   where they join, with a passkey, and nobody acts as anyone by saying so.
 # --live-edge runs the edge's Workers from their source, which `wrangler dev` builds again as each is saved, to work on
@@ -50,14 +68,15 @@ set -euo pipefail
 set -m # What's started is a job with a process group of its own, so all of it is stopped at once.
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-usage="tooling/network [start|stop|restart|pages|google|allow] <folder> [<item> <app>] [--standby] [--owner <name>] [--live-edge]"
+usage="tooling/network [start|stop|restart|pages|google|allow|freeze|unfreeze|suspend|resume|gap] <folder> [<server> | <seconds>] [--standby | --standby-from <checkout>] [--owner <name>] [--live-edge]"
 action=
-case ${1-} in start | stop | restart | pages | google | allow) action=$1 && shift ;; esac
+case ${1-} in start | stop | restart | pages | google | allow | freeze | unfreeze | suspend | resume | gap) action=$1 && shift ;; esac
 original=("$@")
-positional=() standby= owner= live=()
+positional=() standby= standby_from= owner= live=()
 while (($#)); do
   case $1 in
     --standby) standby=yes ;;
+    --standby-from) standby=yes standby_from=$(cd "${2-}" && pwd) && shift ;;
     --owner) owner=${2-} && shift ;;
     --live-edge) live=(--live) ;;
     -*) echo "$usage" >&2 && exit 1 ;;
@@ -116,8 +135,8 @@ case $action in
   pages)
     running || { echo "No network is running in $folder." >&2 && exit 1; }
     command -v bun >/dev/null || exec mise exec -C "$root" -- "$0" pages "${original[@]}"
-    gateway=$(grep -o 'gateway=[0-9]*' "$folder/edge.env" | cut -d= -f2)
-    cd "$root/core/edge" && bun edge.js pages --port "$gateway" && echo "The pages of $folder's edge are built again." && exit 0
+    edge_port=$(grep -o 'edge_port=[0-9]*' "$folder/edge.env" | cut -d= -f2)
+    cd "$root/core/edge" && bun edge.js pages --port "$edge_port" && echo "The pages of $folder's edge are built again." && exit 0
     exit 1 ;;
   google)
     # The network's emulated Google (`tooling/emulate`): its apps installed, its people signed in, its Chat app set up.
@@ -128,6 +147,26 @@ case $action in
     running || { echo "No network is running in $folder." >&2 && exit 1; }
     command -v bun >/dev/null || exec mise exec -C "$root" -- "$0" "${original[@]}"
     cd "$root/tooling/emulate" && exec bun setup.ts "$folder" "$root/target/debug/one" allow "${ONE_AS:-owner}" "$named" "$third" ;;
+  freeze | unfreeze | suspend | resume)
+    # A server, `server` if none is named, is made a fault of (the skill local-network's Faults), as a person's network
+    # meets one: stopped as a machine asleep is, or alive and answering the relay but with its apps' process
+    # suspended, which nothing below gives up on, so only a deadline does.
+    running || { echo "No network is running in $folder." >&2 && exit 1; }
+    server=${named:-server}
+    [[ -s $folder/$server.pid ]] || { echo "$folder has no server called $server." >&2 && exit 1; }
+    case $action in
+      freeze) kill -STOP "$(cat "$folder/$server.pid")" ;;
+      unfreeze) kill -CONT "$(cat "$folder/$server.pid")" ;;
+      suspend | resume)
+        command -v elixir >/dev/null || exec mise exec -C "$root" -- "$0" "${original[@]}"
+        elixir --sname "f$$" --cookie "$(cat "$folder/cookie")" --rpc-eval "$server-$(printf %s "$folder" | cksum | cut -d' ' -f1)" ":sys.$action(OneCore.Apps)" ;;
+    esac
+    echo "$server: $action" && exit 0 ;;
+  gap)
+    # The edge goes away as a deploy of it makes it: its connections are reset and new ones refused, for `seconds`.
+    running || { echo "No network is running in $folder." >&2 && exit 1; }
+    echo "${named:-10}" >"$folder/gap" && kill -USR1 "$(cat "$folder/gateway.pid")"
+    echo "The edge is gone for ${named:-10} s." && exit 0 ;;
   stop) stop && exit 0 ;;
   start) start && exit 0 || exit 1 ;;
   restart) stop && start && exit 0 || exit 1 ;;
@@ -181,6 +220,12 @@ step "installs the UI library's packages" "$root/core/ui" bun install --frozen-l
 # (`core/server/mix.exs`).
 step "fetches the server's dependencies" "$root/core/server" mix deps.get
 
+# The other checkout's build and dependencies, as this one's are made.
+if [[ -n $standby_from ]]; then
+  [[ -e $standby_from/target ]] || step "copies the build into the standby's checkout" "$standby_from" "$root/tooling/copy-build"
+  step "fetches the standby's dependencies" "$standby_from/core/server" mix deps.get
+fi
+
 # Waits for a line in a log that the job just started is still writing. Fails if the job ends without it.
 # GNU's tail follows a file for as long as a process runs, which on a Mac is Homebrew's coreutils' `gtail`.
 tail=$(command -v gtail || command -v tail)
@@ -209,6 +254,9 @@ answers() {
 # its port, so started again it's at the same address, which a server installed with `one serve on` still reaches.
 [[ ! -d $folder/bucket ]] || { echo "$folder keeps its bucket in the folder, as a network did before it was one of the machine's bucket store's: start it in a new folder." >&2 && exit 1; }
 [[ -s $folder/edge.env ]] || (umask 077 && echo "name=network-$(random 8) first=$(random 16) gateway=$(free_port)" >"$folder/edge.env")
+# The network's address, `gateway`, is the port of `tooling/gateway.ts`, which passes each connection on to the edge, on
+# `edge_port`, so the edge can be made to go away for a while (`tooling/network gap`).
+grep -q edge_port "$folder/edge.env" || echo "edge_port=$(free_port)" >>"$folder/edge.env"
 source "$folder/edge.env"
 store=${XDG_STATE_HOME:-$HOME/.local/state}/one-networks
 mkdir -p "$store/networks" "$store/bucket"
@@ -246,10 +294,13 @@ bucket=$(cat "$store/address")
   if (!response.ok && response.status !== 409) throw new Error(`the bucket answered ${response.status}`);')
 # `wrangler dev` gives the presigner its secrets from the environment.
 (cd "$root/core/edge" && BUCKET=http://$bucket/$name ACCESS_KEY_ID=$access SECRET_ACCESS_KEY=$secret FIRST_SERVER=$first \
-  WRANGLER_SEND_METRICS=false exec bun edge.js dev "${live[@]}" --port "$gateway" \
+  WRANGLER_SEND_METRICS=false exec bun edge.js dev "${live[@]}" --port "$edge_port" \
   --inspector-port "$(free_port)" --persist-to "$folder/edge") >"$folder/edge.log" 2>&1 &
 started+=($!) names+=(edge)
 edge=$!
+(cd "$root/tooling" && exec bun gateway.ts "$gateway" "$edge_port" "$folder") >"$folder/gateway.log" 2>&1 &
+started+=($!) names+=(gateway)
+echo $! >"$folder/gateway.pid"
 # The outside services its apps reach (Google, GitHub, AI models) are emulators here, started beside the edge, which
 # its server sends their requests to (`outside.json`, `tooling/emulate`).
 rm -f "$folder/outside.json"
@@ -281,8 +332,13 @@ say "the emulators are running"
 # Starts a server, and returns once it's running. One that isn't one of the network's yet says how to let it in,
 # which is then done as it says, and it's started again.
 start() {
-  (cd "$root/core/server" && ONE_PROGRAM=$one ONE_OUTSIDE=$folder/outside.json exec elixir --sname "$(node_name "$1")" --cookie "$(cat "$folder/cookie")" -S \
-    mix network "$folder" "$1" --name "$1" --reloader "$(node_name reloader)" "${as[@]}" "${at_address[@]}") \
+  # The standby of another checkout runs its code, and its build of `one`, which the reloader doesn't touch.
+  local from=$root program=$one reloading=(--reloader "$(node_name reloader)")
+  if [[ $1 == standby && -n $standby_from ]]; then
+    from=$standby_from program=$standby_from/target/debug/one reloading=()
+  fi
+  (cd "$from/core/server" && ONE_PROGRAM=$program ONE_OUTSIDE=$folder/outside.json exec elixir --sname "$(node_name "$1")" --cookie "$(cat "$folder/cookie")" -S \
+    mix network "$folder" "$1" --name "$1" "${reloading[@]}" "${as[@]}" "${at_address[@]}") \
     >"$folder/$1.log" 2>&1 &
   started+=($!) names+=("$1")
   # Its node's program, which a fault is made in (the skill local-network's Faults).
@@ -315,7 +371,9 @@ if [[ -z $owner && $(jq -r .who "$folder/client/network") == null ]]; then
   fi
   wait $signing || { cat "$folder/client.log" >&2 && exit 1; }
 fi
-[[ -z $standby ]] || start standby
+# A standby of another checkout joins last, as one of another build does a network whose people already have their keys:
+# one of a protocol the others don't speak can't be handed any (`OneCore.Protocol`).
+[[ -z $standby || -n $standby_from ]] || start standby
 
 # In a network being built, its people's encryption is set up as each one's first device sets it up: their key is
 # made on the client's device, which holds it from then on, as the app run from that home does, and their Vault is
@@ -339,6 +397,7 @@ if [[ -z $owner ]]; then
   [[ -s $folder/browser.json ]] || ONE_AS=owner ONE_HOME=$folder/client "$one" sign-in browser >"$folder/browser.json"
 fi
 
+[[ -z $standby_from ]] || start standby
 say "ready"
 # The program as whoever started this would type it.
 one=${one#"$PWD/"}
