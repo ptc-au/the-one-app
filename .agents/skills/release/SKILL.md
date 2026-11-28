@@ -58,7 +58,7 @@ Exactly two rules hold at runtime:
 ## Order
 
 Publishing is all a release does: as the core's release, `builds` on GitHub, which every network takes its builds
-from, its edge telling it within five minutes (`core/edge/updater/core.ts`), so no release names a network. Each
+from, which `tooling/release` has every network's edge read as it publishes (`POST /relay/released`, which carries nothing, so a network takes only the core's own release), and each reads every five minutes anyway (`core/edge/updater/core.ts`), so no release names a build. Each
 network's update takes every server to the latest build by itself (`core/edge/updater/updater.ts`): each awake server
 prepares it, then each restarts on it, one at
 a time, never the last ready one. A build published while another is under way takes its

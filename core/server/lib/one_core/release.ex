@@ -235,7 +235,7 @@ defmodule OneCore.Release do
 
     # One that checked a pair older than the network's is asked again, as the list it read was older than the edge's;
     # one that checked a newer pair isn't, as it would check the same again, over and over (20 Nov, once a second for
-    # an hour), and waits for the edge to read the newer list, within five minutes.
+    # an hour), and waits for the edge to read the newer list, as a release tells it it has published, or within five minutes.
     from =
       cond do
         at == "up_to_date" and not on?({build, program}, on) -> on

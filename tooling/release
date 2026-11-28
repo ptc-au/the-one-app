@@ -174,15 +174,29 @@ publish() {
     }
     for (const { name, size } of builds) console.log(published.has(name) ? `${name}  ${BUILD}  ${(size / 1e6).toFixed(1)} MB` : `${name}  ${BUILD} is older than the build published, which stays`);
   ' "$@"
+  tell_edges
 }
 
 # The count of commits in a build's name (`+5977.`), which only grows on main, so a build has the changes of every build
 # with a lower one.
 count() { sed -n 's/.*+\([0-9]*\)\..*/\1/p' <<<"$1"; }
 
+# Tells the edge of every network (`tooling/networks`, by `app/address`) that the core has published, as it reads what the core
+# released then (`core/edge/updater/core.ts`), where it did within five minutes. A network the release doesn't know of,
+# or whose edge doesn't answer, hears it by that. It names no build, so what a network takes is the core's own.
+tell_edges() {
+  local repo address told
+  for repo in $(tooling/networks); do
+    address=$(git -C "$repo" show origin/main:app/address) || continue
+    told=$(curl -fsS -X POST --max-time 30 "$address/relay/released" | jq -r '.published // "no build"') &&
+      echo "$address's edge read the core's release: $told" ||
+      echo "$address's edge wasn't told of the release; it reads it within five minutes." >&2
+  done
+}
+
 # Ends once the network has taken a server build with the changes of the one with the count `$1`, as `one builds` says:
-# every server that's on runs it, and the network's update is done. Its update starts as its edge hears of a build, within
-# five minutes, and goes through the servers one at a time, a few seconds each, with nothing to subscribe to from here,
+# every server that's on runs it, and the network's update is done. Its update starts as its edge hears of a build
+# (`tell_edges`), and goes through the servers one at a time, a few seconds each, with nothing to subscribe to from here,
 # so `one builds` is asked every 10 s. A server that's off (a laptop asleep, `connected` is false) isn't waited for: it
 # catches up once it's back (`OneCore.Servers.Aside`). It fails, saying which servers aren't on it and why, at the
 # deadline, which is a server that went back (`went_back`) or didn't answer.
