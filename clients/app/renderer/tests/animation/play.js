@@ -151,7 +151,9 @@ async function play(built, scene, name, motion, hz, folder) {
   // way (`arriving`), as the rows a row held in a list passed glide into their places.
   const where = (n) => finger(stretches, frames[n].at - 1000 / hz, way)
   const holding = (n) => where(n - 2) === where(n) && where(n) !== where(0) && [n - 2, n - 1].every((was) => JSON.stringify(frames[was].rect) === JSON.stringify(frames[n].rect))
-  const redrawn = events || !motion.follow ? -1 : frames.findIndex((frame, n) => n > 1 && frame.at < end && holding(n) && !frames[n - 1].arriving && frame.work?.damage > 0 && frame.caret === frames[n - 1].caret)
+  // More than the page draws by itself at rest: a page whose badges fade and icons turn throughout draws as much held as at rest.
+  const idle = frames.at(-1).work?.damage ?? 0
+  const redrawn = events || !motion.follow ? -1 : frames.findIndex((frame, n) => n > 1 && frame.at < end && holding(n) && !frames[n - 1].arriving && frame.work?.damage > idle && frame.caret === frames[n - 1].caret)
   if (redrawn >= 0) failed.push(`frame ${redrawn} (${frames[redrawn].at} ms) drew ${frames[redrawn].work.damage} pixels again while what the finger holds was held still`)
   // A frame the same as the one before, with nothing on its way since (the headless renderer's `arriving`), is drawn nothing and
   // presents nothing new, as a compositor with no damage presents none: on 22 Nov 77 motions drew and presented frames
