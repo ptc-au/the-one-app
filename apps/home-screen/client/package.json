@@ -4,6 +4,7 @@
     "./general": "./general.tsx"
   },
   "dependencies": {
-    "xstate": "5.33.3"
+    "xstate": "5.33.3",
+    "uqr": "0.1.3"
   }
 }

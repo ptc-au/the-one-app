@@ -6577,5 +6577,210 @@
       },
       "Dev Builds"
     ]
+  },
+  "Get the App, on a Mac": {
+    "like": "Home, two pages",
+    "size": [
+      900,
+      560
+    ],
+    "answers": {
+      "home-screen_tips": {
+        "seen": [
+          "pull-home",
+          "welcome"
+        ]
+      },
+      "sign-in_network": {
+        "name": "the PTC App",
+        "icon": null,
+        "logo": null
+      },
+      "downloads_list": {
+        "name": "the PTC App",
+        "installers": [
+          {
+            "platform": "mac",
+            "name": "the PTC App.dmg",
+            "build": "0.26.0",
+            "size": 96000000
+          },
+          {
+            "platform": "mac-intel",
+            "name": "the PTC App Intel.dmg",
+            "build": "0.26.0",
+            "size": 96000000
+          },
+          {
+            "platform": "windows",
+            "name": "the PTC App Setup.exe",
+            "build": "0.26.0",
+            "size": 96000000
+          },
+          {
+            "platform": "linux",
+            "name": "the PTC App.sh",
+            "build": "0.26.0",
+            "size": 96000000
+          },
+          {
+            "platform": "android",
+            "name": "the PTC App.apk",
+            "build": "0.26.0",
+            "size": 96000000
+          }
+        ],
+        "testflight": "https://testflight.apple.com/join/Xk3mP9qR"
+      },
+      "sign-in_devices": {
+        "devices": [
+          {
+            "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "kind": "browser",
+            "name": "Chrome on macOS",
+            "added": "2026-11-28T09:00:00.000Z",
+            "last_seen": "2026-11-28T09:30:00.000Z",
+            "from": null
+          }
+        ],
+        "passkeys": []
+      },
+      "sign-in_waiting": {
+        "waiting": []
+      },
+      "sign-in_phone_code": {
+        "link": "https://ptcau.app/sign-in/#phone=Xk3mP9qRtB7vLw2Ya5nE8cHd4FgJ6sUz",
+        "expires_in": 120
+      },
+      "one/client": {
+        "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "build": "0.26.0",
+        "theme": null,
+        "web": true,
+        "os": "macos",
+        "network": "https://ptcau.app",
+        "runtimeVersion": 6
+      }
+    },
+    "wait": 0
+  },
+  "Get the App, Show Code": {
+    "like": "Get the App, on a Mac",
+    "taps": [
+      {
+        "role": "button",
+        "name": "Show Code"
+      }
+    ]
+  },
+  "Get the App, phone signed in": {
+    "like": "Get the App, on a Mac",
+    "answers": {
+      "sign-in_devices": {
+        "devices": [
+          {
+            "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "kind": "browser",
+            "name": "Chrome on macOS",
+            "added": "2026-11-28T09:00:00.000Z",
+            "last_seen": "2026-11-28T09:30:00.000Z",
+            "from": null
+          },
+          {
+            "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "kind": "browser",
+            "name": "Safari on iOS",
+            "added": "2026-11-28T09:30:00.000Z",
+            "last_seen": "2026-11-28T09:30:00.000Z",
+            "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ],
+        "passkeys": []
+      }
+    }
+  },
+  "Get the App, a device wants in": {
+    "like": "Get the App, phone signed in",
+    "answers": {
+      "sign-in_waiting": {
+        "waiting": [
+          {
+            "device": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "name": "iPhone",
+            "command": null,
+            "link": "https://ptcau.app/sign-in/?user_code=WDJBMJHT"
+          }
+        ]
+      }
+    }
+  },
+  "Get the App on Windows": {
+    "like": "Get the App, on a Mac",
+    "answers": {
+      "one/client": {
+        "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "build": "0.26.0",
+        "theme": null,
+        "web": true,
+        "os": "windows",
+        "network": "https://ptcau.app",
+        "runtimeVersion": 6
+      }
+    }
+  },
+  "Get the App, narrow window": {
+    "like": "Get the App, phone signed in",
+    "size": [
+      420,
+      800
+    ],
+    "answers": {
+      "sign-in_waiting": {
+        "waiting": [
+          {
+            "device": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "name": "iPhone",
+            "command": null,
+            "link": "https://ptcau.app/sign-in/?user_code=WDJBMJHT"
+          }
+        ]
+      }
+    }
+  },
+  "Get the App on an iPhone": {
+    "like": "Get the App, on a Mac",
+    "size": [
+      390,
+      844
+    ],
+    "answers": {
+      "one/client": {
+        "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "build": "0.26.0",
+        "theme": null,
+        "web": true,
+        "os": "ios",
+        "network": "https://ptcau.app",
+        "runtimeVersion": 6
+      }
+    }
+  },
+  "Get the App on an Android phone": {
+    "like": "Get the App, on a Mac",
+    "size": [
+      390,
+      844
+    ],
+    "answers": {
+      "one/client": {
+        "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "build": "0.26.0",
+        "theme": null,
+        "web": true,
+        "os": "android",
+        "network": "https://ptcau.app",
+        "runtimeVersion": 6
+      }
+    }
   }
 }

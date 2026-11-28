@@ -28,6 +28,7 @@ import { createScreens } from "./screens.ts"
 import { createPaging } from "./paging.ts"
 import { Carried, createCarry } from "./carry.tsx"
 import { Welcome } from "./welcome.tsx"
+import { GetApp, offered } from "./get-app.tsx"
 import { ConnectAI } from "./connect.tsx"
 import { computer, OwnServer } from "./own-server.tsx"
 import { OpenFromAnywhere } from "./open-from-anywhere.tsx"
@@ -51,7 +52,7 @@ const vaultNeed = createMemo(() => (replaying() || ["vault", "vault-unlock"].som
 const devices = createProjection(() => json<{ devices: { kind: string; command?: string | null }[]; failed?: boolean }>("sign-in_devices").catch(() => ({ devices: [], failed: true })))
 const assisted = () => devices.failed || devices.devices.some((device) => device.kind === "assistant" || !!device.command)
 /// Onboarding's steps, in order, each by the tip that keeps that its person's gone on from it, its name in the progress
-/// over it, the devices it shows on (`here`): Welcome on every one that draws it, Connect your AI after it where no AI
+/// over it, the devices it shows on (`here`): Welcome on every one that draws it, Get the App after it in a browser, Connect your AI after that where no AI
 /// uses the network as them yet, Open from anywhere on a computer's app, whose launcher has a shortcut, Your own server
 /// on a computer's app that isn't one of the network's servers, and last the Vault's where it needs a passkey: Set Up
 /// Your Vault once, and Unlock Your Vault once, on the first device that can't open it (`vaultStep`); and where it shows
@@ -59,6 +60,7 @@ const assisted = () => devices.failed || devices.devices.some((device) => device
 /// AI connected, this computer a server already, the Vault unlocked here) with Continue.
 const steps = [
   { tip: "welcome", name: "Welcome", Step: Welcome, here: () => drawn() >= 6, again: () => drawn() >= 6 },
+  { tip: "get-app", name: "Get the App", Step: GetApp, here: () => drawn() >= 6 && !!device().web && !offered.failed, again: () => drawn() >= 6 && !!device().web },
   { tip: "connect-ai", name: "Connect your AI", Step: ConnectAI, here: () => drawn() >= 6 && !assisted(), again: () => drawn() >= 6 },
   { tip: "shortcut", name: "Open from anywhere", Step: OpenFromAnywhere, here: () => drawn() >= 6 && !!shortcut(), again: () => drawn() >= 6 && !!shortcut() },
   { tip: "own-server", name: "Your own server", Step: OwnServer, here: () => !!computer(device().target) && !device().server, again: () => !!computer(device().target) },

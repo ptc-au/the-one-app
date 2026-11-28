@@ -44,7 +44,7 @@ defmodule HomeScreen do
     ]
 
   # The tips a client shows each person once (`tip`).
-  @tips ["connect-ai", "own-server", "pull-home", "shortcut", "vault", "vault-unlock", "welcome"]
+  @tips ["connect-ai", "get-app", "own-server", "pull-home", "shortcut", "vault", "vault-unlock", "welcome"]
 
   @impl true
   def tools do
@@ -217,7 +217,8 @@ defmodule HomeScreen do
         read_only: true,
         description: """
         The tips a client shows each person once, on whichever device they're on, that you've seen: `welcome`, the
-        Welcome the Home Screen opens on first, before your pages; `connect-ai`, Connect your AI after it, unless an AI
+        Welcome the Home Screen opens on first, before your pages; `get-app`, Get the App after it, in a browser only, for
+        the computer and phone it's open on; `connect-ai`, Connect your AI after that, unless an AI
         already uses the network as you; `shortcut`, onboarding's Open from anywhere after that, on a computer's app,
         where its launcher's shortcut is chosen; `own-server`, onboarding's Your own server after that,
         on the first computer's app they open that isn't one of the network's servers; `vault` and `vault-unlock`,
