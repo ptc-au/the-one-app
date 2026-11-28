@@ -10,7 +10,8 @@ defmodule Chrome.Browser do
   where the machine has one, and Chrome's own sandbox on, which nests in the wall's on Linux. It has no network, not even
   this machine's own: its web is a proxy (`Chrome.Gate`) it reaches by a unix socket, and its DevTools port reaches this
   service by another, which the wall's relay (`Sandbox.relay/0`) joins to the ports Chrome speaks. It may read its own
-  program, the fonts and the machine's Chrome policies, and write only its own folder, `browsers/<session>`, whose
+  program, the machine's fonts (and Noto's, which it downloads for what the machine has none of) and the machine's Chrome
+  policies, and write only its own folder, `browsers/<session>`, whose
   `profile` is its user data dir.
 
   Playwright's MCP server is Node's: Node itself is downloaded from nodejs.org into this service's folder, checked by its
@@ -40,6 +41,29 @@ defmodule Chrome.Browser do
     "--exclude=./Default/DawnGraphiteCache",
     "--exclude=./Default/DawnWebGPUCache",
     "--exclude=./Default/Service Worker/CacheStorage"
+  ]
+
+  # What a machine's fonts must draw: each need is met by any font that fontconfig says covers it, else by Noto's, pinned
+  # by its commit and checked by its SHA-256. Chinese, Japanese and Korean are one file, Noto Sans CJK's.
+  @noto [
+    %{
+      covers: ["lang=zh", "lang=ja", "lang=ko"],
+      file: "NotoSansCJK-Regular.ttc",
+      url: "https://github.com/notofonts/noto-cjk/raw/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/OTC/NotoSansCJK-Regular.ttc",
+      sha256: "b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a"
+    },
+    %{
+      covers: ["lang=ar"],
+      file: "NotoSansArabic-Regular.ttf",
+      url: "https://github.com/notofonts/notofonts.github.io/raw/d14cc173a70dc57962ed2d4ad278fc9df83bf9f3/fonts/NotoSansArabic/hinted/ttf/NotoSansArabic-Regular.ttf",
+      sha256: "bdff3e5659d67e67def05b33f749683b9376ae819d65d3dd62ac4640b3aaef48"
+    },
+    %{
+      covers: ["color=true"],
+      file: "NotoColorEmoji.ttf",
+      url: "https://github.com/googlefonts/noto-emoji/raw/99701e07d3d1fe1bdbcdb14964547f0fd592966f/2D/fonts/NotoColorEmoji.ttf",
+      sha256: "15671215ab769fdc7162a045d56fd7d7e477c51b04e6b3c761d914d8fdd6cc44"
+    }
   ]
 
   @close ~S"""
@@ -251,7 +275,10 @@ defmodule Chrome.Browser do
 
     task =
       Task.async(fn ->
-        with chrome when is_binary(chrome) <- ensure_chrome(service), %{} = node <- ensure_node(service), do: Map.put(node, :chrome, chrome)
+        with chrome when is_binary(chrome) <- ensure_chrome(service),
+             %{} = node <- ensure_node(service),
+             fonts when is_binary(fonts) <- ensure_fonts(service),
+             do: node |> Map.put(:chrome, chrome) |> Map.put(:fonts, fonts)
       end)
 
     %{state | ready: task}
@@ -422,7 +449,7 @@ defmodule Chrome.Browser do
 
   # Starts Chrome behind the wall, its gate and its DevTools address, then the MCP server beside it: the browser's
   # whole state.
-  defp start(session, url, user_data, %{chrome: chrome, node: node, mcp: cli}, old) do
+  defp start(session, url, user_data, %{chrome: chrome, node: node, mcp: cli, fonts: fonts}, old) do
     folder = folder(self(), session)
     profile = Path.join(folder, "profile")
     home = Path.join(folder, "home")
@@ -459,10 +486,10 @@ defmodule Chrome.Browser do
         sandbox = versions["sandbox"].app
 
         sandbox.start(sandbox.relay(), ["--serve", "#{run}/cdp.sock=#{@cdp}", "--forward", "#{@proxy}=#{run}/proxy.sock", "--", chrome | flags], %{
-          read: Enum.filter([Path.dirname(chrome), sandbox.relay(), "/etc/fonts", "/usr/share/fonts", "/etc/opt/chrome/policies"] ++ gpu_reads(gpu?), &File.exists?/1),
+          read: Enum.filter([Path.dirname(chrome), sandbox.relay(), "/etc/opt/chrome/policies", fonts] ++ font_reads() ++ gpu_reads(gpu?), &File.exists?/1),
           write: [run, profile, home],
           devices: if(gpu?, do: Enum.filter(["/dev/dri", "/dev/nvidia0", "/dev/nvidiactl", "/dev/nvidia-uvm"], &File.exists?/1), else: []),
-          env: %{"HOME" => home, "LANG" => "C.UTF-8"},
+          env: %{"HOME" => home, "LANG" => "C.UTF-8", "FONTCONFIG_FILE" => fontconfig(home, fonts)},
           memory: @memory
         })
       end)
@@ -486,6 +513,26 @@ defmodule Chrome.Browser do
   # What Chrome's the GPU wants: its drivers' files, which the wall otherwise has none of.
   defp gpu_reads(true), do: ["/sys", "/usr/share/glvnd", "/usr/share/vulkan"]
   defp gpu_reads(false), do: []
+
+  # The machine's fonts, which fontconfig reads, and its cache of them.
+  defp font_reads, do: ["/etc/fonts", "/usr/share/fonts", "/usr/local/share/fonts", "/var/cache/fontconfig"]
+
+  # Fontconfig's configuration for a browser: the machine's, and the folder of Noto's fonts too.
+  defp fontconfig(home, fonts) do
+    file = Path.join(home, "fonts.conf")
+
+    File.write!(file, """
+    <?xml version="1.0"?>
+    <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+    <fontconfig>
+      <include ignore_missing="yes">/etc/fonts/fonts.conf</include>
+      <dir>#{fonts}</dir>
+      <cachedir>#{home}/.cache/fontconfig</cachedir>
+    </fontconfig>
+    """)
+
+    file
+  end
 
   # The normal user agent of Chrome's version (Chrome reduces it to the major version).
   defp agent(chrome) do
@@ -637,6 +684,44 @@ defmodule Chrome.Browser do
     end
   rescue
     e -> {:error, "Couldn't get Google's Chrome: #{Exception.message(e)}"}
+  end
+
+  # The folder of Noto's fonts for what the machine's own don't draw (as a browser behind the wall sees them: only the
+  # folders it may read), each downloaded once and checked. It's empty where the machine has them all.
+  defp ensure_fonts(service) do
+    folder = Path.join(OneCore.Service.folder(service), "fonts")
+    File.mkdir_p!(folder)
+
+    for font <- @noto, missing?(folder, font.covers) do
+      file = Path.join(folder, font.file)
+
+      if not File.exists?(file) do
+        %{status: 200, body: body} = Req.get!(font.url, decode_body: false, retry: false, receive_timeout: 600_000)
+        if Base.encode16(:crypto.hash(:sha256, body), case: :lower) != font.sha256, do: raise("#{font.url} isn't the file expected")
+        File.write!(file <> ".part", body)
+        File.rename!(file <> ".part", file)
+      end
+
+      font.file
+    end
+    |> then(fn wanted -> for old <- File.ls!(folder), old not in wanted, do: File.rm(Path.join(folder, old)) end)
+
+    folder
+  rescue
+    e -> {:error, "Couldn't get Noto's fonts: #{Exception.message(e)}"}
+  end
+
+  # Whether no font the wall can read covers each of `covers` (fontconfig patterns). Its own fonts are left out, and a
+  # person's own, which the wall can't read, by pointing fontconfig's home somewhere empty.
+  defp missing?(folder, covers) do
+    env = [{"HOME", folder}, {"XDG_DATA_HOME", folder}, {"XDG_CONFIG_HOME", folder}, {"XDG_CACHE_HOME", folder}]
+
+    Enum.any?(covers, fn pattern ->
+      case Command.run(["fc-list", ":" <> pattern, "family"], 30, env: env) do
+        %{exit: 0, stdout: out} -> String.trim(out) == ""
+        _ -> true
+      end
+    end)
   end
 
   # Node, the latest 22 that nodejs.org publishes, checked by its SHA-256, with Playwright's MCP server installed beside it.
