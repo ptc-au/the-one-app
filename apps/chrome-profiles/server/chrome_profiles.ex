@@ -423,12 +423,16 @@ defmodule ChromeProfiles do
     stage(call, session, "Quitting Chrome")
     %{"container" => container, "user_data" => tarball, "size" => size} = Call.tool(call, "chrome", "quit", %{"session" => session})
     stage(call, session, "Saving #{Float.round(size / 1_000_000, 1)} MB to your Vault")
-    vault(call).write_contents(call, @item <> name, "profile", &upload(call, container, tarball, &1)["size"])
+    vault(call).write_contents(call, @item <> name, "profile", &upload(call, session, container, tarball, &1)["size"])
     vault(call).keep(call, @item <> name, %{"saved" => Integer.to_string(System.system_time(:millisecond))})
   end
 
-  # Containers' `upload` of a profile's tarball, in a container, by what the Vault hands over.
-  defp upload(call, container, path, %{"link" => link, "key" => key}),
+  # Containers' `upload` of a profile's tarball, in a container, by what the Vault hands over; a browser behind the wall
+  # (no container) sends it itself (Chrome's `send`).
+  defp upload(call, session, nil, _path, %{"link" => link, "key" => key}),
+    do: Call.tool(call, "chrome", "send", %{"session" => session, "link" => link, "key" => key})
+
+  defp upload(call, _session, container, path, %{"link" => link, "key" => key}),
     do: Call.tool(call, "containers", "upload", %{"container" => container, "path" => path, "link" => link, "key" => key})
 
   # The browser a person updates a profile in.

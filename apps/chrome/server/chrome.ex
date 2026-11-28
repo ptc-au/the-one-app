@@ -5,6 +5,12 @@ defmodule Chrome do
   Protocol. Its tools are that server's, named as it names them without `browser_`, and each takes the browser's
   `session`.
 
+  On a machine that has the wall (the Sandbox app's) and runs Chrome's service (`Chrome.Browser`), which is each Linux
+  one, a browser is not a container but Google Chrome behind that wall, with the same Playwright MCP server beside it,
+  outside, driving it over its DevTools Protocol; its record says which server it's on (`server`). Everything below
+  that says container is for a machine that has none of that. A browser that's behind the wall is stopped with
+  `close`, its profile with it, and left alone to stop by itself once it's gone unused.
+
   A session is a container, `chrome-<session>` or `chrome.2-<session>`, created through Containers' tools for whoever
   opened it, so whose it is and who reaches it is what Containers says, and Containers stops it once it's gone unused
   for its `idle_hours`. Which of the two it is, and the MCP server's own session id, are a record in the app's own
@@ -38,7 +44,7 @@ defmodule Chrome do
   shaped like a secret, by Gitleaks' rules (`Chrome.Secrets`).
   """
   @behaviour OneCore.App
-  alias OneCore.{Artifact, Call}
+  alias OneCore.{Artifact, Call, Service}
 
   @port 8931
   @user_data "/root/.chromium"
@@ -106,13 +112,15 @@ defmodule Chrome do
   const fs = require("fs")
   const [nonce, spec] = process.argv.slice(1)
   const { download, fields } = JSON.parse(spec)
-  const piece = (name) => `#{@saving}/one-save-${nonce}-${name}`
+  const saving = process.env.SAVING || "#{@saving}"
+  const downloads = process.env.DOWNLOADS || "#{@downloads}"
+  const piece = (name) => `${saving}/one-save-${nonce}-${name}`
   class Said extends Error {}
   try {
     const read = (name) => JSON.parse(fs.readFileSync(piece(name), "utf8"))
-    const file = download && `#{@downloads}/${download}`
+    const file = download && `${downloads}/${download}`
     if (file && !fs.existsSync(file)) {
-      const there = fs.existsSync("#{@downloads}") ? fs.readdirSync("#{@downloads}") : []
+      const there = fs.existsSync(downloads) ? fs.readdirSync(downloads) : []
       throw new Said(`There's no ${download} in the browser's downloads. ${there.length ? `There's ${there.join(", ")}.` : "It has none."}`)
     }
     const whole = file && fs.readFileSync(file, "utf8")
@@ -135,9 +143,76 @@ defmodule Chrome do
     console.error(e instanceof Said ? e.message : `Couldn't gather it (${e.code ?? e.name}).`)
     process.exitCode = 1
   } finally {
-    for (const name of fs.readdirSync("#{@saving}"))
-      if (name.startsWith(`one-save-${nonce}-`) && name !== `one-save-${nonce}-all`) fs.rmSync(`#{@saving}/${name}`, { force: true })
+    for (const name of fs.readdirSync(saving))
+      if (name.startsWith(`one-save-${nonce}-`) && name !== `one-save-${nonce}-all`) fs.rmSync(`${saving}/${name}`, { force: true })
   }
+  """
+
+  # What `screen` does to a browser behind the wall: its page's DevTools Protocol, as Node speaks it (its own WebSocket and
+  # fetch), the way Computer Use's actions would go to a display. Each run does one action to the browser's first page
+  # and prints a JSON answer. A key is named as xdotool names it (ctrl+l, Return), as a screen's other kinds are.
+  @screen """
+  const [base, action, raw] = process.argv.slice(1)
+  const inputs = JSON.parse(raw)
+  const keys = { return: "Enter", enter: "Enter", escape: "Escape", tab: "Tab", backspace: "Backspace", delete: "Delete", up: "ArrowUp", down: "ArrowDown", left: "ArrowLeft", right: "ArrowRight", home: "Home", end: "End", page_up: "PageUp", page_down: "PageDown", space: " " }
+  const codes = { Enter: 13, Escape: 27, Tab: 9, Backspace: 8, Delete: 46, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, Home: 36, End: 35, PageUp: 33, PageDown: 34, " ": 32 }
+  const buttons = { left: "left", middle: "middle", right: "right" }
+  ;(async () => {
+    const pages = (await (await fetch(base + "/json/list")).json()).filter((t) => t.type === "page")
+    if (!pages.length) throw new Error("the browser has no page open")
+    const ws = new WebSocket(pages[0].webSocketDebuggerUrl.replace(/^ws:\\/\\/[^/]+/, base.replace(/^http/, "ws")))
+    await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = () => reject(new Error("couldn't reach the page")) })
+    let id = 0
+    const waiting = new Map()
+    ws.onmessage = (m) => { const r = JSON.parse(m.data); const w = waiting.get(r.id); if (w) { waiting.delete(r.id); r.error ? w.reject(new Error(r.error.message)) : w.resolve(r.result) } }
+    const send = (method, params = {}) => new Promise((resolve, reject) => { waiting.set(++id, { resolve, reject }); ws.send(JSON.stringify({ id, method, params })) })
+    const mouse = (type, x, y, extra = {}) => send("Input.dispatchMouseEvent", { type, x, y, ...extra })
+    const key = async (name) => {
+      const parts = name.split("+")
+      const last = parts.pop()
+      const modifiers = parts.reduce((m, p) => m | ({ alt: 1, ctrl: 2, control: 2, meta: 4, super: 4, shift: 8 }[p.toLowerCase()] || 0), 0)
+      const named = keys[last.toLowerCase()] || last
+      const text = named.length === 1 && !(modifiers & 6) ? named : undefined
+      const base = { key: named, code: named.length === 1 ? (/[a-z]/i.test(named) ? "Key" + named.toUpperCase() : named) : named, windowsVirtualKeyCode: codes[named] || named.toUpperCase().charCodeAt(0), modifiers }
+      await send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", ...base, text })
+      await send("Input.dispatchKeyEvent", { type: "keyUp", ...base })
+    }
+    let out = {}
+    switch (action) {
+      case "screenshot": out = { png: (await send("Page.captureScreenshot", { format: "png" })).data }; break
+      case "size": out = await send("Runtime.evaluate", { expression: "({ width: innerWidth, height: innerHeight })", returnByValue: true }).then((r) => r.result.value); break
+      case "move": await mouse("mouseMoved", inputs.x, inputs.y); break
+      case "click": case "double_click": {
+        const button = buttons[inputs.button || "left"]
+        await mouse("mouseMoved", inputs.x, inputs.y)
+        for (let n = 1; n <= (action === "click" ? 1 : 2); n++) {
+          await mouse("mousePressed", inputs.x, inputs.y, { button, clickCount: n })
+          await mouse("mouseReleased", inputs.x, inputs.y, { button, clickCount: n })
+        }
+        break
+      }
+      case "drag": {
+        const [first, ...rest] = inputs.path
+        await mouse("mouseMoved", first.x, first.y)
+        await mouse("mousePressed", first.x, first.y, { button: "left", clickCount: 1 })
+        for (const p of rest) await mouse("mouseMoved", p.x, p.y, { button: "left", buttons: 1 })
+        const end = rest[rest.length - 1]
+        await mouse("mouseReleased", end.x, end.y, { button: "left", clickCount: 1 })
+        break
+      }
+      case "scroll": {
+        const notch = 100 * (inputs.amount || 5)
+        const delta = { up: [0, -notch], down: [0, notch], left: [-notch, 0], right: [notch, 0] }[inputs.direction]
+        await mouse("mouseWheel", inputs.x, inputs.y, { deltaX: delta[0], deltaY: delta[1] })
+        break
+      }
+      case "type": await send("Input.insertText", { text: inputs.text }); break
+      case "key": for (const name of inputs.keys.split(/\\s+/).filter(Boolean)) await key(name); break
+      case "resize": await send("Emulation.setDeviceMetricsOverride", { width: inputs.width, height: inputs.height, deviceScaleFactor: 1, mobile: false }); break
+      default: throw new Error(action + " isn't an action of a browser's screen")
+    }
+    process.stdout.write(JSON.stringify(out), () => process.exit(0))
+  })().catch((e) => { console.error(e.message); process.exit(1) })
   """
 
   @impl true
@@ -148,7 +223,7 @@ defmodule Chrome do
   def own, do: :installed
 
   @impl true
-  def requires, do: %{"core" => ">= 0.22.18", "containers" => "to run each browser in a container"}
+  def requires, do: %{"core" => ">= 0.22.18", "containers" => "to run each browser in a container", "sandbox" => "to run each browser behind the wall"}
 
   @impl true
   def offers do
@@ -233,8 +308,8 @@ defmodule Chrome do
           type: "object",
           properties: %{
             session: @session,
-            container: %{type: "string", description: "Its container, as Containers' tools name it"},
-            user_data: %{type: "string", description: "The tarball's path in the container"},
+            container: %{type: ["string", "null"], description: "Its container, as Containers' tools name it; null for a browser behind the wall, whose tarball `send` sends"},
+            user_data: %{type: "string", description: "The tarball's path, in its container, or on its machine"},
             size: %{type: "integer", description: "The tarball's size in bytes"}
           },
           required: ["session", "container", "user_data", "size"]
@@ -273,6 +348,20 @@ defmodule Chrome do
           properties: %{session: @session, size: %{type: "integer", description: "What was sent, in bytes"}},
           required: ["session", "size"]
         }
+      },
+      %{
+        name: "send",
+        description:
+          "For an app that keeps a browser's user data dir, of one that's behind the wall (`quit` gave no container): send the tarball `quit` packed to the bucket by `link`, sealed with `key`, as Containers' `upload` does of a container's.",
+        inputs:
+          object(
+            %{
+              link: %{type: "object", description: "Where it goes: a link that writes one blob"},
+              key: %{type: "string", contentEncoding: "base64", description: "The 32-byte key it's sealed with, made for this one blob"}
+            },
+            ["link", "key"]
+          ),
+        outputs: %{type: "object", properties: %{session: @session, size: %{type: "integer", description: "What was sent, in bytes"}}, required: ["session", "size"]}
       },
       %{
         name: "close",
@@ -469,6 +558,32 @@ defmodule Chrome do
     ]
   end
 
+  # Computer Use asks for the caller's screens: each browser of theirs behind the wall that's running is one, called
+  # `chrome-<session>` as a browser in a container is (Containers answers for those), and acted on with `screen`.
+  @impl true
+  def hooks, do: ["computer-use.screens"]
+
+  @impl true
+  def hook("computer-use.screens", _about, call) do
+    screens =
+      for %{session: session, state: "running", description: description, machine: machine} <- walled(call) do
+        record = record(call, session)
+        done = on_machine(call, record, :cdp, [wall_key(call, session), @screen, ["size", "{}"]])
+        size = if done["exit"] == 0, do: JSON.decode!(done["stdout"]), else: %{"width" => 1280, "height" => 800}
+
+        %{
+          "name" => "chrome-" <> session,
+          "description" => "#{description}, a Chrome on #{machine}",
+          "width" => size["width"],
+          "height" => size["height"],
+          "tool" => "screen",
+          "inputs" => %{"session" => session}
+        }
+      end
+
+    %{"screens" => screens, "failed" => %{}}
+  end
+
   defp object(properties \\ %{}, required \\ []),
     do: %{type: "object", required: ["session" | required], properties: Map.put(properties, :session, @session)}
 
@@ -487,44 +602,32 @@ defmodule Chrome do
         }
       end
 
-    %{browsers: browsers}
+    %{browsers: browsers ++ walled(call)}
   end
 
   def call("open", %{"session" => session} = inputs, call) do
     record = record(call, session)
     name = container(record, session)
+    existing = Enum.find(containers(call), &(&1["name"] == name))
 
-    case {record["state"], Enum.find(containers(call), &(&1["name"] == name))} do
-      # A carry that didn't finish carries on from its step.
-      {state, _} when state in ~w(packing moving starting) ->
-        carry(call, inputs, record)
+    cond do
+      # Behind the wall, on the machine it was started on; and a new one is, wherever one runs Chrome.
+      wall?(record) or (record == %{} and existing == nil and Service.servers(call, Chrome.Browser) != []) ->
+        behind_wall(call, inputs, record)
 
-      {_, %{"state" => "running"}} ->
-        if alive?(call, name),
-          do: if(inputs["url"], do: Map.put(mcp(call, session, "browser_navigate", %{"url" => inputs["url"]}), :session, session), else: %{session: session}),
-          else: replace(call, inputs, name)
-
-      # A browser that was stopped carries on in a new container, so on the image as it is now: with the user data
-      # dir it stopped with, and a new MCP server, which knows none of the sessions kept from before.
-      {_, %{}} ->
-        carry(call, inputs, %{"state" => "packing", "from" => name, "container" => other(name, session)})
-
-      {_, nil} ->
-        record(call, session, fn _ -> %{"container" => name, "state" => "running"} end)
-        create(call, inputs)
+      true ->
+        in_container(call, inputs, record, name, existing)
     end
   end
 
   def call("close", %{"session" => session}, call) do
-    case browser(call, session) do
-      # Containers lists only the machines that are on, so a browser it doesn't list is gone only if none is off.
-      nil ->
-        off = for %{"on" => false, "machine" => machine} <- Call.tool(call, "containers", "machines", %{})["machines"], do: machine
-        if off != [], do: raise("#{session} isn't on a machine that's on: #{Enum.join(off, ", ")} is off. Close it once that's back")
+    record = record(call, session)
 
-      %{"name" => name} = c ->
-        run_hook(call, "closing", %{"session" => session, "description" => c["description"], "container" => name})
-        remove(call, session)
+    if wall?(record) do
+      run_hook(call, "closing", %{"session" => session, "description" => record["description"], "container" => nil})
+      on_machine(call, record, :close, [wall_key(call, session)])
+    else
+      close_container(call, session)
     end
 
     Artifact.remove(call.own, key(call, session))
@@ -533,23 +636,43 @@ defmodule Chrome do
 
   # A stopped one is started for its Chrome to be quit as a person would, as a carry's is.
   def call("quit", %{"session" => session}, call) do
-    c = browser(call, session) || raise("You have no browser called #{session}")
-    if c["state"] != "running", do: on(call, "start", c["name"])
-    packed = on(call, "exec", c["name"], %{"command" => @pack <> "test $? = 0 && stat -c %s #{@tarball}\n", "timeout" => 120})
-    if packed["exit"] != 0, do: raise("Couldn't pack #{session}'s user data dir: #{String.trim(packed["stderr"])}")
-    %{session: session, container: c["name"], user_data: @tarball, size: packed["stdout"] |> String.trim() |> String.to_integer()}
+    record = record(call, session)
+
+    if wall?(record) do
+      packed = on_machine(call, record, :quit, [wall_key(call, session)])
+      %{session: session, container: nil, user_data: packed["user_data"], size: packed["size"]}
+    else
+      c = browser(call, session) || raise("You have no browser called #{session}")
+      if c["state"] != "running", do: on(call, "start", c["name"])
+      packed = on(call, "exec", c["name"], %{"command" => @pack <> "test $? = 0 && stat -c %s #{@tarball}\n", "timeout" => 120})
+      if packed["exit"] != 0, do: raise("Couldn't pack #{session}'s user data dir: #{String.trim(packed["stderr"])}")
+      %{session: session, container: c["name"], user_data: @tarball, size: packed["stdout"] |> String.trim() |> String.to_integer()}
+    end
   end
 
-  def call("screen", %{"session" => session} = inputs, call), do: containers(call, "screen", session, Map.delete(inputs, "session"))
+  def call("send", %{"session" => session, "link" => link, "key" => key}, call) do
+    record = record(call, session)
+    if not wall?(record), do: raise("#{session} is in a container: Containers' `upload` sends its user data dir.")
+    %{session: session, size: on_machine(call, record, :send_profile, [wall_key(call, session), link, key])}
+  end
+
+  def call("screen", %{"session" => session} = inputs, call) do
+    record = record(call, session)
+    if wall?(record), do: walled_screen(call, record, session, inputs), else: containers(call, "screen", session, Map.delete(inputs, "session"))
+  end
 
   def call("upload", _inputs, %Call{caller: nil}),
     do: raise("chrome_upload is for an app's code, which says where what it takes goes and what it's sealed with.")
 
-  # Each piece is written in the container, and only the gathered file leaves it, sealed (the moduledoc).
-  def call("upload", %{"session" => session, "link" => link, "key" => key, "fields" => fields} = inputs, call) do
+  # Each piece is written where the browser is, and only the gathered file leaves it, sealed (the moduledoc).
+  def call("upload", %{"session" => session, "link" => link, "key" => sealing, "fields" => fields} = inputs, call) do
+    record = record(call, session)
+    wall = wall?(record)
+    where = wall_key(call, session)
     download = inputs["download"]
     nonce = Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
-    piece = &"#{@saving}/one-save-#{nonce}-#{&1}"
+    # Playwright writes a file by a name under its own folder: the one it keeps where the browser is.
+    piece = if wall, do: &"one-save-#{nonce}-#{&1}", else: &"#{@saving}/one-save-#{nonce}-#{&1}"
 
     for {name, _field} <- fields, not (name =~ ~r/^[A-Za-z0-9_]+$/), do: raise("A field's name is letters, digits and _.")
 
@@ -566,15 +689,31 @@ defmodule Chrome do
     end
 
     spec = JSON.encode!(%{download: download, fields: Map.new(fields, fn {name, field} -> {name, %{json: field["json"]}} end)})
-    gathered = containers(call, "exec", session, %{"command" => "node -e #{shell(@gather)} #{nonce} #{shell(spec)}"})
+
+    gathered =
+      if wall,
+        do: on_machine(call, record, :gather, [where, @gather, [nonce, spec]]),
+        else: containers(call, "exec", session, %{"command" => "node -e #{shell(@gather)} #{nonce} #{shell(spec)}"})
+
     if gathered["exit"] != 0, do: raise(String.trim(gathered["stderr"]))
 
     try do
-      sent = containers(call, "upload", session, %{"path" => piece.("all"), "link" => link, "key" => key})
-      if download, do: containers(call, "exec", session, %{"command" => "rm -f #{shell("#{@downloads}/#{download}")}"})
-      %{session: session, size: sent["size"]}
+      size =
+        if wall do
+          sent = on_machine(call, record, :send_file, [where, "one-save-#{nonce}-all", link, sealing])
+          if download, do: on_machine(call, record, :remove_download, [where, download])
+          sent
+        else
+          sent = containers(call, "upload", session, %{"path" => piece.("all"), "link" => link, "key" => sealing})
+          if download, do: containers(call, "exec", session, %{"command" => "rm -f #{shell("#{@downloads}/#{download}")}"})
+          sent["size"]
+        end
+
+      %{session: session, size: size}
     after
-      containers(call, "exec", session, %{"command" => "rm -f #{shell(piece.("all"))}"})
+      if wall,
+        do: on_machine(call, record, :remove_file, [where, "one-save-#{nonce}-all"]),
+        else: containers(call, "exec", session, %{"command" => "rm -f #{shell(piece.("all"))}"})
     end
   end
 
@@ -602,6 +741,156 @@ defmodule Chrome do
       blob -> blob
     end
   end
+
+  defp in_container(call, %{"session" => session} = inputs, record, name, existing) do
+    case {record["state"], existing} do
+      # A carry that didn't finish carries on from its step.
+      {state, _} when state in ~w(packing moving starting) ->
+        carry(call, inputs, record)
+
+      {_, %{"state" => "running"}} ->
+        if alive?(call, name),
+          do: if(inputs["url"], do: Map.put(mcp(call, session, "browser_navigate", %{"url" => inputs["url"]}), :session, session), else: %{session: session}),
+          else: replace(call, inputs, name)
+
+      # A browser that was stopped carries on in a new container, so on the image as it is now: with the user data
+      # dir it stopped with, and a new MCP server, which knows none of the sessions kept from before.
+      {_, %{}} ->
+        carry(call, inputs, %{"state" => "packing", "from" => name, "container" => other(name, session)})
+
+      {_, nil} ->
+        record(call, session, fn _ -> %{"container" => name, "state" => "running"} end)
+        create(call, inputs)
+    end
+  end
+
+  # A browser behind the wall: started on a machine that runs Chrome's service, from its profile folder if it has one (a
+  # stopped one starts again from where it was), else from what an app hands it as it's made (`chrome.starting`).
+  defp behind_wall(call, %{"session" => session} = inputs, record) do
+    server = record["server"] || machine(call)
+    key = wall_key(call, session)
+    machine = Service.name(server)
+
+    if not is_map_key(record, "server") do
+      record(call, session, fn _ -> %{"server" => server, "state" => "running", "description" => inputs["description"], "created" => System.system_time(:millisecond)} end)
+    end
+
+    try do
+      if Service.call(call, Chrome.Browser, :alive?, [key], server) do
+        if inputs["url"], do: Map.put(mcp(call, session, "browser_navigate", %{"url" => inputs["url"]}), :session, session), else: %{session: session}
+      else
+        started = Enum.any?(Service.call(call, Chrome.Browser, :list, [], server), &(&1["session"] == key))
+
+        user_data =
+          if not started do
+            about = %{"session" => session, "description" => inputs["description"], "url" => inputs["url"], "container" => nil, "user_data" => nil}
+            run_hook(call, "starting", about)["user_data"]
+          end
+
+        Call.stage(call, "Starting Chrome on #{machine}")
+        Service.call(call, Chrome.Browser, :open, [key, nil, user_data], server)
+        record(call, session, &Map.delete(&1, "mcp"))
+        if inputs["url"], do: Map.put(mcp(call, session, "browser_navigate", %{"url" => inputs["url"]}), :session, session), else: %{session: session}
+      end
+    rescue
+      e ->
+        # A browser that couldn't start has nothing in it to carry on, so none is left, and `open` with the same session
+        # starts again.
+        if not (is_map_key(record, "server")) do
+          try do
+            Service.call(call, Chrome.Browser, :close, [key], server)
+          rescue
+            _ -> :ok
+          end
+
+          Artifact.remove(call.own, key(call, session))
+        end
+
+        reraise e, __STACKTRACE__
+    end
+  end
+
+  # The machine a new browser starts on: this server where it runs Chrome's service, else the first of those that's on.
+  defp machine(call) do
+    servers = Service.servers(call, Chrome.Browser)
+    Enum.find(servers, &(&1 == call.server)) || Enum.find(servers, &(not is_integer(Service.seen(&1)))) || raise(Call.Refused, "No computer that runs browsers is on")
+  end
+
+  defp wall?(record), do: is_binary(record["server"])
+
+  # What Chrome's service on a machine calls a browser: one name for whoever's it is and what they called it.
+  defp wall_key(call, session), do: String.replace(call.subject, "/", "_") <> "_" <> session
+
+  # Whoever this call is for's browsers behind the wall, as `list` gives them.
+  defp walled(call) do
+    prefix = "browsers/#{call.subject}/"
+    names = Artifact.list(call.own, prefix)
+
+    records =
+      for {name, {:ok, data, _tag}} <- Enum.zip(names, Artifact.read_all(call.own, names)),
+          %{"server" => server} = record <- [JSON.decode!(data)],
+          do: {String.replace_prefix(name, prefix, ""), server, record}
+
+    on = for server <- Enum.uniq(for {_, server, _} <- records, do: server), not is_integer(Service.seen(server)), do: server
+    {answers, _failed} = OneCore.Asks.each(on, &Service.call(call, Chrome.Browser, :list, [], &1))
+    answers = Map.new(answers)
+
+    for {session, server, record} <- records do
+      state = Enum.find(answers[server] || [], &(&1["session"] == wall_key(call, session)))
+
+      %{
+        session: session,
+        description: record["description"],
+        state: if(state && state["running"], do: "running", else: "exited"),
+        machine: Service.name(server),
+        created: (state && state["created"]) || record["created"] || 0,
+        last_used: (state && state["last_used"]) || record["created"] || 0
+      }
+    end
+  end
+
+  defp close_container(call, session) do
+    case browser(call, session) do
+      # Containers lists only the machines that are on, so a browser it doesn't list is gone only if none is off.
+      nil ->
+        off = for %{"on" => false, "machine" => machine} <- Call.tool(call, "containers", "machines", %{})["machines"], do: machine
+        if off != [], do: raise("#{session} isn't on a machine that's on: #{Enum.join(off, ", ")} is off. Close it once that's back")
+
+      %{"name" => name} = c ->
+        run_hook(call, "closing", %{"session" => session, "description" => c["description"], "container" => name})
+        remove(call, session)
+    end
+  end
+
+  # Calls Chrome's service on the machine a browser behind the wall is on.
+  defp on_machine(call, record, function, arguments), do: Service.call(call, Chrome.Browser, function, arguments, record["server"])
+
+  # A screen of a browser behind the wall: its page, by DevTools (`@screen`). Its live video is the page's screencast.
+  defp walled_screen(call, record, session, %{"action" => action} = inputs) do
+    where = wall_key(call, session)
+
+    run = fn action, inputs ->
+      done = on_machine(call, record, :cdp, [where, @screen, [action, JSON.encode!(inputs)]])
+      if done["exit"] != 0, do: raise("The browser's screen couldn't #{action}: #{String.trim(done["stderr"])}")
+      done["stdout"]
+    end
+
+    case action do
+      "screenshot" -> {:blob, "image/png", run.("screenshot", %{}) |> JSON.decode!() |> Map.fetch!("png") |> Base.decode64!()}
+      "resize" -> run.("resize", inputs) && %{done: "Resized to #{inputs["width"]}×#{inputs["height"]}"}
+      "stream" -> raise "A browser's live video isn't offered yet."
+      _ -> run.(action, inputs) && %{done: did(action, inputs)}
+    end
+  end
+
+  defp did("click", %{"x" => x, "y" => y} = inputs), do: "Clicked #{inputs["button"] || "left"} at #{x}, #{y}"
+  defp did("double_click", %{"x" => x, "y" => y}), do: "Double-clicked at #{x}, #{y}"
+  defp did("move", %{"x" => x, "y" => y}), do: "Moved to #{x}, #{y}"
+  defp did("drag", %{"path" => path}), do: "Dragged through #{length(path)} points"
+  defp did("scroll", %{"direction" => direction} = inputs), do: "Scrolled #{direction} #{inputs["amount"] || 5}"
+  defp did("type", %{"text" => text}), do: "Typed #{String.length(text)} characters"
+  defp did("key", %{"keys" => keys}), do: "Pressed #{keys}"
+  defp did(action, _inputs), do: raise("#{action} needs more: Computer Use's tools say what each action takes")
 
   # Creates a new browser's container, with its display and no Chrome yet, puts in the user data dir an app hands
   # it, if one does, and starts Chrome on it.
@@ -801,8 +1090,20 @@ defmodule Chrome do
   defp request(call, session, id, body) do
     headers = %{"content-type" => "application/json", "accept" => "application/json, text/event-stream"}
     headers = if id, do: Map.put(headers, "mcp-session-id", id), else: headers
+    record = record(call, session)
 
-    containers(call, "request", session, %{"port" => @port, "path" => "/mcp", "method" => "POST", "headers" => headers, "body" => JSON.encode!(body)})
+    if wall?(record) do
+      try do
+        on_machine(call, record, :request, [wall_key(call, session), headers, JSON.encode!(body)])
+      rescue
+        e in RuntimeError ->
+          if Exception.message(e) =~ "isn't running",
+            do: raise("The browser isn't running.\n\n`open` starts #{session} again."),
+            else: reraise(e, __STACKTRACE__)
+      end
+    else
+      containers(call, "request", session, %{"port" => @port, "path" => "/mcp", "method" => "POST", "headers" => headers, "body" => JSON.encode!(body)})
+    end
   end
 
   # A response is one JSON-RPC message, as JSON or as the data of one server-sent event.

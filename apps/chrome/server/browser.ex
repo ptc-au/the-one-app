@@ -1,0 +1,623 @@
+defmodule Chrome.Browser do
+  @moduledoc """
+  Runs browsers on its machine, each Google Chrome behind the wall (`Sandbox`) with Microsoft's Playwright MCP server
+  beside it, outside, driving it over its DevTools Protocol. Its machine is a Linux one.
+
+  A browser is a Chrome the machine already has (Google's package, at `/opt/google/chrome`), read-only, or else
+  Google's own, which it downloads into its folder (`dpkg -x` of Google's .deb, so a person's browser is the one they'd
+  install) and looks at again each day for a newer one. It's started `--headless=new` with the normal user agent of its
+  version and none of what Playwright's launch adds (`--enable-automation`), so sites see a person's Chrome, with the GPU
+  where the machine has one, and Chrome's own sandbox on, which nests in the wall's on Linux. It has no network, not even
+  this machine's own: its web is a proxy (`Chrome.Gate`) it reaches by a unix socket, and its DevTools port reaches this
+  service by another, which the wall's relay (`Sandbox.relay/0`) joins to the ports Chrome speaks. It may read its own
+  program, the fonts and the machine's Chrome policies, and write only its own folder, `browsers/<session>`, whose
+  `profile` is its user data dir.
+
+  Playwright's MCP server is Node's: Node itself is downloaded from nodejs.org into this service's folder, checked by its
+  published SHA-256, and the MCP server installed beside it with npm, once.
+  """
+  use GenServer
+  @behaviour OneCore.Service
+  require Logger
+  alias OneCore.Command
+
+  # What a browser may hold in memory, as a medium container's was.
+  @memory 4 * 1024 * 1024 * 1024
+  @installed "/opt/google/chrome/chrome"
+  @mcp "@playwright/mcp@0.0.85"
+  # How long a browser may go unused before it's stopped: its folder, so its profile, stays.
+  @idle :timer.hours(2)
+  @cdp 9222
+  @proxy 3128
+  # Chrome's profile is `Local State` and `Default`, without its caches. A Service Worker's ScriptCache stays: it's the
+  # only copy of an extension's background script.
+  @pack [
+    "--anchored",
+    "--warning=no-file-changed",
+    "--exclude=./Default/Cache",
+    "--exclude=./Default/Code Cache",
+    "--exclude=./Default/GPUCache",
+    "--exclude=./Default/DawnGraphiteCache",
+    "--exclude=./Default/DawnWebGPUCache",
+    "--exclude=./Default/Service Worker/CacheStorage"
+  ]
+
+  @close ~S"""
+  (async () => {
+    const info = await (await fetch(process.argv[1] + "/json/version")).json()
+    const ws = new WebSocket(info.webSocketDebuggerUrl.replace(/^ws:\/\/[^/]+/, process.argv[1].replace(/^http/, "ws")))
+    ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: "Browser.close" }))
+    ws.onclose = () => process.exit(0)
+    setTimeout(() => process.exit(0), 5000)
+  })().catch(() => process.exit(1))
+  """
+
+  @impl OneCore.Service
+  def called, do: "Chrome's browsers"
+
+  @impl OneCore.Service
+  def os, do: ["linux"]
+
+  @impl OneCore.Service
+  def needs do
+    "A Linux machine with the wall (bubblewrap and systemd, as Sandbox's service says), and either Google Chrome " <>
+      "installed from Google's package or dpkg, to unpack the one this downloads from Google, and the libraries Chrome " <>
+      "needs. Node and Playwright's MCP server are downloaded here the first time, which takes the network."
+  end
+
+  # A machine runs browsers where it has the wall and a Chrome it can run: Google's package, or dpkg to unpack the one
+  # it downloads. What a Chrome that's here lacks of the machine's libraries is said by `ldd`.
+  @impl OneCore.Service
+  def lacks do
+    cond do
+      System.find_executable("bwrap") == nil -> "bubblewrap isn't installed, which is the wall a browser runs behind"
+      System.find_executable("systemd-run") == nil -> "systemd-run isn't installed, which limits a browser's memory"
+      not File.exists?(@installed) and System.find_executable("dpkg") == nil -> "Google Chrome isn't installed, and dpkg isn't either, to unpack the one this would download"
+      not File.exists?(@installed) -> nil
+      true -> missing(@installed)
+    end
+  end
+
+  defp missing(chrome) do
+    case Command.run(["ldd", chrome], 30) do
+      %{exit: 0, stdout: out} ->
+        case for(line <- String.split(out, "\n"), line =~ "not found", do: line |> String.split(" ") |> Enum.at(0, "") |> String.trim()) do
+          [] -> nil
+          libs -> "Chrome needs libraries this machine lacks: #{Enum.join(libs, ", ")}"
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  # --- what the machine does for the app
+
+  @doc """
+  Starts the browser `session` (or gives the one running), at `url` if it's given, with `user_data` if it's given:
+  the link and key a profile's blob is fetched with, unpacked into its user data dir. Gives where it listens.
+  """
+  def open(service, session, url, user_data) do
+    case GenServer.call(service, {:open, session, url, user_data}, :infinity) do
+      {:ok, running} -> running
+      {:error, why} -> raise why
+    end
+  end
+
+  @doc "Whether the browser is running here, its Chrome and the MCP server."
+  def alive?(service, session), do: GenServer.call(service, {:alive, session})
+
+  @doc "Makes an HTTP request to the browser's MCP server, and gives the response: `status`, `headers` and `body`."
+  def request(service, session, headers, body) do
+    %{mcp: port} = GenServer.call(service, {:use, session}) || raise "#{session} isn't running"
+
+    response =
+      Req.post!("http://127.0.0.1:#{port}/mcp", headers: headers, body: body, retry: false, decode_body: false, receive_timeout: 120_000)
+
+    %{
+      "status" => response.status,
+      "headers" => Map.new(response.headers, fn {name, values} -> {name, Enum.join(List.wrap(values), ", ")} end),
+      "body" => response.body
+    }
+  end
+
+  @doc """
+  Quits the browser's Chrome as a person would, over its DevTools Protocol, so it writes everything down, and packs what
+  of its user data dir travels into a gzipped tarball beside it. Gives its path and size.
+  """
+  def quit(service, session) do
+    %{cdp: cdp, node: node, folder: folder} = GenServer.call(service, {:use, session}) || raise "#{session} isn't running"
+    ended = Command.run([node, "-e", @close, "http://127.0.0.1:#{cdp}"], 30)
+    GenServer.call(service, {:stopped?, session, 10_000}, 15_000)
+    profile = Path.join(folder, "profile")
+    preferences = Path.join(profile, "Default/Preferences")
+    if File.exists?(preferences), do: File.write!(preferences, String.replace(File.read!(preferences), ~s("exit_type":"Crashed"), ~s("exit_type":"Normal")))
+    tarball = Path.join(folder, "user-data.tar.gz")
+
+    case Command.run(["tar", "-czf", tarball, "-C", profile] ++ @pack ++ ["./Local State", "./Default"], 120) do
+      %{exit: code} when code in [0, 1] -> %{"user_data" => tarball, "size" => File.stat!(tarball).size, "closed" => ended.exit == 0}
+      %{stderr: why} -> raise "Couldn't pack #{session}'s user data dir: #{String.trim(why)}"
+    end
+  end
+
+
+  @doc "Sends the tarball `quit/2` packed by `link`, sealed with `key`: its size."
+  def send_profile(service, session, link, key) do
+    %{folder: folder} = GenServer.call(service, {:use, session}) || %{folder: folder(service, session)}
+    Chrome.Sealed.put(Path.join(folder, "user-data.tar.gz"), Base.decode64!(key), link)
+  end
+
+  @doc "Runs the script `upload` gathers with, in the browser's folder, as Node does."
+  def gather(service, session, script, arguments) do
+    %{node: node, folder: folder} = GenServer.call(service, {:use, session}) || raise "#{session} isn't running"
+    out = Path.join(folder, "output")
+    File.mkdir_p!(out)
+
+    Command.run([node, "-e", script | arguments], 60,
+      env: [{"SAVING", out}, {"DOWNLOADS", Path.join(folder, "home/Downloads")}]
+    )
+  end
+
+  @doc "Sends the file `name` of the browser's output, which `gather/4` made, by `link`, sealed with `key`: its size."
+  def send_file(service, session, name, link, key) do
+    %{folder: folder} = GenServer.call(service, {:use, session}) || raise "#{session} isn't running"
+    Chrome.Sealed.put(Path.join([folder, "output", name]), Base.decode64!(key), link)
+  end
+
+  @doc "Removes the file `name` of the browser's output."
+  def remove_file(service, session, name) do
+    %{folder: folder} = GenServer.call(service, {:use, session}) || raise "#{session} isn't running"
+    File.rm(Path.join([folder, "output", name]))
+    :ok
+  end
+
+  @doc "Removes the file `name` Chrome downloaded."
+  def remove_download(service, session, name) do
+    %{folder: folder} = GenServer.call(service, {:use, session}) || raise "#{session} isn't running"
+    File.rm(Path.join([folder, "home/Downloads", name]))
+    :ok
+  end
+
+  @doc "Stops the browser and removes everything of it, its profile too."
+  def close(service, session), do: GenServer.call(service, {:close, session}, 30_000)
+
+  @doc "The browsers on this machine: each session, and whether it's running now. Those stopped are only their folders."
+  def list(service), do: GenServer.call(service, :list)
+
+  @doc "Stops the browsers unused for `idle` milliseconds, keeping their folders, and gives their sessions."
+  def stop_idle(service, idle), do: GenServer.call(service, {:stop_idle, idle}, 30_000)
+
+  @doc "Runs `script` in Node against the browser's DevTools address, as the machine's `screen` does, and gives what it printed."
+  def cdp(service, session, script, arguments) do
+    %{node: node, cdp: cdp} = GenServer.call(service, {:use, session}) || raise "#{session} isn't running"
+    Command.run([node, "-e", script, "http://127.0.0.1:#{cdp}" | arguments], 60)
+  end
+
+  defp folder(service, session), do: Path.join([OneCore.Service.folder(service), "browsers", session])
+
+  # --- the service
+
+  @impl GenServer
+  def init(_) do
+    Process.flag(:trap_exit, true)
+    Process.send_after(self(), :idle, :timer.minutes(10))
+    # Chrome and Node are fetched in the background: a browser asked for while they're coming waits for them.
+    {:ok, %{ready: nil, waiting: [], browsers: %{}}, {:continue, :prepare}}
+  end
+
+  @impl GenServer
+  def handle_continue(:prepare, state), do: {:noreply, prepare(state)}
+
+  defp prepare(state) do
+    service = self()
+    Process.send_after(service, :updated, :timer.hours(24))
+
+    task =
+      Task.async(fn ->
+        with chrome when is_binary(chrome) <- ensure_chrome(service), %{} = node <- ensure_node(service), do: Map.put(node, :chrome, chrome)
+      end)
+
+    %{state | ready: task}
+  end
+
+  @impl GenServer
+  def handle_info(:updated, state), do: {:noreply, if(state.ready, do: state, else: prepare(state))}
+
+  def handle_info({ref, result}, %{ready: %Task{ref: ref}} = state) do
+    Process.demonitor(ref, [:flush])
+    for ask <- state.waiting, do: send(self(), {:again, ask})
+    {:noreply, %{state | ready: result, waiting: []}}
+  end
+
+  def handle_info({:again, {from, ask}}, state) do
+    case handle_call(ask, from, state) do
+      {:reply, reply, state} ->
+        GenServer.reply(from, reply)
+        {:noreply, state}
+
+      other ->
+        other
+    end
+  end
+
+  def handle_info(:idle, state) do
+    Process.send_after(self(), :idle, :timer.minutes(10))
+    {:noreply, elem(stopped_idle(state, @idle), 1)}
+  end
+
+  # A browser's Chrome ending ends the browser; what it said last is kept for the call that finds it gone.
+  def handle_info({port, {:exit_status, status}}, state) do
+    case Enum.find(state.browsers, fn {_, b} -> port in [b.wall, b.mcp_port] end) do
+      {session, b} ->
+        Logger.info("Chrome #{session} ended with status #{status}")
+        for from <- b.waiters, do: GenServer.reply(from, :ok)
+        {:noreply, %{state | browsers: Map.put(state.browsers, session, %{stop(b, status) | waiters: []})}}
+
+      nil ->
+        {:noreply, state}
+    end
+  end
+
+  def handle_info({port, {:data, data}}, state) do
+    case Enum.find(state.browsers, fn {_, b} -> b.wall == port end) do
+      {session, b} -> {:noreply, %{state | browsers: Map.put(state.browsers, session, %{b | said: String.slice(b.said <> data, -2000, 2000)})}}
+      nil -> {:noreply, state}
+    end
+  end
+
+  # What it holds open ending (its gate or its DevTools address) ends the browser: it couldn't load a page.
+  def handle_info({:EXIT, pid, _reason}, state) do
+    case Enum.find(state.browsers, fn {_, b} -> pid in [b.gate, b.bridge] end) do
+      {session, b} -> {:noreply, %{state | browsers: Map.put(state.browsers, session, stop(b, :gate))}}
+      nil -> {:noreply, state}
+    end
+  end
+
+  def handle_info({:give_up, session, from}, state) do
+    case state.browsers[session] do
+      %{waiters: waiters} = b ->
+        if from in waiters do
+          GenServer.reply(from, :ok)
+          {:noreply, %{state | browsers: Map.put(state.browsers, session, %{stop(b, nil) | waiters: waiters -- [from]})}}
+        else
+          {:noreply, state}
+        end
+
+      nil ->
+        {:noreply, state}
+    end
+  end
+
+  def handle_info(_other, state), do: {:noreply, state}
+
+  @impl GenServer
+  def handle_call({:open, session, url, user_data} = ask, from, state) do
+    case state.ready do
+      %Task{} ->
+        {:noreply, %{state | waiting: [{from, ask} | state.waiting]}}
+
+      {:error, why} ->
+        {:reply, {:error, why}, state}
+
+      ready ->
+        case state.browsers[session] do
+          %{wall: port} = b when is_port(port) ->
+            used(session)
+            {:reply, {:ok, running(b)}, state}
+
+          old ->
+            try do
+              b = start(session, url, user_data, ready, old)
+              {:reply, {:ok, running(b)}, %{state | browsers: Map.put(state.browsers, session, b)}}
+            rescue
+              e -> {:reply, {:error, Exception.message(e)}, state}
+            end
+        end
+    end
+  end
+
+  def handle_call({:alive, session}, _from, state), do: {:reply, alive(state.browsers[session]), state}
+
+  def handle_call({:use, session}, _from, state) do
+    case state.browsers[session] do
+      %{} = b ->
+        if alive(b), do: used(session)
+        {:reply, if(alive(b), do: Map.put(b, :node, state.ready.node)), state}
+
+      nil ->
+        {:reply, nil, state}
+    end
+  end
+
+  # Waits for Chrome to end of its own accord, which it does once it's quit, then stops what's left.
+  def handle_call({:stopped?, session, within}, from, state) do
+    case state.browsers[session] do
+      %{wall: port} = b when is_port(port) ->
+        Process.send_after(self(), {:give_up, session, from}, within)
+        {:noreply, %{state | browsers: Map.put(state.browsers, session, %{b | waiters: [from | b.waiters]})}}
+
+      _ ->
+        {:reply, :ok, state}
+    end
+  end
+
+  def handle_call({:close, session}, _from, state) do
+    with %{} = b <- state.browsers[session], do: stop(b, nil)
+    File.rm_rf(folder(self(), session))
+    {:reply, :ok, %{state | browsers: Map.delete(state.browsers, session)}}
+  end
+
+  def handle_call(:list, _from, state) do
+    folders = Path.join(OneCore.Service.folder(self()), "browsers")
+    sessions = if File.dir?(folders), do: File.ls!(folders), else: []
+    used = OneCore.Service.used(self())
+
+    browsers =
+      for s <- sessions do
+        created = File.stat!(Path.join(folders, s), time: :posix).ctime * 1000
+        %{"session" => s, "running" => alive(state.browsers[s]), "created" => created, "last_used" => Map.get(used, s, created)}
+      end
+
+    {:reply, browsers, state}
+  end
+
+  def handle_call({:stop_idle, idle}, _from, state) do
+    {stopped, state} = stopped_idle(state, idle)
+    {:reply, stopped, state}
+  end
+
+  defp stopped_idle(state, idle) do
+    used = OneCore.Service.used(self())
+    now = System.system_time(:millisecond)
+
+    stopped = for {session, %{wall: port}} <- state.browsers, is_port(port), now - Map.get(used, session, now) > idle, do: session
+    browsers = Enum.reduce(stopped, state.browsers, fn session, all -> Map.update!(all, session, &stop(&1, nil)) end)
+    {stopped, %{state | browsers: browsers}}
+  end
+
+  defp alive(%{wall: wall, mcp_port: mcp}), do: is_port(wall) and is_port(mcp) and Port.info(wall) != nil and Port.info(mcp) != nil
+  defp alive(nil), do: false
+
+  defp running(b), do: %{"cdp" => b.cdp, "mcp" => b.mcp}
+  defp used(session), do: OneCore.Service.touch(self(), session)
+
+  # --- a browser
+
+  # Starts Chrome behind the wall, its gate and its DevTools address, then the MCP server beside it: the browser's
+  # whole state.
+  defp start(session, url, user_data, %{chrome: chrome, node: node, mcp: cli}, old) do
+    folder = folder(self(), session)
+    profile = Path.join(folder, "profile")
+    home = Path.join(folder, "home")
+    File.mkdir_p!(profile)
+    File.mkdir_p!(home)
+    if old, do: stop(old, nil)
+
+    if user_data do
+      tarball = Path.join(folder, "user-data.tar.gz")
+      Chrome.Sealed.get(user_data["link"], Base.decode64!(user_data["key"]), tarball)
+
+      case Command.run(["tar", "-xzf", tarball, "-C", profile], 120) do
+        %{exit: 0} -> File.rm(tarball)
+        %{stderr: why} -> raise "Couldn't open the profile #{session} was handed: #{String.trim(why)}"
+      end
+    end
+
+    run = Path.join(System.tmp_dir!(), "one-chrome-" <> Base.encode16(:crypto.strong_rand_bytes(4), case: :lower))
+    File.mkdir_p!(run)
+    {:ok, gate} = Chrome.Gate.start_link(Path.join(run, "proxy.sock"), session)
+    {major, agent} = agent(chrome)
+    gpu? = File.dir?("/dev/dri")
+
+    flags =
+      ["--headless=new", "--user-data-dir=#{profile}", "--remote-debugging-port=#{@cdp}", "--proxy-server=http://127.0.0.1:#{@proxy}"] ++
+        ["--proxy-bypass-list=<-loopback>", "--no-first-run", "--no-default-browser-check", "--window-size=1280,800"] ++
+        ["--user-agent=#{agent}", "--disable-blink-features=AutomationControlled"] ++
+        if(gpu?, do: ~w(--use-angle=vulkan --enable-features=Vulkan --ignore-gpu-blocklist), else: []) ++
+        [url || "about:blank"]
+
+    wall =
+      OneCore.Apps.run(["network"], "sandbox", fn _at, versions ->
+        sandbox = versions["sandbox"].app
+
+        sandbox.start(sandbox.relay(), ["--serve", "#{run}/cdp.sock=#{@cdp}", "--forward", "#{@proxy}=#{run}/proxy.sock", "--", chrome | flags], %{
+          read: Enum.filter([Path.dirname(chrome), sandbox.relay(), "/etc/fonts", "/usr/share/fonts", "/etc/opt/chrome/policies"] ++ gpu_reads(gpu?), &File.exists?/1),
+          write: [run, profile, home],
+          devices: if(gpu?, do: Enum.filter(["/dev/dri", "/dev/nvidia0", "/dev/nvidiactl", "/dev/nvidia-uvm"], &File.exists?/1), else: []),
+          env: %{"HOME" => home, "LANG" => "C.UTF-8"},
+          memory: @memory
+        })
+      end)
+
+    wall =
+      case wall do
+        {:ok, wall} -> wall
+        {:error, why} -> raise "The wall didn't start Chrome: #{why}"
+      end
+
+    ready?(Path.join(run, "cdp.sock"), wall)
+    {cdp, bridge} = Chrome.Pump.listen(Path.join(run, "cdp.sock"))
+    devtools!(cdp, wall)
+    output = Path.join(folder, "output")
+    File.mkdir_p!(output)
+    {mcp_port, mcp} = mcp(node, cli, cdp, output, home)
+    used(session)
+    %{wall: wall, run: run, gate: gate, bridge: bridge, cdp: cdp, mcp: mcp_port, mcp_port: mcp, folder: folder, said: "", version: major, waiters: []}
+  end
+
+  # What Chrome's the GPU wants: its drivers' files, which the wall otherwise has none of.
+  defp gpu_reads(true), do: ["/sys", "/usr/share/glvnd", "/usr/share/vulkan"]
+  defp gpu_reads(false), do: []
+
+  # The normal user agent of Chrome's version (Chrome reduces it to the major version).
+  defp agent(chrome) do
+    %{stdout: out} = Command.run([chrome, "--version"], 30)
+    [major] = Regex.run(~r/(\d+)\.\d+\.\d+\.\d+/, out, capture: :all_but_first)
+    {major, "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/#{major}.0.0.0 Safari/537.36"}
+  end
+
+  defp ready?(socket, wall, tries \\ 100) do
+    cond do
+      File.exists?(socket) -> :ok
+      tries == 0 -> raise "Chrome didn't start behind the wall"
+      true ->
+        receive do
+          {^wall, {:exit_status, status}} -> raise "Chrome ended at once, with status #{status}: #{flush(wall)}"
+        after
+          100 -> ready?(socket, wall, tries - 1)
+        end
+    end
+  end
+
+  defp flush(wall) do
+    receive do
+      {^wall, {:data, data}} -> data <> flush(wall)
+    after
+      0 -> ""
+    end
+  end
+
+  # Waits for Chrome's DevTools to answer on its address here.
+  defp devtools!(port, wall, tries \\ 200) do
+    case Req.get("http://127.0.0.1:#{port}/json/version", retry: false, receive_timeout: 2000) do
+      {:ok, %{status: 200}} ->
+        :ok
+
+      _ when tries == 0 ->
+        raise "Chrome's DevTools didn't answer: #{flush(wall)}"
+
+      _ ->
+        receive do
+          {^wall, {:exit_status, status}} -> raise "Chrome ended at once, with status #{status}: #{flush(wall)}"
+        after
+          100 -> devtools!(port, wall, tries - 1)
+        end
+    end
+  end
+
+  # Playwright's MCP server, on a port of its own, on Chrome's DevTools address, with one browser context that every MCP
+  # session shares, so a session started again finds the same pages.
+  defp mcp(node, cli, cdp, output, home) do
+    {:ok, probe} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+    {:ok, port} = :inet.port(probe)
+    :gen_tcp.close(probe)
+
+    process =
+      Port.open({:spawn_executable, node}, [
+        :binary, :exit_status, :stderr_to_stdout,
+        args: [cli, "--port", "#{port}", "--host", "127.0.0.1", "--cdp-endpoint", "http://127.0.0.1:#{cdp}", "--shared-browser-context", "--output-dir", output],
+        env: [{~c"HOME", String.to_charlist(home)}],
+        cd: String.to_charlist(output)
+      ])
+
+    waited!(port, process)
+    {port, process}
+  end
+
+  defp waited!(port, process, tries \\ 80) do
+    case :gen_tcp.connect({127, 0, 0, 1}, port, [], 500) do
+      {:ok, socket} ->
+        :gen_tcp.close(socket)
+
+      {:error, _} when tries == 0 ->
+        raise "Playwright's MCP server didn't listen on port #{port}"
+
+      {:error, _} ->
+        receive do
+          {^process, {:exit_status, status}} -> raise "Playwright's MCP server ended at once, with status #{status}"
+        after
+          250 -> waited!(port, process, tries - 1)
+        end
+    end
+  end
+
+  # Stops a browser: Chrome and its wall, the MCP server, the gate and the DevTools address, and the sockets folder.
+  defp stop(b, status) do
+    for port <- [b.wall, b.mcp_port], is_port(port), {:os_pid, pid} <- [Port.info(port, :os_pid)] do
+      Command.run(["kill", "-KILL", to_string(pid)], 10)
+    end
+
+    for pid <- [b.gate, b.bridge], do: Process.exit(pid, :kill)
+    File.rm_rf(b.run)
+    %{b | wall: status, mcp_port: nil}
+  end
+
+  # --- Chrome and Node, fetched
+
+  # Google's Chrome as the machine has it, else Google's own, in this service's folder, by its ETag so that a newer one
+  # is fetched beside it and the one before goes once it's in.
+  defp ensure_chrome(service) do
+    if File.exists?(@installed) do
+      @installed
+    else
+      folder = Path.join(OneCore.Service.folder(service), "chrome")
+      File.mkdir_p!(folder)
+      arch = if String.starts_with?(to_string(:erlang.system_info(:system_architecture)), "aarch64"), do: "arm64", else: "amd64"
+      url = "https://dl.google.com/linux/direct/google-chrome-stable_current_#{arch}.deb"
+      etag = Req.head!(url, retry: false, redirect: true).headers["etag"] |> List.wrap() |> Enum.join() |> String.replace(~r/[^A-Za-z0-9]/, "")
+      target = Path.join(folder, etag)
+      chrome = Path.join(target, "opt/google/chrome/chrome")
+
+      if not File.exists?(chrome) do
+        deb = Path.join(folder, "chrome.deb")
+        %{status: 200, body: body} = Req.get!(url, decode_body: false, retry: false, receive_timeout: 600_000)
+        File.write!(deb, body)
+        File.rm_rf!(target <> ".part")
+        File.mkdir_p!(target <> ".part")
+
+        case Command.run(["dpkg", "-x", deb, target <> ".part"], 300) do
+          %{exit: 0} -> File.rename!(target <> ".part", target)
+          %{stderr: why} -> raise "Couldn't unpack Google's Chrome: #{String.trim(why)}"
+        end
+
+        File.rm(deb)
+        for old <- File.ls!(folder), old != etag, do: File.rm_rf(Path.join(folder, old))
+      end
+
+      chrome
+    end
+  rescue
+    e -> {:error, "Couldn't get Google's Chrome: #{Exception.message(e)}"}
+  end
+
+  # Node, the latest 22 that nodejs.org publishes, checked by its SHA-256, with Playwright's MCP server installed beside it.
+  defp ensure_node(service) do
+    folder = Path.join(OneCore.Service.folder(service), "node")
+    File.mkdir_p!(folder)
+    arch = if String.starts_with?(to_string(:erlang.system_info(:system_architecture)), "aarch64"), do: "arm64", else: "x64"
+    base = "https://nodejs.org/dist/latest-v22.x/"
+    sums = Req.get!(base <> "SHASUMS256.txt", retry: false).body
+    [sha, file] = Regex.run(~r/^(\w+)\s+(node-v[\d.]+-linux-#{arch}\.tar\.gz)$/m, sums, capture: :all_but_first)
+    unpacked = Path.join(folder, String.replace_suffix(file, ".tar.gz", ""))
+    node = Path.join(unpacked, "bin/node")
+
+    if not File.exists?(node) do
+      %{status: 200, body: body} = Req.get!(base <> file, decode_body: false, retry: false, receive_timeout: 600_000)
+      if Base.encode16(:crypto.hash(:sha256, body), case: :lower) != sha, do: raise("#{file} isn't the file nodejs.org published")
+      tarball = Path.join(folder, file)
+      File.write!(tarball, body)
+      %{exit: 0} = Command.run(["tar", "-xzf", tarball, "-C", folder], 300)
+      File.rm(tarball)
+      for old <- File.ls!(folder), old != Path.basename(unpacked), do: File.rm_rf(Path.join(folder, old))
+    end
+
+    cli = Path.join(unpacked, "mcp/node_modules/@playwright/mcp/cli.js")
+
+    if not File.exists?(cli) do
+      File.mkdir_p!(Path.join(unpacked, "mcp"))
+      path = Path.join(unpacked, "bin") <> ":/usr/bin:/bin"
+
+      case Command.run([node, Path.join(unpacked, "lib/node_modules/npm/bin/npm-cli.js"), "install", "--prefix", Path.join(unpacked, "mcp"), "--ignore-scripts", "--no-audit", "--no-fund", @mcp], 600, env: [{"PATH", path}, {"HOME", folder}]) do
+        %{exit: 0} -> :ok
+        %{stderr: why} -> raise "Couldn't install Playwright's MCP server: #{String.trim(why)}"
+      end
+    end
+
+    %{node: node, mcp: cli}
+  rescue
+    e -> {:error, "Couldn't get Node and Playwright's MCP server: #{Exception.message(e)}"}
+  end
+
+  @impl GenServer
+  def terminate(_reason, state), do: for({_, %{wall: port} = b} <- state.browsers, is_port(port), do: stop(b, nil))
+end

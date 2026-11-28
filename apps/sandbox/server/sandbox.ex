@@ -33,6 +33,7 @@ defmodule Sandbox do
   - `write`, if it's given: paths it may also write, each where it is on this machine. A unix socket in one (or in
     its own folder) is how it talks to this server: the wall gives it no network, and the sockets of these folders
     are what it reaches (the relay, `relay/0`, joins them to the ports a program speaks).
+  - `devices`, if it's given, on Linux: device files it may use, as a browser does a GPU (`/dev/dri`).
   - `ports`, if it's given: ports of its own loopback it may listen on and connect to, as a program joined to those
     sockets does. Linux and Windows give it a loopback of its own already; a Mac has only this machine's, so the
     profile names these.
@@ -46,18 +47,20 @@ defmodule Sandbox do
   def start(program, arguments, %{read: read, env: env, memory: memory} = policy) do
     write = Map.get(policy, :write, [])
     ports = Map.get(policy, :ports, [])
+    devices = Map.get(policy, :devices, [])
 
     case :os.type() do
-      {:unix, :linux} -> linux(program, arguments, read, write, env, memory)
+      {:unix, :linux} -> linux(program, arguments, read, write, devices, env, memory)
       {:unix, :darwin} -> mac(program, arguments, read, write, ports, env)
       {:win32, _} -> windows(program, arguments, read, write, env, memory)
       other -> {:error, "This server's machine (#{inspect(other)}) has no sandbox for apps yet"}
     end
   end
 
-  defp linux(program, arguments, read, write, env, memory) do
+  defp linux(program, arguments, read, write, devices, env, memory) do
     with {:ok, bwrap} <- found("bwrap", "bubblewrap"),
          {:ok, systemd_run} <- found("systemd-run", "systemd") do
+      devices = Enum.flat_map(devices, &["--dev-bind", &1, &1])
       binds = Enum.flat_map(read, &["--ro-bind", &1, &1]) ++ Enum.flat_map(write, &["--bind", &1, &1])
       # The system's own libraries, which the program links against, wherever this distro keeps them.
       system = Enum.flat_map(~w(/usr/lib /usr/lib64 /lib /lib64), &["--ro-bind-try", &1, &1])
@@ -67,7 +70,7 @@ defmodule Sandbox do
       walled =
         ["--unshare-all", "--die-with-parent", "--new-session", "--clearenv"] ++
           ["--tmpfs", "/tmp", "--proc", "/proc", "--dev", "/dev"] ++
-          binds ++ system ++ ["--chdir", "/tmp", "--cap-drop", "ALL"] ++ vars ++ ["--", program | arguments]
+          devices ++ binds ++ system ++ ["--chdir", "/tmp", "--cap-drop", "ALL"] ++ vars ++ ["--", program | arguments]
 
       # Nothing of this server's environment is passed on, to bubblewrap either: its process is the sandbox's first,
       # whose environment the program could read. Only `systemd-run` is told where to find the user's systemd.

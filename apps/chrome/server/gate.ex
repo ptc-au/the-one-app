@@ -46,7 +46,7 @@ defmodule Chrome.Gate do
           :gen_tcp.send(upstream, [rewritten, rest])
       end
 
-      pump(client, upstream)
+      Chrome.Pump.join(client, upstream)
     else
       {:refused, why} -> :gen_tcp.send(client, "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n#{why}\n")
       {:error, _} -> :gen_tcp.send(client, "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
@@ -200,26 +200,4 @@ defmodule Chrome.Gate do
   end
 
   defp v4(x, y), do: {x >>> 8, x &&& 255, y >>> 8, y &&& 255}
-
-  # Passes bytes both ways until either side ends.
-  defp pump(a, b) do
-    me = self()
-    one = spawn_link(fn -> copy(a, b, me) end)
-    two = spawn_link(fn -> copy(b, a, me) end)
-    receive do: (:done -> :ok)
-    Process.unlink(one)
-    Process.unlink(two)
-    Process.exit(one, :kill)
-    Process.exit(two, :kill)
-    :gen_tcp.close(b)
-  end
-
-  defp copy(from, to, parent) do
-    with {:ok, data} <- :gen_tcp.recv(from, 0),
-         :ok <- :gen_tcp.send(to, data) do
-      copy(from, to, parent)
-    else
-      _ -> send(parent, :done)
-    end
-  end
 end

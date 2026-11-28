@@ -8,8 +8,10 @@ metadata:
   category: Agent tools
 ---
 
-Chrome is a Google Chrome of your own, in a container on the user's machine, signed in to nothing, on a screen of its
-own that its person can watch. Use it for anything that's a web page. For anything that isn't (a desktop app, a phone), or a site that
+Chrome is a Google Chrome of your own, on the user's machine, signed in to nothing, that its person can watch. On a
+Linux machine it runs behind Sandbox's wall, headless, with no network of its own: its web is a gate that refuses this
+machine, the networks it's on and this network's own servers, and allows the public internet. Elsewhere it runs in a
+container, on a screen of its own. Use it for anything that's a web page. For anything that isn't (a desktop app, a phone), or a site that
 blocks automated browsers, use Computer Use instead. To only fetch a page's HTML or an API, an HTTP request is
 cheaper still.
 
@@ -31,10 +33,11 @@ cheaper still.
   all of it. Chrome saves a download by its name, which `vault_save_from_browser` takes.
 - `take_screenshot` is for what only a picture shows. A snapshot costs far less: a few KB for a simple page, though
   a long article's can be 200 KB, so give `snapshot` a `target` or `depth`, or `evaluate` for the text you need.
-- `close` closes it and removes its container. `list` shows yours.
+- `close` closes it and removes its container, or its profile folder. `list` shows yours.
 - A running browser is a screen in Computer Use, called `chrome-<session>`: its person watches it there, and
-  Computer Use's tools act on it by pixels, for what only a picture shows, the browser's own address bar and tabs
-  too. Its screen is 1280×800 until a person's view resizes it to fit, and a screenshot says its size.
+  Computer Use's tools act on it by pixels, for what only a picture shows. In a container that's the browser's own
+  address bar and tabs too; behind the wall it's the page alone. Its screen is 1280×800 until a person's view
+  resizes it to fit, and a screenshot says its size.
 
 Each machine builds the browsers' image (about 1.7 GB, about a minute) as Containers starts there, so `open` takes a
 few seconds. Each
