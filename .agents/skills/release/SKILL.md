@@ -27,6 +27,11 @@ already` for each of a network's installers, and for each network's iPhone `Test
 changes`. A client release of something no client is built from differently (a window's page, a server, an app) builds
 nothing and ends in seconds, saying `built from the same as <build>, which stays the latest` for each.
 
+A server release builds each kind of machine's server at once, its lines prefixed (`nifs macos-aarch64:`,
+`linux-x86_64:`), and a kind whose runtime is the one published (the VM, the deps, its NIFs and how it's put
+together unchanged) isn't built at all, saying `server-runtime/<kind>  built from the same as <build>, which stays the
+latest`: a change to One Core's Elixir alone is the code, `server-code`, built once.
+
 ## Versions
 
 The platform (One Core's server, the UI library, the edge, the clients and what they say to each other) has one

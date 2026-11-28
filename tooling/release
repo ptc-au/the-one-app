@@ -614,50 +614,32 @@ fetched() {
   echo "$file"
 }
 
-if ((${#servers[@]})); then
-  # The servers' NIFs, for the kinds of machine they're built for, the UI library, and code mode's interpreter, bundled
-  # into One Core's priv/, each while the rest gets ready.
-  tooling/nifs "${servers[@]}" &
-  nifs=$!
-  (cd core/ui && bun install --frozen-lockfile >/dev/null && bun build.js >/dev/null) &
-  ui=$!
-  (cd core/codemode && bun install --frozen-lockfile >/dev/null && bun run build >/dev/null) &
-  codemode=$!
-  otp=$(erl -noshell -eval '{ok, V} = file:read_file(filename:join([code:root_dir(), "releases", erlang:system_info(otp_release), "OTP_VERSION"])), io:put_chars(string:trim(V)), halt().')
-  bun=$(bun --version)
-  # What strips the VM's debugging symbols, for any kind of machine: Rust's own LLVM tools.
-  objcopy=$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/llvm-objcopy
-  [[ -x $objcopy ]] || rustup component add llvm-tools
-  (cd core/server && mix deps.get --only prod >/dev/null)
-  bun_sums=$(curl -fsSL "https://github.com/oven-sh/bun/releases/download/bun-v$bun/SHASUMS256.txt")
-  # Git for a Windows server, which Linux and a Mac have of their own: Git for Windows' MinGit, made for programs to
-  # carry.
-  mingit=2.56.1
-  mingit_url=https://github.com/git-for-windows/git/releases/download/v$mingit.windows.1/MinGit-$mingit-64-bit.zip
-  # GitHub's API asked as whoever `gh` is signed in as: without it, 60 requests an hour from an address, which a
-  # day of releases from one machine used up (20 Nov).
-  mingit_sum=$(gh api "repos/git-for-windows/git/releases/tags/v$mingit.windows.1" |
-    jq -r --arg z "MinGit-$mingit-64-bit.zip" '.assets[] | select(.name == $z) | .digest | ltrimstr("sha256:")')
-  wait "$nifs" || { echo "The servers' NIFs weren't built." >&2 && exit 1; }
-  wait "$ui" || { echo "The UI library wasn't built." >&2 && exit 1; }
-  wait "$codemode" || { echo "Code mode's interpreter wasn't bundled." >&2 && exit 1; }
-  # The network's edge as this build has it, which one of a network's servers deploys once they're all on it
-  # (`core/edge/updater/updater.ts`). It builds the UI library again, so it's built once that has.
-  (cd core/edge && bun install --frozen-lockfile >/dev/null && bun edge.js build "$out/edge" >/dev/null) ||
-    { echo "The edge wasn't built." >&2 && exit 1; }
-fi
-
-packing=() code=()
-for kind in "${servers[@]}"; do
-  echo "Building the server for $kind"
-  case $kind in
+# What a kind of machine's server is made of, which differs by its kind: the name Hex gives its architecture, and the
+# archive its Bun comes in.
+kind_files() {
+  case $1 in
     linux-x86_64) hex=amd64 bunzip=bun-linux-x64-baseline.zip ;;
     linux-aarch64) hex=arm64 bunzip=bun-linux-aarch64.zip ;;
     macos-aarch64) bunzip=bun-darwin-aarch64.zip ;;
     windows-x86_64) bunzip=bun-windows-x64-baseline.zip ;;
-    *) echo "There's no server for $kind" >&2 && exit 1 ;;
+    *) echo "There's no server for $1" >&2 && exit 1 ;;
   esac
-  triple=$(triple "$kind")
+}
+
+# The Bun a kind of machine's server builds apps with, by where it's downloaded from and its SHA-256.
+bun_line() {
+  local hex bunzip
+  kind_files "$1"
+  echo "https://github.com/oven-sh/bun/releases/download/bun-v$bun/$bunzip $(awk -v z="$bunzip" '$2 == z { print $1 }' <<<"$bun_sums")"
+}
+
+# One kind of machine's server, `$1`: One Core's release put together for it, with the VM it runs on and its NIFs,
+# packed as its runtime unless that's the one published, and, for the kind One Core's code is packed from, `$code_kind`,
+# as that, which is the same for every kind. What a kind's runtime is built from is its `runtime_of` and `inputs_of`.
+assemble() {
+  local kind=$1 hex bunzip vm release priv erts emu packs=()
+  kind_files "$kind"
+  echo "Building the server for $kind"
 
   # The VM and OTP for that machine, from Hex's builds for Linux, Erlang/OTP's own for Windows and the Erlang
   # Ecosystem Foundation's for a Mac, fetched once.
@@ -692,82 +674,148 @@ for kind in "${servers[@]}"; do
   # Hex's builds are made whole where they're put by their own script.
   [[ ! -x $vm/Install || -e $vm/bin/erl ]] || (cd "$vm" && ./Install -minimal "$vm" >/dev/null)
 
+  # One Core's compiled code is one for every kind (`mix compile`, below), which each is put together from.
   release=$target/release-builds/$kind
   rm -rf "$release"
-  (cd core/server && MIX_ENV=prod ONE_ERTS=$(echo "$vm"/erts-*) mix release --overwrite --quiet --path "$release")
-  # The NIFs of OTP's own applications as they're built for that machine. Their code runs on any.
-  for app in "$release"/lib/*; do
-    [[ ! -d $vm/lib/$(basename "$app")/priv ]] || { rm -rf "$app/priv" && cp -R "$vm/lib/$(basename "$app")/priv" "$app/priv"; }
-  done
-  priv=$(echo "$release"/lib/one_core-*)/priv/native
-  rm -rf "$priv" && mkdir -p "$priv"
-  for nif in core/server/nif/*/$kind.so; do
-    # The VM loads a NIF by its name without its extension, which on Windows is a DLL's.
-    crate=$(basename "$(dirname "$nif")")
-    if [[ $kind == windows-* ]]; then cp "$nif" "$priv/$crate.dll"; else cp "$nif" "$priv/$crate.so"; fi
-  done
-  # Windows' VM keeps its debugging symbols apart already. It's the One App server there, by file name, description, icon
-  # and publisher, which Windows Firewall asks a person about as the server takes connections and Task Manager lists,
-  # rather than Erlang, which nobody there knows they have. Its file is `one-server.exe` (the release's scripts that start
-  # it, and the sandbox, say so), since Windows keeps the name and icon it first showed for a path.
-  # The scripts are One Core's code, which is packed from the first kind built and is the same for every kind.
+  (cd core/server && MIX_ENV=prod ONE_ERTS=$(echo "$vm"/erts-*) mix release --overwrite --quiet --no-compile --path "$release")
+  # The scripts that start it are One Core's code, which is packed from one kind and is the same for every kind: a
+  # Windows server's, `one-server.exe` (the sandbox says so too), since Windows keeps the name and icon it first showed for a path.
   perl -pi -e 's/erl\.exe/one-server.exe/g' "$release"/releases/*/elixir.bat "$release"/releases/*/iex.bat
-  if [[ $kind == windows-* ]]; then
-    erts=$(echo "$release"/erts-*/bin)
-    mv "$erts/erl.exe" "$erts/one-server.exe"
-    DESCRIPTION="the One App server" tooling/windows-name "$erts/one-server.exe" && tooling/windows-sign "$erts/one-server.exe"
-  else
-    "$objcopy" --strip-all "$(echo "$release"/erts-*/bin/beam.smp)"; fi
-  # A Mac's VM is signed with the Developer ID, as `app.theone.server`.
-  [[ $kind != macos-* ]] || tooling/developer-id-sign --binary-identifier app.theone.server "$(echo "$release"/erts-*/bin/beam.smp)"
-  # A Mac's and Linux' VM is named for what it is, as Activity Monitor and `ps` list a process by its file's name: the
-  # emulator erlexec starts is `$EMU.smp`, and the release's `erl` says which, where it says `beam`. `The One App server`
-  # on a Mac, as its helpers are named, and `one-server` on Linux, where a name has no spaces.
-  if [[ $kind != windows-* ]]; then
-    erts=$(echo "$release"/erts-*/bin)
-    emu=one-server && [[ $kind != macos-* ]] || emu="The One App server"
-    mv "$erts/beam.smp" "$erts/$emu.smp"
-    perl -pi -e "s/^EMU=beam\$/EMU=\"$emu\"/" "$erts/erl" "$erts/erl.src" "$erts/start_erl.src"
-  fi
-
-  # What it ships with: the UI library's build, which it builds apps against and serves, the network's edge, which it
-  # deploys, and the Bun it builds apps with. What its NIFs were built from is beside them, for `tooling/nifs` to find
-  # a Mac's again.
-  [[ ! -e $target/nifs/$kind ]] || cp "$target/nifs/$kind" "$release/nifs"
+  # What it ships with: the UI library's build, which it builds apps against and serves, and the network's edge, which
+  # it deploys.
   cp -R core/ui/dist "$release/ui"
   cp -R "$out/edge" "$release/edge"
-  echo "https://github.com/oven-sh/bun/releases/download/bun-v$bun/$bunzip $(awk -v z="$bunzip" '$2 == z { print $1 }' <<<"$bun_sums")" >"$release/bun"
-  [[ $kind != windows-* ]] || echo "$mingit_url $mingit_sum" >"$release/git"
 
-  # The runtime is everything but One Core's own code. What it's built from says which it is: the one published, if
-  # that's the same, and otherwise a new one, this build's. That's the VM, Elixir and Bun, the deps, One Core's config
-  # and release settings and this loop, which puts them together; and One Core's NIFs, as each is named for what it's
-  # built from (`tooling/input-hash`).
-  runtime_inputs=$({
-    echo "$kind $otp $(elixir --version | tail -1) $key" && cat "$release/bun" && { [[ ! -e $release/git ]] || cat "$release/git"; } &&
-      (cd core/server && sha256sum mix.exs mix.lock config/* rel/*) &&
-      sed -n '/^for kind in "${servers\[@\]}"; do$/,/^done$/p' tooling/release
-  } | sha256sum | cut -d' ' -f1)
-  inputs=$({
-    echo "$runtime_inputs" && for crate in core/server/nif/*/; do tooling/input-hash "$crate" "$triple"; done
-  } | sha256sum | cut -d' ' -f1)
-  runtime=$(jq -r --arg n "server-runtime/$kind" --arg i "$inputs" '.latest[$n] | select(.inputs == $i) | .build' <<<"$builds")
-  echo "${runtime:-$build}" >"$release/runtime"
-  if [[ -z $runtime ]]; then
-    echo "$inputs" >"$out/server-runtime-$kind.inputs"
+  if [[ -z ${runtime_of[$kind]} ]]; then
+    # The NIFs of OTP's own applications as they're built for that machine. Their code runs on any.
+    for app in "$release"/lib/*; do
+      [[ ! -d $vm/lib/$(basename "$app")/priv ]] || { rm -rf "$app/priv" && cp -R "$vm/lib/$(basename "$app")/priv" "$app/priv"; }
+    done
+    priv=$(echo "$release"/lib/one_core-*)/priv/native
+    rm -rf "$priv" && mkdir -p "$priv"
+    for nif in core/server/nif/*/$kind.so; do
+      # The VM loads a NIF by its name without its extension, which on Windows is a DLL's.
+      crate=$(basename "$(dirname "$nif")")
+      if [[ $kind == windows-* ]]; then cp "$nif" "$priv/$crate.dll"; else cp "$nif" "$priv/$crate.so"; fi
+    done
+    # Windows' VM keeps its debugging symbols apart already. It's the One App server there, by file name, description, icon
+    # and publisher, which Windows Firewall asks a person about as the server takes connections and Task Manager lists,
+    # rather than Erlang, which nobody there knows they have.
+    if [[ $kind == windows-* ]]; then
+      erts=$(echo "$release"/erts-*/bin)
+      mv "$erts/erl.exe" "$erts/one-server.exe"
+      DESCRIPTION="the One App server" tooling/windows-name "$erts/one-server.exe" && tooling/windows-sign "$erts/one-server.exe"
+    else
+      "$objcopy" --strip-all "$(echo "$release"/erts-*/bin/beam.smp)"; fi
+    # A Mac's VM is signed with the Developer ID, as `app.theone.server`.
+    [[ $kind != macos-* ]] || tooling/developer-id-sign --binary-identifier app.theone.server "$(echo "$release"/erts-*/bin/beam.smp)"
+    # A Mac's and Linux' VM is named for what it is, as Activity Monitor and `ps` list a process by its file's name: the
+    # emulator erlexec starts is `$EMU.smp`, and the release's `erl` says which, where it says `beam`. `The One App server`
+    # on a Mac, as its helpers are named, and `one-server` on Linux, where a name has no spaces.
+    if [[ $kind != windows-* ]]; then
+      erts=$(echo "$release"/erts-*/bin)
+      emu=one-server && [[ $kind != macos-* ]] || emu="The One App server"
+      mv "$erts/beam.smp" "$erts/$emu.smp"
+      perl -pi -e "s/^EMU=beam\$/EMU=\"$emu\"/" "$erts/erl" "$erts/erl.src" "$erts/start_erl.src"
+    fi
+    # What its NIFs were built from is beside them, for `tooling/nifs` to find a Mac's again, and the Bun it builds apps
+    # with, and on Windows Git.
+    [[ ! -e $target/nifs/$kind ]] || cp "$target/nifs/$kind" "$release/nifs"
+    bun_line "$kind" >"$release/bun"
+    [[ $kind != windows-* ]] || echo "$mingit_url $mingit_sum" >"$release/git"
+    echo "$build" >"$release/runtime"
+    echo "${inputs_of[$kind]}" >"$out/server-runtime-$kind.inputs"
     (cd "$release" && find . -type f ! -path './releases/*' ! -path './ui/*' ! -path './edge/*' \
       \( ! -path './lib/one_core-*' -o -path './lib/one_core-*/priv/native/*' \) -print0 |
       tar -czf "$out/server-runtime-$kind.tar.gz" --null --no-recursion -T -) &
-    packing+=($!)
+    packs+=($!)
   fi
-  # One Core's own code is the same for every kind, so it's packed from the first.
-  ((${#code[@]})) || {
+  if [[ $kind == "$code_kind" ]]; then
     tar -czf "$out/server-code.tar.gz" -C "$release" --exclude='./lib/one_core-*/priv/native' ./releases ./ui ./edge $(cd "$release" && echo ./lib/one_core-*) &
-    code=($!) && packing+=($!)
+    packs+=($!)
+  fi
+  for pack in "${packs[@]}"; do wait "$pack" || { echo "The server for $kind wasn't packed." >&2 && exit 1; }; done
+}
+
+if ((${#servers[@]})); then
+  # Each kind's NIFs, at once, first, as a Mac's are built somewhere else, in minutes when they changed (as they have
+  # when its runtime has, below); the edge and code mode's interpreter are built, and One Core's code compiled, while they are.
+  declare -A nifs_of=() kind_of=()
+  for kind in "${servers[@]}"; do
+    tooling/nifs "$kind" > >(sed -u "s|^|nifs $kind: |") 2>&1 &
+    nifs_of[$kind]=$!
+    kind_of[$!]=$kind
+  done
+  (cd core/codemode && bun install --frozen-lockfile >/dev/null && bun run build >/dev/null) &
+  codemode=$!
+  otp=$(erl -noshell -eval '{ok, V} = file:read_file(filename:join([code:root_dir(), "releases", erlang:system_info(otp_release), "OTP_VERSION"])), io:put_chars(string:trim(V)), halt().')
+  bun=$(bun --version)
+  # What strips the VM's debugging symbols, for any kind of machine: Rust's own LLVM tools.
+  objcopy=$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/llvm-objcopy
+  [[ -x $objcopy ]] || rustup component add llvm-tools
+  (cd core/server && mix deps.get --only prod >/dev/null)
+  bun_sums=$(curl -fsSL "https://github.com/oven-sh/bun/releases/download/bun-v$bun/SHASUMS256.txt")
+  # Git for a Windows server, which Linux and a Mac have of their own: Git for Windows' MinGit, made for programs to
+  # carry.
+  mingit=2.56.1
+  mingit_url=https://github.com/git-for-windows/git/releases/download/v$mingit.windows.1/MinGit-$mingit-64-bit.zip
+  # GitHub's API asked as whoever `gh` is signed in as: without it, 60 requests an hour from an address, which a
+  # day of releases from one machine used up (20 Nov).
+  mingit_sum=$(gh api "repos/git-for-windows/git/releases/tags/v$mingit.windows.1" |
+    jq -r --arg z "MinGit-$mingit-64-bit.zip" '.assets[] | select(.name == $z) | .digest | ltrimstr("sha256:")')
+
+  # A kind's runtime is everything but One Core's own code. What it's built from says which it is: the one published,
+  # if that's the same, which is then left as it is (its NIFs aren't built, nor its server), and otherwise a new one,
+  # this build's. That's the VM, Elixir and Bun, the deps, One Core's config and release settings and `assemble`,
+  # which puts them together; and One Core's NIFs, as each is named for what it's built from (`tooling/input-hash`).
+  declare -A runtime_of=() inputs_of=()
+  code_kind=
+  for kind in "${servers[@]}"; do
+    runtime_inputs=$({
+      echo "$kind $otp $(elixir --version | tail -1) $key" && bun_line "$kind" && { [[ $kind != windows-* ]] || echo "$mingit_url $mingit_sum"; } &&
+        (cd core/server && sha256sum mix.exs mix.lock config/* rel/*) &&
+        sed -n '/^assemble() {$/,/^}$/p' tooling/release
+    } | sha256sum | cut -d' ' -f1)
+    inputs_of[$kind]=$({
+      echo "$runtime_inputs" && for crate in core/server/nif/*/; do tooling/input-hash "$crate" "$(triple "$kind")"; done
+    } | sha256sum | cut -d' ' -f1)
+    runtime_of[$kind]=$(jq -r --arg n "server-runtime/$kind" --arg i "${inputs_of[$kind]}" '.latest[$n] | select(.inputs == $i) | .build' <<<"$builds")
+    # One Core's code is packed from the first kind whose runtime is built, or from the first.
+    [[ -n $code_kind || -n ${runtime_of[$kind]} ]] || code_kind=$kind
+  done
+  : "${code_kind:=${servers[0]}}"
+  (cd core/server && MIX_ENV=prod mix compile) &
+  compiled=$!
+  # The network's edge as this build has it, which one of a network's servers deploys once they're all on it
+  # (`core/edge/updater/updater.ts`), and with it the UI library, which a server ships with and builds apps against.
+  (cd core/edge && bun install --frozen-lockfile >/dev/null && bun edge.js build "$out/edge" >/dev/null) ||
+    { echo "The edge wasn't built." >&2 && exit 1; }
+  echo "The edge and the UI library are built"
+  wait "$codemode" || { echo "Code mode's interpreter wasn't bundled." >&2 && exit 1; }
+  wait "$compiled" || { echo "One Core wasn't compiled." >&2 && exit 1; }
+  echo "One Core is compiled"
+
+  # Each kind is put together as soon as its NIFs are built, at once with the others.
+  assembling=() waiting=()
+  put_together() {
+    assemble "$1" > >(sed -u "s|^|$1: |") 2>&1 &
+    assembling+=($!)
   }
-done
-# Each is packed while the next kind builds.
-for pack in "${packing[@]}"; do wait "$pack" || { echo "A server wasn't packed." >&2 && exit 1; }; done
+  # A kind whose runtime is the one published has no NIFs to wait for, and is put together only for the code, from its kind.
+  for kind in "${servers[@]}"; do
+    waiting+=("${nifs_of[$kind]}")
+    [[ -z ${runtime_of[$kind]} ]] || echo "server-runtime/$kind  built from the same as ${runtime_of[$kind]}, which stays the latest"
+    [[ $kind != "$code_kind" || -z ${runtime_of[$kind]} ]] || put_together "$kind"
+  done
+  while ((${#waiting[@]})); do
+    wait -n -p done "${waiting[@]}" || { echo "The NIFs for ${kind_of[$done]} weren't built." >&2 && exit 1; }
+    echo "The NIFs for ${kind_of[$done]} are built"
+    [[ -n ${runtime_of[${kind_of[$done]}]} ]] || put_together "${kind_of[$done]}"
+    for at in "${!waiting[@]}"; do [[ ${waiting[at]} == "$done" ]] && unset "waiting[$at]"; done
+    waiting=("${waiting[@]}")
+  done
+  for assembled in "${assembling[@]}"; do wait "$assembled" || { echo "A server wasn't built." >&2 && exit 1; }; done
+fi
 
 for client in "${clients[@]}"; do wait "$client" || { echo "A client wasn't built." >&2 && exit 1; }; done
 
