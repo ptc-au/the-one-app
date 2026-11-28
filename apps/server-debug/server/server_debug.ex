@@ -16,6 +16,8 @@ defmodule ServerDebug do
   alias OneCore.Apps.Version
   alias ServerDebug.Probe
 
+  require Logger
+
   @impl true
   def icon, do: "icon.svg"
 
@@ -165,11 +167,72 @@ defmodule ServerDebug do
           },
           ["lines", "calls", "ended"]
         )
+      },
+      %{
+        name: "load",
+        description:
+          "Compiles One Core's own source and loads its modules on one named server only, as IEx's r/1 does, to try a change in one of its modules without a release. Only the network's owners. A restart, or `reset`, puts back the release's modules. Every load is logged to Telemetry",
+        inputs: %{
+          type: "object",
+          properties: %{
+            server: %{type: "string", description: "The server, by its machine's name or its key"},
+            files: %{
+              type: "object",
+              additionalProperties: %{type: "string"},
+              description:
+                "The source files by their paths: each holds `defmodule OneCore…` modules, and not OneCore.Protocol"
+            },
+            protocol: %{
+              type: "object",
+              description:
+                "The protocol range of the source you load, `core/protocol.json` of the checkout it's from: refused unless it's the range this server speaks",
+              properties: %{oldest: %{type: "integer"}, newest: %{type: "integer"}},
+              required: ["oldest", "newest"]
+            }
+          },
+          required: ["server", "files", "protocol"]
+        },
+        outputs: %{
+          type: "object",
+          properties: %{
+            server: %{type: "string", description: "The server it loaded on, by its machine's name or its key"},
+            modules: %{type: "array", items: %{type: "string"}, description: "The modules now loaded from your source"},
+            warnings: %{type: "array", items: %{type: "string"}, description: "What the compiler warned of"}
+          },
+          required: ["server", "modules", "warnings"]
+        }
+      },
+      %{
+        name: "reset",
+        description:
+          "Puts back the release's own version of every One Core module loaded from other source on one named server. Only the network's owners",
+        inputs: %{
+          type: "object",
+          properties: %{server: %{type: "string", description: "The server, by its machine's name or its key"}},
+          required: ["server"]
+        },
+        outputs: %{
+          type: "object",
+          properties: %{
+            server: %{type: "string", description: "The server it reset, by its machine's name or its key"},
+            modules: %{type: "array", items: %{type: "string"}, description: "The modules put back"}
+          },
+          required: ["server", "modules"]
+        }
       }
     ]
   end
 
   @impl true
+  def call(tool, inputs, %Call{} = call) when tool in ["load", "reset"] do
+    owner!(call)
+    pin!(call, inputs["server"], Apps.servers(call.installed), "server-debug")
+    on = Servers.name(Server.key()) || Server.key()
+
+    modules = if tool == "load", do: load!(inputs, call, on), else: reset(call, on)
+    Map.put(modules, "server", on)
+  end
+
   def call(tool, inputs, %Call{} = call) do
     target = target!(call, inputs)
     on!(call, inputs, target)
@@ -222,15 +285,21 @@ defmodule ServerDebug do
         end
 
       wanted ->
-        server =
-          Enum.find(servers, &(&1 == wanted or Servers.name(&1) == wanted)) ||
-            raise "#{wanted} isn't a server that runs #{name}. These are: " <>
-                    Enum.map_join(servers, ", ", &(Servers.name(&1) || &1))
+        pin!(call, wanted, servers, name)
+    end
+  end
 
-        if server != Server.key() do
-          Call.forward_to(call, server)
-          raise "#{wanted} didn't answer"
-        end
+  # This call on the server `wanted`, one of `servers`: here, or else another runs it instead, and it ends here with
+  # its answer.
+  defp pin!(call, wanted, servers, name) do
+    server =
+      Enum.find(servers, &(&1 == wanted or Servers.name(&1) == wanted)) ||
+        raise "#{wanted} isn't a server that runs #{name}. These are: " <>
+                Enum.map_join(servers, ", ", &(Servers.name(&1) || &1))
+
+    if server != Server.key() do
+      Call.forward_to(call, server)
+      raise "#{wanted} didn't answer"
     end
   end
 
@@ -279,5 +348,112 @@ defmodule ServerDebug do
       calls: {OneCore.Apps.Calls, :running, [%{app_artifact: artifact, subject: target.whose}, :_]},
       name: &Version.own_names(&1, version)
     })
+  end
+
+  ## load and reset
+
+  @an_app ~r/^OneCore\.Apps\.V[0-9a-f]{64}(\.|$)/
+
+  # One Core's code is the network's, not an app's: whoever owns the network loads it, and nobody else.
+  defp owner!(%Call{actor: actor} = call) do
+    if actor == nil or User.link?(actor), do: raise("Only a person loads One Core's code")
+
+    if not Call.owns?(%{call | subject: "network"}),
+      do: raise("Only the network's owners load One Core's code on a server")
+  end
+
+  # Compiles `files` and loads what they define in this VM, in place of the release's modules. It refuses, before
+  # anything is loaded:
+  #
+  # - source built for another protocol (`OneCore.Protocol`) than this server speaks. A change to what crosses the wire
+  #   raises `newest` (`core/protocol.json`), so source whose range differs is one the others' messages to this
+  #   server, and its to them, wouldn't match. A source file can't say more of what it does to the wire than that.
+  # - `OneCore.Protocol` itself, which holds the range this server says it speaks to every other part.
+  # - a file that's anything but `defmodule OneCore…`, or that defines an app's module, which are `OneCore.Apps.V` and
+  #   the hash of the version (`OneCore.Apps.LoadedVersion`): nothing else of this VM is replaced.
+  #
+  # A file that doesn't compile stops it, with the modules before it already loaded: `reset` puts them back.
+  defp load!(%{"files" => files, "protocol" => protocol}, %Call{actor: actor}, on) do
+    range = OneCore.Protocol.range()
+
+    if OneCore.Protocol.of(protocol) != range,
+      do:
+        raise(
+          "That source is for protocol #{OneCore.Protocol.name(OneCore.Protocol.of(protocol))} and #{on} speaks " <>
+            "#{OneCore.Protocol.name(range)}, so what it sends and answers wouldn't be what the others expect"
+        )
+
+    for {path, source} <- files, form <- forms!(path, source) do
+      case form do
+        {:defmodule, _, [{:__aliases__, _, [:OneCore, :Protocol]}, _]} ->
+          raise "#{path} defines OneCore.Protocol, which holds the protocol this server speaks to the others: it stays as released"
+
+        {:defmodule, _, [{:__aliases__, _, [:OneCore | _] = parts}, _]} ->
+          if inspect(Module.concat(parts)) =~ @an_app,
+            do: raise("#{path} defines an app's module (#{Enum.join(parts, ".")}), which isn't One Core's")
+
+        _ ->
+          raise "#{path} holds more than `defmodule OneCore…`: only One Core's own modules are loaded"
+      end
+    end
+
+    {compiled, diagnostics} =
+      Code.with_diagnostics(fn ->
+        try do
+          Enum.flat_map(files, fn {path, source} -> Code.compile_string(source, path) end)
+        rescue
+          error -> {:error, error}
+        end
+      end)
+
+    modules = for {module, _binary} <- List.wrap(compiled), is_atom(module), do: inspect(module)
+
+    if modules != [],
+      do: Logger.warning("#{actor} loaded #{Enum.join(modules, ", ")} on #{on} from #{files |> Map.keys() |> Enum.join(", ")}")
+
+    case compiled do
+      {:error, error} ->
+        raise "#{Exception.message(error)}. " <>
+                if(modules == [], do: "Nothing was loaded.", else: "Loaded before it: #{Enum.join(modules, ", ")}")
+
+      _ ->
+        warnings = for %{severity: :warning, message: message} <- diagnostics, not redefined?(message), do: message
+        %{"modules" => modules, "warnings" => warnings}
+    end
+  end
+
+  defp redefined?(message), do: String.starts_with?(message, "redefining module")
+
+  defp forms!(path, source) do
+    case Code.string_to_quoted!(source, file: path) do
+      {:__block__, _, forms} -> forms
+      form -> [form]
+    end
+  end
+
+  # Every module of the release whose loaded code isn't the release's: loaded again from the release's own beam file.
+  # A module the release hasn't, which `load` added, stays loaded, as a restart ends: nothing calls it once the modules
+  # that did are put back.
+  defp reset(%Call{actor: actor}, on) do
+    put_back =
+      for {module, _} <- :code.all_loaded(),
+          beam = beam(module),
+          File.exists?(beam),
+          module.module_info(:md5) != md5(beam) do
+        :code.purge(module)
+        {:module, ^module} = :code.load_binary(module, String.to_charlist(beam), File.read!(beam))
+        inspect(module)
+      end
+
+    Logger.warning("#{actor} reset #{Enum.join(put_back, ", ")} on #{on}")
+    %{"modules" => put_back}
+  end
+
+  # Where the release has the beam file of `module`, as it was built.
+  defp beam(module), do: Path.join(Application.app_dir(:one_core, "ebin"), Atom.to_string(module) <> ".beam")
+
+  defp md5(beam) do
+    {:ok, {_, md5}} = :beam_lib.md5(String.to_charlist(beam))
+    md5
   end
 end

@@ -1,6 +1,6 @@
 ---
 name: server-debug
-description: Read when an app you deploy misbehaves on a live server and Telemetry's warnings and errors don't say why, to read its debug logs, see its processes or trace a function as it runs.
+description: Read when an app you deploy misbehaves on a live server and Telemetry's warnings and errors don't say why, to read its debug logs, see its processes or trace a function as it runs, or to try a change to One Core's own code on one server without a release.
 metadata:
   title: "Server Debug"
   subtitle: "Look inside a running app"
@@ -32,5 +32,29 @@ Each server runs its own calls: `server` names which to look on, by its machine'
 runs the app. The answer says which. A follow is on one server, and a client may ask another next time, so pass
 the `server` the first answer names to each `logs` call after it, and call the app through that one too where
 you can.
+
+## Try One Core's own code on one server
+
+Where a change to One Core's Elixir (`core/server/lib/…`) has to be tried on a device a local network can't be, a
+server release is minutes each guess. `load` compiles the source you send and loads its modules on one `server`
+alone, as IEx's `r/1` does in a node: the next call to them there runs your code, and no other server's does.
+
+    one server-debug load --server surface --protocol "$(cat core/protocol.json)" \
+      --files "$(jq -n --rawfile v core/server/lib/one_core/sandbox.ex '{"core/server/lib/one_core/sandbox.ex": $v}')"
+    one server-debug reset --server surface
+
+`reset` loads the release's own version of every module that differs, and a restart of the server does the same.
+A module `load` added that the release hasn't stays loaded, unused, until a restart. Each `load` and `reset` is a
+warning in Telemetry (`errors`), saying who, which modules and which server.
+
+Only the network's owners may. It refuses, loading nothing:
+
+- source whose `core/protocol.json` isn't the range the server speaks (`--protocol`): a change to what crosses the wire
+  raises `newest`, so source with another range would send and answer what the other servers and clients don't
+  expect. It checks what the checkout says, so a wire change not marked there is the bug it always was;
+- `OneCore.Protocol`, which holds that range, a file that isn't only `defmodule OneCore…`, and the apps' own modules
+  (`OneCore.Apps.V<hash>`);
+- a `server` that doesn't run Server Debug. A file that doesn't compile says why, and what was loaded before it stays
+  until `reset`. Modules that read a file as they compile (`OneCore.Mcp`, `OneCore.Protocol`) can't be loaded.
 
 On a network on your own machine (`tooling/network`), attach to the server with `iex --remsh` instead.

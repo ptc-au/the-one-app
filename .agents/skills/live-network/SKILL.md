@@ -32,6 +32,10 @@ on, so what needs another server's lease asks for it from there. One Core's own 
 
     ONE_SERVER=surface one remote-shell run --command "ver"
 
+One Core's own Elixir (`core/server/lib/one_core/sandbox.ex`, say) is tried on one server the same way, with no release,
+by the owner's `server-debug load` (its skill says how): the modules your source defines run on that server alone,
+and `reset` or a restart puts the release's back. Reset when you're done.
+
 A Windows device has Remote Shell: its commands run in the logged-in session where the server runs, and it copies
 files, so a program built for it (`tooling/cached-build … --target x86_64-pc-windows-msvc`) is `one remote-shell
 upload`ed and run there with one call each, which wait and give its exit and output: no ssh, scheduled task or polling.
