@@ -1,5 +1,5 @@
 // Plays every scene's gestures (its `motions`) on a native host's headless renderer, frame by frame, on its paused
-// clock: `bun animation.js [<folder>…] [--scene <words>] [--hz 60,120] [--out <dir>] [--against <dir>] [--dark]
+// clock: `bun animation.js [<folder>…] [--scene <words>] [--hz 60,120] [--out <dir>] [--against <dir>|main] [--dark]
 // [--release] [--watch] [--keeps] [--glass tinted|blurred] [--atlas starved] [--ssh <host> --headless <its build of the headless renderer>]` in core/ui, after `bun build.js`,
 // on the headless renderer it builds, or the one built before from the same (`built`; `--release` for a release
 // build's, whose costs are a shipped build's). `--ssh` plays them on a real device instead, as calibrate.js draws there (a Windows one's headless renderer built with
@@ -39,7 +39,7 @@
 // many each kind of device would drop (devices.json's tiers: a low-end Android phone, an older and a current iPhone, a
 // laptop's Intel GPU at 4K, a browser's WebGPU), from each frame's work, the same on any device, as calibrate.js
 // measured a real one's GPU and its drawing take for it and as the tier's CPU and GPU score beside this machine's and
-// that one's. With `--against` (an earlier run's `--out`), each is compared with that run's: how far apart the curves
+// that one's. With `--against` (an earlier run's `--out`, or `main`: its run of main, animation/baseline.js), each is compared with that run's: how far apart the curves
 // come, at most, and how much of the filmstrips differs (`changed.png`), and it fails where a tier's GPU would take
 // longer for its median frame or its worst than for that run's, as the model prices their work (`costlier`). `--keeps` plays only the motions that keep a
 // tier (`keeps`). `index.html` in `--out` is a contact sheet of them all, before and after side by side. `--watch` plays them again as their app, the gallery or the UI library changes, a folder's

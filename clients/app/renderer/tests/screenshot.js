@@ -1,7 +1,7 @@
 // Draws every scene on a native host, and with `--web` on the web too, and compares them: `bun screenshot.js [<folder>…] [--scene <words>]
-// [--out <dir>] [--against <dir>] [--dark] [--notice <words>] [--glass tinted|blurred] [--size <width>x<height>] [--release] [--web] [--ssh <host> --headless <its build of the
+// [--out <dir>] [--against <dir>|main] [--dark] [--notice <words>] [--glass tinted|blurred] [--size <width>x<height>] [--release] [--web] [--ssh <host> --headless <its build of the
 // headless renderer>]` in clients/app/renderer/tests, after `bun build.js` in core/ui, on the headless renderer it builds, or
-// the one built before from the same (animation.js's `built`; `--release` for a release build's, whose timings are a shipped build's). `--against` compares each scene with an earlier run's too, kept in that
+// the one built before from the same (animation.js's `built`; `--release` for a release build's, whose timings are a shipped build's). `--against` compares each scene with an earlier run's too (or `--against main` with main's, drawn by animation/baseline.js), kept in that
 // `--out`: what a change did to how things look, drawn before it (on main) and after.
 //
 // A folder is the gallery (clients/app/renderer/tests/gallery, its scenes the components': `*.scenes.tsx`) or an app's (apps/<app>,

@@ -56,17 +56,20 @@ is needed to see either. A change that makes a screen, or a state of one, adds i
 expectations of its own: the renderer's tests run over every one. Every change to how something looks runs, in
 `clients/app/renderer/tests`, after `bun build.js` in `core/ui`:
 
-    bun screenshot.js --release --out <scratch>/before <folders> | --all             # on main
-    bun screenshot.js --release --out <scratch>/after --against <scratch>/before     # on your branch
+    bun screenshot.js --release --against main --out <scratch>/after [<folders>]
 
-Main has changed nothing, so its pass names the folders your change draws (your branch's pass says which as it starts),
-or `--all`, which costs seconds where main's pictures are kept already.
-
-Without folders named, a pass (here and in animation.js) draws only the folders what changed since your branch left
-main can draw differently (`git diff` from their merge base, uncommitted too, `animation/changed.js`): every one for a
-change to the renderer, its tests or the UI library, else the gallery's or an app's
-client's own; it says which on stderr as it starts, and `--all` draws every one. Main's pictures are kept for the
-machine, so a pass of main another agent made costs little.
+Main passes every scene and check, and every motion but two of the Launcher's (a trackpad's swipe draws the owner pill
+in the panel's corner; a wheel's notch skips the refresh after it), so another failure is your change's, and no pass of
+main is made to prove it isn't. `--against main` draws main's pictures itself, of the same folders, at the commit your branch left main at
+(`animation/baseline.js`: a git worktree kept for the machine, its UI library built once), and compares with them;
+what main drew before is in the cache, so it takes seconds. Name no folders and a pass draws only those what changed
+since your branch left main can draw differently (`git diff` from their merge base, uncommitted too,
+`animation/changed.js`): every one for a change to the renderer, its tests or the UI library, else the gallery's, or
+an app's client's own and those of the apps whose previews `uses` or `opens` it (Settings draws Sign In's screens); it
+says which on stderr as it starts, and `--all` draws every one. A folder is named as `settings`, `gallery` or a path,
+from any directory, and a pass says every 10 s how many runs are done, running and waiting for a core. Run every
+folder once, with `--all`, at the end of a change to the renderer or the UI library, never after each step: a change
+to one app's client is checked in its own folder (about 20 s with its checks and motions).
 
 It draws every scene and preview, or those of the folders named, on a native host by the headless renderer, which it
 builds, or takes the one any worktree on the machine built from the same (`tooling/cached-build`; `--release` for a
@@ -142,8 +145,7 @@ it springs is played headless, through the real gesture and spring code, on a pa
 few seconds: give the gallery scene that shows it `motions` (the `Motion` type in `core/ui/src/types/ui.d.ts`), then, in
 `clients/app/renderer/tests`, after `bun build.js` in `core/ui`:
 
-    bun animation.js --release --out <scratch>/before [<folder>…]          # on main, before the change
-    bun animation.js --release --out <scratch>/after --against <scratch>/before [<folder>…] [--watch]
+    bun animation.js --release --against main --out <scratch>/after [<folder>…] [--watch]
 
 (every motion in about 20 seconds) and the same again with `--dark` (an `--out` of its own): a frame drawn on what was kept is checked against the same
 drawn whole, and a light card on a near-white page leaves little to be wrong by, so on 22 Nov partial redraws that
