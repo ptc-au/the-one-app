@@ -72,7 +72,8 @@ import { existsSync, readdirSync, readFileSync, watch } from "node:fs"
 import { join } from "node:path"
 import { checks } from "./animation/checks.js"
 import { changed } from "./animation/changed.js"
-import { built, checking, firstSeed, flag, folders, generating, headless, here, out, root, setHeadless, ssh, ui } from "./animation/options.js"
+import { againstMain, built, checking, firstSeed, flag, folders, generating, headless, here, out, root, setAgainst, setHeadless, ssh, ui } from "./animation/options.js"
+import { baseline } from "./animation/baseline.js"
 import { generated } from "./animation/generated.js"
 import { copied, stale } from "./animation/pages.js"
 import { round } from "./animation/play.js"
@@ -115,7 +116,9 @@ if (import.meta.main) {
     console.log(said.join("\n"), `\nin ${Math.round(performance.now() - started)} ms`)
     process.exit(failed ? 1 : 0)
   }
-  console.log((await round(folders().length ? folders() : everything())).join("\n"), `\nin ${Math.round(performance.now() - started)} ms`)
+  const played = folders().length ? folders() : everything()
+  if (againstMain) setAgainst(baseline("animation", played))
+  console.log((await round(played)).join("\n"), `\nin ${Math.round(performance.now() - started)} ms`)
 
   if (flag("--watch")) {
     // What changed, played again: the UI library's own source rebuilds it first and plays everything.

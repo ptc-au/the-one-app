@@ -15,7 +15,11 @@ export const flag = (name) => args.includes(name)
 export const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined)
 // Its own worktree's, never a folder every agent on the machine shares, where one ran with another's UI build.
 export const out = resolve(option("--out") ?? join(root, "target", "animation"))
-export const against = option("--against") && resolve(option("--against"))
+/// What each scene is compared with: an earlier run's `--out`, or with `--against main` (`baseline`) a run of main's that's made once the
+/// folders are known (`setAgainst`).
+export const againstMain = option("--against") === "main"
+export let against = againstMain ? undefined : option("--against") && resolve(option("--against"))
+export const setAgainst = (path) => (against = path)
 export const rates = (option("--hz") ?? "60,120").split(",").map(Number)
 export const only = option("--scene")?.toLowerCase()
 /// Only the motions that keep a tier (`keeps`), which calibrate.js checks the tiers' model against a device by.

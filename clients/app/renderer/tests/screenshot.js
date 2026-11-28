@@ -55,6 +55,7 @@ import { PNG } from "pngjs"
 import { outline } from "../../../../core/ui/src/drawing-primitives/outline.ts"
 import { messages } from "../../../../core/ui/src/words.ts"
 import { coveredBy, rules } from "./rules.js"
+import { baseline } from "./animation/baseline.js"
 import { lint } from "../../../../core/ui/lint-tokens.js"
 import { build, built, cached, changed, judged, COMPONENTS, decoded, differs, copied, folderOf, machine, env, glass, headless, jobs, lavapipe, library, monospaced, pageFolder, panel, phone, pLimit, runThere, scenesOf as gallery, setHeadless, slot, stale, stopped, usedFolder, TITLE_ROW, work } from "./animation.js"
 
@@ -81,13 +82,15 @@ const onTheWeb = flag("--web") || webgl2
 const { chromium } = onTheWeb ? await import("playwright-core") : {}
 // Every scene in a window this size, a phone's if it is under COMPACT and a computer's if not, where it says none of its own.
 const sized = option("--size")?.split("x").map(Number)
-const against = option("--against") && resolve(option("--against"))
+let against = option("--against") !== "main" && option("--against") && resolve(option("--against"))
 // A device over ssh (`--ssh`, with its own build of the headless renderer, `--headless`) draws each scene too, as animation.js plays there.
 const ssh = option("--ssh")
 // Only the scenes whose names have these words, as animation.js's `--scene`.
 const only = option("--scene")?.toLowerCase()
 const folders = args.filter((arg, at) => !arg.startsWith("--") && !["--out", "--against", "--size", "--ssh", "--headless", "--scene", "--glass", "--jobs", "--notice"].includes(args[at - 1])).map(folderOf)
 const targets = folders.length ? folders : changed([here("gallery"), ...readdirSync(join(root, "apps")).map((app) => join(root, "apps", app)).filter((app) => existsSync(join(app, "client/previews.json")))])
+// With `--against main`, main's pass over the same folders (`baseline`), what each is compared with.
+if (option("--against") === "main") against = baseline("screenshot", targets)
 // The runtime version the UI library needs, and the native host's: a host whose version is older draws nothing of a
 // page written for this one, so there's nothing yet to compare.
 const speaks = (file, pattern) => Number(readFileSync(join(root, file), "utf8").match(pattern)?.[1])
