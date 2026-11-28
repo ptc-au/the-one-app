@@ -57,39 +57,6 @@ export default defineEmulator({
       return c.json({ access_token: "emulated-" + id(24), token_type: "Bearer", expires_in: 3600 });
     });
 
-    // What Google's emulator lacks of what Gmail and Calendar answer, which the apps' tools need: it's asked, and
-    // answers with that added. The rest of Calendar goes to it as it is.
-    const google = (c: { req: { raw: Request } }, path = new URL(c.req.raw.url).pathname, search = new URL(c.req.raw.url).search) => {
-      const { method, headers } = c.req.raw;
-      return fetch(process.env.GOOGLE_EMULATOR + path + search, {
-        method,
-        headers: { authorization: headers.get("authorization") ?? "", "content-type": headers.get("content-type") ?? "" },
-        body: method === "GET" || method === "HEAD" ? undefined : c.req.raw.clone().body,
-        // @ts-expect-error Node's fetch needs this to send a stream.
-        duplex: "half",
-      });
-    };
-    app.get("/gmail/v1/users/me/profile", async (c) => {
-      const who = await (await google(c, "/oauth2/v2/userinfo")).json();
-      if (!who.email) return c.json(error(401, "UNAUTHENTICATED", "Request had invalid authentication credentials."), 401);
-      return c.json({ emailAddress: who.email, messagesTotal: 0, threadsTotal: 0, historyId: "1" });
-    });
-    app.get("/calendar/v3/calendars/:calendar/events", async (c) => {
-      const answer = await google(c);
-      return c.json({ timeZone: "UTC", ...(await answer.json()) }, answer.status as never);
-    });
-    // An event by its id, which Google's emulator doesn't give, found in the list.
-    app.get("/calendar/v3/calendars/:calendar/events/:event", async (c) => {
-      const list = await google(c, `/calendar/v3/calendars/${c.req.param("calendar")}/events`, "?maxResults=2500");
-      const found = list.ok && ((await list.json()).items ?? []).find((event: { id: string }) => event.id === c.req.param("event"));
-      return found ? c.json(found) : c.json(error(404, "NOT_FOUND", "Not Found"), 404);
-    });
-    const through = async (c: { req: { raw: Request } }) => {
-      const answer = await google(c);
-      return new Response(answer.body, { status: answer.status, headers: { "content-type": answer.headers.get("content-type") ?? "application/json" } });
-    };
-    for (const method of ["get", "post", "put", "patch", "delete"] as const) app[method]("/calendar/*", through);
-
     app.use("/v1/*", async (c, next) => {
       if (state.down) return c.json(error(state.status, "UNAVAILABLE", "The service is currently unavailable."), state.status as never);
       await next();

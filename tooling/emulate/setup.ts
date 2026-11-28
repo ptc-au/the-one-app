@@ -1,7 +1,8 @@
-// Sets a local network up for its emulated Google (`start.ts`): its Google apps installed, `owner`, `alice` and `bob`
+// Sets a local network up for its emulated Google (`start.ts`): its Google apps (Gmail, Calendar, Drive, Docs, Sheets, Slides, Chat) installed, `owner`, `alice` and `bob`
 // signed in to their own Google account (owner@example.com, ...) as they would in a browser, and the Chat app set up with
 // the Pub/Sub push pointed at the network, so Board Google Chat Sync can map a channel to the emulator's space
-// `spaces/AAAAteam`. Run again after a start: the emulators begin empty, and their sign-ins are gone.
+// `spaces/AAAAteam`. The emulators begin empty at each start, and their sign-ins are gone: a network this ran in
+// (it leaves `<folder>/google`) runs it again as it starts.
 //
 //     bun setup.ts <folder> <one>
 //     bun setup.ts <folder> <one> allow <user> <item> <app>
@@ -34,14 +35,20 @@ async function screen(user: string) {
   const state = await one(["sign-in", "browser"], user);
   const cookie = state.cookies.map((c: any) => `${c.name}=${c.value}`).join("; ");
   return async (name: string, args: object) => {
-    const response = await fetch(address + "/mcp", {
-      method: "POST",
-      headers: { "content-type": "application/json", cookie },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args, _meta: { "io.modelcontextprotocol/clientInfo": { name: "one-web" } } } }),
-    });
-    const { result, error } = await response.json();
-    if (error || result.isError) throw new Error(`${name}: ${error?.message ?? result.content[0].text}`);
-    return result.structuredContent;
+    // Through the edge, which on a busy machine (a start's, with others' builds) is slow to be reached by the server
+    // just started: a call says it isn't answering right now until it is, as it does in a deploy of the edge.
+    for (let tries = 1; ; tries++) {
+      const response = await fetch(address + "/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args, _meta: { "io.modelcontextprotocol/clientInfo": { name: "one-web" } } } }),
+      });
+      const { result, error } = await response.json();
+      const message = error?.message ?? (result.isError ? result.content[0].text : undefined);
+      if (message === undefined) return result.structuredContent;
+      if (tries < 10 && message.includes("isn't answering right now")) await Bun.sleep(3000);
+      else throw new Error(`${name}: ${message}`);
+    }
   };
 }
 
@@ -97,7 +104,7 @@ async function install(app: string, as = "owner", subject?: string) {
 }
 
 // The Google apps, for everyone in the network, and for owner the ones that need their own Chat app.
-for (const app of ["google-account", "gmail", "google-calendar", "google-drive", "google-chat"]) await install(app, "owner", "network");
+for (const app of ["google-account", "gmail", "google-calendar", "google-drive", "google-docs", "google-sheets", "google-slides", "google-chat"]) await install(app, "owner", "network");
 for (const app of ["google-chat-app", "board", "board-google-chat"]) await install(app);
 
 // The network's Google client is the emulator's, each user keeping it in their Vault.
@@ -117,3 +124,5 @@ const topic = "projects/emulated/topics/chat";
 const { webhook_path } = await one(["google-chat-app", "configure", "--pubsub_topic", topic, "--display_name", "Network Chat"]);
 await fetch(`${emulators["google-chat"]}/_chat/push`, { method: "POST", body: JSON.stringify({ topic, url: address + webhook_path }) });
 console.log(`the Chat app is set up: Board Google Chat Sync maps a channel to spaces/AAAAteam`);
+// A start of this network sets Google up again (`tooling/network`): the emulators begin empty, with new ports.
+await Bun.write(`${folder}/google`, "");

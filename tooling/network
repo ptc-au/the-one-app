@@ -13,7 +13,8 @@
 #
 # `google` installs the Google apps in a running network, signs `owner`, `alice` and `bob` in to the emulated Google
 # its apps reach (`tooling/emulate`: Google, GitHub and AI models are emulators here, so a request to one leaves for
-# it, with no change to an app), and sets up its Chat app, which Board Google Chat Sync maps a channel to.
+# it, with no change to an app), and sets up its Chat app, which Board Google Chat Sync maps a channel to. A network
+# that had it run sets it up again by itself each time it starts.
 #
 # `allow` switches a Vault item of the user ONE_AS names (`owner`) on for an app, which the Vault leaves to a person's own
 # screen (an agent asks with `vault_request`, and the person answers on their device): here, as their signed-in browser.
@@ -398,6 +399,8 @@ if [[ -z $owner ]]; then
 fi
 
 [[ -z $standby_from ]] || start standby
+# The emulators begin empty at each start, so a network that had Google set up has it set up again.
+[[ ! -e $folder/google ]] || step "sets its emulated Google up again" "$root/tooling/emulate" bun setup.ts "$folder" "$one"
 say "ready"
 # The program as whoever started this would type it.
 one=${one#"$PWD/"}

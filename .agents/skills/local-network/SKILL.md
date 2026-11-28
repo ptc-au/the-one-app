@@ -140,7 +140,7 @@ app is faulted the same way, by its own PID.
 ## Outside services
 
 A network's apps reach Google, GitHub and AI models, which a local network can't sign in to. They're emulators here
-(emulate, https://emulate.dev, and `tooling/emulate/google-chat.ts` for what it has none of), started by
+(emulate, https://emulate.dev, and `tooling/emulate/google-chat.ts` and `google-workspace.ts` for what it has none of), started by
 `tooling/network` and told in `<folder>/outside.json`: its `rewrite` maps the address an app calls
 (`https://gmail.googleapis.com/`) to its emulator's, which the server sends the request to as every one of them
 leaves (`Network.Outside`, a Req plugin in `tooling/network.ex`, so no app changes), and its `emulators` says where each
@@ -148,17 +148,24 @@ is. Their state starts empty each time the network starts.
 
 | Emulated | What answers |
 |---|---|
-| Google sign-in, Gmail, Calendar, Drive | emulate's `google`; a Calendar event can't be changed (`update_event`), only made, read and deleted |
+| Google sign-in, Gmail, Drive, Calendar's calendars | emulate's `google` |
+| Docs, Sheets, Slides, Calendar's events, Gmail's profile | `google-workspace.ts`, stateful: a document is its owner's alone (another user gets 403) and a file in their Drive. What its header says it takes is all it takes (no Sheets `batchUpdate`, no table in Docs, no repeats of a repeating event) |
 | Google Chat, Workspace Events, the Pub/Sub push, a Chat app's service account token | `google-chat.ts`: a space, `spaces/AAAAteam`; a subscription lasts 4 hours; a message over 4,096 characters is refused |
 | ai-gateway's `https://api.openai.com/v1` and `api.anthropic.com` | emulate's `ai`, which echoes the last message unless a rule says otherwise (`POST <ai>/_ai/rules`) |
 | GitHub (`https://api.github.com/`) | emulate's `github` |
-| Docs, Sheets, Slides | nothing: they reach the real Google, and are refused |
 
     tooling/network google <folder>
 
 installs the Google apps, signs `owner`, `alice` and `bob` in to `owner@example.com`, `alice@example.com` and
 `bob@example.com` (as a browser does, which picks the account on emulate's page), and sets the Chat app up, so
-`board-google-chat map --space spaces/AAAAteam --channel <channel>` mirrors a Board channel. Run it again after a start.
+`board-google-chat map --space spaces/AAAAteam --channel <channel>` mirrors a Board channel.
+`start` sets it up again by itself in a folder it ran in (`<folder>/google`), after a `restart` too, since the emulators
+begin empty. A call to the emulated Google's API as a user, for what no tool does (a document's second tab, a Slides
+deck to read), is its token, the user's name:
+
+    curl -H 'authorization: Bearer owner' -d '{"requests":[{"addDocumentTab":{"tabProperties":{"title":"Notes"}}}]}' \
+      "$(jq -r '.emulators["google-workspace"]' <folder>/outside.json)/v1/documents/<id>:batchUpdate"
+
 An AI endpoint is a Vault item (`url` `https://api.openai.com/v1`, `api_key` anything, site `api.openai.com`), which
 only a person's screen switches on for an app: `tooling/network allow <folder> <item> ai-gateway` is that, as the
 signed-in browser.
