@@ -5,7 +5,7 @@
 // (foundation/popups/popup.ts, foundation/popups/dismissal.ts), on our host: Escape is the layer's `onKeyDown`, a
 // press outside is what's around it (a see-through `Pressable` under it in its `Modal` or `Portal`), the back is
 // `covers`, and the keyboard goes back by the opener's `autoFocus`.
-import { createEffect, createSignal } from "solid-js"
+import { createEffect, createMemo, createSignal } from "solid-js"
 import { covers } from "#bridge"
 import type { Keyed } from "../types/ui.d.ts"
 
@@ -18,7 +18,9 @@ export type DismissReason = "escape-key" | "outside-press" | "back"
 export function createDismissable(options: { open: () => boolean; onDismiss: (reason: DismissReason) => void }) {
   // Closed after it was open, the keyboard goes back to what opened it, until it opens again.
   const [returning, setReturning] = createSignal(false)
-  createEffect(options.open, (open, was) => void setReturning(!open && !!was))
+  // As it changes, not as what it's computed from does: a menu's trigger laid out again says its place again.
+  const shown = createMemo(options.open)
+  createEffect(shown, (open, was) => void setReturning(!open && !!was))
   // The device's back closes it before it goes anywhere else.
   createEffect(options.open, (open) => (open ? covers(() => options.onDismiss("back")) : undefined))
   // A press outside is one that went down outside it: the press that opened it (a row held) ends where it's now
