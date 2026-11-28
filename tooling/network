@@ -280,7 +280,14 @@ flock -s "$using"
     # A bucket on one folder has nothing to heal from, and nothing here asks what it holds, so its scanner and
     # healing don't run: they read the folder over and over even when nothing is asked of it, and on a busy machine
     # their listings time out and start again.
-    RUSTFS_ENABLE_SCANNER=false RUSTFS_ENABLE_HEAL=false RUSTFS_ACCESS_KEY=$access RUSTFS_SECRET_KEY=$secret setsid sh -c \
+    # In a scope of its own: in the first network's, its `stop` (`systemctl stop`) would end the store the others use.
+    store_unit=one-networks-store-$(printf %s "$store" | cksum | cut -d' ' -f1)
+    in_scope=()
+    if command -v systemd-run >/dev/null; then
+      systemctl --user stop "$store_unit.scope" 2>/dev/null || true
+      in_scope=(systemd-run --user --scope --quiet --slice=networks.slice --unit="$store_unit" --)
+    fi
+    RUSTFS_ENABLE_SCANNER=false RUSTFS_ENABLE_HEAL=false RUSTFS_ACCESS_KEY=$access RUSTFS_SECRET_KEY=$secret setsid "${in_scope[@]}" sh -c \
       '"$@" & echo $! >"$0/pid"; flock -x "$0/using" kill $!; wait' "$store" rustfs server --address "$(cat "$store/address")" \
       "$store/bucket" </dev/null >"$store/bucket.log" 2>&1 {using}>&- 9>&- &
     until [[ -s $store/pid ]]; do sleep 0.1; done
@@ -288,6 +295,10 @@ flock -s "$using"
   fi
 } 9>"$store/lock"
 bucket=$(cat "$store/address")
+# The store isn't this network's child, so a job that ends with it (`tail --pid`) is how the loop at the end hears it's gone.
+"$tail" -f --pid="$(cat "$store/pid")" /dev/null &
+started+=($!) names+=(bucket)
+ln -sfn "$store/bucket.log" "$folder/bucket.log"
 (cd "$root/core/edge" && ACCESS=$access SECRET=$secret BUCKET=http://$bucket/$name bun -e '
   import { AwsClient } from "aws4fetch";
   const { ACCESS: accessKeyId, SECRET: secretAccessKey, BUCKET } = process.env;
@@ -446,6 +457,8 @@ printf 'READY %s\n%s\n' "${at_address[1]}" "$said" | tee "$folder/ready"
 while :; do
   wait -n || true
   for at in "${!started[@]}"; do
-    kill -0 "${started[at]}" 2>/dev/null || { echo "FAILED ${names[at]} stopped: ${names[at]}.log says why" >&2 && exit 1; }
+    kill -0 "${started[at]}" 2>/dev/null || {
+      echo "FAILED ${names[at]} stopped; the end of ${names[at]}.log:" >&2 && tail -n 5 "$folder/${names[at]}.log" >&2 && exit 1
+    }
   done
 done
