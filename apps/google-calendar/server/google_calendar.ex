@@ -286,7 +286,7 @@ defmodule GoogleCalendar do
   end
 
   defp run("event", %{"eventId" => id} = inputs, at) do
-    whole(api(at, "GET", "calendars/#{calendar(at, inputs["calendarId"])}/events/#{path(at, id)}", missing: no_event(id, inputs["calendarId"])))
+    whole(existing(at, "calendars/#{calendar(at, inputs["calendarId"])}/events/#{path(at, id)}", id, inputs["calendarId"]))
   end
 
   defp run("create_event", inputs, at) do
@@ -313,10 +313,16 @@ defmodule GoogleCalendar do
 
   defp run("delete_event", %{"eventId" => id} = inputs, at) do
     where = "calendars/#{calendar(at, inputs["calendarId"])}/events/#{path(at, id)}"
-    event = api(at, "GET", where, missing: no_event(id, inputs["calendarId"]))
-    if event["status"] == "cancelled", do: raise(no_event(id, inputs["calendarId"]))
+    event = existing(at, where, id, inputs["calendarId"])
     api(at, "DELETE", where, query: %{sendUpdates: inputs["sendUpdates"] || "none"}, missing: no_event(id, inputs["calendarId"]))
     %{id: event["id"], summary: event["summary"], start: event["start"]}
+  end
+
+  # An event Calendar still has: one that was deleted is answered as just its id and status, "cancelled", which is no event.
+  defp existing(at, where, id, calendar) do
+    event = api(at, "GET", where, missing: no_event(id, calendar))
+    if event["status"] == "cancelled", do: raise(no_event(id, calendar))
+    event
   end
 
   # The Event resource events.insert and events.patch take, from what was given: a dateTime with neither an offset
