@@ -337,6 +337,12 @@ survey() {
   # It's run as `survey && covered`, where `set -e` doesn't stop it: what the network has, unread, would leave nothing
   # to build and the release ended as if covered, publishing nothing and saying nothing (24 Nov, as the edge dropped).
   builds=$(one builds) || { echo "The network didn't say what it has (\`one builds\`), so nothing was released: run it again" >&2 && exit 1; }
+  # `one builds` lists the builds for the kinds of machine the network runs, which has no Android. Its APK's, built for
+  # every network's own (`tooling/installers`), is read from the core's release: without it every release built the
+  # APK again, and every network's installer from it (574 s of Gradle and apktool, 28 Nov).
+  android=$(gh release download "$tag" -R "$repo" -p android-aarch64.json -O - 2>/dev/null | jq -c '{"one/android-aarch64": .one} | with_entries(select(.value))') || android='{}'
+  [[ -n $android ]] || android='{}'
+  builds=$(jq -c --argjson android "$android" '.latest += $android' <<<"$builds")
   getting=$(getting_dev_builds) || { echo "The network didn't say which devices get dev builds, so nothing was released: run it again" >&2 && exit 1; }
   git fetch -q origin main
   # What's asked for, by name. A desktop or the CLI is built for each kind of machine a device of the network's is, and
