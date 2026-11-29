@@ -66,7 +66,7 @@ declare global {
 }
 
 /** Its database, with each statement a request runs said in its telemetry line (`traced.ts`). */
-const DB = traced(() => env.DB);
+export const DB = traced(() => env.DB);
 
 /** What of Better Auth's database adapter is used here, whatever options it was made with. */
 type Adapter = Pick<DBAdapter, "findMany" | "findOne" | "create" | "update" | "delete" | "deleteMany" | "incrementOne">;

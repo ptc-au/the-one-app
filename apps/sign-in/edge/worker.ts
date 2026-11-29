@@ -8,16 +8,17 @@ import { requireMcpAuth } from "@better-auth/mcp";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import BROWSER from "./links/browser-paths.json";
 import { said } from "./traced.ts";
-import { asked, assistant, at, BELIEVED, browserDevice, expire, keep, network, ONE_APP, pictures, who, type Ask, type Auth } from "./auth.ts";
+import { asked, assistant, at, BELIEVED, browserDevice, DB, expire, keep, network, ONE_APP, pictures, who, type Ask, type Auth } from "./auth.ts";
 
 export default {
   fetch: (request: Request, _env, ctx) => said(() => handle(request, ctx)),
-  async scheduled() {
-    // Each runs to its end whichever fails, as a Worker's work is cut off when its handler's promise settles.
-    const done = await Promise.allSettled([keep(), expire(), pictures()]);
-    const failed = done.filter((one) => one.status === "rejected");
-    if (failed.length) throw new AggregateError(failed.map((one) => one.reason), `${failed.length} of the ten minutes' jobs failed`);
-  },
+  scheduled: () =>
+    said(async () => {
+      // Each runs to its end whichever fails, as a Worker's work is cut off when its handler's promise settles.
+      const done = await Promise.allSettled([keep(), expire(), pictures()]);
+      const failed = done.filter((one) => one.status === "rejected");
+      if (failed.length) throw new AggregateError(failed.map((one) => one.reason), `${failed.length} of the ten minutes' jobs failed`);
+    }, "cron sign-in"),
 } satisfies ExportedHandler;
 
 /** A request to it, whose statements are said in its telemetry line (`said`). */
@@ -160,7 +161,12 @@ export class Who extends WorkerEntrypoint {
    * from an app's page, the session signed into the address of its apps' files (`/apps/`), or an assistant by its
    * token. Anyone else is answered `refused`, MCP's challenge to sign in.
    */
-  async who(request: Request): Promise<Signed | { refused: Response }> {
+  who(request: Request): Promise<Signed | { refused: Response }> {
+    return said(() => this.#who(request), "Who/who");
+  }
+
+  // Not on the prototype that other Workers call.
+  async #who(request: Request): Promise<Signed | { refused: Response }> {
     const url = new URL(request.url);
     const metadata = `${url.origin}/.well-known/oauth-protected-resource/mcp`;
     // A request that carries nothing to check is nobody's, and is answered MCP's challenge to sign in without
@@ -210,11 +216,13 @@ export class Who extends WorkerEntrypoint {
    * edge checked: an assistant's address (`who`), for the same page, for `DEVICE_PAGE` ms. Null for a device that
    * isn't one of its person's.
    */
-  async device(origin: string, device: string): Promise<Signed | null> {
-    const owner = await env.DB.prepare('select user.name from device join user on user.id = device."userId" where device.id = ?').bind(device).first<{ name: string }>();
-    if (!owner) return null;
-    const shown: Shown = { device, who: who(owner), until: Date.now() + DEVICE_PAGE };
-    return { device, who: shown.who, apps: await appsAddress(await at(origin), shownAs(shown)) };
+  device(origin: string, device: string): Promise<Signed | null> {
+    return said(async () => {
+      const owner = await DB.prepare('select user.name from device join user on user.id = device."userId" where device.id = ?').bind(device).first<{ name: string }>();
+      if (!owner) return null;
+      const shown: Shown = { device, who: who(owner), until: Date.now() + DEVICE_PAGE };
+      return { device, who: shown.who, apps: await appsAddress(await at(origin), shownAs(shown)) };
+    }, "Who/device");
   }
 }
 

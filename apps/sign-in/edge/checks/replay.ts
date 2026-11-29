@@ -54,7 +54,8 @@ for (const log of logs) {
 // What ran live.
 const hours = Number(process.argv[2] ?? 1);
 const live: Request[] = [];
-for (const name of ["POST /sign-in", "GET /sign-in"]) {
+// Requests to it, calls from other Workers (`Who`) and its cron jobs (`traced.ts`).
+for (const name of ["POST /sign-in", "GET /sign-in", "Who/", "cron sign-in"]) {
   const answer = Bun.spawnSync(["one", "telemetry", "spans", "--name", name, "--hours", String(hours)], { stderr: "inherit" });
   if (answer.exitCode !== 0) throw new Error(`one telemetry spans --name "${name}" failed`);
   for (const span of JSON.parse(answer.stdout.toString()).spans as { name: string; start: number; attributes: Record<string, string> }[])
