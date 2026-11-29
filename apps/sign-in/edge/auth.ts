@@ -72,7 +72,7 @@ type Adapter = Pick<DBAdapter, "findMany" | "findOne" | "create" | "update" | "d
  * Someone, as Better Auth keeps them here: `users/<name>`, the name they go by, every username they had before
  * (`was`, a JSON list, oldest first), and the username their key was made under where it was another (`keyed`).
  */
-type User = AuthUser & { called?: string | null; was?: string | null; keyed?: string | null };
+type User = AuthUser & { called?: string | null; was?: string | null; keyed?: string | null; googleSince?: Date | null };
 
 /** Someone's account at this network, as a passkey of theirs is named: what they go by, and the network's address. */
 const account = (user: User, origin: string) => `${user.called || user.name} · ${new URL(origin).host}`;
@@ -154,6 +154,10 @@ const PHONE_CODE = 2;
 const DEVICE_CODE_LASTS = 30 * 60 * 1000;
 /** A browser's sign-in page asks for a code as `browser-<32 hex>`, a name nobody's key has. */
 const BROWSER_CLIENT = /^browser-[0-9a-f]{32}$/;
+/** What someone who has joined is told as they continue with Google. */
+const GOOGLE_IS_FOR_JOINING = "Google is for joining, and you've joined. Sign in with your passkey, or with a QR code from a device where you're signed in.";
+/** Google's token endpoint, where a refresh token a person gave as they joined is checked (`google_check`). */
+const GOOGLE_TOKEN = "https://oauth2.googleapis.com/token";
 /** How long an invitation lasts, in milliseconds. */
 const INVITED_FOR = 7 * 24 * 60 * 60 * 1000;
 /**
@@ -327,6 +331,48 @@ export async function pictures() {
 async function remove(adapter: Adapter, device: { id: string }) {
   await adapter.delete({ model: "device", where: [{ field: "id", value: device.id }] });
   await gone();
+}
+
+/**
+ * Takes someone out of the network: nothing acts as them from then on, they sign in nowhere, and what they made stays
+ * under the names they had, which nobody else is given (`free`), as GitHub retires the name of an account that still
+ * has repos. Someone who never joined made nothing. What they go by.
+ */
+async function removePerson(adapter: Adapter, user: User) {
+  const mine = [{ field: "userId", value: user.id }];
+  if (await joined(adapter, user)) await retire([user.name, ...JSON.parse(user.was ?? "[]")]);
+  for (const device of await adapter.findMany<Device>({ model: "device", where: mine })) await remove(adapter, device);
+  for (const model of ["oauthRefreshToken", "oauthAccessToken", "oauthConsent", "session", "passkey", "invite", "account"])
+    await adapter.deleteMany({ model, where: mine });
+  await adapter.delete({ model: "user", where: [{ field: "id", value: user.id }] });
+  await gone();
+  await env.OWN.remove(`people/${user.name}`);
+  await removeAll(user.name);
+  return user.called ?? user.name;
+}
+
+/**
+ * What Google says of the account a person joined with, by the refresh token it gave then, as Google's token endpoint
+ * answers for it (RFC 6749 §5.2): `ok`; `refused` where it says the grant no longer stands (`invalid_grant`: the
+ * account was suspended or deleted, or took the network's access away), or where it's no longer at the Workspace
+ * domain they joined by; and `unknown` for anything else (Google down or slow, a limit, the network's own client
+ * refused), which is never taken as a refusal: it's asked again the next day. It's their own grant, so no admin's
+ * is needed.
+ */
+async function googleSays(refreshToken: string, domain: string | null): Promise<"ok" | "refused" | "unknown"> {
+  const body = new URLSearchParams({ grant_type: "refresh_token", refresh_token: refreshToken, client_id: env.GOOGLE_CLIENT_ID!, client_secret: env.GOOGLE_CLIENT_SECRET! });
+  const response = await fetch(GOOGLE_TOKEN, { method: "POST", body, signal: AbortSignal.timeout(10_000) }).catch(() => null);
+  if (!response) return "unknown";
+  const said = (await response.json().catch(() => ({}))) as { error?: string; id_token?: string };
+  if (response.status === 400 && said.error === "invalid_grant") return "refused";
+  if (!response.ok) return "unknown";
+  if (!domain || !said.id_token) return "ok";
+  try {
+    const claims = JSON.parse(atob(said.id_token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    return claims.hd === domain ? "ok" : "refused";
+  } catch {
+    return "unknown";
+  }
 }
 
 /** The invitation a link carries, if it's one that still stands. The link is kept nowhere: only its hash is. */
@@ -731,6 +777,9 @@ export function options(origin: string, secret: string, database: BetterAuthOpti
         called: { type: "string", required: false, input: true },
         was: { type: "string", required: false, input: false },
         keyed: { type: "string", required: false, input: false },
+        // When Google first gave a refresh token for them, which it's asked with every day (`google_check`): from then
+        // on, someone with a passkey signs in with it or a QR code, and Google only says they're still who joined.
+        googleSince: { type: "date", required: false, input: false },
       },
       // Someone new joins with Google only by an invitation, or from a Workspace domain the network's owner named.
       validateUserInfo: async ({ source }) => {
@@ -740,7 +789,11 @@ export function options(origin: string, secret: string, database: BetterAuthOpti
       },
     },
     // A network with a Google client signs people in with it too, choosing the account each time.
-    socialProviders: env.GOOGLE_CLIENT_ID ? { google: { clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET!, prompt: "select_account" as const } } : {},
+    // It asks for offline access, so Google gives a refresh token the network checks with every day (`google_check`),
+    // which Google gives only as it asks for consent.
+    socialProviders: env.GOOGLE_CLIENT_ID
+      ? { google: { clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET!, prompt: "select_account consent" as const, accessType: "offline" as const } }
+      : {},
     databaseHooks: {
       user: {
         // Someone joining with Google is `users/<name>` made of their email, and goes by the name they typed on the
@@ -770,7 +823,25 @@ export function options(origin: string, secret: string, database: BetterAuthOpti
       // A browser that's signed in is one of its person's devices for as long as it is: the web client asks as its
       // session (`worker.ts`).
       session: {
-        create: { after: replaced },
+        create: {
+          // Google proves someone is who joins, once: someone with a passkey whose Google gave its refresh token
+          // already signs in with the passkey, or a QR code from a device they're signed in on.
+          before: async (session, ctx) => {
+            if (ctx?.params?.id !== "google") return;
+            const adapter = await getCurrentAdapter(ctx.context.adapter);
+            const user = await adapter.findOne<User>({ model: "user", where: [{ field: "id", value: session.userId }] });
+            const passkeys = await adapter.findMany({ model: "passkey", where: [{ field: "userId", value: session.userId }] });
+            if (user?.googleSince && passkeys.length) throw new APIError("FORBIDDEN", { code: "google_is_for_joining", message: GOOGLE_IS_FOR_JOINING });
+          },
+          after: async (session, ctx) => {
+            await replaced(session, ctx);
+            if (ctx?.params?.id !== "google") return;
+            const adapter = await getCurrentAdapter(ctx.context.adapter);
+            const [account] = await adapter.findMany<{ refreshToken?: string | null }>({ model: "account", where: [{ field: "userId", value: session.userId }, { field: "providerId", value: "google" }] });
+            const user = await adapter.findOne<User>({ model: "user", where: [{ field: "id", value: session.userId }] });
+            if (account?.refreshToken && !user?.googleSince) await adapter.update({ model: "user", where: [{ field: "id", value: session.userId }], update: { googleSince: new Date() } });
+          },
+        },
         // After, as a device is removed (`remove`): what servers copy is what's here.
         delete: { after: gone },
       },
@@ -1144,6 +1215,29 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
   if (!user && building && ask !== "invite" && USERNAME.test(named)) user = await made(adapter, origin, named);
 
   if (ask === "whose") return whoseDevice(String(about.device));
+  // Every day: each person who joined with Google is asked about there, and taken out where Google refuses their
+  // account (`googleSays`), but the network's owners, which their own owners are told of instead.
+  if (ask === "google_check") {
+    if (!env.GOOGLE_CLIENT_ID) return { checked: 0, removed: [], kept: [], unknown: 0 };
+    const [owners, admitted, { results }] = await Promise.all([
+      env.NETWORK.owners(),
+      domains(),
+      env.DB.prepare(`select account."userId" as id, account."refreshToken" as token from account where account."providerId" = 'google' and account."refreshToken" is not null`).all<{ id: string; token: string }>(),
+    ]);
+    const answer = { checked: results.length, removed: [] as { who: string; called: string }[], kept: [] as { who: string; called: string }[], unknown: 0 };
+    for (const { id, token } of results) {
+      const person = await adapter.findOne<User>({ model: "user", where: [{ field: "id", value: id }] });
+      if (!person) continue;
+      const domain = person.emailVerified ? person.email.split("@")[1]?.toLowerCase() : undefined;
+      const says = await googleSays(token, domain && admitted.includes(domain) ? domain : null);
+      if (says === "unknown") answer.unknown++;
+      if (says !== "refused") continue;
+      const named = { who: who(person), called: person.called ?? person.name };
+      if (owners.includes(named.who)) answer.kept.push(named);
+      else answer.removed.push({ ...named, called: await removePerson(adapter, person) });
+    }
+    return answer;
+  }
   // The devices showing a code that nobody has opened yet, each by its newest: one asks for another as its code ends.
   // A server's isn't one, which an owner adds with their passkey and is told of by its own page.
   if (ask === "waiting") {
@@ -1410,17 +1504,7 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
   // Someone taken out of the network: nothing acts as them from then on, they sign in nowhere, and what they made stays
   // under the names they had, which nobody else is given (`free`), as GitHub retires the name of an account that
   // still has repos. Someone who never joined made nothing.
-  if (ask === "remove_person") {
-    if (await joined(adapter, user)) await retire([user.name, ...JSON.parse(user.was ?? "[]")]);
-    for (const device of await adapter.findMany<Device>({ model: "device", where: mine })) await remove(adapter, device);
-    for (const model of ["oauthRefreshToken", "oauthAccessToken", "oauthConsent", "session", "passkey", "invite", "account"])
-      await adapter.deleteMany({ model, where: mine });
-    await adapter.delete({ model: "user", where: [{ field: "id", value: user.id }] });
-    await gone();
-    await env.OWN.remove(`people/${user.name}`);
-    await removeAll(user.name);
-    return { removed: user.called ?? user.name };
-  }
+  if (ask === "remove_person") return { removed: await removePerson(adapter, user) };
   // Their username changes, as GitHub's does: they're `users/<to>` from now on. Every name they had stays theirs, so
   // nobody else is given it (`free`) and it can be theirs again, and their key stays sealed by the name it was made
   // under (`keyed`), as a passkey that holds it says. With `check`, it only says whether it may.

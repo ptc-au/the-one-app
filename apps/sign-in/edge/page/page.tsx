@@ -298,6 +298,14 @@ async function withGoogle() {
   await new Promise(() => {})
 }
 
+/// Whether whoever is signed in here signs in again with Google, which is only for someone joining: one whose session
+/// Google made, as it signs in nobody with a passkey once it has their refresh token (`GOOGLE_IS_FOR_JOINING` in
+/// `edge/auth.ts`). Anyone else uses their passkey.
+async function signsInWithGoogle() {
+  const session = (await auth.getSession()).data?.session as { passkey?: string | null; codeFrom?: string | null } | undefined
+  return google() && !!session && !session.passkey && !session.codeFrom
+}
+
 /// Whether this browser's session was made in the last few minutes, as the edge asks of whoever approves something.
 async function signedInJustNow() {
   const { data } = await auth.getSession()
@@ -523,7 +531,7 @@ async function signIn() {
     await made(result as Answered, false)
   } else if (flow.flow === "assistant" && (await signedInJustNow())) {
     // Signed in just now, with Google or a passkey: Allow needs nothing more.
-  } else if (flow.flow === "assistant" && google() && !((await auth.getSession()).data?.session as { passkey?: string | null } | undefined)?.passkey) {
+  } else if (flow.flow === "assistant" && (await signsInWithGoogle())) {
     // Someone who signs in with Google does so again, and comes back here to Allow.
     return withGoogle()
   } else await withPasskey()
@@ -556,7 +564,7 @@ async function respond(yes: boolean) {
   }
   // The edge approves only for someone who signed in in the last five minutes (`edge/auth.ts`).
   const fresh = used && Date.now() - used.at < 4 * 60_000
-  if (server ? !fresh : !fresh && !(await signedInJustNow())) await (google() && !used && !server ? withGoogle() : withPasskey())
+  if (server ? !fresh : !fresh && !(await signedInJustNow())) await (!used && !server && (await signsInWithGoogle()) ? withGoogle() : withPasskey())
   await ask("/device/approve", { userCode: (flow as { code: string }).code })
   setStage({ stage: "approved", name, server, unlocked: !server && (await handedTo(device, name)) })
 }
