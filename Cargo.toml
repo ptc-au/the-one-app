@@ -2,7 +2,7 @@
 # client and its server's NIFs, the clients, and the native code of the apps the One App ships with.
 [workspace]
 resolver = "3"
-members = ["core/client", "core/server/nif/*", "clients/cli", "clients/app", "clients/app/renderer", "clients/app/widgets", "clients/web/renderer", "apps/*/server/nif/*", "apps/*/server/bin/*", "apps/*/client/native"]
+members = ["core/client", "core/server/nif/*", "clients/cli", "clients/app", "clients/app/renderer", "clients/app/renderer/icu4x/crates/*", "clients/app/widgets", "clients/web/renderer", "apps/*/server/nif/*", "apps/*/server/bin/*", "apps/*/client/native"]
 # Programs of apps' that aren't Rust: Computer Use's helper app for a Mac is Swift (`tooling/mac-helper`).
 exclude = ["apps/computer-use/server/bin/helper"]
 
@@ -64,3 +64,23 @@ accesskit_android = { git = "https://github.com/ptc-au/accesskit", rev = "688806
 # memory, so it counts toward a page's memory and its limit, where a page piling up Blobs held 1.5 GB past a 256 MB one.
 rquickjs-sys = { git = "https://github.com/ptc-au/rquickjs", rev = "f77d66e2a4b4fc0a0ce1d25ab977617ebf8d3871" }
 rquickjs-core = { git = "https://github.com/ptc-au/rquickjs", rev = "f77d66e2a4b4fc0a0ce1d25ab977617ebf8d3871" }
+# ICU4X's compiled data, for English only (`en` and its regional variants), where its data crates' own have every locale's,
+# ~10 MB in each binary: a native window's Intl falls back to English for any other. Made with ICU4X's datagen at the
+# version Cargo.lock has: `icu4x-datagen --markers all --locales en --format baked --out clients/app/renderer/icu4x`.
+# Each data crate is a crate of ours that holds that data, in `clients/app/renderer/icu4x/crates`, at the version
+# Cargo.lock has. ICU4X's own way to use it, an `ICU4X_DATA_DIR` environment variable, was an absolute path that
+# differed in every worktree, which Cargo builds again each crate that holds it for, and all that builds on them.
+icu_calendar_data = { path = "clients/app/renderer/icu4x/crates/icu_calendar_data" }
+icu_casemap_data = { path = "clients/app/renderer/icu4x/crates/icu_casemap_data" }
+icu_collator_data = { path = "clients/app/renderer/icu4x/crates/icu_collator_data" }
+icu_datetime_data = { path = "clients/app/renderer/icu4x/crates/icu_datetime_data" }
+icu_decimal_data = { path = "clients/app/renderer/icu4x/crates/icu_decimal_data" }
+icu_experimental_data = { path = "clients/app/renderer/icu4x/crates/icu_experimental_data" }
+icu_list_data = { path = "clients/app/renderer/icu4x/crates/icu_list_data" }
+icu_locale_data = { path = "clients/app/renderer/icu4x/crates/icu_locale_data" }
+icu_locale_fallback_data = { path = "clients/app/renderer/icu4x/crates/icu_locale_fallback_data" }
+icu_normalizer_data = { path = "clients/app/renderer/icu4x/crates/icu_normalizer_data" }
+icu_plurals_data = { path = "clients/app/renderer/icu4x/crates/icu_plurals_data" }
+icu_properties_data = { path = "clients/app/renderer/icu4x/crates/icu_properties_data" }
+icu_segmenter_data = { path = "clients/app/renderer/icu4x/crates/icu_segmenter_data" }
+icu_time_data = { path = "clients/app/renderer/icu4x/crates/icu_time_data" }
