@@ -4,8 +4,10 @@
 //   bun apps/sign-in/edge/checks/replay.ts [hours, 1 if left out, up to 24]
 //
 // with `one` signed in to the network. It reads the spans with Telemetry's `spans` tool, then says:
-// - for each request, whether the checks ran a request that said the same statements, in the same order, changing
-//   rows where it did: one they never ran is a path no scenario covers, or code the checks' world doesn't run alike;
+// - for each request that changed rows, whether the checks ran a request that said the same statements, in the same
+//   order, changing rows where it did: one they never ran is a path no scenario covers, or code the checks' world
+//   doesn't run alike. Only statements on tables the checks change are compared: the rest (what a Worker reads as it
+//   starts, the network's settings) no order of requests changes;
 // - for each two requests that ran at once and changed a table both used, whether the checks ran those two in the
 //   order D1 ran their statements on it: one they never ran is an order no rule was checked in.
 // A request whose statements D1 answered at overlapping times could have run either way, so either order covers it.
@@ -26,20 +28,26 @@ const shape = (statements: Pick<Statement, "sql" | "changed">[]) => statements.m
 const writes = (sql: string) => !/^select\b/i.test(sql);
 const tableOf = (sql: string) => label(sql).split(" ")[1];
 
-// What the checks ran: each request's statements, and each run's order of every request's statements.
-const ran = { shapes: new Set<string>(), orders: [] as { who: string; sql: string }[][] };
+// What the checks ran: each request's statements, each run's order of every request's statements, and the tables
+// they change.
+const ran = { shapes: new Set<string>(), orders: [] as { who: string; sql: string }[][], changed: new Set<string>() };
+const logs: { who: string; sql: string; changes: number }[][] = [];
 const { scenarios } = await import("./qr.ts");
 for (const scenario of scenarios) {
   const always = scenario.always;
   scenario.always = (r: Run) => {
     const log: { who: string; sql: string; changes: number }[] = r.world.db.log;
-    const order = log.filter((s) => s.who).map((s) => ({ who: `${scenario.name}/${s.who}`, sql: compact(s.sql) }));
-    for (const who of new Set(order.map((s) => s.who)))
-      ran.shapes.add(shape(log.filter((s) => `${scenario.name}/${s.who}` === who).map((s) => ({ sql: compact(s.sql), changed: s.changes > 0 }))));
-    ran.orders.push(order);
+    logs.push(log.filter((s) => s.who).map((s) => ({ ...s, who: `${scenario.name}/${s.who}`, sql: compact(s.sql) })));
+    for (const s of log) if (s.who && writes(s.sql)) ran.changed.add(tableOf(s.sql));
     return always(r);
   };
   await explore(scenario);
+}
+const kept = (sql: string) => ran.changed.has(tableOf(sql));
+for (const log of logs) {
+  const order = log.filter((s) => kept(s.sql));
+  for (const who of new Set(order.map((s) => s.who))) ran.shapes.add(shape(order.filter((s) => s.who === who).map((s) => ({ sql: s.sql, changed: s.changes > 0 }))));
+  ran.orders.push(order);
 }
 
 // What ran live.
@@ -49,15 +57,22 @@ for (const name of ["POST /sign-in", "GET /sign-in"]) {
   const answer = Bun.spawnSync(["one", "telemetry", "spans", "--name", name, "--hours", String(hours)], { stderr: "inherit" });
   if (answer.exitCode !== 0) throw new Error(`one telemetry spans --name "${name}" failed`);
   for (const span of JSON.parse(answer.stdout.toString()).spans as { name: string; start: number; attributes: Record<string, string> }[])
-    if (span.attributes["one.statements"]) live.push({ name: span.name, at: span.start, statements: flat(JSON.parse(span.attributes["one.statements"])) });
+    if (span.attributes["one.statements"]) {
+      const statements = flat(JSON.parse(span.attributes["one.statements"])).filter((s) => kept(s.sql));
+      if (statements.length) live.push({ name: span.name, at: span.start, statements });
+    }
 }
 
 // Each request: did the checks run one like it?
-const byRoute = new Map<string, { requests: number; covered: number; missed: Map<string, number> }>();
+const byRoute = new Map<string, { requests: number; read: number; covered: number; missed: Map<string, number> }>();
 for (const request of live) {
-  const route = byRoute.get(request.name) ?? { requests: 0, covered: 0, missed: new Map() };
+  const route = byRoute.get(request.name) ?? { requests: 0, read: 0, covered: 0, missed: new Map() };
   byRoute.set(request.name, route);
   route.requests++;
+  if (!request.statements.some((s) => s.changed)) {
+    route.read++;
+    continue;
+  }
   const said = shape(request.statements);
   if (ran.shapes.has(said)) route.covered++;
   else route.missed.set(said, (route.missed.get(said) ?? 0) + 1);
@@ -94,9 +109,10 @@ for (const [i, a] of live.entries())
     pairs.push({ a, b, order, covered });
   }
 
-console.log(`${live.length} sign-in requests that ran statements in the last ${hours} hour(s); the checks ran ${ran.shapes.size} kinds of request.`);
+console.log(`${live.length} sign-in requests used tables the checks change (${[...ran.changed].join(", ")}) in the last ${hours} hour(s); the checks ran ${ran.shapes.size} kinds of request.`);
 for (const [name, route] of [...byRoute].sort((x, y) => y[1].requests - x[1].requests)) {
-  console.log(`${route.covered === route.requests ? "ok    " : "MISSED"} ${name}: ${route.covered} of ${route.requests} like one the checks ran`);
+  const changed = route.requests - route.read;
+  console.log(`${route.covered === changed ? "ok    " : "MISSED"} ${name}: ${route.requests} requests, ${route.read} only read; of the ${changed} that changed rows, ${route.covered} like one the checks ran`);
   for (const [said, count] of route.missed) console.log(`  ${count}× ${said.split("\n").map((sql) => label(sql)).join(", ")}`);
 }
 const missed = pairs.filter((p) => !p.covered);
