@@ -8,7 +8,10 @@ import { invoke } from "./host.js"
 /// where the client is (`sendKept`, as it opens). At most 100, the first kept.
 /** @param {string} name @param {string} error @param {Record<string, unknown>} [attributes] */
 export const report = (name, error, attributes = {}) => send({ name, error, attributes })
-const KEPT = "reports"
+// Not the web client's own, "reports" (`clients/web/host.js`), where this page and that host share one document's storage: a report
+// kept under the same name was sent again by `sendKept`, which the host kept again, which `sendKept` sent again, without end (the
+// page frozen as soon as anything was reported).
+const KEPT = "page-reports"
 /** @returns {Record<string, unknown>[]} */
 function kept() {
   try {
