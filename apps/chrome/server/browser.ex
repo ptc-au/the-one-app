@@ -530,7 +530,11 @@ defmodule Chrome.Browser do
 
   def handle_call({:close, session}, _from, state) do
     with %{} = b <- state.browsers[session], do: stop(b, nil)
-    File.rm_rf(folder(self(), session))
+
+    # Another program can hold a file of it (an antivirus scanning it, an indexer): it stays listed, to be closed again.
+    with {:error, reason, file} <- File.rm_rf(folder(self(), session)),
+         do: Logger.warning("Closing #{session} left #{file}: #{:file.format_error(reason)}")
+
     {:reply, :ok, %{state | browsers: Map.delete(state.browsers, session)}}
   end
 
