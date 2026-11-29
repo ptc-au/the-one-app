@@ -170,11 +170,18 @@ defmodule Sandbox do
 
   @doc """
   Stops a program `start/3` gave as a port, and everything it started, at once. Linux's wall ends with its program, and
-  Windows' with its job, so there it's the program; a Mac's has no such thing, so what's under it is found first (a
-  process whose parent is gone is no longer under it) and each is stopped.
+  a Mac's has no such thing, so what's under it is found first (a process whose parent is gone is no longer under it)
+  and each is stopped. Windows' ends its job, and its wall ends once all of that has; the port says when
+  (`{port, {:exit_status, _}}`), as it does for any program.
   """
   def stop(port) do
-    with {:os_pid, pid} <- Port.info(port, :os_pid), do: signal(pid, "KILL")
+    with {:os_pid, pid} <- Port.info(port, :os_pid) do
+      case :os.type() do
+        {:win32, _} -> OneCore.Command.run([wall(), "--stop", to_string(pid)], 10)
+        _ -> signal(pid, "KILL")
+      end
+    end
+
     :ok
   end
 
@@ -210,29 +217,23 @@ defmodule Sandbox do
     :ok
   end
 
-  # A signal to a process and all under it; on Windows, it's ended, `/T` with the tree.
+  # A signal to a process and all under it.
   defp signal(pid, name) do
-    case :os.type() do
-      {:win32, _} ->
-        OneCore.Command.run(["taskkill", "/PID", to_string(pid), "/T", "/F"], 10)
+    tree =
+      case OneCore.Command.run(["ps", "-ax", "-o", "pid=,ppid="], 10) do
+        %{exit: 0, stdout: out} ->
+          children =
+            for line <- String.split(out, "\n"), [child, parent] <- [String.split(line)], reduce: %{} do
+              all -> Map.update(all, parent, [child], &[child | &1])
+            end
 
-      _ ->
-        tree =
-          case OneCore.Command.run(["ps", "-ax", "-o", "pid=,ppid="], 10) do
-            %{exit: 0, stdout: out} ->
-              children =
-                for line <- String.split(out, "\n"), [child, parent] <- [String.split(line)], reduce: %{} do
-                  all -> Map.update(all, parent, [child], &[child | &1])
-                end
+          descendants(children, to_string(pid))
 
-              descendants(children, to_string(pid))
+        _ ->
+          [to_string(pid)]
+      end
 
-            _ ->
-              [to_string(pid)]
-          end
-
-        OneCore.Command.run(["kill", "-" <> name | tree], 10)
-    end
+    OneCore.Command.run(["kill", "-" <> name | tree], 10)
   end
 
   defp descendants(children, pid), do: [pid | Enum.flat_map(Map.get(children, pid, []), &descendants(children, &1))]

@@ -355,9 +355,9 @@ defmodule Chrome.Browser do
     end
   end
 
-  # What an earlier test left is removed first: Chrome still holds its files when its wall has just stopped it.
+  # What an earlier test left (the server stopped partway through it) is removed first.
   defp started_once(service, ready, version, file) do
-    remove(folder(service, "self-test"))
+    File.rm_rf(folder(service, "self-test"))
 
     why =
       try do
@@ -367,7 +367,7 @@ defmodule Chrome.Browser do
         e -> e |> Exception.message() |> String.trim() |> String.slice(0, 400)
       end
 
-    remove(folder(service, "self-test"))
+    File.rm_rf(folder(service, "self-test"))
     File.rm(Path.join([OneCore.Service.folder(service), "used", "self-test"]))
     File.write!(file, version <> "\n" <> why)
     why
@@ -530,7 +530,7 @@ defmodule Chrome.Browser do
 
   def handle_call({:close, session}, _from, state) do
     with %{} = b <- state.browsers[session], do: stop(b, nil)
-    remove(folder(self(), session))
+    File.rm_rf(folder(self(), session))
     {:reply, :ok, %{state | browsers: Map.delete(state.browsers, session)}}
   end
 
@@ -775,17 +775,6 @@ defmodule Chrome.Browser do
     List.first(Regex.run(~r/Google Chrome [\d.]+/, Command.run([chrome, "--version"], 30).stdout) || ["Google Chrome"])
   end
 
-  # Removes a folder, as `File.rm_rf/1` does, but waits for the programs still holding its files to let go: Windows ends what a
-  # killed program started after the kill returns, and won't delete a file that's open. Node's `fs.rm` retries for the same reason.
-  defp remove(folder, tries \\ 50) do
-    File.rm_rf(folder)
-
-    if File.exists?(folder) and tries > 0 do
-      Process.sleep(200)
-      remove(folder, tries - 1)
-    end
-  end
-
   # The normal user agent of Chrome's version on this kind of machine (Chrome reduces it to the major version, and a Mac's
   # says Intel and 10_15_7 whatever it is).
   defp agent(version) do
@@ -876,7 +865,7 @@ defmodule Chrome.Browser do
   defp stop(b, status) do
     stopped = for port <- [b.wall, b.mcp_port], is_port(port), Port.info(port) != nil, do: (sandbox(& &1.stop(port)); port)
 
-    # Windows keeps a file open until its program has ended, so a profile folder removed right after is left half there.
+    # Its wall ends once everything it started has (Windows keeps a file open until then, so a profile folder removed sooner is left half there).
     for port <- stopped do
       receive do
         {^port, {:exit_status, _}} -> :ok

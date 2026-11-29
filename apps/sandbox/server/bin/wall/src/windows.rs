@@ -24,13 +24,17 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{FILE_ALL_ACCESS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ};
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+use windows_sys::Win32::System::IO::{CreateIoCompletionPort, GetQueuedCompletionStatus, OVERLAPPED};
 use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_JOB_MEMORY,
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    SetInformationJobObject,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_ASSOCIATE_COMPLETION_PORT, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectAssociateCompletionPortInformation, JobObjectBasicAccountingInformation,
+    JobObjectExtendedLimitInformation, OpenJobObjectW, QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::SystemInformation::GetWindowsDirectoryW;
-use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
+use windows_sys::Win32::System::SystemServices::{
+    JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO, JOB_OBJECT_TERMINATE, SE_GROUP_ENABLED,
+};
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateMutexW, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
     GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcessToken,
@@ -52,6 +56,10 @@ const CONNECT: &str = "--connect";
 const SUSPEND: &str = "--suspend";
 const RESUME: &str = "--resume";
 
+/// `wall --stop <pid>`: the program of the wall with that process id, and everything it started, ended. The wall ends
+/// once every one of them has.
+const STOP: &str = "--stop";
+
 pub fn main() -> i32 {
     let first = env::args_os().nth(1);
     let mode = |name: &str| first.as_ref().is_some_and(|arg| arg == name);
@@ -61,6 +69,8 @@ pub fn main() -> i32 {
         connected()
     } else if mode(SUSPEND) || mode(RESUME) {
         paused(mode(SUSPEND))
+    } else if mode(STOP) {
+        stopped()
     } else {
         walled()
     } {
@@ -148,12 +158,19 @@ fn walled() -> Result<u32> {
             if asked.check { Ok(0) } else { started(&asked, container, capability, &folder) }
         })();
         let _ = fs::remove_dir_all(&folder);
+        // What it was granted is taken back here when it ends on its own, so nothing is still changing its folders once
+        // this has ended (the revoker does it too, and finds nothing left to do). It's the revoker's to do alone where
+        // this is killed, and where this fails.
+        for path in asked.read.iter().chain(&asked.write) {
+            let _ = revoke(path, capability);
+        }
         walled
     }
 }
 
 /// `wall --revoke <the wall's process id> <its run> <path>...`: waits for that wall to end, then takes back what the run
-/// was granted on each path, and removes its folder, which the wall itself does when it ends on its own.
+/// was granted on each path, and removes its folder, which the wall itself does when it ends on its own, and takes back
+/// what it was granted too.
 fn revoked() -> Result<u32> {
     let mut args = env::args_os().skip(2);
     let pid: u32 = args.next().and_then(|arg| arg.to_str()?.parse().ok()).ok_or("--revoke needs a process id")?;
@@ -255,6 +272,48 @@ fn paused(suspend: bool) -> Result<u32> {
         }
     }
     Ok(0)
+}
+
+fn job_name(wall: u32) -> String {
+    format!("app.theone.sandbox.{wall}")
+}
+
+/// `wall --stop <pid>`: ends the job of the wall with that process id, which then ends itself once nothing is left in it.
+fn stopped() -> Result<u32> {
+    let pid: u32 = env::args_os().nth(2).and_then(|arg| arg.to_str()?.parse().ok()).ok_or("--stop needs a process id")?;
+    unsafe {
+        let job = OpenJobObjectW(JOB_OBJECT_TERMINATE, 0, wide(job_name(pid)).as_ptr());
+        // A wall that's gone took its job with it.
+        if !job.is_null() {
+            TerminateJobObject(job, 1);
+            CloseHandle(job);
+        }
+    }
+    Ok(0)
+}
+
+/// Ends what's in the job, and returns once all of it has. A program ends before what it started does, and Windows holds
+/// the files of what's left open until it's gone, so a wall that ends sooner leaves them to whoever removes its folder.
+unsafe fn ended(job: HANDLE, port: HANDLE) -> Result<()> {
+    unsafe { TerminateJobObject(job, 1) };
+    let mut counts: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { mem::zeroed() };
+    let queried = unsafe {
+        QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &raw mut counts as _, mem::size_of_val(&counts) as u32, ptr::null_mut())
+    };
+    if queried == 0 {
+        return Err(failed("its job object's processes"));
+    }
+    // The port says so once the last has gone, which can come before this asks.
+    let (mut message, mut key, mut overlapped): (u32, usize, *mut OVERLAPPED) = (0, 0, ptr::null_mut());
+    while counts.ActiveProcesses > 0 {
+        if unsafe { GetQueuedCompletionStatus(port, &mut message, &mut key, &mut overlapped, INFINITE) } == 0 {
+            return Err(failed("its job object's end"));
+        }
+        if message == JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO {
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// `wall --connect <port>`, inside the AppContainer: tries that port of this machine's own, and ends.
@@ -520,7 +579,8 @@ fn command_line(program: &[OsString]) -> Vec<u16> {
 
 unsafe fn started(asked: &Asked, container: PSID, capability: PSID, folder: &Path) -> Result<u32> {
     // The job it's in: its memory limit, and its end once this ends, however that is.
-    let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+    // Named by this wall's process id, which `--stop` finds it by.
+    let job = unsafe { CreateJobObjectW(ptr::null(), wide(job_name(std::process::id())).as_ptr()) };
     if job.is_null() {
         return Err(failed("its job object"));
     }
@@ -536,6 +596,15 @@ unsafe fn started(asked: &Asked, container: PSID, capability: PSID, folder: &Pat
     };
     if limited == 0 {
         return Err(failed("its job object's limits"));
+    }
+    // Where it says when nothing is left in it.
+    let port = unsafe { CreateIoCompletionPort(-1isize as HANDLE, ptr::null_mut(), 0, 1) };
+    let listening = JOBOBJECT_ASSOCIATE_COMPLETION_PORT { CompletionKey: ptr::null_mut(), CompletionPort: port };
+    let listened = unsafe {
+        SetInformationJobObject(job, JobObjectAssociateCompletionPortInformation, &raw const listening as _, mem::size_of_val(&listening) as u32)
+    };
+    if port.is_null() || listened == 0 {
+        return Err(failed("its job object's port"));
     }
 
     // What it inherits: this program's standard input, output and error, and nothing else.
@@ -633,8 +702,10 @@ unsafe fn started(asked: &Asked, container: PSID, capability: PSID, folder: &Pat
         let mut code = 0;
         GetExitCodeProcess(process.hProcess, &mut code);
         CloseHandle(process.hProcess);
-        // Whatever it started goes with it.
+        // Whatever it started goes with it, and this ends once it has.
+        let ended = ended(job, port);
+        CloseHandle(port);
         CloseHandle(job);
-        Ok(code)
+        ended.map(|()| code)
     }
 }
