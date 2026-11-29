@@ -623,11 +623,13 @@ defmodule Chrome.Browser do
     file
   end
 
-  # The normal user agent of Chrome's version (Chrome reduces it to the major version).
+  # The normal user agent of Chrome's version on this kind of machine (Chrome reduces it to the major version, and a Mac's
+  # says Intel and 10_15_7 whatever it is).
   defp agent(chrome) do
     %{stdout: out} = Command.run([chrome, "--version"], 30)
     [major] = Regex.run(~r/(\d+)\.\d+\.\d+\.\d+/, out, capture: :all_but_first)
-    {major, "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/#{major}.0.0.0 Safari/537.36"}
+    system = %{linux: "X11; Linux x86_64", mac: "Macintosh; Intel Mac OS X 10_15_7"}[platform()]
+    {major, "Mozilla/5.0 (#{system}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/#{major}.0.0.0 Safari/537.36"}
   end
 
   defp ready?(socket, wall, tries \\ 100) do
@@ -708,13 +710,35 @@ defmodule Chrome.Browser do
   # Stops a browser: Chrome and its wall, the MCP server, the gate and the DevTools address, and the sockets folder.
   defp stop(b, status) do
     for port <- [b.wall, b.mcp_port], is_port(port), {:os_pid, pid} <- [Port.info(port, :os_pid)] do
-      Command.run(["kill", "-KILL", to_string(pid)], 10)
+      killed(pid)
     end
 
     for pid <- [b.gate, b.bridge], do: Process.exit(pid, :kill)
     File.rm_rf(b.run)
     %{b | wall: status, mcp_port: nil}
   end
+
+  # Kills a process and all that it started. Linux's wall ends with its process (`--die-with-parent`), a Mac's has no such
+  # thing, so what's under it is found first, as a process whose parent is gone is no longer under it.
+  defp killed(pid) do
+    tree =
+      case Command.run(["ps", "-ax", "-o", "pid=,ppid="], 10) do
+        %{exit: 0, stdout: out} ->
+          children =
+            for line <- String.split(out, "\n"), [child, parent] <- [String.split(line)], reduce: %{} do
+              all -> Map.update(all, parent, [child], &[child | &1])
+            end
+
+          descendants(children, to_string(pid))
+
+        _ ->
+          [to_string(pid)]
+      end
+
+    Command.run(["kill", "-KILL" | tree], 10)
+  end
+
+  defp descendants(children, pid), do: [pid | Enum.flat_map(Map.get(children, pid, []), &descendants(children, &1))]
 
   # Whether a program in the wall can make namespaces of its own, as Chrome's sandbox does to wall in its renderers.
   # Most can; Ubuntu's AppArmor (`kernel.apparmor_restrict_unprivileged_userns`) lets bubblewrap make its own and no
