@@ -1,4 +1,4 @@
-// Signing in by a code, checked in every order its D1 statements could run: `bun tooling/explore/explore.ts
+// Signing in, by a code, an invitation, a phone code or a passkey, checked in every order its D1 statements could run: `bun tooling/explore/explore.ts
 // apps/sign-in/edge/checks/qr.ts`. Each scenario runs `auth.ts` as it is, on a D1 database made by `migrations/`,
 // with what the Worker's bindings do stood in for. What the world may and may not do is `promises.ts`.
 import { betterAuth } from "better-auth";
@@ -231,6 +231,22 @@ export const scenarios: Scenario<World>[] = [
       const placed = r.trace.indexOf("approve insert device");
       return placed < 0 || placed > told ? "the laptop was told it's approved before it was its person's" : null;
     },
+  },
+  {
+    // Alice's old passkey can't unlock her key, so she made one to replace it. As the new one unlocks it, which removes
+    // the old one, she removes the new one from another device.
+    name: "a passkey removed as the one it was made to replace goes",
+    world: network(["passkey"], async (w) => {
+      const { adapter } = await w.auth.$context;
+      const passkey = (id: string, extra: object) => ({ id, userId: "u-alice", credentialID: `credential-${id}`, publicKey: "-", counter: 0, deviceType: "multiDevice", backedUp: true, createdAt: new Date(), ...extra });
+      await adapter.create({ model: "passkey", forceAllowId: true, data: passkey("old", {}) });
+      await adapter.create({ model: "passkey", forceAllowId: true, data: passkey("new", { prfKey: "k", replaces: "old" }) });
+    }),
+    requests: {
+      unlock: (w) => ask(w, { ask: "encrypt_for_passkeys", who: "alice", passkey: "new", keys: { "credential-new": { prf_key: "k", key: "sealed" } } }),
+      remove: (w) => ask(w, { ask: "remove_passkey", who: "alice", passkey: "new" }),
+    },
+    always: (r) => (query(r, "select * from passkey").length ? null : "Alice was left with no passkey"),
   },
   {
     // Alice lets a browser in from her phone while she removes that phone from another device.

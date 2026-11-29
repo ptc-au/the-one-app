@@ -1585,17 +1585,20 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
     const given = passkey && keys[passkey.credentialID];
     if (!given || !passkey.prfKey || given.prf_key !== passkey.prfKey || typeof given.key !== "string") return { passkeys: 0 };
     await adapter.update({ model: "passkey", where: [{ field: "id", value: passkey.id }], update: { encryptedKey: given.key } });
-    // It unlocks the key now, so the one it was made to replace, which can't, goes: a person keeps one passkey.
+    // It unlocks the key now, so the one it was made to replace, which can't, goes: a person keeps one passkey. It goes
+    // only while this one is still there, in one statement, as this one may be removed from another device meanwhile.
     const [replaced] = passkey.replaces ? await adapter.findMany<Passkey>({ model: "passkey", where: [...mine, { field: "id", value: passkey.replaces }] }) : [];
-    if (replaced && !(replaced.prfKey && replaced.encryptedKey)) await adapter.delete({ model: "passkey", where: [{ field: "id", value: replaced.id }] });
+    if (replaced && !(replaced.prfKey && replaced.encryptedKey))
+      await env.DB.prepare('delete from passkey where id = ? and exists (select 1 from passkey where id = ? and "encryptedKey" is not null)').bind(replaced.id, passkey.id).run();
     return { passkeys: 1 };
   }
   if (ask === "remove_passkey") {
     const passkeys = await adapter.findMany<{ id: string; name?: string }>({ model: "passkey", where: mine });
     const passkey = passkeys.find(({ id }) => id === about.passkey);
     if (!passkey) return { error: "That isn't one of your passkeys." };
-    if (passkeys.length === 1) return { error: "That's your only passkey, and you sign in with it. Add another before it goes." };
-    await adapter.delete({ model: "passkey", where: [{ field: "id", value: passkey.id }] });
+    // Only while another is left, in one statement, as another may go meanwhile (`encrypt_for_passkeys`).
+    const { meta } = await env.DB.prepare('delete from passkey where id = ? and (select count(*) from passkey where "userId" = ?) > 1').bind(passkey.id, user.id).run();
+    if (!meta.changes) return { error: "That's your only passkey, and you sign in with it. Add another before it goes." };
     return { removed: passkey.name || "Passkey" };
   }
   return { error: `There's nothing to ask named ${ask}.` };
