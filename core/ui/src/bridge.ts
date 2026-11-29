@@ -315,7 +315,8 @@ export const menuBarExtra: typeof Page.menuBarExtra = async (change) => {
 }
 /// `sizeChanged({ height: 420 })`: tells the client how large the page's content is, in CSS pixels, as an MCP App tells
 /// its host (`ui/notifications/size-changed`). A window sized by what it shows, a computer's launcher, takes it; one
-/// whose page fills it keeps its size.
+/// whose page fills it keeps its size. A page shown inline (`displayMode`), in an assistant's chat, needs none: its
+/// renderer tells its host how tall its content is, whenever that changes.
 export const sizeChanged: typeof Page.sizeChanged = async (size) => (await greeted, host?.post({ jsonrpc: "2.0", method: "ui/notifications/size-changed", params: size }))
 /// `pinShortcut("notes/client/index.html")`: puts an app, by its entrypoint, on the device's own home screen, as its
 /// own apps go there, which opens it here. Android asks its person where; a device that can't, which `client()` says

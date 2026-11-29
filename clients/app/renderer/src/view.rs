@@ -241,6 +241,13 @@ pub struct Screen {
     pub touch: bool,
     /// It's drawn in another's page, an assistant's chat, whose own background shows where its page's would be.
     pub see_through: bool,
+    /// It's shown inline (`displayMode`), where its root is as tall as its content (`Conditions::inline`).
+    pub inline: bool,
+    /// How tall its content is where it's shown inline, in CSS pixels, as its layout measured it, which its host is told
+    /// (`ui/notifications/size-changed`, `Screen::take_content_height`): what a frame's page says by hand is `content_height`.
+    measured_height: Option<f32>,
+    /// What `take_content_height` last gave.
+    told_height: Option<f32>,
     /// When the device says the input being handled happened, on the page's clock (`happened`).
     happened: Option<f64>,
     /// The finger it follows, as a phone's host hands it each touch (`touch`).
@@ -432,6 +439,9 @@ impl Screen {
             hover_after: None,
             touch: false,
             see_through: false,
+            inline: false,
+            measured_height: None,
+            told_height: None,
             happened: None,
             finger: None,
             rail: false,

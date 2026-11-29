@@ -71,11 +71,14 @@ pub struct Conditions {
     /// What 1rem is, in hundredths of a pixel: a phone's own text size, as an iPhone's browser has it
     /// (`font: -apple-system-body`), where `phone` holds, and CSS's 16px elsewhere.
     pub rem: u16,
+    /// It's shown inline, in something larger (an assistant's chat), as its host says (`displayMode`): its root is as tall as
+    /// its content, up to its window, not as tall as its window, as an MCP App's document is in its frame.
+    pub inline: bool,
 }
 
 impl Default for Conditions {
     fn default() -> Conditions {
-        Conditions { dark: false, touch: false, phone: false, reduced_motion: false, reduced_transparency: false, insets: [0; 4], page: 0, title_bar: [0; 2], rem: REM }
+        Conditions { dark: false, touch: false, phone: false, reduced_motion: false, reduced_transparency: false, insets: [0; 4], page: 0, title_bar: [0; 2], rem: REM, inline: false }
     }
 }
 

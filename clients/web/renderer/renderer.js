@@ -158,6 +158,9 @@
       cursor: (/** @type {string} */ cursor) => void (canvas.style.cursor = cursor),
       textInput: (/** @type {[string, unknown][]} */ calls) => calls.forEach(([method, args]) => typing.call(method, args)),
       semantics: spoken,
+      // How tall its content is where it's shown inline, in an assistant's chat, which sizes its frame to it, as an MCP App's
+      // document does (`ui/notifications/size-changed`).
+      contentHeight: (/** @type {number} */ height) => client.post({ jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { height } }),
       selected: (/** @type {string | null} */ text) => mirror(text),
       ...frames(renderer, client.post),
       // Its first frame, marked on the frame's own element for whoever measures it.

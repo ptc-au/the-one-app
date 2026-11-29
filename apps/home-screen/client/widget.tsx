@@ -2,7 +2,7 @@
 // the size the call asked for or the widget's first, with its buttons and switches calling their tools, and asked again
 // as its app says something changed, and as often as its layout says while it's shown. The assistant is told how tall it is.
 import { createEffect, createProjection, Loading, onSettled, refresh, Show, untrack } from "solid-js"
-import { call, changed, Errored, type Layout, render, sizeChanged, styles, toolInput, toolResult, View, visible, Widget } from "ui"
+import { call, changed, Errored, type Layout, render, styles, toolInput, toolResult, View, visible, Widget } from "ui"
 import { type Size } from "./types.ts"
 
 /// A widget's size on a phone's Home Screen, in points, as the cells of its page have it.
@@ -32,10 +32,6 @@ function Shown(props: { tool: string; name: string; size: Size }) {
   onSettled(() => changed(again))
   // The assistant's page is told a tool that changes something was called (`changed`), and asks again.
   const act = (name: string | undefined, inputs: Record<string, unknown>) => call(`${props.tool.split("_")[0]}_${name}`, inputs)
-  createEffect(
-    () => props.size,
-    (size) => void sizeChanged({ height: SIZES[size][1] }),
-  )
   return (
     <View style={looks.box(...SIZES[props.size])}>
       <Errored fallback={(error) => <Widget name={props.name} size={props.size} problem={String((error() as Error).message ?? error())} />}>

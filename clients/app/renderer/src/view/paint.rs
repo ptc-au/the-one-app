@@ -233,6 +233,15 @@ impl Default for Retained {
 }
 
 impl Retained {
+    /// Sets how tall the window's root is, laid out again as it changes.
+    pub(super) fn root_height(&mut self, root: NodeId, height: taffy::style::Dimension) {
+        let mut style = self.taffy.style(root).expect("the root is in the tree").clone();
+        if style.size.height != height {
+            style.size.height = height;
+            self.taffy.set_style(root, style).expect("taffy takes any style");
+        }
+    }
+
     pub(super) fn leaf(&self, node: NodeId) -> &Leaf {
         self.taffy.get_node_context(node).expect("every node has its leaf")
     }

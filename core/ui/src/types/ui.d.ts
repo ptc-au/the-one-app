@@ -839,7 +839,8 @@ export declare function client(change: ClientChange): Promise<{ message: string 
  * `layer: false`, it's what the device's back does on a screen, and nothing is drawn over the page (a screen's own
  * Back, a split's detail beside its list). → what to call once it has shut. */
 export declare function covers(shut: () => void, options?: { layer?: boolean }): () => void
-/** How large the page's content is, for a window sized by what it shows (a computer's launcher). */
+/** How large the page's content is, for a window sized by what it shows (a computer's launcher). A page shown inline
+ * (`displayMode`) needs none: its host is told how tall its content is, as it changes. */
 export declare function sizeChanged(size: { width?: number; height?: number }): Promise<void>
 /** Puts an app, by its entrypoint, on the device's own home screen, where `client()` says it can (`pinsShortcuts`). */
 export declare function pinShortcut(entrypoint: string): Promise<unknown>

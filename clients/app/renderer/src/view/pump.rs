@@ -25,6 +25,14 @@ impl Screen {
         if asked.as_ref().is_some_and(|asked| asked.method == "ui/initialize") && message["result"].is_object() {
             self.place(&mut message);
         }
+        // How its host shows it, as it said at first, or changed, or as it answered what the page asked of it: inline, in
+        // something larger, or fullscreen (`displayMode`).
+        let mode = [&message["result"]["hostContext"]["displayMode"], &message["params"]["displayMode"], &message["result"]["mode"]];
+        if let Some(mode) = mode.into_iter().find_map(Value::as_str).filter(|_| message["method"].is_null() || message["method"] == "ui/notifications/host-context-changed") {
+            // Told again when it comes back inline, as the host's own size for it may have changed meanwhile.
+            self.told_height = self.told_height.filter(|_| self.inline == (mode == "inline"));
+            self.inline = mode == "inline";
+        }
         self.js.send("message", message);
         if asked.is_some() {
             self.heard = self.js.sent();

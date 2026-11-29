@@ -12,7 +12,14 @@ impl Screen {
             Some(size) => (true, (size * 100.0).round() as u16),
             None => (false, Conditions::default().rem),
         };
-        Conditions { dark: self.dark(), touch: self.touch, phone, reduced_motion: self.reduced_motion, reduced_transparency: self.reduced_transparency, insets, title_bar, page: self.page, rem }
+        Conditions { dark: self.dark(), touch: self.touch, phone, reduced_motion: self.reduced_motion, reduced_transparency: self.reduced_transparency, insets, title_bar, page: self.page, rem, inline: self.inline }
+    }
+
+    /// How tall its content is where it's shown inline, in whole CSS pixels, when that changed since it was last asked:
+    /// what its host is told (`ui/notifications/size-changed`).
+    pub fn take_content_height(&mut self) -> Option<f32> {
+        let height = self.measured_height.filter(|_| self.inline)?.ceil();
+        (self.told_height.replace(height) != Some(height)).then_some(height)
     }
 
     /// Whether the frame it last painted showed its app's icon (`splashing`), which what it paints next fades from.
@@ -367,6 +374,10 @@ impl Screen {
         painter.layout.place_fixed(painter.tree);
         let available = taffy::geometry::Size { width: AvailableSpace::Definite(window.size.width), height: AvailableSpace::Definite(window.size.height) };
         let laying_out = crate::platform::on_cpu();
+        // Inline, its root is as tall as its content first, which is how tall its host is told it is.
+        if conditions.inline {
+            painter.layout.root_height(root, taffy::style::Dimension::auto());
+        }
         let mut measured = lay_out(painter.layout, painter.text, root, available);
         // A list's rows laid out as other than it placed them for (a row grown, or one it hadn't drawn) are placed again
         // as they are, and laid out again, in this frame, as rows in a column would be.
@@ -380,6 +391,18 @@ impl Screen {
             self.again |= painter.layout.measure_lists(painter.tree);
         }
         self.cost.layout += crate::platform::on_cpu().saturating_sub(laying_out);
+        // Inline, its host sizes its frame to how tall its content is, which its root laid out. Where that's more than its
+        // window, its root is its window's, with what's in it scrolled, as it is anywhere; and a page that's all placed
+        // over its window (a split's screens pushed over each other) has no height of its own, so it keeps its window's.
+        if measured.is_ok() && conditions.inline {
+            let content = painter.layout.taffy.layout(root).map_or(0.0, |laid| laid.size.height);
+            let sized = content >= 1.0;
+            if content > window.size.height || !sized {
+                painter.layout.root_height(root, taffy::style::Dimension::percent(1.0));
+                measured = lay_out(painter.layout, painter.text, root, available);
+            }
+            self.measured_height = sized.then_some(content);
+        }
         // Painted, then placed for the pointer, Tab and the window from the layout as painted (`Placer`).
         let placing = match measured {
             Err(error) => {

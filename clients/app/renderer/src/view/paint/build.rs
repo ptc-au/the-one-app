@@ -100,7 +100,10 @@ impl Painter<'_> {
         if root {
             // The window, which places what's fixed, and what's absolute with nothing positioned around it.
             layout.position = taffy::style::Position::Relative;
-            layout.size = taffy::geometry::Size { width: taffy::style::Dimension::percent(1.0), height: taffy::style::Dimension::percent(1.0) };
+            // Inline, it's as tall as its content, as an MCP App's document is in its frame (`Screen::draw` fills the window
+            // where its content is taller).
+            let height = if self.conditions.inline { taffy::style::Dimension::auto() } else { taffy::style::Dimension::percent(1.0) };
+            layout.size = taffy::geometry::Size { width: taffy::style::Dimension::percent(1.0), height };
             layout.overflow = taffy::geometry::Point { x: taffy::style::Overflow::Hidden, y: taffy::style::Overflow::Scroll };
             look.scrolls = true;
         }

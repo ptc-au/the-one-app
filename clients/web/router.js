@@ -24,16 +24,19 @@ let toPage = () => {}
 
 /// The id of this page's own `ui/initialize`, which the page shown never asks by.
 const GREETING = "router"
-/// How tall the page is in an assistant's chat: a host sizes a page by what it says. What the page says of its content
-/// (`ui/notifications/size-changed`, as any page's client has it), or until it does as much as the host allows, which
-/// a page that fills its window (Settings, a live screen) is as tall as, and no more than its person's display.
+/// How tall the page is in an assistant's chat: a host sizes a page by what it says (`ui/notifications/size-changed`, as
+/// any page's client has it). A page shown inline says how tall its content is by itself (its renderer measures it), and
+/// the host's own size stands until it does. A page that isn't shown inline, one that fills its window (Settings, a live
+/// screen), is as tall as the host allows until it says, and no more than its person's display.
 /** @type {number | undefined} */
 let said
 let told = 0
 function size() {
   const dimensions = /** @type {{ maxHeight?: number } | undefined} */ (greeted?.hostContext?.containerDimensions)
   const most = dimensions?.maxHeight ?? Infinity
-  const height = Math.round(Math.min(most, said ?? Math.max(480, screen.availHeight * 0.8)))
+  const wanted = said ?? (greeted?.hostContext?.displayMode === "inline" ? undefined : Math.max(480, screen.availHeight * 0.8))
+  if (wanted === undefined) return
+  const height = Math.round(Math.min(most, wanted))
   if (height !== told) toHost({ method: "ui/notifications/size-changed", params: { height: (told = height) } })
 }
 /// What the assistant answered this page's `ui/initialize`, once it has.
