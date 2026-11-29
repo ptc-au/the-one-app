@@ -400,9 +400,12 @@ defmodule Chrome.Browser do
   end
 
   # What it holds open ending (its gate or its DevTools address) ends the browser: it couldn't load a page.
-  def handle_info({:EXIT, pid, _reason}, state) do
+  def handle_info({:EXIT, pid, reason}, state) do
     case Enum.find(state.browsers, fn {_, b} -> pid in [b.gate, b.bridge] end) do
-      {session, b} -> {:noreply, %{state | browsers: Map.put(state.browsers, session, stop(b, :gate))}}
+      {session, b} ->
+        Logger.warning("The #{if pid == b.gate, do: "gate", else: "DevTools address"} of #{session} ended (#{inspect(reason)})#{if b.frozen, do: " while frozen"}")
+        {:noreply, %{state | browsers: Map.put(state.browsers, session, stop(b, :gate))}}
+
       nil -> {:noreply, state}
     end
   end
