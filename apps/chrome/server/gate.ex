@@ -20,7 +20,7 @@ defmodule Chrome.Gate do
   """
   def start_link(socket, label) do
     File.rm(socket)
-    {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, packet: :raw, ifaddr: {:local, socket}])
+    {:ok, listener} = Chrome.Pump.listen_unix(socket)
     {:ok, spawn_link(fn -> accept(listener, label) end)}
   end
 
