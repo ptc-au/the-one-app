@@ -5,25 +5,29 @@ defmodule Explore do
   whatever else calls `step/1`. Each request of a scenario runs in a process of its own until it reaches a step; the
   explorer picks which waiting step goes next, depth first, replaying the scenario from scratch for each sequence of
   choices. A scenario may let the world cut a request short at a step (`crashes`), as a server stops, so the step and
-  everything after it never run.
+  everything after it never run; and lose a request to the bucket (`loses`), either before it lands (`:dropped`) or
+  its answer after (`:lost`), as the internet does, which the request hears as not reaching it.
 
   A scenario is a map: `name`; `world`, a function that sets up a fresh world; `requests`, names to functions that
-  run at once; `crashes`, how many the world may cut short in a run; and `always`, given the run (`trace`, `results`,
-  `cut`), giving nil or a sentence saying what broke.
+  run at once; `crashes` and `loses`, how many of each the world may do in a run; and `always`, given the run
+  (`trace`, `results`), giving nil or a sentence saying what broke.
   """
 
-  @doc "A point where the world may run another request's step first, or cut this request short."
-  def step(label) do
+  @doc """
+  A point where the world may run another request's step first, or cut this request short; and where it's
+  `losable`, a request sent across the internet, lose it: `:go`, `:dropped` or `:lost`.
+  """
+  def step(label, losable \\ false) do
     case Process.get(:explore) do
       nil ->
-        :ok
+        :go
 
       {explorer, who} ->
-        send(explorer, {:waiting, self(), who, label})
+        send(explorer, {:waiting, self(), who, label, losable})
 
         receive do
-          :go -> :ok
           :cut -> exit(:cut)
+          move -> move
         end
     end
   end
@@ -68,34 +72,48 @@ defmodule Explore do
       end)
     end
 
-    loop(%{running: map_size(scenario.requests), waiting: [], prefix: prefix, choices: [], trace: [], results: %{}, crashes: Map.get(scenario, :crashes, 0)})
+    loop(%{
+      running: map_size(scenario.requests),
+      waiting: [],
+      prefix: prefix,
+      choices: [],
+      trace: [],
+      results: %{},
+      crashes: Map.get(scenario, :crashes, 0),
+      loses: Map.get(scenario, :loses, 0)
+    })
     |> Map.put(:world, world)
   end
 
   defp loop(%{running: 0, waiting: []} = run), do: %{run | trace: Enum.reverse(run.trace), choices: Enum.reverse(run.choices)}
 
   defp loop(%{running: 0} = run) do
-    waiting = Enum.sort_by(run.waiting, fn {_pid, who, _label} -> who end)
-    n = length(waiting)
+    waiting = Enum.sort_by(run.waiting, fn {_pid, who, _label, _losable} -> who end)
+
+    moves =
+      for move <- [:go, :cut, :dropped, :lost],
+          {_pid, _who, _label, losable} = one <- waiting,
+          move == :go or (move == :cut and run.crashes > 0) or (move in [:dropped, :lost] and losable and run.loses > 0),
+          do: {move, one}
+
     pick = Enum.at(run.prefix, length(run.choices), 0)
-    {pid, who, label} = Enum.at(waiting, rem(pick, n))
-    cut = pick >= n
-    send(pid, if(cut, do: :cut, else: :go))
-    line = if cut, do: "#{who} cut at #{label}", else: "#{who} #{label}"
+    {move, {pid, who, label, _losable} = picked} = Enum.at(moves, pick)
+    send(pid, move)
 
     loop(%{
       run
       | running: 1,
-        waiting: List.delete(waiting, {pid, who, label}),
-        choices: [{pick, if(run.crashes > 0, do: 2 * n, else: n)} | run.choices],
-        trace: [line | run.trace],
-        crashes: if(cut, do: run.crashes - 1, else: run.crashes)
+        waiting: List.delete(waiting, picked),
+        choices: [{pick, length(moves)} | run.choices],
+        trace: [if(move == :go, do: "#{who} #{label}", else: "#{who} #{label}, #{move}") | run.trace],
+        crashes: if(move == :cut, do: run.crashes - 1, else: run.crashes),
+        loses: if(move in [:dropped, :lost], do: run.loses - 1, else: run.loses)
     })
   end
 
   defp loop(run) do
     receive do
-      {:waiting, pid, who, label} -> loop(%{run | running: run.running - 1, waiting: [{pid, who, label} | run.waiting]})
+      {:waiting, pid, who, label, losable} -> loop(%{run | running: run.running - 1, waiting: [{pid, who, label, losable} | run.waiting]})
       {:done, who, result} -> loop(%{run | running: run.running - 1, results: Map.put(run.results, who, result)})
     end
   end
@@ -122,7 +140,8 @@ defmodule Explore.Bucket do
   @moduledoc """
   A bucket for the explorer, in memory, where each call is one step. It keeps the promises written in
   `OneCore.Bucket`'s callbacks and no more: a conditional write lands whole or not at all, and a read sees every write
-  that landed before it (https://developers.cloudflare.com/r2/reference/consistency/).
+  that landed before it (https://developers.cloudflare.com/r2/reference/consistency/). A write may be lost on the way,
+  or its answer after it landed (`Explore.step/2`), which the server hears as `OneCore.Edge.Unreachable`.
   """
   @behaviour OneCore.Bucket
 
@@ -135,25 +154,36 @@ defmodule Explore.Bucket do
   end
 
   @doc "Puts `data` at `key` with no step, as a world is set up."
-  def put(key, data), do: :ets.insert(__MODULE__, {{:blob, key}, data, tag()})
+  def put(key, data), do: :ets.insert(__MODULE__, {{:blob, key}, data, tag(), nil})
 
   @doc "What's at `key`, read with no step, for a rule to look at."
   def get(key) do
     case :ets.lookup(__MODULE__, {:blob, key}) do
-      [{_, data, _tag}] -> data
+      [{_, data, _tag, _id}] -> data
       [] -> nil
     end
   end
 
   defp tag, do: :ets.update_counter(__MODULE__, :tag, 1)
-  defp step(label, key), do: Explore.step("#{label} #{key |> String.split("/") |> Enum.take(-2) |> Enum.join("/") |> String.replace(~r/([0-9a-f]{8})[0-9a-f]{56}/, "\\1…")}")
+
+  defp step(label, key, losable \\ false),
+    do: Explore.step("#{label} #{key |> String.split("/") |> Enum.take(-2) |> Enum.join("/") |> String.replace(~r/([0-9a-f]{8})[0-9a-f]{56}/, "\\1…")}", losable)
+
+  # A conditional write, which the world may lose before it lands or lose its answer after.
+  defp sent(label, key, made) do
+    move = step(label, key, true)
+    if move == :dropped, do: raise(OneCore.Edge.Unreachable, "the write was lost before it reached the bucket")
+    answer = made.()
+    if move == :lost, do: raise(OneCore.Edge.Unreachable, "the bucket's answer was lost")
+    answer
+  end
 
   @impl true
   def read(_, key) do
     step("read", key)
 
     case :ets.lookup(__MODULE__, {:blob, key}) do
-      [{_, data, tag}] -> {:ok, data, tag}
+      [{_, data, tag, _id}] -> {:ok, data, tag}
       [] -> :absent
     end
   end
@@ -162,18 +192,27 @@ defmodule Explore.Bucket do
   def read_all(where, keys), do: Enum.map(keys, &read(where, &1))
 
   @impl true
-  def write(_, key, data) do
-    step("write", key)
-    if :ets.insert_new(__MODULE__, {{:blob, key}, data, tag()}), do: :ok, else: :exists
+  def write(_, key, data, id) do
+    sent("write", key, fn -> if :ets.insert_new(__MODULE__, {{:blob, key}, data, tag(), id}), do: :ok, else: :exists end)
   end
 
   @impl true
-  def replace(_, key, data, tag) do
-    step("replace", key)
+  def replace(_, key, data, tag, id) do
+    sent("replace", key, fn ->
+      case :ets.lookup(__MODULE__, {:blob, key}) do
+        [{_, _, ^tag, _}] -> :ets.insert(__MODULE__, {{:blob, key}, data, tag(), id}) && :ok
+        _ -> :changed
+      end
+    end)
+  end
+
+  @impl true
+  def writer(_, key) do
+    step("read", key)
 
     case :ets.lookup(__MODULE__, {:blob, key}) do
-      [{_, _, ^tag}] -> :ets.insert(__MODULE__, {{:blob, key}, data, tag()}) && :ok
-      _ -> :changed
+      [{_, _data, _tag, id}] -> id
+      [] -> nil
     end
   end
 
@@ -187,7 +226,7 @@ defmodule Explore.Bucket do
   @impl true
   def list(_, prefix) do
     step("list", prefix)
-    for [key] <- :ets.match(__MODULE__, {{:blob, :"$1"}, :_, :_}), String.starts_with?(key, prefix), do: key
+    for [key] <- :ets.match(__MODULE__, {{:blob, :"$1"}, :_, :_, :_}), String.starts_with?(key, prefix), do: key
   end
 
   @impl true

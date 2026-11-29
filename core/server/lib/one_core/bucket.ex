@@ -14,11 +14,19 @@ defmodule OneCore.Bucket do
   @type tag :: term
   @typedoc "A web request that reads or writes one blob, for a minute: whoever is handed it sends it as it says."
   @type link :: %{method: String.t(), url: String.t(), headers: %{optional(String.t()) => String.t()}}
+  @typedoc """
+  What one write or replace is called, the same each time it's sent, kept with the blob it makes (`writer`): so a
+  write refused after an earlier send of it that may have landed is told from another's with the same bytes.
+  """
+  @type id :: String.t()
 
   @callback read(where :: term, key) :: {:ok, binary, tag} | :absent
   @callback read_all(where :: term, [key]) :: [{:ok, binary, tag} | :absent]
-  @callback write(where :: term, key, binary) :: :ok | :exists
-  @callback replace(where :: term, key, binary, tag) :: :ok | :changed
+  @doc "`:maybe` is refused after a send of this same write that may have landed, as one sent again on a new connection."
+  @callback write(where :: term, key, binary, id) :: :ok | :exists | :maybe
+  @callback replace(where :: term, key, binary, tag, id) :: :ok | :changed | :maybe
+  @doc "The `id` of the write that made the blob at `key`, or `nil` for one made by none that said one, or none there."
+  @callback writer(where :: term, key) :: id | nil
   @callback list(where :: term, prefix :: String.t()) :: [key]
   @callback folders(where :: term, prefix :: String.t()) :: [String.t()]
   @callback list_tagged(where :: term, prefix :: String.t()) :: [{key, tag}]
@@ -28,6 +36,14 @@ defmodule OneCore.Bucket do
 
   defmodule Refused do
     @moduledoc "What a bucket raises when it won't do what was asked for the server asking: it's on no list that may."
+    defexception [:message]
+  end
+
+  defmodule Ambiguous do
+    @moduledoc """
+    What a write raises when whether it was made isn't known, as CockroachDB's ambiguous result: it was refused after
+    an earlier send of it may have landed, and what's there now is another's, which may have come after it.
+    """
     defexception [:message]
   end
 
@@ -54,11 +70,17 @@ defmodule OneCore.Bucket do
   @doc "Each of several blobs, as `read/1` gives it, in order. A bucket that's far away reads them all at once."
   def read_all(keys), do: bucket(:read_all, [keys])
 
-  @doc "Writes a blob only if there's none at `key`."
-  def write(key, data), do: fused(fn -> sent(&conditionally(:write, [key, data], &1)) end)
+  @doc "Writes a blob only if there's none at `key`. Raises `Ambiguous` where whether it did isn't known."
+  def write(key, data) do
+    id = id()
+    fused(fn -> sent(&conditionally(:write, [key, data], id, &1)) end)
+  end
 
-  @doc "Replaces a blob only if it's still the one `tag` was read with."
-  def replace(key, data, tag), do: fused(fn -> sent(&conditionally(:replace, [key, data, tag], &1)) end)
+  @doc "Replaces a blob only if it's still the one `tag` was read with. Raises `Ambiguous` where whether it did isn't known."
+  def replace(key, data, tag) do
+    id = id()
+    fused(fn -> sent(&conditionally(:replace, [key, data, tag], id, &1)) end)
+  end
 
   @doc "The keys starting with `prefix`, in order."
   def list(prefix), do: bucket(:list, [prefix])
@@ -132,10 +154,12 @@ defmodule OneCore.Bucket do
   defp updated(_changed, key, change), do: update(key, change)
 
   # A bucket that didn't answer a write may still have made it: R2 says so of a conditional write whose answer was
-  # lost. Sending one again is safe, since the bucket refuses it if anything got there first, its own earlier try
-  # too. So a write is sent again, and one refused after a try that wasn't answered is read back: it was made if
-  # what's there is what it wrote. A removal is the same however often it's sent. Each is sent at most this often,
-  # as one call: the fuse hears only how the last try went (`fused/1`).
+  # lost (https://developers.cloudflare.com/r2/reference/consistency/). Sending one again is safe, since the bucket
+  # refuses it if anything got there first, its own earlier try too. So a write is sent again, and one refused after
+  # a try that may have landed is made if the blob there is the one it wrote, by its `id`: the same bytes may be
+  # another's. Where it's another's, that one may have come first or after this one landed, which nothing says, so
+  # it's `Ambiguous`. A removal is the same however often it's sent. Each is sent at most this often, as one call: the
+  # fuse hears only how the last try went (`fused/1`).
   @tries 3
 
   # R2 answers 503 ServiceUnavailable for a while when it's busy, and asks for such a request to be sent again after
@@ -152,11 +176,27 @@ defmodule OneCore.Bucket do
       sent(tried + 1, send)
   end
 
-  defp conditionally(function, [key, data | _] = arguments, tried) do
-    with refused when refused != :ok <- backend(function, arguments) do
-      if tried > 1 and match?({:ok, ^data, _tag}, backend(:read, [key])), do: :ok, else: refused
+  defp conditionally(function, [key | _] = arguments, id, tried) do
+    case backend(function, arguments ++ [id]) do
+      :ok -> :ok
+      :maybe -> made(key, id)
+      _refused when tried > 1 -> made(key, id)
+      refused -> refused
     end
   end
+
+  defp made(key, id) do
+    if backend(:writer, [key]) != id do
+      raise Ambiguous,
+            "The bucket didn't say whether it wrote #{key}: it refused this write once it was sent again, and what's " <>
+              "there is another's. Read it again before doing it again."
+    end
+
+    :ok
+  end
+
+  # What a write is called (`id`): 16 random bytes, which no other write has.
+  defp id, do: Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
 
   defp bucket(function, arguments), do: fused(fn -> backend(function, arguments) end)
 

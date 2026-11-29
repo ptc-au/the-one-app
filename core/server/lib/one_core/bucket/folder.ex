@@ -26,9 +26,10 @@ defmodule OneCore.Bucket.Folder do
   @impl true
   def read_all(folder, keys), do: Enum.map(keys, &read(folder, &1))
 
-  # A hard link is made only if nothing has its name, and then holds the whole blob at once.
+  # A hard link is made only if nothing has its name, and then holds the whole blob at once. A folder answers every
+  # write in this process, so none is `:maybe`, and no write is asked its `writer`.
   @impl true
-  def write(folder, key, data) do
+  def write(folder, key, data, _id) do
     file = file(folder, key)
     File.mkdir_p!(Path.dirname(file))
     written = written(folder, data)
@@ -46,7 +47,7 @@ defmodule OneCore.Bucket.Folder do
   # One replace of a blob at a time, by a folder only one of them can make. A second one meanwhile is told the blob
   # changed, as a bucket in the cloud tells two conditional writes that meet.
   @impl true
-  def replace(folder, key, data, tag) do
+  def replace(folder, key, data, tag, _id) do
     file = file(folder, key)
     replacing = Path.join([folder, ".replacing", Base.encode16(:crypto.hash(:sha256, key))])
     File.mkdir_p!(Path.dirname(replacing))
@@ -66,6 +67,9 @@ defmodule OneCore.Bucket.Folder do
         :changed
     end
   end
+
+  @impl true
+  def writer(_folder, _key), do: nil
 
   @impl true
   def list(folder, prefix) do
@@ -152,7 +156,7 @@ defmodule OneCore.Bucket.Folder do
             with {:ok, data, _tag} <- read(folder, key), do: {200, data}, else: (:absent -> {404, ""})
 
           {:write, ~c"PUT"} ->
-            with :ok <- write(folder, key, :erlang.list_to_binary(mod(request, :entity_body))),
+            with :ok <- write(folder, key, :erlang.list_to_binary(mod(request, :entity_body)), nil),
                  do: {200, ""},
                  else: (:exists -> {412, ""})
 

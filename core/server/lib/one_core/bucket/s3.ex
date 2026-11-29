@@ -49,32 +49,37 @@ defmodule OneCore.Bucket.S3 do
   end
 
   @impl true
-  def write(address, key, data) do
-    case request(address, %{write: key}, data) do
+  def write(address, key, data, id) do
+    case request(address, %{write: key, id: id}, data) do
       %{status: 200} -> :ok
-      %{status: 412} = refused -> if made?(refused, address, key, data), do: :ok, else: :exists
+      %{status: 412} = refused -> if resent?(refused), do: :maybe, else: :exists
       refused -> raise refusal(refused)
     end
   end
 
   @impl true
-  def replace(address, key, data, tag) do
-    case request(address, %{replace: key, tag: tag}, data) do
-      %{status: 200} ->
-        :ok
-
-      %{status: status} = refused when status in [404, 412] ->
-        if made?(refused, address, key, data), do: :ok, else: :changed
-
-      refused ->
-        raise refusal(refused)
+  def replace(address, key, data, tag, id) do
+    case request(address, %{replace: key, tag: tag, id: id}, data) do
+      %{status: 200} -> :ok
+      %{status: status} = refused when status in [404, 412] -> if resent?(refused), do: :maybe, else: :changed
+      refused -> raise refusal(refused)
     end
   end
 
   # A write sent again, as one whose connection was closed partway is (`OneCore.Edge.run/1`), is refused if its first
-  # send was made: it was if what's there is what it wrote.
-  defp made?(refused, address, key, data),
-    do: Req.Response.get_private(refused, :resent) == true and match?({:ok, ^data, _tag}, read(address, key))
+  # send was made.
+  defp resent?(refused), do: Req.Response.get_private(refused, :resent) == true
+
+  # The presigner signs a write with its `id`, which the bucket keeps with the blob (`x-amz-meta-one-write`), and says
+  # it with a read (`one-write`).
+  @impl true
+  def writer(address, key) do
+    case send_request(address, %{read: key}) do
+      %{status: 200} = got -> got |> Req.Response.get_header("one-write") |> List.first()
+      %{status: 404} -> nil
+      refused -> raise refusal(refused)
+    end
+  end
 
   @impl true
   def list(address, prefix), do: for({key, _tag} <- list_tagged(address, prefix), do: key)
@@ -231,9 +236,11 @@ defmodule OneCore.Bucket.S3 do
   defp tag(got), do: got |> Req.Response.get_header("etag") |> hd()
 
   # What's raised for an answer that isn't what was asked: `OneCore.Edge.Unreachable` for a bucket or presigner that
-  # failed itself (a 5xx, as R2's `ServiceUnavailable` while it's busy), which `OneCore.Bucket` sends again, and the
+  # failed itself (a 5xx, as R2's `ServiceUnavailable` while it's busy) or a conditional write that met another (S3's
+  # 409, which it says to send again: https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html),
+  # which `OneCore.Bucket` sends again, and the
   # bucket's own word for anything else. An S3 error's body is XML, of which its `Code` says what it was.
-  defp refusal(%{status: status, body: body}) when status >= 500,
+  defp refusal(%{status: status, body: body}) when status >= 500 or status == 409,
     do: %OneCore.Edge.Unreachable{message: "#{answered(status, body)}, so this server couldn't do what was asked. Try again in a moment."}
 
   defp refusal(%{status: status, body: body}), do: %RuntimeError{message: answered(status, body)}

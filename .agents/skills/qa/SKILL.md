@@ -45,9 +45,11 @@ run its checks, and add a scenario for what your change makes possible. Sign-in'
 `ok` or `BROKEN`, with the order of steps that broke a rule; it exits 1 if any did. The client's poll for its code's
 answer (`core/client/src/auth.rs`'s `heard`): `nice -n 10 cargo test -p client --test poll -j 4`, with Stateright.
 Encryption's slots for a person's key: `elixir apps/encryption/server/checks/keys.exs`, which loads only the files it
-runs, over the Elixir explorer's bucket (`tooling/explore/explore.ex`). A scenario is requests that run at
-once, what the world may do (`crashes`, a `clock` request), and a rule that must hold after every order
-(`tooling/explore/explore.ts` says how). The world keeps only the promises in `checks/promises.ts`: one you add needs
+runs, over the Elixir explorer's bucket (`tooling/explore/explore.ex`). The bucket's conditional writes, as a write
+sent again after it may have landed: `elixir core/server/checks/bucket.exs`, about a minute, most of it `Bucket`'s own
+wait between tries. A scenario is requests that run at
+once, what the world may do (`crashes`, `loses`, a `clock` request), and a rule that must hold after every order
+(`tooling/explore/explore.ts` says how). The world keeps only the promises in its `checks/promises.ts` or `promises.exs`: one you add needs
 the link to the doc that makes it.
 
 ## Screens
