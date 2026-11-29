@@ -42,7 +42,10 @@ shrunk sequence is what the commit says.
 Code with a `checks/` folder beside it is checked in every order its steps could run: after any change to that code,
 run its checks, and add a scenario for what your change makes possible. Sign-in's edge (`apps/sign-in/edge`, after
 `bun install` there): `bun tooling/explore/explore.ts apps/sign-in/edge/checks/qr.ts`, under a minute. Each line says
-`ok` or `BROKEN`, with the order of steps that broke a rule; it exits 1 if any did. The client's poll for its code's
+`ok` or `BROKEN`, with the order of steps that broke a rule; it exits 1 if any did. What ran live is checked against what they ran:
+`bun apps/sign-in/edge/checks/replay.ts 24` reads a day of the sign-in edge's requests from Telemetry (each says its
+statements, `one.statements`) and says which requests, and which two that ran at once on a table, the checks never ran
+alike: add a scenario for each that matters. The client's poll for its code's
 answer (`core/client/src/auth.rs`'s `heard`): `nice -n 10 cargo test -p client --test poll -j 4`, with Stateright.
 Encryption's slots for a person's key and which servers open what's encrypted: `elixir
 apps/encryption/server/checks/keys.exs`, about 20 s, which loads only the files it runs, over the Elixir explorer's

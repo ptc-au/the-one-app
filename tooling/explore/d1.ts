@@ -11,6 +11,8 @@ import { actor, step } from "./explore.ts";
 
 const table = (sql: string) => /\b(?:from|into|update)\s+"?(\w+)"?/i.exec(sql)?.[1] ?? "?";
 const verb = (sql: string) => sql.trim().split(/\s+/)[0].toLowerCase();
+/** A statement as a step is named: what it does to which table, `update deviceCode`. */
+export const label = (sql: string) => `${verb(sql)} ${table(sql)}`;
 
 /**
  * A D1 database with every migration in `migrations` applied. A statement on a table in `contended` is a step; the
@@ -34,7 +36,7 @@ export function d1(migrations: string, contended: Iterable<string>) {
   };
   const statement = (sql: string, params: unknown[] = []) => {
     const ran = async () => {
-      if (steps.has(table(sql))) await step(`${verb(sql)} ${table(sql)}`);
+      if (steps.has(table(sql))) await step(label(sql));
       return execute(sql, params);
     };
     return {
@@ -57,7 +59,7 @@ export function d1(migrations: string, contended: Iterable<string>) {
     query: (sql: string) => sqlite.query(sql).all() as Record<string, any>[],
     prepare: (sql: string) => statement(sql),
     batch: async (statements: Statement[]) => {
-      if (statements.some((s) => steps.has(table(s.sql)))) await step(`batch ${statements.map((s) => `${verb(s.sql)} ${table(s.sql)}`).join(", ")}`);
+      if (statements.some((s) => steps.has(table(s.sql)))) await step(`batch ${statements.map((s) => label(s.sql)).join(", ")}`);
       return sqlite.transaction(() => statements.map((s) => execute(s.sql, s.params)))();
     },
     exec: async (sql: string) => (sqlite.exec(sql), { count: 1, duration: 0 }),
