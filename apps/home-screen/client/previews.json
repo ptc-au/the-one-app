@@ -6784,5 +6784,11 @@
         "device": "dev1"
       }
     }
+  },
+  "Set Up Your Passkey, why not Google": {
+    "like": "Vault, set up",
+    "taps": [
+      "Why not keep using Google?"
+    ]
   }
 }

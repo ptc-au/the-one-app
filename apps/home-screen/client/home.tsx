@@ -64,7 +64,7 @@ const steps = [
   { tip: "connect-ai", name: "Connect your AI", Step: ConnectAI, here: () => drawn() >= 6 && !assisted(), again: () => drawn() >= 6 },
   { tip: "shortcut", name: "Open from anywhere", Step: OpenFromAnywhere, here: () => drawn() >= 6 && !!shortcut(), again: () => drawn() >= 6 && !!shortcut() },
   { tip: "own-server", name: "Your own server", Step: OwnServer, here: () => !!computer(device().target) && !device().server, again: () => !!computer(device().target) },
-  { tip: "vault", name: "Vault", Step: (size: StepProps) => <VaultStep kind="set-up" {...size} />, here: () => drawn() >= 6 && vaultNeed() === "set-up", again: () => drawn() >= 6 && vaultNeed() === "set-up" },
+  { tip: "vault", name: "Passkey", Step: (size: StepProps) => <VaultStep kind="set-up" {...size} />, here: () => drawn() >= 6 && vaultNeed() === "set-up", again: () => drawn() >= 6 && vaultNeed() === "set-up" },
   { tip: "vault-unlock", name: "Vault", Step: (size: StepProps) => <VaultStep kind="unlock" {...size} />, here: () => drawn() >= 6 && vaultNeed() === "unlock", again: () => drawn() >= 6 && vaultNeed() !== "set-up" && vaultNeed() !== null },
 ]
 type StepProps = { width: number; height: number; onContinue: () => void; progress?: Element }

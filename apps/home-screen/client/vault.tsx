@@ -1,12 +1,14 @@
-// Set Up Your Vault, or Unlock Your Vault: onboarding's last step. Which one, or neither, is what the Vault says
-// (`vault_security`): Set Up where its person has no key yet; Unlock where this device doesn't hold it, no server opens
+// Set Up Your Passkey, or Unlock Your Vault: onboarding's last step. Which one, or neither, is what the Vault says
+// (`vault_security`): Set Up Your Passkey where its person has no key yet, which says outright that Google was for
+// joining and the passkey is how they get in from now on, and the only thing that opens their Vault (a passkey made on
+// the sign-in page with Add Passkey's link, which goes on to make their key there, for one who joined with Google); Unlock where this device doesn't hold it, no server opens
 // the Vault, or a server of theirs is waiting for its key (`encryption_key`'s `access`), as a computer that's just
 // become their server is; neither once it's ready and nothing waits. Its button is Vault's own (accounts.tsx): this
 // device asks for the key, then the network's sign-in page, in the device's browser, makes it, lets this device hold
 // it and hands it to every server waiting for it, with one passkey. Coming back, the picture shows it done, the lock
 // shut on the Vault or opened off it, and the button goes on. Later goes on without it: Vault in Settings still asks.
 import { createEffect, createMemo, createProjection, createSignal, For, isPending, Loading, onCleanup, refresh, Show } from "solid-js"
-import { Button, call, changed, client, component, defineVars, type Element, Icon, illustration, Image, open as opening, Path, Pressable, safeArea, ScrollView, Sheet, styles, Svg, Text, toast, tokens, View, visible } from "ui"
+import { Button, call, changed, client, component, defineVars, type Element, Icon, illustration, Image, open as opening, Pressable, safeArea, ScrollView, Sheet, styles, Text, toast, tokens, View, visible } from "ui"
 import { Box, circle, Panel, type Part, rect, Shape, Words } from "./art.tsx"
 import { amazon, google, microsoft, stripe } from "./slides.tsx"
 import { network } from "./welcome.tsx"
@@ -95,18 +97,13 @@ const own = defineVars({
   markPhone: 28,
   text: 13.5,
   textLeading: 18.25,
-  perk: 14.5,
-  perkLeading: 19,
   faq: 14,
   faqLeading: 19,
   faqText: 13.5,
   faqTextLeading: 19.5,
-  tick: 18,
-  tickGlyph: 11,
   caption: 12.5,
   captionLeading: 16,
   captionDot: 19,
-  perksGap: 11,
   nudge: 1,
   questionPad: 9,
   glyphRoom: 17,
@@ -124,6 +121,13 @@ const look = styles({
   wide: (width: number) => ({ width, flexDirection: "column", gap: tokens.grid[4] }),
   columns: (height: number) => ({ height, flexDirection: "row", gap: tokens.grid[5] }),
   side: (width: number) => ({ width, flexDirection: "column", justifyContent: "space-between" }),
+  /// Set Up Your Passkey's picture: the ways in, Google greyed as done, as a list on a grey panel.
+  ways: (width: number, height: number) => ({ width, minHeight: height, justifyContent: "center", gap: tokens.grid[2.5], padding: tokens.grid[4], borderRadius: tokens.radius.large, backgroundColor: tokens.colour.quinaryLabel }),
+  way: { flexDirection: "row", alignItems: "center", gap: tokens.grid[3], padding: tokens.grid[3], borderRadius: tokens.radius.medium, backgroundColor: tokens.colour.card },
+  wayDone: { opacity: 0.55 },
+  wayWords: { flexShrink: 1, gap: tokens.grid[0.5] },
+  wayName: { font: tokens.type.headline },
+  wayText: { font: tokens.type.small, color: tokens.colour.secondaryLabel },
   /// Where the picture was, on a computer, its code once Unlock with a QR code is pressed (option 1).
   code: (width: number, height: number) => ({ width, height, alignItems: "center", justifyContent: "center", padding: tokens.grid[6], borderRadius: tokens.radius.large, backgroundColor: tokens.colour.card }),
   brand: (width: number) => ({ width, flexDirection: "column", alignItems: "flex-start", gap: tokens.grid[1], paddingStart: tokens.grid[0.5] }),
@@ -136,15 +140,6 @@ const look = styles({
   text: { fontSize: own.text, lineHeight: own.textLeading, color: tokens.colour.secondaryLabel },
   textPhone: { textAlign: "center" },
   body: { flexDirection: "column", gap: tokens.grid[3] },
-  perks: { flexDirection: "column", gap: own.perksGap },
-  perk: { flexDirection: "row", alignItems: "flex-start", gap: tokens.grid[2.5] },
-  tick: { width: own.tick, height: own.tick, marginTop: own.nudge, flexShrink: 0, borderRadius: tokens.radius.full, alignItems: "center", justifyContent: "center" },
-  yes: { backgroundColor: tokens.colour.greenTint },
-  no: { backgroundColor: tokens.colour.redTint },
-  tickGlyph: { width: own.tickGlyph, height: own.tickGlyph },
-  yesInk: { fill: "none", stroke: tokens.colour.green, strokeWidth: 2 },
-  noInk: { fill: "none", stroke: tokens.colour.red, strokeWidth: 2 },
-  perkText: { flexShrink: 1, fontSize: own.perk, fontWeight: 550, lineHeight: own.perkLeading, color: tokens.colour.label },
   faq: { borderTopWidth: tokens.length.hairline, borderColor: tokens.colour.quinaryLabel, paddingTop: tokens.grid[0.5] },
   question: { flexDirection: "row", alignItems: "center", gap: tokens.grid[2.5], paddingBlock: own.questionPad, cursor: "pointer", color: { default: tokens.colour.secondaryLabel, hover: tokens.colour.label } },
   asked: { color: tokens.colour.label },
@@ -278,9 +273,23 @@ export function VaultStep(props: { kind: VaultStepKind; width: number; height: n
   onCleanup(() => clearInterval(ticking))
 
   const setUp = () => props.kind === "set-up"
+  // What the device keeps a passkey in and asks for it with, said only where that's the system's own: an Apple
+  // device's iCloud Keychain, Windows Hello, Android's Google Password Manager.
+  const [system, setSystem] = createSignal<string>()
+  client().then(({ os, target }) => setSystem(os ?? target), () => {})
+  const saved = () => {
+    const on = system() ?? ""
+    if (/^(ios|iphone)/.test(on)) return { where: "in iCloud Keychain", use: "Face ID" }
+    if (/^mac/.test(on)) return { where: "in iCloud Keychain", use: "Touch ID" }
+    if (/^windows/.test(on)) return { where: "with Windows Hello", use: "Windows Hello" }
+    if (/^android/.test(on)) return { where: "in Google Password Manager", use: "your screen lock" }
+    return { where: "on this device", use: "your passkey" }
+  }
   const subtitle = () =>
     setUp()
-      ? "Store your passwords and accounts privately."
+      ? done()
+        ? `Your passkey is saved ${saved().where}. Use ${saved().use} to sign in from now on.`
+        : `${google() ? "Google got you in. " : ""}Your passkey is how you'll get in from now on, and the only thing that opens your Vault.`
       : `Your Vault holds your saved passwords and accounts. ${google() ? "Google signed you in" : "You signed in"}, but only your passkey can unlock it on this device.`
 
   // Vault's own Unlock with Passkey (accounts.tsx): this device asks for the key, then the sign-in page, in the device's
@@ -292,7 +301,11 @@ export function VaultStep(props: { kind: VaultStepKind; width: number; height: n
     setStarting(true)
     try {
       const { device } = security
-      const [, { link }] = await Promise.all([device ? call("encryption_ask", {}) : undefined, json<{ link: string }>("sign-in_unlock_with_passkey", device ? { device } : {})])
+      // Someone who joined with Google has no passkey yet: Add Passkey's link makes one, and goes on to make their key
+      // and let this device hold it (`unlock` in its link, `apps/sign-in/edge/page/page.tsx`).
+      const passkeys = setUp() ? (await json<{ passkeys: unknown[] }>("sign-in_devices")).passkeys.length : 1
+      const asking = device ? call("encryption_ask", {}) : undefined
+      const [, { link }] = await Promise.all([asking, passkeys ? json<{ link: string }>("sign-in_unlock_with_passkey", device ? { device } : {}) : json<{ link: string }>("sign-in_add_passkey").then(({ link }) => ({ link: `${link}&unlock=${device ?? ""}` }))])
       setAsked(true)
       await opening(link)
     } catch (error) {
@@ -323,45 +336,42 @@ export function VaultStep(props: { kind: VaultStepKind; width: number; height: n
       <View style={look.named}>
         <Image src={network().light} srcDark={network().dark} alt="" style={brand.phone ? look.logoPhone : look.logo} />
         <Text role="heading" aria-level={1} style={brand.phone ? look.titlePhone : look.title}>
-          {setUp() ? "Set Up Your Vault" : "Unlock Your Vault"}
+          {setUp() ? (done() ? "You're All Set" : "Set Up Your Passkey") : "Unlock Your Vault"}
         </Text>
       </View>
       <Text style={[look.text, brand.phone && look.textPhone]}>{subtitle()}</Text>
     </View>
   )
 
-  const Perk = (perk: { yes?: boolean; children: string }) => (
-    <View style={look.perk}>
-      <View style={[look.tick, perk.yes ? look.yes : look.no]}>
-        <Svg viewBox="0 0 12 12" aria-hidden="true" style={look.tickGlyph}>
-          <Path d={perk.yes ? "M2.2 6.3 4.8 9 9.8 3.2" : "M3 3l6 6M9 3 3 9"} style={perk.yes ? look.yesInk : look.noInk} />
-        </Svg>
-      </View>
-      <Text style={look.perkText}>{perk.children}</Text>
-    </View>
-  )
-
   const Body = () => (
     <View style={look.body}>
-      <Show when={setUp()}>
-        <View style={look.perks}>
-          <Perk yes>Apps and AI can use your logins</Perk>
-          <Perk yes>You approve each access</Perk>
-          <Perk>They can’t see your passwords</Perk>
-          <Perk>The server can’t read your Vault</Perk>
+      <Show when={!(setUp() && done())}>
+        <View style={look.faq}>
+          <Pressable role="button" aria-expanded={open() ? "true" : "false"} onPress={() => setOpen(!open())} style={[look.question, open() && look.asked]}>
+            <View style={[look.caret, open() && look.caretOpen]}>
+              <Icon name="caret-down" />
+            </View>
+            <Text style={look.questionText}>{setUp() ? "Why not keep using Google?" : "Why not just Sign in with Google?"}</Text>
+          </Pressable>
+          <Show when={open()}>
+            <Text style={look.answer}>
+              {setUp()
+                ? "Google proved you're one of us as you joined. From now on your passkey signs you in, with no password, and it alone opens your Vault: not even Google or the server can read what's inside."
+                : "Google only signs you in. A passkey locks your Vault with a key on your device, so not even Google or the server can read what’s inside."}
+            </Text>
+          </Show>
         </View>
       </Show>
-      <View style={look.faq}>
-        <Pressable role="button" aria-expanded={open() ? "true" : "false"} onPress={() => setOpen(!open())} style={[look.question, open() && look.asked]}>
-          <View style={[look.caret, open() && look.caretOpen]}>
-            <Icon name="caret-down" />
+      <Show when={setUp() && done()}>
+        <View style={look.tip}>
+          <View style={look.tipMark}>
+            <Icon name="qr-code" />
           </View>
-          <Text style={look.questionText}>Why not just Sign in with Google?</Text>
-        </Pressable>
-        <Show when={open()}>
-          <Text style={look.answer}>Google only signs you in. A passkey locks your Vault with a key on your device, so not even Google or the server can read what’s inside.</Text>
-        </Show>
-      </View>
+          <Text style={look.tipText}>
+            On a new device? Choose <Text style={look.tipWords}>Sign in with a QR code</Text> and scan it with your phone.
+          </Text>
+        </View>
+      </Show>
       <Show when={!setUp()}>
         <View style={look.tip}>
           <View style={look.tipMark}>
@@ -415,7 +425,28 @@ export function VaultStep(props: { kind: VaultStepKind; width: number; height: n
 
   // The picture: the Vault, what the server sees of it and the lock beside it, shut as it's set up; or the Vault
   // smudged under its lock, which opens off it as it's unlocked. Its caption says which.
+  // Set Up Your Passkey's picture: Google greyed as done, then the passkey, then the phone that signs in anywhere else.
+  const Way = (way: { icon: "check-circle" | "user" | "qr-code"; name: string; text: string; done?: boolean }) => (
+    <View style={[look.way, way.done && look.wayDone]}>
+      <Icon name={way.icon} />
+      <View style={look.wayWords}>
+        <Text style={look.wayName}>{way.name}</Text>
+        <Text style={look.wayText}>{way.text}</Text>
+      </View>
+    </View>
+  )
+  const Ways = (size: { width: number; height: number }) => (
+    <View style={look.ways(size.width, size.height)}>
+      <Show when={google()}>
+        <Way icon="check-circle" name="Google" text="Proved who you are, as you joined. Done." done />
+      </Show>
+      <Way icon="user" name="Your passkey" text="Signs you in and opens your Vault, from now on." />
+      <Way icon="qr-code" name="Your phone" text="Scans a code to sign in anywhere else." />
+    </View>
+  )
+
   const Picture = (size: { width: number; height: number }) => {
+    if (setUp()) return <Ways width={size.width} height={size.height} />
     const caption = () => (setUp() ? (done() ? "Your Vault is protected" : "Encrypted to your passkey") : done() ? `Unlocked on ${where()}` : `Locked on ${where()}`)
     return (
       <Panel

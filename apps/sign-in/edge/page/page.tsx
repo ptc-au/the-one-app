@@ -92,7 +92,7 @@ const refused = params.get("error_description") ?? params.get("error") ?? undefi
 /// signing in.
 type Flow =
   | { flow: "join"; invite: string }
-  | { flow: "addPasskey"; another: string; replaces?: string }
+  | { flow: "addPasskey"; another: string; replaces?: string; unlock?: string }
   | { flow: "assistant"; request: string; client: string }
   | { flow: "device"; code: string }
   | { flow: "deviceInApp"; code: string }
@@ -109,7 +109,7 @@ const flow: Flow = params.has("client_id")
   : opened.has("invite")
     ? { flow: "join", invite: opened.get("invite")! }
     : opened.has("passkey")
-      ? { flow: "addPasskey", another: opened.get("passkey")!, replaces: opened.get("replaces") || undefined }
+      ? { flow: "addPasskey", another: opened.get("passkey")!, replaces: opened.get("replaces") || undefined, unlock: opened.has("unlock") ? opened.get("unlock")! : undefined }
       : opened.has("unlock")
       ? { flow: "unlock", device: opened.get("unlock") || undefined, scope: opened.get("scope") || undefined }
       : opened.has("phone")
@@ -508,6 +508,14 @@ async function another() {
   location.replace(link)
 }
 
+/// Once a passkey is made: for someone setting up their first (onboarding's Set Up Your Passkey, `unlock` in its link,
+/// the device that asked), their key is made with it and handed to that device and their servers, as Unlock with
+/// Passkey does; otherwise, where it's let unlock the key.
+async function afterAdding() {
+  if (flow.flow !== "addPasskey" || flow.unlock === undefined) return created()
+  await unlock(flow.unlock || undefined, undefined).catch((error: Error) => void setStage({ stage: "failed", why: error.message }))
+}
+
 /// The passkey question, and what answering it lets in. Someone joining makes their passkey, and is signed in
 /// with it. Whoever was signed in here before no longer is.
 async function signIn() {
@@ -519,7 +527,7 @@ async function signIn() {
     if ((error as { code?: string } | null)?.code === "ERROR_AUTHENTICATOR_PREVIOUSLY_REGISTERED") throw new Error("This device has a passkey of yours already. Open the link on another one.")
     if (error) throw await plainly("make", error)
     await made(result as Answered, true)
-    if (stage().stage !== "confirm") await created()
+    if (stage().stage !== "confirm") await afterAdding()
     return
   }
   if (flow.flow === "join") {
@@ -686,11 +694,18 @@ function shows(): Shows {
       }
     case "addPasskey": {
       // Made to replace one that can't unlock, which goes once a device that holds their key allows this one.
-      const heading = flow.replaces ? "Replace Your Passkey" : "Add a passkey"
+      const heading = flow.unlock !== undefined ? "Set Up Your Passkey" : flow.replaces ? "Replace Your Passkey" : "Add a passkey"
       switch (now.stage) {
+        // Setting up the first: its key is made and handed over, as Unlock with Passkey does.
+        case "unlocking":
+          return { heading, status: now.doing }
+        case "unlocked":
+          return { mark: <DoneMark />, heading: "You're All Set", done: `Your passkey signs you in and opens your Vault. Go back to ${app()}.` }
+        case "failed":
+          return { heading, problem: now.why, button: "Try Again", onSignIn: afterAdding }
         // One more tap, for its PRF output, which a browser gives only right after one.
         case "confirm":
-          return { heading, note: "Use your new passkey once, so it can unlock your key on a new device.", button: "Use Passkey", onSignIn: () => withPasskey().then(created) }
+          return { heading, note: "Use your new passkey once, so it can unlock your key on a new device.", button: "Use Passkey", onSignIn: () => withPasskey().then(afterAdding) }
         case "created":
           if (!shownCode) return { heading, done: "Your passkey is created, and you can sign in with it, but it can't unlock your key on a new device. Passkeys saved in iCloud Keychain or Google Password Manager can." }
           if (now.by) return { heading, done: `Your passkey is created. Go back to ${app()} on ${now.by}: it lets your passkey unlock your key.` }
