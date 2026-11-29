@@ -153,7 +153,7 @@ export const BELIEVED = 60;
 const UNUSED = 30 * 24 * 60 * 60;
 /** How long the code a signed-in device shows for another to scan lasts, in minutes. */
 const PHONE_CODE = 2;
-/** How long a new device's code lasts, as Better Auth's device authorization has it, in milliseconds. */
+/** How long a new device's code lasts, in milliseconds, which Better Auth's device authorization is told. */
 const DEVICE_CODE_LASTS = 30 * 60 * 1000;
 /**
  * How long a browser that was let in may ask again for the session it was given, in milliseconds: an answer lost on
@@ -952,7 +952,7 @@ export function options(origin: string, secret: string, database: BetterAuthOpti
       // A new device shows a code, and its link carries it. Its person opens that where they sign in, and says
       // whether the code they're shown matches. The metadata names where it asks (RFC 8628).
       // A device's `client_id` is its key, which it signed what it asked with (`onRequest` in `devices`).
-      oauthDeviceAuthorization({ verificationUri: SIGN_IN, validateClient: async () => true }),
+      oauthDeviceAuthorization({ verificationUri: SIGN_IN, validateClient: async () => true, expiresIn: `${DEVICE_CODE_LASTS / 1000}s` }),
       devices(),
     ],
   } satisfies BetterAuthOptions;
