@@ -187,20 +187,28 @@ async function respond(view, method, params) {
     const text = await invoke("scanCode")
     return text ? { text } : {}
   }
-  // A page of an app that scans documents (`scanDocuments`), which no DOM has a scanner for: a photo from the device's
-  // camera as `<input capture>` takes it, and where it has none, the picker of images, as a computer's browser shows.
-  if (method === "one/scan") {
-    const photo = await new Promise((resolve) => {
-      const input = Object.assign(document.createElement("input"), { type: "file", accept: "image/*", capture: "environment" })
-      input.onchange = () => resolve(input.files?.[0])
-      input.oncancel = () => resolve(undefined)
+  // A page's picker of files (`pickFiles`), or of a document's scan (`scanDocuments`), which no DOM has a scanner for: a
+  // photo from the device's camera as `<input capture>` takes it, and where it has none, the picker of images, as a
+  // computer's browser shows. Each file comes as base64, the only way one crosses the renderer's JSON channel.
+  if (method === "one/files" || method === "one/scan") {
+    const scan = method === "one/scan"
+    const chosen = await new Promise((resolve) => {
+      const input = Object.assign(document.createElement("input"), { type: "file", accept: scan ? "image/*" : (params.accept ?? []).join(","), multiple: !scan && params.multiple === true })
+      if (scan) input.capture = "environment"
+      input.onchange = () => resolve([...(input.files ?? [])])
+      input.oncancel = () => resolve([])
       input.click()
     })
-    if (!photo) return { files: [] }
-    const bytes = new Uint8Array(await photo.arrayBuffer())
-    let binary = ""
-    for (let at = 0; at < bytes.length; at += 0x8000) binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000))
-    return { files: [{ name: photo.name, body: btoa(binary) }] }
+    return {
+      files: await Promise.all(
+        chosen.map(async (file) => {
+          const bytes = new Uint8Array(await file.arrayBuffer())
+          let binary = ""
+          for (let at = 0; at < bytes.length; at += 0x8000) binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000))
+          return { name: file.name, body: btoa(binary) }
+        }),
+      ),
+    }
   }
   // What an app is told of its client, and the few things one changes of it.
   if (method === "one/client") {
