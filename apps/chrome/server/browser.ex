@@ -357,7 +357,7 @@ defmodule Chrome.Browser do
 
   # What an earlier test left (the server stopped partway through it) is removed first.
   defp started_once(service, ready, version, file) do
-    remove(folder(service, "self-test"))
+    File.rm_rf(folder(service, "self-test"))
 
     why =
       try do
@@ -367,7 +367,7 @@ defmodule Chrome.Browser do
         e -> e |> Exception.message() |> String.trim() |> String.slice(0, 400)
       end
 
-    remove(folder(service, "self-test"))
+    File.rm_rf(folder(service, "self-test"))
     File.rm(Path.join([OneCore.Service.folder(service), "used", "self-test"]))
     File.write!(file, version <> "\n" <> why)
     why
@@ -530,7 +530,7 @@ defmodule Chrome.Browser do
 
   def handle_call({:close, session}, _from, state) do
     with %{} = b <- state.browsers[session], do: stop(b, nil)
-    remove(folder(self(), session))
+    File.rm_rf(folder(self(), session))
     {:reply, :ok, %{state | browsers: Map.delete(state.browsers, session)}}
   end
 
@@ -860,18 +860,6 @@ defmodule Chrome.Browser do
     end
   end
 
-  # Removes a folder, as `File.rm_rf/1` does, but where a file is still open, tries again for a few seconds: Windows keeps an
-  # ended program's files open a moment after the program has ended, and its wall with it (a job says it's empty before the
-  # last of its processes has let go), so a profile folder removed at once is left half there.
-  defp remove(folder, tries \\ 50) do
-    File.rm_rf(folder)
-
-    if File.exists?(folder) and tries > 0 do
-      Process.sleep(100)
-      remove(folder, tries - 1)
-    end
-  end
-
   # Stops a browser: Chrome and its wall, the MCP server, the gate and the DevTools address, and the sockets folder.
   defp stop(b, status) do
     # The MCP server isn't walled, so it's ended here; Chrome's wall ends it and everything it started.
@@ -881,7 +869,7 @@ defmodule Chrome.Browser do
         port
       end
 
-    # Each ends once everything it started has (Windows keeps a file open until then, so a folder removed sooner is left half there).
+    # Each ends once everything it started has, and so has let go of its files.
     for port <- stopped do
       receive do
         {^port, {:exit_status, _}} -> :ok
