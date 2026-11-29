@@ -181,7 +181,7 @@ defmodule Chrome.Browser do
 
   @doc "Makes an HTTP request to the browser's MCP server, and gives the response: `status`, `headers` and `body`."
   def request(service, session, headers, body) do
-    %{mcp: port} = GenServer.call(service, {:use, session}) || raise "#{session} isn't running"
+    %{mcp_port: port} = GenServer.call(service, {:use, session}) || raise "#{session} isn't running"
 
     response =
       Req.post!("http://127.0.0.1:#{port}/mcp", headers: headers, body: body, retry: false, decode_body: false, receive_timeout: 120_000)
@@ -430,7 +430,7 @@ defmodule Chrome.Browser do
 
   # A browser's Chrome ending ends the browser; what it said last is kept for the call that finds it gone.
   def handle_info({port, {:exit_status, status}}, state) do
-    case Enum.find(state.browsers, fn {_, b} -> port in [b.wall, b.mcp_port] end) do
+    case Enum.find(state.browsers, fn {_, b} -> port in [b.wall, b.mcp] end) do
       {session, b} ->
         Logger.warning("#{if port == b.wall, do: "Chrome", else: "The MCP server"} of #{session} ended with status #{status}#{if b.frozen, do: " while frozen"}")
         for from <- b.waiters, do: GenServer.reply(from, :ok)
@@ -595,10 +595,10 @@ defmodule Chrome.Browser do
 
   defp thawed(b), do: b
 
-  defp alive(%{wall: wall, mcp_port: mcp}), do: is_port(wall) and is_port(mcp) and Port.info(wall) != nil and Port.info(mcp) != nil
+  defp alive(%{wall: wall, mcp: mcp}), do: is_port(wall) and is_port(mcp) and Port.info(wall) != nil and Port.info(mcp) != nil
   defp alive(nil), do: false
 
-  defp running(b), do: %{"cdp" => b.cdp, "mcp" => b.mcp}
+  defp running(b), do: %{"cdp" => b.cdp, "mcp" => b.mcp_port}
   defp used(session), do: OneCore.Service.touch(self(), session)
 
   # --- a browser
@@ -670,7 +670,7 @@ defmodule Chrome.Browser do
     File.mkdir_p!(output)
     {mcp_port, mcp} = mcp(node, cli, cdp, output, home)
     OneCore.Service.touch(service, session)
-    %{wall: wall, run: run, gate: gate, bridge: bridge, cdp: cdp, mcp: mcp_port, mcp_port: mcp, folder: folder, said: said, version: major, waiters: [], frozen: false}
+    %{wall: wall, run: run, gate: gate, bridge: bridge, cdp: cdp, mcp: mcp, mcp_port: mcp_port, folder: folder, said: said, version: major, waiters: [], frozen: false}
   end
 
   # Windows' preload for Chrome's crash handler (`Sandbox.hook/0`): the relay loads it into Chrome before it runs.
@@ -836,8 +836,7 @@ defmodule Chrome.Browser do
       Port.open({:spawn_executable, node}, [
         :binary, :exit_status, :stderr_to_stdout,
         args: [cli, "--port", "#{port}", "--host", "127.0.0.1", "--cdp-endpoint", "http://127.0.0.1:#{cdp}", "--shared-browser-context", "--output-dir", output],
-        env: [{~c"HOME", String.to_charlist(home)}],
-        cd: String.to_charlist(output)
+        env: [{~c"HOME", String.to_charlist(home)}]
       ])
 
     waited!(port, process)
@@ -863,9 +862,14 @@ defmodule Chrome.Browser do
 
   # Stops a browser: Chrome and its wall, the MCP server, the gate and the DevTools address, and the sockets folder.
   defp stop(b, status) do
-    stopped = for port <- [b.wall, b.mcp_port], is_port(port), Port.info(port) != nil, do: (sandbox(& &1.stop(port)); port)
+    # The MCP server isn't walled, so it's ended here; Chrome's wall ends it and everything it started.
+    stopped =
+      for port <- [b.wall, b.mcp], is_port(port), Port.info(port) != nil do
+        if port == b.wall, do: sandbox(& &1.stop(port)), else: kill(port)
+        port
+      end
 
-    # Its wall ends once everything it started has (Windows keeps a file open until then, so a profile folder removed sooner is left half there).
+    # Each ends once everything it started has (Windows keeps a file open until then, so a folder removed sooner is left half there).
     for port <- stopped do
       receive do
         {^port, {:exit_status, _}} -> :ok
@@ -876,7 +880,17 @@ defmodule Chrome.Browser do
 
     for pid <- [b.gate, b.bridge], do: Process.exit(pid, :kill)
     File.rm_rf(b.run)
-    %{b | wall: status, mcp_port: nil}
+    %{b | wall: status, mcp: nil}
+  end
+
+  # Ends a program this process started, as a port, with everything it started.
+  defp kill(port) do
+    with {:os_pid, pid} <- Port.info(port, :os_pid) do
+      case platform() do
+        :windows -> Command.run(["taskkill", "/T", "/F", "/PID", to_string(pid)], 10)
+        _ -> Command.run(["kill", "-KILL", to_string(pid)], 10)
+      end
+    end
   end
 
   # Whether a program in the wall can make namespaces of its own, as Chrome's sandbox does to wall in its renderers.
