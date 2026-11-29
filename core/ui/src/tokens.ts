@@ -343,6 +343,8 @@ export const tokens = {
     /** A centred screen's parts, as sign-in's, at their widest; and a network's mark over its name there. */
     narrow: length(px(352)),
     mark: length(px(88)),
+    /** A QR code a phone's camera reads from across a desk, with its tile (`QrCode`). */
+    qrCode: length(px(168)),
     /** A split's list beside what it opens: its widest and its narrowest. */
     column: length(rem(24)),
     columnMin: length(rem(18)),

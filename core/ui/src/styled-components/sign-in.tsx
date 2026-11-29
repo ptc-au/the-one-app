@@ -41,6 +41,10 @@ const look = styles({
   // `stop` first, then the button, side by side.
   beside: { flexDirection: "row-reverse" },
   half: { flexGrow: 1 },
+  // A computer's code beside its buttons, as Discord's and Steam's sign-in pages have it, a line between.
+  split: { flexDirection: "row", alignItems: "center", gap: tokens.grid[8] },
+  side: { width: tokens.length.narrow, alignItems: "stretch", justifyContent: "center", gap: tokens.grid[6] },
+  line: { alignSelf: "stretch", width: tokens.length.hairline, backgroundColor: tokens.colour.quinaryLabel },
 })
 
 /// A code's groups, two to a line at most: a code read off one screen and typed or checked on another breaks between
@@ -61,10 +65,15 @@ const inPairs = (code: string) =>
 /// spinner and one line where the buttons go; with `quiet` the button is one of two ways on while it's under way, an
 /// outline, under the status, and not the one to press. With `beside`, `stop` goes beside the button, before it, as a
 /// consent page's Cancel and Allow do. Return in a field it asks does what the button does. What else
-/// it asks, such as a `Field` for their name, goes in it, above the button.
+/// it asks, such as a `Field` for their name, goes in it, above the button. `aside`, on a screen wide enough, is
+/// another way in beside the buttons, a line between (a computer's QR code); `more` is one quiet button under it
+/// all, which `onMore` does (a phone's "Sign in with a QR code").
 export function SignIn(props: {
   mark?: string | JSX.Element
   markDark?: string
+  aside?: JSX.Element
+  more?: JSX.Element
+  onMore?: () => unknown
   heading?: JSX.Element
   button?: JSX.Element
   quiet?: boolean
@@ -116,6 +125,27 @@ export function SignIn(props: {
       <Text role="heading" aria-level={1} style={look.heading}>
         {props.heading}
       </Text>
+      <Show when={props.aside && !props.done} fallback={<Answers />}>
+        <View style={look.split}>
+          <View style={look.side}>
+            <Answers />
+          </View>
+          <View aria-hidden="true" style={look.line} />
+          <View style={look.side}>{props.aside}</View>
+        </View>
+      </Show>
+      <Show when={props.more && !props.done && !props.status}>
+        <Button variant="ghost" onPress={() => props.onMore?.()}>
+          <Icon name="qr-code" along />
+          {props.more}
+        </Button>
+      </Show>
+    </View>
+  )
+
+  /** What it says and asks, and its buttons, or the one line that's left once they've answered. */
+  function Answers() {
+    return (
       <Show
         when={!props.done}
         fallback={
@@ -175,6 +205,6 @@ export function SignIn(props: {
           </View>
         </Show>
       </Show>
-    </View>
-  )
+    )
+  }
 }

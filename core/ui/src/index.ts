@@ -69,6 +69,7 @@ export { Empty, Errored, Problem, Status, Steps } from "./styled-components/stat
 export { DropZone } from "./styled-components/drop-zone.tsx"
 export { Alert, confirm, PresentationContext, Sheet } from "./styled-components/sheet.tsx"
 export { SignIn } from "./styled-components/sign-in.tsx"
+export { QrCode } from "./styled-components/qr-code.tsx"
 export { ServiceSignIn } from "./styled-components/service-sign-in.tsx"
 export { OwnDevice } from "./styled-components/own-device.tsx"
 export { toast } from "./styled-components/toast.tsx"

@@ -762,5 +762,75 @@
       },
       "Cancel Invitation"
     ]
+  },
+  "Add a Device": {
+    "like": "Devices",
+    "taps": [
+      "Add a Device"
+    ]
+  },
+  "Add a Device, the code shown": {
+    "like": "Devices",
+    "taps": [
+      "Add a Device",
+      "Show Code"
+    ],
+    "answers": {
+      "sign-in_phone_code": {
+        "link": "https://network.example.com/sign-in/#phone=4f1c2a9be07d6d33a1c0f2e8b5a9d4c7e1f0a2b3c4d5e6f7",
+        "expires_in": 120
+      }
+    }
+  },
+  "Add a Device, on a phone": {
+    "like": "Devices",
+    "touch": true,
+    "size": [
+      390,
+      844
+    ],
+    "taps": [
+      "Add a Device",
+      "Show Code"
+    ],
+    "answers": {
+      "sign-in_phone_code": {
+        "link": "https://network.example.com/sign-in/#phone=4f1c2a9be07d6d33a1c0f2e8b5a9d4c7e1f0a2b3c4d5e6f7",
+        "expires_in": 120
+      }
+    }
+  },
+  "Let In": {
+    "like": "Devices",
+    "page": "components/devices.html#devices&let_in=8MQJSNU3",
+    "answers": {
+      "sign-in_scanned": {
+        "code": "8MQJSNU3",
+        "name": "Chrome on Windows",
+        "kind": "browser",
+        "key": null,
+        "where": "Brisbane, Queensland",
+        "asked": "2025-12-31T23:59:30Z"
+      }
+    }
+  },
+  "Let In, on a phone": {
+    "like": "Let In",
+    "touch": true,
+    "size": [
+      390,
+      844
+    ]
+  },
+  "Let In, a code that expired": {
+    "like": "Let In",
+    "answers": {
+      "sign-in_scanned": {
+        "$error": "This code has expired. Show a new one on the other device, then scan again."
+      }
+    },
+    "errors": [
+      "This code has expired"
+    ]
   }
 }

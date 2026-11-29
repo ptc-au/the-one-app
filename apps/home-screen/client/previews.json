@@ -6662,7 +6662,10 @@
         "runtimeVersion": 6
       }
     },
-    "wait": 0
+    "wait": 0,
+    "uses": [
+      "sign-in"
+    ]
   },
   "Get the App, Show Code": {
     "like": "Get the App, on a Mac",
@@ -6673,34 +6676,8 @@
       }
     ]
   },
-  "Get the App, phone signed in": {
-    "like": "Get the App, on a Mac",
-    "answers": {
-      "sign-in_devices": {
-        "devices": [
-          {
-            "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "kind": "browser",
-            "name": "Chrome on macOS",
-            "added": "2026-11-28T09:00:00.000Z",
-            "last_seen": "2026-11-28T09:30:00.000Z",
-            "from": null
-          },
-          {
-            "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-            "kind": "browser",
-            "name": "Safari on iOS",
-            "added": "2026-11-28T09:30:00.000Z",
-            "last_seen": "2026-11-28T09:30:00.000Z",
-            "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-          }
-        ],
-        "passkeys": []
-      }
-    }
-  },
   "Get the App, a device wants in": {
-    "like": "Get the App, phone signed in",
+    "like": "Get the App, on a Mac",
     "answers": {
       "sign-in_waiting": {
         "waiting": [
@@ -6729,7 +6706,7 @@
     }
   },
   "Get the App, narrow window": {
-    "like": "Get the App, phone signed in",
+    "like": "Get the App, on a Mac",
     "size": [
       420,
       800

@@ -385,7 +385,7 @@ export type IconName =
   | "sparkle" | "camera" | "image" | "scan" | "file-pdf" | "file-arrow-up" | "receipt" | "folder" | "folder-open" | "envelope-simple" | "paper-plane-tilt" | "clock-counter-clockwise" | "user" | "bank" | "credit-card" | "arrow-square-out" | "link" | "upload-simple" | "info" | "arrows-merge" | "arrows-split" | "file-zip" | "list-checks" | "hourglass" | "currency-dollar" | "files"
   | "arrow-counter-clockwise" | "arrow-down" | "arrow-elbow-down-left" | "arrow-up" | "calendar-blank" | "caret-down" | "caret-left" | "caret-right" | "caret-up-down" | "check" | "check-circle" | "check-circle-fill" | "copy" | "corners-in"
   | "corners-out" | "device-mobile" | "devices" | "dots-three" | "dots-three-circle" | "download-simple" | "file" | "flag" | "flag-fill" | "gear-six" | "globe" | "hard-drives" | "list" | "magnifying-glass" | "minus" | "minus-circle"
-  | "paperclip" | "pencil-simple" | "plus" | "plus-circle" | "question" | "robot" | "squares-four" | "terminal-window" | "trash" | "video-camera" | "warning-circle" | "x"
+  | "eye" | "qr-code" | "paperclip" | "pencil-simple" | "plus" | "plus-circle" | "question" | "robot" | "squares-four" | "terminal-window" | "trash" | "video-camera" | "warning-circle" | "x"
 export declare function Icon(props: { name: IconName; along?: boolean; large?: boolean }): Element
 export declare function Spinner(props: { delay?: boolean }): Element
 
@@ -428,6 +428,10 @@ export declare function Stepper(props: { steps: Element[]; at: number; dots?: bo
 /** The one screen someone signs in on: whose it is, a heading, what they compare or are warned of, and one button. */
 export declare function SignIn(props: {
   mark?: string | Element
+  markDark?: string
+  aside?: Element
+  more?: Element
+  onMore?: () => unknown
   heading?: Element
   button?: Element
   quiet?: boolean
@@ -443,6 +447,9 @@ export declare function SignIn(props: {
   status?: Element
   children?: Element
 }): Element
+
+/** A code a phone's camera reads (a QR code), as a link, hidden behind Show Code while `covered`, and `scanned` over it once read. */
+export declare function QrCode(props: { link?: string; label: string; covered?: boolean; onShow?: () => void; scanned?: Element }): Element
 
 export declare function Field(props: { label?: Element; hint?: Element; error?: string; disabled?: boolean; children?: Element }): Element
 /** An `Input`'s props: a text input's, in a field's box, with styles of its own over it. */

@@ -366,7 +366,7 @@ defmodule SignIn do
                   command: %{type: ["string", "null"], description: "The command a person types to run the program that was let in, if it's run from a terminal (`ptc`): a CLI, not the app"},
                   target: %{type: "string", description: "The kind of machine an app that has connected runs on, as `builds` names them (`macos-aarch64`, `windows-x86_64`, `ios-aarch64`)"},
                   added: %{type: "string", description: "When, ISO 8601"},
-                  from: %{type: ["string", "null"], description: "For a browser a phone's code signed in, the id of the browser that showed it (`phone_code`)"},
+                  from: %{type: ["string", "null"], description: "For a browser a code signed in, the id of the device that let it in, an app's key or a browser's id, as listed here (`phone_code`, `scanned`)"},
                   connected: %{type: "boolean", description: "Whether an app is connected now"},
                   last_seen: %{type: "string", description: "When an app that isn't connected was last, or a browser was last used, ISO 8601"}
                 },
@@ -546,6 +546,41 @@ defmodule SignIn do
         }
       },
       %{
+        name: "scanned",
+        description:
+          "Says what a new device is, by the code it shows, which a device of yours scanned (a link with `let_in`): what it " <>
+            "calls itself, whether it's a browser or an app, roughly where it asked from and when, which your person checks " <>
+            "before Let In (`approve`) or Not Me (`deny`). It's yours to answer from then on, and its screen says it was scanned. " <>
+            "Not from a browser a code signed in, which lets nothing in",
+        inputs: %{
+          type: "object",
+          properties: %{code: %{type: "string", description: "The code the device shows, as WDJB-MJHT"}},
+          required: ["code"]
+        },
+        outputs: %{
+          type: "object",
+          properties: %{
+            code: %{type: "string"},
+            name: %{type: "string", description: "What it calls itself: Chrome on Windows, Andre's iPhone"},
+            kind: %{type: "string", enum: ["browser", "app"], description: "A browser is signed in; an app is one of your devices, which can hold your key"},
+            key: %{type: ["string", "null"], description: "An app's key, as its code was asked for with it"},
+            where: %{type: ["string", "null"], description: "Roughly where it asked from: Brisbane, Queensland"},
+            asked: %{type: "string", description: "When it asked, as an ISO 8601 time"}
+          },
+          required: ["code", "name", "kind", "key", "where", "asked"]
+        }
+      },
+      %{
+        name: "deny",
+        description: "Not Me: says no to a new device whose code your person scanned and didn't ask for. Its screen says it wasn't let in",
+        inputs: %{
+          type: "object",
+          properties: %{code: %{type: "string", description: "The code the device shows, as WDJB-MJHT"}},
+          required: ["code"]
+        },
+        outputs: %{type: "object", properties: %{denied: %{type: "string", description: "The device's name"}}, required: ["denied"]}
+      },
+      %{
         name: "browser",
         description:
           "Signs a browser in as you with no passkey, on a network being built: a new session's cookies, as " <>
@@ -560,9 +595,10 @@ defmodule SignIn do
       %{
         name: "phone_code",
         description:
-          "Makes a link for a phone's browser that signs it in as you with no passkey, as a QR code shows it: good once and for two minutes, " <>
-            "and only from a browser you're signed in on. The phone is then one of your browsers in `devices` (`from` says which browser's code " <>
-            "signed it in), signed out with `remove_device`. It reaches what you do, but approves nothing, and holds no passkey, so the Vault stays locked on it",
+          "Makes a link that signs another device's browser in as you with no passkey, as a QR code shows it (Add a Device): good once and for two " <>
+            "minutes, and only from a device of yours, an app or a browser you signed in with a passkey or Google. That browser is then one of yours in " <>
+            "`devices` (`from` says which device's code signed it in), signed out with `remove_device`. It reaches what you do, but lets no other device " <>
+            "in, and holds no key, so the Vault stays locked on it",
         inputs: none,
         outputs: %{
           type: "object",
@@ -948,16 +984,28 @@ defmodule SignIn do
   end
 
   def call("approve", %{"code" => code}, call) do
-    %{"approved" => name} = ask(%{ask: "approve", who: person(call), code: code})
+    %{"approved" => name} = ask(%{ask: "approve", who: person(call), code: code, device: device(call)["id"]})
     %{approved: name}
+  end
+
+  def call("scanned", %{"code" => code}, call) do
+    case device(call) do
+      %{"id" => device} -> Map.take(ask(%{ask: "scanned", who: person(call), code: code, device: device}), ~w(code name kind key where asked))
+      _ -> raise "A code is scanned by a device of yours: an app, or a browser you signed in with a passkey or Google."
+    end
+  end
+
+  def call("deny", %{"code" => code}, call) do
+    %{"denied" => name} = ask(%{ask: "deny", who: person(call), code: code})
+    %{denied: name}
   end
 
   def call("browser", _inputs, call), do: ask(%{ask: "browser", who: person(call)})
 
   def call("phone_code", _inputs, call) do
     case device(call) do
-      %{"kind" => "browser", "id" => session} -> Map.take(ask(%{ask: "phone_code", who: person(call), device: session}), ["link", "expires_in"])
-      _ -> raise "A code for a phone is shown by a browser you're signed in on."
+      %{"kind" => kind, "id" => device} when kind in ["app", "browser"] -> Map.take(ask(%{ask: "phone_code", who: person(call), device: device}), ["link", "expires_in"])
+      _ -> raise "A code that signs another device in is shown by a device of yours: an app, or a browser you're signed in on."
     end
   end
 
@@ -1187,7 +1235,7 @@ defmodule SignIn do
   # What's asked that changes something once isn't sent again if its connection is closed partway
   # (`OneCore.Edge.send!/1`): a code approved twice is refused the second time, a device or passkey removed twice
   # isn't there to remove, and an invitation or a passkey's link asked for twice is made twice.
-  @once ~w(approve remove_device remove_passkey remove_person invite owner passkey phone_code)
+  @once ~w(approve deny remove_device remove_passkey remove_person invite owner passkey phone_code)
 
   defp ask(what) do
     # A network being built acts as whoever a client says, who joined nowhere, so the edge makes them as it's asked.

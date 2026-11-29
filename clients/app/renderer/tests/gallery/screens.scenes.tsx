@@ -1,6 +1,6 @@
-import { Button, Empty, History, Input, List, ListStyle, Menu, Row, type Scenes, Screen, Section, SignIn, Split, styles, Text, View } from "ui"
+import { Button, Empty, History, Input, List, ListStyle, Menu, QrCode, Row, type Scenes, Screen, Section, SignIn, Split, styles, Text, View } from "ui"
 
-const look = styles({ window: { height: 720 }, narrow: { height: 475 }, phone: { height: 844 }, pane: { width: 300, height: 475 } })
+const look = styles({ code: { alignItems: "center", gap: 12, textAlign: "center" }, window: { height: 720 }, narrow: { height: 475 }, phone: { height: 844 }, pane: { width: 300, height: 475 } })
 
 /// A network's logo, as its edge serves it: a picture of its own.
 const network = (letter: string, fill: string) =>
@@ -278,6 +278,72 @@ export default {
         />
       </View>
     ),
+  },
+  // A computer's sign-in page: its own code beside the buttons, which a phone where its person is signed in scans to
+  // let it in, as Discord's and Steam's sign-in pages have it.
+  "Screens/Sign-in on a computer, with its code": {
+    alone: true,
+    layout: "fullscreen",
+    size: [960, 640],
+    touch: false,
+    render: () => (
+      <View style={look.window}>
+        <SignIn
+          heading="Sign in"
+          button="Continue with Google"
+          onSignIn={() => {}}
+          stop="Use a Passkey"
+          onStop={() => {}}
+          aside={
+            <View style={look.code}>
+              <QrCode link="https://network.example.com/settings/sign-in/devices?let_in=8MQJSNU3" label="A code a phone scans to let this device in" />
+              <Text>Scan with your phone's camera</Text>
+            </View>
+          }
+        />
+      </View>
+    ),
+  },
+  // Once a phone has scanned it: the code faded under Scanned, until Let In there.
+  "Screens/Sign-in on a computer, its code scanned": {
+    alone: true,
+    layout: "fullscreen",
+    size: [960, 640],
+    touch: false,
+    render: () => (
+      <View style={look.window}>
+        <SignIn
+          heading="Sign in"
+          button="Continue with Google"
+          onSignIn={() => {}}
+          stop="Use a Passkey"
+          onStop={() => {}}
+          aside={
+            <View style={look.code}>
+              <QrCode link="https://network.example.com/settings/sign-in/devices?let_in=8MQJSNU3" label="A code a phone scans to let this device in" scanned="Scanned" />
+              <Text>Scanned by Andre's iPhone</Text>
+            </View>
+          }
+        />
+      </View>
+    ),
+  },
+  // A phone's sign-in page: as it was, and one quiet way more, which opens its code in a sheet.
+  "Screens/Sign-in on a phone, with a QR code": {
+    alone: true,
+    layout: "fullscreen",
+    touch: true,
+    safeArea: [47, 0, 34, 0],
+    render: () => (
+      <View style={look.phone}>
+        <SignIn heading="Sign in" button="Continue with Google" onSignIn={() => {}} stop="Use a Passkey" onStop={() => {}} more="Sign in with a QR code" onMore={() => {}} />
+      </View>
+    ),
+  },
+  // A code that signs whoever scans it in, hidden until Show Code.
+  "Screens/A QR code, covered": {
+    alone: true,
+    render: () => <QrCode label="A code that signs another device in as you" covered onShow={() => {}} />,
   },
   // A code to compare elsewhere, which a finger can copy: words drawn on the web's canvas can't be selected by one.
   "Screens/Sign-in with a code": {

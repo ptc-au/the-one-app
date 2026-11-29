@@ -3,6 +3,7 @@
     "./passkeys": "./passkeys.tsx",
     "./devices": "./devices.tsx",
     "./people": "./people.tsx",
-    "./ai": "./ai.tsx"
+    "./ai": "./ai.tsx",
+    "./show-code": "./show-code.tsx"
   }
 }

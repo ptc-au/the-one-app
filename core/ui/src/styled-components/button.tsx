@@ -52,6 +52,8 @@ import question from "@phosphor-icons/core/assets/regular/question.svg?raw"
 import squaresFour from "@phosphor-icons/core/assets/regular/squares-four.svg?raw"
 import videoCamera from "@phosphor-icons/core/assets/regular/video-camera.svg?raw"
 import x from "@phosphor-icons/core/assets/regular/x.svg?raw"
+import eye from "@phosphor-icons/core/assets/regular/eye.svg?raw"
+import qrCode from "@phosphor-icons/core/assets/regular/qr-code.svg?raw"
 import sparkle from "@phosphor-icons/core/assets/regular/sparkle.svg?raw"
 import camera from "@phosphor-icons/core/assets/regular/camera.svg?raw"
 import image from "@phosphor-icons/core/assets/regular/image.svg?raw"
@@ -123,6 +125,8 @@ const svgs = {
   "corners-in": cornersIn,
   "corners-out": cornersOut,
   "device-mobile": deviceMobile,
+  eye,
+  "qr-code": qrCode,
   devices,
   globe,
   "hard-drives": hardDrives,

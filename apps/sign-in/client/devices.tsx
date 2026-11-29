@@ -8,7 +8,9 @@
 // update it's taking as it moves on (`OneCore.Release`). This device becoming a server, or stopping being one, says
 // each stage.
 import { createMemo, createSignal, For, Loading, refresh, Show } from "solid-js"
-import { Badge, Button, call, changed, client, confirm, date, type Element, Empty, Errored, Icon, List, open as visit, Problem, Row, Screen, Section, seen, since, Spinner, Split, Steps, styles, Switch, Text, toast, tokens, View } from "ui"
+import { Badge, Button, call, changed, client, confirm, date, type Element, Empty, Errored, Icon, List, open as visit, Problem, Row, Screen, Section, seen, Sheet, since, Spinner, Split, Steps, styles, Switch, Text, toast, tokens, View } from "ui"
+import { LetIn } from "./let-in.tsx"
+import ShowCode from "./show-code.tsx"
 
 /** A build a machine is on, as `builds` answers it. */
 interface Built {
@@ -63,9 +65,10 @@ interface Service {
 }
 
 /** What's open, as the section's screen says it (`settings_section`'s own arguments): a device or a server beside the
- * list, `device`, a step Back goes back from. */
+ * list, `device`, a step Back goes back from; or a new device's code this device scanned, `let_in`, as its link opens
+ * it here (`/settings/sign-in/devices?let_in=WDJBMJHT`). */
 interface Shown {
-  inputs: { device?: string }
+  inputs: { device?: string; let_in?: string }
   show: (inputs?: { device: string }) => void
 }
 
@@ -411,9 +414,38 @@ function Things(props: { all: All; groups?: Groups } & Shown) {
     />
   )
   const said = () => props.all.update && softwareUpdate(props.all.update)
+  const [adding, setAdding] = createSignal(false)
+  const added = () => refresh(mine)
   return (
     <Split open={!!opened()} onClose={() => setOpen()} pick="Pick a device to see it." detail={<Show when={opened()}><Detail thing={opened()!} all={props.all} groups={props.groups} /></Show>}>
-      <Screen heading="Devices" back>
+      <Screen
+        heading="Devices"
+        back
+        action={
+          <Button onPress={() => setAdding(true)}>
+            <Icon name="plus" along />
+            Add a Device
+          </Button>
+        }
+      >
+        <Sheet heading="Add a Device" open={adding()} onClose={() => setAdding(false)}>
+          <Show when={adding()}>
+            <ShowCode onDone={added} />
+          </Show>
+        </Sheet>
+        <Sheet open={!!props.inputs.let_in} onClose={() => setOpen()}>
+          <Show when={props.inputs.let_in} keyed>
+            {(code) => (
+              <LetIn
+                code={code}
+                onDone={() => {
+                  setOpen()
+                  added()
+                }}
+              />
+            )}
+          </Show>
+        </Sheet>
         <Show when={computer(props.all.here.target)}>
           {(here) => (
             <List>

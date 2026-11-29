@@ -1,0 +1,131 @@
+// Show Code: the code a device of this person's shows for another device to scan, which signs that one's browser in
+// as them (`sign-in_phone_code`). It's hidden until Show Code, as anyone who scans it is signed in, works once, lasts
+// two minutes and is made again a few seconds before it ends. Once a browser it signed in is listed among their
+// devices (`from` this device), it says so, with Not You? Sign It Out, which signs out only that one. Add a Device
+// draws it, and Get the App's phone card (`component("sign-in", "show-code")`).
+import { createEffect, createMemo, createProjection, createSignal, onCleanup, refresh, Show } from "solid-js"
+import { call, changed, client, Icon, List, QrCode, Row, styles, Text, toast, tokens, View, visible } from "ui"
+
+const look = styles({
+  shown: { alignSelf: "stretch", alignItems: "center", gap: tokens.grid[3], textAlign: "center" },
+  said: { gap: tokens.grid[1], alignItems: "center" },
+  grey: { color: tokens.colour.secondaryLabel, font: tokens.type.small },
+  heading: { font: tokens.type.headline },
+  warning: { flexDirection: "row", gap: tokens.grid[2], alignItems: "flex-start", textAlign: "start", maxWidth: tokens.length.narrow },
+  warns: { color: tokens.colour.orange, paddingTop: tokens.grid[0.5] },
+  words: { flexShrink: 1 },
+  done: { width: tokens.grid[12], height: tokens.grid[12], alignItems: "center", justifyContent: "center", borderRadius: tokens.radius.full, backgroundColor: tokens.colour.label, color: tokens.colour.background },
+})
+
+/** A browser as `sign-in_devices` lists it. */
+type Browser = { id: string; kind: string; name: string; added: string; from?: string | null }
+
+/** How often the devices are asked again while the code shows: nothing says when a browser it signed in comes. */
+const ASKED_AGAIN = 3000
+
+const json = <T,>(tool: string, inputs?: object): Promise<T> => call(tool, inputs).then(JSON.parse)
+
+/// `<ShowCode />`: this device's code for another to scan, `onDone` told once a browser it signed in is listed, by
+/// its name. With `open`, it's shown from the start, as a step that's about it alone does.
+export default function ShowCode(props: { open?: boolean; onDone?: (name: string) => void }) {
+  const here = createMemo(() => client())
+  const [shown, setShown] = createSignal(!!props.open)
+  const [code, setCode] = createSignal<{ link: string; ends: number }>()
+  const [now, setNow] = createSignal(Date.now())
+  // The browsers already signed in by this device's codes, so only a new one says it was just signed in.
+  const mine = createProjection(() => json<{ devices: Browser[] }>("sign-in_devices").catch(() => ({ devices: [] as Browser[] })))
+  onCleanup(changed(() => refresh(mine)))
+  let before: Set<string> | undefined
+  const ticking = setInterval(() => setNow(Date.now()), 1000)
+  const asking = setInterval(() => shown() && visible() && refresh(mine), ASKED_AGAIN)
+  onCleanup(() => [ticking, asking].forEach(clearInterval))
+
+  let renewing: ReturnType<typeof setTimeout> | undefined
+  onCleanup(() => clearTimeout(renewing))
+  const make = async () => {
+    try {
+      const { link, expires_in } = await json<{ link: string; expires_in: number }>("sign-in_phone_code")
+      setCode({ link, ends: Date.now() + expires_in * 1000 })
+      clearTimeout(renewing)
+      renewing = setTimeout(make, Math.max(1, expires_in - 5) * 1000)
+    } catch (error) {
+      setShown(false)
+      toast(error as Error)
+    }
+  }
+  const show = () => {
+    before = new Set(theirs().map((browser) => browser.id))
+    setShown(true)
+    void make()
+  }
+  if (props.open) queueMicrotask(show)
+
+  const theirs = () => mine.devices.filter((device) => device.kind === "browser" && device.from === here().device)
+  // The browser this device's code signed in since it was shown, the newest if there are more.
+  const signedIn = () => (before ? theirs().filter((browser) => !before!.has(browser.id)).toSorted((a, b) => b.added.localeCompare(a.added))[0] : undefined)
+  createEffect(
+    () => signedIn()?.id,
+    (id) => {
+      if (!id) return
+      clearTimeout(renewing)
+      setCode(undefined)
+      props.onDone?.(signedIn()!.name)
+    },
+  )
+  const signOut = async () => {
+    try {
+      await call("sign-in_remove_device", { device: signedIn()!.id })
+      before = undefined
+      setShown(false)
+      refresh(mine)
+    } catch (error) {
+      toast(error as Error)
+    }
+  }
+  const left = () => {
+    const seconds = Math.max(0, Math.round(((code()?.ends ?? 0) - now()) / 1000))
+    return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`
+  }
+
+  return (
+    <Show
+      when={signedIn()}
+      fallback={
+        <View style={look.shown}>
+          <QrCode link={code()?.link} label="A code that signs another device in as you" covered={!shown()} onShow={show} />
+          <Show
+            when={shown()}
+            fallback={
+              <View style={look.warning}>
+                <View style={look.warns}>
+                  <Icon name="warning-circle" />
+                </View>
+                <Text style={look.words}>Anyone who scans this code is signed in as you. Show it only to your own device.</Text>
+              </View>
+            }
+          >
+            <View style={look.said}>
+              <Text>Scan it with the new device's camera</Text>
+              <Text style={look.grey}>Works once · New code in {left()}</Text>
+            </View>
+          </Show>
+        </View>
+      }
+    >
+      {(browser) => (
+        <View style={look.shown}>
+          <View style={look.done}>
+            <Icon name="check" />
+          </View>
+          <View style={look.said}>
+            <Text style={look.heading}>{browser().name} is signed in</Text>
+            <Text style={look.grey}>Signed in as you just now. Its Vault stays locked until your passkey unlocks it there.</Text>
+          </View>
+          <List>
+            <Row heading="Not You? Sign It Out" destructive chevron={false} onPress={signOut} />
+          </List>
+        </View>
+      )}
+    </Show>
+  )
+}
