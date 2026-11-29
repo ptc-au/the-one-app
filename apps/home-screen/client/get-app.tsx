@@ -193,7 +193,7 @@ export function GetApp(props: { width: number; height: number; onContinue: () =>
     <Card title="Your phone">
       <Loading>
         <Show when={ShowCode()} keyed>
-          {(Shown) => <Shown />}
+          {(Shown) => <Shown scanner="your phone" />}
         </Show>
       </Loading>
     </Card>

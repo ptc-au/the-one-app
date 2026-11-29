@@ -27,8 +27,9 @@ const ASKED_AGAIN = 3000
 const json = <T,>(tool: string, inputs?: object): Promise<T> => call(tool, inputs).then(JSON.parse)
 
 /// `<ShowCode />`: this device's code for another to scan, `onDone` told once a browser it signed in is listed, by
-/// its name. With `open`, it's shown from the start, as a step that's about it alone does.
-export default function ShowCode(props: { open?: boolean; onDone?: (name: string) => void }) {
+/// its name. With `open`, it's shown from the start, as a step that's about it alone does. `scanner` names the device
+/// that will scan it, as its words say ("your phone"), where that's known; else it's "the new device".
+export default function ShowCode(props: { open?: boolean; scanner?: string; onDone?: (name: string) => void }) {
   const here = createMemo(() => client())
   const [shown, setShown] = createSignal(!!props.open)
   const [code, setCode] = createSignal<{ link: string; ends: number }>()
@@ -95,7 +96,7 @@ export default function ShowCode(props: { open?: boolean; onDone?: (name: string
         <View style={look.shown}>
           <QrCode link={code()?.link} label="A code that signs another device in as you" covered={!shown()} onShow={show} />
           <View style={look.under}>
-            <Text style={look.grey}>Scan it with the new device's camera</Text>
+            <Text style={look.grey}>Scan it with {props.scanner ?? "the new device"}'s camera</Text>
             <Show
               when={shown()}
               fallback={
