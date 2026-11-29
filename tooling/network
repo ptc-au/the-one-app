@@ -295,8 +295,14 @@ flock -s "$using"
   fi
 } 9>"$store/lock"
 bucket=$(cat "$store/address")
-# The store isn't this network's child, so a job that ends with it (`tail --pid`) is how the loop at the end hears it's gone.
-"$tail" -f --pid="$(cat "$store/pid")" /dev/null &
+# The store isn't this network's child, so a job that ends with it (`tail --pid`) is how the loop at the end hears it's
+# gone. It logs nothing as it's stopped, so the job says what systemd logged for the scope it ran in, as `systemctl status`
+# does: who stopped it (a checkout from before the store had a scope of its own stops it with the network that started
+# it), or the OOM killer.
+store_pid=$(cat "$store/pid")
+store_scope=$(sed -n 's|.*/||p' "/proc/$store_pid/cgroup" 2>/dev/null || true)
+( "$tail" -f --pid="$store_pid" /dev/null
+  [[ -z $store_scope ]] || journalctl --user -u "$store_scope" -n 4 --no-pager >&2 ) &
 started+=($!) names+=(bucket)
 ln -sfn "$store/bucket.log" "$folder/bucket.log"
 (cd "$root/core/edge" && ACCESS=$access SECRET=$secret BUCKET=http://$bucket/$name bun -e '

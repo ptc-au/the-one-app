@@ -191,7 +191,7 @@ and the edge's state, and the client's home; but the bucket, which is one of the
 `~/.local/state/one-networks` with its `bucket.log`, its bucket named in the folder's `edge.env`. Starting again in the
 same folder carries on with what's there; a new network in a folder you emptied has a new bucket, and the old one is
 removed. The store is started by the first network that needs it and stops once the last one has: never stop it
-yourself, as other agents' networks are in it. It runs in a systemd scope of its own, so stopping the network that started it leaves it for the rest; if it's gone anyway, every network using it says `FAILED bucket stopped` and ends. What its servers build of its apps (their entrypoints, compiled Elixir
+yourself, as other agents' networks are in it. It runs in a systemd scope of its own, so stopping the network that started it leaves it for the rest; if it's gone anyway, every network using it says `FAILED bucket stopped`, with what systemd logged for the store's scope (who stopped it, or the OOM killer), and ends. What its servers build of its apps (their entrypoints, compiled Elixir
 and downloaded NIFs) is every server's on the machine, in `~/.cache/one_core` (`OneCore.BuildCache`), so a new network
 beside another builds none of it again; it's safe to delete, and goes by itself once unused for a month.
 
