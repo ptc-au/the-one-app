@@ -45,7 +45,10 @@ defmodule Permissions do
     # A transfer waiting to be accepted: one for an artifact at a time, and who it's to.
     "create table transfers (artifact text primary key, receiver text not null, sender text not null, at integer not null) without rowid",
     # Where an artifact went, by its old name: the old name says so while nothing's been made there since.
-    "create table moved (old text primary key, new text not null) without rowid"
+    "create table moved (old text primary key, new text not null) without rowid",
+    # A move begun and not yet finished, which whoever began it finishes by asking again: its blobs, tuples and
+    # hooks each run the same twice, where the checks before it would refuse what's half moved.
+    "create table moving (artifact text primary key, receiver text not null, sender text not null) without rowid"
   ]
   @made ~r{^(users/[^/]+|groups/[^/]+|network)/made/([^/]+)/([A-Za-z0-9_-]+)$}
 
@@ -526,13 +529,20 @@ defmodule Permissions do
 
     {waits, receivers} =
       transaction(call, fn db ->
-        reaches!(db, by, "owner", artifact)
-        movable!(db, artifact, now)
-        waits = not mine?(db, by, to)
+        waits =
+          if moving(db, artifact) == %{"receiver" => to, "sender" => by} do
+            false
+          else
+            reaches!(db, by, "owner", artifact)
+            movable!(db, artifact, now)
+            not mine?(db, by, to)
+          end
 
         if waits do
           at = System.system_time(:millisecond)
           query(db, "insert or replace into transfers (artifact, receiver, sender, at) values (?, ?, ?, ?)", [artifact, to, by, at])
+        else
+          query(db, "insert or replace into moving (artifact, receiver, sender) values (?, ?, ?)", [artifact, to, by])
         end
 
         {waits, receivers(db, to) -- [by]}
@@ -575,10 +585,16 @@ defmodule Permissions do
 
     {to, sender} =
       transaction(call, fn db ->
-        %{"receiver" => to, "sender" => sender} = waiting!(db, artifact)
+        begun = moving(db, artifact)
+        %{"receiver" => to, "sender" => sender} = begun || waiting!(db, artifact)
         if not mine?(db, by, to), do: raise("Only #{whom(to)}, or whoever owns it, accepts #{artifact}.")
-        if not may?(db, sender, "owner", artifact), do: raise("#{sender} doesn't own #{artifact} any more, so it isn't theirs to move.")
-        movable!(db, artifact, renamed!(artifact, to))
+
+        if !begun do
+          if not may?(db, sender, "owner", artifact), do: raise("#{sender} doesn't own #{artifact} any more, so it isn't theirs to move.")
+          movable!(db, artifact, renamed!(artifact, to))
+          query(db, "insert into moving (artifact, receiver, sender) values (?, ?, ?)", [artifact, to, sender])
+        end
+
         {to, sender}
       end)
 
@@ -661,12 +677,15 @@ defmodule Permissions do
     version = OneCore.Apps.running(owner)[app]
 
     cond do
+      moving = moving(db, artifact) ->
+        raise("#{artifact} is being moved to #{whom(moving["receiver"])}. #{named(moving["sender"])} finishes it by asking again.")
+
       moved = gone(db, artifact) ->
         raise("#{artifact} was moved to #{moved} already.")
 
       # What an app made may be tied to what it keeps, as the Vault's items are to its database, so only an app that
       # hears of the move (`permissions.transferred`) says it's safe to move what it made.
-      not (version && "permissions.transferred" in version.hooks) ->
+      !(version && "permissions.transferred" in version.hooks) ->
         raise("#{app} doesn't say that what it made can be moved to someone else, so #{artifact} stays #{whose(owner)}. An app says so by hooking permissions.transferred.")
 
       blobs == [] ->
@@ -687,9 +706,10 @@ defmodule Permissions do
     end
   end
 
-  # Moves the artifact: its blobs to the new name, then its tuples and where it went, and what waited for it is done.
-  # Then every app that hooks the move is told, and one that couldn't hear it fails the call, saying who: it's moved
-  # all the same.
+  # Moves the artifact, which `moving` says is begun: its blobs to the new name, then its tuples and where it went, and
+  # what waited for it is done. Then every app that hooks the move is told, and one that couldn't hear it fails the
+  # call, saying who: it's moved all the same, and it's done. Each part runs the same again where a move cut short is
+  # asked again.
   defp moved!(call, artifact, to, now) do
     from = User.owner(artifact)
     Bucket.move(artifact <> "/", now <> "/")
@@ -709,8 +729,15 @@ defmodule Permissions do
 
     {:ok, _heard, unheard} = Hooks.collect("permissions.transferred", %{"artifact" => artifact, "to" => now}, {call.actor, to})
 
+    transaction(call, &query(&1, "delete from moving where artifact = ?", [artifact]))
+
     if unheard != %{},
       do: raise("#{artifact} is moved to #{now}, but these didn't hear it: #{Enum.map_join(unheard, ", ", fn {app, why} -> "#{app} (#{why})" end)}.")
+  end
+
+  # The move of `artifact` that's begun and not finished, if there is one.
+  defp moving(db, artifact) do
+    with [moving] <- query(db, "select receiver, sender from moving where artifact = ?", [artifact]), do: moving, else: (_ -> nil)
   end
 
   # SQL for whether `column` is a name, given twice more, or something under it: `users/alice`, `users/alice/made/notes/7`.

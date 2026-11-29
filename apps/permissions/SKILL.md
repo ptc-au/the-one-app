@@ -53,7 +53,8 @@ Its words:
   whoever owns the group or network it's to, `accept` it (or `decline`: whoever asked takes it back too). They're
   notified, never emailed. Its old name says where it went (`moved`). It's refused where the app that made it doesn't
   hook `permissions.transferred`, which it's told of the move by to keep what it lists true, and for what's encrypted:
-  the key stays its first owner's, since a key reaches another only by their passkey.
+  the key stays its first owner's, since a key reaches another only by their passkey. A move cut short, as when a
+  server stops partway, is finished by whoever asked for it asking the same again.
 - `forget` removes every tuple that names someone taken out of the network, so whoever joins by their name next
   inherits nothing. Taking someone out (`sign-in_remove_person`) calls it, and it refuses anyone still in.
 - `groups` lists the groups whoever asks is in, each with what it's called, its members and owners.

@@ -52,7 +52,9 @@ sent again after it may have landed: `elixir core/server/checks/bucket.exs`, abo
 wait between tries. A database's lease and log (`apps/database/server/database/lease/rules.ex`, `log.ex`):
 `elixir apps/database/server/checks/lease.exs`, about a minute and a half: two servers writing the log's next entry
 in every order, then `Rules.proved?/2` and `Rules.wait/3` over a grid of times and clock speeds, saying which clocks
-give a copy that answers what's no longer the database (`STALE`); only clocks no doc promises may. A scenario is requests that run at
+give a copy that answers what's no longer the database (`STALE`); only clocks no doc promises may. Permissions'
+transfer, cut short and asked again: `elixir apps/permissions/server/checks/transfer.exs`, a few seconds, over the
+explorer's bucket and its SQLite stand-in for an app's database (`Explore.Database`). A scenario is requests that run at
 once, what the world may do (`crashes`, `loses`, a `clock` request), and a rule that must hold after every order
 (`tooling/explore/explore.ts` says how). The world keeps only the promises in its `checks/promises.ts` or `promises.exs`: one you add needs
 the link to the doc that makes it.
