@@ -14,9 +14,13 @@ defmodule Explore do
   is run: each choice puts to sleep the steps tried before it that it doesn't touch, until a step that does runs
   (sleep sets, as Godefroid's "Partial-Order Methods for the Verification of Concurrent Systems" has them, 1996).
 
+  A scenario too big to run every order of may bound how often a run switches away from a request that could go on
+  (`switches`), as CHESS's iterative context bounding does: most bugs need only two or three ("Iterative Context
+  Bounding for Systematic Testing of Multithreaded Programs", Musuvathi and Qadeer, 2007).
+
   A scenario is a map: `name`; `world`, a function that sets up a fresh world; `requests`, names to functions that
-  run at once; `crashes` and `loses`, how many of each the world may do in a run; and `always`, given the run
-  (`trace`, `results`), giving nil or a sentence saying what broke.
+  run at once; `crashes` and `loses`, how many of each the world may do in a run; `switches`, if bounded; and
+  `always`, given the run (`trace`, `results`), giving nil or a sentence saying what broke.
   """
 
   @doc """
@@ -112,6 +116,8 @@ defmodule Explore do
         ended: %{},
         crashes: Map.get(scenario, :crashes, 0),
         loses: Map.get(scenario, :loses, 0),
+        switches: Map.get(scenario, :switches, :infinity),
+        last: nil,
         sleep: [],
         asleep: false
       })
@@ -176,6 +182,10 @@ defmodule Explore do
           move == :go or (move == :cut and run.crashes > 0) or (move in [:dropped, :lost] and losable and run.loses > 0),
           do: {move, one}
 
+    # A step of another request where the last one to go could go on switches away from it.
+    switch? = fn {_move, {_pid, {who, _, _, _}}} -> who != run.last and Enum.any?(waiting, &(elem(elem(&1, 1), 0) == run.last)) end
+    moves = if run.switches == 0, do: Enum.reject(moves, switch?), else: moves
+
     asleep = for {{:go, {_pid, step}}, at} <- Enum.with_index(moves), step in run.sleep, into: MapSet.new(), do: at
     pick = Enum.at(run.prefix, length(run.choices)) || Enum.find(0..(length(moves) - 1), &(&1 not in asleep)) || :asleep
 
@@ -197,6 +207,8 @@ defmodule Explore do
           trace: [if(move == :go, do: "#{who} #{label}", else: "#{who} #{label}, #{move}") | run.trace],
           crashes: if(move == :cut, do: run.crashes - 1, else: run.crashes),
           loses: if(move in [:dropped, :lost], do: run.loses - 1, else: run.loses),
+          switches: if(switch?.({move, picked}) and run.switches != :infinity, do: run.switches - 1, else: run.switches),
+          last: who,
           sleep: sleep
       })
     end
@@ -224,7 +236,7 @@ defmodule Explore do
   defp touch?({_, _, other, _}, {_, _, {:write, key}, _}), do: on?(key, other)
   defp touch?(_, _), do: false
 
-  defp on?(key, {:list, prefix}), do: String.starts_with?(key, prefix)
+  defp on?(key, {:list, prefix}), do: is_binary(key) and String.starts_with?(key, prefix)
   defp on?(key, {_, other}), do: key == other
 
   defp cut_report(%{msg: {:report, %{label: {Task.Supervisor, :terminating}, report: %{reason: {:cut, _stack}}}}}, _), do: :stop
@@ -350,7 +362,11 @@ defmodule Explore.Bucket do
   end
 
   @impl true
-  def list_tagged(_, prefix), do: for(key <- list(nil, prefix), do: {key, elem(read(nil, key), 2)})
+  # A listing gives each blob's tag with its key, in the same step, as S3's ListObjectsV2 gives its ETag.
+  def list_tagged(_, prefix) do
+    step("list", prefix)
+    for key <- list_all(prefix), [{_, _data, tag, _id}] <- [:ets.lookup(__MODULE__, {:blob, key})], do: {key, tag}
+  end
   @impl true
   def folders(_, _prefix), do: []
   @impl true
@@ -364,7 +380,7 @@ defmodule Explore.Database do
   An app's database for the explorer, as `d1.ts` is D1 for `explore.ts`: SQLite in memory (exqlite, which a check
   installs), answering as `Database` does, where a transaction is one step and is committed whole or, cut short, not at
   all (https://www.sqlite.org/lang_transaction.html). It's one database, so one transaction runs at a time, as one
-  server holds a database's lease.
+  server holds a database's lease, and a transaction touches no blob.
   """
 
   @doc "Empties it."
@@ -377,7 +393,7 @@ defmodule Explore.Database do
 
   @doc "Runs `fun` with the database in a transaction, after the statements of `schema` it hasn't run, as `Database.transaction/3`."
   def transaction(_call, schema, fun) do
-    Explore.step("transaction")
+    Explore.step("transaction", {:write, {__MODULE__}})
     [{:db, db}] = :ets.lookup(__MODULE__, :db)
     [%{"user_version" => ran}] = query(db, "pragma user_version")
     for statement <- Enum.drop(schema, ran), do: query(db, statement)

@@ -14,7 +14,8 @@ tools for the network (`ONE_SUBJECT=network`, and `subject: "network"` from an a
 
 - A backup holds the network's blobs as they are, so it's trusted as the network's own storage is: what's encrypted
   there, like a Vault item, is encrypted in the backup too, and the rest isn't. Whoever can reach a destination
-  restores from it; no key is needed.
+  restores from it; no key is needed. What's in Recently Deleted as a backup begins or ends isn't in it, since it may
+  be moving or being erased a blob at a time, and a restore would bring back part of it.
 - `destinations` lists where backups go, each with when it last finished, how long it took, how big it is, its backups,
   and what's wrong if anything is. It says how often backups are made and which
   are kept.

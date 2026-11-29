@@ -196,6 +196,8 @@ defmodule Backups.Run do
             into: %{},
             do: {{key, tag}, %{key: key, tag: tag, object: blob["object"], size: blob["size"], sha256: sha256}}
 
+      changing = changing(call)
+
       # The log is read last, once everything else is (`@moduledoc`).
       log? = &(elem(&1, 0) =~ ~r{/log/\d+$})
       {listed, sent} = copy(call, opened, Enum.reject(Bucket.list_tagged(""), log?), {known, unchanged}, {[], []})
@@ -209,7 +211,9 @@ defmodule Backups.Run do
           {listed, sent}
         )
 
-      listed = Enum.reverse(listed)
+      # What an app was changing as it began, or is as it ends, may be held in part, so it's left out.
+      changing = changing ++ changing(call)
+      listed = listed |> Enum.reject(&String.starts_with?(&1.key, changing)) |> Enum.reverse()
 
       name = String.pad_leading(Integer.to_string(began), 16, "0")
       json = JSON.encode!(%{at: began, blobs: listed})
@@ -291,6 +295,17 @@ defmodule Backups.Run do
       Process.unlink(beat)
       Process.exit(beat, :kill)
     end
+  end
+
+  # What the apps that hook `changing` may be changing now (`Backups.offers/0`). One that can't say fails the backup,
+  # which can't know what of the bucket it would hold in part.
+  defp changing(call) do
+    {:ok, parts, failed} = OneCore.Hooks.collect("backups.changing", %{}, {call.actor, call.subject})
+
+    if failed != %{},
+      do: raise("These couldn't say what they're changing: #{Enum.map_join(failed, ", ", fn {app, why} -> "#{app} (#{why})" end)}.")
+
+    parts |> Map.values() |> List.flatten()
   end
 
   # Runs `fun`, a transaction of the run's, unless the database's lease has moved to another server.

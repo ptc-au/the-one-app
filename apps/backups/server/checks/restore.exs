@@ -1,0 +1,97 @@
+# A restore never brings back part of something that was being erased: `elixir apps/backups/server/checks/restore.exs`.
+# It runs the real `Backups.Run` backing up to a folder while the real `SoftDelete` purges an item, in every order
+# the bucket could take their calls (`tooling/explore/explore.ex`), then restores what the backup holds of it, and
+# checks each artifact of the item came back whole or not at all.
+Mix.install([{:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}])
+root = Path.expand("../../../..", __DIR__)
+
+# What these two apps ask of One Core beyond the bucket, as a network where each is installed answers it.
+defmodule Db do
+  defdelegate transaction(call, schema, fun), to: Explore.Database
+  defdelegate query(db, sql, values), to: Explore.Database
+  def timer(_call, _tool, _inputs, _at, _within), do: :ok
+end
+
+defmodule OneCore.Call do
+  def app(_call, "database"), do: Db
+  def stage(_call, _text), do: :ok
+  def changed(_call), do: :ok
+end
+
+defmodule OneCore.Service do
+  def call(_call, module, function, args, _machine), do: apply(module, function, [nil | args])
+end
+
+defmodule OneCore.Hooks do
+  def validate("reach", _about, _principal), do: :ok
+
+  # No app here hooks what soft-delete offers.
+  def collect("soft-delete.moved", _about, _principal), do: {:ok, %{}, %{}}
+  def observe(_hook, _about, _principal), do: :ok
+
+  # What hooks backups' `changing`, as One Core collects it from each app installed that hooks it.
+  def collect("backups.changing" = hook, about, principal) do
+    call = %{app: "soft-delete", own: struct(OneCore.Artifact, prefix: "network/own/soft-delete/"), actor: elem(principal, 0), subject: elem(principal, 1)}
+    {:ok, %{"soft-delete" => SoftDelete.hook(hook, about, call)}, %{}}
+  end
+end
+
+Code.with_diagnostics([log: false], fn ->
+  for file <-
+        ~w(core/server/lib/one_core/edge/unreachable.ex core/server/lib/one_core/bucket.ex core/server/lib/one_core/artifact.ex
+           core/server/lib/one_core/user.ex tooling/explore/explore.ex apps/soft-delete/server/soft_delete.ex
+           apps/backups/server/backups.ex apps/backups/server/backups/destination.ex apps/backups/server/backups/disk.ex
+           apps/backups/server/backups/run.ex),
+      do: Code.require_file(file, root)
+end)
+
+note = "users/alice/made/notes/7"
+aside = "users/alice/made/soft-delete/i1/0"
+blobs = %{"text" => "Buy milk", "title" => "Shopping"}
+soft_delete = %{app: "soft-delete", own: struct(OneCore.Artifact, prefix: "network/own/soft-delete/"), actor: "users/alice", subject: "users/alice"}
+backups = %{app: "backups", actor: nil, subject: "network", server: "s1", forwarded: false}
+folder = Path.join(System.tmp_dir!(), "restore-check-#{System.unique_integer([:positive])}")
+disk = %{"id" => "d1", "name" => "Disk", "kind" => "folder", "folder" => folder, "machine" => nil}
+
+# Alice deleted her note: it's aside, waiting to be purged.
+world = fn ->
+  :fuse.install(:bucket_fuse, {{:standard, 5, 10_000}, {:reset, 60_000}})
+  Explore.Bucket.start()
+  Explore.Database.start()
+  File.rm_rf!(folder)
+  for {blob, data} <- blobs, do: Explore.Bucket.put("#{aside}/#{blob}", data)
+
+  record = %{state: "deleted", moved: true, artifacts: [note], owner: "users/alice", by: "users/alice", at: 0, title: "7"}
+  Explore.Bucket.put("network/own/soft-delete/items/i1", JSON.encode!(record))
+end
+
+# The artifacts of the item, at its name or aside, that are there in part.
+parts = fn ->
+  for prefix <- [note, aside],
+      there = Enum.count(blobs, fn {blob, _} -> Explore.Bucket.get("#{prefix}/#{blob}") end),
+      there not in [0, map_size(blobs)],
+      do: "#{there} of #{map_size(blobs)} blobs at #{prefix}"
+end
+
+Explore.main([
+  %{
+    name: "a backup is made while alice's deleted note is purged, then restored",
+    world: world,
+    requests: %{
+      purge: fn _ -> SoftDelete.call("purge", %{"item" => "i1"}, soft_delete) end,
+      backup: fn _ -> Backups.Run.back_up(backups, disk) end
+    },
+    # Every order is millions: a backup reading the item before its erase and after needs two switches.
+    switches: 3,
+    always: fn run ->
+      restored = with {:ok, %{}} <- run.results.backup, do: Backups.Run.restore(backups, disk, nil, "users/alice/")
+
+      cond do
+        not match?({:ok, _}, run.results.purge) -> "the purge failed: #{inspect(run.results.purge)}"
+        not match?({:ok, _}, run.results.backup) -> "the backup failed: #{inspect(run.results.backup)}"
+        (part = parts.()) != [] -> "the restore brought back part of it: #{Enum.join(part, ", ")} (#{inspect(restored.restored)})"
+        true -> nil
+      end
+    end
+  }
+])

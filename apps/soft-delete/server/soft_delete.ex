@@ -71,7 +71,7 @@ defmodule SoftDelete do
     do: [%{in: "settings", name: "Recently Deleted", component: "deleted", icon: "client/icon.svg", group: "system", order: 2}]
 
   @impl true
-  def hooks, do: ["uninstalled", "superseded", "renamed"]
+  def hooks, do: ["uninstalled", "superseded", "renamed", "backups.changing"]
 
   @impl true
   def offers do
@@ -249,6 +249,16 @@ defmodule SoftDelete do
   def move(%{"state" => state}, event), do: {:error, "An item that's #{state} can't be moved by #{inspect(event)}."}
 
   @impl true
+  # What's in Recently Deleted may be moving aside, back or being erased at any moment, a blob at a time: all of it, at
+  # its names and aside, is what a backup leaves out.
+  def hook("backups.changing", _about, call) do
+    for {id, record} <- records(call),
+        {name, n} <- Enum.with_index(record["artifacts"]),
+        prefix <- [name <> "/", aside(record, id, n) | for(as <- Map.values(record["as"] || %{}), do: as <> "/")],
+        uniq: true,
+        do: prefix
+  end
+
   # Someone renamed: what they deleted is kept by their new name, where its blobs went aside.
   def hook("renamed", %{"who" => old, "to" => new}, call) do
     for blob <- Artifact.list(call.own, "items/") do

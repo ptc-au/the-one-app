@@ -79,6 +79,20 @@ defmodule Backups do
   def jobs, do: [%{tool: "due", every: 3600}]
 
   @impl true
+  def offers do
+    [
+      %{
+        name: "changing",
+        kind: :collect,
+        description:
+          "What of the bucket an app may be changing as a backup reads it, a blob at a time, as soft-delete erases " <>
+            "what was deleted: key prefixes, each ending in `/`. A backup leaves out every prefix named as it begins " <>
+            "or as it ends, so it never holds part of one."
+      }
+    ]
+  end
+
+  @impl true
   def tools do
     destination = %{type: "string", description: "The destination's name, as `destinations` lists it"}
 
