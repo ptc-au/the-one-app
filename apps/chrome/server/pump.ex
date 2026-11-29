@@ -15,8 +15,19 @@ defmodule Chrome.Pump do
     Process.unlink(two)
     Process.exit(one, :kill)
     Process.exit(two, :kill)
-    :gen_tcp.close(a)
-    :gen_tcp.close(b)
+    close(a)
+    close(b)
+  end
+
+  @doc """
+  Closes a socket. Closing one of Windows' socket backend that's still connecting crashes OTP 29's `gen_tcp_socket`
+  (`handle_close` doesn't take `{:error, :enotsock}`, as the socket's gone already): the socket is closed either way,
+  so the caller carries on.
+  """
+  def close(socket) do
+    :gen_tcp.close(socket)
+  catch
+    :exit, _ -> :ok
   end
 
   defp copy(from, to, parent) do
@@ -47,7 +58,7 @@ defmodule Chrome.Pump do
           :go ->
             case connect(socket) do
               {:ok, upstream} -> join(client, upstream)
-              {:error, _} -> :gen_tcp.close(client)
+              {:error, _} -> close(client)
             end
         end
       end)
