@@ -357,7 +357,7 @@ defmodule Chrome.Browser do
 
   # What an earlier test left (the server stopped partway through it) is removed first.
   defp started_once(service, ready, version, file) do
-    File.rm_rf(folder(service, "self-test"))
+    remove(folder(service, "self-test"))
 
     why =
       try do
@@ -367,7 +367,7 @@ defmodule Chrome.Browser do
         e -> e |> Exception.message() |> String.trim() |> String.slice(0, 400)
       end
 
-    File.rm_rf(folder(service, "self-test"))
+    remove(folder(service, "self-test"))
     File.rm(Path.join([OneCore.Service.folder(service), "used", "self-test"]))
     File.write!(file, version <> "\n" <> why)
     why
@@ -530,7 +530,7 @@ defmodule Chrome.Browser do
 
   def handle_call({:close, session}, _from, state) do
     with %{} = b <- state.browsers[session], do: stop(b, nil)
-    File.rm_rf(folder(self(), session))
+    remove(folder(self(), session))
     {:reply, :ok, %{state | browsers: Map.delete(state.browsers, session)}}
   end
 
@@ -857,6 +857,18 @@ defmodule Chrome.Browser do
         after
           250 -> waited!(port, process, tries - 1)
         end
+    end
+  end
+
+  # Removes a folder, as `File.rm_rf/1` does, but where a file is still open, tries again for a few seconds: Windows keeps an
+  # ended program's files open a moment after the program has ended, and its wall with it (a job says it's empty before the
+  # last of its processes has let go), so a profile folder removed at once is left half there.
+  defp remove(folder, tries \\ 50) do
+    File.rm_rf(folder)
+
+    if File.exists?(folder) and tries > 0 do
+      Process.sleep(100)
+      remove(folder, tries - 1)
     end
   end
 
