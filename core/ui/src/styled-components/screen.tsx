@@ -108,6 +108,9 @@ const look = styles({
   // far it's across). The list stays drawn under it, as it was, with its place, where it's scrolled to and its
   // pictures, so it's there whole the moment what's over it goes, and out of reach (`inert`) till then.
   over: { position: "absolute", inset: 0 },
+  // What's under what's pushed over it is in the split's flow, as tall as its content where the split is, so a split in a
+  // window as tall as what's in it (an assistant's chat) is as tall as its list; the pushed screen is placed over it.
+  below: { position: "relative", flexGrow: 1, flexShrink: 1 },
   // With less motion, it fades in over the list and out, which stays where it is.
   sliding: { transitionProperty: ["translateX", "opacity"], transition: tokens.motion.smooth },
   pushed: (translateX: { default: number; entering: number; exiting: number }) => ({ translateX }),
@@ -606,7 +609,7 @@ export function Split(props: { open?: boolean; onClose?: () => void; pick?: stri
 
   return (
     <View style={[look.split, beside() ? look.beside : look.clipped]}>
-      <View aria-hidden={!beside() && shown() ? "true" : undefined} inert={!beside() && shown() ? true : undefined} style={[look.pane, beside() ? look.list : [look.over, follows() && [look.under, look.follows(timeline)], shown() && look.out], beside() && sidebar && look.sidebar]}>
+      <View aria-hidden={!beside() && shown() ? "true" : undefined} inert={!beside() && shown() ? true : undefined} style={[look.pane, beside() ? look.list : [look.below, follows() && [look.under, look.follows(timeline)], shown() && look.out], beside() && sidebar && look.sidebar]}>
         <Room value={() => (beside() ? listWidth() : room())}>
           <Edge value={() => ({ start: edge().start, end: edge().end && !beside() })}>
           <Opened value={() => (props.open ? close : undefined)}>
