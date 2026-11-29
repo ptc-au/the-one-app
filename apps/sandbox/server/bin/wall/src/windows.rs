@@ -48,6 +48,10 @@ const REVOKE: &str = "--revoke";
 /// (`isolated`).
 const CONNECT: &str = "--connect";
 
+/// `wall --suspend <pid>` and `wall --resume <pid>`: every process under a wall's program stopped, and let go on.
+const SUSPEND: &str = "--suspend";
+const RESUME: &str = "--resume";
+
 pub fn main() -> i32 {
     let first = env::args_os().nth(1);
     let mode = |name: &str| first.as_ref().is_some_and(|arg| arg == name);
@@ -55,6 +59,8 @@ pub fn main() -> i32 {
         revoked()
     } else if mode(CONNECT) {
         connected()
+    } else if mode(SUSPEND) || mode(RESUME) {
+        paused(mode(SUSPEND))
     } else {
         walled()
     } {
@@ -207,6 +213,48 @@ unsafe fn isolated(container: PSID, capability: PSID, folder: &Path) -> Result<(
         return Err("Windows lets its AppContainer reach this machine's own ports (a loopback exemption, or its firewall's isolation of apps is off), and a program behind the wall would reach whatever listens here".into());
     }
     Ok(())
+}
+
+/// `wall --suspend <pid>`: the process and each that it started, suspended as a debugger does (`NtSuspendProcess`),
+/// which holds its memory and uses no CPU; `--resume` lets them go on. The wall's job has no suspend of its own.
+fn paused(suspend: bool) -> Result<u32> {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows_sys::Win32::System::Threading::PROCESS_SUSPEND_RESUME;
+
+    let pid: u32 = env::args_os().nth(2).and_then(|arg| arg.to_str()?.parse().ok()).ok_or("it needs a process id")?;
+    unsafe {
+        let function = GetProcAddress(GetModuleHandleW(wide("ntdll.dll").as_ptr()), if suspend { c"NtSuspendProcess" } else { c"NtResumeProcess" }.as_ptr() as *const u8)
+            .ok_or("ntdll has no NtSuspendProcess")?;
+        let change: unsafe extern "system" fn(HANDLE) -> i32 = mem::transmute(function);
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        let mut entry: PROCESSENTRY32W = mem::zeroed();
+        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut parents = Vec::new();
+        let mut more = Process32FirstW(snapshot, &mut entry);
+        while more != 0 {
+            parents.push((entry.th32ProcessID, entry.th32ParentProcessID));
+            more = Process32NextW(snapshot, &mut entry);
+        }
+        CloseHandle(snapshot);
+        // The process, then the ones whose parent is one already found.
+        let mut found = vec![pid];
+        let mut i = 0;
+        while i < found.len() {
+            let under = found[i];
+            let next: Vec<u32> = parents.iter().filter(|(child, parent)| *parent == under && !found.contains(child)).map(|(child, _)| *child).collect();
+            found.extend(next);
+            i += 1;
+        }
+        for process in found {
+            let handle = OpenProcess(PROCESS_SUSPEND_RESUME, 0, process);
+            if !handle.is_null() {
+                change(handle);
+                CloseHandle(handle);
+            }
+        }
+    }
+    Ok(0)
 }
 
 /// `wall --connect <port>`, inside the AppContainer: tries that port of this machine's own, and ends.

@@ -35,6 +35,8 @@ pub struct Config {
     offer: String,
     ice_servers: Vec<IceServer>,
     source: SourceConfig,
+    /// A file that's touched every few seconds while the stream runs, for whoever started it to tell it's watched.
+    watching: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -199,6 +201,14 @@ fn serve() {
         Ok(config) => config,
         Err(why) => return answer(Err(format!("the file isn't a stream's: {why}"))),
     };
+    if let Some(file) = config.watching.clone() {
+        std::thread::spawn(move || {
+            loop {
+                let _ = std::fs::write(&file, []);
+                std::thread::sleep(std::time::Duration::from_secs(5));
+            }
+        });
+    }
     match session::run(config, &mut answer) {
         Ok(why) => eprintln!("the stream ended: {why}"),
         Err(why) => {

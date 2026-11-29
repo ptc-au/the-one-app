@@ -160,7 +160,82 @@ defmodule Sandbox do
   (`server/bin/relay/src/main.rs` says what each does). It's how a program that talks over a port, as Chrome does,
   reaches this server with no network.
   """
-  def relay, do: written("relay", OneCore.Builds.target(), "")
+  def relay, do: written("relay", OneCore.Builds.target(), if(match?({:win32, _}, :os.type()), do: ".exe", else: ""))
+
+  @doc """
+  This app's preload for Windows, a library the relay loads into a program before it runs (`relay --preload <it>`,
+  `server/bin/hook/src/lib.rs` says what it does), written out the same way: its path.
+  """
+  def hook, do: written("hook", "windows-x86_64", ".dll")
+
+  @doc """
+  Stops a program `start/3` gave as a port, and everything it started, at once. Linux's wall ends with its program, and
+  Windows' with its job, so there it's the program; a Mac's has no such thing, so what's under it is found first (a
+  process whose parent is gone is no longer under it) and each is stopped.
+  """
+  def stop(port) do
+    with {:os_pid, pid} <- Port.info(port, :os_pid), do: signal(pid, "KILL")
+    :ok
+  end
+
+  @doc """
+  Freezes a program `start/3` gave as a port and everything it started, so it holds its memory and uses no CPU, until
+  `thaw/1`: Linux's scope is frozen by its cgroup, a Mac's processes are stopped (SIGSTOP), and Windows' are
+  suspended. A program left with no memory limit on Linux has no scope to freeze.
+  """
+  def freeze(port), do: paused(port, true)
+
+  @doc "Lets a program `freeze/1` froze run again."
+  def thaw(port), do: paused(port, false)
+
+  defp paused(port, frozen?) do
+    {:os_pid, pid} = Port.info(port, :os_pid) || raise "The program has ended"
+
+    case :os.type() do
+      {:unix, :linux} ->
+        scope = pid |> then(&File.read!("/proc/#{&1}/cgroup")) |> String.trim() |> String.split("::") |> List.last()
+        if scope in ["/", ""], do: raise("The program isn't in a scope of its own, which is what's frozen")
+        File.write!("/sys/fs/cgroup#{scope}/cgroup.freeze", if(frozen?, do: "1", else: "0"))
+
+      {:unix, :darwin} ->
+        signal(pid, if(frozen?, do: "STOP", else: "CONT"))
+
+      {:win32, _} ->
+        case OneCore.Command.run([wall(), if(frozen?, do: "--suspend", else: "--resume"), to_string(pid)], 30) do
+          %{exit: 0} -> :ok
+          %{stderr: why, stdout: said} -> raise "The wall couldn't #{if frozen?, do: "suspend", else: "resume"} the program: #{String.trim(why <> said)}"
+        end
+    end
+
+    :ok
+  end
+
+  # A signal to a process and all under it; on Windows, it's ended, `/T` with the tree.
+  defp signal(pid, name) do
+    case :os.type() do
+      {:win32, _} ->
+        OneCore.Command.run(["taskkill", "/PID", to_string(pid), "/T", "/F"], 10)
+
+      _ ->
+        tree =
+          case OneCore.Command.run(["ps", "-ax", "-o", "pid=,ppid="], 10) do
+            %{exit: 0, stdout: out} ->
+              children =
+                for line <- String.split(out, "\n"), [child, parent] <- [String.split(line)], reduce: %{} do
+                  all -> Map.update(all, parent, [child], &[child | &1])
+                end
+
+              descendants(children, to_string(pid))
+
+            _ ->
+              [to_string(pid)]
+          end
+
+        OneCore.Command.run(["kill", "-" <> name | tree], 10)
+    end
+  end
+
+  defp descendants(children, pid), do: [pid | Enum.flat_map(Map.get(children, pid, []), &descendants(children, &1))]
 
   defp written(program, kind, extension) do
     built = OneCore.App.file(__MODULE__, "server/bin/#{program}/#{kind}")

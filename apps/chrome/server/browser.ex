@@ -64,6 +64,15 @@ defmodule Chrome.Browser do
     }
   ]
 
+  # What keeps Chrome from work nobody asked it for: its own networking, updating, syncing and the suggestions it makes,
+  # and a limit to the processes it makes for pages (its site isolation and GPU stay). Never Playwright's launch defaults,
+  # which turn off Chrome's throttling of pages nobody's looking at.
+  @quiet_flags ~w(--disable-background-networking --disable-component-update --disable-sync --disable-default-apps --disable-breakpad --disable-features=Translate,OptimizationHints,MediaRouter --renderer-process-limit=4)
+
+  # How long a browser may go with no call and nobody watching it live before it's frozen (`freeze/1`): its Chrome keeps
+  # its pages and its memory and uses no CPU, and the next call thaws it.
+  @quiet :timer.seconds(90)
+
   @close ~S"""
   (async () => {
     const info = await (await fetch(process.argv[1] + "/json/version")).json()
@@ -108,6 +117,11 @@ defmodule Chrome.Browser do
           not File.exists?(installed()) and System.find_executable("pkgutil") == nil -> "Google Chrome isn't in Applications, and pkgutil isn't here either, to expand the one this would download"
           true -> nil
         end
+
+      :windows ->
+        # The wall's own check, which says what an AppContainer here lacks, is Sandbox's (`Sandbox.Wall`), and Google's own
+        # Chrome is fetched when none is installed: nothing else is needed.
+        nil
     end
   end
 
@@ -115,6 +129,7 @@ defmodule Chrome.Browser do
     case :os.type() do
       {:unix, :linux} -> :linux
       {:unix, :darwin} -> :mac
+      {:win32, _} -> :windows
     end
   end
 
@@ -123,7 +138,13 @@ defmodule Chrome.Browser do
     case platform() do
       :linux -> "/opt/google/chrome/chrome"
       :mac -> "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+      # Where Google's installer puts it for everyone, or for the person alone.
+      :windows -> Enum.find(windows_installs(), &File.exists?/1) || hd(windows_installs())
     end
+  end
+
+  defp windows_installs do
+    for root <- [System.get_env("ProgramFiles") || "C:/Program Files", System.get_env("ProgramFiles(x86)") || "C:/Program Files (x86)", System.get_env("LOCALAPPDATA")], root != nil, do: Path.join(root, "Google/Chrome/Application/chrome.exe")
   end
 
   defp missing(chrome) do
@@ -175,7 +196,7 @@ defmodule Chrome.Browser do
   """
   def quit(service, session) do
     %{cdp: cdp, node: node, folder: folder} = GenServer.call(service, {:use, session}) || raise "#{session} isn't running"
-    ended = Command.run([node, "-e", @close, "http://127.0.0.1:#{cdp}"], 30)
+    ended = run_node(service, node, @close, ["http://127.0.0.1:#{cdp}"], 30)
     GenServer.call(service, {:stopped?, session, 10_000}, 15_000)
     profile = Path.join(folder, "profile")
     preferences = Path.join(profile, "Default/Preferences")
@@ -202,7 +223,7 @@ defmodule Chrome.Browser do
     %{cdp: cdp, folder: folder} = GenServer.call(service, {:use, session}) || raise "#{session} isn't running"
     request = JSON.decode!(request)
     sender = sender(service, request["sender"])
-    config = Map.merge(Map.take(request, ["offer", "iceServers"]), %{"log" => Path.join(folder, "stream.log"), "source" => %{"kind" => "cdp", "port" => cdp}})
+    config = Map.merge(Map.take(request, ["offer", "iceServers"]), %{"log" => Path.join(folder, "stream.log"), "watching" => Path.join(folder, "watching"), "source" => %{"kind" => "cdp", "port" => cdp}})
     file = Path.join(folder, "stream-#{System.unique_integer([:positive])}.json")
     File.write!(file, JSON.encode!(config))
 
@@ -241,9 +262,7 @@ defmodule Chrome.Browser do
     out = Path.join(folder, "output")
     File.mkdir_p!(out)
 
-    Command.run([node, "-e", script | arguments], 60,
-      env: [{"SAVING", out}, {"DOWNLOADS", Path.join(folder, "home/Downloads")}]
-    )
+    run_node(service, node, script, arguments, 60, env: [{"SAVING", out}, {"DOWNLOADS", Path.join(folder, "home/Downloads")}])
   end
 
   @doc "Sends the file `name` of the browser's output, which `gather/4` made, by `link`, sealed with `key`: its size."
@@ -278,7 +297,15 @@ defmodule Chrome.Browser do
   @doc "Runs `script` in Node against the browser's DevTools address, as the machine's `screen` does, and gives what it printed."
   def cdp(service, session, script, arguments) do
     %{node: node, cdp: cdp} = GenServer.call(service, {:use, session}) || raise "#{session} isn't running"
-    Command.run([node, "-e", script, "http://127.0.0.1:#{cdp}" | arguments], 60)
+    run_node(service, node, script, ["http://127.0.0.1:#{cdp}" | arguments], 60)
+  end
+
+  # Runs a script in Node from a file of the service's, named for it, as a command line can't hold one on every kind of
+  # machine. Its arguments are `process.argv.slice(1)`, as `node -e` has them, so the file's own name is taken out first.
+  defp run_node(service, node, script, arguments, timeout, options \\ []) do
+    file = Path.join(OneCore.Service.folder(service), "script-" <> Base.encode16(:crypto.hash(:sha256, script), case: :lower) <> ".js")
+    if not File.exists?(file), do: File.write!(file, "process.argv.splice(1, 1)\n" <> script)
+    Command.run([node, file | arguments], timeout, options)
   end
 
   defp folder(service, session), do: Path.join([OneCore.Service.folder(service), "browsers", session])
@@ -289,6 +316,7 @@ defmodule Chrome.Browser do
   def init(_) do
     Process.flag(:trap_exit, true)
     Process.send_after(self(), :idle, :timer.minutes(10))
+    Process.send_after(self(), :quiet, div(@quiet, 4))
     # Chrome and Node are fetched in the background: a browser asked for while they're coming waits for them.
     {:ok, %{ready: nil, waiting: [], browsers: %{}}, {:continue, :prepare}}
   end
@@ -329,6 +357,21 @@ defmodule Chrome.Browser do
       other ->
         other
     end
+  end
+
+  # A browser nobody has called or watched for a while is frozen, so it costs nothing while it waits.
+  def handle_info(:quiet, state) do
+    Process.send_after(self(), :quiet, div(@quiet, 4))
+    used = OneCore.Service.used(self())
+    now = System.system_time(:millisecond)
+
+    browsers =
+      Map.new(state.browsers, fn {session, b} ->
+        quiet? = now - Map.get(used, session, now) > @quiet and not watched?(b)
+        {session, if(alive(b) and not b.frozen and quiet?, do: frozen(b, session), else: b)}
+      end)
+
+    {:noreply, %{state | browsers: browsers}}
   end
 
   def handle_info(:idle, state) do
@@ -394,7 +437,7 @@ defmodule Chrome.Browser do
         case state.browsers[session] do
           %{wall: port} = b when is_port(port) ->
             used(session)
-            {:reply, {:ok, running(b)}, state}
+            {:reply, {:ok, running(b)}, %{state | browsers: Map.put(state.browsers, session, thawed(b))}}
 
           old ->
             try do
@@ -413,7 +456,8 @@ defmodule Chrome.Browser do
     case state.browsers[session] do
       %{} = b ->
         if alive(b), do: used(session)
-        {:reply, if(alive(b), do: Map.put(b, :node, state.ready.node)), state}
+        b = if alive(b), do: thawed(b), else: b
+        {:reply, if(alive(b), do: Map.put(b, :node, state.ready.node)), %{state | browsers: Map.put(state.browsers, session, b)}}
 
       nil ->
         {:reply, nil, state}
@@ -466,6 +510,37 @@ defmodule Chrome.Browser do
     {stopped, %{state | browsers: browsers}}
   end
 
+  # Whether someone is watching the browser live: its stream's sender touches a file while it runs.
+  defp watched?(b) do
+    case File.stat(Path.join(b.folder, "watching"), time: :posix) do
+      {:ok, %{mtime: touched}} -> System.os_time(:second) - touched < 15
+      {:error, _} -> false
+    end
+  end
+
+  defp frozen(b, session) do
+    sandbox(& &1.freeze(b.wall))
+    Logger.debug("Chrome #{session} frozen")
+    %{b | frozen: true}
+  rescue
+    e ->
+      Logger.error("Chrome #{session} couldn't be frozen: #{Exception.message(e)}")
+      b
+  end
+
+  # A frozen browser answers nothing, so whatever calls it thaws it first; one that can't be thawed is stopped, which is
+  # what a call to it finds, and `open` starts it again from its folder.
+  defp thawed(%{frozen: true} = b) do
+    sandbox(& &1.thaw(b.wall))
+    %{b | frozen: false}
+  rescue
+    e ->
+      Logger.error("Chrome couldn't be thawed, so it's stopped: #{Exception.message(e)}")
+      stop(b, :thaw)
+  end
+
+  defp thawed(b), do: b
+
   defp alive(%{wall: wall, mcp_port: mcp}), do: is_port(wall) and is_port(mcp) and Port.info(wall) != nil and Port.info(mcp) != nil
   defp alive(nil), do: false
 
@@ -507,6 +582,7 @@ defmodule Chrome.Browser do
       ["--headless=new", "--user-data-dir=#{profile}", "--remote-debugging-port=#{cdp_port}", "--proxy-server=http://127.0.0.1:#{proxy_port}"] ++
         ["--proxy-bypass-list=<-loopback>", "--no-first-run", "--no-default-browser-check", "--window-size=1280,800"] ++
         ["--user-agent=#{agent}", "--disable-blink-features=AutomationControlled"] ++
+        @quiet_flags ++
         if(gpu?, do: ~w(--use-angle=vulkan --enable-features=Vulkan --ignore-gpu-blocklist), else: []) ++
         platform_flags(platform()) ++
         [url || "about:blank"]
@@ -514,10 +590,10 @@ defmodule Chrome.Browser do
     wall =
       OneCore.Apps.run(["network"], "sandbox", fn _at, versions ->
         sandbox = versions["sandbox"].app
-        arguments = ["--serve", "#{run}/cdp.sock=#{cdp_port}", "--forward", "#{proxy_port}=#{run}/proxy.sock", "--", chrome | flags]
+        arguments = ["--serve", "#{run}/cdp.sock=#{cdp_port}", "--forward", "#{proxy_port}=#{run}/proxy.sock"] ++ preload(platform(), sandbox) ++ ["--", chrome | flags]
 
         sandbox.start(sandbox.relay(), arguments, %{
-          read: Enum.filter([program(chrome), sandbox.relay(), "/etc/opt/chrome/policies", fonts] ++ font_reads(platform()) ++ gpu_reads(gpu?), &File.exists?/1),
+          read: Enum.filter([program(chrome), sandbox.relay(), "/etc/opt/chrome/policies", fonts] ++ preloaded(platform(), sandbox) ++ font_reads(platform()) ++ gpu_reads(gpu?), &(&1 && File.exists?(&1))),
           write: [run, profile, home],
           ports: [cdp_port, proxy_port],
           devices: if(gpu?, do: Enum.filter(["/dev/dri", "/dev/nvidia0", "/dev/nvidiactl", "/dev/nvidia-uvm"], &File.exists?/1), else: []),
@@ -540,8 +616,17 @@ defmodule Chrome.Browser do
     File.mkdir_p!(output)
     {mcp_port, mcp} = mcp(node, cli, cdp, output, home)
     used(session)
-    %{wall: wall, run: run, gate: gate, bridge: bridge, cdp: cdp, mcp: mcp_port, mcp_port: mcp, folder: folder, said: "", version: major, waiters: []}
+    %{wall: wall, run: run, gate: gate, bridge: bridge, cdp: cdp, mcp: mcp_port, mcp_port: mcp, folder: folder, said: "", version: major, waiters: [], frozen: false}
   end
+
+  # Windows' preload for Chrome's crash handler (`Sandbox.hook/0`): the relay loads it into Chrome before it runs.
+  defp preload(:windows, sandbox), do: ["--preload", sandbox.hook()]
+  defp preload(_platform, _sandbox), do: []
+  defp preloaded(:windows, sandbox), do: [sandbox.hook()]
+  defp preloaded(_platform, _sandbox), do: []
+
+  # Calls the Sandbox app's module, which is one version a time, as each of this service's calls on it is.
+  defp sandbox(function), do: OneCore.Apps.run(["network"], "sandbox", fn _at, versions -> function.(versions["sandbox"].app) end)
 
   # A free port of this machine's loopback.
   defp free_port do
@@ -551,10 +636,13 @@ defmodule Chrome.Browser do
     port
   end
 
-  # What's read of Chrome's own files: its folder on Linux, a Mac's whole application.
+  # What's read of Chrome's own files: its folder on Linux and Windows, a Mac's whole application.
   defp program(chrome) do
     case platform() do
       :linux -> Path.dirname(chrome)
+      # Windows lets every app read Program Files, and a Chrome fetched here is made so when it's unpacked (`unpacked!/3`),
+      # so the wall isn't asked to grant it, which takes seconds for Chrome's half a gigabyte.
+      :windows -> nil
       :mac ->
         parts = Path.split(chrome)
         parts |> Enum.take(Enum.find_index(parts, &String.ends_with?(&1, ".app")) + 1) |> Path.join()
@@ -564,15 +652,19 @@ defmodule Chrome.Browser do
   # Chrome's own sandbox nests in the wall's on Linux where namespaces can be made; on a Mac it can't be applied inside
   # Seatbelt at all, and its keychain must never prompt on a person's screen.
   defp platform_flags(:linux), do: if(nested?(), do: [], else: ["--no-sandbox"])
-  defp platform_flags(:mac), do: ~w(--no-sandbox --use-mock-keychain --disable-breakpad --disable-crash-reporter)
+  defp platform_flags(:mac), do: ~w(--no-sandbox --use-mock-keychain --disable-crash-reporter)
+
+  # Chrome's own sandbox doesn't nest in an AppContainer either: its browser process exits before it logs a line.
+  defp platform_flags(:windows), do: ["--no-sandbox"]
 
   defp environment(:linux, home, fonts), do: %{"HOME" => home, "LANG" => "C.UTF-8", "FONTCONFIG_FILE" => fontconfig(home, fonts)}
   defp environment(:mac, home, _fonts), do: %{"HOME" => home, "LANG" => "en_US.UTF-8"}
+  defp environment(:windows, home, _fonts), do: %{"HOME" => home}
 
   # What a Mac's wall lets Chrome do beyond its own (`Sandbox.start/3`'s `seatbelt`), found by running it under
   # `deny default` and reading what Seatbelt refused: Chrome's own names in the per-user folders it finds by `confstr`
   # (not `TMPDIR`), the system services it asks for, the GPU's Metal, a few files it reads. Never a person's own Chrome.
-  defp seatbelt(:linux), do: ""
+  defp seatbelt(platform) when platform in [:linux, :windows], do: ""
 
   defp seatbelt(:mac) do
     ~s"""
@@ -604,7 +696,7 @@ defmodule Chrome.Browser do
 
   # The machine's fonts, which fontconfig reads, and its cache of them.
   defp font_reads(:linux), do: ["/etc/fonts", "/usr/share/fonts", "/usr/local/share/fonts", "/var/cache/fontconfig"]
-  defp font_reads(:mac), do: []
+  defp font_reads(platform) when platform in [:mac, :windows], do: []
 
   # Fontconfig's configuration for a browser: the machine's, and the folder of Noto's fonts too.
   defp fontconfig(home, fonts) do
@@ -628,7 +720,7 @@ defmodule Chrome.Browser do
   defp agent(chrome) do
     %{stdout: out} = Command.run([chrome, "--version"], 30)
     [major] = Regex.run(~r/(\d+)\.\d+\.\d+\.\d+/, out, capture: :all_but_first)
-    system = %{linux: "X11; Linux x86_64", mac: "Macintosh; Intel Mac OS X 10_15_7"}[platform()]
+    system = %{linux: "X11; Linux x86_64", mac: "Macintosh; Intel Mac OS X 10_15_7", windows: "Windows NT 10.0; Win64; x64"}[platform()]
     {major, "Mozilla/5.0 (#{system}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/#{major}.0.0.0 Safari/537.36"}
   end
 
@@ -709,36 +801,12 @@ defmodule Chrome.Browser do
 
   # Stops a browser: Chrome and its wall, the MCP server, the gate and the DevTools address, and the sockets folder.
   defp stop(b, status) do
-    for port <- [b.wall, b.mcp_port], is_port(port), {:os_pid, pid} <- [Port.info(port, :os_pid)] do
-      killed(pid)
-    end
+    for port <- [b.wall, b.mcp_port], is_port(port), Port.info(port) != nil, do: sandbox(& &1.stop(port))
 
     for pid <- [b.gate, b.bridge], do: Process.exit(pid, :kill)
     File.rm_rf(b.run)
     %{b | wall: status, mcp_port: nil}
   end
-
-  # Kills a process and all that it started. Linux's wall ends with its process (`--die-with-parent`), a Mac's has no such
-  # thing, so what's under it is found first, as a process whose parent is gone is no longer under it.
-  defp killed(pid) do
-    tree =
-      case Command.run(["ps", "-ax", "-o", "pid=,ppid="], 10) do
-        %{exit: 0, stdout: out} ->
-          children =
-            for line <- String.split(out, "\n"), [child, parent] <- [String.split(line)], reduce: %{} do
-              all -> Map.update(all, parent, [child], &[child | &1])
-            end
-
-          descendants(children, to_string(pid))
-
-        _ ->
-          [to_string(pid)]
-      end
-
-    Command.run(["kill", "-KILL" | tree], 10)
-  end
-
-  defp descendants(children, pid), do: [pid | Enum.flat_map(Map.get(children, pid, []), &descendants(children, &1))]
 
   # Whether a program in the wall can make namespaces of its own, as Chrome's sandbox does to wall in its renderers.
   # Most can; Ubuntu's AppArmor (`kernel.apparmor_restrict_unprivileged_userns`) lets bubblewrap make its own and no
@@ -799,12 +867,89 @@ defmodule Chrome.Browser do
     {"https://dl.google.com/linux/direct/google-chrome-stable_current_#{arch}.deb", "opt/google/chrome/chrome"}
   end
 
+  # Google's enterprise installer, a .msi, which is unpacked and never run.
+  defp download(:windows), do: {"https://dl.google.com/dl/chrome/install/googlechromestandaloneenterprise64.msi", "Chrome-bin/chrome.exe"}
+
   defp download(:mac), do: {"https://dl.google.com/chrome/mac/universal/stable/gcem/GoogleChrome.pkg", "Google Chrome.app/Contents/MacOS/Google Chrome"}
 
   defp unpacked!(:linux, package, into) do
     case Command.run(["dpkg", "-x", package, into], 300) do
       %{exit: 0} -> :ok
       %{stderr: why} -> raise "Couldn't unpack Google's Chrome: #{String.trim(why)}"
+    end
+  end
+
+  # Chrome in the .msi is five archives deep (the .msi holds an installer, which holds `updater.7z`, which holds
+  # Chrome's own installer, which holds `chrome.7z`), each opened by 7-Zip, which is fetched first. The folder is made
+  # readable by every app before anything goes in it, so what's unpacked there is too, and the wall doesn't grant it each
+  # time a browser starts.
+  defp unpacked!(:windows, package, into) do
+    sevenzip = ensure_7zip(Path.join(Path.dirname(Path.dirname(into)), "7-zip"))
+    grant_all_apps!(into)
+    work = into <> "-work"
+    File.rm_rf!(work)
+    File.mkdir_p!(work)
+
+    archive =
+      Enum.reduce(["Binary.GoogleChromeInstaller", "updater.7z", "**/*_chrome_installer.exe", "chrome.7z"], package, fn wanted, from ->
+        next = extracted!(sevenzip, from, work, wanted)
+        if from != package, do: File.rm!(from)
+        next
+      end)
+
+    unseven!(sevenzip, archive, into)
+    File.rm_rf!(work)
+  end
+
+  # The one file `wanted` names in what 7-Zip makes of `archive`, which it's moved out to `work`.
+  defp extracted!(sevenzip, archive, work, wanted) do
+    out = Path.join(work, "out-#{System.unique_integer([:positive])}")
+    unseven!(sevenzip, archive, out)
+    [found | _] = Path.wildcard(Path.join(out, wanted))
+    kept = Path.join(work, Path.basename(found))
+    File.rename!(found, kept)
+    File.rm_rf!(out)
+    kept
+  end
+
+  # 7-Zip's exit status 1 is a warning (the .msi's installer has a stub in front of its archive).
+  defp unseven!(sevenzip, archive, out) do
+    case Command.run([sevenzip, "x", "-y", "-o" <> out, archive], 900) do
+      %{exit: code} when code in [0, 1] -> :ok
+      %{stderr: why, stdout: said} -> raise "Couldn't unpack Google's Chrome: #{String.trim(why <> said)}"
+    end
+  end
+
+  # What Windows grants Program Files: every app, here the folder and what's made in it, to read and run.
+  defp grant_all_apps!(folder) do
+    case Command.run(["icacls", String.replace(folder, "/", "\\"), "/grant", "*S-1-15-2-1:(OI)(CI)RX", "/Q"], 60) do
+      %{exit: 0} -> :ok
+      %{stderr: why, stdout: said} -> raise "Couldn't let apps read #{folder}: #{String.trim(why <> said)}"
+    end
+  end
+
+  # 7-Zip's own .msi, taken apart as an administrative install does (no install), by its SHA-256.
+  @sevenzip "https://www.7-zip.org/a/7z2606-x64.msi"
+  @sevenzip_sha256 "6dc822569e777d9a3ecd5ffcbc22b55600af87e6c5d9810a64e8566cf5a4af9f"
+  defp ensure_7zip(folder) do
+    exe = Enum.find(Path.wildcard(Path.join(folder, "**/7z.exe")), &File.exists?/1)
+
+    if exe do
+      exe
+    else
+      File.mkdir_p!(folder)
+      msi = Path.join(folder, "7z.msi")
+      %{status: 200, body: body} = Req.get!(@sevenzip, decode_body: false, retry: false, receive_timeout: 120_000)
+      if Base.encode16(:crypto.hash(:sha256, body), case: :lower) != @sevenzip_sha256, do: raise("#{@sevenzip} isn't the file expected")
+      File.write!(msi, body)
+
+      case Command.run(["msiexec", "/a", String.replace(msi, "/", "\\"), "/qn", "TARGETDIR=" <> String.replace(Path.join(folder, "unpacked"), "/", "\\")], 120) do
+        %{exit: 0} -> File.rm(msi)
+        %{stderr: why, stdout: said} -> raise "Couldn't unpack 7-Zip: #{String.trim(why <> said)}"
+      end
+
+      [exe | _] = Path.wildcard(Path.join(folder, "**/7z.exe"))
+      exe
     end
   end
 
@@ -872,19 +1017,25 @@ defmodule Chrome.Browser do
     folder = Path.join(OneCore.Service.folder(service), "node")
     File.mkdir_p!(folder)
     arch = if String.starts_with?(to_string(:erlang.system_info(:system_architecture)), "aarch64"), do: "arm64", else: "x64"
-    os = if platform() == :mac, do: "darwin", else: "linux"
+    os = %{linux: "linux", mac: "darwin", windows: "win"}[platform()]
     base = "https://nodejs.org/dist/latest-v22.x/"
     sums = Req.get!(base <> "SHASUMS256.txt", retry: false).body
-    [sha, file] = Regex.run(~r/^(\w+)\s+(node-v[\d.]+-#{os}-#{arch}\.tar\.gz)$/m, sums, capture: :all_but_first)
-    unpacked = Path.join(folder, String.replace_suffix(file, ".tar.gz", ""))
-    node = Path.join(unpacked, "bin/node")
+    # Windows' Node is a .zip with its program at the top, which a Windows tar (bsdtar) opens as the others' .tar.gz.
+    {extension, program, npm} =
+      if platform() == :windows,
+        do: {".zip", "node.exe", "node_modules/npm/bin/npm-cli.js"},
+        else: {".tar.gz", "bin/node", "lib/node_modules/npm/bin/npm-cli.js"}
+
+    [sha, file] = Regex.run(~r/^(\w+)\s+(node-v[\d.]+-#{os}-#{arch}#{Regex.escape(extension)})$/m, sums, capture: :all_but_first)
+    unpacked = Path.join(folder, String.replace_suffix(file, extension, ""))
+    node = Path.join(unpacked, program)
 
     if not File.exists?(node) do
       %{status: 200, body: body} = Req.get!(base <> file, decode_body: false, retry: false, receive_timeout: 600_000)
       if Base.encode16(:crypto.hash(:sha256, body), case: :lower) != sha, do: raise("#{file} isn't the file nodejs.org published")
       tarball = Path.join(folder, file)
       File.write!(tarball, body)
-      %{exit: 0} = Command.run(["tar", "-xzf", tarball, "-C", folder], 300)
+      %{exit: 0} = Command.run(["tar", "-xf", tarball, "-C", folder], 300)
       File.rm(tarball)
       for old <- File.ls!(folder), old != Path.basename(unpacked), do: File.rm_rf(Path.join(folder, old))
     end
@@ -893,9 +1044,9 @@ defmodule Chrome.Browser do
 
     if not File.exists?(cli) do
       File.mkdir_p!(Path.join(unpacked, "mcp"))
-      path = Path.join(unpacked, "bin") <> ":/usr/bin:/bin"
+      path = if platform() == :windows, do: unpacked <> ";" <> System.get_env("SystemRoot", "C:\\Windows") <> "\\System32", else: Path.join(unpacked, "bin") <> ":/usr/bin:/bin"
 
-      case Command.run([node, Path.join(unpacked, "lib/node_modules/npm/bin/npm-cli.js"), "install", "--prefix", Path.join(unpacked, "mcp"), "--ignore-scripts", "--no-audit", "--no-fund", @mcp], 600, env: [{"PATH", path}, {"HOME", folder}]) do
+      case Command.run([node, Path.join(unpacked, npm), "install", "--prefix", Path.join(unpacked, "mcp"), "--ignore-scripts", "--no-audit", "--no-fund", @mcp], 600, env: [{"PATH", path}, {"HOME", folder}]) do
         %{exit: 0} -> :ok
         %{stderr: why} -> raise "Couldn't install Playwright's MCP server: #{String.trim(why)}"
       end
@@ -909,7 +1060,10 @@ defmodule Chrome.Browser do
   # An app's update changes what a machine must have fetched (Chrome, Node, fonts), which is looked at again; the browsers
   # that are running carry on.
   @impl GenServer
-  def code_change(_old, state, _extra), do: {:ok, if(match?(%Task{}, state.ready), do: state, else: prepare(state))}
+  def code_change(_old, state, _extra) do
+    state = %{state | browsers: Map.new(state.browsers, fn {session, b} -> {session, Map.put_new(b, :frozen, false)} end)}
+    {:ok, if(match?(%Task{}, state.ready), do: state, else: prepare(state))}
+  end
 
   @impl GenServer
   def terminate(_reason, state), do: for({_, %{wall: port} = b} <- state.browsers, is_port(port), do: stop(b, nil))

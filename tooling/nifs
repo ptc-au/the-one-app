@@ -114,8 +114,13 @@ for kind in "${kinds[@]}"; do
   for file in "${built[@]}"; do
     crate=$(dirname "$file")
     if [[ $crate == */bin/* ]]; then
-      program=$target/$triple/release/$(basename "$crate")
-      [[ $triple == *windows* ]] && program+=.exe
+      if grep -q cdylib "$crate/Cargo.toml"; then
+        # A library a program in the app loads (the sandbox's preload for Windows), built as a library is.
+        program=$target/$triple/release/$(printf "$library" "$(basename "$crate")")
+      else
+        program=$target/$triple/release/$(basename "$crate")
+        [[ $triple == *windows* ]] && program+=.exe
+      fi
       cp "$program" "$file"
     else
       cp "$target/$triple/release/$(printf "$library" "$(basename "$crate")")" "$file"
