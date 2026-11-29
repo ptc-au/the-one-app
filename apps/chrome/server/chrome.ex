@@ -169,7 +169,7 @@ defmodule Chrome do
   def own, do: :installed
 
   @impl true
-  def requires, do: %{"core" => ">= 0.22.18", "sandbox" => "to run each browser behind the wall", "webrtc" => "to show a browser's screen live"}
+  def requires, do: %{"core" => ">= 0.37.227", "sandbox" => "to run each browser behind the wall", "webrtc" => "to show a browser's screen live"}
 
   @impl true
   def offers do

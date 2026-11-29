@@ -325,6 +325,47 @@ defmodule Chrome.Browser do
   @impl GenServer
   def handle_continue(:prepare, state), do: {:noreply, prepare(state)}
 
+  def handle_continue(:self_test, %{ready: %{chrome: _} = ready} = state) do
+    self_tested(ready)
+    {:noreply, state}
+  end
+
+  def handle_continue(:self_test, state), do: {:noreply, state}
+
+  # Chrome starts behind Windows' wall only because the relay loads a library into it first (`--preload`, which stops its
+  # crash handler failing there), and a new version of Chrome may stop that working. So the first time a version is here
+  # one is started and stopped, and where it can't start, the machine says so (`OneCore.Service.lack/2`), where a person
+  # reads what a server lacks, and not only in the next `open` that fails. A version is tested once: what it did is kept.
+  defp self_tested(%{chrome: chrome} = ready) do
+    if platform() == :windows do
+      file = Path.join(OneCore.Service.folder(self()), "self-test")
+      version = String.trim(Command.run([chrome, "--version"], 30).stdout)
+
+      why =
+        case File.read(file) do
+          {:ok, saved} -> with [^version, why] <- String.split(saved, "\n", parts: 2), do: why, else: (_ -> started_once(ready, version, file))
+          {:error, _} -> started_once(ready, version, file)
+        end
+
+      OneCore.Service.lack(self(), if(why == "", do: nil, else: "#{version} doesn't start behind the wall here: #{why}"))
+    end
+  end
+
+  defp started_once(ready, version, file) do
+    why =
+      try do
+        stop(start("self-test", nil, nil, ready, nil), nil)
+        ""
+      rescue
+        e -> e |> Exception.message() |> String.trim() |> String.slice(0, 400)
+      end
+
+    File.rm_rf(folder(self(), "self-test"))
+    File.rm(Path.join([OneCore.Service.folder(self()), "used", "self-test"]))
+    File.write!(file, version <> "\n" <> why)
+    why
+  end
+
   defp prepare(state) do
     service = self()
     Process.send_after(service, :updated, :timer.hours(24))
@@ -346,7 +387,7 @@ defmodule Chrome.Browser do
   def handle_info({ref, result}, %{ready: %Task{ref: ref}} = state) do
     Process.demonitor(ref, [:flush])
     for ask <- state.waiting, do: send(self(), {:again, ask})
-    {:noreply, %{state | ready: result, waiting: []}}
+    {:noreply, %{state | ready: result, waiting: []}, {:continue, :self_test}}
   end
 
   def handle_info({:again, {from, ask}}, state) do
