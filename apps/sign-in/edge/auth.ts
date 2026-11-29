@@ -1240,13 +1240,18 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
   }
   // The devices showing a code that nobody has opened yet, each by its newest: one asks for another as its code ends.
   // A server's isn't one, which an owner adds with their passkey and is told of by its own page.
+  // With `who`, also the devices that person scanned and hasn't answered (`mine`), which are theirs to answer, not the owners'.
   if (ask === "waiting") {
     const newest = new Map<string, DeviceCode>();
+    const claimed = new Map<string, DeviceCode>();
     for (const code of await adapter.findMany<DeviceCode>({ model: "deviceCode" })) {
-      const was = newest.get(code.clientId);
-      if (state(code) === "waiting" && !code.userId && code.scope !== "server" && code.scope !== "browser" && (!was || new Date(code.expiresAt) > new Date(was.expiresAt))) newest.set(code.clientId, code);
+      if (state(code) !== "waiting" || code.scope === "server") continue;
+      const [kept, wanted] = !code.userId ? [newest, code.scope !== "browser"] : [claimed, user !== undefined && code.userId === user.id];
+      const was = kept.get(code.clientId);
+      if (wanted && (!was || new Date(code.expiresAt) > new Date(was.expiresAt))) kept.set(code.clientId, code);
     }
-    return { waiting: [...newest.values()].map((code) => ({ device: code.clientId, name: code.name, command: code.command ?? null, code: code.userCode })) };
+    const told = (codes: Map<string, DeviceCode>) => [...codes.values()].map((code) => ({ device: code.clientId, name: code.name, command: code.command ?? null, code: code.userCode }));
+    return { waiting: told(newest), mine: told(claimed) };
   }
   // With `who`, someone who has joined, as a way back; otherwise someone new, who nobody names.
   if (ask === "invite") return named ? reinvite(adapter, origin, named, user, about.again === true) : invite(adapter, origin, about.email);

@@ -216,9 +216,9 @@ defmodule SignIn do
         name: "waiting",
         read_only: true,
         description: """
-        Lists the devices that are showing a code and waiting to be let in, which only the network's owners are told (nothing
-        for anyone else): each with the `link` that opens where its owner approves it, with a passkey or Google, and says
-        whether the code there matches the one on the device
+        Lists the devices that are showing a code and waiting to be let in: for the network's owners, those nobody has
+        opened yet, each with the `link` that opens where its owner approves it, with a passkey or Google; and for
+        anyone, the devices they scanned and haven't let in or turned away, whose `link` opens Let In
         """,
         inputs: none,
         outputs: %{
@@ -853,13 +853,9 @@ defmodule SignIn do
 
   def call("check_google", _inputs, _call), do: %{checked: 0, removed: [], kept: [], unknown: 0}
 
-  def call("waiting", _inputs, call) do
-    %{waiting: if(owns_network?(call, person(call)), do: waiting_devices(), else: [])}
-  end
+  def call("waiting", _inputs, call), do: %{waiting: waiting_for(call)}
 
-  def call("badge", _inputs, call) do
-    %{count: if(owns_network?(call, person(call)), do: length(waiting_devices()), else: 0)}
-  end
+  def call("badge", _inputs, call), do: %{count: length(waiting_for(call))}
 
   # The servers whose key someone was told they're waiting for are kept, so each is told of once while it waits, and again
   # if it waits again after it was handed the key. The network's owners are told of the network's, and a person of their
@@ -1155,10 +1151,17 @@ defmodule SignIn do
   defp code(_key), do: nil
 
   # The devices that show a code now and wait to be let in, newest code each, as the edge says, with where it's approved.
-  defp waiting_devices do
-    for waiting <- ask(%{ask: "waiting"})["waiting"] do
-      waiting |> Map.put("link", address() <> "/sign-in/?user_code=" <> waiting["code"]) |> Map.delete("code")
-    end
+  defp waiting_devices, do: Enum.map(ask(%{ask: "waiting"})["waiting"], &approve_link/1)
+
+  defp approve_link(waiting), do: waiting |> Map.put("link", address() <> "/sign-in/?user_code=" <> waiting["code"]) |> Map.delete("code")
+  defp let_in_link(waiting), do: waiting |> Map.put("link", address() <> "/settings/sign-in/devices?let_in=" <> waiting["code"]) |> Map.delete("code")
+
+  # What a person is asked to let in: the devices they scanned and haven't answered, which Let In opens, and, if they own
+  # the network, every device showing a code nobody has opened.
+  defp waiting_for(call) do
+    me = person(call)
+    %{"waiting" => unclaimed, "mine" => mine} = ask(%{ask: "waiting", who: me})
+    Enum.map(if(owns_network?(call, me), do: unclaimed, else: []), &approve_link/1) ++ Enum.map(mine, &let_in_link/1)
   end
 
   # Whether `who` owns the network, as the apps that validate `reach` say.
