@@ -8,10 +8,10 @@ metadata:
   category: Agent tools
 ---
 
-Chrome is a Google Chrome of your own, on the user's machine, signed in to nothing, that its person can watch. On a
-Linux machine it runs behind Sandbox's wall, headless, with no network of its own: its web is a gate that refuses this
-machine, the networks it's on and this network's own servers, and allows the public internet. Elsewhere it runs in a
-container, on a screen of its own. Use it for anything that's a web page. For anything that isn't (a desktop app, a phone), or a site that
+Chrome is a Google Chrome of your own, on the user's machine, signed in to nothing, that its person can watch. It runs behind
+Sandbox's wall on a Linux machine, a Mac or a Windows PC, headless (nothing is drawn on anyone's screen or takes focus),
+with no network of its own: its web is a gate that refuses this machine, the networks it's on and this network's own
+servers, and allows the public internet. Use it for anything that's a web page. For anything that isn't (a desktop app, a phone), or a site that
 blocks automated browsers, use Computer Use instead. To only fetch a page's HTML or an API, an HTTP request is
 cheaper still.
 
@@ -20,7 +20,7 @@ cheaper still.
 - Act from `snapshot`: the page as its accessibility tree, in YAML, where each element has a ref like `e12`. Pass
   the ref as `target` to `click`, `type`, `fill_form`, `select_option`, `hover` and `evaluate`. Refs are of the
   snapshot they came from: after the page changes, take a new one. An action answers with the page's URL and
-  title; its `[Snapshot](.playwright-mcp/...)` line is a file inside the browser's container, so call `snapshot`
+  title; its `[Snapshot](.playwright-mcp/...)` line is a file on the browser's machine, so call `snapshot`
   to see what changed.
 - `wait_for` waits for text to appear or go; `press_key`, `navigate_back`, `tabs` and `handle_dialog` do what they
   say. `evaluate` runs JavaScript in the page and gives what it returns: the cheapest way to pull out data.
@@ -33,14 +33,16 @@ cheaper still.
   all of it. Chrome saves a download by its name, which `vault_save_from_browser` takes.
 - `take_screenshot` is for what only a picture shows. A snapshot costs far less: a few KB for a simple page, though
   a long article's can be 200 KB, so give `snapshot` a `target` or `depth`, or `evaluate` for the text you need.
-- `close` closes it and removes its container, or its profile folder. `list` shows yours.
+- `close` closes it and removes its profile folder. `list` shows yours.
 - A running browser is a screen in Computer Use, called `chrome-<session>`: its person watches it there, and
-  Computer Use's tools act on it by pixels, for what only a picture shows. In a container that's the browser's own
-  address bar and tabs too; behind the wall it's the page alone. Its screen is 1280×800 until a person's view
+  Computer Use's tools act on it by pixels, for what only a picture shows: it's the page alone, not Chrome's own address bar and
+  tabs. Its screen is 1280×800 until a person's view
   resizes it to fit, and a screenshot says its size.
 
-Each machine builds the browsers' image (about 1.7 GB, about a minute) as Containers starts there, so `open` takes a
-few seconds. Each
-browser holds up to 2 CPUs and 4 GB of the user's machine while it runs, so close it when you're done. One left
-unused stops after Containers' `idle_hours`, and `open` with its session starts it again, afresh. A
-browser is whoever opened it's: nobody else sees or uses it but the network's owner.
+The first browser on a machine fetches Chrome (Google's own, if the machine has none) and Node for Playwright's MCP server,
+which takes a minute or two; after that `open` takes a few seconds. A browser nobody has called or watched for 90 seconds
+is frozen, keeping its pages, and the next call or live view thaws it. It draws Chinese, Japanese, Korean, Arabic and
+colour emoji with the machine's fonts (Noto's where a Linux machine has none). Each browser may hold up to 4 GB of the
+machine's memory while it runs, so close it when you're done. One left unused stops after two hours, and `open` with
+its session starts it again from its profile. A browser is whoever opened it's: nobody else sees or uses it but the
+network's owner.

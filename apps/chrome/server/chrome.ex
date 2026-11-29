@@ -1,83 +1,33 @@
 defmodule Chrome do
   @moduledoc """
-  Chrome: Google Chrome in a container of the Containers app, of its image `desktop`, headed on that container's
-  display, and driven by Microsoft's Playwright MCP server, which runs beside it and reaches it over its DevTools
-  Protocol. Its tools are that server's, named as it names them without `browser_`, and each takes the browser's
-  `session`.
+  Chrome: Google Chrome behind the wall of the Sandbox app, headless, on a Linux machine, a Mac or a Windows PC that runs its
+  service (`Chrome.Browser`), driven by Microsoft's Playwright MCP server, which runs beside it, outside, and reaches it
+  over its DevTools Protocol. Its tools are that server's, named as it names them without `browser_`, and each takes the
+  browser's `session`.
 
-  On a machine that has the wall (the Sandbox app's) and runs Chrome's service (`Chrome.Browser`), which is each Linux
-  one and each Mac, a browser is not a container but Google Chrome behind that wall, with the same Playwright MCP server beside it,
-  outside, driving it over its DevTools Protocol; its record says which server it's on (`server`). Everything below
-  that says container is for a machine that has none of that. A browser that's behind the wall is stopped with
-  `close`, its profile with it, and left alone to stop by itself once it's gone unused.
+  A browser's record, in the app's own artifact `browsers/<whose>/<session>`, says which server it's on (`server`) and the
+  MCP server's own session id. A browser is stopped with `close`, its profile with it, and left alone to stop by itself
+  once it's gone unused, or frozen while nobody uses it.
 
-  A session is a container, `chrome-<session>` or `chrome.2-<session>`, created through Containers' tools for whoever
-  opened it, so whose it is and who reaches it is what Containers says, and Containers stops it once it's gone unused
-  for its `idle_hours`. Which of the two it is, and the MCP server's own session id, are a record in the app's own
-  artifact, `browsers/<whose>/<session>`; with none it's the first.
+  A browser's profile is its user data dir. As one is created it offers `chrome.starting`, for an app to hand it a user
+  data dir to start from: a blob in the bucket, by a link and the key it's sealed with, which the service fetches
+  (`Chrome.Sealed`). An app that keeps one takes it with `quit`, which leaves a gzipped tarball of it on the browser's
+  machine for the app to send with `send`, and as a browser closes it offers `chrome.closing`, for that app to refuse
+  while it hasn't. No hook moves a profile's bytes, which take longer than a hook has, and no tool's result carries them.
 
-  Opening a stopped one carries its user data dir on into a new container, under its other name, so on the image as
-  it is now. That's steps, each saved in its record before it's taken, so a call that fails carries on from there the
-  next time it's opened: `packing` (its Chrome started and quit, its user data dir packed in its container),
-  `moving` (a new container made, and the user data dir copied into it), `starting` (Chrome started in the new one,
-  and the old one removed), then `running`. The old container is removed only once the new one has the user data
-  dir, so nothing that fails loses it. A container with no browser in it to carry on, one Podman left wedged or dead
-  while it says `running`, or one made and never started, is removed and the browser starts again in a new one, as
-  `open` does with none. A browser that couldn't start leaves no container or record, so `open` with its session starts
-  again.
+  A running browser is a screen in Computer Use, and `screen` acts on it, or shows it live, for an app that lets its person
+  use the browser: to sign in, or to get an agent past a captcha.
 
-  A browser's profile is its user data dir, `/root/.chromium` in its container. As one is created it offers
-  `chrome.starting`, for an app to hand it a user data dir to start from: a blob in the bucket, by a link and the key
-  it's sealed with, which Chrome fetches into its container with Containers' `download`. An app that keeps one
-  takes it with `quit`, which leaves a gzipped tarball of it in the container for the app to send with Containers'
-  `upload`, and as a browser closes it offers `chrome.closing`, for that app to refuse while it hasn't. No hook moves
-  a profile's bytes, which take longer than a hook has, and no tool's result carries them.
-
-  A running browser is a screen in Computer Use, as every container with a display is, and `screen` acts on it for an
-  app that lets its person use the browser: to sign in, or to get an agent past a captcha.
-
-  A secret on a page, or in a file the browser downloaded, goes to whoever keeps it by `upload`, as a profile does:
-  what each element holds is written to a file in the container by Playwright's `browser_evaluate` (its `filename`),
-  so it's never in the server's answer, gathered into one JSON file there, and sent sealed by Containers' `upload`. The
-  file goes once it's sent, and the download once it's taken from. `snapshot` blots out what password fields and the
-  elements taken hold, so an agent doesn't read them back, and every tool that answers with the page's text what's
-  shaped like a secret, by Gitleaks' rules (`Chrome.Secrets`).
+  A secret on a page, or in a file the browser downloaded, goes to whoever keeps it by `upload`, as a profile does: what
+  each element holds is written to a file on the browser's machine by Playwright's `browser_evaluate` (its `filename`),
+  so it's never in the server's answer, gathered into one JSON file there, and sent sealed. The file goes once it's sent,
+  and the download once it's taken from. `snapshot` blots out what password fields and the elements taken hold, so an
+  agent doesn't read them back, and every tool that answers with the page's text what's shaped like a secret, by
+  Gitleaks' rules (`Chrome.Secrets`).
   """
   @behaviour OneCore.App
   alias OneCore.{Artifact, Call, Service}
 
-  @port 8931
-  @user_data "/root/.chromium"
-  # Where a user data dir is handed over, as a gzipped tarball, in the browser's container.
-  @tarball "/tmp/user-data.tar.gz"
-  # Starts Chrome (the image's `browser`), at the page given or a new tab, and the MCP server beside it: HTTP on the container's
-  # interfaces, from whatever host `request` names it by, on Chrome's DevTools Protocol, with one browser context
-  # that every MCP session shares, so a session started again finds the same pages. Neither is the container's own
-  # command, so each is started in a session of its own, to keep running once this has. It waits, for up to 20
-  # seconds, until the MCP server answers on its port, which takes a second or two after it starts, so a request
-  # made once Chrome is open finds it listening.
-  @launch ~s(setsid browser "$@" </dev/null >/dev/null 2>&1 & ) <>
-            ~s(setsid playwright-mcp --port #{@port} --host 0.0.0.0 --allowed-hosts '*' ) <>
-            ~s(--cdp-endpoint http://127.0.0.1:9222 --shared-browser-context </dev/null >/tmp/mcp.log 2>&1 & ) <>
-            ~s[for i in $(seq 80); do curl -s -o /dev/null http://127.0.0.1:#{@port}/ && exit 0; sleep 0.25; done; ] <>
-            ~s[echo "nothing listens on port #{@port} after 20 seconds" >&2; exit 1]
-  # Quits Chrome as a person would, over its DevTools Protocol (Browser.close), so it writes everything down, which
-  # a signal doesn't wait for. Once it has (or, after 10 seconds, it's killed, as are its helpers) packs what of its
-  # user data dir travels: `Local State` and the profile, `Default`, without its caches. The rest is what Chrome
-  # downloads by itself (its components, tens of MB). A Service Worker's ScriptCache stays: it's the only copy of an
-  # extension's background script.
-  @pack ~s"""
-  main=$(pgrep -o -f -- '[-]-user-data-dir=#{@user_data}')
-  node -e 'const ws = new WebSocket(process.argv[1]); ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: "Browser.close" }))' \\
-    "$(curl -s 127.0.0.1:9222/json/version | sed -n 's/.*"webSocketDebuggerUrl": "\\(.*\\)".*/\\1/p')" &
-  for i in $(seq 100); do kill -0 "$main" 2>/dev/null || break; sleep 0.1; done
-  pkill -9 -f -- '[-]-user-data-dir=#{@user_data}'
-  sed -i 's/"exit_type":"Crashed"/"exit_type":"Normal"/' #{@user_data}/Default/Preferences 2>/dev/null
-  cd #{@user_data} && tar -czf #{@tarball} --anchored --warning=no-file-changed \\
-    --exclude='./Default/Cache' --exclude='./Default/Code Cache' --exclude='./Default/GPUCache' \\
-    --exclude='./Default/DawnGraphiteCache' --exclude='./Default/DawnWebGPUCache' \\
-    --exclude='./Default/Service Worker/CacheStorage' './Local State' ./Default
-  """
   @session %{type: "string", pattern: "^[a-z0-9][a-z0-9_.-]*$", description: "the browser, by the name `open` gave it"}
   @target %{type: "string", description: "the element: its ref from the snapshot, like e12, or a unique selector"}
   @element %{type: "string", description: "the element in a few words, as a person would name it"}
@@ -88,10 +38,6 @@ defmodule Chrome do
     required: ["text"]
   }
 
-  # Where `upload` gathers what it sends: Playwright's MCP server writes a file only under its own folder.
-  @saving "/tmp/.playwright-mcp"
-  # Where Chrome saves what it downloads.
-  @downloads "/root/Downloads"
   # What an element holds, as `upload` takes it, marking it as taken so `snapshot` blots it out from then on.
   @take """
   (e) => {
@@ -112,8 +58,8 @@ defmodule Chrome do
   const fs = require("fs")
   const [nonce, spec] = process.argv.slice(1)
   const { download, fields } = JSON.parse(spec)
-  const saving = process.env.SAVING || "#{@saving}"
-  const downloads = process.env.DOWNLOADS || "#{@downloads}"
+  const saving = process.env.SAVING
+  const downloads = process.env.DOWNLOADS
   const piece = (name) => `${saving}/one-save-${nonce}-${name}`
   class Said extends Error {}
   try {
@@ -223,7 +169,7 @@ defmodule Chrome do
   def own, do: :installed
 
   @impl true
-  def requires, do: %{"core" => ">= 0.22.18", "containers" => "to run each browser in a container", "sandbox" => "to run each browser behind the wall", "webrtc" => "to show a browser's screen live"}
+  def requires, do: %{"core" => ">= 0.22.18", "sandbox" => "to run each browser behind the wall", "webrtc" => "to show a browser's screen live"}
 
   @impl true
   def offers do
@@ -233,18 +179,16 @@ defmodule Chrome do
         kind: :mutate,
         description:
           "A browser is about to start for the first time, for whoever the call is for: its `session`, `description`, " <>
-            "the `url` it opens, its `container`, as Containers' tools name it, and `user_data`, nil. An app that has " <>
-            "a user data dir for it answers %{\"user_data\" => %{\"link\" => link, \"key\" => key}}: a link that reads a " <>
-            "blob of a gzipped tarball of the folder's contents, as Containers' `upload` sent it, and its key. Chrome " <>
-            "fetches it (Containers' `download`) and the browser starts from it."
+            "the `url` it opens and `user_data`, nil. An app that has a user data dir for it answers " <>
+            "%{\"user_data\" => %{\"link\" => link, \"key\" => key}}: a link that reads a blob of a gzipped tarball of " <>
+            "the folder's contents, as `send` sent it, and its key. Chrome fetches it and the browser starts from it."
       },
       %{
         name: "closing",
         kind: :validate,
         description:
-          "A browser is about to be closed with `close`, its container removed with its user data dir: its " <>
-            "`session`, `description` and `container`. An app that keeps the user data dir and hasn't yet (`quit`, " <>
-            "then Containers' `upload`) refuses, saying how it's kept: the browser then stays as it was, and `close` " <>
+          "A browser is about to be closed with `close`, its folder removed with its user data dir: its " <>
+            "`session` and `description`. An app that keeps the user data dir and hasn't yet (`quit`, then `send`) refuses, saying how it's kept: the browser then stays as it was, and `close` " <>
             "says why."
       }
     ]
@@ -257,10 +201,10 @@ defmodule Chrome do
         name: "open",
         task_support: :optional,
         description:
-          "Open a browser: a Google Chrome of yours, signed in to nothing, behind the wall on a Linux machine or a Mac, or in a " <>
-            "container on any other. Opening one that's open already, or that was stopped after going unused, carries on " <>
+          "Open a browser: a Google Chrome of yours, signed in to nothing, behind the wall on a Linux machine, a Mac or a " <>
+            "Windows PC. Opening one that's open already, or that was stopped after going unused, carries on " <>
             "with it. It takes a second or two, or about a minute in the minute after Chrome first starts on a machine, " <>
-            "which fetches Chrome then (a container's image builds then).",
+            "which fetches Chrome then.",
         inputs:
           object(
             %{
@@ -308,18 +252,17 @@ defmodule Chrome do
         name: "quit",
         description:
           "For an app that keeps a browser's user data dir: quit its Chrome as a person would, so it writes everything " <>
-            "down, and pack its user data dir without caches into a gzipped tarball in its container, for Containers' " <>
-            "`upload`. The container stays, with Chrome stopped, until `close`.",
+            "down, and pack its user data dir without caches into a gzipped tarball on its machine, for `send`. Its " <>
+            "folder stays, with Chrome stopped, until `close`.",
         inputs: object(),
         outputs: %{
           type: "object",
           properties: %{
             session: @session,
-            container: %{type: ["string", "null"], description: "Its container, as Containers' tools name it; null for a browser behind the wall, whose tarball `send` sends"},
-            user_data: %{type: "string", description: "The tarball's path, in its container, or on its machine"},
+            user_data: %{type: "string", description: "The tarball's path, on its machine"},
             size: %{type: "integer", description: "The tarball's size in bytes"}
           },
-          required: ["session", "container", "user_data", "size"]
+          required: ["session", "user_data", "size"]
         }
       },
       %{
@@ -359,7 +302,7 @@ defmodule Chrome do
       %{
         name: "send",
         description:
-          "For an app that keeps a browser's user data dir, of one that's behind the wall (`quit` gave no container): send the tarball `quit` packed to the bucket by `link`, sealed with `key`, as Containers' `upload` does of a container's.",
+          "For an app that keeps a browser's user data dir: send the tarball `quit` packed to the bucket by `link`, sealed with `key`.",
         inputs:
           object(
             %{
@@ -372,7 +315,7 @@ defmodule Chrome do
       },
       %{
         name: "close",
-        description: "Close a browser and remove its container, for good. One that's gone already is closed.",
+        description: "Close a browser and remove its folder and profile, for good. One that's gone already is closed.",
         inputs: object(),
         outputs: %{type: "object", properties: %{session: @session}, required: ["session"]}
       },
@@ -566,7 +509,7 @@ defmodule Chrome do
   end
 
   # Computer Use asks for the caller's screens: each browser of theirs behind the wall that's running is one, called
-  # `chrome-<session>` as a browser in a container is (Containers answers for those), and acted on with `screen`.
+  # `chrome-<session>`, and acted on with `screen`.
   @impl true
   def hooks, do: ["computer-use.screens"]
 
@@ -595,91 +538,47 @@ defmodule Chrome do
     do: %{type: "object", required: ["session" | required], properties: Map.put(properties, :session, @session)}
 
   @impl true
-  def call("list", _inputs, call) do
-    # One being carried on into its other container is listed once, by the one that's running if one is.
-    browsers =
-      for c <- containers(call) |> Enum.sort_by(&(&1["state"] != "running")) |> Enum.uniq_by(&session(&1["name"])) do
-        %{
-          session: session(c["name"]),
-          description: c["description"],
-          state: c["state"],
-          machine: c["machine"],
-          created: c["created"],
-          last_used: c["last_used"]
-        }
-      end
+  def call("list", _inputs, call), do: %{browsers: walled(call)}
 
-    %{browsers: browsers ++ walled(call)}
-  end
-
-  def call("open", %{"session" => session} = inputs, call) do
-    record = record(call, session)
-    name = container(record, session)
-    existing = Enum.find(containers(call), &(&1["name"] == name))
-
-    cond do
-      # Behind the wall, on the machine it was started on; and a new one is, wherever one runs Chrome.
-      wall?(record) or (record == %{} and existing == nil and Service.servers(call, Chrome.Browser) != []) ->
-        behind_wall(call, inputs, record)
-
-      true ->
-        in_container(call, inputs, record, name, existing)
-    end
-  end
+  def call("open", %{"session" => session} = inputs, call), do: behind_wall(call, inputs, record(call, session))
 
   def call("close", %{"session" => session}, call) do
     record = record(call, session)
 
     if wall?(record) do
-      run_hook(call, "closing", %{"session" => session, "description" => record["description"], "container" => nil})
+      run_hook(call, "closing", %{"session" => session, "description" => record["description"]})
       on_machine(call, record, :close, [wall_key(call, session)])
-    else
-      close_container(call, session)
     end
 
     Artifact.remove(call.own, key(call, session))
     %{session: session}
   end
 
-  # A stopped one is started for its Chrome to be quit as a person would, as a carry's is.
+  # Chrome is quit as a person would, so it writes everything down, and what of its profile travels is packed.
   def call("quit", %{"session" => session}, call) do
-    record = record(call, session)
-
-    if wall?(record) do
-      packed = on_machine(call, record, :quit, [wall_key(call, session)])
-      %{session: session, container: nil, user_data: packed["user_data"], size: packed["size"]}
-    else
-      c = browser(call, session) || raise("You have no browser called #{session}")
-      if c["state"] != "running", do: on(call, "start", c["name"])
-      packed = on(call, "exec", c["name"], %{"command" => @pack <> "test $? = 0 && stat -c %s #{@tarball}\n", "timeout" => 120})
-      if packed["exit"] != 0, do: raise("Couldn't pack #{session}'s user data dir: #{String.trim(packed["stderr"])}")
-      %{session: session, container: c["name"], user_data: @tarball, size: packed["stdout"] |> String.trim() |> String.to_integer()}
-    end
+    record = running!(call, session)
+    packed = on_machine(call, record, :quit, [wall_key(call, session)])
+    %{session: session, user_data: packed["user_data"], size: packed["size"]}
   end
 
   def call("send", %{"session" => session, "link" => link, "key" => key}, call) do
-    record = record(call, session)
-    if not wall?(record), do: raise("#{session} is in a container: Containers' `upload` sends its user data dir.")
+    record = running!(call, session)
     %{session: session, size: on_machine(call, record, :send_profile, [wall_key(call, session), link, key])}
   end
 
-  def call("screen", %{"session" => session} = inputs, call) do
-    record = record(call, session)
-    if wall?(record), do: walled_screen(call, record, session, inputs), else: containers(call, "screen", session, Map.delete(inputs, "session"))
-  end
+  def call("screen", %{"session" => session} = inputs, call), do: walled_screen(call, running!(call, session), session, inputs)
 
   def call("upload", _inputs, %Call{caller: nil}),
     do: raise("chrome_upload is for an app's code, which says where what it takes goes and what it's sealed with.")
 
   # Each piece is written where the browser is, and only the gathered file leaves it, sealed (the moduledoc).
   def call("upload", %{"session" => session, "link" => link, "key" => sealing, "fields" => fields} = inputs, call) do
-    record = record(call, session)
-    wall = wall?(record)
+    record = running!(call, session)
     where = wall_key(call, session)
     download = inputs["download"]
     nonce = Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
     # Playwright writes a file by a name under its own folder: the one it keeps where the browser is.
-    piece = if wall, do: &"one-save-#{nonce}-#{&1}", else: &"#{@saving}/one-save-#{nonce}-#{&1}"
+    piece = &"one-save-#{nonce}-#{&1}"
 
     for {name, _field} <- fields, not (name =~ ~r/^[A-Za-z0-9_]+$/), do: raise("A field's name is letters, digits and _.")
 
@@ -696,31 +595,15 @@ defmodule Chrome do
     end
 
     spec = JSON.encode!(%{download: download, fields: Map.new(fields, fn {name, field} -> {name, %{json: field["json"]}} end)})
-
-    gathered =
-      if wall,
-        do: on_machine(call, record, :gather, [where, @gather, [nonce, spec]]),
-        else: containers(call, "exec", session, %{"command" => "node -e #{shell(@gather)} #{nonce} #{shell(spec)}"})
-
+    gathered = on_machine(call, record, :gather, [where, @gather, [nonce, spec]])
     if gathered["exit"] != 0, do: raise(String.trim(gathered["stderr"]))
 
     try do
-      size =
-        if wall do
-          sent = on_machine(call, record, :send_file, [where, "one-save-#{nonce}-all", link, sealing])
-          if download, do: on_machine(call, record, :remove_download, [where, download])
-          sent
-        else
-          sent = containers(call, "upload", session, %{"path" => piece.("all"), "link" => link, "key" => sealing})
-          if download, do: containers(call, "exec", session, %{"command" => "rm -f #{shell("#{@downloads}/#{download}")}"})
-          sent["size"]
-        end
-
+      size = on_machine(call, record, :send_file, [where, "one-save-#{nonce}-all", link, sealing])
+      if download, do: on_machine(call, record, :remove_download, [where, download])
       %{session: session, size: size}
     after
-      if wall,
-        do: on_machine(call, record, :remove_file, [where, "one-save-#{nonce}-all"]),
-        else: containers(call, "exec", session, %{"command" => "rm -f #{shell(piece.("all"))}"})
+      on_machine(call, record, :remove_file, [where, "one-save-#{nonce}-all"])
     end
   end
 
@@ -749,28 +632,6 @@ defmodule Chrome do
     end
   end
 
-  defp in_container(call, %{"session" => session} = inputs, record, name, existing) do
-    case {record["state"], existing} do
-      # A carry that didn't finish carries on from its step.
-      {state, _} when state in ~w(packing moving starting) ->
-        carry(call, inputs, record)
-
-      {_, %{"state" => "running"}} ->
-        if alive?(call, name),
-          do: if(inputs["url"], do: Map.put(mcp(call, session, "browser_navigate", %{"url" => inputs["url"]}), :session, session), else: %{session: session}),
-          else: replace(call, inputs, name)
-
-      # A browser that was stopped carries on in a new container, so on the image as it is now: with the user data
-      # dir it stopped with, and a new MCP server, which knows none of the sessions kept from before.
-      {_, %{}} ->
-        carry(call, inputs, %{"state" => "packing", "from" => name, "container" => other(name, session)})
-
-      {_, nil} ->
-        record(call, session, fn _ -> %{"container" => name, "state" => "running"} end)
-        create(call, inputs)
-    end
-  end
-
   # A browser behind the wall: started on a machine that runs Chrome's service, from its profile folder if it has one (a
   # stopped one starts again from where it was), else from what an app hands it as it's made (`chrome.starting`).
   defp behind_wall(call, %{"session" => session} = inputs, record) do
@@ -790,7 +651,7 @@ defmodule Chrome do
 
         user_data =
           if not started do
-            about = %{"session" => session, "description" => inputs["description"], "url" => inputs["url"], "container" => nil, "user_data" => nil}
+            about = %{"session" => session, "description" => inputs["description"], "url" => inputs["url"], "user_data" => nil}
             run_hook(call, "starting", about)["user_data"]
           end
 
@@ -827,6 +688,12 @@ defmodule Chrome do
 
   defp wall?(record), do: is_binary(record["server"])
 
+  # The record of a browser that's been opened, else what it is to ask for one that hasn't.
+  defp running!(call, session) do
+    record = record(call, session)
+    if wall?(record), do: record, else: raise("You have no browser called #{session}. `open` starts one.")
+  end
+
   # What Chrome's service on a machine calls a browser: one name for whoever's it is and what they called it.
   defp wall_key(call, session), do: String.replace(call.subject, "/", "_") <> "_" <> session
 
@@ -855,19 +722,6 @@ defmodule Chrome do
         created: (state && state["created"]) || record["created"] || 0,
         last_used: (state && state["last_used"]) || record["created"] || 0
       }
-    end
-  end
-
-  defp close_container(call, session) do
-    case browser(call, session) do
-      # Containers lists only the machines that are on, so a browser it doesn't list is gone only if none is off.
-      nil ->
-        off = for %{"on" => false, "machine" => machine} <- Call.tool(call, "containers", "machines", %{})["machines"], do: machine
-        if off != [], do: raise("#{session} isn't on a machine that's on: #{Enum.join(off, ", ")} is off. Close it once that's back")
-
-      %{"name" => name} = c ->
-        run_hook(call, "closing", %{"session" => session, "description" => c["description"], "container" => name})
-        remove(call, session)
     end
   end
 
@@ -916,142 +770,6 @@ defmodule Chrome do
   defp did("key", %{"keys" => keys}), do: "Pressed #{keys}"
   defp did(action, _inputs), do: raise("#{action} needs more: Computer Use's tools say what each action takes")
 
-  # Creates a new browser's container, with its display and no Chrome yet, puts in the user data dir an app hands
-  # it, if one does, and starts Chrome on it.
-  defp create(call, %{"session" => session} = inputs) do
-    name = make(call, session, inputs)
-
-    about = %{
-      "session" => session,
-      "description" => inputs["description"],
-      "url" => inputs["url"],
-      "container" => name,
-      "user_data" => nil
-    }
-
-    with %{"link" => link, "key" => key} <- run_hook(call, "starting", about)["user_data"] do
-      Call.stage(call, "Fetching its profile")
-      containers(call, "download", session, %{"path" => @tarball, "link" => link, "key" => key})
-      unpack!(call, session, @tarball)
-    end
-
-    launch(call, session, inputs["url"])
-  rescue
-    # A browser that couldn't start has nothing in it to carry on, so no container or record of it is left, and `open`
-    # with the same session starts again.
-    e ->
-      remove(call, session)
-      Artifact.remove(call.own, key(call, session))
-      reraise e, __STACKTRACE__
-  end
-
-  # The container the record names, made: the image `desktop`, with its display and no Chrome yet.
-  defp make(call, session, inputs) do
-    name = container(record(call, session), session)
-    Call.stage(call, "Creating its container")
-
-    Call.tool(call, "containers", "create", %{
-      "image" => "desktop",
-      "name" => name,
-      "description" => inputs["description"],
-      "size" => "medium",
-      "ports" => [@port],
-      "command" => ["desktop", "--no-browser"]
-    })
-
-    name
-  end
-
-  # Carries a stopped browser on into its other container, a step at a time from the one `record` is at, each saved
-  # before it's taken (the moduledoc).
-  defp carry(call, %{"session" => session} = inputs, %{"state" => "packing", "from" => from} = record) do
-    record(call, session, fn _ -> record end)
-    Call.stage(call, "Packing what it kept")
-
-    if usable?(call, from) do
-      packed = on(call, "exec", from, %{"command" => @pack, "timeout" => 120})
-      if packed["exit"] != 0, do: raise("Couldn't pack #{session}'s user data dir: #{why(call, from, packed)}")
-      carry(call, inputs, %{record | "state" => "moving"})
-    else
-      replace(call, inputs, from)
-    end
-  end
-
-  defp carry(call, %{"session" => session} = inputs, %{"state" => "moving", "from" => from, "container" => to} = record) do
-    record(call, session, fn _ -> record end)
-    Call.stage(call, "Moving what it kept to a new container")
-    # One a try before this made holds nothing the old one doesn't.
-    if Enum.any?(containers(call), &(&1["name"] == to)), do: on(call, "remove", to)
-    make(call, session, inputs)
-    # The user data dir goes by the bucket, sealed under a key made for it here that only this call holds, a chunk
-    # at a time, so one of any size moves and none passes through a tool's result. The blob goes once it's in.
-    blob = "moving/#{call.subject}/#{session}"
-    key = Base.encode64(:crypto.strong_rand_bytes(32))
-    link = &(call.own |> Artifact.link(blob, &1) |> JSON.encode!() |> JSON.decode!())
-    Artifact.remove(call.own, blob)
-    on(call, "upload", from, %{"path" => @tarball, "link" => link.(:write), "key" => key})
-    on(call, "download", to, %{"path" => @tarball, "link" => link.(:read), "key" => key})
-    Artifact.remove(call.own, blob)
-    unpack!(call, session, @tarball)
-    carry(call, inputs, %{record | "state" => "starting"})
-  end
-
-  defp carry(call, %{"session" => session} = inputs, %{"state" => "starting", "from" => from, "container" => to}) do
-    record(call, session, fn _ -> %{"state" => "starting", "from" => from, "container" => to} end)
-    launched = launch(call, session, inputs["url"])
-    if Enum.any?(containers(call), &(&1["name"] == from)), do: on(call, "remove", from)
-    record(call, session, fn _ -> %{"state" => "running", "container" => to} end)
-    launched
-  end
-
-  # Whether a browser is in the container: a command runs in it, started first where it's stopped, and it has a user
-  # data dir, which Chrome made as it started. Podman leaves one it can't start again (wedged `stopping`, which `start`
-  # and `exec` refuse as "container state improper") or that's dead while it still says `running` (its conmon
-  # killed), and neither is told from a good one but by running something in it; one made but never started has no
-  # Chrome in it to carry on.
-  defp usable?(call, name) do
-    if not match?(%{"state" => "running"}, Enum.find(containers(call), &(&1["name"] == name))) do
-      try do
-        on(call, "start", name)
-      rescue
-        _ -> :wedged
-      end
-    end
-
-    alive?(call, name)
-  end
-
-  defp alive?(call, name), do: match?(%{"exit" => 0}, on(call, "exec", name, %{"command" => "test -d #{@user_data}"}))
-
-  # A browser whose container has none in it (`usable?`) has nothing left to carry on: the container is removed, and
-  # the browser starts again in a new one, with what its app hands it as it starts, where a user data dir it kept is
-  # lost with it.
-  defp replace(call, %{"session" => session} = inputs, name) do
-    Call.stage(call, "Its container can't run, so starting a new one")
-    on(call, "remove", name)
-    record(call, session, fn _ -> %{"container" => name, "state" => "running"} end)
-    create(call, inputs)
-  end
-
-  # Opens the user data dir handed over as `tarball` in the session's container.
-  defp unpack!(call, session, tarball) do
-    unpack = "mkdir -p #{@user_data} && tar -xzf #{shell(tarball)} -C #{@user_data} && rm #{shell(tarball)}"
-    unpacked = containers(call, "exec", session, %{"command" => unpack})
-
-    if unpacked["exit"] != 0,
-      do: raise("Couldn't open the profile #{session} was handed: #{String.trim(unpacked["stderr"])}")
-  end
-
-  defp launch(call, session, url) do
-    Call.stage(call, "Starting Chrome")
-    name = container(record(call, session), session)
-    launched = on(call, "exec", name, %{"command" => "sh -c #{shell(@launch)} sh #{if url, do: shell(url)}"})
-    if launched["exit"] != 0, do: raise("Couldn't start Chrome in #{session}: #{why(call, name, launched)}")
-    %{session: session}
-  end
-
-  defp shell(word), do: "'" <> String.replace(word, "'", ~S('\'')) <> "'"
-
   # Runs one of the hooks Chrome offers, and gives what's changed.
   defp run_hook(call, hook, about) do
     case Call.run_hook(call, hook, about) do
@@ -1061,7 +779,7 @@ defmodule Chrome do
     end
   end
 
-  # Calls a tool of the MCP server in the session's container, in the MCP session kept for it, and gives its answer:
+  # Calls a tool of the MCP server of the session's browser, in the MCP session kept for it, and gives its answer:
   # its picture, or else its text, as `@said`.
   defp mcp(call, session, tool, arguments, again? \\ true) do
     id = session_id(call, session) || initialize(call, session)
@@ -1074,7 +792,7 @@ defmodule Chrome do
     }
 
     case request(call, session, id, request) do
-      # The MCP server forgets its sessions when its container stops, so one kept from before is begun again.
+      # The MCP server forgets its sessions when its browser stops, so one kept from before is begun again.
       %{"status" => 404} when again? ->
         record(call, session, &Map.delete(&1, "mcp"))
         mcp(call, session, tool, arguments, false)
@@ -1097,7 +815,7 @@ defmodule Chrome do
     end
   end
 
-  # Begins an MCP session with the server in the session's container, and keeps its id.
+  # Begins an MCP session with the browser's MCP server, and keeps its id.
   defp initialize(call, session) do
     request = %{
       "jsonrpc" => "2.0",
@@ -1114,19 +832,15 @@ defmodule Chrome do
   defp request(call, session, id, body) do
     headers = %{"content-type" => "application/json", "accept" => "application/json, text/event-stream"}
     headers = if id, do: Map.put(headers, "mcp-session-id", id), else: headers
-    record = record(call, session)
+    record = running!(call, session)
 
-    if wall?(record) do
-      try do
-        on_machine(call, record, :request, [wall_key(call, session), headers, JSON.encode!(body)])
-      rescue
-        e in RuntimeError ->
-          if Exception.message(e) =~ "isn't running",
-            do: raise("The browser isn't running.\n\n`open` starts #{session} again."),
-            else: reraise(e, __STACKTRACE__)
-      end
-    else
-      containers(call, "request", session, %{"port" => @port, "path" => "/mcp", "method" => "POST", "headers" => headers, "body" => JSON.encode!(body)})
+    try do
+      on_machine(call, record, :request, [wall_key(call, session), headers, JSON.encode!(body)])
+    rescue
+      e in RuntimeError ->
+        if Exception.message(e) =~ "isn't running",
+          do: raise("The browser isn't running.\n\n`open` starts #{session} again."),
+          else: reraise(e, __STACKTRACE__)
     end
   end
 
@@ -1140,7 +854,7 @@ defmodule Chrome do
 
   defp session_id(call, session), do: record(call, session)["mcp"]
 
-  # The session's record (the moduledoc): which container it is, its MCP session, and how far a carry got.
+  # The session's record (the moduledoc): which server it's on and its MCP session.
   defp record(call, session) do
     case Artifact.read(call.own, key(call, session)) do
       {:ok, data, _tag} -> JSON.decode!(data)
@@ -1154,63 +868,4 @@ defmodule Chrome do
   end
 
   defp key(call, session), do: "browsers/#{call.subject}/#{session}"
-
-  # A session's container, by its record, and the other name it's carried on into.
-  defp container(record, session), do: record["container"] || "chrome-" <> session
-  defp other("chrome-" <> session, _session), do: "chrome.2-" <> session
-  defp other(_name, session), do: "chrome-" <> session
-
-  # Removes every container of the session's.
-  defp remove(call, session),
-    do: for(%{"name" => name} <- containers(call), session(name) == session, do: on(call, "remove", name))
-
-  defp on(call, tool, name, inputs \\ %{}), do: Call.tool(call, "containers", tool, Map.put(inputs, "container", name))
-
-  # Calls a tool of Containers on the session's container. What went wrong is said of the browser where it's that
-  # there's none, or that it was stopped.
-  defp containers(call, tool, session, inputs) do
-    on(call, tool, container(record(call, session), session), inputs)
-  rescue
-    e ->
-      case browser(call, session) do
-        nil -> raise "You have no browser called #{session}"
-        %{"state" => "running"} -> reraise e, __STACKTRACE__
-        %{"name" => name} -> raise "The browser isn't running: #{why(call, name, %{})}.\n\n`open` starts #{session} again."
-      end
-  end
-
-  # Why a command in a container failed: where the container isn't running, what happened to it (Podman's state, its
-  # exit code and what it last said), which is what's behind Podman's "container state improper"; else what the
-  # command said.
-  defp why(call, name, ran) do
-    case Enum.find(containers(call), &(&1["name"] == name)) do
-      %{"state" => state} = c when state != "running" ->
-        logged = on(call, "logs", name, %{"tail" => 3})
-        said = (logged["stdout"] <> logged["stderr"]) |> String.trim() |> String.replace("\n", " / ")
-        "its container is #{state}#{if c["exit_code"], do: " (exit code #{c["exit_code"]})"}#{if said != "", do: ", saying: " <> said}"
-
-      _ ->
-        String.trim(ran["stderr"] || "")
-    end
-  end
-
-  # The session's container, as Containers lists it: the one its record names, else any of its two.
-  defp browser(call, session) do
-    mine = for c <- containers(call), session(c["name"]) == session, do: c
-    name = container(record(call, session), session)
-    Enum.find(mine, &(&1["name"] == name)) || List.first(mine)
-  end
-
-  # The browsers whoever this call is for may use: their containers called chrome-<session> or chrome.2-<session>,
-  # of the image desktop. A container on a machine that's off is listed by its name alone, with no image.
-  defp containers(call),
-    do:
-      Enum.filter(
-        Call.tool(call, "containers", "list", %{})["containers"],
-        &(session(&1["name"]) && is_binary(&1["image"]) && &1["image"] =~ "containers-desktop")
-      )
-
-  defp session("chrome-" <> session), do: session
-  defp session("chrome.2-" <> session), do: session
-  defp session(_name), do: nil
 end

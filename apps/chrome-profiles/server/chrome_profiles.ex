@@ -6,9 +6,9 @@ defmodule ChromeProfiles do
   A profile is an item in its person's own Vault, `Chrome profile: <name>`, which this app keeps (`keep/4`). Its
   contents are Chrome's whole user data dir as Chrome hands it over, a gzipped tarball without caches, which the
   Vault keeps as 1Password keeps a file (`write_contents/4`): a blob sealed under a key made for that save, which
-  only the item holds. The tarball goes from the browser's container to the bucket, and back into another, by
-  Containers' `upload` and `download`, a chunk at a time, so a profile of any size is saved and never passes through
-  a tool's result. Nor through a hook, which has seconds: a browser starts from a link to it that `chrome.starting`
+  only the item holds. The tarball goes from the browser's machine to the bucket, and back to another, by Chrome's
+  `send` and the link `chrome.starting` hands it, a chunk at a time, so a profile of any size is saved and never passes
+  through a tool's result. Nor through a hook, which has seconds: a browser starts from a link to it that `chrome.starting`
   hands Chrome, and it's saved by `save`, which quits the browser's Chrome (Chrome's `quit`), sends what it packed,
   then closes it, and says each step as it goes. Nothing answers with a profile or its key. Beside it the item keeps when it was last saved: nothing of what's in the
   profile is read out of it, so nothing lists its history or extensions.
@@ -20,11 +20,10 @@ defmodule ChromeProfiles do
   quiet is next tried again (`Database.timer/5`), saves and closes any past it, once.
 
   An update's note also holds its `state`, so every app and agent sees the same one. It changes only as `@steps`
-  says, and every app watching is told as it does: `starting` (its container made, which may mean building or
-  pulling its image), `opening` (the profile going in), `ready`, then `saving` or `discarding`, and the note is gone
+  says, and every app watching is told as it does: `starting` (its browser started, which may mean fetching Chrome), `opening` (the profile going in), `ready`, then `saving` or `discarding`, and the note is gone
   once it's closed. `failed`, with `why`, is one that couldn't start. Each call is one step from the state it finds,
   so a step that isn't one (Save while it's starting, Update while it's saving) is refused, and a close a server left
-  half done is carried on by the next call or `save_updates`. A save that fails leaves the browser's container as it
+  half done is carried on by the next call or `save_updates`. A save that fails leaves the browser as it
   was, with why, so nothing in it is lost, and it's saved once its person tries again. So does one `save_updates`
   finds with its browser gone, or that hasn't moved in @lost_minutes, as one is whose server stopped midway: it's
   ended as one that couldn't be saved, saying which, so its person can Try Again or Discard. A browser an agent `open`s
@@ -73,7 +72,6 @@ defmodule ChromeProfiles do
     %{
       "core" => ">= 0.32.107",
       "vault" => "to keep your profiles",
-      "containers" => "to move a profile in and out of its browser",
       "chrome" => "to open a browser with a profile",
       "database" => "to save an update by itself once its time is up"
     }
@@ -421,19 +419,15 @@ defmodule ChromeProfiles do
   # as its contents in the Vault, which keeps the last save until this one is whole, then when it was saved.
   defp save(call, name, session) do
     stage(call, session, "Quitting Chrome")
-    %{"container" => container, "user_data" => tarball, "size" => size} = Call.tool(call, "chrome", "quit", %{"session" => session})
+    %{"size" => size} = Call.tool(call, "chrome", "quit", %{"session" => session})
     stage(call, session, "Saving #{Float.round(size / 1_000_000, 1)} MB to your Vault")
-    vault(call).write_contents(call, @item <> name, "profile", &upload(call, session, container, tarball, &1)["size"])
+    vault(call).write_contents(call, @item <> name, "profile", &send_profile(call, session, &1)["size"])
     vault(call).keep(call, @item <> name, %{"saved" => Integer.to_string(System.system_time(:millisecond))})
   end
 
-  # Containers' `upload` of a profile's tarball, in a container, by what the Vault hands over; a browser behind the wall
-  # (no container) sends it itself (Chrome's `send`).
-  defp upload(call, session, nil, _path, %{"link" => link, "key" => key}),
+  # Chrome's `send` of the profile's tarball `quit` packed, by what the Vault hands over.
+  defp send_profile(call, session, %{"link" => link, "key" => key}),
     do: Call.tool(call, "chrome", "send", %{"session" => session, "link" => link, "key" => key})
-
-  defp upload(call, _session, container, path, %{"link" => link, "key" => key}),
-    do: Call.tool(call, "containers", "upload", %{"container" => container, "path" => path, "link" => link, "key" => key})
 
   # The browser a person updates a profile in.
   defp update_session(name), do: "update-" <> (name |> String.downcase() |> String.replace(~r/[^a-z0-9]+/, "-") |> String.trim("-"))

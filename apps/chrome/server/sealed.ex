@@ -1,6 +1,6 @@
 defmodule Chrome.Sealed do
   @moduledoc """
-  A file as `upload` sends it to the bucket and `download` fetches it back: sealed with AES-256-GCM under a key made
+  A file as the service sends it to the bucket and fetches it back (a profile, a secret): sealed with AES-256-GCM under a key made
   for that one blob, a chunk of 1 MiB at a time, so a file of any size is sealed and sent, or fetched and opened,
   without ever being whole in memory, and without passing through a tool's result.
 
