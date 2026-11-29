@@ -1,0 +1,234 @@
+// Signing in by a code, checked in every order its D1 statements could run: `bun tooling/explore/explore.ts
+// apps/sign-in/edge/checks/qr.ts`. Each scenario runs `auth.ts` as it is, on a D1 database made by `migrations/`,
+// with what the Worker's bindings do stood in for. What the world may and may not do is `promises.ts`.
+import { betterAuth } from "better-auth";
+import { join } from "node:path";
+import { clock, step } from "../../../../tooling/explore/explore.ts";
+import { d1 } from "../../../../tooling/explore/d1.ts";
+import type { Run, Scenario } from "../../../../tooling/explore/explore.ts";
+
+/** The Worker's bindings, which each world sets its database in. */
+const env: Record<string, unknown> = {
+  NETWORK: { owners: async () => ["users/alice"] },
+  OWN: { write: async () => true, update: async (_: string, change: (was: string | null) => string) => change(null), remove: async () => {} },
+  RELAY: { notify: async () => {}, presence: async () => ({}) },
+};
+Bun.plugin({
+  name: "cloudflare:workers",
+  setup(build) {
+    build.module("cloudflare:workers", () => ({ loader: "object", exports: { env, waitUntil: (p: Promise<unknown>) => p?.catch?.(() => {}) } }));
+  },
+});
+const { options, asked } = await import("../auth.ts");
+
+const ORIGIN = "https://net.example";
+const DEVICE_CODE = "only-the-browser-knows";
+const MIGRATIONS = join(import.meta.dir, "..", "migrations");
+
+type World = { auth: any; db: ReturnType<typeof d1>; token?: string; link?: string };
+
+/** A network with Alice and Mallory in it, each with a phone, and whatever `seed` adds, its statements on `contended` tables steps. */
+function network(contended: string[], seed: (w: World) => Promise<void> = async () => {}) {
+  return async (): Promise<World> => {
+    const db = d1(MIGRATIONS, contended);
+    env.DB = db;
+    const auth = betterAuth({ ...options(ORIGIN, "x".repeat(32), db), logger: { disabled: true } });
+    const { adapter } = await auth.$context;
+    const now = new Date();
+    for (const name of ["alice", "mallory"]) {
+      await adapter.create({ model: "user", data: { id: `u-${name}`, name, email: `${name}@x`, emailVerified: true, createdAt: now, updatedAt: now }, forceAllowId: true });
+      await adapter.create({ model: "device", data: { id: `d-${name}`, userId: `u-${name}`, kind: "app", name: `${name}'s phone`, createdAt: now }, forceAllowId: true });
+    }
+    const world: World = { auth, db };
+    await seed(world);
+    return world;
+  };
+}
+
+/** A browser's sign-in page showing its code, as `/device/code` makes it. */
+const browserCode = (w: World, extra: Record<string, unknown> = {}) =>
+  w.auth.$context.then(({ adapter }: any) =>
+    adapter.create({
+      model: "deviceCode",
+      forceAllowId: true,
+      data: { id: "c1", deviceCode: DEVICE_CODE, userCode: "ABCD2345", clientId: `browser-${"0".repeat(32)}`, status: "pending", expiresAt: new Date(Date.now() + 30 * 60_000), scope: "browser", name: "Chrome on Mac", createdAt: new Date(), updatedAt: new Date(), ...extra },
+    }),
+  );
+
+/** The browser's poll: what it's told, and the session token its cookie carries, if it was given one. */
+async function poll(w: World) {
+  const { headers, response } = await w.auth.api.browserToken({ body: { device_code: DEVICE_CODE }, returnHeaders: true });
+  const token = /one\.session_token=([^.;]+)/.exec(headers.get("set-cookie") ?? "")?.[1];
+  return { ...response, token: token ? decodeURIComponent(token) : undefined };
+}
+
+const query = (r: Run, sql: string) => (r.world as World).db.query(sql);
+
+const ask = (w: World, what: Record<string, unknown>) => asked(w.auth, ORIGIN, what);
+
+export const scenarios: Scenario<World>[] = [
+  {
+    // What `promises.ts` pins of Better Auth (S4): its conditional change is one D1 statement, which changes a row only
+    // where the conditions still hold; using up a row is one statement, which gives it to one caller; and a delete says
+    // how many rows it deleted, as D1 does. Its lock around using up a code is per isolate, so nothing else keeps two
+    // Workers from using up one code twice.
+    name: "Better Auth's conditional changes are one statement each, and a delete counts what it deleted",
+    world: network([], async (w) => {
+      await browserCode(w);
+      await browserCode(w, { id: "c2", deviceCode: "another", userCode: "EFGH2345" });
+    }),
+    requests: {
+      adapter: async (w) => {
+        const { adapter } = await w.auth.$context;
+        const c = (id: string) => [{ field: "id", value: id }];
+        const change = () => adapter.incrementOne({ model: "deviceCode", where: [...c("c1"), { field: "status", value: "pending" }], increment: {}, set: { status: "denied" } });
+        const use = () => adapter.consumeOne({ model: "deviceCode", where: c("c1") });
+        const remove = () => adapter.deleteMany({ model: "deviceCode", where: c("c2") });
+        return { changed: !!(await change()), again: !!(await change()), used: !!(await use()), usedAgain: !!(await use()), deleted: await remove(), none: await remove() };
+      },
+    },
+    always: (r) => {
+      const said = (r.world as World).db.log.filter((s) => s.who === "adapter").map((s) => s.sql);
+      const answers = JSON.stringify(r.results.adapter);
+      if (answers !== JSON.stringify({ changed: true, again: false, used: true, usedAgain: false, deleted: 1, none: 0 })) return `Better Auth's adapter answered ${answers}`;
+      if (said.length !== 6) return `six changes took ${said.length} statements:\n${said.join("\n")}`;
+      if (!/^update .*"status" = \? .*returning/is.test(said[0])) return `a conditional change is ${said[0]}`;
+      if (!/^delete .*returning/is.test(said[2])) return `using up a row is ${said[2]}`;
+      return null;
+    },
+  },
+  {
+    // A browser shows its QR. Alice scans it and lets it in; Mallory, who photographed the screen, scans it too.
+    name: "two people scan one browser's code",
+    world: network(["deviceCode", "session"], (w) => browserCode(w)),
+    requests: {
+      alice: async (w) => {
+        const scanned = await ask(w, { ask: "scanned", who: "alice", code: "ABCD-2345", device: "d-alice" });
+        if ("error" in scanned) return { scanned };
+        return { approve: await ask(w, { ask: "approve", who: "alice", code: "ABCD-2345", device: "d-alice" }) };
+      },
+      mallory: (w) => ask(w, { ask: "scanned", who: "mallory", code: "ABCD-2345", device: "d-mallory" }),
+    },
+    after: async (w, results) => void (results.browser = await poll(w)),
+    always: (r) => {
+      const approved = !!r.results.alice?.approve?.approved;
+      for (const s of query(r, "select * from session")) if (!approved || s.userId !== "u-alice") return `the browser was signed in as ${s.userId}, though ${approved ? "Alice" : "nobody"} let it in`;
+      return null;
+    },
+  },
+  {
+    // Alice let the browser in; its page asks again before the last answer came (a slow network, a resent request).
+    name: "the browser's poll arrives twice",
+    world: network(["deviceCode", "session"], (w) => browserCode(w, { status: "approved", userId: "u-alice", letInBy: "d-alice" })),
+    requests: { poll: poll, again: poll },
+    always: (r) => {
+      const made = query(r, "select * from session");
+      if (made.length > 1) return `one approval made ${made.length} sessions`;
+      for (const name of ["poll", "again"]) if (r.results[name]?.state === "approved" && r.results[name].token !== made[0]?.token) return `${name} was given a session that isn't the one made`;
+      return null;
+    },
+  },
+  {
+    // The answer to the browser's poll is lost: its request ends with nothing, or the Worker stops partway. It asks again.
+    name: "the answer to the browser's poll is lost",
+    world: network(["deviceCode", "session"], (w) => browserCode(w, { status: "approved", userId: "u-alice", letInBy: "d-alice" })),
+    requests: { lost: poll },
+    crashes: 1,
+    after: async (w, results) => void (results.again = await poll(w)),
+    always: (r) => {
+      const made = query(r, "select * from session");
+      if (made.length > 1) return `one approval made ${made.length} sessions`;
+      if (made.length && r.results.again?.token !== made[0].token) return "a session was made that the browser never gets";
+      if (!r.cut.lost && r.results.again?.state !== "approved") return `the browser asked again and was told ${r.results.again?.state}`;
+      return null;
+    },
+  },
+  {
+    // Alice lets the browser in from her phone while saying Not Me from another device, as its code's time runs out.
+    name: "approve, deny and the code ending at once",
+    world: network(["deviceCode", "session"], (w) => browserCode(w, { userId: "u-alice" })),
+    requests: {
+      approve: (w) => ask(w, { ask: "approve", who: "alice", code: "ABCD-2345", device: "d-alice" }),
+      deny: (w) => ask(w, { ask: "deny", who: "alice", code: "ABCD-2345" }),
+      clock: async () => {
+        await step("31 minutes pass");
+        clock.jump(31 * 60_000);
+      },
+    },
+    after: async (w, results) => void (results.browser = await poll(w)),
+    always: (r) => {
+      const [approved, denied] = [!!r.results.approve?.approved, !!r.results.deny?.denied];
+      if (approved && denied) return "the code was both approved and denied";
+      const made = query(r, "select * from session");
+      if (denied && made.length) return "a denied code signed the browser in";
+      if (approved && made.length !== 1) return `an approval made ${made.length} sessions`;
+      // A request's clock moves only between its statements, so it answers by the time it read the code at.
+      const ended = r.trace.indexOf("clock 31 minutes pass");
+      for (const who of ["approve", "deny"]) {
+        const read = r.trace.indexOf(`${who} select deviceCode`);
+        if (r.results[who]?.[who === "approve" ? "approved" : "denied"] && ended >= 0 && ended < read) return `the code was ${who === "approve" ? "approved" : "denied"} after it ended`;
+      }
+      return null;
+    },
+  },
+  {
+    // Alice's phone shows a code for her laptop's browser; the page opens it twice (two tabs, a resent request).
+    name: "one phone code opened twice",
+    world: network(["verification", "session"], async (w) => {
+      const { link } = (await ask(w, { ask: "phone_code", who: "alice", device: "d-alice" })) as { link: string };
+      w.token = link.split("#phone=")[1];
+    }),
+    requests: {
+      one: (w) => w.auth.api.oneTimeTokenSignIn({ body: { token: w.token } }).catch((e: Error) => ({ error: e.message })),
+      two: (w) => w.auth.api.oneTimeTokenSignIn({ body: { token: w.token } }).catch((e: Error) => ({ error: e.message })),
+    },
+    always: (r) => {
+      const made = query(r, "select * from session");
+      return made.length > 1 ? `one phone code made ${made.length} sessions` : null;
+    },
+  },
+  {
+    // Someone opens an invitation on two devices and makes a passkey on each at once.
+    name: "one invitation used twice",
+    world: network(["invite", "user"], async (w) => {
+      const { link } = (await ask(w, { ask: "invite" })) as { link: string };
+      w.link = link.split("#invite=")[1];
+    }),
+    requests: Object.fromEntries(
+      ["laptop", "phone"].map((device) => [
+        device,
+        async (w: World) => {
+          const { adapter } = await w.auth.$context;
+          const registration = w.auth.options.plugins.find((p: { id: string }) => p.id === "passkey").options.registration;
+          // What Better Auth's `/passkey/verify-registration` does once it's verified the new passkey, then makes it.
+          return registration
+            .afterVerification({ ctx: { context: { adapter } }, user: { id: `new-${device}`, name: "Bob" }, context: `${w.link}:Bob`, verification: { registrationInfo: { credential: { id: `credential-${device}` } } } })
+            .catch((e: Error) => ({ error: e.message }));
+        },
+      ]),
+    ),
+    always: (r) => {
+      const joined = query(r, "select * from user where id like 'new-%'");
+      return joined.length > 1 ? `one invitation made ${joined.length} people` : null;
+    },
+  },
+  {
+    // Alice lets a browser in from her phone while she removes that phone from another device.
+    name: "a device removed while it lets a browser in",
+    world: network(["deviceCode", "session", "device"], (w) => browserCode(w, { userId: "u-alice", letInBy: "d-alice" })),
+    requests: {
+      approve: (w) => ask(w, { ask: "approve", who: "alice", code: "ABCD-2345", device: "d-alice" }),
+      remove: (w) => ask(w, { ask: "remove_device", who: "alice", device: "d-alice" }),
+    },
+    after: async (w, results) => void (results.browser = await poll(w)),
+    always: (r) => {
+      const made = query(r, "select * from session");
+      if (made.length > 1) return `one approval made ${made.length} sessions`;
+      if (made.some((s) => s.userId !== "u-alice")) return "the browser was signed in as someone else";
+      const read = r.trace.indexOf("approve select device");
+      const removed = r.trace.indexOf("remove delete device");
+      if (r.results.approve?.approved && removed >= 0 && removed < read) return "a phone let the browser in after it was removed";
+      return null;
+    },
+  },
+];

@@ -1,9 +1,9 @@
 ---
 name: qa
-description: Use before you commit a change, to check it works and doesn't break what it could touch, and whenever you change a screen, which is shown with real pictures before it's called done. There are no kept tests but the renderer's: you check your own change.
+description: Use before you commit a change, to check it works and doesn't break what it could touch, and whenever you change a screen, which is shown with real pictures before it's called done. The only kept tests are the renderer's and model checks: you check your own change.
 ---
 
-Check your work with a throwaway check and never commit it. The one exception is the renderer's tests (`clients/app/renderer/tests`, below). Use the cheapest thing that shows it works: call the
+Check your work with a throwaway check and never commit it. The exceptions are the renderer's tests (`clients/app/renderer/tests`, below) and model checks (`checks/`, below). Use the cheapest thing that shows it works: call the
 tool on a local network (`local-network`), open the screen (Screens, below), or run the function in `iex -S mix`
 in `core/server/`.
 
@@ -36,6 +36,16 @@ machine by its path), proptest in a `#[cfg(test)]` module with it added to the c
 StreamData in a script with `Mix.install([:stream_data])`. Like every check here it isn't committed: drop the module
 and the dev-dependency before you commit. A sequence it finds that breaks the machine is a bug to fix, and the
 shrunk sequence is what the commit says.
+
+## Model checks
+
+Code with a `checks/` folder beside it is checked in every order its steps could run: after any change to that code,
+run its checks, and add a scenario for what your change makes possible. Sign-in's edge (`apps/sign-in/edge`, after
+`bun install` there): `bun tooling/explore/explore.ts apps/sign-in/edge/checks/qr.ts`, under a minute. Each line says
+`ok` or `BROKEN`, with the order of steps that broke a rule; it exits 1 if any did. A scenario is requests that run at
+once, what the world may do (`crashes`, a `clock` request), and a rule that must hold after every order
+(`tooling/explore/explore.ts` says how). The world keeps only the promises in `checks/promises.ts`: one you add needs
+the link to the doc that makes it.
 
 ## Screens
 

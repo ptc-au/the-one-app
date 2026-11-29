@@ -1,0 +1,65 @@
+// A D1 database for the explorer, kept in SQLite in memory, as D1 keeps it in SQLite. Each statement is one step
+// (`explore.ts`): SQLite runs one atomically, and D1 sends every write to one primary, which runs them one at a time
+// (https://www.sqlite.org/lang_transaction.html, https://developers.cloudflare.com/d1/best-practices/read-replication/).
+// A batch is one step too, as D1 runs it as one transaction (https://developers.cloudflare.com/d1/worker-api/d1-database/#batch).
+// A statement's answer is what D1's says: its rows, and in `meta.changes` how many rows it changed
+// (https://developers.cloudflare.com/d1/worker-api/return-object/).
+import { Database } from "bun:sqlite";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { actor, step } from "./explore.ts";
+
+const table = (sql: string) => /\b(?:from|into|update)\s+"?(\w+)"?/i.exec(sql)?.[1] ?? "?";
+const verb = (sql: string) => sql.trim().split(/\s+/)[0].toLowerCase();
+
+/**
+ * A D1 database with every migration in `migrations` applied. A statement on a table in `contended` is a step; the
+ * rest run without one, as statements on tables no other request writes give the same answers in any order.
+ * `log` is every statement run, by request.
+ */
+export function d1(migrations: string, contended: Iterable<string>) {
+  const sqlite = new Database(":memory:");
+  for (const name of readdirSync(migrations).filter((name) => name.endsWith(".sql")).sort()) sqlite.exec(readFileSync(join(migrations, name), "utf8"));
+  // D1 enforces foreign keys (https://developers.cloudflare.com/d1/sql-api/foreign-keys/); SQLite only when asked.
+  sqlite.exec("PRAGMA foreign_keys = ON");
+  const steps = new Set(contended);
+  const log: { who: string; sql: string; changes: number }[] = [];
+  const value = (v: unknown) => (v instanceof Date ? v.toISOString() : typeof v === "boolean" ? Number(v) : v);
+  const execute = (sql: string, params: unknown[]) => {
+    const query = sqlite.query(sql);
+    const results = query.all(...(params.map(value) as never[])) as Record<string, unknown>[];
+    const changes = verb(sql) === "select" ? 0 : (sqlite.query("select changes() as n").get() as { n: number }).n;
+    log.push({ who: actor.getStore() ?? "", sql, changes });
+    return { results, success: true, meta: { changes, last_row_id: 0, duration: 0, rows_read: 0, rows_written: changes } };
+  };
+  const statement = (sql: string, params: unknown[] = []) => {
+    const ran = async () => {
+      if (steps.has(table(sql))) await step(`${verb(sql)} ${table(sql)}`);
+      return execute(sql, params);
+    };
+    return {
+      sql,
+      params,
+      bind: (...values: unknown[]) => statement(sql, values),
+      all: ran,
+      run: ran,
+      first: async (column?: string) => {
+        const [row] = (await ran()).results;
+        return row ? (column ? row[column] : row) : null;
+      },
+      raw: async () => (await ran()).results.map((row) => Object.values(row)),
+    };
+  };
+  type Statement = ReturnType<typeof statement>;
+  return {
+    log,
+    /** Rows, read with no step: for a rule to look at what's there once the requests have ended. */
+    query: (sql: string) => sqlite.query(sql).all() as Record<string, any>[],
+    prepare: (sql: string) => statement(sql),
+    batch: async (statements: Statement[]) => {
+      if (statements.some((s) => steps.has(table(s.sql)))) await step(`batch ${statements.map((s) => `${verb(s.sql)} ${table(s.sql)}`).join(", ")}`);
+      return sqlite.transaction(() => statements.map((s) => execute(s.sql, s.params)))();
+    },
+    exec: async (sql: string) => (sqlite.exec(sql), { count: 1, duration: 0 }),
+  };
+}
