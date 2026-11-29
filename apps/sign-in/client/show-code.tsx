@@ -108,7 +108,7 @@ export default function ShowCode(props: { open?: boolean; scanner?: string; onDo
                 </View>
               }
             >
-              <Text style={look.grey}>Works once · New code in {left()}</Text>
+              <Text style={look.grey}>New code in {left()}</Text>
             </Show>
           </View>
         </View>
