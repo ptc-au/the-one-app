@@ -613,13 +613,14 @@ defmodule Chrome.Browser do
         {:error, why} -> raise "The wall didn't start Chrome: #{why}"
       end
 
+    said = listening(wall)
     {cdp, bridge} = Chrome.Pump.listen(Path.join(run, "cdp.sock"))
     devtools!(cdp, wall)
     output = Path.join(folder, "output")
     File.mkdir_p!(output)
     {mcp_port, mcp} = mcp(node, cli, cdp, output, home)
     used(session)
-    %{wall: wall, run: run, gate: gate, bridge: bridge, cdp: cdp, mcp: mcp_port, mcp_port: mcp, folder: folder, said: "", version: major, waiters: [], frozen: false}
+    %{wall: wall, run: run, gate: gate, bridge: bridge, cdp: cdp, mcp: mcp_port, mcp_port: mcp, folder: folder, said: said, version: major, waiters: [], frozen: false}
   end
 
   # Windows' preload for Chrome's crash handler (`Sandbox.hook/0`): the relay loads it into Chrome before it runs.
@@ -725,6 +726,22 @@ defmodule Chrome.Browser do
     [major] = Regex.run(~r/(\d+)\.\d+\.\d+\.\d+/, out, capture: :all_but_first)
     system = %{linux: "X11; Linux x86_64", mac: "Macintosh; Intel Mac OS X 10_15_7", windows: "Windows NT 10.0; Win64; x64"}[platform()]
     {major, "Mozilla/5.0 (#{system}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/#{major}.0.0.0 Safari/537.36"}
+  end
+
+  # What Chrome says as it starts, up to its saying that DevTools listens: asked before that, its address only fails, and each
+  # attempt is a connection the relay refuses, which Windows' sockets don't close quietly. Chrome ending, or saying nothing
+  # of the kind in 30 seconds, is left to `devtools!/3`.
+  defp listening(wall, said \\ "") do
+    receive do
+      {^wall, {:data, data}} ->
+        said = said <> data
+        if said =~ "DevTools listening on", do: String.slice(said, -2000, 2000), else: listening(wall, said)
+
+      {^wall, {:exit_status, status}} ->
+        raise "Chrome ended at once, with status #{status}: #{said}"
+    after
+      30_000 -> String.slice(said, -2000, 2000)
+    end
   end
 
   defp flush(wall) do
