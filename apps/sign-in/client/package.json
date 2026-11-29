@@ -4,6 +4,7 @@
     "./devices": "./devices.tsx",
     "./people": "./people.tsx",
     "./ai": "./ai.tsx",
-    "./show-code": "./show-code.tsx"
+    "./show-code": "./show-code.tsx",
+    "./unlock-code": "./unlock-code.tsx"
   }
 }

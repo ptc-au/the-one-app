@@ -4476,7 +4476,10 @@
         ]
       }
     },
-    "wait": 1000
+    "wait": 1000,
+    "uses": [
+      "sign-in"
+    ]
   },
   "Vault, unlock": {
     "like": "Vault, set up",
@@ -6757,6 +6760,28 @@
         "os": "android",
         "network": "https://ptcau.app",
         "runtimeVersion": 6
+      }
+    }
+  },
+  "Vault, unlock with a QR code": {
+    "like": "Vault, unlock",
+    "taps": [
+      "Unlock with a QR code"
+    ],
+    "answers": {
+      "encryption_ask": {
+        "device": "dev1"
+      }
+    }
+  },
+  "Vault, unlock with a QR code, on a phone": {
+    "like": "Vault, unlock, on a phone",
+    "taps": [
+      "Unlock with a QR code"
+    ],
+    "answers": {
+      "encryption_ask": {
+        "device": "dev1"
       }
     }
   }

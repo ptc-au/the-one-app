@@ -304,6 +304,24 @@ async function unlockWithPasskey() {
   }
 }
 
+/// Unlock with a QR code, beside Unlock with Passkey: the sign-in app's code, which a device of its person's where the
+/// Vault is unlocked scans and hands this one the key (`apps/sign-in/client/unlock-code.tsx`), in a sheet.
+const [qr, setQr] = createSignal(false)
+const UnlockCode = createMemo(() => component("sign-in", "unlock-code").then((module) => module.default))
+function QrSheet() {
+  return (
+    <Sheet heading="Unlock with a QR code" open={qr()} onClose={() => setQr(false)}>
+      <Show when={qr()}>
+        <Loading>
+          <Show when={UnlockCode()} keyed>
+            {(Shown) => <Shown onDone={() => (setQr(false), again())} />}
+          </Show>
+        </Loading>
+      </Show>
+    </Sheet>
+  )
+}
+
 /// What's missing before the Vault works, atop the list: one box, saying what and the one thing that fixes it.
 function Readiness(props: { secure?: boolean }) {
   return (
@@ -329,11 +347,13 @@ function Readiness(props: { secure?: boolean }) {
             <Show when={!props.secure}>
               <Show when={own()}>
                 <Button onPress={unlockWithPasskey}>Unlock with Passkey</Button>
+                <Button variant="outline" onPress={() => setQr(true)}>Unlock with a QR code</Button>
               </Show>
               <Button variant="outline" onPress={() => useRecoveryKey({ subject: whose() }).then(again)}>Use Recovery Key</Button>
             </Show>
           }
         />
+        <QrSheet />
       </Match>
     </Choose>
   )
@@ -819,6 +839,7 @@ function SecurityScreen() {
                 <List>
                   <Show when={own()}>
                     <Row heading="Unlock with Passkey" text="Use a passkey that unlocks your key" onPress={unlockWithPasskey} />
+                    <Row heading="Unlock with a QR code" text="Scan it with a device where your Vault is unlocked" onPress={() => setQr(true)} />
                   </Show>
                   <Row heading="Use Recovery Key" text="Type the key you wrote down" onPress={() => useRecoveryKey({ subject: whose() }).then(again)} />
                 </List>

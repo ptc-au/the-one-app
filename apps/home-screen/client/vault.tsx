@@ -5,8 +5,8 @@
 // device asks for the key, then the network's sign-in page, in the device's browser, makes it, lets this device hold
 // it and hands it to every server waiting for it, with one passkey. Coming back, the picture shows it done, the lock
 // shut on the Vault or opened off it, and the button goes on. Later goes on without it: Vault in Settings still asks.
-import { createEffect, createMemo, createProjection, createSignal, For, isPending, onCleanup, refresh, Show } from "solid-js"
-import { Button, call, changed, client, defineVars, type Element, Icon, illustration, Image, open as opening, Path, Pressable, safeArea, ScrollView, styles, Svg, Text, toast, tokens, View, visible } from "ui"
+import { createEffect, createMemo, createProjection, createSignal, For, isPending, Loading, onCleanup, refresh, Show } from "solid-js"
+import { Button, call, changed, client, component, defineVars, type Element, Icon, illustration, Image, open as opening, Path, Pressable, safeArea, ScrollView, Sheet, styles, Svg, Text, toast, tokens, View, visible } from "ui"
 import { Box, circle, Panel, type Part, rect, Shape, Words } from "./art.tsx"
 import { amazon, google, microsoft, stripe } from "./slides.tsx"
 import { network } from "./welcome.tsx"
@@ -124,6 +124,8 @@ const look = styles({
   wide: (width: number) => ({ width, flexDirection: "column", gap: tokens.grid[4] }),
   columns: (height: number) => ({ height, flexDirection: "row", gap: tokens.grid[5] }),
   side: (width: number) => ({ width, flexDirection: "column", justifyContent: "space-between" }),
+  /// Where the picture was, on a computer, its code once Unlock with a QR code is pressed (option 1).
+  code: (width: number, height: number) => ({ width, height, alignItems: "center", justifyContent: "center", padding: tokens.grid[6], borderRadius: tokens.radius.large, backgroundColor: tokens.colour.card }),
   brand: (width: number) => ({ width, flexDirection: "column", alignItems: "flex-start", gap: tokens.grid[1], paddingStart: tokens.grid[0.5] }),
   brandPhone: { flexDirection: "column", alignItems: "center", gap: tokens.grid[1.5] },
   named: { flexDirection: "row", alignItems: "center", gap: tokens.grid[2.5] },
@@ -304,6 +306,17 @@ export function VaultStep(props: { kind: VaultStepKind; width: number; height: n
   const unlocking = () => !done() && (starting() || (asked() && (isPending(() => security.readiness) || isPending(() => key.access))))
 
   const wide = () => props.width >= 600
+  // Unlock with a QR code: the sign-in app's, which a device where the Vault is unlocked scans. On a computer the
+  // picture becomes the code; on a phone it's in a sheet.
+  const [qr, setQr] = createSignal(false)
+  const UnlockCode = createMemo(() => component("sign-in", "unlock-code").then((module) => module.default))
+  const Code = () => (
+    <Loading>
+      <Show when={UnlockCode()} keyed>
+        {(Shown) => <Shown onDone={() => (setQr(false), again())} />}
+      </Show>
+    </Loading>
+  )
 
   const Brand = (brand: { phone?: boolean }) => (
     <View style={brand.phone ? look.brandPhone : look.brand(Math.min(props.width - 48, READABLE))}>
@@ -362,6 +375,16 @@ export function VaultStep(props: { kind: VaultStepKind; width: number; height: n
     </View>
   )
 
+  // Beside Unlock with Passkey, as everywhere a passkey is asked for: a device that can hold the key only.
+  const QrButton = () => (
+    <Show when={!setUp() && !done() && security.device}>
+      <Button variant="ghost" shape={wide() ? undefined : "capsule"} onPress={() => setQr(!qr())} style={wide() ? undefined : look.stretch}>
+        <Icon name="qr-code" along />
+        {qr() && wide() ? "Hide the QR Code" : "Unlock with a QR code"}
+      </Button>
+    </Show>
+  )
+
   const Actions = () => (
     <View style={wide() ? look.actions : look.actionsPhone}>
       <Show
@@ -374,6 +397,9 @@ export function VaultStep(props: { kind: VaultStepKind; width: number; height: n
             <Button shape={wide() ? undefined : "capsule"} loading={unlocking()} onPress={unlock} style={wide() ? look.grow : look.stretch}>
               {unlocking() ? (setUp() ? "Setting Up…" : "Unlocking…") : setUp() ? "Set Up Passkey" : "Unlock with Passkey"}
             </Button>
+            <Show when={!wide()}>
+              <QrButton />
+            </Show>
             <Show when={!wide()}>
               <Button variant="ghost" shape="capsule" onPress={props.onContinue} style={look.stretch}>Later</Button>
             </Show>
@@ -452,6 +478,11 @@ export function VaultStep(props: { kind: VaultStepKind; width: number; height: n
                 <Body />
                 <Actions />
               </View>
+              <Sheet heading="Unlock with a QR code" open={qr()} onClose={() => setQr(false)}>
+                <Show when={qr()}>
+                  <Code />
+                </Show>
+              </Sheet>
             </ScrollView>
           )
         })()}
@@ -467,9 +498,16 @@ export function VaultStep(props: { kind: VaultStepKind; width: number; height: n
               <View style={look.columns(height)}>
                 <View style={look.side(side)}>
                   <Body />
-                  <Actions />
+                  <View>
+                    <Actions />
+                    <QrButton />
+                  </View>
                 </View>
-                <Picture width={width - 20 - side} height={height} />
+                <Show when={qr()} fallback={<Picture width={width - 20 - side} height={height} />}>
+                  <View style={look.code(width - 20 - side, height)}>
+                    <Code />
+                  </View>
+                </Show>
               </View>
             </View>
           )

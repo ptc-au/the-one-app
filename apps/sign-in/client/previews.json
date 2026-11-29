@@ -832,5 +832,65 @@
     "errors": [
       "This code has expired"
     ]
+  },
+  "Let In, an app, with the Vault": {
+    "like": "Let In",
+    "page": "components/devices.html#devices&let_in=T9A4BN68&key=ad18edb391d7008750fcb938de9d99b2180a399ec07e66e4bdfb1980a8ace190",
+    "answers": {
+      "sign-in_scanned": {
+        "code": "T9A4BN68",
+        "name": "Alex's MacBook Air",
+        "kind": "app",
+        "key": "ad18edb391d7008750fcb938de9d99b2180a399ec07e66e4bdfb1980a8ace190",
+        "where": "Brisbane, Queensland",
+        "asked": "2025-12-31T23:59:30Z"
+      },
+      "encryption_key": {
+        "owner": "users/alex",
+        "device": "dev1",
+        "check": "78de",
+        "slot": "c2xvdA==",
+        "devices": [
+          {
+            "device": "dev1",
+            "name": "Alex's Laptop"
+          }
+        ],
+        "asking": [
+          {
+            "device": "ad18edb391d7008750fcb938de9d99b2180a399ec07e66e4bdfb1980a8ace190",
+            "name": "Alex's MacBook Air"
+          }
+        ],
+        "wrapped": null,
+        "access": []
+      }
+    }
+  },
+  "Unlock, a device asking for the key": {
+    "like": "Devices",
+    "page": "components/devices.html#devices&unlock=ad18edb391d7008750fcb938de9d99b2180a399ec07e66e4bdfb1980a8ace190",
+    "answers": {
+      "encryption_key": {
+        "owner": "users/alex",
+        "device": "dev1",
+        "check": "78de",
+        "slot": "c2xvdA==",
+        "devices": [
+          {
+            "device": "dev1",
+            "name": "Alex's Laptop"
+          }
+        ],
+        "asking": [
+          {
+            "device": "ad18edb391d7008750fcb938de9d99b2180a399ec07e66e4bdfb1980a8ace190",
+            "name": "Alex's MacBook Air"
+          }
+        ],
+        "wrapped": null,
+        "access": []
+      }
+    }
   }
 }

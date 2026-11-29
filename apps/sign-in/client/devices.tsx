@@ -9,7 +9,7 @@
 // each stage.
 import { createMemo, createSignal, For, Loading, refresh, Show } from "solid-js"
 import { Badge, Button, call, changed, client, confirm, date, type Element, Empty, Errored, Icon, List, open as visit, Problem, Row, Screen, Section, seen, Sheet, since, Spinner, Split, Steps, styles, Switch, Text, toast, tokens, View } from "ui"
-import { LetIn } from "./let-in.tsx"
+import { LetIn, Unlock } from "./let-in.tsx"
 import ShowCode from "./show-code.tsx"
 
 /** A build a machine is on, as `builds` answers it. */
@@ -66,9 +66,10 @@ interface Service {
 
 /** What's open, as the section's screen says it (`settings_section`'s own arguments): a device or a server beside the
  * list, `device`, a step Back goes back from; or a new device's code this device scanned, `let_in`, as its link opens
- * it here (`/settings/sign-in/devices?let_in=WDJBMJHT`). */
+ * it here (`/settings/sign-in/devices?let_in=WDJBMJHT&key=<its key>`); or a device of theirs asking for their key
+ * that this one scanned to unlock it (`unlock`, its key). */
 interface Shown {
-  inputs: { device?: string; let_in?: string }
+  inputs: { device?: string; let_in?: string; key?: string; unlock?: string }
   show: (inputs?: { device: string }) => void
 }
 
@@ -438,12 +439,18 @@ function Things(props: { all: All; groups?: Groups } & Shown) {
             {(code) => (
               <LetIn
                 code={code}
+                key={props.inputs.key}
                 onDone={() => {
                   setOpen()
                   added()
                 }}
               />
             )}
+          </Show>
+        </Sheet>
+        <Sheet open={!!props.inputs.unlock} onClose={() => setOpen()}>
+          <Show when={props.inputs.unlock} keyed>
+            {(device) => <Unlock device={device} onDone={() => setOpen()} />}
           </Show>
         </Sheet>
         <Show when={computer(props.all.here.target)}>
