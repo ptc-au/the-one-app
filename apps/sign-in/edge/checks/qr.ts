@@ -2,6 +2,7 @@
 // apps/sign-in/edge/checks/qr.ts`. Each scenario runs `auth.ts` as it is, on a D1 database made by `migrations/`,
 // with what the Worker's bindings do stood in for. What the world may and may not do is `promises.ts`.
 import { betterAuth } from "better-auth";
+import { serializeSignedCookie } from "better-call";
 import { join } from "node:path";
 import { clock, step } from "../../../../tooling/explore/explore.ts";
 import { d1 } from "../../../../tooling/explore/d1.ts";
@@ -19,20 +20,21 @@ Bun.plugin({
     build.module("cloudflare:workers", () => ({ loader: "object", exports: { env, waitUntil: (p: Promise<unknown>) => p?.catch?.(() => {}) } }));
   },
 });
-const { options, asked } = await import("../auth.ts");
+const { options, asked, expire } = await import("../auth.ts");
 
 const ORIGIN = "https://net.example";
+const SECRET = "x".repeat(32);
 const DEVICE_CODE = "only-the-browser-knows";
 const MIGRATIONS = join(import.meta.dir, "..", "migrations");
 
-type World = { auth: any; db: ReturnType<typeof d1>; token?: string; link?: string };
+type World = { auth: any; db: ReturnType<typeof d1>; token?: string; link?: string; cookie?: string };
 
 /** A network with Alice and Mallory in it, each with a phone, and whatever `seed` adds, its statements on `contended` tables steps. */
 function network(contended: string[], seed: (w: World) => Promise<void> = async () => {}) {
   return async (): Promise<World> => {
     const db = d1(MIGRATIONS, contended);
     env.DB = db;
-    const auth = betterAuth({ ...options(ORIGIN, "x".repeat(32), db), logger: { disabled: true } });
+    const auth = betterAuth({ ...options(ORIGIN, SECRET, db), logger: { disabled: true } });
     const { adapter } = await auth.$context;
     const now = new Date();
     for (const name of ["alice", "mallory"]) {
@@ -63,6 +65,22 @@ async function poll(w: World) {
 }
 
 const query = (r: Run, sql: string) => (r.world as World).db.query(sql);
+
+/** Alice's own browser, signed in with her passkey just now, as its cookie says. */
+async function signedIn(w: World) {
+  const { internalAdapter } = await w.auth.$context;
+  const session = await internalAdapter.createSession("u-alice", false, { passkey: "credential-alice" }, true);
+  w.cookie = (await serializeSignedCookie("__Secure-one.session_token", session.token, SECRET)).split(";")[0];
+}
+
+/** The laptop asks for its answer, as it does every few seconds, and, told one, whether it's its person's (`one/token`). */
+async function laptop(w: World) {
+  const form = new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: DEVICE_CODE, client_id: "laptop-key" });
+  const answer = await w.auth.handler(new Request(`${ORIGIN}/sign-in/auth/oauth2/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: form }));
+  const told = { status: answer.status, ...(await answer.json()) };
+  if (told.error === "authorization_pending") return { told };
+  return { told, in: !!(await w.db.prepare("select id from device where id = 'laptop-key'").first()) };
+}
 
 const ask = (w: World, what: Record<string, unknown>) => asked(w.auth, ORIGIN, what);
 
@@ -228,8 +246,50 @@ export const scenarios: Scenario<World>[] = [
       // Told it's approved, the laptop asks next whether it's its person's (`one/token`): it has to be by then.
       if (r.results.laptop?.status !== 200) return null;
       const told = r.trace.findLastIndex((line) => line.startsWith("laptop "));
-      const placed = r.trace.indexOf("approve insert device");
+      const placed = r.trace.findIndex((line) => line.startsWith("approve ") && line.includes("insert device"));
       return placed < 0 || placed > told ? "the laptop was told it's approved before it was its person's" : null;
+    },
+  },
+  {
+    // Alice lets in her new laptop by its code just as the code's time runs out, and the request that approves it stalls
+    // there: nothing promises it doesn't. The edge forgets codes that ended (`expire`), and the laptop asks again.
+    name: "an app approved as its code ends",
+    world: network(["deviceCode", "device"], (w) => browserCode(w, { clientId: "laptop-key", scope: null, name: "Alice's laptop" })),
+    requests: {
+      approve: (w) => ask(w, { ask: "approve", who: "alice", code: "ABCD-2345", device: "d-alice" }),
+      clock: async () => {
+        await step("31 minutes pass");
+        clock.jump(31 * 60_000);
+        await expire();
+      },
+      laptop,
+    },
+    always: (r) => {
+      // Told an answer and not in, the laptop shows a new code: it has to stay out.
+      const placed = query(r, "select id from device where id = 'laptop-key'").length > 0;
+      return r.results.laptop?.in === false && placed ? "the laptop shows a new code while it's in" : null;
+    },
+  },
+  {
+    // Alice types her laptop browser's code on the sign-in page of a browser she just signed in on with her passkey, and
+    // approves it there, while the laptop's page asks whether it's in.
+    name: "a browser approved on the sign-in page while its page asks",
+    world: network(["deviceCode", "session"], async (w) => {
+      await browserCode(w, { userId: "u-alice" });
+      await signedIn(w);
+    }),
+    requests: {
+      approve: (w) =>
+        w.auth.api
+          .deviceApprove({ body: { userCode: "ABCD2345" }, headers: new Headers({ cookie: w.cookie!, origin: ORIGIN }) })
+          .catch((e: Error) => ({ error: e.message })),
+      browser: poll,
+    },
+    after: async (w, results) => void (results.again = await poll(w)),
+    always: (r) => {
+      // A browser a code signed in lets nothing in (`letsIn`), so it says which browser let it in.
+      const made = query(r, `select * from session where passkey is null`);
+      return made.some((s) => !s.codeFrom) ? "the browser was signed in by its code, but as one that lets other devices in" : null;
     },
   },
   {

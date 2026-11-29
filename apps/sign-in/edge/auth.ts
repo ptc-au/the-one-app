@@ -453,6 +453,7 @@ async function signedInJustNow(ctx: Parameters<typeof getAuthoritativeSessionFro
   const made = session as { session: { codeFrom?: string | null } } | null;
   if (!session || made!.session.codeFrom || Date.now() - new Date(session.session.createdAt).getTime() >= FRESH * 1000)
     throw new APIError("FORBIDDEN", { message: "Sign in again to approve this." });
+  return session;
 }
 
 /**
@@ -643,18 +644,6 @@ const devices = () => ({
       return { response: Response.json(refused, { status: 401 }) };
     }
     if (url.pathname !== TOKEN) return;
-    // A device is told it's approved only once it's its person's, as it asks that next (`one/token`): its code is
-    // approved, then the device added, by two statements, and one told between them would hear it's nobody's. So a code
-    // still waiting, or approved and not yet added, is answered here, in one read: Better Auth, which reads it again,
-    // is asked only about a code past that, which can't go back.
-    const code = await env.DB.prepare(
-      'select c.status, c.scope, c."expiresAt", exists (select 1 from device d where d.id = c."clientId" and d."userId" = c."userId") as placed from "deviceCode" c where c."deviceCode" = ?',
-    )
-      .bind(form.device_code ?? "")
-      .first<{ status: string; scope: string | null; expiresAt: string; placed: number }>();
-    const waiting = code?.status === "pending" && new Date(code.expiresAt) > new Date();
-    if (waiting || (code?.status === "approved" && code.scope !== "server" && !code.placed))
-      return { response: Response.json({ error: "authorization_pending", error_description: "Waiting for its person to approve it" }, { status: 400 }) };
     // A device is no OAuth client, so it's answered as Better Auth answers a device of its own, which takes JSON.
     return { request: new Request(new URL(DEVICE_TOKEN, url.origin), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(form) }) };
   },
@@ -695,11 +684,20 @@ const devices = () => ({
         // Approving a device makes it its person's from then on, so it's asked of a passkey just now. A server's
         // code (`scope` `server`) puts it on the network's list: it runs the network's apps with all it keeps, so
         // only one of the network's owners approves it, with a passkey, as One Core's `add_server` is only theirs. That's
-        // done here, before the code is approved, so a server is never told it's in when it isn't.
+        // done here, before the code is approved, so a server is never told it's in when it isn't. Any other code is
+        // answered here, as the `approve` ask answers one (`answer`): Better Auth approves it, and only then could an app
+        // be made its person's, or a browser say which browser let it in, each a change of its own after.
         matcher: (ctx) => ctx.path === "/device/approve",
         handler: createAuthMiddleware(async (ctx) => {
           const code = await ctx.context.adapter.findOne<DeviceCode>({ model: "deviceCode", where: [{ field: "userCode", value: plain(ctx.body?.userCode) }] });
-          if (code?.scope !== "server") return signedInJustNow(ctx);
+          if (code?.scope !== "server") {
+            const { user, session } = await signedInJustNow(ctx);
+            // One that can't be approved is answered by Better Auth, which says why.
+            if (!code || state(code) !== "waiting" || code.userId !== user.id) return;
+            if (!(await answer(ctx.context.adapter, code, user, "approved", session.id)))
+              throw new APIError("BAD_REQUEST", { error: "invalid_request", error_description: "Device code already processed" });
+            return ctx.json({ success: true });
+          }
           const { user } = await passkeyJustNow(ctx);
           // Said as it is, since a thrown Error is an empty 500, which the page reads as "Unexpected end of JSON input".
           const owners = await env.NETWORK.owners().catch((error: Error) => {
@@ -744,19 +742,6 @@ const devices = () => ({
         handler: createAuthMiddleware(async (ctx) => {
           const code = await ctx.context.adapter.findOne<DeviceCode>({ model: "deviceCode", where: [{ field: "userCode", value: plain(ctx.query?.user_code) }] });
           return ctx.json({ ...(ctx.context.returned as object), name: code!.name });
-        }),
-      },
-      {
-        // A device whose code its person said matches is theirs from then on: the key that asked for that code.
-        matcher: (ctx) => ctx.path === "/device/approve" && !(ctx.context.returned instanceof Error),
-        handler: createAuthMiddleware(async (ctx) => {
-          const { adapter } = ctx.context;
-          const code = await adapter.findOne<DeviceCode>({ model: "deviceCode", where: [{ field: "userCode", value: plain(ctx.body.userCode) }] });
-          if (code!.scope === "server") return;
-          const { user, session } = (await getSessionFromCtx(ctx))!;
-          // A browser is signed in as it next asks (`/browser/token`), by the browser that let it in.
-          if (code!.scope === "browser") return adapter.update({ model: "deviceCode", where: [{ field: "id", value: code!.id }], update: { letInBy: session.id } });
-          await place(adapter, code!.clientId, "app", code!.name, user, code!.command);
         }),
       },
       {
@@ -1037,9 +1022,21 @@ async function answer(adapter: Adapter, code: DeviceCode, user: { id: string; na
     { field: "userId", operator: "eq" as const, value: code.userId ?? null },
   ];
   // A browser let in is signed in by whoever let it in (`codeFrom`), or, let in by an assistant, by none of their devices.
-  if (!(await adapter.incrementOne({ model: "deviceCode", where, increment: {}, set: { status: to, userId: user.id, letInBy: code.letInBy ?? by ?? "assistant" } }))) return false;
-  if (to === "approved" && code.scope !== "browser") await place(adapter, code.clientId, "app", code.name, user, code.command);
-  return true;
+  const set = { status: to, userId: user.id, letInBy: code.letInBy ?? by ?? "assistant" };
+  if (to !== "approved" || code.scope === "browser") return !!(await adapter.incrementOne({ model: "deviceCode", where, increment: {}, set }));
+  // An app is its person's in the same change that approves its code, one D1 batch: a request that stopped, or stalled
+  // until the code ended, between the two would leave the app approved and nobody's, or showing a new code while it's in.
+  const waiting = 'id = ? and status = \'pending\' and "userId" is ?';
+  const [, approved] = await env.DB.batch([
+    env.DB.prepare(
+      `insert into device (id, "userId", kind, name, command, "createdAt") select ?, ?, 'app', ?, ?, ? where exists (select 1 from "deviceCode" where ${waiting})
+       on conflict (id) do update set "userId" = excluded."userId", kind = excluded.kind, name = excluded.name, command = excluded.command, "createdAt" = excluded."createdAt"`,
+    ).bind(code.clientId, user.id, code.name, code.command ?? null, new Date().toISOString(), code.id, code.userId ?? null),
+    env.DB.prepare(`update "deviceCode" set status = ?, "userId" = ?, "letInBy" = ? where ${waiting}`).bind(set.status, set.userId, set.letInBy, code.id, code.userId ?? null),
+  ]);
+  // It may have been someone else's device until now, so servers ask again whose it is.
+  if (approved.meta.changes) await gone();
+  return approved.meta.changes === 1;
 }
 
 /**

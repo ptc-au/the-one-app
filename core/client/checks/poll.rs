@@ -5,9 +5,8 @@
 //! checks):
 //!
 //! - a code is answered approved, denied or expired once, then forgotten, so an ask after that finds none (`expired_token`);
-//! - it says approved only once the device is its person's (`onRequest` in `apps/sign-in/edge/auth.ts`), which is two
-//!   statements after the approval: the device is placed after its code is approved, and a crash between them leaves it
-//!   approved and never placed;
+//! - it makes the device its person's in the same change that approves its code (`answer` in
+//!   `apps/sign-in/edge/auth.ts`, one D1 batch), so a code is approved only for a device that's placed;
 //! - it may say slow down to any ask (RFC 8628 §3.5).
 //!
 //! `cargo test -p client --test poll`.
@@ -49,10 +48,6 @@ struct World {
     code: Code,
     approved: bool,
     placed: bool,
-    /// Whether it was placed only after its code ended, as where the request that approved it stalled between its two
-    /// statements: nothing rules that out, and the device then shows a new code until that one ends and it asks again.
-    late: bool,
-    expired: bool,
     device: Device,
     /// What's on the wire, in any order.
     wire: Vec<Message>,
@@ -81,8 +76,10 @@ const LOST: u8 = 1;
 const COPIED: u8 = 1;
 
 struct Poll {
-    /// Whether the edge keeps its promise to say approved only once the device is placed.
-    approved_once_placed: bool,
+    /// Whether the edge places the device in the change that approves its code. Without it, as before 30 Nov, the
+    /// device was placed by a statement after, which a request could stall before for as long as it liked (nothing
+    /// promises otherwise), and the edge said approved only once it was placed.
+    placed_with_approval: bool,
 }
 
 impl Poll {
@@ -98,7 +95,7 @@ impl Model for Poll {
     type Action = Action;
 
     fn init_states(&self) -> Vec<World> {
-        let world = World { code: Code::Waiting, approved: false, placed: false, late: false, expired: false, device: Device::Showing(Duration::from_secs(5)), wire: vec![], asks: 0, lost: 0, copied: 0 };
+        let world = World { code: Code::Waiting, approved: false, placed: false, device: Device::Showing(Duration::from_secs(5)), wire: vec![], asks: 0, lost: 0, copied: 0 };
         vec![world]
     }
 
@@ -134,10 +131,10 @@ impl Model for Poll {
     fn next_state(&self, w: &World, action: Action) -> Option<World> {
         let mut w = w.clone();
         match action {
-            Action::Approve => (w.code, w.approved) = (Code::Approved, true),
-            Action::Place => (w.placed, w.late) = (true, w.expired),
+            Action::Approve => (w.code, w.approved, w.placed) = (Code::Approved, true, self.placed_with_approval),
+            Action::Place => w.placed = true,
             Action::Deny => w.code = Code::Denied,
-            Action::Expire => (w.code, w.expired) = (Code::Forgotten, true),
+            Action::Expire => w.code = Code::Forgotten,
             Action::Ask => {
                 w.asks += 1;
                 return Some(Self::send(w, Message::Ask));
@@ -164,7 +161,7 @@ impl Model for Poll {
                 Message::Ask => {
                     let said = match w.code {
                         Code::Waiting => "authorization_pending",
-                        Code::Approved if self.approved_once_placed && !w.placed => "authorization_pending",
+                        Code::Approved if !w.placed => "authorization_pending",
                         Code::Approved => {
                             w.code = Code::Forgotten;
                             "approved"
@@ -205,9 +202,7 @@ impl Model for Poll {
     fn properties(&self) -> Vec<Property<Self>> {
         vec![
             Property::always("a device is in only once it's its person's", |_, w: &World| w.device != Device::In || w.placed),
-            Property::always("a device its person approved never shows a new code", |_, w: &World| {
-                !(w.device == Device::NewCode && w.placed && !w.late)
-            }),
+            Property::always("a device its person approved never shows a new code", |_, w: &World| !(w.device == Device::NewCode && w.placed)),
             Property::sometimes("a device gets in", |_, w: &World| w.device == Device::In),
             Property::sometimes("a denied device shows a new code", |_, w: &World| w.device == Device::NewCode),
         ]
@@ -216,16 +211,16 @@ impl Model for Poll {
 
 #[test]
 fn every_order_the_network_gives() {
-    let checked = Poll { approved_once_placed: true }.checker().spawn_bfs().join();
+    let checked = Poll { placed_with_approval: true }.checker().spawn_bfs().join();
     println!("{} states", checked.unique_state_count());
     checked.assert_properties();
 }
 
-/// Why the edge keeps that promise: without it, a device asks in the moment between its approval and its placing, is
-/// told approved, hears it's nobody's, and shows a new code while it's in.
+/// Why the edge places the device as it approves its code: placed after, by a request that stalls until the code ends,
+/// the device is told its code ended, hears it's nobody's, and shows a new code while it's in.
 #[test]
-fn without_the_edges_promise() {
-    let checked = Poll { approved_once_placed: false }.checker().spawn_bfs().join();
+fn placed_after_approval() {
+    let checked = Poll { placed_with_approval: false }.checker().spawn_bfs().join();
     let path = checked.discovery("a device its person approved never shows a new code").expect("the edge's promise matters");
     println!("{:?}", path.into_actions());
 }
