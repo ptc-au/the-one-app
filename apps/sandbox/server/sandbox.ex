@@ -249,7 +249,7 @@ defmodule Sandbox do
     end
 
     # An older build's goes. Windows doesn't remove one a running child still has: it goes with the next.
-    for old <- Path.wildcard(Path.join(Path.dirname(path), "#{program}-*#{extension}")), Path.expand(old) != Path.expand(path), do: File.rm(old)
+    for old <- Path.dirname(path) |> Path.join("#{program}-*#{extension}") |> String.replace("\\", "/") |> Path.wildcard(), Path.expand(old) != Path.expand(path), do: File.rm(old)
 
     path
   end

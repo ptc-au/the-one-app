@@ -894,7 +894,7 @@ defmodule Chrome.Browser do
   defp extracted!(sevenzip, archive, work, wanted) do
     out = Path.join(work, "out-#{System.unique_integer([:positive])}")
     unseven!(sevenzip, archive, out)
-    [found | _] = Path.wildcard(Path.join(out, wanted))
+    [found | _] = glob(Path.join(out, wanted))
     kept = Path.join(work, Path.basename(found))
     File.rename!(found, kept)
     File.rm_rf!(out)
@@ -909,6 +909,9 @@ defmodule Chrome.Browser do
     end
   end
 
+  # A glob, whose backslash is an escape, so a path as Windows writes it is given with its forward slashes.
+  defp glob(pattern), do: pattern |> String.replace("\\", "/") |> Path.wildcard()
+
   # What Windows grants Program Files: every app, here the folder and what's made in it, to read and run.
   defp grant_all_apps!(folder) do
     case Command.run(["icacls", String.replace(folder, "/", "\\"), "/grant", "*S-1-15-2-1:(OI)(CI)RX", "/Q"], 60) do
@@ -921,7 +924,7 @@ defmodule Chrome.Browser do
   @sevenzip "https://www.7-zip.org/a/7z2606-x64.msi"
   @sevenzip_sha256 "6dc822569e777d9a3ecd5ffcbc22b55600af87e6c5d9810a64e8566cf5a4af9f"
   defp ensure_7zip(folder) do
-    exe = Enum.find(Path.wildcard(Path.join(folder, "**/7z.exe")), &File.exists?/1)
+    exe = Enum.find(glob(Path.join(folder, "**/7z.exe")), &File.exists?/1)
 
     if exe do
       exe
@@ -937,7 +940,7 @@ defmodule Chrome.Browser do
         %{stderr: why, stdout: said} -> raise "Couldn't unpack 7-Zip: #{String.trim(why <> said)}"
       end
 
-      [exe | _] = Path.wildcard(Path.join(folder, "**/7z.exe"))
+      [exe | _] = glob(Path.join(folder, "**/7z.exe"))
       exe
     end
   end
@@ -949,7 +952,7 @@ defmodule Chrome.Browser do
 
     case Command.run(["pkgutil", "--expand-full", package, expanded], 600) do
       %{exit: 0} ->
-        [app | _] = Path.wildcard(Path.join(expanded, "**/Google Chrome.app"))
+        [app | _] = glob(Path.join(expanded, "**/Google Chrome.app"))
         File.rename!(app, Path.join(into, "Google Chrome.app"))
         File.rm_rf!(expanded)
 
