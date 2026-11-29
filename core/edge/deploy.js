@@ -85,6 +85,16 @@ const edge = built.workers.find(({ kind }) => kind === "edge");
 const edgeConfig = await Bun.file(`${here}/${config(edge.name)}`).json();
 await Bun.write(`${here}/${config(edge.name, "deployed.jsonc")}`, JSON.stringify({ ...edgeConfig, routes: [{ pattern: at.hostname, custom_domain: true }] }, null, 2));
 
+// A browser fetches the large files a tool answers with a link to, and sends one it's given, by R2's presigned links
+// from the network's address (`clients/web/host.js`), which R2 allows only where the bucket says so (CORS). A network's
+// bucket is made by hand with its secrets, which its first deploy is given (`secrets`), so its first deploy says it.
+const secrets = `${here}/workers/${built.workers.find(({ kind }) => kind === "edge").name}/secrets`;
+if (existsSync(secrets)) {
+  const bucket = new URL(/^BUCKET=(.+)$/m.exec(await Bun.file(secrets).text())?.[1] ?? "").pathname.slice(1);
+  const rules = `${here}/cors.json`;
+  await Bun.write(rules, JSON.stringify({ rules: [{ allowed: { origins: [at.origin], methods: ["GET", "PUT"], headers: ["*"] }, maxAgeSeconds: 3600 }] }));
+  if (await wrangler("r2", "bucket", "cors", "set", bucket, "--file", rules, "--force")) throw new Error(`The bucket ${bucket} didn't take its CORS rules, so nothing was deployed`);
+}
 const before = Object.fromEntries(await Promise.all(built.workers.map(async ({ name }) => [name, await live(name)])));
 /** The Workers deployed here, which are rolled back if the edge doesn't answer as its build. */
 const deployed = [];
