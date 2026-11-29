@@ -741,21 +741,27 @@ assemble() {
 
 if ((${#servers[@]})); then
   # Each kind's NIFs, at once, first, as a Mac's are built somewhere else, in minutes when they changed (as they have
-  # when its runtime has, below); the edge and code mode's interpreter are built, and One Core's code compiled, while they are.
+  # when its runtime has, below), and the edge, the longest of the rest, then; code mode's interpreter is built and One
+  # Core's code compiled while they are, and the kinds are told apart.
   declare -A nifs_of=() kind_of=()
   for kind in "${servers[@]}"; do
     tooling/nifs "$kind" > >(sed -u "s|^|nifs $kind: |") 2>&1 &
     nifs_of[$kind]=$!
     kind_of[$!]=$kind
   done
+  # The network's edge as this build has it, which one of a network's servers deploys once they're all on it
+  # (`core/edge/updater/updater.ts`), and with it the UI library, which a server ships with and builds apps against.
+  (cd core/edge && bun install --frozen-lockfile >/dev/null && bun edge.js build "$out/edge" >/dev/null) &
+  edge=$!
   (cd core/codemode && bun install --frozen-lockfile >/dev/null && bun run build >/dev/null) &
   codemode=$!
+  (cd core/server && mix deps.get --only prod >/dev/null && MIX_ENV=prod mix compile) &
+  compiled=$!
   otp=$(erl -noshell -eval '{ok, V} = file:read_file(filename:join([code:root_dir(), "releases", erlang:system_info(otp_release), "OTP_VERSION"])), io:put_chars(string:trim(V)), halt().')
   bun=$(bun --version)
   # What strips the VM's debugging symbols, for any kind of machine: Rust's own LLVM tools.
   objcopy=$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/llvm-objcopy
   [[ -x $objcopy ]] || rustup component add llvm-tools
-  (cd core/server && mix deps.get --only prod >/dev/null)
   bun_sums=$(curl -fsSL "https://github.com/oven-sh/bun/releases/download/bun-v$bun/SHASUMS256.txt")
   # Git for a Windows server, which Linux and a Mac have of their own: Git for Windows' MinGit, made for programs to
   # carry.
@@ -772,9 +778,10 @@ if ((${#servers[@]})); then
   # which puts them together; and One Core's NIFs, as each is named for what it's built from (`tooling/input-hash`).
   declare -A runtime_of=() inputs_of=()
   code_kind=
+  elixir_version=$(elixir --version | tail -1)
   for kind in "${servers[@]}"; do
     runtime_inputs=$({
-      echo "$kind $otp $(elixir --version | tail -1) $key" && bun_line "$kind" && { [[ $kind != windows-* ]] || echo "$mingit_url $mingit_sum"; } &&
+      echo "$kind $otp $elixir_version $key" && bun_line "$kind" && { [[ $kind != windows-* ]] || echo "$mingit_url $mingit_sum"; } &&
         (cd core/server && sha256sum mix.exs mix.lock config/* rel/*) &&
         sed -n '/^assemble() {$/,/^}$/p' tooling/release
     } | sha256sum | cut -d' ' -f1)
@@ -786,12 +793,7 @@ if ((${#servers[@]})); then
     [[ -n $code_kind || -n ${runtime_of[$kind]} ]] || code_kind=$kind
   done
   : "${code_kind:=${servers[0]}}"
-  (cd core/server && MIX_ENV=prod mix compile) &
-  compiled=$!
-  # The network's edge as this build has it, which one of a network's servers deploys once they're all on it
-  # (`core/edge/updater/updater.ts`), and with it the UI library, which a server ships with and builds apps against.
-  (cd core/edge && bun install --frozen-lockfile >/dev/null && bun edge.js build "$out/edge" >/dev/null) ||
-    { echo "The edge wasn't built." >&2 && exit 1; }
+  wait "$edge" || { echo "The edge wasn't built." >&2 && exit 1; }
   echo "The edge and the UI library are built"
   wait "$codemode" || { echo "Code mode's interpreter wasn't bundled." >&2 && exit 1; }
   wait "$compiled" || { echo "One Core wasn't compiled." >&2 && exit 1; }
