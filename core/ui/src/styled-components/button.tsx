@@ -58,6 +58,7 @@ import qrCode from "@phosphor-icons/core/assets/regular/qr-code.svg?raw"
 import sparkle from "@phosphor-icons/core/assets/regular/sparkle.svg?raw"
 import camera from "@phosphor-icons/core/assets/regular/camera.svg?raw"
 import cameraSlash from "@phosphor-icons/core/assets/regular/camera-slash.svg?raw"
+import eyeSlash from "@phosphor-icons/core/assets/regular/eye-slash.svg?raw"
 import prohibit from "@phosphor-icons/core/assets/regular/prohibit.svg?raw"
 import timer from "@phosphor-icons/core/assets/regular/timer.svg?raw"
 import image from "@phosphor-icons/core/assets/regular/image.svg?raw"
@@ -90,6 +91,7 @@ const svgs = {
   sparkle,
   camera,
   "camera-slash": cameraSlash,
+  "eye-slash": eyeSlash,
   prohibit,
   timer,
   image,

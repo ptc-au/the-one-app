@@ -221,10 +221,11 @@ async function begin() {
         },
       })
     }
-    // A code a computer showed for this phone signs it in, once: its page is this one, which shows why it didn't.
+    // A code a computer showed for this phone signs it in, once, and goes on where the code says (Get the App's, to the
+    // download page): its page is this one, which shows why it didn't.
     if (flow.flow === "phone") {
       await ask("/one-time-token/sign-in", { token: flow.token })
-      return location.replace("/")
+      return location.replace(home)
     }
     if (flow.flow === "join") {
       const response = await fetch(`/sign-in/auth/invite/state?invite=${encodeURIComponent(flow.invite)}`)

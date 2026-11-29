@@ -1,7 +1,7 @@
 // Get the App: onboarding's second step, after Welcome, in a browser only (`client().web`), where the app isn't the app
 // yet. On a computer, two cards: this computer's own download (the network's installer for its system, the others small
 // under it) and the person's phone, where Show Code makes a QR code that signs the phone's browser in as them
-// (`sign-in_phone_code`), one use, two minutes, and a fresh one when it ends. Once the phone has scanned it, its card says
+// (`sign-in_phone_code`) and opens the download page there, one use, two minutes, and a fresh one when it ends. Once the phone has scanned it, its card says
 // so, with Not You? Sign It Out, which signs out only that phone's browser. And while this step is open, a device of theirs
 // that shows its code to be let in (the phone's installed app starting) is asked about here: Let It In, as Devices'
 // does. On a phone, the same step is its own download (TestFlight or the APK) and where to open the computer's.
@@ -193,7 +193,7 @@ export function GetApp(props: { width: number; height: number; onContinue: () =>
     <Card title="Your phone">
       <Loading>
         <Show when={ShowCode()} keyed>
-          {(Shown) => <Shown scanner="your phone" />}
+          {(Shown) => <Shown scanner="your phone" to="/download" />}
         </Show>
       </Loading>
     </Card>

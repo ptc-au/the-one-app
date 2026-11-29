@@ -4,7 +4,7 @@
 // devices (`from` this device), it says so, with Not You? Sign It Out, which signs out only that one. Add a Device
 // draws it, and Get the App's phone card (`component("sign-in", "show-code")`).
 import { createEffect, createMemo, createProjection, createSignal, onCleanup, refresh, Show } from "solid-js"
-import { call, changed, client, Icon, List, QrCode, Row, styles, Text, toast, tokens, View, visible } from "ui"
+import { Button, call, changed, client, Icon, List, QrCode, Row, styles, Text, toast, tokens, View, visible } from "ui"
 
 const look = styles({
   shown: { alignSelf: "stretch", alignItems: "center", gap: tokens.grid[3], textAlign: "center" },
@@ -28,8 +28,9 @@ const json = <T,>(tool: string, inputs?: object): Promise<T> => call(tool, input
 
 /// `<ShowCode />`: this device's code for another to scan, `onDone` told once a browser it signed in is listed, by
 /// its name. With `open`, it's shown from the start, as a step that's about it alone does. `scanner` names the device
-/// that will scan it, as its words say ("your phone"), where that's known; else it's "the new device".
-export default function ShowCode(props: { open?: boolean; scanner?: string; onDone?: (name: string) => void }) {
+/// that will scan it, as its words say ("your phone"), where that's known; else it's "the new device". `to` is the
+/// network's page the device that scans it goes on to once it's signed in (`/download`), else its Home Screen.
+export default function ShowCode(props: { open?: boolean; scanner?: string; to?: string; onDone?: (name: string) => void }) {
   const here = createMemo(() => client())
   const [shown, setShown] = createSignal(!!props.open)
   const [code, setCode] = createSignal<{ link: string; ends: number }>()
@@ -47,13 +48,21 @@ export default function ShowCode(props: { open?: boolean; scanner?: string; onDo
   const make = async () => {
     try {
       const { link, expires_in } = await json<{ link: string; expires_in: number }>("sign-in_phone_code")
-      setCode({ link, ends: Date.now() + expires_in * 1000 })
+      const to = new URL(link)
+      if (props.to) to.searchParams.set("callbackURL", props.to)
+      setCode({ link: to.href, ends: Date.now() + expires_in * 1000 })
       clearTimeout(renewing)
       renewing = setTimeout(make, Math.max(1, expires_in - 5) * 1000)
     } catch (error) {
       setShown(false)
       toast(error as Error)
     }
+  }
+  // Covers it again and makes no new one; the one shown still ends in its two minutes.
+  const hide = () => {
+    clearTimeout(renewing)
+    setShown(false)
+    setCode(undefined)
   }
   const show = () => {
     before = new Set(theirs().map((browser) => browser.id))
@@ -109,6 +118,10 @@ export default function ShowCode(props: { open?: boolean; scanner?: string; onDo
               }
             >
               <Text style={look.grey}>New code in {left()}</Text>
+              <Button variant="ghost" onPress={hide}>
+                <Icon name="eye-slash" along />
+                Hide Code
+              </Button>
             </Show>
           </View>
         </View>
