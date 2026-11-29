@@ -303,8 +303,9 @@ defmodule Chrome.Browser do
   # Runs a script in Node from a file of the service's, named for it, as a command line can't hold one on every kind of
   # machine. Its arguments are `process.argv.slice(1)`, as `node -e` has them, so the file's own name is taken out first.
   defp run_node(service, node, script, arguments, timeout, options \\ []) do
-    file = Path.join(OneCore.Service.folder(service), "script-" <> Base.encode16(:crypto.hash(:sha256, script), case: :lower) <> ".js")
-    if not File.exists?(file), do: File.write!(file, "process.argv.splice(1, 1)\n" <> script)
+    source = "process.argv.splice(1, 1);\n" <> script
+    file = Path.join(OneCore.Service.folder(service), "script-" <> Base.encode16(:crypto.hash(:sha256, source), case: :lower) <> ".js")
+    if not File.exists?(file), do: File.write!(file, source)
     Command.run([node, file | arguments], timeout, options)
   end
 
