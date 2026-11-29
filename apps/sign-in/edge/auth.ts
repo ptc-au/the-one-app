@@ -261,9 +261,14 @@ async function gone() {
   waitUntil(env.RELAY.notify(JSON.stringify({ jsonrpc: "2.0", method: "notifications/one/invalidate", params: { hooks: ["device"] } })));
 }
 
-/** Deletes the sessions that ended (`UNUSED`), which Better Auth otherwise deletes only as one is used again. The edge calls this every ten minutes. */
+/**
+ * Deletes the sessions that ended (`UNUSED`), which Better Auth otherwise deletes only as one is used again, and the
+ * codes that ended, as every sign-in page a browser opens asks for one (`/browser/token`), which Better Auth otherwise
+ * deletes only as its device next asks. The edge calls this every ten minutes.
+ */
 export async function expire() {
-  await env.DB.prepare('delete from session where "expiresAt" <= ?').bind(new Date().toISOString()).run();
+  const now = new Date().toISOString();
+  await env.DB.batch([env.DB.prepare('delete from session where "expiresAt" <= ?').bind(now), env.DB.prepare('delete from "deviceCode" where "expiresAt" <= ?').bind(now)]);
 }
 
 /** Whose the device `device` is, as a server asks: `{who}`, or nothing for one that's nobody's, as new as what's here. Each browser that's signed in is one, by its key. */

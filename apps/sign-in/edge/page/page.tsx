@@ -7,13 +7,15 @@
 // whose Home Screen it goes on to when there's nothing else to answer. In the app's own window, the page shows the
 // device's code, its button goes on to the passkey there (one the app may use, its network's, as `/.well-known`
 // says), and Use Another Device gives the link and the code to open where they're signed in, for a passkey the app
-// can't reach. Opened from the code a computer showed for a phone (`#phone=`), it signs the phone in, with no passkey,
-// and says why when the code was used or has ended. Every passkey is asked for its PRF output, which unlocks its person's key (`passkey.ts`): a device
+// can't reach. Opened from the code a signed-in device showed (`#phone=`), it signs this browser in, with no passkey,
+// and says why when the code was used or has ended. Signing in, it shows a QR code of its own, beside the buttons on a
+// computer and behind "Sign in with a QR code" on a phone, which a device where its person is signed in scans and lets
+// in (Let In, in Devices): it says once it's scanned, and signs in once it's let in, or says Not Me. Every passkey is asked for its PRF output, which unlocks its person's key (`passkey.ts`): a device
 // approved with one that can holds the key as it comes in, and a device that's in but doesn't hold it opens this page
 // to Unlock with Passkey. Where the network signs people in with Google too, Continue with Google is the first way,
 // and the passkey the second: Google sends them back here, to carry on with what the page was opened for.
-import { createSignal, Show } from "solid-js"
-import { Field, Icon, Image, Input, render, SignIn, styles, Text, tokens, View } from "ui"
+import { createEffect, createSignal, Show } from "solid-js"
+import { Button, Field, Icon, Image, Input, QrCode, render, Sheet, SignIn, styles, Text, tokens, View, viewport } from "ui"
 import { createAuthClient } from "better-auth/client"
 import { deviceAuthorizationClient } from "better-auth/client/plugins"
 import { passkeyClient } from "@better-auth/passkey/client"
@@ -58,6 +60,11 @@ const look = styles({
   elsewhere: { alignSelf: "stretch", gap: tokens.grid[2], alignItems: "center" },
   link: { alignSelf: "stretch", paddingBlock: tokens.grid[3], paddingInline: tokens.grid[4], borderWidth: tokens.length.hairline, borderColor: tokens.colour.quinaryLabel, borderRadius: tokens.radius.medium, fontFamily: tokens.font.mono, textAlign: "center" },
   shown: { font: tokens.type.largeTitle, fontFamily: tokens.font.mono },
+  /// A QR code and what to do with it, beside the buttons on a computer and in a sheet on a phone.
+  code: { alignItems: "center", gap: tokens.grid[3], textAlign: "center" },
+  said: { gap: tokens.grid[1], alignItems: "center" },
+  small: { color: tokens.colour.secondaryLabel, font: tokens.type.small },
+  refused: { flexDirection: "row", gap: tokens.grid[2], alignItems: "flex-start", color: tokens.colour.red, textAlign: "start" },
   /// Done, as Google's and GitHub's device pages show it: a check mark where the network's mark was.
   done: { width: tokens.grid[20], height: tokens.grid[20], alignItems: "center", justifyContent: "center", borderRadius: tokens.radius.full, backgroundColor: tokens.colour.green, color: tokens.colour.onAccent },
 })
@@ -772,6 +779,81 @@ function Can(props: { children: string }) {
   )
 }
 
+/// The link a signed-in device's camera opens to let in the device showing `code`: Devices, with Let In.
+const letIn = (code: string) => `${location.origin}/settings/sign-in/devices?let_in=${code}`
+
+/// Whether the page is a computer's, wide enough for its code beside its buttons; a phone's opens it in a sheet.
+const wide = () => viewport().width >= 720
+
+/// This browser's own code, which a device where its person is signed in scans to let it in, as a device asks for
+/// one (RFC 8628's device authorization, `scope` `browser`): where it is, and whatever device scanned it, as it
+/// learns every two seconds (`/browser/token`). Let in, it's signed in, and goes where signing in would have.
+type Shown = { link: string; scannedBy?: string } | { refused: string } | undefined
+const [ownCode, setOwnCode] = createSignal<Shown>()
+let asking: ReturnType<typeof setTimeout> | undefined
+async function showOwnCode() {
+  clearTimeout(asking)
+  setOwnCode(undefined)
+  const client = `browser-${[...crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`
+  const response = await fetch("/sign-in/auth/device/code", { method: "POST", body: new URLSearchParams({ client_id: client, scope: "browser" }) })
+  if (!response.ok) return setOwnCode({ refused: response.status === 429 ? "Too many codes from here. Try again in a minute." : "Couldn't make a code. Try again." })
+  const { device_code, user_code } = await response.json()
+  setOwnCode({ link: letIn(user_code) })
+  const learn = async () => {
+    const said = await ask<{ state: string; scanned_by?: string | null; by?: string | null }>("/browser/token", { device_code }).catch(() => ({ state: "waiting" }) as { state: string; scanned_by?: string | null; by?: string | null })
+    if (said.state === "approved") return location.replace(flow.flow === "signIn" ? home : "/")
+    if (said.state === "denied") return setOwnCode({ refused: `Not let in. ${said.by ?? "The device that scanned it"} said it wasn't them.` })
+    if (said.state === "expired") return showOwnCode()
+    setOwnCode({ link: letIn(user_code), scannedBy: said.scanned_by ?? undefined })
+    asking = setTimeout(learn, 2000)
+  }
+  asking = setTimeout(learn, 2000)
+}
+
+/// A device's code, shown: its QR code for a phone's camera, and what to do with it.
+function OwnCode(props: { link?: string; scannedBy?: string; refused?: string; onAgain: () => void }) {
+  return (
+    <View style={look.code}>
+      <Show
+        when={!props.refused}
+        fallback={
+          <>
+            <View role="alert" style={look.refused}>
+              <Icon name="warning-circle" />
+              <Text style={look.grows}>{props.refused}</Text>
+            </View>
+            <Button onPress={props.onAgain}>Show a New Code</Button>
+          </>
+        }
+      >
+        <QrCode link={props.link} label="A code a phone where you're signed in scans to let this device in" scanned={props.scannedBy && "Scanned"} />
+        <View style={look.said}>
+          <Show when={props.scannedBy} fallback={<Text>Scan with your phone's camera</Text>}>
+            <Text>Scanned by {props.scannedBy}</Text>
+          </Show>
+          <Text style={look.small}>{props.scannedBy ? "Tap Let In on it to finish." : `Your phone needs to be signed in to ${app()}.`}</Text>
+        </View>
+      </Show>
+    </View>
+  )
+}
+
+/// Whether the phone's sheet with this browser's code is open.
+const [sheet, setSheet] = createSignal(false)
+/// A browser signing in shows its own code from the start on a computer, and on a phone once its sheet opens. The
+/// app's own window shows the code its device has, which needs no asking.
+const signsInByCode = () => flow.flow === "signIn" && stage().stage !== "failed"
+const showsCode = () => (flow.flow === "signIn" && (wide() || sheet())) || flow.flow === "deviceInApp"
+createEffect(
+  () => flow.flow === "signIn" && showsCode() && ownCode() === undefined,
+  (needed) => void (needed && !asking && showOwnCode()),
+)
+const own = (): { link?: string; scannedBy?: string; refused?: string } => {
+  if (flow.flow === "deviceInApp") return { link: letIn(flow.code) }
+  const now = ownCode()
+  return now && "refused" in now ? { refused: now.refused } : { link: now?.link, scannedBy: now?.scannedBy }
+}
+
 begin()
 
 render(
@@ -792,7 +874,15 @@ render(
       onStop={shows().onStop}
       beside={shows().beside}
       done={shows().done}
+      aside={showsCode() && wide() && (signsInByCode() || flow.flow === "deviceInApp") && how() === "passkey" ? <OwnCode {...own()} onAgain={() => void showOwnCode()} /> : undefined}
+      more={!wide() && (signsInByCode() || (flow.flow === "deviceInApp" && how() === "passkey")) ? "Sign in with a QR code" : undefined}
+      onMore={() => setSheet(true)}
     >
+      <Sheet heading="Sign in with a QR code" open={sheet()} onClose={() => setSheet(false)}>
+        <Show when={sheet()}>
+          <OwnCode {...own()} onAgain={() => void showOwnCode()} />
+        </Show>
+      </Sheet>
       {shows().app && <Consent app={shows().app!} />}
       {shows().elsewhere && (
         <View style={look.elsewhere}>
