@@ -6,6 +6,7 @@
 import { originalPositionFor, TraceMap } from "@jridgewell/trace-mapping"
 import * as path from "../app/page/path.js"
 import { OFFLINE, UNANSWERED } from "./offline.js"
+import { hasCamera, scanCode } from "./scan-code.js"
 import { setVoiceReporter, voice } from "./voice.js"
 
 /** @import { Commands } from "../app/page/host.js" */
@@ -690,6 +691,9 @@ const commands = {
   /// A page's call, whose microphone and connection this page takes, not its app's frame: a frame has no origin of
   /// its own to ask from (`voice.js`).
   voice,
+  /// A page's code scanner, which reads a QR code through this browser's camera, here for the same reason (`scan-code.js`).
+  scanCode,
+  canScanCode: hasCamera,
   /// Where this browser is with its network, as the app's client says a device's session (`State` in core/client):
   /// signed in here, or sent to sign in, and whether its network answers. A browser keeps nothing of a network's, so
   /// with its address not answering it's still opening, and asks again by itself (`tryAgain`).

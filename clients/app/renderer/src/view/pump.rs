@@ -40,6 +40,10 @@ impl Screen {
         answer["result"]["hostContext"]["safeAreaInsets"] = self.safe_area();
         answer["result"]["hostContext"]["visible"] = json!(self.visible);
         answer["result"]["hostContext"]["deviceCapabilities"]["scan"] = json!(self.device.scans());
+        // A camera its client says it has (a browser's, which its page asks the browser for) stays said.
+        if self.device.reads_codes() {
+            answer["result"]["hostContext"]["deviceCapabilities"]["code"] = json!(true);
+        }
         self.told = Some((self.room, self.reduced_motion, self.page_insets(), self.pressure));
     }
 
@@ -140,6 +144,15 @@ impl Screen {
             self.js.send("message", json!({"jsonrpc": "2.0", "id": id, "result": {"files": files_told(&files)}}));
             came = true;
         }
+        let read = std::mem::take(&mut *self.read_codes.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        for (id, code) in read {
+            let answer = match code {
+                Ok(text) => json!({"jsonrpc": "2.0", "id": id, "result": text.map_or_else(|| json!({}), |text| json!({"text": text}))}),
+                Err(code) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": match code { -32001 => "The camera is off for this app", -32002 => "This device has no camera", _ => "The scanner didn't open" }}}),
+            };
+            self.js.send("message", answer);
+            came = true;
+        }
         let mut cant = None;
         for child in self.frames.values_mut() {
             came |= child.screen.pump();
@@ -215,6 +228,24 @@ impl Screen {
                         if !has {
                             let what = if asked == "one/scan" { "scanner" } else { "file picker" };
                             self.js.send("message", json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": format!("This device has no {what}")}}));
+                        }
+                        continue;
+                    }
+                    // The device's own code scanner, whose answer comes back as the page's next turn (`pump`) like a picker's. A
+                    // device with none (a browser, whose client has the camera) leaves it to its client.
+                    if let (Some(id), Some("one/scan-code"), true) = (message.get("id"), method.as_deref(), self.device.reads_codes()) {
+                        let (read, wake, key) = (self.read_codes.clone(), self.wake.clone(), id.clone());
+                        let done = Box::new(move |code: Result<Option<String>, i64>| {
+                            if let Ok(Some(text)) = &code {
+                                crate::codes::read(text);
+                            }
+                            read.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((key, code));
+                            if let Some(wake) = wake {
+                                wake();
+                            }
+                        });
+                        if !self.device.scan_code(done) {
+                            self.js.send("message", json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32002, "message": "This device has no camera"}}));
                         }
                         continue;
                     }

@@ -382,7 +382,7 @@ export declare function Row(props: {
 }): Element
 
 export type IconName =
-  | "sparkle" | "camera" | "image" | "scan" | "file-pdf" | "file-arrow-up" | "receipt" | "folder" | "folder-open" | "envelope-simple" | "paper-plane-tilt" | "clock-counter-clockwise" | "user" | "bank" | "credit-card" | "arrow-square-out" | "link" | "upload-simple" | "info" | "arrows-merge" | "arrows-split" | "file-zip" | "list-checks" | "hourglass" | "currency-dollar" | "files"
+  | "sparkle" | "camera" | "camera-slash" | "prohibit" | "timer" | "image" | "scan" | "file-pdf" | "file-arrow-up" | "receipt" | "folder" | "folder-open" | "envelope-simple" | "paper-plane-tilt" | "clock-counter-clockwise" | "user" | "bank" | "credit-card" | "arrow-square-out" | "link" | "upload-simple" | "info" | "arrows-merge" | "arrows-split" | "file-zip" | "list-checks" | "hourglass" | "currency-dollar" | "files"
   | "arrow-counter-clockwise" | "arrow-down" | "arrow-elbow-down-left" | "arrow-up" | "calendar-blank" | "caret-down" | "caret-left" | "caret-right" | "caret-up-down" | "check" | "check-circle" | "check-circle-fill" | "copy" | "corners-in"
   | "corners-out" | "device-mobile" | "devices" | "dots-three" | "dots-three-circle" | "download-simple" | "file" | "flag" | "flag-fill" | "gear-six" | "globe" | "hard-drives" | "list" | "magnifying-glass" | "minus" | "minus-circle"
   | "eye" | "qr-code" | "paperclip" | "pencil-simple" | "plus" | "plus-circle" | "question" | "robot" | "squares-four" | "terminal-window" | "trash" | "video-camera" | "warning-circle" | "x"
@@ -450,6 +450,15 @@ export declare function SignIn(props: {
 
 /** A code a phone's camera reads (a QR code), as a link, hidden behind Show Code while `covered`, and `scanned` over it once read. */
 export declare function QrCode(props: { link?: string; label: string; covered?: boolean; onShow?: () => void; scanned?: Element }): Element
+
+/** What `ScanCode` shows over its camera when what it read isn't what its app wants: an icon, what's wrong, and why. */
+export type CodeProblem = { icon: IconName; heading: string; text: string }
+/** The Scan Code half of a code's two halves: a tile that opens the device's scanner (`scanCode`) and tells `onScan` the text
+ * of the code it read, which answers a `CodeProblem` where it isn't one the app wants. The camera refused, or none, are
+ * said here. With `auto` the scanner opens as it's shown. */
+export declare function ScanCode(props: { onScan: (text: string) => CodeProblem | void | Promise<CodeProblem | void>; auto?: boolean }): Element
+/** A code's two halves in one segmented control, Show Code (`show`) and Scan Code (a `ScanCode` that opens its camera as it's chosen), Show Code first on a computer and Scan Code first on a phone. A device with no camera (`canScanCode`) has no control, only `show`. */
+export declare function CodeTabs(props: { show: Element; onScan: (text: string) => CodeProblem | void | Promise<CodeProblem | void> }): Element
 
 export declare function Field(props: { label?: Element; hint?: Element; error?: string; disabled?: boolean; children?: Element }): Element
 /** An `Input`'s props: a text input's, in a field's box, with styles of its own over it. */
@@ -689,6 +698,9 @@ export declare function pickFiles(options?: { accept?: string[]; multiple?: bool
  * as many in a row as its person likes. → a JPEG file a page, in order, none where it was cancelled. A device without
  * one takes a photo, or asks for image files as `pickFiles` does. */
 export declare function scanDocuments(): Promise<File[]>
+/** The device's own code scanner, from a press: it shows the camera and reads the first QR code it sees. → the code's text,
+ * none where it was cancelled. It throws where the camera is refused (its `code` is `-32001`) or there is none (`-32002`). */
+export declare function scanCode(): Promise<string | undefined>
 /** `changed(() => refresh(notes))`: runs `listener` whenever what this page was answered has changed, to ask again and
  * draw it, but not while the page isn't shown (`visible`): a change then is told once, as it's shown again, as a
  * browser's background tab does nothing until it's looked at. → the function that stops it. */
@@ -852,6 +864,9 @@ export declare function touch(): boolean
 /** Whether the device has a document scanner of its own (VisionKit's, ML Kit's), which `scanDocuments` shows: a
  * computer and a browser have none. */
 export declare function canScan(): boolean
+/** Whether the device has a camera that reads a QR code, which `scanCode` shows: an iPhone's, Android's and a browser's
+ * where the computer has a webcam. */
+export declare function canScanCode(): boolean
 /** Whether whoever's looking asked for less motion, as it changes. */
 export declare function reducedMotion(): boolean
 /** Calls `listener` with each key pressed that isn't something's own: not one a field, a menu or a dialog used first

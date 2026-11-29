@@ -7,6 +7,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod clone;
 mod css;
+pub mod codes;
 pub mod editing;
 pub mod geometry;
 pub mod inspect;

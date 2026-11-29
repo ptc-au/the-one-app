@@ -187,6 +187,10 @@ export interface Commands {
   start(): { state: State; taps?: boolean; testflight?: boolean; runtimeVersion?: number; open?: string | null; windows?: boolean; window?: { entrypoint: string; subject?: string; name?: string | null } | null; titleBar?: TitleBar; theme?: "light" | "dark" | null }
   /** A page's call: its microphone, connection and sound, made here where the browser lets this page take a microphone, not in the page's frame, which has no origin to ask from (`clients/web/voice.js`). */
   voice(op: string, key: string, params: Record<string, unknown>, tell: (event: Record<string, unknown>) => void): void
+  /** A page's code scanner: the camera, shown over the window until it reads a QR code. → its text, none where it was cancelled; it throws with `code` -32001 where the camera is refused and -32002 where there is none. A browser has it (`clients/web/scan-code.js`). */
+  scanCode(): string | undefined
+  /** Whether the device has a camera that reads a QR code. */
+  canScanCode(): boolean
   /** The files a server lists for `subject`, and the apps whose open apps are out of date. */
   apps(args: { subject: string | undefined }): { resources: Resource[]; outdated: string[] }
   request(args: { view: string; method: string; params: Record<string, unknown> }): unknown

@@ -174,6 +174,17 @@ pub trait Device {
     fn scan_documents(&mut self, _scanned: Box<dyn FnOnce(Vec<std::path::PathBuf>) + Send>) -> bool {
         false
     }
+    /// Shows the device's own code scanner, the camera reading QR codes (VisionKit's `DataScannerViewController`, ML Kit's code
+    /// scanner), and tells `read` the text of the first code it reads, none where it was cancelled, or why it couldn't:
+    /// `-32001` where the camera is refused, `-32002` where there is none (`scanCode` in the UI library). → whether it has one.
+    fn scan_code(&mut self, _read: Box<dyn FnOnce(Result<Option<String>, i64>) + Send>) -> bool {
+        false
+    }
+    /// Whether it has a camera that reads QR codes: what its page is told (`deviceCapabilities.code`), so an app offers Scan Code only where
+    /// there's one.
+    fn reads_codes(&self) -> bool {
+        false
+    }
     /// Whether it has a document scanner of the system's own, which finds a page's edges by itself (VisionKit's, ML
     /// Kit's), and not only the photo or the picker `scan_documents` falls back to: what its page is told
     /// (`deviceCapabilities.scan`), so an app offers Scan only where there's one.

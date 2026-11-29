@@ -116,7 +116,7 @@ async function respond(view, method, params) {
         containerDimensions: { width: view.frame.clientWidth, height: view.frame.clientHeight },
         locale: navigator.language,
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-        deviceCapabilities: { touch: matchMedia("(pointer: coarse)").matches, hover: matchMedia("(hover: hover)").matches },
+        deviceCapabilities: { touch: matchMedia("(pointer: coarse)").matches, hover: matchMedia("(hover: hover)").matches, code: await invoke("canScanCode").catch(() => false) },
         safeAreaInsets: inFrame ? { top: 0, right: 0, bottom: 0, left: 0 } : insets(view.frame),
         ...(!inFrame && titleRow(view)),
         // Whether the window names it above it, in its title bar (`titled`), so its first screen doesn't.
@@ -178,6 +178,11 @@ async function respond(view, method, params) {
     if (!HAPTICS.includes(params.kind)) throw new Error(`There's no haptic ${params.kind}`)
     await haptic(params.kind)
     return {}
+  }
+  // A page's code scanner, a browser's camera (`clients/web/scan-code.js`), which a page's frame has no origin to ask for.
+  if (method === "one/scan-code") {
+    const text = await invoke("scanCode")
+    return text ? { text } : {}
   }
   // A page of an app that scans documents (`scanDocuments`), which no DOM has a scanner for: a photo from the device's
   // camera as `<input capture>` takes it, and where it has none, the picker of images, as a computer's browser shows.

@@ -132,8 +132,8 @@ interface Context {
   /** MCP Apps' own: the tool an assistant shows the page for. */
   toolInfo?: { tool?: { name?: string } }
   /** MCP Apps' own: whether a finger points at it, and a mouse hovers; and ours, whether it has a document scanner of
-   * the system's own (`canScan`). */
-  deviceCapabilities?: { touch?: boolean; hover?: boolean; scan?: boolean }
+   * the system's own (`canScan`), and whether it has a camera that reads a QR code (`canScanCode`). */
+  deviceCapabilities?: { touch?: boolean; hover?: boolean; scan?: boolean; code?: boolean }
   /** Whether its window is on screen, as a computer's launcher put away isn't: the DOM's `visibilityState`. */
   visible?: boolean
   /** How pressed the device is, as the Compute Pressure API's `PressureRecord.state` says it. */
@@ -188,6 +188,7 @@ class PressureObserving {
 // (a screen in its loading fallback) is drawn for a finger too.
 const [fingered, setFingered] = createSignal(navigator.maxTouchPoints > 0)
 const [scans, setScans] = createSignal(false)
+const [reads, setReads] = createSignal(false)
 // Told again, the same link is news too: Back to where the page was opened is a link to it again (`place`).
 const [opened, setOpened] = createSignal<string | undefined>(undefined, { equals: false })
 function dress(context?: Context) {
@@ -195,6 +196,7 @@ function dress(context?: Context) {
   if (typeof context?.toolInfo?.tool?.name === "string") assistantTool = context.toolInfo.tool.name
   if (context?.deviceCapabilities && "touch" in context.deviceCapabilities) setFingered(context.deviceCapabilities.touch === true)
   if (context?.deviceCapabilities && "scan" in context.deviceCapabilities) setScans(context.deviceCapabilities.scan === true)
+  if (context?.deviceCapabilities && "code" in context.deviceCapabilities) setReads(context.deviceCapabilities.code === true)
   if (context && "titled" in context) setTitled(context.titled === true)
   if (context?.connection) setConnected(context.connection)
   if (context?.safeAreaInsets) setInsets(context.safeAreaInsets)
@@ -273,6 +275,10 @@ export const touch = () => fingered()
 /// browser have none, where `scanDocuments` only asks for images, so an app leaves Scan out there and offers its files'
 /// way in (`DropZone`, `pickFiles`).
 export const canScan: typeof Page.canScan = () => scans()
+/// `<Show when={canScanCode()}><ScanCode onScan={open} /></Show>`: whether the device has a camera that reads a QR code, as its host
+/// says: an iPhone's and Android's, and a browser's where the computer has a webcam. Where it has none, an app offers
+/// no Scan Code, only the code to show.
+export const canScanCode: typeof Page.canScanCode = () => reads()
 /// `inChat()`: whether the page is drawn in an assistant's chat, where every call it makes is the assistant's, as
 /// its router says. What only its person's own device may do is refused there (`OwnDevice`).
 export const inChat: typeof Page.inChat = () => assistant()
@@ -423,6 +429,13 @@ export const scanDocuments: typeof Page.scanDocuments = async () => {
   // A client that doesn't know `one/scan`, or a device with no scanner, says so as an error.
   const scanned = await ask<Files>("one/scan", {}).catch(() => undefined)
   return scanned ? filesOf(scanned) : pickFiles({ accept: ["image/*"], multiple: true })
+}
+/// `const text = await scanCode()`: the device's own code scanner, from a press (iPhone's VisionKit, Android's ML Kit, a browser's
+/// camera), which shows the camera and reads the first QR code it sees. → the text of the code, none where it was
+/// cancelled. It throws where the camera is refused (its `code` is `-32001`) or the device has none (`-32002`).
+export const scanCode: typeof Page.scanCode = async () => {
+  await greeted
+  return (await ask<{ text?: string }>("one/scan-code", {})).text
 }
 /// `copy(url).then(() => setCopied(true))`: puts text on the device's clipboard, as a Copy button does, which its client
 /// does (`one/copy`): a page has none of its own.

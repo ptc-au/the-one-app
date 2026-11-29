@@ -16,6 +16,9 @@ const hash = (bytes) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex
 const root = here("../../../")
 mkdirSync(out, { recursive: true })
 for (const file of ["index.html", "renderer.js", "text-input.js", "semantics.js", "video.js", "voice.js", "sound.js", "check.html", "check.js"]) copyFileSync(here(file), `${out}/${file}`)
+// The code scanner, which the web client's host bundles too (`../scan-code.js`), with the library that reads a code where the browser can't.
+const [scanner] = (await Bun.build({ entrypoints: [here("../scan-code.js")], target: "browser", format: "esm", minify: true })).outputs
+writeFileSync(`${out}/scan-code.js`, new Uint8Array(await scanner.arrayBuffer()))
 // The frame's check page, an app's page built as a server builds one (core/ui/app.js), which check.html hosts.
 await $`bun ${root}/core/ui/dist/build/app.js ${here("check")} ${out}/check`.quiet()
 // What's made of Cargo's WebAssembly, by wasm-bindgen, binaryen's wasm-opt and Brotli at its most, takes most of a build
@@ -102,7 +105,8 @@ const hashed = (/** @type {string} */ file, /** @type {string} */ text) => {
 }
 // The modules it imports are fetched from the start too, beside it, as `modulepreload` has a page say.
 let script = readFileSync(`${out}/renderer.js`, "utf8")
-const modules = ["web_renderer.js", "text-input.js", "semantics.js", "video.js", "voice.js", "sound.js"].map((module) => [module, hashed(module, readFileSync(`${out}/${module}`, "utf8"))])
+const modules = ["web_renderer.js", "text-input.js", "semantics.js", "video.js", "voice.js", "sound.js", "scan-code.js"].map((module) => [module, hashed(module, readFileSync(`${out}/${module}`, "utf8"))])
 for (const [module, name] of modules) script = script.replaceAll(`"./${module}"`, `"./${name}"`)
-const preloads = modules.map(([, name]) => `<link rel="modulepreload" href="${name}" crossorigin>\n  `).join("")
+// Not the code scanner, which a page loads only as its person scans.
+const preloads = modules.filter(([module]) => module !== "scan-code.js").map(([, name]) => `<link rel="modulepreload" href="${name}" crossorigin>\n  `).join("")
 writeFileSync(`${out}/index.html`, readFileSync(`${out}/index.html`, "utf8").replace('<script src="renderer.js"', `${preloads}<script src="${hashed("renderer.js", script)}"`))

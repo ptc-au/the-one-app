@@ -56,6 +56,9 @@ import eye from "@phosphor-icons/core/assets/regular/eye.svg?raw"
 import qrCode from "@phosphor-icons/core/assets/regular/qr-code.svg?raw"
 import sparkle from "@phosphor-icons/core/assets/regular/sparkle.svg?raw"
 import camera from "@phosphor-icons/core/assets/regular/camera.svg?raw"
+import cameraSlash from "@phosphor-icons/core/assets/regular/camera-slash.svg?raw"
+import prohibit from "@phosphor-icons/core/assets/regular/prohibit.svg?raw"
+import timer from "@phosphor-icons/core/assets/regular/timer.svg?raw"
 import image from "@phosphor-icons/core/assets/regular/image.svg?raw"
 import scan from "@phosphor-icons/core/assets/regular/scan.svg?raw"
 import filePdf from "@phosphor-icons/core/assets/regular/file-pdf.svg?raw"
@@ -85,6 +88,9 @@ import files from "@phosphor-icons/core/assets/regular/files.svg?raw"
 const svgs = {
   sparkle,
   camera,
+  "camera-slash": cameraSlash,
+  prohibit,
+  timer,
   image,
   scan,
   "file-pdf": filePdf,

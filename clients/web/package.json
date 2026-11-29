@@ -9,6 +9,7 @@
     "@hpke/dhkem-x25519": "1.8.0",
     "@jridgewell/trace-mapping": "0.3.31",
     "@noble/curves": "2.4.0",
-    "idb-keyval": "6.3.0"
+    "idb-keyval": "6.3.0",
+    "jsqr": "1.4.0"
   }
 }

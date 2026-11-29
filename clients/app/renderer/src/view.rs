@@ -123,6 +123,8 @@ pub struct Screen {
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The files the device's picker chose, by what asked (`one/files`), until they're given to the page.
     chosen_files: Arc<std::sync::Mutex<Vec<(Value, Vec<std::path::PathBuf>)>>>,
+    /// What the device's code scanner read, by what asked (`one/scan-code`): a code's text, none where it was cancelled, or its error's code.
+    read_codes: Arc<std::sync::Mutex<Vec<(Value, Result<Option<String>, i64>)>>>,
     /// Each frame's page, by the frame's node, and the pages asked for that haven't come (`frames`); what makes one,
     /// its host's; and whether this is a frame's page itself, and Tab took the keyboard out of it, back or on.
     frames: HashMap<Id, frames::Child>,
@@ -418,6 +420,7 @@ impl Screen {
             clipboard: Box::new(editing::Memory::default()),
             device: Box::new(()),
             chosen_files: Arc::default(),
+            read_codes: Arc::default(),
             scrolled: HashMap::new(),
             drag: None,
             trackpad: drag::Trackpad::default(),

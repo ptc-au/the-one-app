@@ -666,7 +666,17 @@ function alone(renderer) {
   return (/** @type {{ id?: unknown, method?: string, params?: any }} */ message) => {
     if (message.id === undefined) return
     const answer = (/** @type {object} */ body) => queueMicrotask(() => renderer.message({ jsonrpc: "2.0", id: message.id, ...body }))
-    if (message.method === "ui/initialize") return answer({ result: { protocolVersion: "2026-01-26", hostInfo: { name: location.host, version: "1" }, hostCapabilities: {}, hostContext: { platform: "web" } } })
+    // The camera is this page's own to ask for, as it's by itself (scan-code.js), where an app's frame in the web client
+    // asks the client's (`bridge.js`).
+    if (message.method === "ui/initialize") {
+      return void import("./scan-code.js").then(({ hasCamera }) => hasCamera()).then((code) => answer({ result: { protocolVersion: "2026-01-26", hostInfo: { name: location.host, version: "1" }, hostCapabilities: {}, hostContext: { platform: "web", deviceCapabilities: { code } } } }))
+    }
+    if (message.method === "one/scan-code") {
+      return void import("./scan-code.js").then(({ scanCode }) => scanCode()).then(
+        (text) => answer({ result: text ? { text } : {} }),
+        (error) => answer({ error: { code: error.code ?? -32000, message: String(error?.message ?? error) } }),
+      )
+    }
     if (message.method === "ping") return answer({ result: {} })
     if (message.method === "ui/open-link" && /^https?:/.test(message.params?.url ?? "")) return (open(message.params.url, "_blank", "noopener"), answer({ result: {} }))
     answer({ error: { code: -32601, message: `This page has no client to ask ${message.method}` } })
