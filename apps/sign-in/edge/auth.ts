@@ -750,9 +750,16 @@ const devices = () => ({
       {
         // The device connects by its key, so the session Better Auth makes for it when it learns its answer would
         // only be listed as a browser that isn't one.
+        // It's told it's approved only once it's its person's, or a server on the network's list, as it asks that next
+        // (`one/token`): its code is approved, then it's placed, two statements apart, and one told between them would
+        // hear it's nobody's and show a new code. Told to wait, it asks again, finds its code ended, and asks whether it's in.
         matcher: (ctx) => ctx.path === "/device/token" && !!ctx.context.newSession,
         handler: createAuthMiddleware(async (ctx) => {
           await ctx.context.internalAdapter.deleteSession(ctx.context.newSession!.session.token);
+          const key = String(ctx.body.client_id);
+          const [placed] = await ctx.context.adapter.findMany<Device>({ model: "device", where: [{ field: "id", value: key }] });
+          if (!placed && !(await env.NETWORK.servers()).includes(key))
+            throw new APIError("BAD_REQUEST", { error: "authorization_pending", error_description: "Approved, and being added to its person's devices" });
         }),
       },
       {

@@ -9,7 +9,7 @@ import type { Run, Scenario } from "../../../../tooling/explore/explore.ts";
 
 /** The Worker's bindings, which each world sets its database in. */
 const env: Record<string, unknown> = {
-  NETWORK: { owners: async () => ["users/alice"] },
+  NETWORK: { owners: async () => ["users/alice"], verifiedKey: async (_url: string, _headers: unknown, body: string) => new URLSearchParams(body).get("client_id"), servers: async () => [] },
   OWN: { write: async () => true, update: async (_: string, change: (was: string | null) => string) => change(null), remove: async () => {} },
   RELAY: { notify: async () => {}, presence: async () => ({}) },
 };
@@ -210,6 +210,26 @@ export const scenarios: Scenario<World>[] = [
     always: (r) => {
       const joined = query(r, "select * from user where id like 'new-%'");
       return joined.length > 1 ? `one invitation made ${joined.length} people` : null;
+    },
+  },
+  {
+    // Alice lets in a new laptop by its code while the laptop asks whether it's in, as it does every few seconds.
+    name: "an app asks while it's approved",
+    world: network(["deviceCode", "device"], (w) => browserCode(w, { clientId: "laptop-key", scope: null, name: "Alice's laptop" })),
+    requests: {
+      approve: (w) => ask(w, { ask: "approve", who: "alice", code: "ABCD-2345", device: "d-alice" }),
+      laptop: async (w) => {
+        const form = new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: DEVICE_CODE, client_id: "laptop-key" });
+        const answer = await w.auth.handler(new Request(`${ORIGIN}/sign-in/auth/oauth2/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: form }));
+        return { status: answer.status, ...(await answer.json()) };
+      },
+    },
+    always: (r) => {
+      // Told it's approved, the laptop asks next whether it's its person's (`one/token`): it has to be by then.
+      if (r.results.laptop?.status !== 200) return null;
+      const told = r.trace.findLastIndex((line) => line.startsWith("laptop "));
+      const placed = r.trace.indexOf("approve insert device");
+      return placed < 0 || placed > told ? "the laptop was told it's approved before it was its person's" : null;
     },
   },
   {
