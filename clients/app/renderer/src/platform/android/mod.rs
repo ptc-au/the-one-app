@@ -467,6 +467,25 @@ impl crate::view::Device for Device {
         true
     }
 
+    // Google Play services' code scanner (ML Kit's), which needs no camera permission of the app's.
+    fn reads_codes(&self) -> bool {
+        true
+    }
+
+    fn scan_code(&mut self, read: Box<dyn FnOnce(Result<Option<String>, i64>) + Send>) -> bool {
+        let mut waiting = READING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if waiting.is_some() {
+            return false;
+        }
+        *waiting = Some(read);
+        drop(waiting);
+        let shown = apply(&self.0, json!({"scanCode": true}));
+        if !shown {
+            READING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        }
+        shown
+    }
+
     fn scan_documents(&mut self, scanned: Box<dyn FnOnce(Vec<std::path::PathBuf>) + Send>) -> bool {
         let mut waiting = SCANNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if waiting.is_some() {
@@ -479,6 +498,19 @@ impl crate::view::Device for Device {
             SCANNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
         }
         shown
+    }
+}
+
+/// What waits for the code scanner to close (`nativeCodeRead`).
+static READING: Mutex<Option<Box<dyn FnOnce(Result<Option<String>, i64>) + Send>>> = Mutex::new(None);
+
+/// The code scanner closed: `text` is the code it read, null where it was cancelled, and `error` why it couldn't read
+/// (0 for none).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_theone_renderer_NativeHost_nativeCodeRead(mut env: JNIEnv, _: JClass, text: JString, error: jlong) {
+    let text = if text.is_null() { None } else { env.get_string(&text).map(String::from).ok() };
+    if let Some(read) = READING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+        read(if error != 0 { Err(error) } else { Ok(text) });
     }
 }
 

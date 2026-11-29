@@ -272,6 +272,23 @@ public final class NativeHost {
                 .addOnFailureListener(failure -> photos.launch("image/*"));
     }
 
+    /**
+     * Google's code scanner (ML Kit's, Play services' own screen, which needs no camera permission of the app's): the camera
+     * reading a QR code, shown over the app. Rust hears the code, none if it was cancelled, or why not (`nativeCodeRead`).
+     */
+    static void scanCode() {
+        com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions options = new com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions.Builder()
+                .setBarcodeFormats(com.google.mlkit.vision.barcode.common.Barcode.FORMAT_QR_CODE)
+                .build();
+        com.google.mlkit.vision.codescanner.GmsBarcodeScanning.getClient(activity, options).startScan()
+                .addOnSuccessListener(barcode -> nativeCodeRead(barcode.getRawValue(), 0))
+                .addOnCanceledListener(() -> nativeCodeRead(null, 0))
+                .addOnFailureListener(failure -> {
+                    android.util.Log.w("NativeHost", "the code scanner didn't open: " + failure);
+                    nativeCodeRead(null, -32000);
+                });
+    }
+
     private static void scanned(androidx.activity.result.ActivityResult result) {
         org.json.JSONArray files = new org.json.JSONArray();
         if (result.getResultCode() == android.app.Activity.RESULT_OK) {
@@ -364,5 +381,6 @@ public final class NativeHost {
     private static native void nativeAttach(boolean dark, boolean reduced, float fontScale);
     private static native void nativeMicrophone(boolean granted);
     private static native void nativeScanned(String files);
+    private static native void nativeCodeRead(String text, long error);
     private static native void nativeAppearance(boolean dark, boolean reduced, float fontScale);
 }

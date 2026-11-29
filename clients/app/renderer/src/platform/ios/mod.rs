@@ -789,6 +789,8 @@ unsafe extern "C" {
     fn device_share(view: *mut c_void, text: *const c_char) -> bool;
     fn device_scan(view: *mut c_void, context: *mut c_void, scanned: extern "C" fn(*mut c_void, *const c_char)) -> bool;
     fn device_scans() -> bool;
+    fn device_scans_code() -> bool;
+    fn device_scan_code(view: *mut c_void, context: *mut c_void, read: extern "C" fn(*mut c_void, i64, *const c_char)) -> bool;
     fn device_haptic(kind: *const c_char) -> bool;
     fn device_text_size() -> f64;
     fn device_status_bar(view: *mut c_void, context: *mut c_void, tapped: extern "C" fn(*mut c_void));
@@ -814,6 +816,20 @@ impl crate::view::Device for Device {
         unsafe { device_scans() }
     }
 
+    fn reads_codes(&self) -> bool {
+        unsafe { device_scans_code() }
+    }
+
+    fn scan_code(&mut self, read: Box<dyn FnOnce(Result<Option<String>, i64>) + Send>) -> bool {
+        // The scanner tells it once, as it closes, and a scanner that doesn't show tells nothing.
+        let context = Box::into_raw(Box::new(read)) as *mut c_void;
+        let shown = unsafe { device_scan_code(self.view as *mut c_void, context, code_read) };
+        if !shown {
+            drop(unsafe { Box::from_raw(context as *mut CodeRead) });
+        }
+        shown
+    }
+
     fn scan_documents(&mut self, scanned: Box<dyn FnOnce(Vec<std::path::PathBuf>) + Send>) -> bool {
         // The scanner tells it once, as it closes, and a scanner that doesn't show tells nothing.
         let context = Box::into_raw(Box::new(scanned)) as *mut c_void;
@@ -826,6 +842,15 @@ impl crate::view::Device for Device {
 }
 
 type ScannedTold = Box<dyn FnOnce(Vec<std::path::PathBuf>) + Send>;
+
+type CodeRead = Box<dyn FnOnce(Result<Option<String>, i64>) + Send>;
+
+/// The code scanner closed (`device_scan_code`): `error` is why it couldn't read (-32001: the camera is refused), and
+/// `text` the code it read, null where it was cancelled.
+extern "C" fn code_read(context: *mut c_void, error: i64, text: *const c_char) {
+    let read = unsafe { Box::from_raw(context as *mut CodeRead) };
+    read(if error != 0 { Err(error) } else if text.is_null() { Ok(None) } else { Ok(Some(unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned())) });
+}
 
 /// The document scanner closed (`device_scan`), `files` the JSON array of the paths of the JPEG pages it scanned.
 extern "C" fn scanned_told(context: *mut c_void, files: *const c_char) {

@@ -74,6 +74,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-process:2.10.0")
     // An app's `scanDocuments`: Google Play services' own document scanner, which needs no camera permission.
     implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0")
+    // An app's `scanCode`: Google Play services' own code scanner, which needs no camera permission either.
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     // The app's own messaging service (Notifications.kt), at the version the push plugin brings.
     implementation(platform("com.google.firebase:firebase-bom:34.7.0"))
     implementation("com.google.firebase:firebase-messaging")

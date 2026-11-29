@@ -80,7 +80,7 @@ targets:
         # without it, an iPhone holds the app's Core Animation, which WebKit draws a CSS transition and animation and
         # its window's moves with, to 60 Hz.
         CADisableMinimumFrameDurationOnPhone: true
-        NSCameraUsageDescription: Scan receipts and documents.
+        NSCameraUsageDescription: Scan receipts, documents and the QR codes that sign devices in.
         NSMicrophoneUsageDescription: Used for live voice in apps.
         UIBackgroundModes: [audio]
     entitlements:

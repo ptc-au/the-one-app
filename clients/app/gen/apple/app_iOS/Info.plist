@@ -40,7 +40,7 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>Scan receipts and documents.</string>
+	<string>Scan receipts, documents and the QR codes that sign devices in.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Used for live voice in apps.</string>
 	<key>UIBackgroundModes</key>

@@ -4,6 +4,7 @@
 
 #include <string>
 
+#import <AVFoundation/AVFoundation.h>
 #import <PhotosUI/PhotosUI.h>
 #import <UIKit/UIKit.h>
 #import <VisionKit/VisionKit.h>
@@ -187,6 +188,136 @@ extern "C" bool device_scan(UIView* view, void* context, DeviceScanned scanned) 
   }
   scanning = scanner;
   [over presentViewController:shown animated:YES completion:nil];
+  return true;
+}
+
+// What shows a code scanner and hears what it read (`device_scan_code`): the camera full-screen under a Cancel button, reading
+// QR codes through AVFoundation's metadata output (VisionKit's `DataScannerViewController` is Swift's alone).
+typedef void (*DeviceCodeRead)(void* context, int64_t error, const char* text);
+
+@interface OneCodeScanner : UIViewController <AVCaptureMetadataOutputObjectsDelegate>
+@property(nonatomic) void* context;
+@property(nonatomic) DeviceCodeRead read;
+@property(nonatomic, strong) AVCaptureSession* session;
+@property(nonatomic, strong) AVCaptureVideoPreviewLayer* preview;
+@property(nonatomic) BOOL done;
+@end
+
+// The code scanner that's showing, which holds itself until it has said what it read.
+static OneCodeScanner* reading;
+
+@implementation OneCodeScanner
+- (void)viewDidLoad {
+  [super viewDidLoad];
+  self.view.backgroundColor = UIColor.blackColor;
+  self.preview = [AVCaptureVideoPreviewLayer layerWithSession:self.session];
+  self.preview.videoGravity = AVLayerVideoGravityResizeAspectFill;
+  [self.view.layer addSublayer:self.preview];
+  UIButton* cancel = [UIButton buttonWithType:UIButtonTypeSystem];
+  UIButtonConfiguration* look = [UIButtonConfiguration filledButtonConfiguration];
+  look.title = @"Cancel";
+  look.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+  cancel.configuration = look;
+  cancel.translatesAutoresizingMaskIntoConstraints = NO;
+  [cancel addTarget:self action:@selector(cancel) forControlEvents:UIControlEventTouchUpInside];
+  [self.view addSubview:cancel];
+  UILabel* hint = [[UILabel alloc] init];
+  hint.text = @"Point the camera at a QR code";
+  hint.textColor = UIColor.whiteColor;
+  hint.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+  hint.translatesAutoresizingMaskIntoConstraints = NO;
+  [self.view addSubview:hint];
+  [NSLayoutConstraint activateConstraints:@[
+    [cancel.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+    [cancel.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-24],
+    [hint.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+    [hint.bottomAnchor constraintEqualToAnchor:cancel.topAnchor constant:-16],
+  ]];
+}
+- (void)viewDidLayoutSubviews {
+  [super viewDidLayoutSubviews];
+  self.preview.frame = self.view.bounds;
+  AVCaptureConnection* connection = self.preview.connection;
+  UIInterfaceOrientation orientation = self.view.window.windowScene.interfaceOrientation;
+  if (connection.isVideoOrientationSupported && orientation != UIInterfaceOrientationUnknown) connection.videoOrientation = (AVCaptureVideoOrientation)orientation;
+}
+- (BOOL)prefersStatusBarHidden {
+  return YES;
+}
+// Tells what it read once it's gone: the text of the code, none (`NULL`) where it was cancelled.
+- (void)finish:(NSString*)text {
+  if (self.done) return;
+  self.done = YES;
+  OneCodeScanner* me = self;
+  [self.session stopRunning];
+  [self dismissViewControllerAnimated:YES completion:^{
+    reading = nil;
+    me.read(me.context, 0, text ? text.UTF8String : NULL);
+  }];
+}
+- (void)cancel {
+  [self finish:nil];
+}
+- (void)captureOutput:(AVCaptureOutput*)output didOutputMetadataObjects:(NSArray<__kindof AVMetadataObject*>*)objects fromConnection:(AVCaptureConnection*)connection {
+  for (AVMetadataObject* object in objects) {
+    if ([object isKindOfClass:[AVMetadataMachineReadableCodeObject class]]) {
+      NSString* text = ((AVMetadataMachineReadableCodeObject*)object).stringValue;
+      if (text.length > 0) return [self finish:text];
+    }
+  }
+}
+@end
+
+// Whether this device has a camera to read codes with (not the simulator).
+extern "C" bool device_scans_code(void) {
+  return [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo] != nil;
+}
+
+// The code scanner over `view`'s window, which tells `read` the text of the first QR code it sees: `error` is 0 and `text`
+// NULL where it was cancelled, -32001 where the camera is refused. → whether it showed or will tell.
+extern "C" bool device_scan_code(UIView* view, void* context, DeviceCodeRead read) {
+  AVCaptureDevice* camera = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
+  UIViewController* over = view.window.rootViewController;
+  while (over.presentedViewController) over = over.presentedViewController;
+  if (!camera || !over || reading) return false;
+  void (^show)(void) = ^{
+    AVCaptureSession* session = [[AVCaptureSession alloc] init];
+    AVCaptureDeviceInput* input = [AVCaptureDeviceInput deviceInputWithDevice:camera error:nil];
+    AVCaptureMetadataOutput* output = [[AVCaptureMetadataOutput alloc] init];
+    if (!input || ![session canAddInput:input]) return read(context, -32001, NULL);
+    [session addInput:input];
+    if (![session canAddOutput:output]) return read(context, -32001, NULL);
+    [session addOutput:output];
+    output.metadataObjectTypes = @[ AVMetadataObjectTypeQRCode ];
+    OneCodeScanner* scanner = [[OneCodeScanner alloc] init];
+    scanner.context = context;
+    scanner.read = read;
+    scanner.session = session;
+    scanner.modalPresentationStyle = UIModalPresentationFullScreen;
+    [output setMetadataObjectsDelegate:scanner queue:dispatch_get_main_queue()];
+    reading = scanner;
+    [over presentViewController:scanner animated:YES completion:^{
+      dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        [session startRunning];
+      });
+    }];
+  };
+  AVAuthorizationStatus status = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
+  if (status == AVAuthorizationStatusAuthorized) {
+    show();
+  } else if (status == AVAuthorizationStatusNotDetermined) {
+    [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL granted) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        if (granted) {
+          show();
+        } else {
+          read(context, -32001, NULL);
+        }
+      });
+    }];
+  } else {
+    read(context, -32001, NULL);
+  }
   return true;
 }
 
