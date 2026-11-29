@@ -642,9 +642,21 @@ const devices = () => ({
       const refused = { error: "invalid_client", error_description: "Sign what you ask with the key it names, by a clock within 15 minutes of the right time" };
       return { response: Response.json(refused, { status: 401 }) };
     }
+    if (url.pathname !== TOKEN) return;
+    // A device is told it's approved only once it's its person's, as it asks that next (`one/token`): its code is
+    // approved, then the device added, by two statements, and one told between them would hear it's nobody's. So a code
+    // still waiting, or approved and not yet added, is answered here, in one read: Better Auth, which reads it again,
+    // is asked only about a code past that, which can't go back.
+    const code = await env.DB.prepare(
+      'select c.status, c.scope, c."expiresAt", exists (select 1 from device d where d.id = c."clientId" and d."userId" = c."userId") as placed from "deviceCode" c where c."deviceCode" = ?',
+    )
+      .bind(form.device_code ?? "")
+      .first<{ status: string; scope: string | null; expiresAt: string; placed: number }>();
+    const waiting = code?.status === "pending" && new Date(code.expiresAt) > new Date();
+    if (waiting || (code?.status === "approved" && code.scope !== "server" && !code.placed))
+      return { response: Response.json({ error: "authorization_pending", error_description: "Waiting for its person to approve it" }, { status: 400 }) };
     // A device is no OAuth client, so it's answered as Better Auth answers a device of its own, which takes JSON.
-    if (url.pathname === TOKEN)
-      return { request: new Request(new URL(DEVICE_TOKEN, url.origin), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(form) }) };
+    return { request: new Request(new URL(DEVICE_TOKEN, url.origin), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(form) }) };
   },
   hooks: {
     before: [
@@ -750,16 +762,9 @@ const devices = () => ({
       {
         // The device connects by its key, so the session Better Auth makes for it when it learns its answer would
         // only be listed as a browser that isn't one.
-        // It's told it's approved only once it's its person's, or a server on the network's list, as it asks that next
-        // (`one/token`): its code is approved, then it's placed, two statements apart, and one told between them would
-        // hear it's nobody's and show a new code. Told to wait, it asks again, finds its code ended, and asks whether it's in.
         matcher: (ctx) => ctx.path === "/device/token" && !!ctx.context.newSession,
         handler: createAuthMiddleware(async (ctx) => {
           await ctx.context.internalAdapter.deleteSession(ctx.context.newSession!.session.token);
-          const key = String(ctx.body.client_id);
-          const [placed] = await ctx.context.adapter.findMany<Device>({ model: "device", where: [{ field: "id", value: key }] });
-          if (!placed && !(await env.NETWORK.servers()).includes(key))
-            throw new APIError("BAD_REQUEST", { error: "authorization_pending", error_description: "Approved, and being added to its person's devices" });
         }),
       },
       {
