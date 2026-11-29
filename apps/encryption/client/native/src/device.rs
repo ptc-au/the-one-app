@@ -220,8 +220,16 @@ async fn passkey_keys(
 async fn device_key(client: &Client, inputs: &Map<String, Value>, subject: Option<&str>) -> Result<String> {
     let device = inputs.get("device").and_then(Value::as_str).context("say which device your person let in")?;
     let to: PublicKey = device.parse().context("that isn't a device's key")?;
+    // Where this device's camera read a code that carries a key, that's the key, whatever the page says: the page is the
+    // network's, and a key it names that the camera never read is one it chose.
+    if let Some(scanned) = client::scanned::key() {
+        if scanned != to.to_string() {
+            bail!("That isn't the device whose code you scanned. Scan its code again.");
+        }
+    }
     let (key, owner) = owner_key_of(client, subject).await?;
     let sealed = cipher::seal(&to, &cipher::for_device(&owner, &to.to_string()), key.as_slice())?;
+    client::scanned::used();
     Ok(json!({"check": cipher::check(&key), "slot": BASE64.encode(&sealed)}).to_string())
 }
 

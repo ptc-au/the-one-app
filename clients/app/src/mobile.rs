@@ -27,8 +27,11 @@ pub(crate) const APP_MAY_LOAD: &str = "default-src 'none'; script-src 'self' 'un
 #[cfg(mobile)]
 pub(crate) fn links(app: &tauri::App) -> tauri::Result<()> {
     use tauri_plugin_deep_link::DeepLinkExt;
+    // What this device's camera reads, as what the system opens, is kept where a page can't change it (`client::scanned`).
+    renderer::codes::when_read(::client::scanned::read);
     app.deep_link().on_open_url(move |event| {
         for url in event.urls() {
+            ::client::scanned::read(url.as_str());
             open_link(url.to_string());
         }
     });
