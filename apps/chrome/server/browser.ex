@@ -328,8 +328,10 @@ defmodule Chrome.Browser do
   @impl GenServer
   def handle_continue(:prepare, state), do: {:noreply, prepare(state)}
 
+  # In a process of its own, so a browser asked for meanwhile starts at once and not after the test's ten seconds.
   def handle_continue(:self_test, %{ready: %{chrome: _} = ready} = state) do
-    self_tested(ready)
+    service = self()
+    Task.start_link(fn -> self_tested(service, ready) end)
     {:noreply, state}
   end
 
@@ -339,36 +341,34 @@ defmodule Chrome.Browser do
   # crash handler failing there), and a new version of Chrome may stop that working. So the first time a version is here
   # one is started and stopped, and where it can't start, the machine says so (`OneCore.Service.lack/2`), where a person
   # reads what a server lacks, and not only in the next `open` that fails. A version is tested once: what it did is kept.
-  defp self_tested(%{chrome: chrome} = ready) do
+  defp self_tested(service, %{version: version} = ready) do
     if platform() == :windows do
-      file = Path.join(OneCore.Service.folder(self()), "self-test")
-      # Windows' Chrome prints its crash handler's complaint (with the time) beside its version.
-      version = List.first(Regex.run(~r/Google Chrome [\d.]+/, Command.run([chrome, "--version"], 30).stdout) || ["Google Chrome"])
+      file = Path.join(OneCore.Service.folder(service), "self-test")
 
       why =
         case File.read(file) do
-          {:ok, saved} -> with [^version, why] <- String.split(saved, "\n", parts: 2), do: why, else: (_ -> started_once(ready, version, file))
-          {:error, _} -> started_once(ready, version, file)
+          {:ok, saved} -> with [^version, why] <- String.split(saved, "\n", parts: 2), do: why, else: (_ -> started_once(service, ready, version, file))
+          {:error, _} -> started_once(service, ready, version, file)
         end
 
-      OneCore.Service.lack(self(), if(why == "", do: nil, else: "#{version} doesn't start behind the wall here: #{why}"))
+      OneCore.Service.lack(service, if(why == "", do: nil, else: "#{version} doesn't start behind the wall here: #{why}"))
     end
   end
 
   # What an earlier test left is removed first: Chrome still holds its files when its wall has just stopped it.
-  defp started_once(ready, version, file) do
-    File.rm_rf(folder(self(), "self-test"))
+  defp started_once(service, ready, version, file) do
+    remove(folder(service, "self-test"))
 
     why =
       try do
-        stop(start("self-test", nil, nil, ready, nil), nil)
+        stop(start(service, "self-test", nil, nil, ready, nil), nil)
         ""
       rescue
         e -> e |> Exception.message() |> String.trim() |> String.slice(0, 400)
       end
 
-    File.rm_rf(folder(self(), "self-test"))
-    File.rm(Path.join([OneCore.Service.folder(self()), "used", "self-test"]))
+    remove(folder(service, "self-test"))
+    File.rm(Path.join([OneCore.Service.folder(service), "used", "self-test"]))
     File.write!(file, version <> "\n" <> why)
     why
   end
@@ -382,7 +382,7 @@ defmodule Chrome.Browser do
         with chrome when is_binary(chrome) <- ensure_chrome(service),
              %{} = node <- ensure_node(service),
              :ok <- ensure_fonts(service),
-             do: Map.put(node, :chrome, chrome)
+             do: Map.merge(node, %{chrome: chrome, version: version(chrome)})
       end)
 
     %{state | ready: task}
@@ -493,7 +493,7 @@ defmodule Chrome.Browser do
 
           old ->
             try do
-              b = start(session, url, user_data, ready, old)
+              b = start(self(), session, url, user_data, ready, old)
               {:reply, {:ok, running(b)}, %{state | browsers: Map.put(state.browsers, session, b)}}
             rescue
               e -> {:reply, {:error, Exception.message(e)}, state}
@@ -530,7 +530,7 @@ defmodule Chrome.Browser do
 
   def handle_call({:close, session}, _from, state) do
     with %{} = b <- state.browsers[session], do: stop(b, nil)
-    File.rm_rf(folder(self(), session))
+    remove(folder(self(), session))
     {:reply, :ok, %{state | browsers: Map.delete(state.browsers, session)}}
   end
 
@@ -605,9 +605,9 @@ defmodule Chrome.Browser do
 
   # Starts Chrome behind the wall, its gate and its DevTools address, then the MCP server beside it: the browser's
   # whole state.
-  defp start(session, url, user_data, %{chrome: chrome, node: node, mcp: cli}, old) do
-    folder = folder(self(), session)
-    fonts = Path.join(OneCore.Service.folder(self()), "fonts")
+  defp start(service, session, url, user_data, %{version: version, node: node, mcp: cli, chrome: chrome}, old) do
+    folder = folder(service, session)
+    fonts = Path.join(OneCore.Service.folder(service), "fonts")
     profile = Path.join(folder, "profile")
     home = Path.join(folder, "home")
     File.mkdir_p!(profile)
@@ -627,7 +627,7 @@ defmodule Chrome.Browser do
     run = Path.join(System.tmp_dir!(), "one-chrome-" <> Base.encode16(:crypto.strong_rand_bytes(4), case: :lower))
     File.mkdir_p!(run)
     {:ok, gate} = Chrome.Gate.start_link(Path.join(run, "proxy.sock"), session)
-    {major, agent} = agent(chrome)
+    {major, agent} = agent(version)
     gpu? = platform() == :linux and File.dir?("/dev/dri")
     # Ports of the browser's own: the wall's loopback is its own on Linux, but a Mac has one for all that runs on it.
     {cdp_port, proxy_port} = {free_port(), free_port()}
@@ -669,7 +669,7 @@ defmodule Chrome.Browser do
     output = Path.join(folder, "output")
     File.mkdir_p!(output)
     {mcp_port, mcp} = mcp(node, cli, cdp, output, home)
-    used(session)
+    OneCore.Service.touch(service, session)
     %{wall: wall, run: run, gate: gate, bridge: bridge, cdp: cdp, mcp: mcp_port, mcp_port: mcp, folder: folder, said: said, version: major, waiters: [], frozen: false}
   end
 
@@ -769,11 +769,27 @@ defmodule Chrome.Browser do
     file
   end
 
+  # What Chrome says its version is, once for each time it's fetched. Windows' Chrome prints its crash handler's complaint (with
+  # the time) beside it.
+  defp version(chrome) do
+    List.first(Regex.run(~r/Google Chrome [\d.]+/, Command.run([chrome, "--version"], 30).stdout) || ["Google Chrome"])
+  end
+
+  # Removes a folder, as `File.rm_rf/1` does, but waits for the programs still holding its files to let go: Windows ends what a
+  # killed program started after the kill returns, and won't delete a file that's open. Node's `fs.rm` retries for the same reason.
+  defp remove(folder, tries \\ 50) do
+    File.rm_rf(folder)
+
+    if File.exists?(folder) and tries > 0 do
+      Process.sleep(200)
+      remove(folder, tries - 1)
+    end
+  end
+
   # The normal user agent of Chrome's version on this kind of machine (Chrome reduces it to the major version, and a Mac's
   # says Intel and 10_15_7 whatever it is).
-  defp agent(chrome) do
-    %{stdout: out} = Command.run([chrome, "--version"], 30)
-    [major] = Regex.run(~r/(\d+)\.\d+\.\d+\.\d+/, out, capture: :all_but_first)
+  defp agent(version) do
+    [major] = Regex.run(~r/(\d+)\.\d+\.\d+\.\d+/, version, capture: :all_but_first)
     system = %{linux: "X11; Linux x86_64", mac: "Macintosh; Intel Mac OS X 10_15_7", windows: "Windows NT 10.0; Win64; x64"}[platform()]
     {major, "Mozilla/5.0 (#{system}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/#{major}.0.0.0 Safari/537.36"}
   end
