@@ -9,7 +9,10 @@ metadata:
 ---
 
 Sign-in is how people get into a network, and what acts as each of them: their devices, and the assistants they
-let in. A person signs in with a passkey at the network's address, or with Google where its edge has a Google client. An assistant becomes theirs when they answer
+let in. A person signs in with a passkey at the network's address, or with a QR code a device of theirs scans. Google,
+where its edge has a Google client, is for joining: it proves once that they're who's invited or of the organisation's
+domain, and then signs in nobody who has a passkey. Every day it's asked whether each account still stands
+(`check_google`): whoever it refuses (suspended, deleted, out of the domain) is taken out, and the owners are told. An assistant becomes theirs when they answer
 that one question for it, and a new device when they also say the code it shows matches.
 
 - `invite` makes a link someone new joins by, which you send them however you like (nothing is emailed for you): they

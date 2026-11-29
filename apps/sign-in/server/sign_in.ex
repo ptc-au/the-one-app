@@ -25,7 +25,7 @@ defmodule SignIn do
   def requires, do: %{"core" => ">= 0.37.184", "database" => "to keep what happens in it"}
 
   @impl true
-  def jobs, do: [%{tool: "notify", every: 60}]
+  def jobs, do: [%{tool: "notify", every: 60}, %{tool: "check_google", every: 86_400}]
 
   # Nothing looks into it as it runs (`server-debug`): what it's given and keeps are what people sign in with.
   @impl true
@@ -239,6 +239,26 @@ defmodule SignIn do
             }
           },
           required: ["waiting"]
+        }
+      },
+      %{
+        name: "check_google",
+        description: """
+        Asks Google, as it does every day, about each person who joined with their Google account, by the refresh token
+        they gave then: one whose account Google refuses (suspended, deleted, or out of the Workspace domain they joined
+        by) is taken out of the network, as `remove_person` does, and its owners are told. Google not answering is never
+        taken as a refusal. An owner is never taken out this way: the other owners are told instead
+        """,
+        inputs: none,
+        outputs: %{
+          type: "object",
+          properties: %{
+            checked: %{type: "integer", description: "How many people Google was asked about"},
+            removed: %{type: "array", items: %{type: "string"}, description: "Who was taken out, users/<name>"},
+            kept: %{type: "array", items: %{type: "string"}, description: "Owners Google refused, who weren't taken out"},
+            unknown: %{type: "integer", description: "How many Google didn't answer for, asked again tomorrow"}
+          },
+          required: ["checked", "removed", "kept", "unknown"]
         }
       },
       %{
@@ -813,6 +833,25 @@ defmodule SignIn do
   end
 
   def call("notify", _inputs, _call), do: %{waiting: [], told: []}
+
+  # Leaving still takes someone out: Google, which proved they were the organisation's as they joined, is asked every
+  # day whether that still stands (the edge's `google_check`), and the network's owners are told of whoever it refuses.
+  def call("check_google", _inputs, %Call{subject: "network"} = call) do
+    %{"checked" => checked, "removed" => removed, "kept" => kept, "unknown" => unknown} = ask(%{ask: "google_check"})
+    for %{"who" => who} <- removed, do: Call.tool(call, "permissions", "forget", %{"who" => who})
+    people = for "people/" <> name <- Artifact.list(call.own), do: "users/" <> name
+    owners = Enum.filter(people, &owns_network?(call, &1))
+
+    for %{"called" => called} <- removed, to <- owners,
+        do: Call.tool(call, "notifications", "send", %{"title" => "#{called} was taken out of the network", "text" => "Google says their account was suspended or deleted, or left your organisation.", "to" => to, "section" => "people"})
+
+    for %{"called" => called, "who" => who} <- kept, to <- owners, to != who,
+        do: Call.tool(call, "notifications", "send", %{"title" => "Google refused #{called}'s account", "text" => "They're an owner, so they're still in. Take them out in People & Groups if they've left.", "to" => to, "section" => "people"})
+
+    %{checked: checked, removed: Enum.map(removed, & &1["who"]), kept: Enum.map(kept, & &1["who"]), unknown: unknown}
+  end
+
+  def call("check_google", _inputs, _call), do: %{checked: 0, removed: [], kept: [], unknown: 0}
 
   def call("waiting", _inputs, call) do
     %{waiting: if(owns_network?(call, person(call)), do: waiting_devices(), else: [])}
