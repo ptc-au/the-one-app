@@ -35,20 +35,15 @@ async function screen(user: string) {
   const state = await one(["sign-in", "browser"], user);
   const cookie = state.cookies.map((c: any) => `${c.name}=${c.value}`).join("; ");
   return async (name: string, args: object) => {
-    // Through the edge, which on a busy machine (a start's, with others' builds) is slow to be reached by the server
-    // just started: a call says it isn't answering right now until it is, as it does in a deploy of the edge.
-    for (let tries = 1; ; tries++) {
-      const response = await fetch(address + "/mcp", {
-        method: "POST",
-        headers: { "content-type": "application/json", cookie },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args, _meta: { "io.modelcontextprotocol/clientInfo": { name: "one-web" } } } }),
-      });
-      const { result, error } = await response.json();
-      const message = error?.message ?? (result.isError ? result.content[0].text : undefined);
-      if (message === undefined) return result.structuredContent;
-      if (tries < 10 && message.includes("isn't answering right now")) await Bun.sleep(3000);
-      else throw new Error(`${name}: ${message}`);
-    }
+    const response = await fetch(address + "/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args, _meta: { "io.modelcontextprotocol/clientInfo": { name: "one-web" } } } }),
+    });
+    const { result, error } = await response.json();
+    const message = error?.message ?? (result.isError ? result.content[0].text : undefined);
+    if (message !== undefined) throw new Error(`${name}: ${message}`);
+    return result.structuredContent;
   };
 }
 

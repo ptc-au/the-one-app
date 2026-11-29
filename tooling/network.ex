@@ -207,6 +207,9 @@ defmodule Mix.Tasks.Network do
       :ok = :erpc.call(reloader, CodeReloader, :serving, [node()], :infinity)
     end
 
+    # Running is what the network's edge is told and sends it calls for (`OneCore.Server.up?/0`): said before that, a
+    # client's first call through the edge on a restart was told no server was on.
+    Server.await_up()
     Mix.shell().info("A server is running in #{folder}: #{Server.key()}. Its client: ONE_HOME=#{client}")
     System.no_halt(true)
   end
