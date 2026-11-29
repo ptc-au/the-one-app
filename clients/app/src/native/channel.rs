@@ -55,7 +55,7 @@ pub(super) fn signing_in() -> Option<Value> {
         Some(logo) => (crate::logo::data(&logo.light), Some(crate::logo::data(&logo.dark))),
         None => (crate::logo::data(include_bytes!("../../../../icons/Logo.png")), None),
     };
-    Some(json!({"link": code.link, "typed": typed, "code": code.code, "why": why.map(|why| why.why()), "mark": mark, "markDark": dark}))
+    Some(json!({"link": code.link, "typed": typed, "code": code.code, "scanned": code.scanned(), "why": why.map(|why| why.why()), "mark": mark, "markDark": dark}))
 }
 
 /// Whether its person is away from this computer (`idle()`); a phone can't tell.

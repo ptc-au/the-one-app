@@ -170,6 +170,14 @@ impl DeviceAuthorization {
         Self::requested(&AuthorizationServer::discovered(address).await?, key, None, Some("server")).await
     }
 
+    /// What this device's QR code says: the link a device of its person's opens with its camera to let it in (Let In,
+    /// in Devices), with its code and its key, so one that holds their key encrypts it to this device's own as it does
+    /// (`apps/sign-in/client/let-in.tsx`).
+    pub fn scanned(&self) -> String {
+        let origin = self.link.split("/sign-in/").next().unwrap_or_default();
+        format!("{origin}/settings/sign-in/devices?let_in={}&key={}", self.code.replace('-', ""), self.key.public())
+    }
+
     /// Waits for the code's answer, as `wait_for_approval` does with nothing to tell it sooner.
     pub async fn approved(&self) -> Result<(), NotApproved> {
         self.wait_for_approval(&tokio::sync::Notify::new()).await
