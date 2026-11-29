@@ -46,7 +46,7 @@ defmodule Database.Lease do
     was logged after the last entry it read, and take the lease if they handed it on, or if that's nothing and it's not the one out of reach (`Database.transaction/3`),
     looking at the log meanwhile; one that another server took meanwhile is followed there. `nil` is nobody: the log is empty or handed on, and this server isn't up
     to take it.
-  - `:settling`: this server has just opened the database, and writes nothing until `@writes_after` has passed.
+  - `:settling`: this server has just opened the database, and writes nothing until `Rules.writes_after/0` has passed.
     Its copy is read-only meanwhile: a transaction that only reads is answered from it at once, and one that would
     write raises there, is rolled back, and waits until then to run again, with any that came after it that write.
   - `:holding`: each transaction's write is logged as it commits.
@@ -95,6 +95,7 @@ defmodule Database.Lease do
   @behaviour :gen_statem
   require Logger
   alias Database.Log
+  alias Database.Lease.Rules
   alias OpenTelemetryAPIExperimental.{Counter, Histogram}
   require Counter
   require Histogram
@@ -104,15 +105,13 @@ defmodule Database.Lease do
   # entry since the snapshot, while every call waits, and servers taking the lease from each other log nothing else.
   @least 64
 
-  # How long, in milliseconds, a server answers from its copy after it last saw the log's next entry free, and how
-  # long one that has just opened the database waits before it writes to it, from when it began reading the log
-  # that names it. The second is longer by far more than two machines' clocks drift apart in that time.
-  @lease_ttl 4_000
-  @writes_after 5_000
+  # How long a server answers from its copy after it last saw the log's next entry free, and how long one that has
+  # just opened the database waits before it writes, are `Rules.lease_ttl/0` and `Rules.writes_after/0`.
 
-  # How often a server looks at the log's next entry in the background while its database is in use, and for how long
-  # after its last transaction. Half the lease leaves the bucket half of it to answer before the lease runs out.
-  @renew_every div(@lease_ttl, 2)
+  # How often, in milliseconds, a server looks at the log's next entry in the background while its database is in
+  # use, and for how long after its last transaction. Half the lease leaves the bucket half of it to answer before
+  # the lease runs out.
+  @renew_every 2_000
   @renewed_while 60_000
 
   # How long a call that finds the lease run out, with no look in the background under way, as on a database that
@@ -635,7 +634,6 @@ defmodule Database.Lease do
   defp told(%{taking: from}, answer), do: [{:reply, from, answer}]
 
   # Where it is once it has read the log: settling waits out its time before it writes.
-  defp moved(looked, actions \\ [])
   defp moved({:settling, data}, actions), do: {:next_state, :settling, data, [settle(data) | actions]}
   defp moved({state, data}, actions), do: {:next_state, state, data, actions}
 
@@ -737,17 +735,20 @@ defmodule Database.Lease do
     entries = Log.since(data.artifact, snapshot)
     data = %{data | number: snapshot + length(entries)}
 
-    case List.last(entries) || Log.entry(data.artifact, snapshot) do
-      free when free in [nil, %{server: nil}] ->
-        if takes?(data) and not failed?(data),
-          do: take(data, if(free, do: "handed_on", else: "free")),
-          else: {{:following, nil}, %{data | followed: nil}}
+    last = List.last(entries) || Log.entry(data.artifact, snapshot)
 
-      %{server: server} when server == data.server ->
+    case Rules.found(last, data.server, takes?(data) and not failed?(data)) do
+      :take ->
+        take(data, if(last, do: "handed_on", else: "free"))
+
+      :hold ->
         Logger.info("#{data.artifact.prefix}: holds its lease, from snapshot #{snapshot} and the log to #{data.number}")
         open(%{data | proved: began, followed: nil}, snapshot, entries)
 
-      %{server: server} ->
+      {:follow, nil} ->
+        {{:following, nil}, %{data | followed: nil}}
+
+      {:follow, server} ->
         Logger.info("#{data.artifact.prefix}: its lease is held by #{server}")
         follow(data, server)
     end
@@ -764,11 +765,11 @@ defmodule Database.Lease do
 
   # How long, in milliseconds, `server`, which holds the lease, may still be settling, writing nothing (`opened/3`): it
   # began reading the log before it wrote the entry naming it, which this server read when it first followed it, so
-  # it writes within `@writes_after` of then. A write passed to it waits that out there, as the call is queued, and is
+  # it writes within `Rules.writes_after/0` of then. A write passed to it waits that out there, as the call is queued, and is
   # given that long more before it's taken over from (`Database.transaction/3`): given only the time a holder that's up
   # runs one in, every server that had just taken the lease was taken over from by the next write passed to it, which
   # took it on to another, four servers in 17 s (backups, 24 Nov, after an update restarted every server).
-  defp settles_in(%{followed: {server, at}}, server), do: max(at + @writes_after - System.monotonic_time(:millisecond), 0)
+  defp settles_in(%{followed: {server, at}}, server), do: max(at + Rules.writes_after() - System.monotonic_time(:millisecond), 0)
   defp settles_in(_data, _server), do: 0
 
   # Reads what was logged after the last entry it read, as the server it follows, `server`, didn't run a call passed on to
@@ -785,36 +786,23 @@ defmodule Database.Lease do
     data = %{data | number: data.number + length(entries)}
     kept = {{:following, server}, data}
 
-    case List.last(entries) do
-      _free when not is_nil(server) and entries == [] ->
-        cond do
-          not takes?(data) ->
-            {:not_up, kept}
+    case Rules.taken(entries, server, why, data.server, takes?(data), failed?(data), data.lost_to) do
+      :take when entries == [] and not is_nil(server) ->
+        Logger.info("#{data.artifact.prefix}: #{server}, which holds its lease, didn't run a call passed to it")
+        {:ok, take(data, "unanswered")}
 
-          failed?(data) ->
-            {:failed, kept}
+      :take ->
+        {:ok, take(data, if(List.last(entries), do: "handed_on", else: "free"))}
 
-          why == :relayed and data.lost_to == server ->
-            {:connected, kept}
-
-          true ->
-            Logger.info("#{data.artifact.prefix}: #{server}, which holds its lease, didn't run a call passed to it")
-            {:ok, take(data, "unanswered")}
-        end
-
-      free when free in [nil, %{server: nil}] ->
-        cond do
-          not takes?(data) and why != :stopping -> {:not_up, kept}
-          failed?(data) -> {:failed, kept}
-          true -> {:ok, take(data, if(free, do: "handed_on", else: "free"))}
-        end
-
-      %{server: holder} when holder != data.server ->
+      {:follow, holder} ->
         Logger.info("#{data.artifact.prefix}: its lease is held by #{holder}")
         {:ok, follow(data, holder)}
 
-      _this ->
+      :look ->
         {:ok, look(data)}
+
+      refused ->
+        {refused, kept}
     end
   end
 
@@ -889,22 +877,11 @@ defmodule Database.Lease do
     error -> {{:following, nil}, hand_on_failed(data, error)}
   end
 
-  # It writes nothing for `@writes_after` from when it began reading the log (`proved`), by when one that held the
-  # lease before and doesn't know it lost it has stopped answering from its copy (`proved/1`): that one last saw the
-  # entry naming this server free before it was written, which was before this began. Until then its copy is
-  # read-only. The monotonic clock stops while the machine sleeps, which only makes it wait longer. A new database,
-  # whose log is only this server taking its lease, has nothing anyone could answer from, so it writes at once, as
-  # does one whose last holder handed it on, which it did once it answered nothing more.
+  # It writes nothing for `Rules.wait/3` from when it began reading the log (`proved`), and its copy is read-only until
+  # then. The monotonic clock stops while the machine sleeps, which only makes it wait longer.
   defp opened(%{proved: {began, _system}} = data, snapshot, entries) do
     logged = Enum.sum_by(entries, &max(length(Map.get(&1, :pages, [])), 1))
-
-    wait =
-      case Enum.take(entries, -2) do
-        [%{server: nil}, %{server: server}] when server == data.server -> 0
-        [%{server: server}] when server == data.server and snapshot == 0 -> 0
-        _held -> @writes_after
-      end
-
+    wait = Rules.wait(entries, snapshot, data.server)
     db = connected(file(data))
     {:ok, _} = sqlite(db, "pragma query_only = on")
     %{data | db: db, reader: reader(file(data)), logged: logged, settled: began + wait}
@@ -963,7 +940,7 @@ defmodule Database.Lease do
   end
 
   # A server that couldn't reach this one may have taken the lease by writing the log's next entry, and this one
-  # only finds out by looking. So it answers from its copy for `@lease_ttl` after it last saw that entry free, by
+  # only finds out by looking. So it answers from its copy for `Rules.lease_ttl/0` after it last saw that entry free, by
   # both its clocks, the monotonic one, which never goes back, and the system's, which goes on while the machine
   # sleeps; and then looks again. A server that took the lease meanwhile writes nothing until that's passed.
   #
@@ -1014,20 +991,20 @@ defmodule Database.Lease do
 
   defp renew(data), do: data
 
-  # What a look at the log found: the entry after the last this server read free, which proves the lease from when
-  # it began, or written by another server, which took it. One begun before this server wrote that entry itself is
-  # older than what the write proved.
-  defp renewed({_began, _number, {:unreached, why}}, data), do: {:unreached, %{data | unreached: why}, why}
-  defp renewed({_began, number, _entry}, %{number: now} = data) when number != now, do: {:ok, %{data | unreached: nil}}
-  defp renewed({began, _number, nil}, data), do: {:ok, %{data | proved: began, unreached: nil}}
-  # This server's own write, being logged, which proves the lease once it's answered.
-  defp renewed({_began, _number, %{server: server}}, %{server: server, writing: %{}} = data), do: {:ok, %{data | unreached: nil}}
-  defp renewed({_began, _number, _taken}, data), do: {:lost, %{data | unreached: nil}}
+  # What a look at the log found (`Rules.renewed/4`): the entry after the last this server read free, which proves the
+  # lease from when it began, or written by another server, which took it.
+  defp renewed(renewal, data) do
+    data = %{data | unreached: nil}
 
-  defp proved?({monotonic, system}, {now_monotonic, now_system}),
-    do: now_monotonic < monotonic + @lease_ttl and now_system >= system and now_system < system + @lease_ttl
+    case Rules.renewed(renewal, data.number, data.server, data.writing != nil) do
+      {:unreached, why} -> {:unreached, %{data | unreached: why}, why}
+      {:proved, began} -> {:ok, %{data | proved: began}}
+      :lost -> {:lost, data}
+      _stale_or_writing -> {:ok, data}
+    end
+  end
 
-  defp proved?(nil, _now), do: false
+  defp proved?(proved, now), do: Rules.proved?(proved, now)
 
   defp clocks, do: {System.monotonic_time(:millisecond), System.os_time(:millisecond)}
 

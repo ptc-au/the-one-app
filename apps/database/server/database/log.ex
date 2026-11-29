@@ -102,23 +102,25 @@ defmodule Database.Log do
   What the transaction just committed to the database `file` changed: the file's size in pages and the pages
   written, by their numbers. `nil` if it changed nothing.
 
-  SQLite wrote them to its write-ahead log, which holds that one transaction: a header of 32 bytes, then frames
-  of a page's number, the file's size where the transaction ends, 16 bytes more, and the page.
+  SQLite wrote them to its write-ahead log, which holds that one transaction, as its file format says
+  (https://www.sqlite.org/fileformat2.html#the_write_ahead_log): a header of 32 bytes with the page size and two salts,
+  then frames of a page's number, the file's size where the transaction ends, the header's salts, a checksum, and the
+  page. A frame whose salts aren't the header's is left from before the log was last reset, which SQLite ignores too.
   """
   def changed(file) do
     case File.read(file <> "-wal") do
-      {:ok, <<_::binary-8, page::32, _::binary-20, frames::binary>>} -> frames(frames, page, %{}, 0)
+      {:ok, <<_::binary-8, page::32, _::binary-4, salt::binary-8, _::binary-8, frames::binary>>} -> frames(frames, page, salt, %{}, 0)
       {:ok, ""} -> nil
       {:error, :enoent} -> nil
     end
   end
 
-  defp frames(<<number::32, size::32, _::binary-16, rest::binary>>, page, pages, _size) do
+  defp frames(<<number::32, size::32, salt::binary-8, _::binary-8, rest::binary>>, page, salt, pages, _size) do
     <<data::binary-size(^page), rest::binary>> = rest
-    frames(rest, page, Map.put(pages, number, data), size)
+    frames(rest, page, salt, Map.put(pages, number, data), size)
   end
 
-  defp frames(<<>>, _page, pages, size) when size > 0, do: {size, Enum.sort(pages)}
+  defp frames(_ended, _page, _salt, pages, size) when size > 0, do: {size, Enum.sort(pages)}
 
   defp name(kind, number), do: "#{kind}/" <> String.pad_leading("#{number}", 16, "0")
 end
