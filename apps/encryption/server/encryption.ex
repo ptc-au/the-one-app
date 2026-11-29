@@ -603,11 +603,7 @@ defmodule Encryption do
     device =
       with %{"key" => device, "name" => name, "check" => check, "slot" => slot} <- inputs["device"] do
         if not (device =~ ~r/^[0-9a-f]{64}$/), do: raise("A device is named by its key.")
-        checked!(key, check)
-        Artifact.remove(key, "devices/" <> device)
-        :ok = Artifact.write(key, "devices/" <> device, JSON.encode!(%{name: name, slot: slot}))
-        Artifact.remove(key, "asking/" <> device)
-        device
+        hold(key, device, name, check, slot)
       end
 
     wrapped =
@@ -615,8 +611,8 @@ defmodule Encryption do
         if String.starts_with?(call.subject, "users/"), do: raise("Your own key is encrypted to your passkeys, not to itself.")
         with {:ok, held, _tag} when held != check <- Artifact.read(key, "check"), do: raise("That isn't #{whose(call.subject)} key.")
         if Artifact.read(key, "check") == :absent, do: raise("#{whom(call.subject)} has no key yet.")
-        Artifact.remove(key, "owners/" <> call.actor)
-        :ok = Artifact.write(key, "owners/" <> call.actor, slot)
+        # Over the one they had, in one change: one removed to be written again is lost if the second fails.
+        Artifact.update(key, "owners/" <> call.actor, fn _had -> slot end)
         true
       end
 
@@ -624,6 +620,17 @@ defmodule Encryption do
     # What they were told is waiting for their key is forgotten once it's handed over, so a server that waits again is told of.
     if String.starts_with?(call.subject, "users/"), do: Call.tool(call, "sign-in", "check", %{})
     %{device: device, wrapped: wrapped == true, artifacts: artifacts}
+  end
+
+  @doc false
+  # Keeps `slot`, the key `check` says is theirs encrypted to `device`'s key, over the one it had in one change: a slot
+  # removed to be written again is lost if the second fails (`OneCore.Artifact`). Then the device isn't asking for it.
+  # Checked in every order the bucket could take them in, `checks/keys.exs`.
+  def hold(key, device, name, check, slot) do
+    checked!(key, check)
+    Artifact.update(key, "devices/" <> device, fn _had -> JSON.encode!(%{name: name, slot: slot}) end)
+    Artifact.remove(key, "asking/" <> device)
+    device
   end
 
   # A device that holds the key encrypted it to the one its person let in by its QR code (`device-key`, filled in on
