@@ -50,11 +50,13 @@ if ! kept; then
     # that `.d` is rustc's own, the program's files alone — its library's are in the `deps` one beside it.
     name=$(basename "$program") && depinfo=$(dirname "$program")/${name%.*}.d
     built=$(realpath -m --relative-to="$root" "${CARGO_TARGET_DIR:-$root/target}")
-    profile=$(dirname "$depinfo") && [[ -d $profile/deps ]] || profile=$(dirname "$profile")
     depinfos=("$depinfo")
-    for crate in $(jq -r --arg root "$root/" 'select(.reason == "compiler-artifact" and (.manifest_path | startswith($root)))
-        | .target.name' <<<"$messages" | LC_ALL=C sort -u); do
-      for file in "$profile/deps/$crate"-*.d; do [[ -e $file ]] && depinfos+=("$file"); done
+    # Only of the builds Cargo says it made: a `target/` copied from another keeps the `.d` of every build of a crate it
+    # has made, which list files of a version or a folder it no longer builds from.
+    for file in $(jq -r --arg root "$root/" 'select(.reason == "compiler-artifact" and (.manifest_path | startswith($root)))
+        | .filenames[] | select(endswith(".rlib"))' <<<"$messages" | LC_ALL=C sort -u); do
+      file=$(dirname "$file")/$(basename "${file%.rlib}" | sed 's/^lib//').d
+      [[ -e $file ]] && depinfos+=("$file")
     done
     # What they list: `<program>: <file> <file>…`, a space in a name escaped, and a rule a file (`file:`), whose target
     # isn't one; a folder is every file in it (a build script's `rerun-if-changed`), and `#` starts rustc's note of the
