@@ -1,18 +1,18 @@
 {
   "server/nif/raster/linux-aarch64.so": {
-    "sha256": "85e74762388f4ea15291ed6db9753a4b9130d48b2cfa5100591939c0c8ef110c",
-    "url": "https://github.com/ptc-au/the-one-app/releases/download/nifs-adacfcf7ff83/raster-17c4513a0438359d1dd43fed18c7d459a69fd2412cda91e4f3fd37f99eb68022-linux-aarch64.so"
+    "sha256": "7fa47d6ee23cf6403af415ef437d3a91c47050ffcbe745b0a72325c6c6694520",
+    "url": "https://github.com/ptc-au/the-one-app/releases/download/nifs-703b8982b47d/raster-8397e0e30e9988e23e078f62c5c81ddacd5bc5021cf8148483086ab275299bf5-linux-aarch64.so"
   },
   "server/nif/raster/linux-x86_64.so": {
-    "sha256": "44835e35c99d48aa89a693ca98a91bfa6a9865d33260bcd5e208e7c291f01a5a",
-    "url": "https://github.com/ptc-au/the-one-app/releases/download/nifs-adacfcf7ff83/raster-e97b4e7809c321bbda2a302c1c583916a513d7ad4346174d62ee401756fa21e8-linux-x86_64.so"
+    "sha256": "f5d461292a48c446efab57b792714cf5d4c7e1dbccf201049f9efe6e6edcaa43",
+    "url": "https://github.com/ptc-au/the-one-app/releases/download/nifs-703b8982b47d/raster-ad62429b996520949bec134b611ee172280874009fb6fa9f54e6b62bb4b9d8fe-linux-x86_64.so"
   },
   "server/nif/raster/macos-aarch64.so": {
-    "sha256": "a6674cbe1159aa4d6a0b650e2982104990cae78cd294c9ad820b8bffced8a298",
-    "url": "https://github.com/ptc-au/the-one-app/releases/download/nifs-adacfcf7ff83/raster-f67e02e752c22c67c4c644077f0112b673049bad03a76af27a99af4fa1fd6d36-macos-aarch64.so"
+    "sha256": "91d4c787f6080a24ee134df52f9ee0d4c5a4d241fa99308a14e8e724bbc24b22",
+    "url": "https://github.com/ptc-au/the-one-app/releases/download/nifs-703b8982b47d/raster-588726f250a47565b9a1d71c940c6c4042234cd8948de4a4a313bc14affc022d-macos-aarch64.so"
   },
   "server/nif/raster/windows-x86_64.so": {
-    "sha256": "9480fbafd7ec28b58ae2626559cbeae4c72743b5b5ee043d5548ee09fd34b043",
-    "url": "https://github.com/ptc-au/the-one-app/releases/download/nifs-adacfcf7ff83/raster-56f6cf4d8882d4f1b2955424df258dab4dbae3af750fecc6b5e68a78a5f65282-windows-x86_64.so"
+    "sha256": "3dad82f966bfa909a27f7df97a43e3df6b1cf3e304835e77e1edfcb8aefaf929",
+    "url": "https://github.com/ptc-au/the-one-app/releases/download/nifs-703b8982b47d/raster-0c2acfd362b3c8136f5c4815b97da29c06491a6f8c5479b1d831e9d347d6026a-windows-x86_64.so"
   }
 }

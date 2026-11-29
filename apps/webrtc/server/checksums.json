@@ -1,18 +1,18 @@
 {
   "server/bin/stream/linux-aarch64": {
-    "sha256": "cce882fa5501289debda0b7a68f7ad451a71dda8c2aa080cb5d7a5aecd2ea476",
-    "url": "https://github.com/ptc-au/the-one-app/releases/download/nifs-61ca6dc184b4/stream-100faccc95d20f8cb18da45de17343ed66055401599b57d76808b6ecb8e1f25c-linux-aarch64"
+    "sha256": "4b81ff7314117574c0ed5ac3348458ad83fa03706a2ca21a3d530bc852349ded",
+    "url": "https://github.com/ptc-au/the-one-app/releases/download/nifs-703b8982b47d/stream-d8b53f9eee754552a3d00ac37fcd05cb5438a0238df320c5780690e982aa06d7-linux-aarch64"
   },
   "server/bin/stream/linux-x86_64": {
-    "sha256": "6d5039fbda20c451d1b9920d156eb82468d130cef0bcb0c5480a3cd7a9f8ec01",
-    "url": "https://github.com/ptc-au/the-one-app/releases/download/nifs-61ca6dc184b4/stream-25f22eb03d02e553a9d67b3156bd39a0a09e7b33577c3a153efa9cc172baf81b-linux-x86_64"
+    "sha256": "a57ead839bd1b13ac3325a3c8a3dfa076e8269b1c7fc9c32e8749c6fd9461aac",
+    "url": "https://github.com/ptc-au/the-one-app/releases/download/nifs-703b8982b47d/stream-2484a511da50008463b9fead89b8d8bc6f0dbe228926f94d2f28677b1c220bf8-linux-x86_64"
   },
   "server/bin/stream/macos-aarch64": {
-    "sha256": "be1c70d29f927534c21d3fb28037e73ac208bac5fec16efe3f8c12fa8e572408",
-    "url": "https://github.com/ptc-au/the-one-app/releases/download/nifs-61ca6dc184b4/stream-f8ce247de0e67e214534867ae899b26ce6a39258e5853e3b557c4a32393ee25c-macos-aarch64"
+    "sha256": "0bc16b2e272b8d403733156f346de2328a90595dcfb91a842957d274818ff0b7",
+    "url": "https://github.com/ptc-au/the-one-app/releases/download/nifs-703b8982b47d/stream-57271da9ac1aa4ce82002d88de0d341abc89575bc92c54d32f18d026f6862455-macos-aarch64"
   },
   "server/bin/stream/windows-x86_64": {
-    "sha256": "b841da6db7bfa6a0d104d9fa76e0d3925835e024e6fdc656afb06f67951c1576",
-    "url": "https://github.com/ptc-au/the-one-app/releases/download/nifs-61ca6dc184b4/stream-01fd081c2513fdaf49c78b125426851dd1730c11be6d5d55beab48c0fb7fd5ca-windows-x86_64"
+    "sha256": "3c3bd9633ac5a960f43037d4d9bdebfbf710471d8d31cbb985adfc308410aaea",
+    "url": "https://github.com/ptc-au/the-one-app/releases/download/nifs-703b8982b47d/stream-8fa67a0fcdb5df1055bf1e320ee6f7a5ec19be1e6c74d10e0dc6f0ff4873c463-windows-x86_64"
   }
 }

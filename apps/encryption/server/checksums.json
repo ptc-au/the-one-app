@@ -1,18 +1,18 @@
 {
   "server/nif/encryption/linux-aarch64.so": {
-    "sha256": "2ba980a8667c0d53d8568f203ac686214c16eaf569a16df5131bc91fdc595541",
-    "url": "https://github.com/ptc-au/the-one-app/releases/download/nifs-26cb5be3f923/encryption-521e48302e8cdd6abd0dd4cfd28fc9a3b824056376225c3302876ea7164d80c4-linux-aarch64.so"
+    "sha256": "70fce83a72da241f32b882a8399bf8ccffd2c750f049fff65db06d566072c570",
+    "url": "https://github.com/ptc-au/the-one-app/releases/download/nifs-703b8982b47d/encryption-30570c3fb140a574521a9c7ab78926a4e6f30e281b2b2d7da513cfd2874b9800-linux-aarch64.so"
   },
   "server/nif/encryption/linux-x86_64.so": {
-    "sha256": "2626857a5eb89951b934b5ef8d57e953fa93ecf664a9182053fe794541c38242",
-    "url": "https://github.com/ptc-au/the-one-app/releases/download/nifs-26cb5be3f923/encryption-d7daa71d8d4bd7ac174784a36564f87843cf04e967c011b4a37ebd7678e476c6-linux-x86_64.so"
+    "sha256": "8c188e6e01b3f6dec48e095540045a9c64b33ff0a48f836de31f12d9fc5ed262",
+    "url": "https://github.com/ptc-au/the-one-app/releases/download/nifs-703b8982b47d/encryption-b9fce74492306725f3b9f659f61499c1774a01d764a023ee9ddd04998058ccee-linux-x86_64.so"
   },
   "server/nif/encryption/macos-aarch64.so": {
-    "sha256": "1e1c55097c64fd6d8c547cefb53d29434712fff89ad1ee5b2107156e5c6f4210",
-    "url": "https://github.com/ptc-au/the-one-app/releases/download/nifs-26cb5be3f923/encryption-6cbaca3d6b096d938b22b4f49381f8773ca90d7a1cc3db7dcf564669370fbb3c-macos-aarch64.so"
+    "sha256": "4a2791075b88933a6b8ff0a1a62974f92ac1b8b7f294b91b68964df8d8206bda",
+    "url": "https://github.com/ptc-au/the-one-app/releases/download/nifs-703b8982b47d/encryption-5179bd6bacd7413091ab1bdc436675162f864569ccc178952c8c458d5e9336fe-macos-aarch64.so"
   },
   "server/nif/encryption/windows-x86_64.so": {
-    "sha256": "bf015ae6137502c895f22a408b81cdf403d05c8bc67b7915e8498653feffa72b",
-    "url": "https://github.com/ptc-au/the-one-app/releases/download/nifs-26cb5be3f923/encryption-d591e4ee1d01e903a815d8701fbc5b035d4617906ce7b4033bb5ef8a28116fdc-windows-x86_64.so"
+    "sha256": "c14fe9514a591f046714114d1e20f7e0a91187ce021e0b51691942388f8d7c77",
+    "url": "https://github.com/ptc-au/the-one-app/releases/download/nifs-703b8982b47d/encryption-a36be6fa7e0bd1194d8aab4d35cbaee2ac156d27be6f09cbadf4ad4ece82c731-windows-x86_64.so"
   }
 }
