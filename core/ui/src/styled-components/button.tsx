@@ -40,6 +40,7 @@ import trash from "@phosphor-icons/core/assets/regular/trash.svg?raw"
 import warningCircle from "@phosphor-icons/core/assets/fill/warning-circle-fill.svg?raw"
 import caretDown from "@phosphor-icons/core/assets/regular/caret-down.svg?raw"
 import deviceMobile from "@phosphor-icons/core/assets/regular/device-mobile.svg?raw"
+import laptop from "@phosphor-icons/core/assets/regular/laptop.svg?raw"
 import devices from "@phosphor-icons/core/assets/regular/devices.svg?raw"
 import globe from "@phosphor-icons/core/assets/regular/globe.svg?raw"
 import hardDrives from "@phosphor-icons/core/assets/regular/hard-drives.svg?raw"
@@ -131,6 +132,7 @@ const svgs = {
   "corners-in": cornersIn,
   "corners-out": cornersOut,
   "device-mobile": deviceMobile,
+  laptop,
   eye,
   "qr-code": qrCode,
   devices,
@@ -168,6 +170,7 @@ export type IconName = keyof typeof svgs
 const look = styles({
   icon: { width: tokens.length.icon, height: tokens.length.icon, flexShrink: 0 },
   symbol: { width: tokens.length.symbol, height: tokens.length.symbol },
+  glyph: { width: tokens.length.glyph, height: tokens.length.glyph },
   spinner: { width: tokens.length.icon, height: tokens.length.icon, flexShrink: 0, animationName: "spin", animation: tokens.motion.spin },
   spinnerArc: { fill: "none", stroke: "currentColor", strokeWidth: 2 },
   // Where what's loading goes, a spinner in the middle of it, grey, as Apple's activity indicator is, faded in.
@@ -240,14 +243,14 @@ const look = styles({
 })
 
 /// `<Icon name="plus" />`: one of the UI library's icons, by Phosphor's name for it, an icon's size (`large`: a symbol's,
-/// which is a control of its own), in the colour of the text around it. A name the UI library doesn't have throws the names it has. An app that wants another draws
+/// which is a control of its own; `glyph`: a picture's, as a tile holds one), in the colour of the text around it. A name the UI library doesn't have throws the names it has. An app that wants another draws
 /// Phosphor's path with a `Path`.
-export function Icon(props: { name: IconName; along?: boolean; large?: boolean }) {
+export function Icon(props: { name: IconName; along?: boolean; large?: boolean; glyph?: boolean }) {
   const d = () => {
     if (!paths[props.name]) throw new Error(`No icon named "${props.name}". There are: ${Object.keys(paths).join(", ")}`)
     return paths[props.name]
   }
-  return <Svg viewBox="0 0 256 256" aria-hidden="true" style={[look.icon, props.large && look.symbol]}><Path d={d()} /></Svg>
+  return <Svg viewBox="0 0 256 256" aria-hidden="true" style={[look.icon, props.large && look.symbol, props.glyph && look.glyph]}><Path d={d()} /></Svg>
 }
 
 /// `<Spinner />`: something's under way, an icon's size. `<Loading fallback={<Spinner delay />}>`: what's loading,

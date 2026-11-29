@@ -9,11 +9,12 @@ import { call, changed, client, Icon, List, QrCode, Row, styles, Text, toast, to
 const look = styles({
   shown: { alignSelf: "stretch", alignItems: "center", gap: tokens.grid[3], textAlign: "center" },
   said: { gap: tokens.grid[1], alignItems: "center" },
+  under: { alignSelf: "stretch", gap: tokens.grid[2], alignItems: "center" },
   grey: { color: tokens.colour.secondaryLabel, font: tokens.type.small },
   heading: { font: tokens.type.headline },
-  warning: { flexDirection: "row", gap: tokens.grid[2], alignItems: "flex-start", textAlign: "start", maxWidth: tokens.length.narrow },
-  warns: { color: tokens.colour.orange, paddingTop: tokens.grid[0.5] },
-  words: { flexShrink: 1 },
+  warning: { flexDirection: "row", gap: tokens.grid[2], alignItems: "flex-start", textAlign: "start", width: "100%", maxWidth: tokens.length.narrow },
+  warns: { color: tokens.colour.orange },
+  words: { flexShrink: 1, color: tokens.colour.secondaryLabel, font: tokens.type.caption },
   done: { width: tokens.grid[12], height: tokens.grid[12], alignItems: "center", justifyContent: "center", borderRadius: tokens.radius.full, backgroundColor: tokens.colour.label, color: tokens.colour.background },
 })
 
@@ -93,22 +94,22 @@ export default function ShowCode(props: { open?: boolean; onDone?: (name: string
       fallback={
         <View style={look.shown}>
           <QrCode link={code()?.link} label="A code that signs another device in as you" covered={!shown()} onShow={show} />
-          <Show
-            when={shown()}
-            fallback={
-              <View style={look.warning}>
-                <View style={look.warns}>
-                  <Icon name="warning-circle" />
+          <View style={look.under}>
+            <Text style={look.grey}>Scan it with the new device's camera</Text>
+            <Show
+              when={shown()}
+              fallback={
+                <View style={look.warning}>
+                  <View style={look.warns}>
+                    <Icon name="warning-circle" />
+                  </View>
+                  <Text style={look.words}>Anyone who scans this code is signed in as you. Show it only to your own device.</Text>
                 </View>
-                <Text style={look.words}>Anyone who scans this code is signed in as you. Show it only to your own device.</Text>
-              </View>
-            }
-          >
-            <View style={look.said}>
-              <Text>Scan it with the new device's camera</Text>
+              }
+            >
               <Text style={look.grey}>Works once · New code in {left()}</Text>
-            </View>
-          </Show>
+            </Show>
+          </View>
         </View>
       }
     >

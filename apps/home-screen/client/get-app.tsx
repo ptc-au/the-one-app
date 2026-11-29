@@ -26,7 +26,6 @@ const own = defineVars({
   cardLeading: 19.5,
   small: 12.5,
   smallLeading: 16.5,
-  cardMin: 242,
   gap: 14,
 })
 
@@ -46,11 +45,13 @@ const look = styles({
   centred: { textAlign: "center" },
   cards: { flexDirection: "row", alignItems: "stretch", gap: tokens.grid[3] },
   stacked: { flexDirection: "column", gap: tokens.grid[3] },
-  card: { flexGrow: 1, flexBasis: 0, flexDirection: "column", alignItems: "flex-start", gap: tokens.grid[2.5], padding: tokens.grid[4], borderRadius: tokens.radius.large, backgroundColor: tokens.colour.background, borderWidth: tokens.length.hairline, borderColor: tokens.colour.quinaryLabel },
+  card: { flexGrow: 1, flexBasis: 0, flexDirection: "column", alignItems: "center", textAlign: "center", gap: tokens.grid[3], padding: tokens.grid[4], borderRadius: tokens.radius.large, backgroundColor: tokens.colour.background, borderWidth: tokens.length.hairline, borderColor: tokens.colour.quinaryLabel },
   cardTitle: { fontSize: own.cardTitle, fontWeight: 600, lineHeight: own.cardLeading, color: tokens.colour.label },
   small: { fontSize: own.small, lineHeight: own.smallLeading, color: tokens.colour.secondaryLabel },
   strong: { fontWeight: 600, color: tokens.colour.label },
-  others: { flexDirection: "row", flexWrap: "wrap", columnGap: tokens.grid[3], rowGap: tokens.grid[1] },
+  tile: { width: tokens.length.qrCode, height: tokens.length.qrCode, alignItems: "center", justifyContent: "center", borderRadius: tokens.radius.large, borderWidth: tokens.length.hairline, borderColor: tokens.colour.quinaryLabel, backgroundColor: tokens.colour.quinaryLabel, color: tokens.colour.secondaryLabel },
+  download: { width: tokens.length.qrCode },
+  others: { flexDirection: "row", flexWrap: "wrap", justifyContent: "center", alignItems: "center", columnGap: tokens.grid[2], rowGap: tokens.grid[1] },
   other: { cursor: "pointer", color: { default: tokens.colour.secondaryLabel, hover: tokens.colour.label } },
   otherText: { fontSize: own.small, lineHeight: own.smallLeading, color: tokens.colour.secondaryLabel },
   grows: { flexGrow: 1 },
@@ -58,7 +59,6 @@ const look = styles({
   words: { flexShrink: 1, flexGrow: 1, gap: tokens.grid[0.5] },
   shown: { fontFamily: tokens.font.mono, fontWeight: 600, color: tokens.colour.label },
   stretch: { alignSelf: "stretch" },
-  tall: { minHeight: own.cardMin },
 })
 
 /** What `downloads_list` says (`apps/downloads`): the network's installers, each by its system, and its TestFlight link. */
@@ -143,8 +143,8 @@ export function GetApp(props: { width: number; height: number; onContinue: () =>
     </View>
   )
 
-  const Card = (card: { title: string; tall?: boolean; children: Element }) => (
-    <View role="group" aria-label={card.title} style={[look.card, card.tall && look.tall]}>
+  const Card = (card: { title: string; children: Element }) => (
+    <View role="group" aria-label={card.title} style={look.card}>
       <Text style={look.cardTitle}>{card.title}</Text>
       {card.children}
     </View>
@@ -157,20 +157,30 @@ export function GetApp(props: { width: number; height: number; onContinue: () =>
     const others = () => COMPUTERS.filter(([platform]) => platform !== this_()?.platform).flatMap(([platform, label]) => (link(platform) ? [{ label, link: link(platform)! }] : []))
     return (
       <Card title={this_()?.called ?? "This computer"}>
+        <View style={look.tile}>
+          <Icon name="laptop" glyph />
+        </View>
         <Show when={first()} fallback={<Text style={look.small}>{this_() ? "Isn't offered here yet." : "Download it for:"}</Text>}>
           {(download) => (
-            <Button onPress={() => open(download())}>
-              <Icon name="download-simple" along />
-              Download
-            </Button>
+            <View style={look.download}>
+              <Button onPress={() => open(download())} style={look.stretch}>
+                <Icon name="download-simple" along />
+                Download
+              </Button>
+            </View>
           )}
         </Show>
         <View style={look.others}>
           <For each={others()}>
-            {(other) => (
-              <Pressable role="link" onPress={() => open(other.link)} style={look.other}>
-                <Text style={look.otherText}>{other.label}</Text>
-              </Pressable>
+            {(other, index) => (
+              <>
+                <Show when={index() > 0}>
+                  <Text style={look.otherText}>·</Text>
+                </Show>
+                <Pressable role="link" onPress={() => open(other.link)} style={look.other}>
+                  <Text style={look.otherText}>{other.label}</Text>
+                </Pressable>
+              </>
             )}
           </For>
         </View>
@@ -180,8 +190,7 @@ export function GetApp(props: { width: number; height: number; onContinue: () =>
 
   // Your phone: Show Code, hidden until it's pressed; then its code; then that it's signed in.
   const Phone = () => (
-    <Card title="Your phone" tall={wide()}>
-      <Text style={look.small}>Sign it in by scanning a code with its camera.</Text>
+    <Card title="Your phone">
       <Loading>
         <Show when={ShowCode()} keyed>
           {(Shown) => <Shown />}
