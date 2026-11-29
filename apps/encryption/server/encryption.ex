@@ -277,31 +277,52 @@ defmodule Encryption do
          true <- is_integer(was) and epoch in [was, was + 1] do
       artifact = %Artifact{prefix: name <> "/"}
       owner!(call, name)
-
-      if was != epoch(artifact),
-        do: raise("Which servers open #{name} was changed from another device just now. Look, and do this again.")
-
-      had = servers(artifact)
-
-      for server <- Map.keys(slots) -- had, do: share(call, "share", name, server)
-      # Written at once, as `access/1` reads them.
-      puts = for({server, slot} <- slots, do: {"keys/" <> server, Base.decode64!(slot)}) ++ [{"keys/epoch", Integer.to_string(epoch)}, {"keys/signed", JSON.encode!(%{signature: signature, signer: signer})}]
-      wrote = Task.async_stream(puts, fn {blob, data} -> put(artifact, blob, data) end, max_concurrency: 16, timeout: :infinity)
-
-      if Enum.any?(wrote, &(&1 != {:ok, :ok})),
-        do: raise("#{name}'s keys were changed from another device just now. Look, and do this again.")
-
-      for server <- had -- Map.keys(slots) do
-        Artifact.remove(artifact, "keys/" <> server)
-        share(call, "unshare", name, server)
-      end
-
+      had = keep(artifact, given, &share(call, &1, name, &2))
       GenServer.call(Call.process(call, Keys, name, {artifact, call.server}), :look)
       look(call, name, Enum.uniq(had ++ Map.keys(slots)))
       %{artifact: name, servers: Map.keys(slots)}
     else
       _ -> raise "That isn't an artifact's keys as the sign-in page encrypts them with your passkey."
     end
+  end
+
+  @doc false
+  # Keeps a choice of the servers that open `artifact` (`choose/2`) in its blobs, and gives the servers it had.
+  # `share` gives each server newly chosen its relation tuple before its keys, and takes one's away after them, as the
+  # permissions app keeps them. Checked in every order the bucket could take its calls in, `checks/keys.exs`.
+  def keep(artifact, %{"epoch" => epoch, "was" => was, "slots" => slots, "signature" => signature, "signer" => signer}, share) do
+    name = Artifact.name(artifact)
+    blobs = [{"keys/signed", JSON.encode!(%{signature: signature, signer: signer})} | for({server, slot} <- slots, do: {"keys/" <> server, Base.decode64!(slot)})]
+    # Each blob is written only over what was there before the epoch was claimed, read at once: one written meanwhile
+    # is a newer choice's, made by a device that read this one's epoch while its blobs were still being written.
+    [at | read] = Artifact.read_all(artifact, ["keys/epoch" | Enum.map(blobs, &elem(&1, 0))])
+
+    # The epoch it was chosen at is claimed before anything is written: of two devices that chose from it at once, one
+    # claims it, and the other is told before it writes anything.
+    claimed =
+      case at do
+        {:ok, at, tag} -> if at == Integer.to_string(was), do: Artifact.replace(artifact, "keys/epoch", Integer.to_string(epoch), tag), else: :changed
+        :absent -> if was == 0, do: Artifact.write(artifact, "keys/epoch", Integer.to_string(epoch)), else: :changed
+      end
+
+    if claimed != :ok,
+      do: raise("Which servers open #{name} was changed from another device just now. Look, and do this again.")
+
+    had = servers(artifact)
+
+    for server <- Map.keys(slots) -- had, do: share.("share", server)
+    # Written at once, as `access/1` reads them.
+    wrote = Task.async_stream(Enum.zip(blobs, read), fn {{blob, data}, was} -> over(artifact, blob, data, was) end, max_concurrency: 16, timeout: :infinity)
+
+    if Enum.any?(wrote, &(&1 != {:ok, :ok})),
+      do: raise("#{name}'s keys were changed from another device just now. Look, and do this again.")
+
+    for server <- had -- Map.keys(slots) do
+      Artifact.remove(artifact, "keys/" <> server)
+      share.("unshare", server)
+    end
+
+    had
   end
 
   # Has each of `servers` look at what it's handed of an artifact now, so one that was taken off lets go of its
@@ -339,13 +360,9 @@ defmodule Encryption do
     end
   end
 
-  # A blob of an artifact's keys, written whether or not there's one: `:ok`, or not where another device wrote it meanwhile.
-  defp put(artifact, name, data) do
-    case Artifact.read(artifact, name) do
-      {:ok, _was, tag} -> Artifact.replace(artifact, name, data, tag)
-      :absent -> Artifact.write(artifact, name, data)
-    end
-  end
+  # A blob of an artifact's keys, written over what was read of it: `:ok`, or not where another device wrote it since.
+  defp over(artifact, name, data, {:ok, _was, tag}), do: Artifact.replace(artifact, name, data, tag)
+  defp over(artifact, name, data, :absent), do: Artifact.write(artifact, name, data)
 
   @doc """
   What a person typed on their device, which encrypted it for the servers that open what it's kept in: `given` is
