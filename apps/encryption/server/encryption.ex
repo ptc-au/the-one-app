@@ -506,6 +506,24 @@ defmodule Encryption do
         }
       },
       %{
+        name: "hand_over",
+        description: """
+        Lets a device of yours hold your key, from a device that holds it: the one whose QR code your person scanned
+        to let it in, or to unlock their Vault there, by its key as the code says it. Whoever holds that device has your
+        key from then on, so only for a device your person named as theirs and in front of them
+        """,
+        inputs: %{
+          type: "object",
+          properties: %{
+            device: %{type: "string", description: "The device's key, as its QR code says it"},
+            name: %{type: "string", description: "What it's called"},
+            keys: %{type: "string", format: "device-key", description: "Your key, encrypted to that device, which this device fills in"}
+          },
+          required: ["device", "name"]
+        },
+        outputs: %{type: "object", properties: %{device: %{type: "string"}}, required: ["device"]}
+      },
+      %{
         name: "ask",
         description: "Asks for your key: Unlock with Passkey, on the sign-in page, then lets this device hold it",
         inputs: %{
@@ -606,6 +624,22 @@ defmodule Encryption do
     # What they were told is waiting for their key is forgotten once it's handed over, so a server that waits again is told of.
     if String.starts_with?(call.subject, "users/"), do: Call.tool(call, "sign-in", "check", %{})
     %{device: device, wrapped: wrapped == true, artifacts: artifacts}
+  end
+
+  # A device that holds the key encrypted it to the one its person let in by its QR code (`device-key`, filled in on
+  # that device): kept as `store` keeps one a passkey encrypted, only if it's the key that's there.
+  def call("hand_over", %{"device" => device, "name" => name} = inputs, call) do
+    if not String.starts_with?(call.subject, "users/"), do: raise("A device holds its own person's key, not a group's or the network's.")
+    if not (device =~ ~r/^[0-9a-f]{64}$/), do: raise("A device is named by its key.")
+
+    %{"check" => check, "slot" => slot} =
+      case inputs["keys"] do
+        keys when is_binary(keys) -> JSON.decode!(keys)
+        _ -> raise "Your key is handed over from a device that holds it, in the app there."
+      end
+
+    call("store", %{"device" => %{"key" => device, "name" => name, "check" => check, "slot" => slot}}, call)
+    %{device: device}
   end
 
   def call("ask", %{"device" => device} = inputs, call) do

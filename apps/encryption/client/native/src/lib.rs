@@ -10,9 +10,11 @@
 //! - `secret`: the text given is encrypted for the servers that the app's tool named by `unlocked_on` lists.
 //! - `passkey-keys`: the owner's key, encrypted to each of their passkeys that the app's tool named by `passkeys` lists
 //!   with a key from its PRF output and that can't unlock it yet.
+//! - `device-key`: the owner's key, encrypted to the device the input `device` names, whose QR code its person scanned.
 //!
-//! Nothing here hands a key to a server or another device: a person's passkey does that, on the network's sign-in
-//! page (`apps/sign-in/edge/page/passkey.ts`). A device only takes its own copy, with the recovery key (`recover`).
+//! Nothing here hands a key to a server: a person's passkey does that, on the network's sign-in page
+//! (`apps/sign-in/edge/page/passkey.ts`). A device hands its person's key to another device only as they let it in by
+//! its QR code (`device-key`), and takes its own copy with the recovery key (`recover`).
 //!
 //! What encryption is made of (`cipher`) is a server's too: the encryption app's NIF
 //! (`apps/encryption/server/nif/encryption`) builds this crate without its feature `client`, which is all of the

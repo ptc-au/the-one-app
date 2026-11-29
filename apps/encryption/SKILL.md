@@ -22,12 +22,15 @@ Its words:
   key the person's key is encrypted to; one without PRF says so in Sign In & Security, and Unlock with Passkey
   offers to make one that has it. Another passkey of theirs unlocks it once a device that holds the key encrypts it
   to that passkey, when its person allows it there (`sign-in`'s `encrypt_for_passkeys`).
-- Keys reach servers and devices only by a person's passkey, on the sign-in page: Unlock with Passkey
-  (`sign-in`'s `unlock_with_passkey`). There the passkey opens its person's key, and with it a group's or the
+- Keys reach servers only by a person's passkey, on the sign-in page: Unlock with Passkey
+  (`sign-in`'s `unlock_with_passkey`). A device gets its person's key that way too, or from a device of theirs that
+  holds it, as they scan its QR code to let it in or to unlock their Vault there (`hand_over`): the code carries the
+  new device's key, and the key is encrypted to it on the device that holds it, so nothing between them reads it, as
+  Signal's and 1Password's device linking have it. There the passkey opens its person's key, and with it a group's or the
   network's key that's encrypted to theirs (`wrapped`, one for each of its owners); lets in the device that asked
   (`ask`); and hands the keys of what's encrypted for them to every server that acts for them and is waiting, and
   takes them from one that no longer does, as a new epoch, signed by its owner. The page keeps what it encrypted with
-  `store`, which nothing but a holder of the key can fill in. No tool, agent or server hands a key over.
+  `store`, which nothing but a holder of the key can fill in. No agent or server hands a key over, and a device only to one its person named by scanning its code.
 - Every server that acts for whose it is should hold their key for it, since any of them may run its calls, and no
   other should. `key`'s `access` says, for each artifact encrypted for someone, its `epoch`, which servers hold it,
   which are waiting for it (`missing`) and which hold it and no longer act for them (`extra`), and Telemetry has an

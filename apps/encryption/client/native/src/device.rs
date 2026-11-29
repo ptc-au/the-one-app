@@ -17,7 +17,7 @@ pub struct Encrypts;
 
 impl InputResolver for Encrypts {
     fn formats(&self) -> &'static [&'static str] {
-        &["secret", "passkey-keys"]
+        &["secret", "passkey-keys", "device-key"]
     }
 
     fn resolve<'a>(&'a self, client: &'a Client, input: Input<'a>) -> BoxFuture<'a, Result<Option<String>>> {
@@ -26,6 +26,7 @@ impl InputResolver for Encrypts {
             let filled = match (format, typed) {
                 ("secret", Some(text)) => secret(client, app, says, text, subject).await?,
                 ("passkey-keys", None) => passkey_keys(client, app, says, inputs, subject).await?,
+                ("device-key", None) => device_key(client, inputs, subject).await?,
                 _ => return Ok(None),
             };
             Ok(Some(filled))
@@ -210,6 +211,18 @@ async fn passkey_keys(
     let (key, owner) = owner_key_of(client, subject).await?;
     let sealed = to_passkey(&to, &format!("one/encryption/1/passkey\n{owner}\n{credential}"), key.as_slice())?;
     Ok(json!({credential: {"prf_key": prf_key, "key": BASE64.encode(&sealed)}}).to_string())
+}
+
+/// The owner's key, encrypted to the device the input `device` names by its key, which its person let in by scanning the
+/// QR code it showed, where its key is (`apps/sign-in/client/let-in.tsx`): as a passkey's PRF output does it on the
+/// sign-in page, and Signal's and 1Password's device linking do, so nothing that carries it can read it. Whoever holds
+/// that device's key has the owner's, so it's only ever encrypted to a device its person named.
+async fn device_key(client: &Client, inputs: &Map<String, Value>, subject: Option<&str>) -> Result<String> {
+    let device = inputs.get("device").and_then(Value::as_str).context("say which device your person let in")?;
+    let to: PublicKey = device.parse().context("that isn't a device's key")?;
+    let (key, owner) = owner_key_of(client, subject).await?;
+    let sealed = cipher::seal(&to, &cipher::for_device(&owner, &to.to_string()), key.as_slice())?;
+    Ok(json!({"check": cipher::check(&key), "slot": BASE64.encode(&sealed)}).to_string())
 }
 
 /// A passkey's key, as its person checks it's the one they used, as Signal's safety numbers are: 20 digits in fours
