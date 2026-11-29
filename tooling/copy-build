@@ -75,7 +75,8 @@ done | sort -k1,1nr -k2,2n -k3,3nr | cut -d' ' -f4- | while read -r there; do
     common=$(git rev-parse --path-format=absolute --git-common-dir)
     grep -lsF -e "rerun-if-changed=$there/" -e "rerun-if-changed=$common/" target/{,*/}*/build/*/output |
       while read -r output; do build=${output%/output} && rm -rf "${build%/build/*}/.fingerprint/${build##*/}"; done || true
-    echo "Copied the build of $there"
+    # Kept with the build, since what's copied may be what a later "found possibly newer version of crate" (E0460) comes of.
+    echo "Copied the build of $there (at $(git -C "$there" rev-parse --short HEAD))" | tee target/copied-from
     exit 0
   fi
   echo "Not copied from $there: its files can't be cloned, as a worktree's are whose folders have copy-on-write off." >&2
