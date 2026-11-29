@@ -2,6 +2,8 @@
   "name": "network-sign-in",
   "main": "worker.ts",
   "compatibility_date": "2026-11-01",
+  // Which request each statement is of, said in its telemetry line (`traced.ts`): Node's AsyncLocalStorage.
+  "compatibility_flags": ["nodejs_als"],
   "workers_dev": false,
   // Its accounts: who has signed in, their passkeys, and the devices and assistants they let act as them. Its tables
   // are made by its migrations, which the edge's deploy applies (`generate.ts` writes Better Auth's).

@@ -7,21 +7,11 @@ import { env, WorkerEntrypoint } from "cloudflare:workers";
 import { requireMcpAuth } from "@better-auth/mcp";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import BROWSER from "./links/browser-paths.json";
+import { said } from "./traced.ts";
 import { asked, assistant, at, BELIEVED, browserDevice, expire, keep, network, ONE_APP, pictures, who, type Ask, type Auth } from "./auth.ts";
 
 export default {
-  async fetch(request: Request, _env, ctx) {
-    const url = new URL(request.url);
-    if (url.pathname in ASSOCIATIONS) return Response.json(await ASSOCIATIONS[url.pathname](), { headers: { "cache-control": "public, max-age=3600" } });
-    if (ICONS.includes(url.pathname)) return icon(url);
-    if (url.pathname === "/manifest.webmanifest") return manifest();
-    if (request.method === "GET" && (url.pathname.includes("/.well-known/") || url.pathname === JWKS)) return discovery(url, ctx);
-    const auth = await at(url.origin);
-    if (url.pathname === "/sign-in/ask") return ask(request, auth, url);
-    if (url.pathname === "/sign-in/logo") return logo(auth, url);
-    if (url.pathname.startsWith("/sign-in/auth/") || url.pathname.startsWith("/.well-known/")) return auth.handler(request);
-    return env.ASSETS.fetch(request);
-  },
+  fetch: (request: Request, _env, ctx) => said(() => handle(request, ctx)),
   async scheduled() {
     // Each runs to its end whichever fails, as a Worker's work is cut off when its handler's promise settles.
     const done = await Promise.allSettled([keep(), expire(), pictures()]);
@@ -29,6 +19,20 @@ export default {
     if (failed.length) throw new AggregateError(failed.map((one) => one.reason), `${failed.length} of the ten minutes' jobs failed`);
   },
 } satisfies ExportedHandler;
+
+/** A request to it, whose statements are said in its telemetry line (`said`). */
+async function handle(request: Request, ctx: ExecutionContext) {
+  const url = new URL(request.url);
+  if (url.pathname in ASSOCIATIONS) return Response.json(await ASSOCIATIONS[url.pathname](), { headers: { "cache-control": "public, max-age=3600" } });
+  if (ICONS.includes(url.pathname)) return icon(url);
+  if (url.pathname === "/manifest.webmanifest") return manifest();
+  if (request.method === "GET" && (url.pathname.includes("/.well-known/") || url.pathname === JWKS)) return discovery(url, ctx);
+  const auth = await at(url.origin);
+  if (url.pathname === "/sign-in/ask") return ask(request, auth, url);
+  if (url.pathname === "/sign-in/logo") return logo(auth, url);
+  if (url.pathname.startsWith("/sign-in/auth/") || url.pathname.startsWith("/.well-known/")) return auth.handler(request);
+  return env.ASSETS.fetch(request);
+}
 
 /**
  * What tells iOS and Android which apps are this network's (`APPLE_APPS`, `ANDROID_APPS` and the network's own apps,

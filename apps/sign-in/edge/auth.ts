@@ -20,6 +20,7 @@ import { bytesToHex, randomBytes } from "@noble/hashes/utils.js";
 import Bowser from "bowser";
 import * as z from "zod";
 import { keepGoogle, keepNetwork, MOST, removeAll, setOwn } from "./pictures.ts";
+import { traced } from "./traced.ts";
 import type { BetterAuthOptions, BetterAuthPlugin, DBAdapter, GenericEndpointContext, User as AuthUser } from "better-auth";
 
 declare global {
@@ -63,6 +64,9 @@ declare global {
     }
   }
 }
+
+/** Its database, with each statement a request runs said in its telemetry line (`traced.ts`). */
+const DB = traced(() => env.DB);
 
 /** What of Better Auth's database adapter is used here, whatever options it was made with. */
 type Adapter = Pick<DBAdapter, "findMany" | "findOne" | "create" | "update" | "delete" | "deleteMany" | "incrementOne">;
@@ -214,7 +218,7 @@ export const browserDevice = (session: string) => sha256(`browser\n${session}`);
  * for a moment.
  */
 async function secret() {
-  const kept = await env.DB.prepare("select secret from secret").first<{ secret: string }>();
+  const kept = await DB.prepare("select secret from secret").first<{ secret: string }>();
   if (!kept) throw new Error("The sign-in database has no secret: its migrations haven't been applied (`bun edge.js deploy`)");
   return kept.secret;
 }
@@ -234,23 +238,23 @@ const KEPT = ["user", "passkey", "device", "setting"] as const;
  * network restored from a backup gets its people back. The edge calls this every ten minutes (`wrangler.jsonc`).
  */
 export async function keep() {
-  const anyone = await env.DB.prepare("select 1 from user limit 1").first();
+  const anyone = await DB.prepare("select 1 from user limit 1").first();
   await env.OWN.update("accounts.json", async (was) => {
     if (!anyone && was) {
       const kept: Record<string, Record<string, unknown>[]> = JSON.parse(was);
-      await env.DB.batch(
+      await DB.batch(
         KEPT.flatMap((table) =>
           (kept[table] ?? []).map((row) => {
             const columns = Object.keys(row);
             const sql = `insert into "${table}" (${columns.map((column) => `"${column}"`).join(", ")}) values (${columns.map(() => "?").join(", ")})`;
-            return env.DB.prepare(sql).bind(...Object.values(row));
+            return DB.prepare(sql).bind(...Object.values(row));
           }),
         ),
       );
       console.log(`Gave sign-in's database back its ${kept.user.length} people, as kept in the bucket`);
       return was;
     }
-    const rows = await env.DB.batch(KEPT.map((table) => env.DB.prepare(`select * from "${table}" order by rowid`)));
+    const rows = await DB.batch(KEPT.map((table) => DB.prepare(`select * from "${table}" order by rowid`)));
     return JSON.stringify(Object.fromEntries(KEPT.map((table, at) => [table, rows[at].results])));
   });
 }
@@ -280,14 +284,14 @@ async function gone() {
  */
 export async function expire() {
   const now = new Date().toISOString();
-  await env.DB.batch([env.DB.prepare('delete from session where "expiresAt" <= ?').bind(now), env.DB.prepare('delete from "deviceCode" where "expiresAt" <= ?').bind(now)]);
+  await DB.batch([DB.prepare('delete from session where "expiresAt" <= ?').bind(now), DB.prepare('delete from "deviceCode" where "expiresAt" <= ?').bind(now)]);
 }
 
 /** Whose the device `device` is, as a server asks: `{who}`, or nothing for one that's nobody's, as new as what's here. Each browser that's signed in is one, by its key. */
 async function whoseDevice(device: string) {
-  const [devices, sessions] = await env.DB.batch<{ id?: string; name: string }>([
-    env.DB.prepare('select user.name from device join user on user.id = device."userId" where device.id = ?').bind(device),
-    env.DB.prepare('select session.id, user.name from session join user on user.id = session."userId" where session."expiresAt" > ?').bind(new Date().toISOString()),
+  const [devices, sessions] = await DB.batch<{ id?: string; name: string }>([
+    DB.prepare('select user.name from device join user on user.id = device."userId" where device.id = ?').bind(device),
+    DB.prepare('select session.id, user.name from session join user on user.id = session."userId" where session."expiresAt" > ?').bind(new Date().toISOString()),
   ]);
   if (devices.results[0]) return { who: who(devices.results[0]) };
   for (const { id, name } of sessions.results) if ((await browserDevice(id!)) === device) return { who: who({ name }) };
@@ -323,14 +327,14 @@ function pictureOf(idToken: string | null | undefined) {
 /** Takes the picture Google has for someone who signed in with it, which Better Auth keeps the ID token of each time they do. */
 async function fromGoogle(account: { userId: string; providerId: string; idToken?: string | null }) {
   if (account.providerId !== "google") return;
-  const user = await env.DB.prepare('select name from "user" where id = ?').bind(account.userId).first<{ name: string }>();
+  const user = await DB.prepare('select name from "user" where id = ?').bind(account.userId).first<{ name: string }>();
   // Someone not made yet has theirs taken at the next ten minutes (`pictures`), as does one Google didn't answer for, as signing in doesn't wait for it.
   if (user) await keepGoogle(user.name, pictureOf(account.idToken)).catch((error) => console.log(JSON.stringify({ telemetry: { error: `Couldn't take ${user.name}'s picture from Google: ${error.message}` } })));
 }
 
 /** Takes Google's picture for everyone who signed in with it and has none kept, and the network's, which the edge calls every ten minutes (`wrangler.jsonc`), as a network made before pictures was has none. */
 export async function pictures() {
-  const { results } = await env.DB.prepare(`select "user".name as name, account.idToken as token from account join "user" on "user".id = account.userId where account.providerId = 'google'`).all<{ name: string; token: string | null }>();
+  const { results } = await DB.prepare(`select "user".name as name, account.idToken as token from account join "user" on "user".id = account.userId where account.providerId = 'google'`).all<{ name: string; token: string | null }>();
   await Promise.all(results.map(({ name, token }) => keepGoogle(name, pictureOf(token)).catch((error) => console.log(JSON.stringify({ telemetry: { error: `Couldn't take ${name}'s picture from Google: ${error.message}` } })))));
   await keepNetwork((await network()).icon?.png ?? null, false);
 }
@@ -783,7 +787,7 @@ function fetchMetadata(input: RequestInfo | URL, init?: RequestInit) {
  * How Better Auth is set up for the network at `origin`, signing with `secret`, in `database`: the Worker's D1, or
  * the SQLite a migration is worked out against (`generate.ts`).
  */
-export function options(origin: string, secret: string, database: BetterAuthOptions["database"] = env.DB, name = ONE_APP) {
+export function options(origin: string, secret: string, database: BetterAuthOptions["database"] = DB, name = ONE_APP) {
   return {
     baseURL: origin,
     basePath: "/sign-in/auth",
@@ -956,7 +960,7 @@ export function options(origin: string, secret: string, database: BetterAuthOpti
 }
 
 /** Better Auth, as this Worker sets it up. */
-const authFor = (origin: string, secret: string, name?: string) => betterAuth(options(origin, secret, env.DB, name));
+const authFor = (origin: string, secret: string, name?: string) => betterAuth(options(origin, secret, DB, name));
 export type Auth = ReturnType<typeof authFor>;
 const auths = new Map<string, Auth>();
 
@@ -1027,12 +1031,12 @@ async function answer(adapter: Adapter, code: DeviceCode, user: { id: string; na
   // An app is its person's in the same change that approves its code, one D1 batch: a request that stopped, or stalled
   // until the code ended, between the two would leave the app approved and nobody's, or showing a new code while it's in.
   const waiting = 'id = ? and status = \'pending\' and "userId" is ?';
-  const [, approved] = await env.DB.batch([
-    env.DB.prepare(
+  const [, approved] = await DB.batch([
+    DB.prepare(
       `insert into device (id, "userId", kind, name, command, "createdAt") select ?, ?, 'app', ?, ?, ? where exists (select 1 from "deviceCode" where ${waiting})
        on conflict (id) do update set "userId" = excluded."userId", kind = excluded.kind, name = excluded.name, command = excluded.command, "createdAt" = excluded."createdAt"`,
     ).bind(code.clientId, user.id, code.name, code.command ?? null, new Date().toISOString(), code.id, code.userId ?? null),
-    env.DB.prepare(`update "deviceCode" set status = ?, "userId" = ?, "letInBy" = ? where ${waiting}`).bind(set.status, set.userId, set.letInBy, code.id, code.userId ?? null),
+    DB.prepare(`update "deviceCode" set status = ?, "userId" = ?, "letInBy" = ? where ${waiting}`).bind(set.status, set.userId, set.letInBy, code.id, code.userId ?? null),
   ]);
   // It may have been someone else's device until now, so servers ask again whose it is.
   if (approved.meta.changes) await gone();
@@ -1097,18 +1101,18 @@ const joined = async (adapter: Adapter, user: { id: string }) =>
 
 /** The usernames of people taken out, which nobody is given, as what they made is still there under them. */
 async function retired(): Promise<string[]> {
-  const kept = await env.DB.prepare("select value from setting where name = 'retired'").first<{ value: string }>();
+  const kept = await DB.prepare("select value from setting where name = 'retired'").first<{ value: string }>();
   return kept ? JSON.parse(kept.value) : [];
 }
 
 /** Keeps `names` out of anyone's hands from now on. */
 async function retire(names: string[]) {
-  await env.DB.prepare("insert into setting (name, value) values ('retired', ?) on conflict (name) do update set value = excluded.value").bind(JSON.stringify([...new Set([...(await retired()), ...names])])).run();
+  await DB.prepare("insert into setting (name, value) values ('retired', ?) on conflict (name) do update set value = excluded.value").bind(JSON.stringify([...new Set([...(await retired()), ...names])])).run();
 }
 
 /** The Google Workspace domains whose people join by signing in with Google, as the network's owner said (`domains`). */
 async function domains(): Promise<string[]> {
-  const kept = await env.DB.prepare("select value from setting where name = 'domains'").first<{ value: string }>();
+  const kept = await DB.prepare("select value from setting where name = 'domains'").first<{ value: string }>();
   return kept ? JSON.parse(kept.value) : [];
 }
 
@@ -1120,7 +1124,7 @@ async function domains(): Promise<string[]> {
  * as base64, with its size, and is the One App's where there's none.
  */
 export async function network(): Promise<{ name: string | null; icon: Picture | null; logo: { light?: Picture; dark?: Picture } | null; android_package: string | null; apple_app: string | null }> {
-  const { results } = await env.DB.prepare("select name, value from setting where name in ('name', 'icon', 'logo', 'android_package', 'apple_app')").all<{ name: string; value: string }>();
+  const { results } = await DB.prepare("select name, value from setting where name in ('name', 'icon', 'logo', 'android_package', 'apple_app')").all<{ name: string; value: string }>();
   const kept = Object.fromEntries(results.map(({ name, value }) => [name, JSON.parse(value)]));
   return { name: kept.name ?? null, icon: kept.icon ?? null, logo: kept.logo ?? null, android_package: kept.android_package ?? null, apple_app: kept.apple_app ?? null };
 }
@@ -1193,7 +1197,7 @@ async function free(adapter: Adapter, name: string) {
   if (!USERNAME.test(name) || RESERVED.has(name)) return false;
   if (await adapter.findOne({ model: "user", where: [{ field: "name", value: name }] })) return false;
   if ((await retired()).includes(name)) return false;
-  return !(await env.DB.prepare("select 1 from \"user\", json_each(\"user\".\"was\") where json_each.value = ?").bind(name).first());
+  return !(await DB.prepare("select 1 from \"user\", json_each(\"user\".\"was\") where json_each.value = ?").bind(name).first());
 }
 
 /** A username nobody has, made of the name someone typed or an email's local part, as someone new joins. */
@@ -1263,7 +1267,7 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
     const [owners, admitted, { results }] = await Promise.all([
       env.NETWORK.owners(),
       domains(),
-      env.DB.prepare(`select account."userId" as id, account."refreshToken" as token from account where account."providerId" = 'google' and account."refreshToken" is not null`).all<{ id: string; token: string }>(),
+      DB.prepare(`select account."userId" as id, account."refreshToken" as token from account where account."providerId" = 'google' and account."refreshToken" is not null`).all<{ id: string; token: string }>(),
     ]);
     const answer = { checked: results.length, removed: [] as { who: string; called: string }[], kept: [] as { who: string; called: string }[], unknown: 0 };
     for (const { id, token } of results) {
@@ -1309,7 +1313,7 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
     if (about.domains !== undefined) {
       const domains = [...new Set((Array.isArray(about.domains) ? about.domains : []).map((domain) => String(domain).trim().toLowerCase()).filter(Boolean))];
       if (domains.some((domain) => !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(domain))) return { error: "A domain is a name like example.org." };
-      await env.DB.prepare("insert into setting (name, value) values ('domains', ?) on conflict (name) do update set value = excluded.value").bind(JSON.stringify(domains)).run();
+      await DB.prepare("insert into setting (name, value) values ('domains', ?) on conflict (name) do update set value = excluded.value").bind(JSON.stringify(domains)).run();
     }
     return { domains: await domains() };
   }
@@ -1317,8 +1321,8 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
   if (ask === "network") {
     const set = (name: string, value: unknown) =>
       value === null
-        ? env.DB.prepare("delete from setting where name = ?").bind(name).run()
-        : env.DB.prepare("insert into setting (name, value) values (?, ?) on conflict (name) do update set value = excluded.value").bind(name, JSON.stringify(value)).run();
+        ? DB.prepare("delete from setting where name = ?").bind(name).run()
+        : DB.prepare("insert into setting (name, value) values (?, ?) on conflict (name) do update set value = excluded.value").bind(name, JSON.stringify(value)).run();
     if (about.name !== undefined) {
       const named = about.name === null ? null : String(about.name).trim().slice(0, 100);
       await set("name", named || null);
@@ -1563,7 +1567,7 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
     if (to !== user.name && !was.includes(to) && !(await free(adapter, to))) return { error: USERNAME.test(to) ? `${to} is taken: someone has it, had it, or the network's addresses use it.` : RULE };
     if (about.check || to === user.name) return { who: `users/${to}` };
     const keyed = user.keyed ?? ((await adapter.findMany<Passkey>({ model: "passkey", where: mine })).some((passkey) => passkey.encryptedKey) ? user.name : null);
-    await env.DB.prepare('update "user" set name = ?, was = ?, keyed = ? where id = ?')
+    await DB.prepare('update "user" set name = ?, was = ?, keyed = ? where id = ?')
       .bind(to, JSON.stringify([...new Set([...was, user.name])]), keyed, user.id)
       .run();
     await gone();
@@ -1586,7 +1590,7 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
     // only while this one is still there, in one statement, as this one may be removed from another device meanwhile.
     const [replaced] = passkey.replaces ? await adapter.findMany<Passkey>({ model: "passkey", where: [...mine, { field: "id", value: passkey.replaces }] }) : [];
     if (replaced && !(replaced.prfKey && replaced.encryptedKey))
-      await env.DB.prepare('delete from passkey where id = ? and exists (select 1 from passkey where id = ? and "encryptedKey" is not null)').bind(replaced.id, passkey.id).run();
+      await DB.prepare('delete from passkey where id = ? and exists (select 1 from passkey where id = ? and "encryptedKey" is not null)').bind(replaced.id, passkey.id).run();
     return { passkeys: 1 };
   }
   if (ask === "remove_passkey") {
@@ -1594,7 +1598,7 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
     const passkey = passkeys.find(({ id }) => id === about.passkey);
     if (!passkey) return { error: "That isn't one of your passkeys." };
     // Only while another is left, in one statement, as another may go meanwhile (`encrypt_for_passkeys`).
-    const { meta } = await env.DB.prepare('delete from passkey where id = ? and (select count(*) from passkey where "userId" = ?) > 1').bind(passkey.id, user.id).run();
+    const { meta } = await DB.prepare('delete from passkey where id = ? and (select count(*) from passkey where "userId" = ?) > 1').bind(passkey.id, user.id).run();
     if (!meta.changes) return { error: "That's your only passkey, and you sign in with it. Add another before it goes." };
     return { removed: passkey.name || "Passkey" };
   }
