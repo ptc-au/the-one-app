@@ -812,7 +812,7 @@ export type Client = {
   web?: boolean
   /** A browser's operating system, as its own page says it: an app's own code runs in the renderer, whose `navigator` is the
    * host's, not the browser's. */
-  os?: "ios" | "android" | "macos" | "windows" | "chromeos" | "linux"
+  os?: "ios" | "ipados" | "android" | "macos" | "windows" | "chromeos" | "linux"
 }
 /** What `client(change)` changes. */
 export type ClientChange = {

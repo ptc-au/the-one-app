@@ -110,7 +110,7 @@ export function GetApp(props: { width: number; height: number; onContinue: () =>
     return found && `${address()}/download/${encodeURIComponent(found.name)}`
   }
   const system = () => here().os
-  const onPhone = () => system() === "ios" || system() === "android"
+  const onPhone = () => system() === "ios" || system() === "ipados" || system() === "android"
   const wide = () => props.width >= 600
 
   // The code that signs the phone in: the sign-in app's Show Code, as Add a Device draws it.
@@ -139,7 +139,7 @@ export function GetApp(props: { width: number; height: number; onContinue: () =>
           Get {name()}
         </Text>
       </View>
-      <Text style={[look.lead, brand.phone && look.centred]}>{onPhone() ? "On this phone and your computer." : "On this computer and your phone, signed in as you."}</Text>
+      <Text style={[look.lead, brand.phone && look.centred]}>{onPhone() ? `On this ${system() === "ipados" ? "iPad" : "phone"} and your computer.` : "On this computer and your phone, signed in as you."}</Text>
     </View>
   )
 
@@ -210,16 +210,17 @@ export function GetApp(props: { width: number; height: number; onContinue: () =>
 
   // This phone's own: the iPhone's TestFlight, or the APK.
   const ThisPhone = () => {
-    const ios = () => system() === "ios"
+    const ios = () => system() === "ios" || system() === "ipados"
+    const apple = () => (system() === "ipados" ? "iPad" : "iPhone")
     const get = () => (ios() ? (offered.testflight ?? OPEN_TESTFLIGHT) : link("android"))
     return (
-      <Card title={ios() ? "This iPhone" : "This Android phone"}>
+      <Card title={ios() ? `This ${apple()}` : "This Android phone"}>
         <Show when={get()} fallback={<Text style={look.small}>Isn't offered here yet.</Text>}>
           {(to) => (
             <>
               <Button shape="capsule" onPress={() => open(to())}>
                 <Icon name="download-simple" along />
-                {ios() ? "Get it on iPhone" : "Get it on Android"}
+                {ios() ? `Get it on ${apple()}` : "Get it on Android"}
               </Button>
               <Text style={look.small}>{ios() ? "Through Apple's TestFlight." : "Open the file once it downloads."}</Text>
             </>

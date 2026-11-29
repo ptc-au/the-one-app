@@ -633,8 +633,10 @@ const opening = opened()
 /// Each operating system, as a person calls it, by `os()`'s names: what a browser is called, beside its own name.
 /** @type {Record<string, string>} */
 const SYSTEMS = { ios: "iPhone", android: "Android", macos: "Mac", windows: "Windows", chromeos: "ChromeOS", linux: "Linux" }
-/// What this browser is called, as Sign-In calls it: "Chrome on Linux".
-const called = () => `${browser() ?? "Browser"} on ${SYSTEMS[os() ?? ""] ?? "this device"}`
+/// Whether this is an iPad, which Apple names iPadOS: it's `os()`'s "ios", and its Safari says it's a Mac with a touch screen.
+const ipad = () => os() === "ios" && !/iPhone|iPod/.test(navigator.userAgent)
+/// What this browser is called, as Sign-In calls it: "Chrome on Linux", "Safari on iPad".
+const called = () => `${browser() ?? "Browser"} on ${ipad() ? "iPad" : (SYSTEMS[os() ?? ""] ?? "this device")}`
 /// Has this browser's service worker give the network its push subscription, as a phone gives its push token: each
 /// time it's signed in, so a network that lost it gets it again, and the worker does it too as the push service
 /// replaces the subscription (`sw.js`).
@@ -764,7 +766,7 @@ const commands = {
     caughtUp()
   },
   // The runtime version its renderer draws, which ships with this page: renderer::RUNTIME_VERSION.
-  client: () => ({ device, network: location.origin, push, web: true, os: os(), runtimeVersion: 8 }),
+  client: () => ({ device, network: location.origin, push, web: true, os: ipad() ? "ipados" : os(), runtimeVersion: 8 }),
   /// Turns on its notifications, as its person taps to: the browser asks them first, which it does only for a tap.
   async push() {
     if (push?.state === "homeScreen") throw new Error("Add this to your Home Screen first.")
