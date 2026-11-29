@@ -8,7 +8,7 @@
 // update it's taking as it moves on (`OneCore.Release`). This device becoming a server, or stopping being one, says
 // each stage.
 import { createMemo, createSignal, For, Loading, refresh, Show } from "solid-js"
-import { Badge, Button, call, changed, client, confirm, date, type Element, Empty, Errored, Icon, List, open as visit, Problem, Row, Screen, Section, seen, Sheet, since, Spinner, Split, Steps, styles, Switch, Text, toast, tokens, View } from "ui"
+import { Badge, Button, call, changed, client, CodeTabs, type CodeProblem, confirm, date, type Element, Empty, Errored, Icon, List, open as visit, Problem, Row, Screen, Section, seen, Sheet, since, Spinner, Split, Steps, styles, Switch, Text, toast, tokens, View } from "ui"
 import { LetIn, Unlock } from "./let-in.tsx"
 import ShowCode from "./show-code.tsx"
 
@@ -70,7 +70,7 @@ interface Service {
  * that this one scanned to unlock it (`unlock`, its key). */
 interface Shown {
   inputs: { device?: string; let_in?: string; key?: string; unlock?: string }
-  show: (inputs?: { device: string }) => void
+  show: (inputs?: { device?: string; let_in?: string; key?: string; unlock?: string }) => void
 }
 
 /** A device or a server, as a row says it. */
@@ -417,6 +417,20 @@ function Things(props: { all: All; groups?: Groups } & Shown) {
   const said = () => props.all.update && softwareUpdate(props.all.update)
   const [adding, setAdding] = createSignal(false)
   const added = () => refresh(mine)
+  /// A code scanned in Add a Device: a new device's (`let_in`, with its key) opens Let In, as its link does from a phone's
+  /// own camera, and a device asking for the key (`unlock`) opens Unlock. Anything else says why it isn't one.
+  const scanned = async (text: string): Promise<CodeProblem | void> => {
+    const network = (await client()).network
+    const url = URL.canParse(text) ? new URL(text) : undefined
+    const letIn = url?.searchParams.get("let_in")
+    const unlock = url?.searchParams.get("unlock")
+    if (url && (letIn || unlock || url.hash.startsWith("#phone=")) && network && url.origin !== new URL(network).origin) {
+      return { icon: "globe", heading: "This code is for another network", text: `It's from ${url.host}. Scan a code from this network's app.` }
+    }
+    if (!letIn && !unlock) return { icon: "qr-code", heading: "This isn't a sign-in code", text: "Scan the code on the new device's sign-in page, under Sign in with a QR code." }
+    setAdding(false)
+    props.show(unlock ? { unlock } : { let_in: letIn!, ...(url!.searchParams.has("key") && { key: url!.searchParams.get("key")! }) })
+  }
   return (
     <Split open={!!opened()} onClose={() => setOpen()} pick="Pick a device to see it." detail={<Show when={opened()}><Detail thing={opened()!} all={props.all} groups={props.groups} /></Show>}>
       <Screen
@@ -431,7 +445,7 @@ function Things(props: { all: All; groups?: Groups } & Shown) {
       >
         <Sheet heading="Add a Device" open={adding()} onClose={() => setAdding(false)}>
           <Show when={adding()}>
-            <ShowCode onDone={added} />
+            <CodeTabs show={<ShowCode onDone={added} />} onScan={scanned} />
           </Show>
         </Sheet>
         <Sheet open={!!props.inputs.let_in} onClose={() => setOpen()}>

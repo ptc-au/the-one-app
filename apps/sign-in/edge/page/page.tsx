@@ -15,7 +15,7 @@
 // to Unlock with Passkey. Where the network signs people in with Google too, Continue with Google is the first way,
 // and the passkey the second: Google sends them back here, to carry on with what the page was opened for.
 import { createEffect, createSignal, Show } from "solid-js"
-import { Button, Field, Icon, Image, Input, QrCode, render, Sheet, SignIn, styles, Text, tokens, View, viewport } from "ui"
+import { Button, CodeTabs, Field, Icon, Image, Input, QrCode, render, Sheet, SignIn, styles, Text, tokens, View, viewport, type CodeProblem } from "ui"
 import { createAuthClient } from "better-auth/client"
 import { deviceAuthorizationClient } from "better-auth/client/plugins"
 import { passkeyClient } from "@better-auth/passkey/client"
@@ -861,6 +861,23 @@ function OwnCode(props: { link?: string; scannedBy?: string; refused?: string; o
   )
 }
 
+/// What a code scanned here is: a code a signed-in device showed (`phone_code`) signs this browser in, as its own camera
+/// would have opened it, and anything else says why not, in the words of the Scan Code tab's states.
+function scannedCode(text: string): CodeProblem | void {
+  const url = URL.canParse(text) ? new URL(text) : undefined
+  const ours = url && (url.hash.startsWith("#phone=") || url.searchParams.has("let_in") || url.searchParams.has("unlock"))
+  if (url && ours && url.origin !== location.origin) return { icon: "globe", heading: "This code is for another network", text: `It's from ${url.host}. Scan a code from ${app()}.` }
+  if (!url || !url.hash.startsWith("#phone=") || url.pathname !== "/sign-in/") {
+    return { icon: "qr-code", heading: "This isn't a sign-in code", text: "Scan the code under Add a Device, in Settings › Devices, on a device where you're signed in." }
+  }
+  location.replace(text)
+  location.reload()
+}
+
+/// This browser's code, and where it can scan one: a browser signing in beside a camera has both (Show Code, Scan Code).
+const Codes = () =>
+  flow.flow === "signIn" ? <CodeTabs show={<OwnCode {...own()} onAgain={() => void showOwnCode()} />} onScan={scannedCode} /> : <OwnCode {...own()} onAgain={() => void showOwnCode()} />
+
 /// Whether the phone's sheet with this browser's code is open.
 const [sheet, setSheet] = createSignal(false)
 /// A browser signing in shows its own code from the start on a computer, and on a phone once its sheet opens. The
@@ -897,13 +914,13 @@ render(
       onStop={shows().onStop}
       beside={shows().beside}
       done={shows().done}
-      aside={showsCode() && wide() && (signsInByCode() || flow.flow === "deviceInApp") && how() === "passkey" ? <OwnCode {...own()} onAgain={() => void showOwnCode()} /> : undefined}
+      aside={showsCode() && wide() && (signsInByCode() || flow.flow === "deviceInApp") && how() === "passkey" ? <Codes /> : undefined}
       more={!wide() && (signsInByCode() || (flow.flow === "deviceInApp" && how() === "passkey")) ? "Sign in with a QR code" : undefined}
       onMore={() => setSheet(true)}
     >
       <Sheet heading="Sign in with a QR code" open={sheet()} onClose={() => setSheet(false)}>
         <Show when={sheet()}>
-          <OwnCode {...own()} onAgain={() => void showOwnCode()} />
+          <Codes />
         </Show>
       </Sheet>
       {shows().app && <Consent app={shows().app!} />}
