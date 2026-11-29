@@ -858,7 +858,16 @@ defmodule Chrome.Browser do
 
   # Stops a browser: Chrome and its wall, the MCP server, the gate and the DevTools address, and the sockets folder.
   defp stop(b, status) do
-    for port <- [b.wall, b.mcp_port], is_port(port), Port.info(port) != nil, do: sandbox(& &1.stop(port))
+    stopped = for port <- [b.wall, b.mcp_port], is_port(port), Port.info(port) != nil, do: (sandbox(& &1.stop(port)); port)
+
+    # Windows keeps a file open until its program has ended, so a profile folder removed right after is left half there.
+    for port <- stopped do
+      receive do
+        {^port, {:exit_status, _}} -> :ok
+      after
+        5_000 -> :ok
+      end
+    end
 
     for pid <- [b.gate, b.bridge], do: Process.exit(pid, :kill)
     File.rm_rf(b.run)
