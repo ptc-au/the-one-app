@@ -212,16 +212,30 @@ fn unkept(response: &Value) -> bool {
 }
 
 /// Writes a file whole, under a name no other write has, then gives it its name: another ask, or another program
-/// of this client, may be reading it or keeping the same thing.
+/// of this client, may be reading it or keeping the same thing. What's written is on the disk before it has its
+/// name, and the name is on the disk after (`sync_folder`): without that, a system that dies between them (a phone
+/// that's out of memory, a laptop that loses power) can leave the name on a file with nothing in it, as ext4 and f2fs
+/// do.
 pub(crate) fn write(file: &Path, bytes: &[u8]) -> Result<()> {
     let folder = file.parent().context("what's kept is kept in a folder")?;
     fs::create_dir_all(folder)?;
     let mut writing = tempfile::NamedTempFile::new_in(folder)?;
     writing.write_all(bytes)?;
+    writing.as_file().sync_all()?;
     // Named by std's rename, not tempfile's `persist`: on Windows, MoveFileEx alone is refused (Access is denied)
     // where another ask has the file open to read it, and std's rename then replaces it as POSIX's does.
     let written = writing.into_temp_path().keep()?;
     fs::rename(&written, file).inspect_err(|_| drop(fs::remove_file(&written)))?;
+    sync_folder(folder)
+}
+
+/// Puts the names in `folder` on the disk (fsync of the directory, as POSIX's rename needs for the name to last).
+/// Windows keeps a folder's names in its journal and has no call to ask for it.
+pub(crate) fn sync_folder(folder: &Path) -> Result<()> {
+    #[cfg(unix)]
+    fs::File::open(folder)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = folder;
     Ok(())
 }
 

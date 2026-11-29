@@ -331,7 +331,7 @@ async fn ask(
 }
 
 /// The file a client's token is kept in, beside its `network`: it holds the token and nothing else, and only this
-/// module reads or writes it (`token`, `keep_token`, `forget_token`).
+/// module reads or writes it (`token`, `keep_token`, `forget_token`), and `key` when it makes a key anew.
 fn token_file(home: &Path) -> PathBuf {
     home.join("token")
 }
@@ -351,7 +351,7 @@ fn keep_token(home: &Path, token: &str) -> Result<()> {
 }
 
 /// Drops the token kept in `home`, where it was kept: a device that's nobody's, or someone else's, has none.
-fn forget_token(home: &Path) -> Result<()> {
+pub(crate) fn forget_token(home: &Path) -> Result<()> {
     match fs::remove_file(token_file(home)) {
         Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
         _ => Ok(()),

@@ -30,7 +30,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant, SystemTime};
 use std::{env, fs};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use futures_util::future::BoxFuture;
 use iroh::SecretKey;
 use serde_json::{Value, json};
@@ -211,28 +211,47 @@ fn hex(bytes: &[u8]) -> String {
 /// The key kept in `file`, which is made on first use. It's made whole under a name of its own and then given its
 /// name only if nothing has it yet, so of two programs that start at once in a new home, as the app and a command
 /// can, one makes it and the other reads it whole. `tempfile` gives it that name without a hard link where the
-/// system has a rename that won't replace, which a phone needs: Android lets an app make no hard links.
+/// system has a rename that won't replace, which a phone needs: Android lets an app make no hard links. It's on the
+/// disk before it has its name and the name after (`cache::write`), so a system that dies in between leaves no file
+/// with nothing in it. A file that is one anyway, from before that or a disk that failed, holds no key and never
+/// will, so it's made again: the device is a new one. Its token was made for the key it had, which no network takes
+/// with another (`This network doesn't know you`, for good), so a key made anew drops the token kept beside it
+/// (`forget_token`) before it's given its name: nobody's, the device asks to be let in, and the old key's device is
+/// left in the network's list until its token ends.
 pub fn key(file: &Path) -> Result<SecretKey> {
-    let read = || -> Result<SecretKey> {
-        let bytes = fs::read(file)?.try_into().map_err(|_| anyhow!("{} doesn't hold a key", file.display()))?;
-        Ok(SecretKey::from_bytes(&bytes))
+    let read = || -> Result<Option<SecretKey>> {
+        match fs::read(file) {
+            Ok(bytes) => Ok(<[u8; 32]>::try_from(bytes).ok().map(|bytes| SecretKey::from_bytes(&bytes))),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error).with_context(|| format!("couldn't read {}", file.display())),
+        }
     };
-    match read() {
-        Err(error)
-            if error.downcast_ref::<std::io::Error>().is_some_and(|error| error.kind() == ErrorKind::NotFound) => {}
-        read => return read,
+    if let Some(key) = read()? {
+        return Ok(key);
     }
     let folder = file.parent().context("a key is kept in a folder")?;
     fs::create_dir_all(folder)?;
+    // A file that holds no key is taken away first, so the one made after it is given the name with nothing there.
+    match fs::remove_file(file) {
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            return Err(error).with_context(|| format!("couldn't remove {}, which holds no key", file.display()));
+        }
+        _ => {}
+    }
+    auth::forget_token(folder)?;
     let key = SecretKey::generate();
-    let write_key = || -> std::io::Result<()> {
+    let write_key = || -> Result<()> {
         let mut making = tempfile::NamedTempFile::new_in(folder)?;
         making.write_all(&key.to_bytes())?;
-        making.persist_noclobber(file).map(drop).map_err(|error| error.error)
+        making.as_file().sync_all()?;
+        making.persist_noclobber(file).map_err(|error| error.error)?;
+        cache::sync_folder(folder)
     };
     match write_key() {
         Ok(()) => Ok(key),
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => read(),
+        Err(error) if error.downcast_ref::<std::io::Error>().is_some_and(|error| error.kind() == ErrorKind::AlreadyExists) => {
+            read()?.context("another program made a key that holds none")
+        }
         Err(error) => Err(error).with_context(|| format!("couldn't make {}", file.display())),
     }
 }
@@ -464,12 +483,13 @@ impl Client {
         tools: Vec<Arc<dyn DeviceTools>>,
     ) -> Result<Arc<Self>> {
         let home = home.into();
+        // First, as a key made anew drops the token that `NetworkConfig` reads.
+        let key = key(&home.join("key"))?;
         let config = match NetworkConfig::read(&home).context("couldn't read `network`")? {
             Some(config) => Some(config),
             // An app made for one network knows its address.
             None => bundled()?,
         };
-        let key = key(&home.join("key"))?;
         // What a program of this device was on before is kept in its `network`, beside its token: one that's now on
         // another was updated.
         let updated = config.as_ref().and_then(|config| config.build.clone()).filter(|was| was != BUILD);
