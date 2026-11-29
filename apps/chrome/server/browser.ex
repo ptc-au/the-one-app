@@ -383,7 +383,7 @@ defmodule Chrome.Browser do
   def handle_info({port, {:exit_status, status}}, state) do
     case Enum.find(state.browsers, fn {_, b} -> port in [b.wall, b.mcp_port] end) do
       {session, b} ->
-        Logger.info("Chrome #{session} ended with status #{status}")
+        Logger.warning("#{if port == b.wall, do: "Chrome", else: "The MCP server"} of #{session} ended with status #{status}#{if b.frozen, do: " while frozen"}")
         for from <- b.waiters, do: GenServer.reply(from, :ok)
         {:noreply, %{state | browsers: Map.put(state.browsers, session, %{stop(b, status) | waiters: []})}}
 
