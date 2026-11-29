@@ -251,6 +251,44 @@ defmodule Telemetry do
         }
       },
       %{
+        name: "spans",
+        read_only: true,
+        description:
+          "Every span of the last hours whose name starts with `name` (`POST /sign-in/` for the sign-in requests the edge handled), each with its attributes: for an agent that reads what a part said of each request, as a check replays (`apps/sign-in/edge/checks/replay.ts`)",
+        inputs: %{
+          type: "object",
+          properties: %{
+            name: %{type: "string", description: "What each span's name starts with"},
+            hours: %{type: "integer", minimum: 1, maximum: 24, description: "How many hours back to look, up to 24. 1 if left out"}
+          },
+          required: ["name"]
+        },
+        outputs: %{
+          type: "object",
+          properties: %{
+            spans: %{
+              type: "array",
+              description: "By when each started",
+              items: %{
+                type: "object",
+                properties: %{
+                  name: %{type: "string"},
+                  trace: %{type: "string"},
+                  server: %{type: ["string", "null"], description: "The server, or the client it's from"},
+                  start: ms.("When it started"),
+                  took: number.("In milliseconds"),
+                  outcome: %{type: "string", enum: ~w(ok error)},
+                  message: %{type: ["string", "null"]},
+                  attributes: %{type: "object"}
+                },
+                required: ~w(name trace server start took outcome message attributes)
+              }
+            }
+          },
+          required: ["spans"]
+        }
+      },
+      %{
         name: "metric",
         read_only: true,
         description:
@@ -530,6 +568,12 @@ defmodule Telemetry do
       [] -> raise Call.Refused, "No trace #{id} in the last #{inputs["hours"] || 24} hours."
       spans -> %{trace: id, spans: spans}
     end
+  end
+
+  def call("spans", %{"name" => name} = inputs, call) do
+    shown = meanwhile(fn -> shown(call) end)
+    from = System.os_time(:nanosecond) - (inputs["hours"] || 1) * 3_600_000_000_000
+    %{spans: Read.spans(Store.spans(call, from, name), shown(shown))}
   end
 
   def call("metric", inputs, call) do

@@ -85,6 +85,24 @@ defmodule Telemetry.Store do
     end
   end
 
+  @doc """
+  Every span whose name starts with `name`, from the exports of the hours that started after `from`, in nanoseconds
+  since 1970, laid flat. An hour's exports are read whole, a few at a time, keeping only those spans.
+  """
+  def spans(call, from, name) do
+    since = hour(from - @hour)
+
+    names =
+      for {folder, names} <- listed_days(call, from), hour_folder?(folder), folder > since, blob <- names, not rollup?(blob), signal(blob) == "traces",
+          do: blob
+
+    names
+    |> Enum.chunk_every(8)
+    |> Enum.flat_map(fn names ->
+      for {_name, batch} <- decoded(call.own, names), span <- batch["spans"], span["start"] >= from, String.starts_with?(span["name"], name), do: span
+    end)
+  end
+
   # How many bytes of blobs are read and decoded together, before the ones read are let go of, and how many such groups
   # are read at once.
   @group_bytes 1 * 1024 * 1024

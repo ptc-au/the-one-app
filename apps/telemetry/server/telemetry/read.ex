@@ -511,6 +511,22 @@ defmodule Telemetry.Read do
 
   ## Spans
 
+  @doc "Spans by when each started, each with its trace, its start in milliseconds since 1970 and what it says (`trace/3`)."
+  def spans(spans, shown) do
+    for span <- Enum.sort_by(Enum.uniq(spans), & &1["start"]) do
+      %{
+        name: span["name"],
+        trace: span["traceId"],
+        server: from(span) || span["server"],
+        start: ms(span["start"]),
+        took: took(span),
+        outcome: if(failed?(span), do: "error", else: "ok"),
+        message: span["status"]["message"],
+        attributes: Map.delete(span["attributes"], if(shown.(span["attributes"]["one.for"]), do: nil, else: "one.for"))
+      }
+    end
+  end
+
   defp failed?(span), do: span["status"]["code"] == "error"
   defp refused?(span), do: span["attributes"]["one.outcome"] == "refused"
   defp took(span), do: Float.round((span["end"] - span["start"]) / 1_000_000, 3)
