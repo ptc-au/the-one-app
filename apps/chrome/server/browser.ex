@@ -342,7 +342,8 @@ defmodule Chrome.Browser do
   defp self_tested(%{chrome: chrome} = ready) do
     if platform() == :windows do
       file = Path.join(OneCore.Service.folder(self()), "self-test")
-      version = String.trim(Command.run([chrome, "--version"], 30).stdout)
+      # Windows' Chrome prints its crash handler's complaint (with the time) beside its version.
+      version = List.first(Regex.run(~r/Google Chrome [\d.]+/, Command.run([chrome, "--version"], 30).stdout) || ["Google Chrome"])
 
       why =
         case File.read(file) do
@@ -354,7 +355,10 @@ defmodule Chrome.Browser do
     end
   end
 
+  # What an earlier test left is removed first: Chrome still holds its files when its wall has just stopped it.
   defp started_once(ready, version, file) do
+    File.rm_rf(folder(self(), "self-test"))
+
     why =
       try do
         stop(start("self-test", nil, nil, ready, nil), nil)
