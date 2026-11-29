@@ -516,7 +516,7 @@ defmodule Chrome do
   @impl true
   def hook("computer-use.screens", _about, call) do
     screens =
-      for %{session: session, state: "running", description: description, machine: machine} <- walled(call) do
+      for %{session: session, state: "running", description: description, machine: machine, last_used: used} <- walled(call) do
         record = record(call, session)
         done = on_machine(call, record, :cdp, [wall_key(call, session), @screen, ["size", "{}"]])
         size = if done["exit"] == 0, do: JSON.decode!(done["stdout"]), else: %{"width" => 1280, "height" => 800}
@@ -526,6 +526,7 @@ defmodule Chrome do
           "description" => "#{description}, a Chrome on #{machine}",
           "width" => size["width"],
           "height" => size["height"],
+          "used" => %{"at" => used},
           "tool" => "screen",
           "inputs" => %{"session" => session}
         }

@@ -86,7 +86,7 @@ defmodule ComputerUse do
         name: "screens",
         kind: :collect,
         description:
-          "The screens the caller may use. It's about nothing. An app with screens answers `%{\"screens\" => list, \"failed\" => failed}`: its list of them, and why each of its machines that couldn't list its own couldn't, by the machine's name (`failed` is `%{}` where none). Each screen is a map of its `name`, what it is (`description`, a few words), its `width` and `height` in pixels, and how it's acted on: the app's `tool` and the `inputs` that name the screen to it. That tool is then called as the caller, with those inputs and an `action`: `screenshot` (answered with a PNG as `{:blob, \"image/png\", data}`), `click` (x, y, button: left, right or middle), `double_click` (x, y), `move` (x, y), `drag` (path: a list of {x, y}), `scroll` (x, y, direction: up, down, left or right, amount: steps), `type` (text) or `key` (keys, as xdotool names them: ctrl+l, Return; space between presses one after another). It answers anything but a screenshot as `%{done: ...}`, what it did in a few words. A screen that a person's app can show as live video over WebRTC takes `stream` too: with no `offer`, it answers the ICE servers to connect with (WebRTC's `ice_servers`); with the app's whole SDP `offer`, `%{\"answer\" => sdp}`."
+          "The screens the caller may use. It's about nothing. An app with screens answers `%{\"screens\" => list, \"failed\" => failed}`: its list of them, and why each of its machines that couldn't list its own couldn't, by the machine's name (`failed` is `%{}` where none). Each screen is a map of its `name`, what it is (`description`, a few words), its `width` and `height` in pixels, `used` if the app itself knows when it was used (a map of `at`, in ms since 1970, which counts where the app's own tools used it), and how it's acted on: the app's `tool` and the `inputs` that name the screen to it. That tool is then called as the caller, with those inputs and an `action`: `screenshot` (answered with a PNG as `{:blob, \"image/png\", data}`), `click` (x, y, button: left, right or middle), `double_click` (x, y), `move` (x, y), `drag` (path: a list of {x, y}), `scroll` (x, y, direction: up, down, left or right, amount: steps), `type` (text) or `key` (keys, as xdotool names them: ctrl+l, Return; space between presses one after another). It answers anything but a screenshot as `%{done: ...}`, what it did in a few words. A screen that a person's app can show as live video over WebRTC takes `stream` too: with no `offer`, it answers the ICE servers to connect with (WebRTC's `ice_servers`); with the app's whole SDP `offer`, `%{\"answer\" => sdp}`."
       }
     ]
   end
@@ -317,7 +317,7 @@ defmodule ComputerUse do
     used = used(call, screens)
 
     %{
-      "screens" => for(s <- screens, do: Map.merge(Map.take(s, ~w(name description width height app)), %{"used" => used[key(call, s)]})),
+      "screens" => for(s <- screens, do: Map.merge(Map.take(s, ~w(name description width height app)), %{"used" => latest(used[key(call, s)], s["used"])})),
       "failed" => failed
     }
   end
@@ -395,6 +395,11 @@ defmodule ComputerUse do
 
   # What a person's screen was last used for is theirs, so it's kept by whom it's for and the screen.
   defp key(call, s), do: "used/" <> Base.url_encode64(:crypto.hash(:sha256, "#{call.subject} #{s["app"]} #{s["name"]}"), padding: false)
+
+  # The later of a screen's use noted here and the use its app says (a browser is used by its own tools too).
+  defp latest(noted, nil), do: noted
+  defp latest(nil, said), do: said
+  defp latest(noted, said), do: Enum.max_by([noted, said], & &1["at"])
 
   defp used(_call, []), do: %{}
 
