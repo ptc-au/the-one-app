@@ -59,7 +59,8 @@ give a copy that answers what's no longer the database (`STALE`); only clocks no
 transfer, cut short and asked again: `elixir apps/permissions/server/checks/transfer.exs`, a few seconds, over the
 explorer's bucket and its SQLite stand-in for an app's database (`Explore.Database`). A backup made while
 Recently Deleted purges, then restored: `elixir apps/backups/server/checks/restore.exs`, about 4 minutes, with at
-most 3 switches between its two requests (`switches`). A scenario is requests that run at
+most 3 switches between its two requests (`switches`). Two servers making one scheduled call at once, as one that
+took a database's lease does: `elixir apps/sign-in/server/checks/notify.exs`. A scenario is requests that run at
 once, what the world may do (`crashes`, `loses`, a `clock` request), and a rule that must hold after every order
 (`tooling/explore/explore.ts` says how). The world keeps only the promises in its `checks/promises.ts` or `promises.exs`: one you add needs
 the link to the doc that makes it.

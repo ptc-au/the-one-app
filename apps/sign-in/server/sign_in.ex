@@ -812,12 +812,19 @@ defmodule SignIn do
 
   # Whoever owns the network is told of a device when it shows its first code, which the edge says it's waiting with
   # (its newest code is the one it shows: it asks for another each time its code ends, so each is told once while it's
-  # there). What's kept is who's waiting now, so one that's let in or stopped and waits again is told of again.
+  # there). What's kept is who's waiting now, so one that's let in or stopped and waits again is told of again. It's
+  # kept before anyone is told, only if nobody changed it since it was read: a server that took Sign-in's database
+  # from one it couldn't reach makes this call again while the first may still be making it, and the one that keeps
+  # it first tells them.
   def call("notify", _inputs, %Call{subject: "network"} = call) do
     waiting = waiting_devices()
 
-    told = with {:ok, told, _tag} <- Artifact.read(call.own, "told/devices"), do: JSON.decode!(told), else: (:absent -> [])
-    new = Enum.reject(waiting, &(&1["device"] in told))
+    {told, tag} =
+      with {:ok, told, tag} <- Artifact.read(call.own, "told/devices"), do: {JSON.decode!(told), tag}, else: (:absent -> {[], nil})
+
+    kept = JSON.encode!(Enum.map(waiting, & &1["device"]))
+    kept = if tag, do: Artifact.replace(call.own, "told/devices", kept, tag), else: Artifact.write(call.own, "told/devices", kept)
+    new = if kept == :ok, do: Enum.reject(waiting, &(&1["device"] in told)), else: []
 
     if new != [] do
       names = Enum.map(new, & &1["name"])
@@ -828,7 +835,6 @@ defmodule SignIn do
           do: Call.tool(call, "notifications", "send", %{"title" => "#{title} #{are} waiting to be let in", "text" => "Open Devices and let #{if length(names) == 1, do: "it", else: "them"} in.", "to" => to, "section" => "devices", "critical" => true})
     end
 
-    Artifact.update(call.own, "told/devices", fn _was -> JSON.encode!(Enum.map(waiting, & &1["device"])) end)
     %{waiting: Enum.map(waiting, & &1["name"]), told: Enum.map(new, & &1["name"])}
   end
 
