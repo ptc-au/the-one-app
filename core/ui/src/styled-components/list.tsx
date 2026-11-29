@@ -1,5 +1,5 @@
 // A list and its rows: written once on the drawing primitives, the same on every host.
-import { children, createContext, createEffect, createSignal, For, Show, useContext } from "solid-js"
+import { children, createContext, createEffect, createMemo, createSignal, For, Show, useContext } from "solid-js"
 import type { JSX } from "@solidjs/web"
 import { Pressable, Text, textOf, View, VirtualizedList } from "#primitives"
 import { direction, reducedMotion, touch } from "#bridge"
@@ -124,8 +124,9 @@ const settle = duration(tokens.motion.settle)
  * there, or going (closing up), and the height it's held at while it does. */
 type Slot<X> = {
   value: () => X
-  setValue: (value: X) => void
   key: unknown
+  /** Which of the items with its key it is, by their order, where two have the same. */
+  nth: number
   state: () => State
   setState: (state: State) => void
   to: () => number | undefined
@@ -134,11 +135,29 @@ type Slot<X> = {
 }
 type State = "coming" | "there" | "going"
 
-const slot = <X,>(value: X, key: unknown, state: State, to?: number): Slot<X> => {
+// What a slot shows is read from the list's items as they are now, by its key, in the same pass as everything else that
+// reads them, so a change made inside an action (an optimistic one) shows in its row at once. Written into a signal by
+// the effect, it was held until the action ended, as Solid 2 holds what an effect writes there. One taken out shows the
+// item it last had.
+const slot = <X,>(items: () => Map<unknown, X[]>, value: X, key: unknown, nth: number, state: State, to?: number): Slot<X> => {
   const [now, setState] = createSignal(state)
   const [held, setTo] = createSignal(to)
-  const [shown, setShown] = createSignal({ value })
-  return { value: () => shown().value, setValue: (value) => void setShown({ value }), key, state: now, setState, to: held, setTo }
+  let last = value
+  const shown = () => {
+    const all = items().get(key)
+    return all && nth < all.length ? (last = all[nth]) : last
+  }
+  return { value: shown, key, nth, state: now, setState, to: held, setTo }
+}
+
+/** Each of `keys` with which of that key it is, by their order: 0 for the first, 1 for a second with the same key. */
+const counted = (keys: readonly unknown[]) => {
+  const seen = new Map<unknown, number>()
+  return keys.map((key) => {
+    const nth = seen.get(key) ?? 0
+    seen.set(key, nth + 1)
+    return nth
+  })
 }
 
 /** The rows of `values`, each by its `key`, as they come and go: a row added to a list that has some opens up where it
@@ -147,35 +166,44 @@ const slot = <X,>(value: X, key: unknown, state: State, to?: number): Slot<X> =>
  * Whoever asked for less motion sees a new row fade in, and one taken out just go. */
 function createSlots<X>(values: () => readonly X[], key: (value: X) => unknown) {
   const [slots, setSlots] = createSignal<Slot<X>[]>([])
+  const items = createMemo(() => {
+    const all = new Map<unknown, X[]>()
+    for (const value of values()) {
+      const one = key(value)
+      all.set(one, [...(all.get(one) ?? []), value])
+    }
+    return all
+  })
   createEffect(
     () => [...values()],
     (next) => {
       const before = slots().filter((one) => one.state() !== "going")
       const keys = next.map(key)
-      const kept = new Set(keys)
-      const gone = before.filter((one) => !kept.has(one.key))
-      const had = new Set(before.map((one) => one.key))
-      const come = keys.filter((one) => !had.has(one))
+      const nths = counted(keys)
+      const was = new Map<unknown, Slot<X>[]>()
+      for (const one of before) was.set(one.key, [...(was.get(one.key) ?? []), one])
+      const reused = (at: number) => was.get(keys[at])?.[nths[at]]
+      const stays = new Set(keys.map((_, at) => reused(at)).filter((one) => one !== undefined))
+      const gone = before.filter((one) => !stays.has(one))
+      const come = keys.filter((_, at) => !reused(at))
       // First filled, or some gone and some come (a row changed, another list's rows): a plain swap.
       const plain = !before.length || (gone.length > 0 && come.length > 0)
       const still = reducedMotion()
-      const was = new Map(before.map((one) => [one.key, one]))
-      const made: Slot<X>[] = next.map((value, at) => {
-        const kept = was.get(keys[at])
-        if (!kept) return slot(value, keys[at], plain ? "there" : "coming", plain || still ? undefined : 0)
-        kept.setValue(value)
-        return kept
-      })
+      const made: Slot<X>[] = next.map((value, at) => reused(at) ?? slot(items, value, keys[at], nths[at], plain ? "there" : "coming", plain || still ? undefined : 0))
       if (!plain && !still)
         for (const one of gone) {
-          const after = before.slice(before.indexOf(one) + 1).find((other) => kept.has(other.key))
-          const at = after ? made.findIndex((other) => other.key === after.key) : made.length
+          const after = before.slice(before.indexOf(one) + 1).find((other) => stays.has(other))
+          const at = after ? made.indexOf(after) : made.length
           one.setState("going")
           one.setTo(one.height)
           made.splice(at, 0, one)
           requestAnimationFrame(() => requestAnimationFrame(() => one.setTo(0)))
           setTimeout(() => setSlots((now) => now.filter((other) => other !== one)), settle)
         }
+      // The same rows in the same order, as an item changed: nothing to write, which a row reads, so the change shows in it
+      // as the rest of the page shows it, not held with what the effect writes.
+      const now = slots()
+      if (made.length === now.length && made.every((one, at) => one === now[at])) return
       setSlots(made)
     },
   )

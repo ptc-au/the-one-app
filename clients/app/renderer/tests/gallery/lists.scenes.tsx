@@ -1,4 +1,4 @@
-import { createSignal } from "solid-js"
+import { action, createOptimistic, createProjection, createSignal, refresh, until } from "solid-js"
 import { Badge, Button, Checkbox, createListbox, Icon, List, Menu, Metadata, ReorderList, Row, type Scenes, Search, Section, styles, Text, tokens, View } from "ui"
 
 const look = styles({
@@ -24,6 +24,36 @@ const Results = () => {
         ))}
       </List>
       <Text>{`Opened: ${opened()}`}</Text>
+    </View>
+  )
+}
+
+/// Rows ticked by an action that writes, then asks again for the list, as Claims' Draft ticks its receipts: each row's
+/// tick shows at once, as the count above them does, while the list it asked for again is still coming.
+const Ticked = () => {
+  const names = ["Apples", "Bread", "Cheese"]
+  let kept: string[] = []
+  let slow = false
+  const later = (ms: number) => new Promise((done) => setTimeout(done, ms))
+  const list = createProjection(() => later(slow ? 3000 : 0).then(() => ({ rows: names.map((name) => ({ name, ticked: kept.includes(name) })) })))
+  const [ticks, setTicks] = createOptimistic<Record<string, boolean>>({})
+  const rows = () => list.rows.map((row) => (row.name in ticks() ? { ...row, ticked: ticks()[row.name] } : row))
+  const tickAll = action(function* () {
+    setTicks(Object.fromEntries(names.map((name) => [name, true])))
+    kept = [...names]
+    slow = true
+    refresh(list)
+    yield until(() => list.rows.every((row) => row.ticked))
+  })
+  return (
+    <View style={look.column}>
+      <Button variant="outline" onPress={() => void tickAll()}>
+        Tick All
+      </Button>
+      <Text>{`${rows().filter((row) => row.ticked).length} ticked`}</Text>
+      <List each={rows()} keyed={(row) => row.name}>
+        {(row) => <Row heading={row().name} text={row().ticked ? "On the list" : "Not on it"} control={<Checkbox aria-label={row().name} value={row().ticked} />} />}
+      </List>
     </View>
   )
 }
@@ -238,6 +268,19 @@ export default {
   },
   "Lists/Rows coming and going": () => <Rows />,
   "Lists/A row added": { render: () => <Rows />, taps: ["Add Row"] },
+  "Lists/Ticked by an action": {
+    size: [750, 475],
+    render: () => <Ticked />,
+    checks: {
+      // A row held what it had until the action ended, while the count above it showed the tick (Claims' Tick all, 29 Nov).
+      "A tick shows in its row at once": [
+        { role: "button", name: "Tick All" },
+        { expect: { text: "3 ticked" }, within: 500 },
+        { expect: { text: "On the list" }, within: 500 },
+        { expect: { states: { of: { role: "checkbox", name: "Cheese" }, is: { checked: true } } }, within: 500 },
+      ],
+    },
+  },
   "Lists/A long list": () => (
     <List each={Array.from({ length: 10000 }, (_, at) => `Note ${at + 1}`)}>{(note) => <Row heading={note()} text="19 Nov" />}</List>
   ),
