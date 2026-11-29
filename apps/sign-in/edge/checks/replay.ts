@@ -4,9 +4,10 @@
 //   bun apps/sign-in/edge/checks/replay.ts [hours, 1 if left out, up to 24]
 //
 // with `one` signed in to the network. It reads the spans with Telemetry's `spans` tool, then says:
-// - for each request that changed rows, whether the checks ran a request that said the same statements, in the same
-//   order, changing rows where it did: one they never ran is a path no scenario covers, or code the checks' world
-//   doesn't run alike. Only statements on tables the checks change are compared: the rest (what a Worker reads as it
+// - for each request, whether the checks ran a request that said the same statements, in the same order, changing rows
+//   where it did: one they never ran is a path no scenario covers, or code the checks' world doesn't run alike. One
+//   that only reads matters only beside one that changes what it reads, but it's covered the same way, so a pair of
+//   them can be. Only statements on tables the checks change are compared: the rest (what a Worker reads as it
 //   starts, the network's settings) no order of requests changes;
 // - for each two requests that ran at once and changed a table both used, whether the checks ran those two in the
 //   order D1 ran their statements on it: one they never ran is an order no rule was checked in.
@@ -69,10 +70,7 @@ for (const request of live) {
   const route = byRoute.get(request.name) ?? { requests: 0, read: 0, covered: 0, missed: new Map() };
   byRoute.set(request.name, route);
   route.requests++;
-  if (!request.statements.some((s) => s.changed)) {
-    route.read++;
-    continue;
-  }
+  if (!request.statements.some((s) => s.changed)) route.read++;
   const said = shape(request.statements);
   if (ran.shapes.has(said)) route.covered++;
   else route.missed.set(said, (route.missed.get(said) ?? 0) + 1);
@@ -111,8 +109,7 @@ for (const [i, a] of live.entries())
 
 console.log(`${live.length} sign-in requests used tables the checks change (${[...ran.changed].join(", ")}) in the last ${hours} hour(s); the checks ran ${ran.shapes.size} kinds of request.`);
 for (const [name, route] of [...byRoute].sort((x, y) => y[1].requests - x[1].requests)) {
-  const changed = route.requests - route.read;
-  console.log(`${route.covered === changed ? "ok    " : "MISSED"} ${name}: ${route.requests} requests, ${route.read} only read; of the ${changed} that changed rows, ${route.covered} like one the checks ran`);
+  console.log(`${route.covered === route.requests ? "ok    " : "MISSED"} ${name}: ${route.requests} requests (${route.read} only read), ${route.covered} like one the checks ran`);
   for (const [said, count] of route.missed) console.log(`  ${count}× ${said.split("\n").map((sql) => label(sql)).join(", ")}`);
 }
 const missed = pairs.filter((p) => !p.covered);

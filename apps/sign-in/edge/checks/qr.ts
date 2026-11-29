@@ -12,7 +12,7 @@ import type { Run, Scenario } from "../../../../tooling/explore/explore.ts";
 const env: Record<string, unknown> = {
   NETWORK: { owners: async () => ["users/alice"], verifiedKey: async (_url: string, _headers: unknown, body: string) => new URLSearchParams(body).get("client_id"), servers: async () => [] },
   OWN: { write: async () => true, update: async (_: string, change: (was: string | null) => string) => change(null), remove: async () => {} },
-  RELAY: { notify: async () => {}, presence: async () => ({}) },
+  RELAY: { notify: async () => {}, presence: async () => ({ [Symbol.dispose]: () => {} }) },
 };
 Bun.plugin({
   name: "cloudflare:workers",
@@ -26,6 +26,10 @@ const ORIGIN = "https://net.example";
 const SECRET = "x".repeat(32);
 const DEVICE_CODE = "only-the-browser-knows";
 const MIGRATIONS = join(import.meta.dir, "..", "migrations");
+
+/** Where the sign-in page's requests come from, and what it sends Better Auth (`post`). */
+const ADDRESS = "203.0.113.7";
+const POSTED = ["/browser/token", "/one-time-token/sign-in", "/device/approve"] as const;
 
 type World = { auth: any; db: ReturnType<typeof d1>; token?: string; link?: string; cookie?: string };
 
@@ -41,6 +45,8 @@ function network(contended: string[], seed: (w: World) => Promise<void> = async 
       await adapter.create({ model: "user", data: { id: `u-${name}`, name, email: `${name}@x`, emailVerified: true, createdAt: now, updatedAt: now }, forceAllowId: true });
       await adapter.create({ model: "device", data: { id: `d-${name}`, userId: `u-${name}`, kind: "app", name: `${name}'s phone`, createdAt: now }, forceAllowId: true });
     }
+    // The sign-in page asked each of these an hour ago, as Better Auth's rate limiter counts it (`post`).
+    for (const path of POSTED) await adapter.create({ model: "rateLimit", data: { key: `${ADDRESS}|${path}`, count: 1, lastRequest: now.getTime() - 60 * 60_000 } });
     const world: World = { auth, db };
     await seed(world);
     return world;
@@ -57,11 +63,23 @@ const browserCode = (w: World, extra: Record<string, unknown> = {}) =>
     }),
   );
 
+/**
+ * What the sign-in page sends to Better Auth (`/sign-in/auth/…`), as a request from one address, as Cloudflare says it
+ * (`cf-connecting-ip`): so its rate limiter counts it in the database, as it does live. An error is `{ error }`.
+ */
+async function post(w: World, path: (typeof POSTED)[number], body: unknown, headers: Record<string, string> = {}) {
+  const answer: Response = await w.auth.handler(
+    new Request(`${ORIGIN}/sign-in/auth${path}`, { method: "POST", headers: { "content-type": "application/json", origin: ORIGIN, "cf-connecting-ip": ADDRESS, ...headers }, body: JSON.stringify(body) }),
+  );
+  const json = await answer.json().catch(() => null);
+  return { answer, json: answer.ok ? json : { error: json?.message ?? answer.status } };
+}
+
 /** The browser's poll: what it's told, and the session token its cookie carries, if it was given one. */
 async function poll(w: World) {
-  const { headers, response } = await w.auth.api.browserToken({ body: { device_code: DEVICE_CODE }, returnHeaders: true });
-  const token = /one\.session_token=([^.;]+)/.exec(headers.get("set-cookie") ?? "")?.[1];
-  return { ...response, token: token ? decodeURIComponent(token) : undefined };
+  const { answer, json } = await post(w, "/browser/token", { device_code: DEVICE_CODE });
+  const token = /one\.session_token=([^.;]+)/.exec(answer.headers.get("set-cookie") ?? "")?.[1];
+  return { ...json, token: token ? decodeURIComponent(token) : undefined };
 }
 
 const query = (r: Run, sql: string) => (r.world as World).db.query(sql);
@@ -126,9 +144,13 @@ export const scenarios: Scenario<World>[] = [
         return { approve: await ask(w, { ask: "approve", who: "alice", code: "ABCD-2345", device: "d-alice" }) };
       },
       mallory: (w) => ask(w, { ask: "scanned", who: "mallory", code: "ABCD-2345", device: "d-mallory" }),
+      // Alice's Sign In & Security asks what's waiting for her to answer, as it does every few seconds.
+      waiting: (w) => ask(w, { ask: "waiting", who: "alice" }),
     },
     after: async (w, results) => void (results.browser = await poll(w)),
     always: (r) => {
+      // Alice's scan is refused where Mallory's came first.
+      if (r.results.waiting?.mine?.length && r.results.alice?.scanned) return "Alice was asked to answer a code Mallory scanned";
       const approved = !!r.results.alice?.approve?.approved;
       for (const s of query(r, "select * from session")) if (!approved || s.userId !== "u-alice") return `the browser was signed in as ${s.userId}, though ${approved ? "Alice" : "nobody"} let it in`;
       return null;
@@ -197,8 +219,8 @@ export const scenarios: Scenario<World>[] = [
       w.token = link.split("#phone=")[1];
     }),
     requests: {
-      one: (w) => w.auth.api.oneTimeTokenSignIn({ body: { token: w.token } }).catch((e: Error) => ({ error: e.message })),
-      two: (w) => w.auth.api.oneTimeTokenSignIn({ body: { token: w.token } }).catch((e: Error) => ({ error: e.message })),
+      one: async (w) => (await post(w, "/one-time-token/sign-in", { token: w.token })).json,
+      two: async (w) => (await post(w, "/one-time-token/sign-in", { token: w.token })).json,
     },
     always: (r) => {
       const made = query(r, "select * from session");
@@ -279,10 +301,7 @@ export const scenarios: Scenario<World>[] = [
       await signedIn(w);
     }),
     requests: {
-      approve: (w) =>
-        w.auth.api
-          .deviceApprove({ body: { userCode: "ABCD2345" }, headers: new Headers({ cookie: w.cookie!, origin: ORIGIN }) })
-          .catch((e: Error) => ({ error: e.message })),
+      approve: async (w) => (await post(w, "/device/approve", { userCode: "ABCD2345" }, { cookie: w.cookie! })).json,
       browser: poll,
     },
     after: async (w, results) => void (results.again = await poll(w)),
@@ -309,15 +328,40 @@ export const scenarios: Scenario<World>[] = [
     always: (r) => (query(r, "select * from passkey").length ? null : "Alice was left with no passkey"),
   },
   {
+    // Alice removes one of her two passkeys while Sign In & Security lists them, which reads her devices, browsers and
+    // passkeys at once, in any order.
+    name: "a passkey removed while Sign In & Security lists them",
+    world: network(["passkey", "device", "session"], async (w) => {
+      const { adapter } = await w.auth.$context;
+      for (const id of ["one", "two"])
+        await adapter.create({ model: "passkey", forceAllowId: true, data: { id, userId: "u-alice", credentialID: `credential-${id}`, publicKey: "-", counter: 0, deviceType: "multiDevice", backedUp: true, createdAt: new Date() } });
+    }),
+    requests: {
+      remove: (w) => ask(w, { ask: "remove_passkey", who: "alice", passkey: "two" }),
+      devices: (w) => ask(w, { ask: "devices", who: "alice" }),
+    },
+    always: (r) => {
+      const listed = r.results.devices?.passkeys?.map((p: { id: string }) => p.id) ?? [];
+      const removed = r.trace.indexOf("remove delete passkey");
+      const read = r.trace.indexOf("devices select passkey");
+      if (!listed.includes("one")) return `Sign In & Security listed ${JSON.stringify(r.results.devices)}`;
+      return removed >= 0 && removed < read && listed.includes("two") ? "a passkey was listed after it was removed" : null;
+    },
+  },
+  {
     // Alice lets a browser in from her phone while she removes that phone from another device.
     name: "a device removed while it lets a browser in",
     world: network(["deviceCode", "session", "device"], (w) => browserCode(w, { userId: "u-alice", letInBy: "d-alice" })),
     requests: {
       approve: (w) => ask(w, { ask: "approve", who: "alice", code: "ABCD-2345", device: "d-alice" }),
       remove: (w) => ask(w, { ask: "remove_device", who: "alice", device: "d-alice" }),
+      // A server asks whose the phone is, as each does of a device that calls it.
+      whose: (w) => ask(w, { ask: "whose", device: "d-alice" }),
     },
     after: async (w, results) => void (results.browser = await poll(w)),
     always: (r) => {
+      const whose = r.results.whose;
+      if (whose?.who !== undefined && whose.who !== "users/alice") return `the phone was said to be ${JSON.stringify(whose)}`;
       const made = query(r, "select * from session");
       if (made.length > 1) return `one approval made ${made.length} sessions`;
       if (made.some((s) => s.userId !== "u-alice")) return "the browser was signed in as someone else";

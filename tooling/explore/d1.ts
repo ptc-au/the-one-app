@@ -7,7 +7,7 @@
 import { Database } from "bun:sqlite";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { actor, step } from "./explore.ts";
+import { actor, alive, step } from "./explore.ts";
 
 const table = (sql: string) => /\b(?:from|into|update)\s+"?(\w+)"?/i.exec(sql)?.[1] ?? "?";
 const verb = (sql: string) => sql.trim().split(/\s+/)[0].toLowerCase();
@@ -28,6 +28,7 @@ export function d1(migrations: string, contended: Iterable<string>) {
   const log: { who: string; sql: string; changes: number }[] = [];
   const value = (v: unknown) => (v instanceof Date ? v.toISOString() : typeof v === "boolean" ? Number(v) : v);
   const execute = (sql: string, params: unknown[]) => {
+    alive(label(sql));
     const query = sqlite.query(sql);
     const results = query.all(...(params.map(value) as never[])) as Record<string, unknown>[];
     const changes = verb(sql) === "select" ? 0 : (sqlite.query("select changes() as n").get() as { n: number }).n;

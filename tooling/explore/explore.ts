@@ -19,11 +19,23 @@ export class Cut extends Error {}
 type Waiting = { who: string; label: string; go: () => void; cut: () => void };
 let waiting: Waiting[] = [];
 let exploring = false;
+/**
+ * The requests cut short in this run, by where. One stays cut whatever its code does with the error, as a Worker that
+ * stopped runs nothing more: a library that answers an error as a 500, as Better Auth's handler does, takes no step after.
+ */
+let cut: Record<string, string> = {};
+
+/** Throws `Cut` in a request the world cut short: what it would do next, with no step, it never does. */
+export function alive(label: string) {
+  const who = actor.getStore();
+  if (who && who in cut) throw new Cut(label);
+}
 
 /** A point where the world may run another request's step first, or cut this request short. */
 export function step(label: string): Promise<void> {
   const who = actor.getStore();
   if (!exploring || !who) return Promise.resolve();
+  if (who in cut) return Promise.reject(new Cut(label));
   return new Promise((go, fail) => waiting.push({ who, label, go: () => go(), cut: () => fail(new Cut(label)) }));
 }
 
@@ -92,13 +104,13 @@ async function run<W>(scenario: Scenario<W>, prefix: number[]): Promise<Run & { 
   const world = await scenario.world();
   exploring = true;
   const results: Record<string, any> = {};
-  const cut: Record<string, string> = {};
+  cut = {};
   const all = Promise.all(
     Object.entries(scenario.requests).map(([name, request]) =>
       actor.run(name, () =>
         request(world).then(
-          (answer) => (results[name] = answer),
-          (error) => (error instanceof Cut ? (cut[name] = error.message) : (results[name] = { threw: String(error?.stack ?? error) })),
+          (answer) => void (name in cut || (results[name] = answer)),
+          (error) => void (name in cut || (results[name] = { threw: String(error?.stack ?? error) })),
         ),
       ),
     ),
@@ -118,6 +130,7 @@ async function run<W>(scenario: Scenario<W>, prefix: number[]): Promise<Run & { 
     if (pick >= n) {
       crashes--;
       trace.push(`${next.who} cut at ${next.label}`);
+      cut[next.who] = next.label;
       next.cut();
     } else {
       trace.push(`${next.who} ${next.label}`);
