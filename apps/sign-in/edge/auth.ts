@@ -11,14 +11,13 @@ import { env, waitUntil } from "cloudflare:workers";
 import { betterAuth, getCurrentAdapter } from "better-auth";
 import { APIError, createAuthEndpoint, createAuthMiddleware, getAuthoritativeSessionFromCtx, getOAuthState, getSessionFromCtx } from "better-auth/api";
 import { setSessionCookie } from "better-auth/cookies";
-import { jwt, oneTimeToken, testUtils } from "better-auth/plugins";
+import { jwt, testUtils } from "better-auth/plugins";
 import { cimd } from "@better-auth/cimd";
 import { mcp } from "@better-auth/mcp";
 import { DEVICE_CODE_GRANT_TYPE, getIssuer, oauthDeviceAuthorization, verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import { passkey } from "@better-auth/passkey";
 import { bytesToHex, randomBytes } from "@noble/hashes/utils.js";
 import Bowser from "bowser";
-import { serializeSignedCookie } from "better-call";
 import * as z from "zod";
 import { keepGoogle, keepNetwork, MOST, removeAll, setOwn } from "./pictures.ts";
 import type { BetterAuthOptions, BetterAuthPlugin, DBAdapter, GenericEndpointContext, User as AuthUser } from "better-auth";
@@ -101,8 +100,16 @@ interface DeviceCode {
   name: string;
   /** What `Device` says of the command. */
   command?: string | null;
-  /** `server` for a server's key, which its approval puts on the network's list, rather than making it a device. */
+  /**
+   * `server` for a server's key, which its approval puts on the network's list, rather than making it a device;
+   * `browser` for a browser's sign-in page, which is signed in as whoever lets it in (`/browser/token`).
+   */
   scope?: string | null;
+  /** Roughly where it asked from, as Cloudflare places its address: "Brisbane, Queensland". */
+  where?: string | null;
+  /** The device that scanned its code, by the name its person knows it by, and by its id (`scanned`). */
+  scannedBy?: string | null;
+  letInBy?: string | null;
 }
 
 /**
@@ -141,8 +148,12 @@ export const BELIEVED = 60;
  * its end on each day it's used, and one not used for this long ends and leaves the list of devices.
  */
 const UNUSED = 30 * 24 * 60 * 60;
-/** How long the code a browser shows for a phone to scan lasts, in minutes. */
+/** How long the code a signed-in device shows for another to scan lasts, in minutes. */
 const PHONE_CODE = 2;
+/** How long a new device's code lasts, as Better Auth's device authorization has it, in milliseconds. */
+const DEVICE_CODE_LASTS = 30 * 60 * 1000;
+/** A browser's sign-in page asks for a code as `browser-<32 hex>`, a name nobody's key has. */
+const BROWSER_CLIENT = /^browser-[0-9a-f]{32}$/;
 /** How long an invitation lasts, in milliseconds. */
 const INVITED_FOR = 7 * 24 * 60 * 60 * 1000;
 /**
@@ -162,6 +173,12 @@ const sha256 = async (text: string) => bytesToHex(new Uint8Array(await crypto.su
 function browser(agent?: string | null) {
   const { browser, os } = Bowser.parse(agent || " ");
   return [browser.name, os.name].filter(Boolean).join(" on ") || "A browser";
+}
+
+/** Roughly where a request came from, as Cloudflare places its address: "Brisbane, Queensland", or its country. */
+function whereFrom(request: Request | undefined) {
+  const cf = (request as { cf?: { city?: string; region?: string; country?: string } } | undefined)?.cf;
+  return [cf?.city, cf?.region].filter(Boolean).join(", ") || cf?.country || null;
 }
 
 /** A user as relation tuples name them. Their name here is the part after `users/`. */
@@ -371,7 +388,7 @@ async function usedJustNow(ctx: { body?: { credential?: unknown } } & Parameters
  */
 async function signedInJustNow(ctx: Parameters<typeof getAuthoritativeSessionFromCtx>[0]) {
   const session = await getAuthoritativeSessionFromCtx(ctx);
-  // A phone signed in by a code (`PHONE_CODE`) used neither, so what it was given isn't an approval.
+  // A browser signed in by a code (`PHONE_CODE`, `/browser/token`) used neither, so what it was given isn't an approval.
   const made = session as { session: { codeFrom?: string | null } } | null;
   if (!session || made!.session.codeFrom || Date.now() - new Date(session.session.createdAt).getTime() >= FRESH * 1000)
     throw new APIError("FORBIDDEN", { message: "Sign in again to approve this." });
@@ -412,15 +429,23 @@ const devices = () => ({
       },
     },
     invite: { fields: { userId: { type: "string", required: false, references: { model: "user", field: "id" } }, email: { type: "string", required: false }, expiresAt: { type: "date" }, device: { type: "string", required: false }, credential: { type: "string", required: false } } },
-    // What a device that asked to be let in calls itself, which its person is shown with its code, and the command that
-    // ran it if a terminal did.
-    deviceCode: { fields: { name: { type: "string", required: false }, command: { type: "string", required: false } } },
+    // What a device that asked to be let in calls itself, which its person is shown with its code, the command that
+    // ran it if a terminal did, roughly where it asked from, and the device of theirs that scanned its code.
+    deviceCode: {
+      fields: {
+        name: { type: "string", required: false },
+        command: { type: "string", required: false },
+        where: { type: "string", required: false },
+        scannedBy: { type: "string", required: false },
+        letInBy: { type: "string", required: false },
+      },
+    },
     // What lets a passkey unlock its person's key on a new device (`page/passkey.ts`): the public key its PRF output
     // derives, empty for a passkey that said it has none, and their key, encrypted to it by a device that holds it.
     // A passkey made to replace one that can't unlock (`replaces`) takes its place once it unlocks the key.
     passkey: { fields: { prfKey: { type: "string", required: false }, encryptedKey: { type: "string", required: false }, replaces: { type: "string", required: false }, device: { type: "string", required: false } } },
-    // The passkey a browser's session was made with, by its credential ID, or, for a phone signed in by the code a
-    // browser showed (`PHONE_CODE`), that browser's session.
+    // The passkey a browser's session was made with, by its credential ID, or, for a browser signed in by a code
+    // (`PHONE_CODE`, `/browser/token`), the device that let it in: a browser's session ID, or an app's key.
     session: { fields: { passkey: { type: "string", required: false }, codeFrom: { type: "string", required: false } } },
   },
   endpoints: {
@@ -449,20 +474,41 @@ const devices = () => ({
       ctx.json({ providers: env.GOOGLE_CLIENT_ID ? ["google"] : [] }),
     ),
     /**
-     * What the sign-in page opens a phone's code with (`phone_code`): the code is used up, and this browser is signed in
-     * as the person whose browser showed it, in a session of its own, which says whose code it came from. Better Auth's own
-     * `/one-time-token/verify` gives the one who showed it theirs, so it's off (`disabledPaths`).
+     * What the sign-in page opens a signed-in device's code with (`phone_code`): the code is used up, and this browser is
+     * signed in as that device's person, in a session of its own, which says which device let it in (`codeFrom`).
      */
     oneTimeTokenSignIn: createAuthEndpoint("/one-time-token/sign-in", { method: "POST", body: z.object({ token: z.string() }) }, async (ctx) => {
-      const { internalAdapter } = ctx.context;
+      const { internalAdapter, adapter } = ctx.context;
       const used = await internalAdapter.consumeVerificationValue(`one-time-token:${await sha256(ctx.body.token)}`);
-      if (!used) throw new APIError("BAD_REQUEST", { message: "This code was already used or has expired. Show a new one on your computer." });
-      // The computer that showed it has to still be signed in.
-      const from = await internalAdapter.findSession(used.value);
-      if (!from || from.session.expiresAt < new Date()) throw new APIError("BAD_REQUEST", { message: "The computer that showed this code signed out. Sign in there and show a new one." });
-      const session = await internalAdapter.createSession(from.user.id, false, { codeFrom: from.session.id });
-      await setSessionCookie(ctx, { session, user: from.user });
+      if (!used || new Date(used.expiresAt) < new Date()) throw new APIError("BAD_REQUEST", { code: "used", message: "This code was already used or has expired. Show a new one on your other device." });
+      const { session, device } = JSON.parse(used.value) as { session?: string; device?: string };
+      // The device that showed it has to still be its person's.
+      const from = session ? await internalAdapter.findSession(session) : null;
+      const [app] = device ? await adapter.findMany<Device>({ model: "device", where: [{ field: "id", value: device }] }) : [];
+      const user = from && from.session.expiresAt > new Date() ? from.user : app ? await internalAdapter.findUserById(app.userId) : null;
+      if (!user) throw new APIError("BAD_REQUEST", { code: "signed_out", message: "The device that showed this code was signed out. Sign in there and show a new one." });
+      const made = await internalAdapter.createSession(user.id, false, { codeFrom: from ? from.session.id : app!.id });
+      await setSessionCookie(ctx, { session: made, user });
       return ctx.json({});
+    }),
+    /**
+     * Where a browser's sign-in page, which shows its own code for a signed-in device to scan, learns what became of
+     * it, every few seconds, as a device polls RFC 8628's token endpoint: still waiting, and whether a device has
+     * scanned it; let in, when this browser is signed in as whoever let it in, in a session of its own; not let in
+     * (Not Me); or ended. The device code it carries is the secret only this browser was given.
+     */
+    browserToken: createAuthEndpoint("/browser/token", { method: "POST", body: z.object({ device_code: z.string() }) }, async (ctx) => {
+      const { adapter, internalAdapter } = ctx.context;
+      const [code] = await adapter.findMany<DeviceCode>({ model: "deviceCode", where: [{ field: "deviceCode", value: ctx.body.device_code }] });
+      if (!code || code.scope !== "browser" || state(code) === "expired") return ctx.json({ state: "expired" });
+      const by = code.scannedBy ?? null;
+      if (state(code) === "waiting") return ctx.json({ state: "waiting", scanned_by: by });
+      await adapter.delete({ model: "deviceCode", where: [{ field: "id", value: code.id }] });
+      if (state(code) === "denied") return ctx.json({ state: "denied", by });
+      const user = (await internalAdapter.findUserById(code.userId!))!;
+      const session = await internalAdapter.createSession(user.id, false, { codeFrom: code.letInBy });
+      await setSessionCookie(ctx, { session, user });
+      return ctx.json({ state: "approved", by });
     }),
     // The sign-in page says which key a passkey's PRF output derives, or that it gave none, as it's just been used.
     passkeyPrfKey: createAuthEndpoint("/passkey/prf-key", { method: "POST" }, async (ctx) => {
@@ -507,6 +553,12 @@ const devices = () => ({
     const body = await request.clone().text();
     const form = Object.fromEntries(new URLSearchParams(body));
     if (url.pathname === TOKEN && form.grant_type !== DEVICE_CODE_GRANT_TYPE) return;
+    // A browser's sign-in page asks for a code of its own, with no key: what letting it in gives it is a session, which
+    // only its device code fetches (`/browser/token`), never a key's place among its person's devices.
+    if (url.pathname === DEVICE_CODE && (form.scope === "browser" || BROWSER_CLIENT.test(form.client_id ?? ""))) {
+      if (form.scope === "browser" && BROWSER_CLIENT.test(form.client_id ?? "")) return;
+      return { response: Response.json({ error: "invalid_request", error_description: "A browser's code is asked for as `browser-<32 hex>` with the scope `browser`" }, { status: 400 }) };
+    }
     // Whatever names a key as `client_id` is signed with it (`core/edge/ask.ts`).
     const key = await env.NETWORK.verifiedKey(request.url, Object.fromEntries(request.headers), body);
     if (!key || key !== form.client_id) {
@@ -579,12 +631,14 @@ const devices = () => ({
         }),
       },
       {
-        // A device's code keeps what the device calls itself, and the command that ran it, if a terminal did.
+        // A device's code keeps what the device calls itself, or for a browser what it says it is, the command that ran
+        // it, if a terminal did, and roughly where it asked from, which whoever scans its code is shown.
         matcher: (ctx) => ctx.path === "/device/code" && !(ctx.context.returned instanceof Error),
         handler: createAuthMiddleware(async (ctx) => {
-          const name = String(ctx.body.name ?? "").trim().slice(0, 100) || "A device";
+          const said = ctx.body.scope === "browser" ? browser(ctx.request?.headers.get("user-agent")) : String(ctx.body.name ?? "").trim().slice(0, 100);
           const command = String(ctx.body.command ?? "").trim().slice(0, 100) || null;
-          await ctx.context.adapter.update({ model: "deviceCode", where: [{ field: "deviceCode", value: (ctx.context.returned as { device_code: string }).device_code }], update: { name, command } });
+          const update = { name: said || "A device", command, where: whereFrom(ctx.request) };
+          await ctx.context.adapter.update({ model: "deviceCode", where: [{ field: "deviceCode", value: (ctx.context.returned as { device_code: string }).device_code }], update });
         }),
       },
       {
@@ -610,7 +664,9 @@ const devices = () => ({
           const { adapter } = ctx.context;
           const code = await adapter.findOne<DeviceCode>({ model: "deviceCode", where: [{ field: "userCode", value: plain(ctx.body.userCode) }] });
           if (code!.scope === "server") return;
-          const { user } = (await getSessionFromCtx(ctx))!;
+          const { user, session } = (await getSessionFromCtx(ctx))!;
+          // A browser is signed in as it next asks (`/browser/token`), by the browser that let it in.
+          if (code!.scope === "browser") return adapter.update({ model: "deviceCode", where: [{ field: "id", value: code!.id }], update: { letInBy: session.id } });
           await place(adapter, code!.clientId, "app", code!.name, user, code!.command);
         }),
       },
@@ -661,7 +717,7 @@ export function options(origin: string, secret: string, database: BetterAuthOpti
     database,
     // The JWT plugin signs the tokens an assistant is given, and hands out none of its own. A device asks for its
     // answer at the token endpoint, which passes it on to `/device/token` once it's checked its signature.
-    disabledPaths: ["/token", "/device/token", "/one-time-token/generate", "/one-time-token/verify"],
+    disabledPaths: ["/token", "/device/token"],
     session: { expiresIn: UNUSED, freshAge: FRESH, cookieCache: { enabled: true, maxAge: BELIEVED } },
     // The name a person chose as they joined, which they can change: the one they're `users/<name>` by is chosen
     // for them, as they're invited, and never changes.
@@ -721,7 +777,9 @@ export function options(origin: string, secret: string, database: BetterAuthOpti
     // minute from an address, isn't kept: a token is only given for a refresh token or a code, which can't be guessed,
     // and every server and device behind one address asks for theirs at once as they start (PTC's three servers and
     // Andre's devices, 429 each time its machine restarted, 23 Nov).
-    rateLimit: { enabled: true, storage: "database", customRules: { "/device": false, "/oauth2/token": false } },
+    // A browser's sign-in page asks for a code of its own as it opens (`/device/code`, `browser`), so that's counted for
+    // its address, as Better Auth counts a sign-in.
+    rateLimit: { enabled: true, storage: "database", customRules: { "/device": false, "/oauth2/token": false, "/device/code": { window: 60, max: 20 } } },
     // Cloudflare says where a request came from in a header of its own. Its cookies are named the One App's, since a
     // browser sends a parent domain's cookies too, and another Better Auth there names its own `better-auth.*`,
     // which it would send first: a network at a subdomain wasn't signed in by its own after another's on its parent domain.
@@ -787,9 +845,6 @@ export function options(origin: string, secret: string, database: BetterAuthOpti
       // whether the code they're shown matches. The metadata names where it asks (RFC 8628).
       // A device's `client_id` is its key, which it signed what it asked with (`onRequest` in `devices`).
       oauthDeviceAuthorization({ verificationUri: SIGN_IN, validateClient: async () => true }),
-      // The code a browser shows for a phone to scan (`phone_code`): hashed where it's kept, one use, and good for
-      // `PHONE_CODE` minutes. `asked` makes it, and `oneTimeTokenSignIn` uses it.
-      oneTimeToken({ expiresIn: PHONE_CODE, storeToken: { type: "custom-hasher", hash: sha256 } }),
       devices(),
     ],
   } satisfies BetterAuthOptions;
@@ -840,15 +895,30 @@ function state(code: DeviceCode): RequestState {
  * Moves a device's code that's waiting to `to`, as `user`'s answer, and makes the device theirs if it's approved.
  * Only a code nobody else has opened moves, and only once: whether it did.
  */
-async function answer(adapter: Adapter, code: DeviceCode, user: { id: string; name: string }, to: "approved" | "denied") {
+/**
+ * The device of `user`'s, `device` by its id as `devices` lists it, that lets another in, by a code it shows or one it
+ * scanned: an app of theirs, or a browser they signed in with a passkey or Google. A browser a code signed in lets
+ * nothing in, so a code seen over someone's shoulder signs in one browser and no more.
+ */
+async function letsIn(adapter: Adapter, internalAdapter: Awaited<Auth["$context"]>["internalAdapter"], user: { id: string }, device: string | undefined) {
+  const [app] = device ? await adapter.findMany<Device>({ model: "device", where: [{ field: "userId", value: user.id }, { field: "id", value: device }] }) : [];
+  if (app?.kind === "app") return { device: app };
+  const session = (await internalAdapter.listSessions(user.id, { onlyActiveSessions: true })).find(({ id }) => id === device) as (Awaited<ReturnType<typeof internalAdapter.listSessions>>[number] & { codeFrom?: string | null }) | undefined;
+  if (!session) return { error: "Only a device you're signed in on lets another in." };
+  if (session.codeFrom) return { error: "This browser was signed in with a code, so it can't let other devices in. Sign in here with your passkey first, or use the device that let it in." };
+  return { session };
+}
+
+async function answer(adapter: Adapter, code: DeviceCode, user: { id: string; name: string }, to: "approved" | "denied", by?: string) {
   if (state(code) !== "waiting" || (code.userId && code.userId !== user.id)) return false;
   const where = [
     { field: "id", value: code.id },
     { field: "status", value: "pending" },
     { field: "userId", operator: "eq" as const, value: code.userId ?? null },
   ];
-  if (!(await adapter.incrementOne({ model: "deviceCode", where, increment: {}, set: { status: to, userId: user.id } }))) return false;
-  if (to === "approved") await place(adapter, code.clientId, "app", code.name, user, code.command);
+  // A browser let in is signed in by whoever let it in (`codeFrom`), or, let in by an assistant, by none of their devices.
+  if (!(await adapter.incrementOne({ model: "deviceCode", where, increment: {}, set: { status: to, userId: user.id, letInBy: code.letInBy ?? by ?? "assistant" } }))) return false;
+  if (to === "approved" && code.scope !== "browser") await place(adapter, code.clientId, "app", code.name, user, code.command);
   return true;
 }
 
@@ -1075,7 +1145,7 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
     const newest = new Map<string, DeviceCode>();
     for (const code of await adapter.findMany<DeviceCode>({ model: "deviceCode" })) {
       const was = newest.get(code.clientId);
-      if (state(code) === "waiting" && !code.userId && code.scope !== "server" && (!was || new Date(code.expiresAt) > new Date(was.expiresAt))) newest.set(code.clientId, code);
+      if (state(code) === "waiting" && !code.userId && code.scope !== "server" && code.scope !== "browser" && (!was || new Date(code.expiresAt) > new Date(was.expiresAt))) newest.set(code.clientId, code);
     }
     return { waiting: [...newest.values()].map((code) => ({ device: code.clientId, name: code.name, command: code.command ?? null, code: code.userCode })) };
   }
@@ -1181,15 +1251,44 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
     return { cookies: await test.getCookies({ userId: user.id }), origins: [] };
   }
 
-  // The code a browser shows for a phone to scan: made as that browser, by Better Auth's one-time token, so only a
-  // browser that's signed in here makes one, for the person it's signed in as.
+  // The code a signed-in device shows for another device to scan, which signs that one's browser in as this person:
+  // made by that device, a browser by its session and an app by its key, kept hashed, good once for `PHONE_CODE`
+  // minutes. A browser a code signed in makes none, as it lets nothing in (`letsIn`).
   if (ask === "phone_code") {
-    const session = (await internalAdapter.listSessions(user.id, { onlyActiveSessions: true })).find(({ id }) => id === about.device);
-    if (!session) return { error: "Only a browser you're signed in on shows a code for a phone." };
-    const { authCookies, secret } = await auth.$context;
-    const cookie = await serializeSignedCookie(authCookies.sessionToken.name, session.token, secret);
-    const { token } = await auth.api.generateOneTimeToken({ headers: new Headers({ cookie }) });
+    const from = await letsIn(adapter, internalAdapter, user, about.device);
+    if ("error" in from) return from;
+    const token = bytesToHex(randomBytes(24));
+    const value = JSON.stringify(from.session ? { session: from.session.token } : { device: from.device!.id });
+    await internalAdapter.createVerificationValue({ identifier: `one-time-token:${await sha256(token)}`, value, expiresAt: new Date(Date.now() + PHONE_CODE * 60_000) });
     return { link: `${origin}/sign-in/#phone=${token}`, expires_in: PHONE_CODE * 60 };
+  }
+
+  // A new device's code, which a device of this person's scanned: it's theirs to answer from then on, as `/device`
+  // claims it, and what it is, roughly where it asked from and when, which they check before they let it in.
+  if (ask === "scanned") {
+    const from = await letsIn(adapter, internalAdapter, user, about.device);
+    if ("error" in from) return from;
+    const missed = await wrongCodes(adapter, user);
+    if (missed.count >= WRONG_CODES.max) return { error: tooManyCodes(missed.minutes) };
+    const code = await adapter.findOne<DeviceCode>({ model: "deviceCode", where: [{ field: "userCode", value: plain(about.code) }] });
+    if (!code) {
+      await missed.again();
+      return { error: "No device is showing that code now. Show a new one on it, then scan again." };
+    }
+    if (code.scope === "server") return { error: "That code is a server's. Only one of the network's owners adds a server, with their passkey, on the link the server shows." };
+    const now = state(code);
+    if (now === "expired") return { error: "This code has expired. Show a new one on the other device, then scan again." };
+    if (now !== "waiting") return { error: "This code was already used. Each code works once. Show a new one and scan again." };
+    if (code.userId && code.userId !== user.id) return { error: "Someone else scanned this code first, and only they can let it in." };
+    const scanner = from.device?.name ?? browser(from.session!.userAgent);
+    await adapter.update({ model: "deviceCode", where: [{ field: "id", value: code.id }], update: { userId: user.id, scannedBy: scanner, letInBy: from.device?.id ?? from.session!.id } });
+    return { code: code.userCode, name: code.name, kind: code.scope === "browser" ? "browser" : "app", key: code.scope === "browser" ? null : code.clientId, where: code.where ?? null, asked: new Date(new Date(code.expiresAt).getTime() - DEVICE_CODE_LASTS).toISOString() };
+  }
+  // Not Me: a code someone scanned and didn't ask for, which its device is told.
+  if (ask === "deny") {
+    const code = await adapter.findOne<DeviceCode>({ model: "deviceCode", where: [{ field: "userCode", value: plain(about.code) }] });
+    if (!code || code.scope === "server" || !(await answer(adapter, code, user, "denied"))) return { error: "That code isn't waiting for you to answer it." };
+    return { denied: code.name };
   }
 
   // A picture a person sets for themselves: any picture, made small and square, which is theirs from then on, or null.
@@ -1281,6 +1380,9 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
     // Better Auth's device authorization answers a code only for a browser that's signed in, so this is what its
     // `/device` and `/device/approve` check, in one change that only a code nobody else has opened makes: it's
     // answered once. The device then learns its answer from Better Auth as it would have.
+    // An assistant lets a device in by its code as its person, from none of their devices.
+    const from = about.device ? await letsIn(adapter, internalAdapter, user, about.device) : { device: undefined, session: undefined };
+    if ("error" in from) return from;
     const missed = await wrongCodes(adapter, user);
     if (missed.count >= WRONG_CODES.max) return { error: tooManyCodes(missed.minutes) };
     const code = await adapter.findOne<DeviceCode>({ model: "deviceCode", where: [{ field: "userCode", value: plain(about.code) }] });
@@ -1297,7 +1399,7 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
     if (now === "denied") return { error: "That code was denied, so its device isn't approved." };
     if (now === "approved") return { error: "Already approved." };
     if (code.userId && code.userId !== user.id) return { error: "Someone else opened that code first, and only they can answer it." };
-    if (!(await answer(adapter, code, user, "approved"))) return { error: "Already approved." };
+    if (!(await answer(adapter, code, user, "approved", from.device?.id ?? from.session?.id))) return { error: "Already approved." };
     return { approved: code.name };
   }
   // Someone taken out of the network: nothing acts as them from then on, they sign in nowhere, and what they made stays
