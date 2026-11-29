@@ -70,8 +70,11 @@ defmodule Chrome.Browser do
   @quiet_flags ~w(--disable-background-networking --disable-component-update --disable-sync --disable-default-apps --disable-breakpad --disable-features=Translate,OptimizationHints,MediaRouter --renderer-process-limit=4)
 
   # How long a browser may go with no call and nobody watching it live before it's frozen (`freeze/1`): its Chrome keeps
-  # its pages and its memory and uses no CPU, and the next call thaws it.
+  # its pages and its memory and uses no CPU, and the next call thaws it. Windows trims a suspended process's memory (the
+  # Surface's Chrome went from 1.1 GB to 0.5 GB), which its next call pages back in, and measured 2 to 3 s against 1 s
+  # unfrozen at best and 17 to 29 s on a busy machine, so there it's frozen only after a longer quiet spell.
   @quiet :timer.seconds(90)
+  @quiet_windows :timer.minutes(10)
 
   @close ~S"""
   (async () => {
@@ -409,7 +412,7 @@ defmodule Chrome.Browser do
 
     browsers =
       Map.new(state.browsers, fn {session, b} ->
-        quiet? = now - Map.get(used, session, now) > @quiet and not watched?(b)
+        quiet? = now - Map.get(used, session, now) > quiet() and not watched?(b)
         {session, if(alive(b) and not b.frozen and quiet?, do: frozen(b, session), else: b)}
       end)
 
@@ -562,6 +565,8 @@ defmodule Chrome.Browser do
       {:error, _} -> false
     end
   end
+
+  defp quiet, do: if(platform() == :windows, do: @quiet_windows, else: @quiet)
 
   defp frozen(b, session) do
     sandbox(& &1.freeze(b.wall))
