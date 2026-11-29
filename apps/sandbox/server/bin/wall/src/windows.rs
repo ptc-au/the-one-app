@@ -6,8 +6,8 @@ use std::time::Duration;
 use std::{env, fs, mem, ptr};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HANDLE, HANDLE_FLAG_INHERIT, LocalFree,
-    SetHandleInformation,
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_SUCCESS, GetLastError, HANDLE,
+    HANDLE_FLAG_INHERIT, LocalFree, SetHandleInformation,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, REVOKE_ACCESS,
@@ -24,22 +24,18 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{FILE_ALL_ACCESS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ};
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
-use windows_sys::Win32::System::IO::{CreateIoCompletionPort, GetQueuedCompletionStatus, OVERLAPPED};
 use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_JOB_MEMORY,
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_ASSOCIATE_COMPLETION_PORT, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectAssociateCompletionPortInformation, JobObjectBasicAccountingInformation,
-    JobObjectExtendedLimitInformation, OpenJobObjectW, QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::SystemInformation::GetWindowsDirectoryW;
-use windows_sys::Win32::System::SystemServices::{
-    JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO, JOB_OBJECT_TERMINATE, SE_GROUP_ENABLED,
-};
+use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateMutexW, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
     GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcessToken,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-    OpenProcess, PROCESS_INFORMATION, PROCESS_SYNCHRONIZE, ReleaseMutex, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, UpdateProcThreadAttribute, WaitForSingleObject,
+    CreateEventW, EVENT_MODIFY_STATE, OpenEventW, OpenProcess, PROCESS_INFORMATION, PROCESS_SYNCHRONIZE, ReleaseMutex, SetEvent, WaitForMultipleObjects, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 /// The AppContainer every program behind the wall runs in.
@@ -274,46 +270,80 @@ fn paused(suspend: bool) -> Result<u32> {
     Ok(0)
 }
 
-fn job_name(wall: u32) -> String {
+/// The event `--stop` sets, named by the wall's process id.
+fn stop_name(wall: u32) -> String {
     format!("app.theone.sandbox.{wall}")
 }
 
-/// `wall --stop <pid>`: ends the job of the wall with that process id, which then ends itself once nothing is left in it.
+/// `wall --stop <pid>`: tells the wall with that process id to end its program and everything it started, which it does
+/// once, and ends itself once each of them has. The wall ends the job itself, as it can only wait for processes it has
+/// a handle to from before they began to end.
 fn stopped() -> Result<u32> {
     let pid: u32 = env::args_os().nth(2).and_then(|arg| arg.to_str()?.parse().ok()).ok_or("--stop needs a process id")?;
     unsafe {
-        let job = OpenJobObjectW(JOB_OBJECT_TERMINATE, 0, wide(job_name(pid)).as_ptr());
-        // A wall that's gone took its job with it.
-        if !job.is_null() {
-            TerminateJobObject(job, 1);
-            CloseHandle(job);
+        let stop = OpenEventW(EVENT_MODIFY_STATE, 0, wide(stop_name(pid)).as_ptr());
+        // A wall that's gone took its event with it.
+        if !stop.is_null() {
+            SetEvent(stop);
+            CloseHandle(stop);
         }
     }
     Ok(0)
 }
 
-/// Ends what's in the job, and returns once all of it has. A program ends before what it started does, and Windows holds
-/// the files of what's left open until it's gone, so a wall that ends sooner leaves them to whoever removes its folder.
-unsafe fn ended(job: HANDLE, port: HANDLE) -> Result<()> {
-    unsafe { TerminateJobObject(job, 1) };
-    let mut counts: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { mem::zeroed() };
-    let queried = unsafe {
-        QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &raw mut counts as _, mem::size_of_val(&counts) as u32, ptr::null_mut())
-    };
-    if queried == 0 {
-        return Err(failed("its job object's processes"));
-    }
-    // The port says so once the last has gone, which can come before this asks.
-    let (mut message, mut key, mut overlapped): (u32, usize, *mut OVERLAPPED) = (0, 0, ptr::null_mut());
-    while counts.ActiveProcesses > 0 {
-        if unsafe { GetQueuedCompletionStatus(port, &mut message, &mut key, &mut overlapped, INFINITE) } == 0 {
-            return Err(failed("its job object's end"));
+/// Ends what's in the job, and returns once each process of it has ended for good. The job stops counting a process
+/// as it begins to end, and what a big one (Chrome's) holds open goes only once Windows has taken it down, some hundreds
+/// of milliseconds later, which its own handle says (it's signalled then). A wall that ends sooner leaves its files to
+/// whoever removes its folder.
+unsafe fn ended(job: HANDLE) -> Result<()> {
+    let mut ending: Vec<(u32, HANDLE)> = Vec::new();
+    // What a process started while this ends the others is found by asking again, until the job has none that isn't
+    // ended already.
+    loop {
+        let found = unsafe { processes(job)? };
+        let new: Vec<u32> = found.into_iter().filter(|pid| ending.iter().all(|(seen, _)| seen != pid)).collect();
+        for &pid in &new {
+            let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+            if !handle.is_null() {
+                ending.push((pid, handle));
+            } else if unsafe { GetLastError() } != ERROR_INVALID_PARAMETER {
+                return Err(failed(&format!("process {pid}")));
+            }
         }
-        if message == JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO {
+        unsafe { TerminateJobObject(job, 1) };
+        if new.is_empty() {
             break;
         }
     }
+    for (_, handle) in ending {
+        unsafe {
+            WaitForSingleObject(handle, INFINITE);
+            CloseHandle(handle);
+        }
+    }
     Ok(())
+}
+
+/// The process ids of what's running in the job.
+unsafe fn processes(job: HANDLE) -> Result<Vec<u32>> {
+    let mut room = 64;
+    loop {
+        // `JOBOBJECT_BASIC_PROCESS_ID_LIST` ends in as many ids as it's given room for.
+        let mut buffer = vec![0usize; 1 + room];
+        let list = buffer.as_mut_ptr() as *mut JOBOBJECT_BASIC_PROCESS_ID_LIST;
+        let queried = unsafe {
+            QueryInformationJobObject(job, JobObjectBasicProcessIdList, list as _, (buffer.len() * size_of::<usize>()) as u32, ptr::null_mut())
+        };
+        let assigned = unsafe { (*list).NumberOfAssignedProcesses } as usize;
+        if queried != 0 {
+            let ids = unsafe { (*list).ProcessIdList.as_ptr() };
+            return Ok((0..unsafe { (*list).NumberOfProcessIdsInList } as usize).map(|index| unsafe { *ids.add(index) } as u32).collect());
+        }
+        if unsafe { GetLastError() } != ERROR_MORE_DATA {
+            return Err(failed("its job object's processes"));
+        }
+        room = assigned + 16;
+    }
 }
 
 /// `wall --connect <port>`, inside the AppContainer: tries that port of this machine's own, and ends.
@@ -578,9 +608,13 @@ fn command_line(program: &[OsString]) -> Vec<u16> {
 }
 
 unsafe fn started(asked: &Asked, container: PSID, capability: PSID, folder: &Path) -> Result<u32> {
+    // What `--stop` sets, found by this wall's process id.
+    let stop = unsafe { CreateEventW(ptr::null(), 1, 0, wide(stop_name(std::process::id())).as_ptr()) };
+    if stop.is_null() {
+        return Err(failed("its stop event"));
+    }
     // The job it's in: its memory limit, and its end once this ends, however that is.
-    // Named by this wall's process id, which `--stop` finds it by.
-    let job = unsafe { CreateJobObjectW(ptr::null(), wide(job_name(std::process::id())).as_ptr()) };
+    let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
     if job.is_null() {
         return Err(failed("its job object"));
     }
@@ -597,16 +631,6 @@ unsafe fn started(asked: &Asked, container: PSID, capability: PSID, folder: &Pat
     if limited == 0 {
         return Err(failed("its job object's limits"));
     }
-    // Where it says when nothing is left in it.
-    let port = unsafe { CreateIoCompletionPort(-1isize as HANDLE, ptr::null_mut(), 0, 1) };
-    let listening = JOBOBJECT_ASSOCIATE_COMPLETION_PORT { CompletionKey: ptr::null_mut(), CompletionPort: port };
-    let listened = unsafe {
-        SetInformationJobObject(job, JobObjectAssociateCompletionPortInformation, &raw const listening as _, mem::size_of_val(&listening) as u32)
-    };
-    if port.is_null() || listened == 0 {
-        return Err(failed("its job object's port"));
-    }
-
     // What it inherits: this program's standard input, output and error, and nothing else.
     let mut handles: Vec<HANDLE> = Vec::new();
     for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
@@ -698,14 +722,15 @@ unsafe fn started(asked: &Asked, container: PSID, capability: PSID, folder: &Pat
     }
     unsafe {
         CloseHandle(process.hThread);
-        WaitForSingleObject(process.hProcess, INFINITE);
+        // Until it ends, or it's told to.
+        WaitForMultipleObjects(2, [process.hProcess, stop].as_ptr(), 0, INFINITE);
+        // Whatever it started goes with it, and this ends once it has.
+        let ended = ended(job);
         let mut code = 0;
         GetExitCodeProcess(process.hProcess, &mut code);
         CloseHandle(process.hProcess);
-        // Whatever it started goes with it, and this ends once it has.
-        let ended = ended(job, port);
-        CloseHandle(port);
         CloseHandle(job);
+        CloseHandle(stop);
         ended.map(|()| code)
     }
 }
