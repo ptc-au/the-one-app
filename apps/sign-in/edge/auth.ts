@@ -383,10 +383,12 @@ async function googleSays(refreshToken: string, domain: string | null): Promise<
   }
 }
 
+/** What someone is told whose invitation ended, or was used. */
+const expired = () => new APIError("FORBIDDEN", { code: "invitation_expired", message: "That invitation expired. Ask for another." });
 /** The invitation a link carries, if it's one that still stands. The link is kept nowhere: only its hash is. */
 async function invited(adapter: Adapter, link: string | undefined) {
   const [invite] = await adapter.findMany<Invite>({ model: "invite", where: [{ field: "id", value: await sha256(link ?? "") }] });
-  if (!invite || invite.expiresAt < new Date()) throw new APIError("FORBIDDEN", { code: "invitation_expired", message: "That invitation expired. Ask for another." });
+  if (!invite || invite.expiresAt < new Date()) throw expired();
   return invite;
 }
 
@@ -832,7 +834,8 @@ export function options(origin: string, secret: string, database: BetterAuthOpti
             if (invite?.email && !(user.emailVerified && user.email.toLowerCase() === invite.email))
               throw new APIError("FORBIDDEN", { code: "invitation_for_another_email", message: `This invitation is for ${invite.email}. Continue with that Google account.` });
             const invitee = invite?.userId ? await adapter.findOne<User>({ model: "user", where: [{ field: "id", value: invite.userId }] }) : null;
-            if (invite) await adapter.deleteMany({ model: "invite", where: [{ field: "id", value: invite.id }] });
+            // Used once: of two sign-ins with it at once, only the one that deletes it goes on.
+            if (invite && !(await adapter.deleteMany({ model: "invite", where: [{ field: "id", value: invite.id }] }))) throw expired();
             if (invitee) await adapter.delete({ model: "user", where: [{ field: "id", value: invitee.id }] });
             // The name someone joining typed on the sign-in page, which only says what they go by.
             const typed = String((await getOAuthState())?.called ?? "").trim().slice(0, 100);
@@ -916,8 +919,13 @@ export function options(origin: string, secret: string, database: BetterAuthOpti
             const adapter = await getCurrentAdapter(ctx.context.adapter);
             const invite = await invited(adapter, link);
             const credential = verification.registrationInfo?.credential.id;
-            if (!invite.userId) await made(adapter, origin, await freeName(adapter, called), called, user.id);
-            await adapter.update({ model: "invite", where: [{ field: "id", value: invite.id }], update: { expiresAt: new Date(), credential, userId: invite.userId ?? user.id } });
+            // Ended by one conditional change, before anyone is made: of two passkeys made by it at once, only one is.
+            const unused = [{ field: "id", value: invite.id }, { field: "credential", operator: "eq" as const, value: null }];
+            if (!(await adapter.incrementOne({ model: "invite", where: unused, increment: {}, set: { expiresAt: new Date(), credential } }))) throw expired();
+            if (!invite.userId) {
+              await made(adapter, origin, await freeName(adapter, called), called, user.id);
+              await adapter.update({ model: "invite", where: [{ field: "id", value: invite.id }], update: { userId: user.id } });
+            }
             return { name: user.name };
           },
         },
