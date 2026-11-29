@@ -535,15 +535,19 @@ pub(super) fn channel(
                             }
                         });
                     }
-                    // The launcher, linked to, comes forward.
-                    "open" if launcher => computer::summon(),
-                    // Its window comes forward, and its page is told the place the link names, as a page's `hashchange`.
-                    "open" if framed.is_none() => {
+                    // Its window comes forward (the launcher's by `summon`), and its page is told the place the link names,
+                    // as a page's `hashchange`.
+                    "open" if launcher || framed.is_none() => {
+                        if launcher {
+                            computer::summon();
+                        }
                         let window = window.clone();
                         let fragment = payload.as_str().and_then(|link| link.split_once('#')).map(|(_, fragment)| fragment.to_owned());
                         native.run(move |windows| {
                             if let Some(id) = window.get() {
-                                windows.activate(*id);
+                                if !launcher {
+                                    windows.activate(*id);
+                                }
                                 if let Some(fragment) = fragment {
                                     windows.with(*id, |screen| screen.message(&json!({"jsonrpc": "2.0", "method": "ui/notifications/host-context-changed", "params": {"link": fragment}})));
                                 }

@@ -427,6 +427,8 @@ export function go(link, subject, behind, from) {
   if (behind) return true
   if (next.key === baseKey()) {
     if (depth) backHome()
+    // A phone's launcher is drawn natively, which is told the place as an app's native window is: the Home Screen's App Library.
+    if (nativeLauncher && fragment) invoke("open_window", { entrypoint: page, subject, link: `${page}#${fragment}` })
     // Its screens are entries of their own as an app's are (`reached`), over the one at the launcher's address.
     if (pathOf && fragment) {
       depth += 1
