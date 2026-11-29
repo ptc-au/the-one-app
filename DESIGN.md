@@ -149,6 +149,10 @@ What users see, as the project's owner decided it. Only their decisions are here
 - The logo is the mark alone, with no tile; the tile is for the OS's icons.
 - Words are bare: a title and a button. A new device's warning about who will act as you stays.
 - Try a Demo is in a ? menu in the start screen's corner.
+- QR codes, both ways (design A · Split, 28 Nov): one control everywhere, Show Code · Scan Code, Show first on computers and Scan first on phones, Scan only where there's a camera. A computer's sign-in page has its code beside Continue with Google and Use a Passkey, a line between, as Discord's and Steam's have it; a phone's has "Sign in with a QR code" under them, opening a sheet. Add a Device in Devices is the mirror. The code is `QrCode`: dark on a white tile in light and dark; a code that signs whoever scans it in is hidden behind Show Code with the warning "Anyone who scans this code is signed in as you", works once and renews every two minutes ("Works once · New code in 1:52"); a new device's own code is shown openly. Once scanned it fades under a check and "Scanned", and the words under it say by what.
+- Let In is a sheet: the device's glyph, "Let this device in?", its name, roughly where and when, "Unlock my Vault there too" (on), the warning "It will be signed in as you. Only let in a device you're using now.", then Let In and Not Me. Afterwards both sides say what happened; where a code was shown, Not You? Sign It Out signs out only the new device.
+- Anywhere a passkey is asked for, "Unlock with a QR code" is beside it; in onboarding on a computer, the picture panel becomes the code.
+- Google is for joining (28 Nov): onboarding's Set Up Your Passkey says "Google got you in. Your passkey is how you'll get in from now on, and the only thing that opens your Vault.", with Google greyed as done beside Your passkey and Your phone, and "Why not keep using Google?". You're All Set names where the passkey was saved, only as true for that device and browser, and "On a new device? Choose Sign in with a QR code".
 
 ## Opening, the connection and updates (17 Nov)
 
