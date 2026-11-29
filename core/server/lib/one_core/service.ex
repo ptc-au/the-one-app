@@ -115,6 +115,17 @@ defmodule OneCore.Service do
   end
 
   @doc """
+  Says what this machine lacks for the running service `service` (its process) to work, as `lacks/0` does for one that
+  isn't running, in words its owner reads, or with `nil` that it lacks nothing now: for a service that finds out as it
+  runs, as the machine's Chrome changes version.
+  """
+  def lack(service, why) when is_pid(service) and (is_binary(why) or is_nil(why)) do
+    {app, name, _version} = which(service)
+    with :ok <- Servers.lack({app, name}, why), do: Server.notify_servers(Servers.here())
+    :ok
+  end
+
+  @doc """
   Calls `function` of a service of this call's app, as `call/5` does, on each of the servers running it that's on,
   all at once, each under its own deadline, as `OneCore.Asks.each/3` asks. Gives `{answers, failed}`: `answers` is
   each of what they gave with its server's key, `{server, item}`, for a function that gives a list: what each machine
