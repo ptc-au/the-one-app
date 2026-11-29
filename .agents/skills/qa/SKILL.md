@@ -42,7 +42,8 @@ shrunk sequence is what the commit says.
 Code with a `checks/` folder beside it is checked in every order its steps could run: after any change to that code,
 run its checks, and add a scenario for what your change makes possible. Sign-in's edge (`apps/sign-in/edge`, after
 `bun install` there): `bun tooling/explore/explore.ts apps/sign-in/edge/checks/qr.ts`, under a minute. Each line says
-`ok` or `BROKEN`, with the order of steps that broke a rule; it exits 1 if any did. A scenario is requests that run at
+`ok` or `BROKEN`, with the order of steps that broke a rule; it exits 1 if any did. The client's poll for its code's
+answer (`core/client/src/auth.rs`'s `heard`): `nice -n 10 cargo test -p client --test poll -j 4`, with Stateright. A scenario is requests that run at
 once, what the world may do (`crashes`, a `clock` request), and a rule that must hold after every order
 (`tooling/explore/explore.ts` says how). The world keeps only the promises in `checks/promises.ts`: one you add needs
 the link to the doc that makes it.

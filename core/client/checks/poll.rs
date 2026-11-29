@@ -1,0 +1,231 @@
+//! A device that shows a code, asking its network's edge for the answer, checked with Stateright in every order a
+//! network that loses, copies and reorders messages could give it. What the device does with an answer is its real
+//! code (`client::heard`); then it asks whether it's in, as `Client::admit` does, and is in, or shows a new code. The
+//! edge is an opponent bound only by what it promises (`apps/sign-in/edge/checks/promises.ts`, checked by that edge's own
+//! checks):
+//!
+//! - a code is answered approved, denied or expired once, then forgotten, so an ask after that finds none (`expired_token`);
+//! - it says approved only once the device is its person's (`onRequest` in `apps/sign-in/edge/auth.ts`), which is two
+//!   statements after the approval: the device is placed after its code is approved, and a crash between them leaves it
+//!   approved and never placed;
+//! - it may say slow down to any ask (RFC 8628 §3.5).
+//!
+//! `cargo test -p client --test poll`.
+use client::{Heard, heard};
+use serde_json::json;
+use stateright::{Checker, Model, Property};
+use std::time::Duration;
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+enum Code {
+    Waiting,
+    Approved,
+    Denied,
+    /// Expired, or answered and forgotten.
+    Forgotten,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+enum Device {
+    /// Shows its code, waiting this long between asks.
+    Showing(Duration),
+    /// Its code ended, and it asks whether it's in.
+    Opening,
+    In,
+    /// Asked for a new code: it's nobody's.
+    NewCode,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
+enum Message {
+    Ask,
+    Said(&'static str),
+    Admit,
+    Admitted(bool),
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct World {
+    code: Code,
+    approved: bool,
+    placed: bool,
+    /// Whether it was placed only after its code ended, as where the request that approved it stalled between its two
+    /// statements: nothing rules that out, and the device then shows a new code until that one ends and it asks again.
+    late: bool,
+    expired: bool,
+    device: Device,
+    /// What's on the wire, in any order.
+    wire: Vec<Message>,
+    asks: u8,
+    lost: u8,
+    copied: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Action {
+    Approve,
+    Place,
+    Deny,
+    Expire,
+    Ask,
+    Admit,
+    Deliver(usize),
+    SlowDown(usize),
+    Lose(usize),
+    Copy(usize),
+}
+
+/// The bounds: how many asks, lost and copied messages one run has.
+const ASKS: u8 = 3;
+const LOST: u8 = 1;
+const COPIED: u8 = 1;
+
+struct Poll {
+    /// Whether the edge keeps its promise to say approved only once the device is placed.
+    approved_once_placed: bool,
+}
+
+impl Poll {
+    fn send(mut world: World, message: Message) -> World {
+        world.wire.push(message);
+        world.wire.sort();
+        world
+    }
+}
+
+impl Model for Poll {
+    type State = World;
+    type Action = Action;
+
+    fn init_states(&self) -> Vec<World> {
+        let world = World { code: Code::Waiting, approved: false, placed: false, late: false, expired: false, device: Device::Showing(Duration::from_secs(5)), wire: vec![], asks: 0, lost: 0, copied: 0 };
+        vec![world]
+    }
+
+    fn actions(&self, w: &World, actions: &mut Vec<Action>) {
+        match w.code {
+            Code::Waiting => actions.extend([Action::Approve, Action::Deny, Action::Expire]),
+            Code::Approved => actions.push(Action::Expire),
+            _ => {}
+        }
+        if w.approved && !w.placed {
+            actions.push(Action::Place);
+        }
+        if matches!(w.device, Device::Showing(_)) && w.asks < ASKS {
+            actions.push(Action::Ask);
+        }
+        if w.device == Device::Opening && w.asks < ASKS {
+            actions.push(Action::Admit);
+        }
+        for (i, message) in w.wire.iter().enumerate() {
+            actions.push(Action::Deliver(i));
+            if *message == Message::Ask && w.code == Code::Waiting {
+                actions.push(Action::SlowDown(i));
+            }
+            if w.lost < LOST {
+                actions.push(Action::Lose(i));
+            }
+            if w.copied < COPIED {
+                actions.push(Action::Copy(i));
+            }
+        }
+    }
+
+    fn next_state(&self, w: &World, action: Action) -> Option<World> {
+        let mut w = w.clone();
+        match action {
+            Action::Approve => (w.code, w.approved) = (Code::Approved, true),
+            Action::Place => (w.placed, w.late) = (true, w.expired),
+            Action::Deny => w.code = Code::Denied,
+            Action::Expire => (w.code, w.expired) = (Code::Forgotten, true),
+            Action::Ask => {
+                w.asks += 1;
+                return Some(Self::send(w, Message::Ask));
+            }
+            Action::Admit => {
+                w.asks += 1;
+                return Some(Self::send(w, Message::Admit));
+            }
+            Action::Lose(i) => {
+                w.wire.remove(i);
+                w.lost += 1;
+            }
+            Action::Copy(i) => {
+                w.copied += 1;
+                let copy = w.wire[i].clone();
+                return Some(Self::send(w, copy));
+            }
+            Action::SlowDown(i) => {
+                w.wire.remove(i);
+                return Some(Self::send(w, Message::Said("slow_down")));
+            }
+            Action::Deliver(i) => match w.wire.remove(i) {
+                // The edge answers an ask as it promises.
+                Message::Ask => {
+                    let said = match w.code {
+                        Code::Waiting => "authorization_pending",
+                        Code::Approved if self.approved_once_placed && !w.placed => "authorization_pending",
+                        Code::Approved => {
+                            w.code = Code::Forgotten;
+                            "approved"
+                        }
+                        Code::Denied => {
+                            w.code = Code::Forgotten;
+                            "access_denied"
+                        }
+                        Code::Forgotten => "expired_token",
+                    };
+                    return Some(Self::send(w, Message::Said(said)));
+                }
+                Message::Admit => {
+                    let placed = w.placed;
+                    return Some(Self::send(w, Message::Admitted(placed)));
+                }
+                // The device hears an answer while it waits for one; one that comes after it moved on is dropped.
+                Message::Said(said) => {
+                    if let Device::Showing(interval) = w.device {
+                        let given = said == "approved";
+                        let response = if given { json!({}) } else { json!({"error": said}) };
+                        w.device = match heard(interval, Some((given, &response))) {
+                            Heard::Again(next) => Device::Showing(next),
+                            Heard::Answered(_) => Device::Opening,
+                        };
+                    }
+                }
+                Message::Admitted(placed) => {
+                    if w.device == Device::Opening {
+                        w.device = if placed { Device::In } else { Device::NewCode };
+                    }
+                }
+            },
+        }
+        Some(w)
+    }
+
+    fn properties(&self) -> Vec<Property<Self>> {
+        vec![
+            Property::always("a device is in only once it's its person's", |_, w: &World| w.device != Device::In || w.placed),
+            Property::always("a device its person approved never shows a new code", |_, w: &World| {
+                !(w.device == Device::NewCode && w.placed && !w.late)
+            }),
+            Property::sometimes("a device gets in", |_, w: &World| w.device == Device::In),
+            Property::sometimes("a denied device shows a new code", |_, w: &World| w.device == Device::NewCode),
+        ]
+    }
+}
+
+#[test]
+fn every_order_the_network_gives() {
+    let checked = Poll { approved_once_placed: true }.checker().spawn_bfs().join();
+    println!("{} states", checked.unique_state_count());
+    checked.assert_properties();
+}
+
+/// Why the edge keeps that promise: without it, a device asks in the moment between its approval and its placing, is
+/// told approved, hears it's nobody's, and shows a new code while it's in.
+#[test]
+fn without_the_edges_promise() {
+    let checked = Poll { approved_once_placed: false }.checker().spawn_bfs().join();
+    let path = checked.discovery("a device its person approved never shows a new code").expect("the edge's promise matters");
+    println!("{:?}", path.into_actions());
+}
