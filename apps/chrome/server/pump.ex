@@ -62,7 +62,7 @@ defmodule Chrome.Pump do
   only through its `socket` backend, where Unix has them in the default one: that's the one thing about the machine
   this is told by.
   """
-  def listen_unix(socket), do: :gen_tcp.listen(0, [:binary, active: false, packet: :raw, ifaddr: {:local, socket}] ++ backend())
+  def listen_unix(socket), do: :gen_tcp.listen(0, [:binary, active: false, packet: :raw, ifaddr: {:local, to_charlist(socket)}] ++ backend())
 
   @doc "Connects to the unix socket `socket`, which a client of the `socket` backend must say has no address of its own."
   def connect(socket) do
