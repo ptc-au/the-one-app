@@ -57,6 +57,8 @@ fn text_input(ours: &[&str], plugin: &[&str]) {
         println!("cargo::rustc-link-lib=framework=UIKit");
         // The document scanner (`device.mm`): VisionKit's, and the photo library's picker where there's no scanner.
         println!("cargo::rustc-link-lib=framework=VisionKit");
+        // The code scanner (`device.mm`): the camera, read through AVFoundation.
+        println!("cargo::rustc-link-lib=framework=AVFoundation");
         println!("cargo::rustc-link-lib=framework=PhotosUI");
         println!("cargo::rustc-link-lib=icucore");
     } else {
