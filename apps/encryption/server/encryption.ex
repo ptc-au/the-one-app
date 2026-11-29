@@ -6,17 +6,15 @@ defmodule Encryption do
   An encrypted artifact's key is its owner's to give. Their key is made on the network's sign-in page, the first
   time their passkey unlocks it, and kept only encrypted to their passkeys and the devices they let in, in an
   artifact this app makes for them, so no server ever holds it. A server opens an artifact once its owner's passkey
-  handed it the artifact's keys there, encrypted to the server's own key, as the blobs `keys/<server>` in the
-  artifact (`store`), with a relation tuple naming it. A server that holds none passes a call on to one that does,
-  and reads nothing.
+  handed it the artifact's keys there, encrypted to the server's own key, in the artifact's blob `keys/chosen`
+  (`store`). A server that holds none passes a call on to one that does, and reads nothing.
 
   What a device does is the client's (`apps/encryption/client/native/src/lib.rs`), and what each thing is encrypted with is
   `apps/encryption/client/native/src/cipher.rs`, which a server runs too (`Cipher`).
   """
   @behaviour OneCore.App
   alias Encryption.Keys
-  alias OneCore.{Artifact, Call, Hooks, Server, Servers, User}
-  alias OneCore.Apps.Calls
+  alias OneCore.{Artifact, Call, Server, Servers, User}
 
   # Every device's key is kept with it, and the Vault and notifications use it.
   @impl true
@@ -102,13 +100,11 @@ defmodule Encryption do
     name = Artifact.name(artifact)
     keys = Call.process(call, Keys, name, {%{artifact | reached: nil}, call.server})
 
-    with :ok <- chosen(call, name, call.server),
-         {:ok, codec} <- GenServer.call(keys, :keys) do
-      %{artifact | codec: codec}
-    else
-      refused ->
-        # A server that's no longer chosen lets go of the keys it held, whatever still holds them.
-        with {:refuse, _why} <- refused, do: GenServer.call(keys, :forget)
+    case GenServer.call(keys, :keys) do
+      {:ok, codec} ->
+        %{artifact | codec: codec}
+
+      :none ->
         should = should(name)
         held = servers(artifact)
         # Only a server that both holds its keys and acts for whose it is runs the call. With none but this one, it
@@ -187,14 +183,13 @@ defmodule Encryption do
 
   defp standing(owner, name) do
     artifact = %Artifact{prefix: name <> "/"}
-    epoch = Task.async(fn -> epoch(artifact) end)
-    held = servers(artifact)
+    %{epoch: epoch, servers: held} = held(artifact)
     should = should(name)
     {missing, extra} = {should -- held, held -- should}
 
     %{
       artifact: keyed_name(name),
-      epoch: Task.await(epoch, :infinity),
+      epoch: epoch,
       servers: names(held),
       missing: names(missing),
       extra: names(extra),
@@ -218,19 +213,45 @@ defmodule Encryption do
       do: Artifact.write(index, name, "")
   end
 
-  # Whether the artifact's owner chose a server: a relation tuple names it as an `editor`, which the apps that
-  # decide `reach` say. One Core keeps their answer, so a call asks once.
-  defp chosen(call, artifact, server) do
-    about = %{"who" => "servers/" <> server, "relation" => "editor", "artifact" => artifact}
-    Hooks.validate("reach", about, {call.actor, call.subject})
+  @doc """
+  Which servers open an artifact, as its owner last chose them on the sign-in page (`store`), with the tag it was
+  read with, or `:absent` before any choice: the epoch it was chosen at, each server's `slot` (the artifact's keys
+  encrypted to that server, in base64), and the owner's `signature` of which, with the public key that made it
+  (`signer`). It's one blob, `keys/chosen`, so a choice is replaced whole or not at all: an older one that stalled
+  can't take off a server a newer one kept.
+  """
+  def chosen(%Artifact{} = artifact) do
+    case Artifact.read(%{artifact | codec: nil}, "keys/chosen") do
+      {:ok, json, tag} -> {JSON.decode!(json), tag}
+      :absent -> one_blob(artifact)
+    end
+  end
+
+  # An artifact chosen before its choice was one blob has it in several: `keys/epoch`, `keys/signed`, and
+  # `keys/<server>` for each server's slot. They're put in one the first time it's read, only if no choice is there.
+  defp one_blob(artifact) do
+    raw = %{artifact | codec: nil}
+
+    with {:ok, epoch, _tag} <- Artifact.read(raw, "keys/epoch") do
+      servers = for "keys/" <> server <- Artifact.list(raw, "keys/"), server =~ ~r/^[0-9a-f]{64}$/, do: server
+      [signed | slots] = Artifact.read_all(raw, ["keys/signed" | Enum.map(servers, &("keys/" <> &1))])
+      signed = with({:ok, json, _tag} <- signed, do: Map.take(JSON.decode!(json), ["signature", "signer"]), else: (:absent -> %{}))
+      slots = for {server, {:ok, slot, _tag}} <- Enum.zip(servers, slots), into: %{}, do: {server, Base.encode64(slot)}
+      Artifact.write(raw, "keys/chosen", JSON.encode!(Map.merge(signed, %{"epoch" => String.to_integer(epoch), "slots" => slots})))
+      chosen(artifact)
+    end
+  end
+
+  # What's chosen of an artifact, as a device and `access/1` read it.
+  defp held(artifact) do
+    case chosen(artifact) do
+      {chosen, _tag} -> %{epoch: chosen["epoch"], servers: Enum.sort(Map.keys(chosen["slots"])), signed: Map.take(chosen, ["signature", "signer"])}
+      :absent -> %{epoch: 0, servers: [], signed: %{}}
+    end
   end
 
   @doc "The keys of the servers that hold an artifact's keys."
-  def servers(%Artifact{} = artifact) do
-    for "keys/" <> server <- Artifact.list(%{artifact | codec: nil}, "keys/"),
-        server =~ ~r/^[0-9a-f]{64}$/,
-        do: server
-  end
+  def servers(%Artifact{} = artifact), do: held(artifact).servers
 
   @doc """
   What a device needs of an artifact to encrypt for it, for an app's read-only tool to answer: the artifact's
@@ -241,43 +262,28 @@ defmodule Encryption do
   def unlocked_on(%Call{} = call, %Artifact{} = artifact) do
     # Known from the first look, so the passkey that first makes its owner's key hands its keys too, before any call of
     # it. Its blobs are read at once, as `access/1`'s are.
-    [_known, epoch, servers, signed] =
-      [fn -> known(Artifact.name(artifact), call.server) end, fn -> epoch(artifact) end, fn -> servers(artifact) end, fn -> signed(artifact) end]
-      |> Enum.map(&Task.async/1)
-      |> Task.await_many(:infinity)
+    # Its owner's signature of which servers open it at its epoch, and the public key that signed it, are as the device
+    # that chose them gave them: a device checks it before it encrypts to them (`device.rs`). A server can't make one.
+    known = Task.async(fn -> known(Artifact.name(artifact), call.server) end)
+    %{epoch: epoch, servers: servers, signed: signed} = held(artifact)
+    Task.await(known, :infinity)
 
     Map.merge(%{artifact: keyed_name(Artifact.name(artifact)), epoch: epoch, servers: servers, may: names(should(Artifact.name(artifact)))}, signed)
   end
 
-  # Its owner's signature of which servers open it at its epoch, and the public key that signed it, as the device that
-  # chose them gave them: a device checks it before it encrypts to them (`device.rs`). A server can't make one.
-  defp signed(artifact) do
-    case Artifact.read(%{artifact | codec: nil}, "keys/signed") do
-      {:ok, json, _tag} -> Map.take(JSON.decode!(json), ["signature", "signer"])
-      :absent -> %{}
-    end
-  end
-
-  defp epoch(artifact) do
-    case Artifact.read(%{artifact | codec: nil}, "keys/epoch") do
-      {:ok, epoch, _tag} -> String.to_integer(epoch)
-      :absent -> 0
-    end
-  end
-
   # Makes the servers that open an artifact the ones its owner's passkey handed keys on the sign-in page (`store`):
-  # `given` is the artifact's keys encrypted to each, with its owner's signature of which. Each server newly chosen gets a
-  # relation tuple naming it as an `editor`, and each one taken off loses its tuple and its keys. Only whoever the
-  # artifact belongs to chooses: the call is theirs, and by them.
+  # `given` is the artifact's keys encrypted to each, with its owner's signature of which. Each one taken off loses its
+  # keys. Only whoever the artifact belongs to chooses: the call is theirs, and by them.
   defp choose(%Call{} = call, given) do
     with %{"artifact" => keyed, "epoch" => epoch, "was" => was, "slots" => %{} = slots} = given when is_binary(keyed) <- given,
          # A device names it as its keys were made (`keyed_name/1`), which leads to its name now.
          name = User.renamed(keyed),
          %{"signature" => signature, "signer" => signer} when is_binary(signature) and is_binary(signer) <- given,
-         true <- is_integer(was) and epoch in [was, was + 1] do
+         true <- is_integer(was) and epoch in [was, was + 1],
+         true <- Enum.all?(slots, fn {server, slot} -> server =~ ~r/^[0-9a-f]{64}$/ and is_binary(slot) and Base.decode64(slot) != :error end) do
       artifact = %Artifact{prefix: name <> "/"}
       owner!(call, name)
-      had = keep(artifact, given, &share(call, &1, name, &2))
+      had = keep(artifact, given)
       GenServer.call(Call.process(call, Keys, name, {artifact, call.server}), :look)
       look(call, name, Enum.uniq(had ++ Map.keys(slots)))
       %{artifact: name, servers: Map.keys(slots)}
@@ -287,40 +293,22 @@ defmodule Encryption do
   end
 
   @doc false
-  # Keeps a choice of the servers that open `artifact` (`choose/2`) in its blobs, and gives the servers it had.
-  # `share` gives each server newly chosen its relation tuple before its keys, and takes one's away after them, as the
-  # permissions app keeps them. Checked in every order the bucket could take its calls in, `checks/keys.exs`.
-  def keep(artifact, %{"epoch" => epoch, "was" => was, "slots" => slots, "signature" => signature, "signer" => signer}, share) do
-    name = Artifact.name(artifact)
-    blobs = [{"keys/signed", JSON.encode!(%{signature: signature, signer: signer})} | for({server, slot} <- slots, do: {"keys/" <> server, Base.decode64!(slot)})]
-    # Each blob is written only over what was there before the epoch was claimed, read at once: one written meanwhile
-    # is a newer choice's, made by a device that read this one's epoch while its blobs were still being written.
-    [at | read] = Artifact.read_all(artifact, ["keys/epoch" | Enum.map(blobs, &elem(&1, 0))])
+  # Keeps a choice of the servers that open `artifact` (`choose/2`), over the one it was chosen from, and gives the
+  # servers that one had. Of two devices that chose from one epoch at once, one keeps theirs, and the other is told.
+  # Checked in every order the bucket could take its calls in, `checks/keys.exs`.
+  def keep(artifact, %{"epoch" => epoch, "was" => was, "slots" => slots, "signature" => signature, "signer" => signer}) do
+    raw = %{artifact | codec: nil}
+    choice = JSON.encode!(%{epoch: epoch, slots: slots, signature: signature, signer: signer})
 
-    # The epoch it was chosen at is claimed before anything is written: of two devices that chose from it at once, one
-    # claims it, and the other is told before it writes anything.
-    claimed =
-      case at do
-        {:ok, at, tag} -> if at == Integer.to_string(was), do: Artifact.replace(artifact, "keys/epoch", Integer.to_string(epoch), tag), else: :changed
-        :absent -> if was == 0, do: Artifact.write(artifact, "keys/epoch", Integer.to_string(epoch)), else: :changed
+    {kept, had} =
+      case chosen(artifact) do
+        {%{"epoch" => ^was, "slots" => had}, tag} -> {Artifact.replace(raw, "keys/chosen", choice, tag), Map.keys(had)}
+        :absent when was == 0 -> {Artifact.write(raw, "keys/chosen", choice), []}
+        _changed -> {:changed, []}
       end
 
-    if claimed != :ok,
-      do: raise("Which servers open #{name} was changed from another device just now. Look, and do this again.")
-
-    had = servers(artifact)
-
-    for server <- Map.keys(slots) -- had, do: share.("share", server)
-    # Written at once, as `access/1` reads them.
-    wrote = Task.async_stream(Enum.zip(blobs, read), fn {{blob, data}, was} -> over(artifact, blob, data, was) end, max_concurrency: 16, timeout: :infinity)
-
-    if Enum.any?(wrote, &(&1 != {:ok, :ok})),
-      do: raise("#{name}'s keys were changed from another device just now. Look, and do this again.")
-
-    for server <- had -- Map.keys(slots) do
-      Artifact.remove(artifact, "keys/" <> server)
-      share.("unshare", server)
-    end
+    if kept != :ok,
+      do: raise("Which servers open #{Artifact.name(artifact)} was changed from another device just now. Look, and do this again.")
 
     had
   end
@@ -347,22 +335,6 @@ defmodule Encryption do
   def looked(%Call{} = call, name) do
     GenServer.call(Call.process(call, Keys, name, {%Artifact{prefix: name <> "/"}, call.server}), :look)
   end
-
-  # A relation tuple is the permissions app's to write, as whoever asked.
-  defp share(call, tool, artifact, server) do
-    inputs = %{"artifact" => artifact, "relation" => "editor", "who" => "servers/" <> server}
-
-    case Calls.call("permissions", tool, inputs, {call.actor, call.subject}) do
-      {:ok, _said} -> :ok
-      {:forwarded, %{"isError" => true, "content" => [%{"text" => why} | _]}} -> raise why
-      {:forwarded, _result} -> :ok
-      {:error, why} -> raise why
-    end
-  end
-
-  # A blob of an artifact's keys, written over what was read of it: `:ok`, or not where another device wrote it since.
-  defp over(artifact, name, data, {:ok, _was, tag}), do: Artifact.replace(artifact, name, data, tag)
-  defp over(artifact, name, data, :absent), do: Artifact.write(artifact, name, data)
 
   @doc """
   What a person typed on their device, which encrypted it for the servers that open what it's kept in: `given` is

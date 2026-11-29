@@ -41,7 +41,7 @@ Its words:
   failed, and they are notified the same way, once; it runs again once their passkey hands the key over. A call that no
   server can open says which are waiting.
 - Choosing a server is adding it (`add_server`, `add_member`): one that acts for someone holds their keys once
-  their passkey hands them over. Taking it off removes its relation tuple at the next handover, and what's written
+  their passkey hands them over. Taking it off takes its keys out of the artifact at the next handover, and what's written
   after is under a key it was never handed. What it read before, it read.
 - What that trusts: whoever can use your passkey can open your key, the same as whoever can sign in as you. The PRF
   output and the key it opens stay on the device, in the sign-in page; what's kept, with the passkey, is the key it

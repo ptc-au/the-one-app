@@ -48,9 +48,9 @@ statements, `one.statements`) and says which requests, and which two that ran at
 alike: add a scenario for each that matters. The client's poll for its code's
 answer (`core/client/src/auth.rs`'s `heard`): `nice -n 10 cargo test -p client --test poll -j 4`, with Stateright.
 Encryption's slots for a person's key and which servers open what's encrypted: `elixir
-apps/encryption/server/checks/keys.exs`, about 20 s, which loads only the files it runs, over the Elixir explorer's
-bucket (`tooling/explore/explore.ex`); where a step calls another part (the permissions app), that part comes in as a
-function the check stands in for, as `Encryption.keep/3`'s `share`. The bucket's conditional writes, as a write
+apps/encryption/server/checks/keys.exs`, about 5 s, which loads only the files it runs, over the Elixir explorer's
+bucket (`tooling/explore/explore.ex`); where a step calls another part (another app), that part comes in as a
+function the check stands in for. The bucket's conditional writes, as a write
 sent again after it may have landed: `elixir core/server/checks/bucket.exs`, about a minute, most of it `Bucket`'s own
 wait between tries. A database's lease and log (`apps/database/server/database/lease/rules.ex`, `log.ex`):
 `elixir apps/database/server/checks/lease.exs`, about a minute and a half: two servers writing the log's next entry

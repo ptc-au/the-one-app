@@ -35,15 +35,10 @@ end
 # is named by its key.
 notes = struct(OneCore.Artifact, prefix: "users/alice/made/notes/")
 [x, y] = for c <- ~w(a b), do: String.duplicate(c, 64)
-:ets.new(:tuples, [:named_table, :public])
 
 notes_world = fn ->
   Explore.Bucket.start()
-  for server <- [x, y], do: Explore.Bucket.put(notes.prefix <> "keys/" <> server, "1")
-  Explore.Bucket.put(notes.prefix <> "keys/epoch", "1")
-  Explore.Bucket.put(notes.prefix <> "keys/signed", JSON.encode!(%{signature: "1", signer: "alice"}))
-  :ets.delete_all_objects(:tuples)
-  for server <- [x, y], do: :ets.insert(:tuples, {server})
+  Explore.Bucket.put(notes.prefix <> "keys/chosen", JSON.encode!(%{epoch: 1, slots: %{x => Base.encode64("1"), y => Base.encode64("1")}, signature: "1", signer: "alice"}))
 end
 
 # A device's choice of servers, as the sign-in page sends it: each server's slot, and its signature of which, at
@@ -54,26 +49,15 @@ end
 
 named = %{x => "x", y => "y"}
 
-# The permissions app keeps relation tuples: each share or unshare is one call to it.
-share = fn tool, server ->
-  Explore.step("#{tool} #{named[server]}", {:write, "tuples/" <> server})
-  if tool == "share", do: :ets.insert(:tuples, {server}), else: :ets.delete(:tuples, server)
+choose = fn given -> fn _world -> Encryption.keep(notes, given) end end
+
+# What's there of the notes' keys: the epoch, whose signature, and whose slot each server holds.
+as_chosen = fn chosen ->
+  %{epoch: chosen["epoch"], signed: chosen["signature"], slots: Map.new(chosen["slots"], fn {server, slot} -> {named[server], Base.decode64!(slot)} end)}
 end
 
-choose = fn given -> fn _world -> Encryption.keep(notes, given, share) end end
-
-# What's there of the notes' keys: the epoch, whose signature, whose slot each server holds, and the servers with a
-# tuple.
-kept = fn ->
-  slots = for "keys/" <> server <- Enum.map(Explore.Bucket.list_all(notes.prefix), &String.replace_prefix(&1, notes.prefix, "")), server not in ~w(epoch signed), into: %{}, do: {named[server], Explore.Bucket.get(notes.prefix <> "keys/" <> server)}
-  %{epoch: Explore.Bucket.get(notes.prefix <> "keys/epoch"), signed: JSON.decode!(Explore.Bucket.get(notes.prefix <> "keys/signed"))["signature"], slots: slots, tuples: :ets.tab2list(:tuples) |> Enum.map(&named[elem(&1, 0)]) |> Enum.sort()}
-end
-
-as_chosen = fn given ->
-  %{epoch: Integer.to_string(given["epoch"]), signed: given["signature"], slots: Map.new(given["slots"], fn {server, slot} -> {named[server], Base.decode64!(slot)} end), tuples: given["slots"] |> Map.keys() |> Enum.map(&named[&1]) |> Enum.sort()}
-end
-
-before = %{epoch: "1", signed: "1", slots: %{"x" => "1", "y" => "1"}, tuples: ["x", "y"]}
+kept = fn -> as_chosen.(JSON.decode!(Explore.Bucket.get(notes.prefix <> "keys/chosen"))) end
+before = %{epoch: 1, signed: "1", slots: %{"x" => "1", "y" => "1"}}
 
 # What's kept is the whole of one choice a device was told is kept, or what was there, if none was; or, `unless_told`,
 # only where no device was told to do it again.
@@ -91,9 +75,10 @@ one_choice = fn givens, unless_told ->
   end
 end
 
-# Each device keeps server x and takes y off: the fewest blobs whose writes can mix.
+# Each device keeps server x and takes y off.
 same_epoch = %{laptop: choice.("laptop", 1, [x]), phone: choice.("phone", 1, [x])}
-one_after = %{laptop: choice.("laptop", 1, [x]), phone: choice.("phone", 2, [x])}
+# The laptop takes y off, and the phone, from the epoch the laptop's choice made, keeps it.
+kept_again = %{laptop: choice.("laptop", 1, [x]), phone: choice.("phone", 2, [x, y])}
 
 raised = fn run -> Enum.find_value(run.results, fn {who, {:raised, why}} -> "#{who} raised: #{why}"; _ -> nil end) end
 
@@ -106,12 +91,12 @@ Explore.main([
     always: one_choice.(same_epoch, false)
   },
   %{
-    # Alice's phone chooses from the epoch her laptop's choice just made, while the laptop's is still being written.
-    name: "a device chooses the servers while another's choice is written",
+    # Alice's laptop takes server y off and stalls; her phone, from the epoch the laptop's choice made, keeps y.
+    name: "a newer choice keeps a server an older one takes off",
     world: notes_world,
-    requests: Map.new(one_after, fn {who, given} -> {who, choose.(given)} end),
+    requests: Map.new(kept_again, fn {who, given} -> {who, choose.(given)} end),
     # The laptop's choice may be told to do it again: it's older.
-    always: one_choice.(one_after, true)
+    always: one_choice.(kept_again, true)
   },
   %{
     # Alice's phone is handed her key again (a new passkey unlocked it), and the server stops partway.

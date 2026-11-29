@@ -1,9 +1,9 @@
 defmodule Encryption.Keys do
   @moduledoc """
-  One encrypted artifact's keys on this server, for as long as it's chosen to open it. They're what the artifact's
-  blob `keys/<this server>` hands it, opened once with the server's own key and held in the NIF (`Cipher`),
+  One encrypted artifact's keys on this server, for as long as it's chosen to open it. They're its slot in the
+  artifact's choice (`Encryption.chosen/1`), opened once with the server's own key and held in the NIF (`Cipher`),
   where nothing reads them. The server that records a choice tells the others to look at the blob at once
-  (`Encryption.choose/3`), so one that was taken off lets go of its keys, and one that's handed a new epoch's
+  (`Encryption.choose/2`), so one that was taken off lets go of its keys, and one that's handed a new epoch's
   takes them. One that wasn't reached then looks every few seconds while the artifact is in use. A server that
   holds none looks each time it's asked: it's about to ask another server anyway.
 
@@ -39,7 +39,6 @@ defmodule Encryption.Keys do
   end
 
   def handle_call(:look, _from, state), do: {:reply, :ok, look(state, System.monotonic_time(:millisecond))}
-  def handle_call(:forget, _from, state), do: {:reply, :ok, forgotten(%{state | looked: nil})}
 
   # Its blobs are encrypted by their names as its keys were made (`Encryption.keyed_name/1`): under a name its owner
   # had before a rename, they're opened as if they were still there (`Encryption.Keyed`).
@@ -49,25 +48,25 @@ defmodule Encryption.Keys do
     if was == owner, do: keys, else: {Encryption.Keyed, {keys, owner <> "/", was <> "/"}}
   end
 
-  defp look(state, now) do
+  defp look(%{server: server} = state, now) do
     name = state.keyed
     state = %{state | looked: now}
 
-    case OneCore.Artifact.read(state.artifact, "keys/" <> state.server) do
-      {:ok, slot, _tag} when slot == state.slot ->
+    case Encryption.chosen(state.artifact) do
+      {%{"slots" => %{^server => slot}}, _tag} when slot == state.slot ->
         state
 
-      {:ok, slot, _tag} ->
+      {%{"slots" => %{^server => slot}}, _tag} ->
         state = forgotten(state)
 
         with {:ok, own} <- Cipher.key(OneCore.Server.key_file()),
-             {:ok, keys} <- Cipher.open_keys(own, "one/encryption/1/keys\n#{name}\n#{state.server}", slot) do
+             {:ok, keys} <- Cipher.open_keys(own, "one/encryption/1/keys\n#{name}\n#{server}", Base.decode64!(slot)) do
           %{state | keys: {Cipher, keys}, slot: slot}
         else
           {:error, _why} -> state
         end
 
-      :absent ->
+      _none ->
         forgotten(state)
     end
   end
