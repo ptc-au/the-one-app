@@ -612,7 +612,6 @@ defmodule Chrome.Browser do
         {:error, why} -> raise "The wall didn't start Chrome: #{why}"
       end
 
-    ready?(Path.join(run, "cdp.sock"), wall)
     {cdp, bridge} = Chrome.Pump.listen(Path.join(run, "cdp.sock"))
     devtools!(cdp, wall)
     output = Path.join(folder, "output")
@@ -725,25 +724,6 @@ defmodule Chrome.Browser do
     [major] = Regex.run(~r/(\d+)\.\d+\.\d+\.\d+/, out, capture: :all_but_first)
     system = %{linux: "X11; Linux x86_64", mac: "Macintosh; Intel Mac OS X 10_15_7", windows: "Windows NT 10.0; Win64; x64"}[platform()]
     {major, "Mozilla/5.0 (#{system}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/#{major}.0.0.0 Safari/537.36"}
-  end
-
-  # Waits for the relay to listen on its unix socket, which it's found out by connecting to it: Windows' file functions
-  # don't see a socket as a file.
-  defp ready?(socket, wall, tries \\ 100) do
-    case Chrome.Pump.connect(socket) do
-      {:ok, probe} ->
-        :gen_tcp.close(probe)
-
-      {:error, _} when tries == 0 ->
-        raise "Chrome didn't start behind the wall"
-
-      {:error, _} ->
-        receive do
-          {^wall, {:exit_status, status}} -> raise "Chrome ended at once, with status #{status}: #{flush(wall)}"
-        after
-          100 -> ready?(socket, wall, tries - 1)
-        end
-    end
   end
 
   defp flush(wall) do
