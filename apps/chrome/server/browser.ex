@@ -87,7 +87,7 @@ defmodule Chrome.Browser do
   def called, do: "Chrome's browsers"
 
   @impl OneCore.Service
-  def os, do: ["linux", "darwin"]
+  def os, do: ["linux", "darwin", "win32"]
 
   @impl OneCore.Service
   def needs do
