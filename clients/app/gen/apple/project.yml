@@ -109,6 +109,7 @@ targets:
       - framework: libapp.a
         embed: false
       - sdk: AudioToolbox.framework
+      - sdk: AVFoundation.framework
       - sdk: AVFAudio.framework
       - sdk: CoreGraphics.framework
       - sdk: Metal.framework

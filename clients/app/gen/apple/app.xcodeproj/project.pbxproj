@@ -16,6 +16,7 @@
 		324A1E9A4258E7911D4DAC39 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9FACFFCB6E3743955F72464C /* Security.framework */; };
 		33F0CE3D8FDF1E6837D93EBE /* SystemConfiguration.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4DDC17AC7FD6E2D6EAF940E6 /* SystemConfiguration.framework */; };
 		4343CC8EE1C9E8BD13C5DB0B /* Layout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71ADFA759954A4D218D3515B /* Layout.swift */; };
+		A71C0DE5C0DE5C0DE5C0DE52 /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A71C0DE5C0DE5C0DE5C0DE51 /* AVFoundation.framework */; };
 		48CE4B4E581692244B1B0493 /* VisionKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9843D45BA8A155C9641C2692 /* VisionKit.framework */; };
 		51B6CC364B53E6C68172E52A /* Shortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2BA1F122C4039B22DDB2A3A2 /* Shortcuts.swift */; };
 		53CDD0ACFBE8BDF1550B2E53 /* main.mm in Sources */ = {isa = PBXBuildFile; fileRef = 682535EEFE1DA20BE07B123C /* main.mm */; };
@@ -111,6 +112,7 @@
 		8D80FB122864C58FD1F94A50 /* logo.rs */ = {isa = PBXFileReference; path = logo.rs; sourceTree = "<group>"; };
 		94EEEA1E646160EFA9FBE4FA /* phone.rs */ = {isa = PBXFileReference; path = phone.rs; sourceTree = "<group>"; };
 		97D9F1D26756C56FDA23B0C6 /* shortcut.rs */ = {isa = PBXFileReference; path = shortcut.rs; sourceTree = "<group>"; };
+		A71C0DE5C0DE5C0DE5C0DE51 /* AVFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AVFoundation.framework; path = System/Library/Frameworks/AVFoundation.framework; sourceTree = SDKROOT; };
 		9843D45BA8A155C9641C2692 /* VisionKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = VisionKit.framework; path = System/Library/Frameworks/VisionKit.framework; sourceTree = SDKROOT; };
 		99096391FE2AF4A58B5AA255 /* exited.rs */ = {isa = PBXFileReference; path = exited.rs; sourceTree = "<group>"; };
 		9BD898F7BC98EF17D9E7A5DD /* waited.rs */ = {isa = PBXFileReference; path = waited.rs; sourceTree = "<group>"; };
@@ -161,6 +163,7 @@
 				324A1E9A4258E7911D4DAC39 /* Security.framework in Frameworks */,
 				33F0CE3D8FDF1E6837D93EBE /* SystemConfiguration.framework in Frameworks */,
 				618672DC8A5E0605441C9935 /* UIKit.framework in Frameworks */,
+				A71C0DE5C0DE5C0DE5C0DE52 /* AVFoundation.framework in Frameworks */,
 				48CE4B4E581692244B1B0493 /* VisionKit.framework in Frameworks */,
 				836D84C5F07860664DAF79C8 /* WebKit.framework in Frameworks */,
 				7CDFF4144E7FBA05FB049AFF /* libicucore.tbd in Frameworks */,
@@ -194,6 +197,7 @@
 				9FACFFCB6E3743955F72464C /* Security.framework */,
 				4DDC17AC7FD6E2D6EAF940E6 /* SystemConfiguration.framework */,
 				0E2B15F176E4B041AE33EEEA /* UIKit.framework */,
+				A71C0DE5C0DE5C0DE5C0DE51 /* AVFoundation.framework */,
 				9843D45BA8A155C9641C2692 /* VisionKit.framework */,
 				D8F57162F5CC7AEDD55F173D /* WebKit.framework */,
 			);
