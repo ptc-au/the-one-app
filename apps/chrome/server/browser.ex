@@ -289,7 +289,9 @@ defmodule Chrome.Browser do
   end
 
   @doc "Stops the browser and removes everything of it, its profile too."
-  def close(service, session), do: GenServer.call(service, {:close, session}, 30_000)
+  def close(service, session) do
+    with {:error, why} <- GenServer.call(service, {:close, session}, 30_000), do: raise(why)
+  end
 
   @doc "The browsers on this machine: each session, and whether it's running now. Those stopped are only their folders."
   def list(service), do: GenServer.call(service, :list)
@@ -531,11 +533,15 @@ defmodule Chrome.Browser do
   def handle_call({:close, session}, _from, state) do
     with %{} = b <- state.browsers[session], do: stop(b, nil)
 
-    # Another program can hold a file of it (an antivirus scanning it, an indexer): it stays listed, to be closed again.
-    with {:error, reason, file} <- File.rm_rf(folder(self(), session)),
-         do: Logger.warning("Closing #{session} left #{file}: #{:file.format_error(reason)}")
+    # Another program can hold a file of it (an antivirus scanning it, an indexer): the browser is stopped, and closing it
+    # says what is left, so it stays listed to be closed again.
+    removed =
+      case File.rm_rf(folder(self(), session)) do
+        {:ok, _} -> :ok
+        {:error, reason, file} -> {:error, "Closing #{session} left #{file}: #{:file.format_error(reason)}"}
+      end
 
-    {:reply, :ok, %{state | browsers: Map.delete(state.browsers, session)}}
+    {:reply, removed, %{state | browsers: Map.delete(state.browsers, session)}}
   end
 
   def handle_call(:list, _from, state) do
