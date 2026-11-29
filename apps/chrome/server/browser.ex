@@ -727,11 +727,17 @@ defmodule Chrome.Browser do
     {major, "Mozilla/5.0 (#{system}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/#{major}.0.0.0 Safari/537.36"}
   end
 
+  # Waits for the relay to listen on its unix socket, which it's found out by connecting to it: Windows' file functions
+  # don't see a socket as a file.
   defp ready?(socket, wall, tries \\ 100) do
-    cond do
-      File.exists?(socket) -> :ok
-      tries == 0 -> raise "Chrome didn't start behind the wall"
-      true ->
+    case Chrome.Pump.connect(socket) do
+      {:ok, probe} ->
+        :gen_tcp.close(probe)
+
+      {:error, _} when tries == 0 ->
+        raise "Chrome didn't start behind the wall"
+
+      {:error, _} ->
         receive do
           {^wall, {:exit_status, status}} -> raise "Chrome ended at once, with status #{status}: #{flush(wall)}"
         after
