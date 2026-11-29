@@ -251,6 +251,9 @@ export class Own extends WorkerEntrypoint<Env, { app: string }> {
 
 const OPERATIONS = ["read", "write", "replace", "list", "remove"] as const;
 
+/** A write's name (`Ask.id`): letters, digits, - and _, as S3 keeps in a header. */
+const WRITE = /^[A-Za-z0-9_-]{8,64}$/;
+
 /** What a server asks of the bucket: one operation, on a blob's key, or for a list the start of the keys it lists. */
 interface Ask {
   operation: (typeof OPERATIONS)[number]
@@ -263,6 +266,12 @@ interface Ask {
   folders?: boolean
   /** A read's: the file name a browser saves it by, which the link's response says (`response-content-disposition`). */
   filename?: string
+  /**
+   * A write's or a replace's: what the server calls this one write, kept with the blob (`x-amz-meta-one-write`) and
+   * said with it when it's read (`one-write`), so a server whose write was refused after an earlier send of it may
+   * have landed can tell its own from another's with the same bytes.
+   */
+  id?: string
 }
 
 /**
@@ -284,7 +293,8 @@ function parse(body: string): Ask | null {
   // A replace names the version it replaces: `*`, any version, would be a write that overwrites blind.
   if (operation === "replace" && !(typeof ask.tag === "string" && ask.tag !== "" && ask.tag.trim() !== "*")) return null;
   const filename = operation === "read" && typeof ask.filename === "string" && ask.filename !== "" ? ask.filename : undefined;
-  return isBlob(key, operation === "list") ? { operation, key, tag: ask.tag, after: ask.after, folders: ask.folders === true, filename } : null;
+  const id = (operation === "write" || operation === "replace") && typeof ask.id === "string" && WRITE.test(ask.id) ? ask.id : undefined;
+  return isBlob(key, operation === "list") ? { operation, key, tag: ask.tag, after: ask.after, folders: ask.folders === true, filename, id } : null;
 }
 
 /**
@@ -339,9 +349,10 @@ async function read(env: Env, by: string, token: string | null, tokens: string[]
   const got = await response;
   if (asked && got.status === 404) await changes(env).absent(ask.key, asked.at);
   const tag = got.headers.get("etag");
+  const write = got.headers.get("x-amz-meta-one-write");
   // Only what the presigner says itself is JSON, so a server tells it from the bucket's answer by its type. A blob's
   // own type isn't passed on, so nothing between here and the server takes it for a page to change.
-  return new Response(got.body, { status: got.status, headers: { "content-type": "application/octet-stream", ...(tag && { etag: tag }) } });
+  return new Response(got.body, { status: got.status, headers: { "content-type": "application/octet-stream", ...(tag && { etag: tag }), ...(write && { "one-write": write }) } });
 }
 
 /**
@@ -394,7 +405,7 @@ async function notActing(lists: Lists, by: string, of: string) {
 }
 
 /** The request to the bucket that `ask` is, unsigned: its method, URL and headers. */
-function request(env: Env, { operation, key, tag, after, folders, filename }: Ask) {
+function request(env: Env, { operation, key, tag, after, folders, filename, id }: Ask) {
   const url = new URL(operation === "list" ? env.BUCKET : blob(env, key));
   if (filename) url.searchParams.set("response-content-disposition", `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`);
   if (operation === "list") {
@@ -404,6 +415,7 @@ function request(env: Env, { operation, key, tag, after, folders, filename }: As
   const headers: Record<string, string> = {};
   if (operation === "write") headers["if-none-match"] = "*";
   if (operation === "replace") headers["if-match"] = String(tag);
+  if (id) headers["x-amz-meta-one-write"] = id;
   const method = operation === "remove" ? "DELETE" : operation === "write" || operation === "replace" ? "PUT" : "GET";
   return { method, url, headers };
 }
