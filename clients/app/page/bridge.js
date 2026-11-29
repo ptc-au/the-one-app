@@ -150,6 +150,8 @@ async function respond(view, method, params) {
   if (method === "ui/request-display-mode") return { mode: "fullscreen" }
   // A file too large to go in a call: the client sends it where the network keeps it, for a tool of that app.
   if (method === "one/upload") return invoke("upload", await params.file.arrayBuffer(), { headers: { app } })
+  // A large file a tool answered with, which this client keeps, for a page that can't ask for it by its address (the web's, in a frame of its own).
+  if (method === "one/file") return invoke("file", { address: String(params.address) })
   // A person's recovery key is shown and typed on this page, which is the client's own: no app's page is handed one.
   if (method === "one/recovery-key") return recoveryKey(params.typed === true, await whom(params.subject))
   // Another app, shown over this one, as tapping its icon or a notification from it does: by its app's name,

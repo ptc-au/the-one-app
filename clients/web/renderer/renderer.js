@@ -147,6 +147,13 @@
       post: playing(renderer, base, named ? alone(renderer) : client.post),
       timer: (/** @type {[() => void, number]} */ [fired, delay]) => browser.setTimeout(fired, delay),
       untimer: (/** @type {number} */ handle) => browser.clearTimeout(handle),
+      // A large file its client keeps, which a native host's page asks for by its address (`/.file/`): this frame has an origin
+      // of its own, which no service worker answers for, so its client gives it: its kind and the file in base64, or none.
+      file: (/** @type {[string, (found: unknown) => void]} */ [address, done]) => {
+        const id = `file:${crypto.randomUUID()}`
+        asking.set(id, done)
+        client.post({ jsonrpc: "2.0", id, method: "one/file", params: { address } })
+      },
       animationFrame: (/** @type {FrameRequestCallback} */ framed) => browser.requestAnimationFrame(framed),
       cursor: (/** @type {string} */ cursor) => void (canvas.style.cursor = cursor),
       textInput: (/** @type {[string, unknown][]} */ calls) => calls.forEach(([method, args]) => typing.call(method, args)),

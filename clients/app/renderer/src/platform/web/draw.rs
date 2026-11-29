@@ -194,6 +194,14 @@ async fn later(ms: f64) {
 
 /// One try at `address`: its `data:` address, none where the server hasn't it, or an error where the network failed.
 async fn fetch_once(address: &str) -> Result<Option<String>, ()> {
+    // A large file the client keeps is the client's to give, not a server's: the frame has an origin of its own, which no
+    // service worker answers for.
+    if url::Url::parse(address).is_ok_and(|address| address.path().starts_with("/.file/")) {
+        let asked = js_sys::Promise::new(&mut |done, _| drop(super::call_with("file", &[address.into(), done.into()])));
+        let found = wasm_bindgen_futures::JsFuture::from(asked).await.map_err(drop)?;
+        let field = |name: &str| js_sys::Reflect::get(&found, &name.into()).ok().and_then(|value| value.as_string());
+        return Ok(field("kind").zip(field("body")).map(|(kind, body)| format!("data:{kind};base64,{body}")));
+    }
     let window = web_sys::window().ok_or(())?;
     let response: web_sys::Response = wasm_bindgen_futures::JsFuture::from(window.fetch_with_str(address)).await.map_err(drop)?.dyn_into().map_err(drop)?;
     if !response.ok() {

@@ -50,7 +50,7 @@ let key
 /// browser that's no longer signed in, or signed in as someone else, keeps none of it. It's a cache: what a build that
 /// kept it otherwise left (tools as one list, or none) is started again, as what isn't there.
 const KEPT = "kept"
-/** @type {{ apps?: string, device?: string, key?: string, lists: Record<string, any>, tools: Record<string, any[]>, reads: Record<string, Record<string, unknown>> }} */
+/** @type {{ apps?: string, device?: string, key?: string, secret?: string, lists: Record<string, any>, tools: Record<string, any[]>, reads: Record<string, Record<string, unknown>> }} */
 const kept = (() => {
   const shaped = (/** @type {unknown} */ part) => typeof part === "object" && part !== null && !Array.isArray(part)
   try {
@@ -76,6 +76,36 @@ const keep = () =>
 const forget = () => {
   clearTimeout(keeping)
   localStorage.removeItem(KEPT)
+  void caches.delete(FILES)
+}
+
+/// Where this browser keeps the large files a tool answered with a link to, as the app's client keeps them on disk
+/// (`keep_files` in `core/client/src/cache.rs`): each by a name only what was given its answer knows, the SHA-256 of
+/// this browser's own secret and the blob's name, at `/.file/<name>`. An app's page asks for one by the address its
+/// answer gave it, `/.file/<name>/<type>` (`file`). A blob answered by link is never replaced, so one that's kept is
+/// never fetched again.
+const FILES = "files"
+/// Fetches each file a tool answered with a link, by its link, as the answer comes, and keeps it unless it's kept already:
+/// the answer then says where it's kept in the link's place, as the app's client's does. The link works only for a
+/// minute (`Artifact.link`), and R2 allows this address to fetch it (the bucket's CORS).
+/** @param {any} result */
+async function keepFiles(result) {
+  const parts = Array.isArray(result?.content) ? result.content.filter((/** @type {any} */ part) => part?.type === "resource_link") : []
+  if (!parts.length) return
+  const files = await caches.open(FILES)
+  if (!kept.secret) (kept.secret = hex(32), keep())
+  await Promise.all(
+    parts.map(async (/** @type {{ uri: string, name: string, mimeType?: string }} */ part) => {
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(kept.secret + part.name))
+      const name = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
+      if (!(await files.match(`/.file/${name}`))) {
+        const fetched = await fetch(part.uri).catch(() => undefined)
+        if (!fetched?.ok) throw new Error("The file couldn't be fetched. Check this device is online.")
+        await files.put(`/.file/${name}`, fetched)
+      }
+      part.uri = `/.file/${name}/${part.mimeType ?? "application/octet-stream"}`
+    }),
+  )
 }
 
 /// Whether its network answers, as the app's client says it (`Connection` in core/client), how soon it's asked
@@ -141,6 +171,7 @@ async function mcp(method, params = {}) {
   const { result, error } = await response.json()
   ended(error?.message ?? (result?.isError ? (result.content?.[0]?.text ?? "The tool failed") : undefined))
   if (error) throw Object.assign(new Error(error.message), { code: error.code })
+  if (method === "tools/call") await keepFiles(result)
   return result
 }
 /// A page's error's stack in the source it was built from, as a native client puts one (`source_mapped` in
@@ -782,6 +813,22 @@ const commands = {
     const sent = await fetch(to.url, { method: to.method, headers: to.headers, body: file })
     if (!sent.ok) throw new Error("The file couldn't be sent. Try again.")
     return { upload: to.upload }
+  },
+  /// A large file this browser keeps, by the address its answer gave an app (`keepFiles`), as the app's client gives it
+  /// (`file` in `clients/app/src/hosts.rs`): what kind of file it is, and the file in base64. The app's frame has an
+  /// origin of its own (`sandbox`), so a service worker doesn't answer its fetches, and its renderer asks here.
+  async file({ address }) {
+    const [, name, kind] = /^\/\.file\/([0-9a-f]+)\/(.+)$/.exec(new URL(address, location.href).pathname) ?? []
+    const hit = name && (await (await caches.open(FILES)).match(`/.file/${name}`))
+    if (!hit) throw new Error("this client keeps no such file")
+    const blob = await hit.blob()
+    const url = await new Promise((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(reader.result)
+      reader.onerror = () => reject(reader.error)
+      reader.readAsDataURL(blob)
+    })
+    return { kind, body: String(url).split(",")[1] }
   },
   retry: () => tryAgain(true),
   /// Its session is gone, and with it what the network kept of this browser (`sign-in.device_removed`): what its push

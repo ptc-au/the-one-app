@@ -198,6 +198,8 @@ export interface Commands {
   close(args: { view: string }): void
   client(): { device: string; network?: string; build?: string; target?: string; server?: string; push?: Push; settings?: boolean; computerUse?: unknown; web?: boolean; os?: string }
   upload(file: ArrayBuffer, options: { headers: { app: string } }): { upload: string }
+  /** A large file this client keeps, by the address a tool's answer gave an app for it (`/.file/<name>/<type>`): its kind, and the file in base64. */
+  file(args: { address: string }): { kind: string; body: string }
   /** Asks the network again now, which didn't answer. */
   retry(): void
   /** Signs this device out, once it's removed from its person's devices. */
