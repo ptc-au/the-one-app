@@ -2,11 +2,17 @@ defmodule Explore do
   @moduledoc """
   Runs real code through every order of its steps that the outside world's promises allow, and checks what must
   always hold after each order, as `explore.ts` does for TypeScript. A step is one bucket call (`Explore.Bucket`), or
-  whatever else calls `step/1`. Each request of a scenario runs in a process of its own until it reaches a step; the
+  whatever else calls `step/3`. Each request of a scenario runs in a process of its own, with the tasks it starts
+  (`Task` names their caller in `$callers`), until every one of them is at a step or waiting for another; the
   explorer picks which waiting step goes next, depth first, replaying the scenario from scratch for each sequence of
   choices. A scenario may let the world cut a request short at a step (`crashes`), as a server stops, so the step and
-  everything after it never run; and lose a request to the bucket (`loses`), either before it lands (`:dropped`) or
-  its answer after (`:lost`), as the internet does, which the request hears as not reaching it.
+  everything after it never run, nor anything else of that request's; and lose a request to the bucket (`loses`),
+  either before it lands (`:dropped`) or its answer after (`:lost`), as the internet does, which the request hears as
+  not reaching it.
+
+  Two steps that touch different blobs, or only read one, end the same in either order, so only one of their orders
+  is run: each choice puts to sleep the steps tried before it that it doesn't touch, until a step that does runs
+  (sleep sets, as Godefroid's "Partial-Order Methods for the Verification of Concurrent Systems" has them, 1996).
 
   A scenario is a map: `name`; `world`, a function that sets up a fresh world; `requests`, names to functions that
   run at once; `crashes` and `loses`, how many of each the world may do in a run; and `always`, given the run
@@ -15,15 +21,16 @@ defmodule Explore do
 
   @doc """
   A point where the world may run another request's step first, or cut this request short; and where it's
-  `losable`, a request sent across the internet, lose it: `:go`, `:dropped` or `:lost`.
+  `losable`, a request sent across the internet, lose it: `:go`, `:dropped` or `:lost`. `touches` is what it reads
+  or changes, `{:read, key}`, `{:write, key}` or `{:list, prefix}`, or nil for what may touch anything.
   """
-  def step(label, losable \\ false) do
-    case Process.get(:explore) do
+  def step(label, touches \\ nil, losable \\ false) do
+    case explored() do
       nil ->
         :go
 
       {explorer, who} ->
-        send(explorer, {:waiting, self(), who, label, losable})
+        send(explorer, {:waiting, self(), {who, label, touches, losable}})
 
         receive do
           :cut -> exit(:cut)
@@ -32,94 +39,202 @@ defmodule Explore do
     end
   end
 
+  # The explorer and the request, for a request's own process or a task it started.
+  defp explored do
+    Process.get(:explore) ||
+      Enum.find_value(Process.get(:"$callers", []), fn caller ->
+        with {:dictionary, dictionary} <- Process.info(caller, :dictionary), do: dictionary[:explore]
+      end)
+  end
+
   @doc "Every order of `scenario`'s steps: how many there were, and each rule that broke, once, with an order that broke it."
   def explore(scenario), do: explore(scenario, [], 0, %{})
 
   defp explore(scenario, prefix, orders, broken) do
     run = run(scenario, prefix)
-    rule = scenario.always.(run)
+    # A run whose every next step was asleep ends as one already run did.
+    rule = if !run.asleep, do: scenario.always.(run)
     broken = if rule && !Map.has_key?(broken, rule), do: Map.put(broken, rule, run), else: broken
+    orders = if run.asleep, do: orders, else: orders + 1
 
     case next(Enum.reverse(run.choices)) do
-      nil -> {orders + 1, broken}
-      prefix -> explore(scenario, prefix, orders + 1, broken)
+      nil -> {orders, broken}
+      prefix -> explore(scenario, prefix, orders, broken)
     end
   end
 
-  # The next choice sequence, depth first, from the last run's choices, latest first.
+  # The next choice sequence, depth first, from the last run's choices, latest first: the next pick at the latest
+  # choice that has one that isn't asleep.
   defp next([]), do: nil
-  defp next([{pick, of} | earlier]) when pick + 1 < of, do: Enum.reverse(earlier, []) |> Enum.map(&elem(&1, 0)) |> Kernel.++([pick + 1])
-  defp next([_ | earlier]), do: next(earlier)
+
+  defp next([{pick, of, asleep} | earlier]) do
+    case Enum.find((pick + 1)..(of - 1)//1, &(&1 not in asleep)) do
+      nil -> next(earlier)
+      pick -> earlier |> Enum.reverse() |> Enum.map(&elem(&1, 0)) |> Kernel.++([pick])
+    end
+  end
 
   defp run(scenario, prefix) do
     world = scenario.world.()
     explorer = self()
 
-    for {name, request} <- scenario.requests do
-      spawn(fn ->
-        Process.put(:explore, {explorer, name})
+    requests =
+      for {name, request} <- scenario.requests, into: %{} do
+        pid =
+          spawn(fn ->
+            Process.put(:explore, {explorer, name})
 
-        result =
-          try do
-            {:ok, request.(world)}
-          rescue
-            error -> {:raised, Exception.message(error)}
-          catch
-            :exit, :cut -> :cut
-          end
+            result =
+              try do
+                {:ok, request.(world)}
+              rescue
+                error -> {:raised, Exception.message(error)}
+              catch
+                :exit, :cut -> :cut
+              end
 
-        send(explorer, {:done, name, result})
+            send(explorer, {:done, name, result})
+          end)
+
+        {pid, name}
+      end
+
+    for {pid, _name} <- requests, do: Process.monitor(pid)
+
+    run =
+      loop(%{
+        requests: Map.keys(requests),
+        waiting: [],
+        prefix: prefix,
+        choices: [],
+        trace: [],
+        results: %{},
+        ended: %{},
+        crashes: Map.get(scenario, :crashes, 0),
+        loses: Map.get(scenario, :loses, 0),
+        sleep: [],
+        asleep: false
+      })
+
+    # A request whose task was cut stopped with it, as everything a server runs stops with it, and one whose task
+    # raised stopped with that.
+    results =
+      Map.new(requests, fn {pid, name} ->
+        reason = Map.get_lazy(run.ended, pid, fn -> receive(do: ({:DOWN, _ref, :process, ^pid, reason} -> reason)) end)
+        {name, Map.get(run.results, name) || ended(reason)}
       end)
-    end
 
-    loop(%{
-      running: map_size(scenario.requests),
-      waiting: [],
-      prefix: prefix,
-      choices: [],
-      trace: [],
-      results: %{},
-      crashes: Map.get(scenario, :crashes, 0),
-      loses: Map.get(scenario, :loses, 0)
-    })
-    |> Map.put(:world, world)
-  end
-
-  defp loop(%{running: 0, waiting: []} = run), do: %{run | trace: Enum.reverse(run.trace), choices: Enum.reverse(run.choices)}
-
-  defp loop(%{running: 0} = run) do
-    waiting = Enum.sort_by(run.waiting, fn {_pid, who, _label, _losable} -> who end)
-
-    moves =
-      for move <- [:go, :cut, :dropped, :lost],
-          {_pid, _who, _label, losable} = one <- waiting,
-          move == :go or (move == :cut and run.crashes > 0) or (move in [:dropped, :lost] and losable and run.loses > 0),
-          do: {move, one}
-
-    pick = Enum.at(run.prefix, length(run.choices), 0)
-    {move, {pid, who, label, _losable} = picked} = Enum.at(moves, pick)
-    send(pid, move)
-
-    loop(%{
-      run
-      | running: 1,
-        waiting: List.delete(waiting, picked),
-        choices: [{pick, length(moves)} | run.choices],
-        trace: [if(move == :go, do: "#{who} #{label}", else: "#{who} #{label}, #{move}") | run.trace],
-        crashes: if(move == :cut, do: run.crashes - 1, else: run.crashes),
-        loses: if(move in [:dropped, :lost], do: run.loses - 1, else: run.loses)
-    })
+    %{run | trace: Enum.reverse(run.trace), choices: Enum.reverse(run.choices), results: results} |> Map.put(:world, world)
   end
 
   defp loop(run) do
     receive do
-      {:waiting, pid, who, label, losable} -> loop(%{run | running: run.running - 1, waiting: [{pid, who, label, losable} | run.waiting]})
-      {:done, who, result} -> loop(%{run | running: run.running - 1, results: Map.put(run.results, who, result)})
+      {:waiting, pid, step} -> loop(%{run | waiting: [{pid, step} | run.waiting]})
+      {:done, who, result} -> loop(%{run | results: Map.put(run.results, who, result)})
+      {:DOWN, _ref, :process, pid, reason} -> loop(%{run | ended: Map.put(run.ended, pid, reason)})
+    after
+      0 ->
+        cond do
+          # Processes run on other schedulers, and a message or an exit may be on its way to one that looks blocked:
+          # the explorer looks again a moment later, and goes on only if nothing moved.
+          not settled?() -> :erlang.yield() && loop(run)
+          not still?() -> loop(run)
+          # Settled, but a message may have come since the mailbox was last looked at.
+          match?({:messages, [_ | _]}, Process.info(self(), :messages)) -> loop(run)
+          true -> next_step(run)
+        end
     end
   end
 
+  # Whether every other process is blocked, so none moves until the explorer lets one go: the requests and their
+  # tasks are at a step, waiting for one another, or ended.
+  defp settled? do
+    Enum.all?(Process.list() -- [self()], fn pid ->
+      case Process.info(pid, [:status, :message_queue_len]) do
+        nil -> true
+        [status: :waiting, message_queue_len: 0] -> true
+        _ -> false
+      end
+    end)
+  end
+
+  defp still? do
+    Process.sleep(1)
+    settled?()
+  end
+
+  # A run ends once every request has: one still running is waiting for something on its way.
+  defp next_step(%{waiting: []} = run), do: if(Enum.any?(run.requests, &Process.alive?/1), do: loop(run), else: run)
+
+  defp next_step(run) do
+    waiting = Enum.sort_by(run.waiting, fn {_pid, {who, label, _, _}} -> {who, label} end)
+
+    # Every step may go next; then, where the world may, each may be cut, and each losable one lost.
+    moves =
+      for move <- [:go, :cut, :dropped, :lost],
+          {_pid, {_who, _label, _touches, losable}} = one <- waiting,
+          move == :go or (move == :cut and run.crashes > 0) or (move in [:dropped, :lost] and losable and run.loses > 0),
+          do: {move, one}
+
+    asleep = for {{:go, {_pid, step}}, at} <- Enum.with_index(moves), step in run.sleep, into: MapSet.new(), do: at
+    pick = Enum.at(run.prefix, length(run.choices)) || Enum.find(0..(length(moves) - 1), &(&1 not in asleep)) || :asleep
+
+    if pick == :asleep do
+      # Every step that's next was tried before, in an order that ends the same: this run goes no further.
+      for {pid, _} <- waiting, do: send(pid, :cut)
+      drained(%{run | asleep: true})
+    else
+      {move, {pid, {who, label, _, _} = step} = picked} = Enum.at(moves, pick)
+      send(pid, move)
+      tried = for {{:go, {_pid, step}}, at} <- Enum.with_index(moves), at < pick, at not in asleep, do: step
+      # What's cut or lost changes more than its step touches, so nothing stays asleep past it.
+      sleep = if move == :go, do: Enum.filter(run.sleep ++ tried, &(not touch?(&1, step))), else: []
+
+      loop(%{
+        run
+        | waiting: List.delete(waiting, picked),
+          choices: [{pick, length(moves), asleep} | run.choices],
+          trace: [if(move == :go, do: "#{who} #{label}", else: "#{who} #{label}, #{move}") | run.trace],
+          crashes: if(move == :cut, do: run.crashes - 1, else: run.crashes),
+          loses: if(move in [:dropped, :lost], do: run.loses - 1, else: run.loses),
+          sleep: sleep
+      })
+    end
+  end
+
+  # Ends a run that goes no further once its requests have.
+  defp drained(run) do
+    receive do
+      {:waiting, pid, _step} -> send(pid, :cut) && drained(run)
+      {:done, who, result} -> drained(%{run | results: Map.put(run.results, who, result)})
+      {:DOWN, _ref, :process, pid, reason} -> drained(%{run | ended: Map.put(run.ended, pid, reason)})
+    after
+      0 -> if settled?(), do: run, else: :erlang.yield() && drained(run)
+    end
+  end
+
+  defp ended(:cut), do: :cut
+  defp ended({error, stack}) when is_exception(error) and is_list(stack), do: {:raised, Exception.message(error)}
+  defp ended(reason), do: {:raised, inspect(reason)}
+
+  # Whether two steps may end differently in one order than in the other.
+  defp touch?({_, _, nil, _}, _), do: true
+  defp touch?(_, {_, _, nil, _}), do: true
+  defp touch?({_, _, {:write, key}, _}, {_, _, other, _}), do: on?(key, other)
+  defp touch?({_, _, other, _}, {_, _, {:write, key}, _}), do: on?(key, other)
+  defp touch?(_, _), do: false
+
+  defp on?(key, {:list, prefix}), do: String.starts_with?(key, prefix)
+  defp on?(key, {_, other}), do: key == other
+
+  defp cut_report(%{msg: {:report, %{label: {Task.Supervisor, :terminating}, report: %{reason: {:cut, _stack}}}}}, _), do: :stop
+  defp cut_report(_event, _), do: :ignore
+
   @doc "Explores each scenario and prints what broke. Halts with 1 if any rule did."
   def main(scenarios) do
+    # A task cut short ends with `:cut`, which is the world's move, not an error to report.
+    :logger.add_primary_filter(:explore_cut, {&cut_report/2, nil})
+
     failed =
       Enum.reduce(scenarios, false, fn scenario, failed ->
         {orders, broken} = explore(scenario)
@@ -141,7 +256,7 @@ defmodule Explore.Bucket do
   A bucket for the explorer, in memory, where each call is one step. It keeps the promises written in
   `OneCore.Bucket`'s callbacks and no more: a conditional write lands whole or not at all, and a read sees every write
   that landed before it (https://developers.cloudflare.com/r2/reference/consistency/). A write may be lost on the way,
-  or its answer after it landed (`Explore.step/2`), which the server hears as `OneCore.Edge.Unreachable`.
+  or its answer after it landed (`Explore.step/3`), which the server hears as `OneCore.Edge.Unreachable`.
   """
   @behaviour OneCore.Bucket
 
@@ -156,6 +271,9 @@ defmodule Explore.Bucket do
   @doc "Puts `data` at `key` with no step, as a world is set up."
   def put(key, data), do: :ets.insert(__MODULE__, {{:blob, key}, data, tag(), nil})
 
+  @doc "Every key that starts with `prefix`, listed with no step, for a rule to look at."
+  def list_all(prefix), do: for([key] <- :ets.match(__MODULE__, {{:blob, :"$1"}, :_, :_, :_}), String.starts_with?(key, prefix), do: key)
+
   @doc "What's at `key`, read with no step, for a rule to look at."
   def get(key) do
     case :ets.lookup(__MODULE__, {:blob, key}) do
@@ -166,8 +284,10 @@ defmodule Explore.Bucket do
 
   defp tag, do: :ets.update_counter(__MODULE__, :tag, 1)
 
-  defp step(label, key, losable \\ false),
-    do: Explore.step("#{label} #{key |> String.split("/") |> Enum.take(-2) |> Enum.join("/") |> String.replace(~r/([0-9a-f]{8})[0-9a-f]{56}/, "\\1…")}", losable)
+  defp step(label, key, losable \\ false) do
+    touches = %{"read" => :read, "list" => :list}[label] || :write
+    Explore.step("#{label} #{key |> String.split("/") |> Enum.take(-2) |> Enum.join("/") |> String.replace(~r/([0-9a-f]{8})[0-9a-f]{56}/, "\\1…")}", {touches, key}, losable)
+  end
 
   # A conditional write, which the world may lose before it lands or lose its answer after.
   defp sent(label, key, made) do
@@ -226,7 +346,7 @@ defmodule Explore.Bucket do
   @impl true
   def list(_, prefix) do
     step("list", prefix)
-    for [key] <- :ets.match(__MODULE__, {{:blob, :"$1"}, :_, :_, :_}), String.starts_with?(key, prefix), do: key
+    list_all(prefix)
   end
 
   @impl true
