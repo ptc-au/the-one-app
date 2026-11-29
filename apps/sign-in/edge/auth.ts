@@ -110,12 +110,15 @@ interface DeviceCode {
   /** The device that scanned its code, by the name its person knows it by, and by its id (`scanned`). */
   scannedBy?: string | null;
   letInBy?: string | null;
+  /** For a browser's code that was approved, the token of the one session it signs that browser in with (`/browser/token`). */
+  session?: string | null;
 }
 
 /**
  * Where a new device's code is: waiting until someone signed in says it matches, or lets it in by it (`approve`), and
  * then approved; denied when they stop it; expired when its time passes with neither. Approved, denied and expired
- * are ends: the device learns which as it next asks (`/device/token`), and Better Auth forgets its code.
+ * are ends: the device learns which as it next asks (`/device/token`), and Better Auth forgets its code. A browser's
+ * code stays until it ends (`/browser/token`), so a browser whose answer was lost is told again.
  */
 type RequestState = "waiting" | "approved" | "denied" | "expired";
 
@@ -152,6 +155,11 @@ const UNUSED = 30 * 24 * 60 * 60;
 const PHONE_CODE = 2;
 /** How long a new device's code lasts, as Better Auth's device authorization has it, in milliseconds. */
 const DEVICE_CODE_LASTS = 30 * 60 * 1000;
+/**
+ * How long a browser that was let in may ask again for the session it was given, in milliseconds: an answer lost on
+ * the way (a poll that timed out) is given again, the same session, rather than a new code.
+ */
+const DELIVERED = 60 * 1000;
 /** A browser's sign-in page asks for a code as `browser-<32 hex>`, a name nobody's key has. */
 const BROWSER_CLIENT = /^browser-[0-9a-f]{32}$/;
 /** What someone who has joined is told as they continue with Google. */
@@ -489,6 +497,7 @@ const devices = () => ({
         where: { type: "string", required: false },
         scannedBy: { type: "string", required: false },
         letInBy: { type: "string", required: false },
+        session: { type: "string", required: false },
       },
     },
     // What lets a passkey unlock its person's key on a new device (`page/passkey.ts`): the public key its PRF output
@@ -550,15 +559,30 @@ const devices = () => ({
      */
     browserToken: createAuthEndpoint("/browser/token", { method: "POST", body: z.object({ device_code: z.string() }) }, async (ctx) => {
       const { adapter, internalAdapter } = ctx.context;
-      const [code] = await adapter.findMany<DeviceCode>({ model: "deviceCode", where: [{ field: "deviceCode", value: ctx.body.device_code }] });
-      if (!code || code.scope !== "browser" || state(code) === "expired") return ctx.json({ state: "expired" });
+      const find = () => adapter.findOne<DeviceCode>({ model: "deviceCode", where: [{ field: "deviceCode", value: ctx.body.device_code }] });
+      let code = await find();
+      if (!code || code.scope !== "browser" || state(code) === "expired" || (code.session && new Date(code.expiresAt) < new Date())) return ctx.json({ state: "expired" });
       const by = code.scannedBy ?? null;
       if (state(code) === "waiting") return ctx.json({ state: "waiting", scanned_by: by });
-      await adapter.delete({ model: "deviceCode", where: [{ field: "id", value: code.id }] });
+      // A code that was stopped stays until it ends, so a poll whose answer was lost is told again.
       if (state(code) === "denied") return ctx.json({ state: "denied", by });
-      const user = (await internalAdapter.findUserById(code.userId!))!;
-      const session = await internalAdapter.createSession(user.id, false, { codeFrom: code.letInBy });
-      await setSessionCookie(ctx, { session, user });
+      // The one session an approval makes is chosen by its token in one conditional change: of two polls at once,
+      // only one makes it, and every poll until `DELIVERED` ends is given that one.
+      if (!code.session) {
+        const token = bytesToHex(randomBytes(16));
+        const where = [{ field: "id", value: code.id }, { field: "session", operator: "eq" as const, value: null }];
+        if (await adapter.incrementOne({ model: "deviceCode", where, increment: {}, set: { session: token, expiresAt: new Date(Date.now() + DELIVERED) } })) {
+          const user = (await internalAdapter.findUserById(code.userId!))!;
+          const session = await internalAdapter.createSession(user.id, false, { codeFrom: code.letInBy, token }, true);
+          await setSessionCookie(ctx, { session, user });
+          return ctx.json({ state: "approved", by });
+        }
+        code = (await find())!;
+      }
+      // Until the poll that chose it has made it, this one waits.
+      const made = await internalAdapter.findSession(code.session!);
+      if (!made) return ctx.json({ state: "waiting", scanned_by: by });
+      await setSessionCookie(ctx, made);
       return ctx.json({ state: "approved", by });
     }),
     // The sign-in page says which key a passkey's PRF output derives, or that it gave none, as it's just been used.
@@ -1385,7 +1409,10 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
     if (now !== "waiting") return { error: "This code was already used. Each code works once. Show a new one and scan again." };
     if (code.userId && code.userId !== user.id) return { error: "Someone else scanned this code first, and only they can let it in." };
     const scanner = from.device?.name ?? browser(from.session!.userAgent);
-    await adapter.update({ model: "deviceCode", where: [{ field: "id", value: code.id }], update: { userId: user.id, scannedBy: scanner, letInBy: from.device?.id ?? from.session!.id } });
+    // Claimed only if nobody else did between the read above and this change, which is one conditional statement.
+    const where = [{ field: "id", value: code.id }, { field: "status", value: "pending" }, { field: "userId", operator: "eq" as const, value: code.userId ?? null }];
+    const claimed = await adapter.incrementOne({ model: "deviceCode", where, increment: {}, set: { userId: user.id, scannedBy: scanner, letInBy: from.device?.id ?? from.session!.id } });
+    if (!claimed) return { error: "Someone else scanned this code first, and only they can let it in." };
     return { code: code.userCode, name: code.name, kind: code.scope === "browser" ? "browser" : "app", key: code.scope === "browser" ? null : code.clientId, where: code.where ?? null, asked: new Date(new Date(code.expiresAt).getTime() - DEVICE_CODE_LASTS).toISOString() };
   }
   // Not Me: a code someone scanned and didn't ask for, which its device is told.
