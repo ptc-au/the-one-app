@@ -189,8 +189,11 @@ impl Thread {
         false
     }
 
-    /// A browser's JS can't be waited on: what it was sent runs once this turn ends.
-    pub fn wait(&self) {}
+    /// A browser's JS can't be waited on: what it was sent runs once this turn ends, and a frame's page, in a frame of its own,
+    /// hears nothing while this thread waits for it. → whether it could wait.
+    pub fn wait(&self) -> bool {
+        false
+    }
 
     /// A browser collects its JS itself, as it sees fit.
     pub fn collect(&mut self) {}

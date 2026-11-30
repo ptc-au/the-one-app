@@ -599,13 +599,15 @@ impl Screen {
     pub fn idle(&mut self) -> bool {
         let mut came = false;
         loop {
-            self.js.wait();
+            let waited = self.js.wait();
             self.pictures.wait();
             for child in self.frames.values_mut() {
                 child.screen.idle();
             }
             came |= self.pump();
-            if !self.busy() {
+            // A page that can't be waited on (a browser's, whose frames' pages run once this turn ends) is as it is: looking
+            // again for it to have run all it was sent never ends, as it hung a test of the web waiting on a frame's page.
+            if !waited || !self.busy() {
                 return came;
             }
         }

@@ -733,12 +733,13 @@ impl Thread {
         self.shared.posts().ended
     }
 
-    /// Waits until it has run all that's reached its thread, or ended.
-    pub fn wait(&self) {
+    /// Waits until it has run all that's reached its thread, or ended. → whether it could wait, which a browser's can't.
+    pub fn wait(&self) -> bool {
         let mut posts = self.shared.posts();
         while !posts.ended && (posts.started.is_none() || posts.ran < self.posted) {
             posts = self.shared.turned.wait(posts).unwrap_or_else(std::sync::PoisonError::into_inner);
         }
+        true
     }
 
     /// When its next timer is due, in ms from now on its clock, if it has one, or what's held for it while it's busy
