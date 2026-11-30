@@ -3,10 +3,10 @@
 # A backup under way on one server says so (`Backups.Run.beaten/3`) as another server, whose clock runs at any rate,
 # tries twice to claim the destination (`claim/5`), the second time a minute on by its own clock: the minute stands
 # for any time, since no doc bounds how one server's clock runs from another's. It runs the real `Backups.Run` over
-# the explorer's SQLite stand-in for its database (`tooling/explore/explore.ex`). After each order, the second took
+# the explorer's SQLite stand-in for its database (`tooling/explore`). After each order, the second took
 # over only from a backup that said nothing between its two looks, and a backup taken over says it's under way no more.
-Mix.install([{:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}])
 root = Path.expand("../../../..", __DIR__)
+Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}])
 
 defmodule Db do
   defdelegate transaction(call, schema, fun), to: Explore.Database
@@ -18,7 +18,7 @@ defmodule OneCore.Call do
 end
 
 Code.with_diagnostics([log: false], fn ->
-  for file <- ~w(tooling/explore/explore.ex apps/backups/server/backups.ex apps/backups/server/backups/run.ex),
+  for file <- ~w(apps/backups/server/backups.ex apps/backups/server/backups/run.ex),
       do: Code.require_file(file, root)
 end)
 
@@ -42,6 +42,7 @@ Explore.main([
     world: world,
     requests: %{s1: live, s2: second},
     crashes: 1,
+    loses: 1,
     always: fn run ->
       # Which of s1's beats came between s2's two looks, and after them.
       steps = for step <- run.trace, not String.ends_with?(step, ", cut"), do: step |> String.split(" ") |> hd()

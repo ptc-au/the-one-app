@@ -104,6 +104,7 @@ end
         answered.(fn -> passed.(call) end)
       end
     },
+    crashes: 1,
     loses: 1,
     waits: [Call],
     always: fn run ->

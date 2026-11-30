@@ -79,9 +79,9 @@ The checks, each with how long it took with six running at once:
 - Board's task claims as a clock passes a lease: `elixir apps/board/server/checks/claims.exs`, about 2 minutes.
 - A hook and a tool call passing their call to the server holding their database's lease as it stops and comes back,
   with a task the tool started beside them, on the real `OneCore.Call` and `OneCore.Hooks`: `elixir
-  core/server/checks/hooks.exs`, HOOKS_TIME.
+  core/server/checks/hooks.exs`, about 20 s.
 - Which backup is the one under way at a destination, as another server, whose clock runs at any rate, takes it over:
-  `elixir apps/backups/server/checks/claim.exs`, CLAIM_TIME.
+  `elixir apps/backups/server/checks/claim.exs`, a second.
 - Which server a call the edge passes on pings first (`core/edge/relay/route.ts`), as servers go off, to sleep or slow:
   `bun tooling/explore/states.ts core/edge/checks/route.ts`, a second.
 - One Core's pure modules: `elixir core/server/checks/pure.exs`, a second.
