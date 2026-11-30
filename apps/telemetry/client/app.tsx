@@ -434,30 +434,29 @@ function Telemetry(props: { all: Overview }) {
   )
 }
 
-// The alerts, and where a copy goes, are read from Telemetry's database, on whichever server holds it: they load
-// on their own, so what's kept shows while that server is away, and they say so if they can't be read.
+// The alerts, and where a copy goes, are read from Telemetry's database, on whichever server holds it: they say so if
+// they can't be read, and what's kept shows. The screen comes once they have answered too, as an answer that came after
+// it would push all it shows down.
 function Alerted() {
   return (
     <Errored heading="Can't show alerts">
-      <Loading fallback={<Spinner delay />}>
-        <Show when={alerts().alerts.length}>
-          <Section heading="Alerts">
-            <List each={alerts().alerts} keyed={(alert) => alert.id}>
-              {(alert) => (
-                <Row
-                  start={<View style={[alert().state !== "resolved" && look.wrong]}><Icon name={alert().state === "resolved" ? "check" : "warning-circle"} /></View>}
-                  heading={alert().title}
-                  text={alert().text ?? undefined}
-                  end={alert().ended ? `Resolved ${since(alert().ended!, "narrow")}` : since(alert().began, "narrow")}
-                  current={open()?.alert?.id === alert().id}
-                  onPress={() => setOpen({ alert: { ...alert(), about: alerts().kinds.find((kind) => kind.kind === alert().kind)?.about } })}
-                />
-              )}
-            </List>
-          </Section>
-        </Show>
-        <Show when={alerts().forwarding}>{(to) => <Text style={look.readableNote}>{`A copy of what's kept goes to ${host(to())}.`}</Text>}</Show>
-      </Loading>
+      <Show when={alerts().alerts.length}>
+        <Section heading="Alerts">
+          <List each={alerts().alerts} keyed={(alert) => alert.id}>
+            {(alert) => (
+              <Row
+                start={<View style={[alert().state !== "resolved" && look.wrong]}><Icon name={alert().state === "resolved" ? "check" : "warning-circle"} /></View>}
+                heading={alert().title}
+                text={alert().text ?? undefined}
+                end={alert().ended ? `Resolved ${since(alert().ended!, "narrow")}` : since(alert().began, "narrow")}
+                current={open()?.alert?.id === alert().id}
+                onPress={() => setOpen({ alert: { ...alert(), about: alerts().kinds.find((kind) => kind.kind === alert().kind)?.about } })}
+              />
+            )}
+          </List>
+        </Section>
+      </Show>
+      <Show when={alerts().forwarding}>{(to) => <Text style={look.readableNote}>{`A copy of what's kept goes to ${host(to())}.`}</Text>}</Show>
     </Errored>
   )
 }
