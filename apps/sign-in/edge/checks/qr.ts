@@ -213,6 +213,7 @@ export const scenarios: Scenario<World>[] = [
     world: network(["deviceCode", "session"], (w) => browserCode(w, { status: "approved", userId: "u-alice", letInBy: "d-alice" })),
     requests: { lost: poll },
     crashes: 1,
+    loses: 1,
     after: async (w, results) => void (results.again = await poll(w)),
     always: (r) => {
       const made = query(r, "select * from session");

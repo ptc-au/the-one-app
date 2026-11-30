@@ -574,21 +574,18 @@ const devices = () => ({
       if (state(code) === "waiting") return ctx.json({ state: "waiting", scanned_by: by });
       // A code that was stopped stays until it ends, so a poll whose answer was lost is told again.
       if (state(code) === "denied") return ctx.json({ state: "denied", by });
-      // The one session an approval makes is chosen by its token in one conditional change: of two polls at once,
-      // only one makes it, and every poll until `DELIVERED` ends is given that one.
+      // The one session an approval makes is chosen by its token in one conditional change, and made by whichever
+      // poll finds it missing: a session's token is its alone, so of polls at once only one makes it, and every poll
+      // until `DELIVERED` ends is given that one. A poll that chose it and couldn't make it, as where D1 lost the
+      // statement or its answer, leaves it to the next, where every poll after it waited until the code ended.
+      let chose = false;
       if (!code.session) {
         const token = bytesToHex(randomBytes(16));
         const where = [{ field: "id", value: code.id }, { field: "session", operator: "eq" as const, value: null }];
-        if (await adapter.incrementOne({ model: "deviceCode", where, increment: {}, set: { session: token, expiresAt: new Date(Date.now() + DELIVERED) } })) {
-          const user = (await internalAdapter.findUserById(code.userId!))!;
-          const session = await internalAdapter.createSession(user.id, false, { codeFrom: code.letInBy, token }, true);
-          await setSessionCookie(ctx, { session, user });
-          return ctx.json({ state: "approved", by });
-        }
-        code = (await find())!;
+        chose = !!(await adapter.incrementOne({ model: "deviceCode", where, increment: {}, set: { session: token, expiresAt: new Date(Date.now() + DELIVERED) } }));
+        code = chose ? { ...code, session: token } : (await find())!;
       }
-      // Until the poll that chose it has made it, this one waits.
-      const made = await internalAdapter.findSession(code.session!);
+      const made = (!chose && (await internalAdapter.findSession(code.session!))) || (await delivered(internalAdapter, code));
       if (!made) return ctx.json({ state: "waiting", scanned_by: by });
       await setSessionCookie(ctx, made);
       return ctx.json({ state: "approved", by });
@@ -993,6 +990,19 @@ async function limit(adapter: Adapter, key: string, { window }: { window: number
     return row ? adapter.update({ model: "rateLimit", where: [{ field: "key", value: key }], update: data }) : adapter.create({ model: "rateLimit", data });
   };
   return { count, minutes: Math.ceil((lastRequest + window * 1000 - Date.now()) / 60_000), again };
+}
+
+/**
+ * The session a browser's approved code chose by its token (`browserToken`), made now, or, where another poll made it
+ * at once, that one; none where it couldn't be made.
+ */
+async function delivered(internalAdapter: Awaited<Auth["$context"]>["internalAdapter"], code: DeviceCode) {
+  const user = (await internalAdapter.findUserById(code.userId!))!;
+  try {
+    return { session: await internalAdapter.createSession(user.id, false, { codeFrom: code.letInBy, token: code.session! }, true), user };
+  } catch {
+    return internalAdapter.findSession(code.session!);
+  }
 }
 
 /** Where a request to sign in is (`RequestState`). */
