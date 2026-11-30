@@ -89,13 +89,20 @@ export type Scenario<World = any> = {
   always: (run: Run) => string | null;
 };
 
-/** Lets every request run until each is waiting at a step or done: crypto and timers take a few turns. */
+/**
+ * Lets every request run until each is waiting at a step or done. Promises run in the event loop's turns, which
+ * `setImmediate` waits for one of; crypto, which runs on another thread, and timers are answered in a timer's turn,
+ * which waits about a millisecond: so it's done once 20 turns and then a timer's changed nothing.
+ */
 async function settle() {
-  let before = -1;
-  for (let still = 0; still < 20; ) {
+  for (let before = -1; ; ) {
+    for (let still = 0; still < 20; ) {
+      await new Promise((resolve) => setImmediate(resolve));
+      if (waiting.length === before) still++;
+      else (before = waiting.length), (still = 0);
+    }
     await new Promise((resolve) => setTimeout(resolve, 0));
-    if (waiting.length === before) still++;
-    else (before = waiting.length), (still = 0);
+    if (waiting.length === before) return;
   }
 }
 
