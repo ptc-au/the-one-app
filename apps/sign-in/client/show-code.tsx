@@ -4,7 +4,7 @@
 // devices (`from` this device), it says so, with Not You? Sign It Out, which signs out only that one. Add a Device
 // draws it, and Get the App's phone card (`component("sign-in", "show-code")`).
 import { createEffect, createMemo, createProjection, createSignal, onCleanup, refresh, Show } from "solid-js"
-import { Button, call, changed, client, Icon, List, QrCode, Row, styles, Text, toast, tokens, View, visible } from "ui"
+import { Button, call, changed, client, Errored, Icon, List, Loading, Problem, QrCode, Row, styles, Text, toast, tokens, View, visible } from "ui"
 
 const look = styles({
   shown: { alignSelf: "stretch", alignItems: "center", gap: tokens.grid[3], textAlign: "center" },
@@ -33,7 +33,6 @@ const json = <T,>(tool: string, inputs?: object): Promise<T> => call(tool, input
 export default function ShowCode(props: { open?: boolean; scanner?: string; to?: string; onDone?: (name: string) => void }) {
   const here = createMemo(() => client())
   const [shown, setShown] = createSignal(!!props.open)
-  const [code, setCode] = createSignal<{ link: string; ends: number }>()
   const [now, setNow] = createSignal(Date.now())
   // The browsers already signed in by this device's codes, so only a new one says it was just signed in.
   const mine = createProjection(() => json<{ devices: Browser[] }>("sign-in_devices"))
@@ -43,31 +42,19 @@ export default function ShowCode(props: { open?: boolean; scanner?: string; to?:
   const asking = setInterval(() => shown() && visible() && refresh(mine), ASKED_AGAIN)
   onCleanup(() => [ticking, asking].forEach(clearInterval))
 
-  let renewing: ReturnType<typeof setTimeout> | undefined
-  onCleanup(() => clearTimeout(renewing))
-  const make = async () => {
-    try {
-      const { link, expires_in } = await json<{ link: string; expires_in: number }>("sign-in_phone_code")
-      const to = new URL(link)
-      if (props.to) to.searchParams.set("callbackURL", props.to)
-      setCode({ link: to.href, ends: Date.now() + expires_in * 1000 })
-      clearTimeout(renewing)
-      renewing = setTimeout(make, Math.max(1, expires_in - 5) * 1000)
-    } catch (error) {
-      setShown(false)
-      toast(error as Error)
-    }
-  }
+  // The code, made once it's shown and again a few seconds before it ends; none while it's hidden.
+  const code = createProjection(async (): Promise<{ link?: string; ends?: number }> => {
+    if (!shown()) return { link: undefined, ends: undefined }
+    const { link, expires_in } = await json<{ link: string; expires_in: number }>("sign-in_phone_code")
+    const to = new URL(link)
+    if (props.to) to.searchParams.set("callbackURL", props.to)
+    return { link: to.href, ends: Date.now() + expires_in * 1000 }
+  })
   // Covers it again and makes no new one; the one shown still ends in its two minutes.
-  const hide = () => {
-    clearTimeout(renewing)
-    setShown(false)
-    setCode(undefined)
-  }
+  const hide = () => setShown(false)
   const show = () => {
     before = new Set(theirs().map((browser) => browser.id))
     setShown(true)
-    void make()
   }
   if (props.open) queueMicrotask(show)
 
@@ -78,9 +65,15 @@ export default function ShowCode(props: { open?: boolean; scanner?: string; to?:
     () => signedIn()?.id,
     (id) => {
       if (!id) return
-      clearTimeout(renewing)
-      setCode(undefined)
       props.onDone?.(signedIn()!.name)
+    },
+  )
+  createEffect(
+    () => (signedIn() ? undefined : code.ends),
+    (ends) => {
+      if (!ends) return
+      const renewing = setTimeout(() => refresh(code), Math.max(1, ends - Date.now() - 5000))
+      return () => clearTimeout(renewing)
     },
   )
   const signOut = async () => {
@@ -93,38 +86,56 @@ export default function ShowCode(props: { open?: boolean; scanner?: string; to?:
       toast(error as Error)
     }
   }
-  const left = () => {
-    const seconds = Math.max(0, Math.round(((code()?.ends ?? 0) - now()) / 1000))
+  const left = (ends: number) => {
+    const seconds = Math.max(0, Math.round((ends - now()) / 1000))
     return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`
   }
+
+  // Its tile and the words under it are there while the code is made, so what's under them doesn't move once it comes.
+  const body = (made?: { link?: string; ends?: number }) => (
+    <View style={look.shown}>
+      <QrCode link={made?.link} label="A code that signs another device in as you" covered={!shown()} onShow={show} />
+      <View style={look.under}>
+        <Text style={look.grey}>Scan it with {props.scanner ?? "the new device"}'s camera</Text>
+        <Show
+          when={shown()}
+          fallback={
+            <View style={look.warning}>
+              <View style={look.warns}>
+                <Icon name="warning-circle" />
+              </View>
+              <Text style={look.words}>Anyone who scans this code is signed in as you. Show it only to your own device.</Text>
+            </View>
+          }
+        >
+          <Text style={look.grey}>{made?.ends ? `New code in ${left(made.ends)}` : "\u00a0"}</Text>
+          <Button variant="ghost" onPress={hide}>
+            <Icon name="eye-slash" along />
+            Hide Code
+          </Button>
+        </Show>
+      </View>
+    </View>
+  )
 
   return (
     <Show
       when={signedIn()}
       fallback={
-        <View style={look.shown}>
-          <QrCode link={code()?.link} label="A code that signs another device in as you" covered={!shown()} onShow={show} />
-          <View style={look.under}>
-            <Text style={look.grey}>Scan it with {props.scanner ?? "the new device"}'s camera</Text>
-            <Show
-              when={shown()}
-              fallback={
-                <View style={look.warning}>
-                  <View style={look.warns}>
-                    <Icon name="warning-circle" />
-                  </View>
-                  <Text style={look.words}>Anyone who scans this code is signed in as you. Show it only to your own device.</Text>
-                </View>
-              }
-            >
-              <Text style={look.grey}>New code in {left()}</Text>
-              <Button variant="ghost" onPress={hide}>
-                <Icon name="eye-slash" along />
-                Hide Code
-              </Button>
-            </Show>
-          </View>
-        </View>
+        // Where the code would be: its tile as it was before Show Code, and under it what's wrong with Try Again.
+        <Errored
+          fallback={(error, reset) => (
+            <View style={look.shown}>
+              <QrCode label="A code that signs another device in as you" covered onShow={reset} />
+              <Problem heading="Can't make a code" text={error() as Error} action={<Button onPress={reset}>Try Again</Button>} />
+            </View>
+          )}
+        >
+          {/* Made as it's shown, so its tile is there with a spinner as Show Code is pressed, where a Loading made earlier keeps what's there until the code comes. */}
+          <Show when={shown()} fallback={body()}>
+            <Loading fallback={body()}>{body(code)}</Loading>
+          </Show>
+        </Errored>
       }
     >
       {(browser) => (
