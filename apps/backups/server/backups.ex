@@ -40,7 +40,10 @@ defmodule Backups do
       size integer not null, sha256 text not null, primary key (destination, key))
     """,
     # When the network's owners were told a destination couldn't be backed up, until it is again.
-    "create table told (destination text primary key, at integer not null)"
+    "create table told (destination text primary key, at integer not null)",
+    # How many times the backup under way has said so, and how many each server saw last, when by its own clock.
+    "alter table runs add column beats integer not null default 0",
+    "create table watched (destination text not null, server text not null, boot text not null, beats integer not null, at integer not null, primary key (destination, server))"
   ]
 
   # How often each schedule backs up, in seconds.

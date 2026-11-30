@@ -19,9 +19,12 @@ defmodule Backups.Run do
 
   A backup under way is a row of `runs`, written before anything is sent, so every app and agent sees it, and a second
   one to the same destination, as the hourly job and Back Up Now at once, is refused. It goes when the backup is done
-  or has failed, and a failure is kept as the destination's problem. Its server writes `beat` every 15 seconds while
-  it runs: a row whose `beat` is older than `@stale` was cut short, as by its server restarting, and the next backup
-  takes its place, sending only what the cut-short one didn't. Each blob read is kept in `listed` as it's sent, so
+  or has failed, and a failure is kept as the destination's problem. Its server counts in `beats` every 15 seconds
+  that it still runs: one whose count a server has seen stay the same for `@stale` by its own clock was cut short, as
+  by its server restarting, and the next backup takes its place, sending only what the cut-short one didn't. No
+  server's clock is compared with another's, as none bounds how far they run apart: a clock that's fast or slow only
+  has a backup taken over early or late, and then the one taken over finds it isn't the backup under way at its next
+  transaction or `beat`, and stops. Each blob read is kept in `listed` as it's sent, so
   the next one reads only what the cut-short one didn't either. A timer has `due` called every few minutes while a
   backup is under way (`Database.timer/5`), so one cut short carries on within minutes, not at the next hour.
 
@@ -134,16 +137,40 @@ defmodule Backups.Run do
     opened = failing(call, destination, began, fn -> Destination.open(call, destination) end)
     OneCore.Call.app(call, "database").timer(call, "due", %{}, div(began + @stale, 1000) + 60, div(@stale, 1000))
 
-    started =
-      transaction(call, fn db ->
-        query(
-          db,
-          "insert into runs (destination, server, at, beat) values (?, ?, ?, ?) on conflict (destination) do update set server = excluded.server, at = excluded.at, beat = excluded.beat where runs.beat < ? returning destination",
-          [destination["id"], call.server, began, began, began - @stale]
-        )
-      end)
+    seen = System.monotonic_time(:millisecond)
+    started = transaction(call, &claim(&1, destination["id"], call.server, began, seen))
+    if started, do: run(%{call | forwarded: true}, opened, began), else: :running
+  end
 
-    if started == [], do: :running, else: run(%{call | forwarded: true}, opened, began)
+  @doc """
+  In a transaction, claims the destination `id` for the backup that began `at` on `server`, where none is under way,
+  or the one that is was seen by this server not to count a beat (`beaten/3`) for `@stale`, by this server's own
+  monotonic clock, which says `seen`, since this server started: otherwise it notes how many it has counted when, and
+  says no.
+  """
+  def claim(db, id, server, at, seen) do
+    boot = System.pid()
+
+    case query(db, "select beats from runs where destination = ?", [id]) do
+      [] ->
+        query(db, "insert into runs (destination, server, at, beat, beats) values (?, ?, ?, ?, 0)", [id, server, at, at])
+        true
+
+      [%{"beats" => beats}] ->
+        case query(db, "select beats, at from watched where destination = ? and server = ? and boot = ?", [id, server, boot]) do
+          [%{"beats" => ^beats, "at" => since}] when seen - since >= @stale ->
+            query(db, "update runs set server = ?, at = ?, beat = ?, beats = 0 where destination = ?", [server, at, at, id])
+            query(db, "delete from watched where destination = ?", [id])
+            true
+
+          [%{"beats" => ^beats}] ->
+            false
+
+          _ ->
+            query(db, "insert or replace into watched (destination, server, boot, beats, at) values (?, ?, ?, ?, ?)", [id, server, boot, beats, seen])
+            false
+        end
+    end
   end
 
   # Does `fun`, and keeps what it raised as the destination's problem, raising it again. A call already passed on to
@@ -200,12 +227,13 @@ defmodule Backups.Run do
 
       # The log is read last, once everything else is (`@moduledoc`).
       log? = &(elem(&1, 0) =~ ~r{/log/\d+$})
-      {listed, sent} = copy(call, opened, Enum.reject(Bucket.list_tagged(""), log?), {known, unchanged}, {[], []})
+      {listed, sent} = copy(call, opened, began, Enum.reject(Bucket.list_tagged(""), log?), {known, unchanged}, {[], []})
 
       {listed, sent} =
         copy(
           call,
           opened,
+          began,
           Enum.filter(Bucket.list_tagged(""), log?),
           {Map.merge(known, Map.new(sent, &{&1.sha256, &1.object})), unchanged},
           {listed, sent}
@@ -315,11 +343,20 @@ defmodule Backups.Run do
     :throw, {OneCore.Call, :forwarding_loop} -> :moved
   end
 
+  @doc """
+  In a transaction, says the backup to `id` that began `at` is still under way, or raises where another took its
+  place: its process then stops, as it's linked to it.
+  """
+  def beaten(db, id, at) do
+    claimed!(db, id, at)
+    query(db, "update runs set beat = ?, beats = beats + 1 where destination = ? and at = ?", [System.os_time(:millisecond), id, at])
+  end
+
   # Raises if the backup that began `at` is no longer the one under way at destination `id`: it was taken to have
   # been cut short, and another took its place.
   defp claimed!(db, id, at) do
     if query(db, "select 1 from runs where destination = ? and at = ?", [id, at]) == [],
-      do: raise("Another backup took its place, after it said nothing for #{div(@stale, 60_000)} minutes.")
+      do: raise("Another backup took its place, as one server saw it say nothing for #{div(@stale, 60_000)} minutes.")
   end
 
   # Says the backup to `id` that began `at` is still under way, every `@beat`, for as long as the backup's process
@@ -332,7 +369,7 @@ defmodule Backups.Run do
       @beat ->
         said =
           moved(fn ->
-            transaction(call, &query(&1, "update runs set beat = ? where destination = ? and at = ?", [System.os_time(:millisecond), id, at]))
+            transaction(call, &beaten(&1, id, at))
           end)
 
         if said != :moved do
@@ -343,9 +380,9 @@ defmodule Backups.Run do
   end
 
   # Reads the blobs `tagged` from the bucket that aren't `unchanged` since the last backup, a few at once, and sends
-  # what the destination doesn't have: the blobs listed, and the objects sent. A blob removed since it was listed
-  # isn't there to back up.
-  defp copy(call, opened, tagged, {known, unchanged}, {listed, sent}) do
+  # what the destination doesn't have: the blobs listed, and the objects sent, as the backup that `began` then while
+  # it's the one under way. A blob removed since it was listed isn't there to back up.
+  defp copy(call, opened, began, tagged, {known, unchanged}, {listed, sent}) do
     {kept, changed} = Enum.split_with(tagged, &is_map_key(unchanged, &1))
     listed = Enum.reduce(kept, listed, &[unchanged[&1] | &2])
     id = opened.destination["id"]
@@ -379,6 +416,7 @@ defmodule Backups.Run do
       # What was sent and read is kept as it's sent, so a backup cut short, as by its server restarting, sends and
       # reads none of it again.
       transaction(call, fn db ->
+        claimed!(db, id, began)
         keep(db, id, new)
 
         for blob <- read do
