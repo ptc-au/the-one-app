@@ -19,8 +19,11 @@ defmodule Explore.Bucket do
   @doc "Puts `data` at `key` with no step, as a world is set up."
   def put(key, data), do: :ets.insert(__MODULE__, {{:blob, key}, data, tag(), nil})
 
-  @doc "Every key that starts with `prefix`, listed with no step, for a rule to look at."
-  def list_all(prefix), do: for([key] <- :ets.match(__MODULE__, {{:blob, :"$1"}, :_, :_, :_}), String.starts_with?(key, prefix), do: key)
+  @doc """
+  Every key that starts with `prefix`, in order, as `OneCore.Bucket.list/1` promises, listed with no step, for a rule
+  to look at. ETS gives them in an order that isn't the same from one VM to the next.
+  """
+  def list_all(prefix), do: Enum.sort(for([key] <- :ets.match(__MODULE__, {{:blob, :"$1"}, :_, :_, :_}), String.starts_with?(key, prefix), do: key))
 
   @doc "What's at `key`, read with no step, for a rule to look at."
   def get(key) do
