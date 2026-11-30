@@ -1366,7 +1366,7 @@ defmodule Board do
     result =
       Store.transaction(call, fn db ->
         with :ok <- verify_claim(db, id, epoch, token) do
-          Store.query(db, "update tasks set lease_until = ?, updated_at = ? where root_id = ?", [lease_until, Store.now_iso(), id])
+          Store.query(db, "update tasks set state = 'claimed', lease_until = ?, updated_at = ? where root_id = ?", [lease_until, Store.now_iso(), id])
           {:ok, %{id: id, epoch: epoch, lease_until: lease_until}}
         end
       end)
@@ -2124,16 +2124,17 @@ defmodule Board do
     {:ok, %{id: id, channel: ch, body: body, state: "claimed", epoch: new_epoch, token: token, lease_until: lease_until}}
   end
 
+  # The claim holder, by the epoch and token its claim gave: it holds the task while no one has claimed it since, as a
+  # fencing token decides, whatever a clock says of its lease. A lease that ran out lets another claim it, which takes
+  # the next epoch, but no server's clock is taken to say it ran out: none bounds how far it runs from another's.
   defp verify_claim(db, id, epoch, token) when is_integer(epoch) and is_binary(token) do
-    case Store.query(db, "select state, claim_epoch, claim_token_hash, lease_until from tasks where root_id = ?", [id]) do
-      [%{"state" => "claimed", "claim_epoch" => ^epoch, "claim_token_hash" => stored_hash, "lease_until" => lease}] ->
-        cond do
-          Store.effective_state("claimed", lease) != "claimed" -> {:error, "claim_lost: the lease has run out."}
-          stored_hash == Store.hash_token(token) -> :ok
-          true -> {:error, "claim_lost: invalid claim token."}
-        end
+    case Store.query(db, "select state, claim_epoch, claim_token_hash from tasks where root_id = ?", [id]) do
+      [%{"state" => state, "claim_epoch" => ^epoch, "claim_token_hash" => stored_hash}] when state in ["claimed", "ready"] ->
+        if stored_hash != nil and stored_hash == Store.hash_token(token),
+          do: :ok,
+          else: {:error, "claim_lost: invalid claim token."}
 
-      [%{"state" => "claimed", "claim_epoch" => cur}] ->
+      [%{"state" => state, "claim_epoch" => cur}] when state in ["claimed", "ready"] ->
         {:error, "claim_lost: task is at epoch #{cur}, not #{epoch}."}
 
       [%{"state" => state}] ->

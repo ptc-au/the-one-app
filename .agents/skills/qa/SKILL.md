@@ -64,7 +64,7 @@ most 3 switches between its two requests (`switches`). Two servers making one sc
 took a database's lease does: `elixir apps/sign-in/server/checks/notify.exs`. An app's timers set, moved and taken away as a schedule's call
 removes the alarms that fired, so none is left with nothing to fire it: `elixir apps/database/server/checks/timers.exs`,
 a few minutes. An event's webhook deliveries, with a server stopping anywhere: `elixir core/server/checks/events.exs`,
-under a minute. A scenario is requests that run at
+under a minute. Board's task claims as a clock passes a lease: `elixir apps/board/server/checks/claims.exs`, about 20 s. A scenario is requests that run at
 once, what the world may do (`crashes`, a server stopping between any two steps; `loses`, an ask of another service,
 a bucket write or a D1 statement, lost, its answer lost, held up past its caller's timeout and done later, or done
 twice; a `clock` request), and a rule that must hold after every order (`tooling/explore/explore.ts` says how).

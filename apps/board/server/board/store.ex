@@ -292,7 +292,10 @@ defmodule Board.Store do
     "(case when t.state = 'claimed' and t.lease_until <= #{now_ms()} then 'ready' else t.state end)"
   end
 
-  @doc "Expires any claimed tasks whose lease has elapsed, returning details of the newly ready tasks."
+  @doc """
+  Expires any claimed tasks whose lease has elapsed, returning details of the newly ready tasks. Its holder keeps its
+  token, so it can still complete it until someone claims it again.
+  """
   def expire_leases(db) do
     now = now_ms()
     iso = now_iso()
@@ -313,8 +316,7 @@ defmodule Board.Store do
         db,
         """
         update tasks
-        set state = 'ready', claim_token_hash = null, claimed_by_actor = null,
-            claimed_by_profile = null, lease_until = null, updated_at = ?
+        set state = 'ready', claimed_by_actor = null, claimed_by_profile = null, lease_until = null, updated_at = ?
         where root_id = ?
         """,
         [iso, root_id]
