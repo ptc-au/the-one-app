@@ -170,7 +170,9 @@ function same(node, before, after) {
     return there?.kind === one.kind && there.role === one.role && there.name === one.name ? there : undefined
   }
   if (kept(node, before)) return kept(node, before)
-  if (!content(node) || !node.name) return undefined
+  // A spinner that goes and another that comes elsewhere is one placeholder made for another, not one that moved, as
+  // Chrome's layout shift takes a node taken out and another added.
+  if (!content(node) || !node.name || spinner(node)) return undefined
   const [alike, twins] = [
     [...before.values()].filter((was) => !kept(was, after) && was.kind === node.kind && was.name === node.name),
     [...after.values()].filter((now) => !kept(now, before) && now.kind === node.kind && now.name === node.name),
