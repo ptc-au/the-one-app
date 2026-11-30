@@ -23,7 +23,7 @@ marker=target/debug/one
 [[ ${1:-} != --android ]] || marker=clients/app/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
 here=$(git rev-parse --show-toplevel)
 cd "$here"
-[[ ! -e target ]] || { echo "$here has a build already." >&2 && exit 1; }
+[[ ! -e $marker ]] || { echo "$here has a build already." >&2 && exit 1; }
 
 # Cargo and Mix build again what's newer than its build, and a checkout's files are all newer than a build taken from
 # elsewhere. So each file that's the same there takes the time it has there, and the rest are newer than anything

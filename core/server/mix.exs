@@ -79,7 +79,7 @@ defmodule OneCore.MixProject do
   def nifs(_args) do
     root = Path.expand("../..", __DIR__)
     target = System.get_env("CARGO_TARGET_DIR", "#{root}/target")
-    if not File.exists?(target), do: System.cmd("#{root}/tooling/copy-build", [], into: IO.stream())
+    if not File.exists?("#{target}/debug/one"), do: System.cmd("#{root}/tooling/copy-build", [], into: IO.stream())
     {rustc, 0} = System.cmd("rustc", ["-vV"])
     [host] = Regex.run(~r/^host: (.+)$/m, rustc, capture: :all_but_first)
     # The kind of machine this is, as builds are named (`OneCore.Builds.target/0`).

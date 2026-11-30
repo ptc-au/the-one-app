@@ -216,7 +216,7 @@ step() {
 # Where the build was copied from, which `tooling/copy-build` may have been run for before (a `cargo build` that fails with
 # E0460 is traced to it).
 [[ ! -e $root/target/copied-from ]] || cat "$root/target/copied-from" >>"$folder/setup.log"
-[[ -e $root/target ]] || step "copies the build of a worktree beside this one" "$root" "$root/tooling/copy-build"
+[[ -e $one ]] || step "copies the build of a worktree beside this one" "$root" "$root/tooling/copy-build"
 step "builds the code mode's bundle" "$root/core/codemode" bash -c 'bun install --frozen-lockfile && bun run build'
 # The UI library's packages, which its code reloader builds it with (`bun build.js`).
 step "installs the UI library's packages" "$root/core/ui" bun install --frozen-lockfile
