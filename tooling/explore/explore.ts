@@ -117,30 +117,49 @@ export type Scenario<World = any> = {
   crashes?: number;
   /** How many asks the network may lose, hold up or send twice in one run. */
   loses?: number;
+  /**
+   * How often a run may switch away from a request that could go on, for a scenario too big to run every order of,
+   * as CHESS's iterative context bounding does: most bugs need only two or three ("Iterative Context Bounding for
+   * Systematic Testing of Multithreaded Programs", Musuvathi and Qadeer, 2007).
+   */
+  switches?: number;
   /** What must hold after every order: a sentence saying what broke, or null. */
   always: (run: Run) => string | null;
 };
 
 /**
+ * WebCrypto's calls under way, which run on another thread: until each is answered, a request waiting on one isn't
+ * at its next step yet, however long a busy machine takes.
+ */
+let underway = 0;
+const subtle = globalThis.crypto.subtle as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+for (const name of ["decrypt", "deriveBits", "deriveKey", "digest", "encrypt", "exportKey", "generateKey", "importKey", "sign", "unwrapKey", "verify", "wrapKey"]) {
+  const real = subtle[name].bind(subtle);
+  subtle[name] = (...args) => (underway++, real(...args).finally(() => underway--));
+}
+
+/**
  * Lets every request run until each is waiting at a step or done. Promises run in the event loop's turns, which
  * `setImmediate` waits for one of; crypto, which runs on another thread, and timers are answered in a timer's turn,
- * which waits about a millisecond: so it's done once 20 turns and then a timer's changed nothing.
+ * which waits about a millisecond: so it's done once no crypto is under way, and 20 turns and then a timer have
+ * changed nothing.
  */
 async function settle() {
   for (let before = -1; ; ) {
     for (let still = 0; still < 20; ) {
       await new Promise((resolve) => setImmediate(resolve));
-      if (waiting.length === before) still++;
+      if (waiting.length === before && underway === 0) still++;
       else (before = waiting.length), (still = 0);
     }
     await new Promise((resolve) => setTimeout(resolve, 0));
-    if (waiting.length === before) return;
+    if (waiting.length === before && underway === 0) return;
   }
 }
 
-type Choice = { pick: number; of: number };
+/** A choice: which move of how many, and what it took, which a replay must take too. */
+type Choice = { pick: number; of: number; took: string };
 
-async function run<W>(scenario: Scenario<W>, prefix: number[]): Promise<Run & { choices: Choice[] }> {
+async function run<W>(scenario: Scenario<W>, prefix: { pick: number; took?: string }[]): Promise<Run & { choices: Choice[] }> {
   offset = 0;
   waiting = [];
   const world = await scenario.world();
@@ -161,21 +180,35 @@ async function run<W>(scenario: Scenario<W>, prefix: number[]): Promise<Run & { 
   const choices: Choice[] = [];
   let crashes = scenario.crashes ?? 0;
   let loses = scenario.loses ?? 0;
+  let switches = scenario.switches ?? Infinity;
+  let last: string | undefined;
   for (;;) {
     await settle();
     if (!waiting.length) break;
-    waiting.sort((a, b) => (a.who < b.who ? -1 : a.who > b.who ? 1 : 0));
+    const order = (w: Waiting) => `${w.who}\0${w.label}`;
+    waiting.sort((a, b) => (order(a) < order(b) ? -1 : order(a) > order(b) ? 1 : 0));
     // Each waiting step runs next; or, while the world may, is cut short there, or, an ask, misbehaved with by the network.
+    // A step of another request where the last one to go could go on switches away from it.
+    const switching = (w: Waiting) => w.who !== last && waiting.some((other) => other.who === last);
     const moves = (["go", "cut", "dropped", "lost", "late", "twice"] as const).flatMap((move) =>
       waiting
         .filter((w) => move === "go" || (!w.network && (move === "cut" ? crashes > 0 : loses > 0 && !!w.answer && (move === "dropped" || !w.reads))))
+        .filter((w) => switches > 0 || !switching(w))
         .map((w) => [move, w] as const),
     );
-    const pick = prefix[choices.length] ?? 0;
-    choices.push({ pick, of: moves.length });
+    const { pick, took } = prefix[choices.length] ?? { pick: 0 };
+    const traced = ([move, next]: (typeof moves)[number]) =>
+      move === "go" ? `${next.who} ${next.label}` : move === "cut" ? `${next.who} cut at ${next.label}` : `${next.who} ${next.label}, ${move}`;
+    if (!moves[pick] || (took !== undefined && traced(moves[pick]) !== took))
+      throw new Error(
+        `A replay went otherwise than the run it replays, after ${trace.length} steps: the run took ${JSON.stringify(took)}, and the replay could take ${JSON.stringify(moves.map(traced))}. Something the scenario runs isn't the same each time.`,
+      );
+    choices.push({ pick, of: moves.length, took: traced(moves[pick]) });
     const [move, next] = moves[pick];
+    if (switching(next)) switches--;
+    last = next.who;
     waiting.splice(waiting.indexOf(next), 1);
-    trace.push(move === "go" ? `${next.who} ${next.label}` : move === "cut" ? `${next.who} cut at ${next.label}` : `${next.who} ${next.label}, ${move}`);
+    trace.push(traced([move, next]));
     if (move === "cut") {
       crashes--;
       cut[next.who] = next.label;
@@ -200,7 +233,7 @@ async function run<W>(scenario: Scenario<W>, prefix: number[]): Promise<Run & { 
 /** Every order of `scenario`'s steps: how many there were, and each rule that broke, once, with an order that broke it. */
 export async function explore<W>(scenario: Scenario<W>) {
   const broken = new Map<string, Run>();
-  let prefix: number[] = [];
+  let prefix: { pick: number; took?: string }[] = [];
   let orders = 0;
   for (;;) {
     const r = await run(scenario, prefix);
@@ -210,7 +243,7 @@ export async function explore<W>(scenario: Scenario<W>) {
     let i = r.choices.length - 1;
     while (i >= 0 && r.choices[i].pick + 1 >= r.choices[i].of) i--;
     if (i < 0) break;
-    prefix = [...r.choices.slice(0, i).map((c) => c.pick), r.choices[i].pick + 1];
+    prefix = [...r.choices.slice(0, i), { pick: r.choices[i].pick + 1 }];
   }
   return { orders, broken };
 }
@@ -251,8 +284,10 @@ if (import.meta.main) {
   for (const file of process.argv.slice(2)) {
     const { scenarios } = (await import(Bun.pathToFileURL(file).href)) as { scenarios: Scenario[] };
     for (const scenario of scenarios) {
+      const started = performance.now();
       const { orders, broken } = await explore(scenario);
-      console.log(`${broken.size ? "BROKEN" : "ok    "} ${scenario.name}: ${orders} orders${broken.size ? `, ${broken.size} rule(s) broken` : ""}`);
+      const took = Math.floor((performance.now() - started) / 1000);
+      console.log(`${broken.size ? "BROKEN" : "ok    "} ${scenario.name}: ${orders} orders, ${took} s${broken.size ? `, ${broken.size} rule(s) broken` : ""}`);
       for (const [rule, r] of broken) {
         failed = true;
         console.log(`  ${rule}\n  order:\n    ${r.trace.join("\n    ")}\n  answers: ${JSON.stringify(r.results)}\n`);

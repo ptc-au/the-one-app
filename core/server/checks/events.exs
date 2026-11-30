@@ -23,10 +23,10 @@ defmodule OneCore.Hooks do
 end
 
 # The receiver: a send is one step, which the internet may lose on the way (`:dropped`) or lose the answer of
-# (`:lost`), as it does.
+# (`:lost`), as it does. It's named by the event's cursor, as its id is random.
 defmodule OneCore.Events.Webhook do
-  def send(_subscription, id, body) do
-    case Explore.step("send #{id}", {:write, :receiver}, true) do
+  def send(subscription, id, body) do
+    case Explore.step("send #{JSON.decode!(body)["cursor"]} to #{subscription["id"]}", {:write, :receiver}, true) do
       :dropped ->
         {:error, "the connection was lost"}
 

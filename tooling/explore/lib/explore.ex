@@ -12,7 +12,9 @@ defmodule Explore do
   arrives (`:dropped`), or its answer is lost after it was done (`:lost`), or it's held up past its caller's timeout
   and done at any later step (`:late`), each heard by the caller as a timeout; or it's done twice, the copy at any
   later step (`:twice`). An answer that's merely slow is any order in which other steps go first, which every run
-  tries.
+  tries. The time the code reads (`System.system_time`, `os_time` and `monotonic_time`) is the explorer's too, stopped
+  until a scenario moves it (`jump/1`), and each request draws the same random values (`:rand`) in every run, so a
+  replay goes as its run did; one that doesn't says where it went otherwise.
 
   Two steps that touch different blobs, or only read one, end the same in either order, so only one of their orders
   is run: each choice puts to sleep the steps tried before it that it doesn't touch, until a step that does runs
@@ -32,7 +34,7 @@ defmodule Explore do
   commit of it), with exqlite beside it for `Explore.Database`:
 
       Mix.install([
-        {:explore, git: "https://github.com/ptc-au/the-one-app.git", sparse: "tooling/explore", ref: "<commit>"},
+        {:explore, git: "https://github.com/ptc-au/the-one-app.git", sparse: "tooling/explore", ref: "<commit>", depth: 1},
         {:exqlite, "~> 0.43"}
       ])
   """
@@ -96,21 +98,76 @@ defmodule Explore do
   """
   def sleep(timeout) do
     case explored() do
-      nil -> receive(after: (timeout -> :ok))
+      nil -> asleep(timeout)
       _explored -> step("sleeps", {:read, {__MODULE__, :clock}}) && :ok
     end
   end
 
-  # Has `Process.sleep/1` call `sleep/1`: Elixir's `Process` again, from its own debug info, with that one function
-  # changed, as `:meck` replaces a module's functions.
-  defp clock do
-    {:ok, {_, [abstract_code: {:raw_abstract_v1, forms}]}} = :beam_lib.chunks(:code.which(Process), [:abstract_code])
+  # A process that sleeps for real while the explorer runs says so in its table, as it moves once its time is up.
+  defp asleep(timeout) do
+    if :ets.whereis(__MODULE__) == :undefined do
+      receive(after: (timeout -> :ok))
+    else
+      :ets.insert(__MODULE__, {{:asleep, self()}})
+      receive(after: (timeout -> :ok))
+      :ets.delete(__MODULE__, {:asleep, self()})
+      :ok
+    end
+  end
+
+  @doc """
+  The time while the explorer runs, for `System.system_time`, `os_time` and `monotonic_time` (`explore/1` has them
+  call this): stopped at 2026-01-01, as each run starts, and moved only by a scenario (`jump/1`), so every run reads
+  the same, as `explore.ts`'s clock does. A step's order stands for any time passing between steps.
+  """
+  @epoch System.convert_time_unit(DateTime.to_unix(~U[2026-01-01 00:00:00Z]), :second, :native)
+  def time(kind, unit \\ :native) do
+    now = :ets.lookup_element(__MODULE__, :clock, 2)
+    System.convert_time_unit(if(kind == :monotonic, do: now, else: @epoch + now), :native, unit)
+  end
+
+  @doc "Moves the explorer's clock (`time/2`) on by `ms` milliseconds."
+  def jump(ms), do: :ets.update_counter(__MODULE__, :clock, System.convert_time_unit(ms, :millisecond, :native))
+
+  # Elixir's functions the explorer stands in for while it runs, each with its own, given these arguments first.
+  @stood_in [
+    {Process, :sleep, 1, :sleep, []},
+    {System, :system_time, 0, :time, [:system]},
+    {System, :system_time, 1, :time, [:system]},
+    {System, :os_time, 0, :time, [:system]},
+    {System, :os_time, 1, :time, [:system]},
+    {System, :monotonic_time, 0, :time, [:monotonic]},
+    {System, :monotonic_time, 1, :time, [:monotonic]}
+  ]
+
+  # Loads each module again, from its own debug info, with those functions calling the explorer's, as `:meck`
+  # replaces a module's functions.
+  defp stand_in do
     at = :erl_anno.new(0)
-    timeout = {:var, at, :Timeout}
-    sleep = {:function, at, :sleep, 1, [{:clause, at, [timeout], [], [{:call, at, {:remote, at, {:atom, at, __MODULE__}, {:atom, at, :sleep}}, [timeout]}]}]}
-    forms = Enum.map(forms, &if(match?({:function, _, :sleep, 1, _}, &1), do: sleep, else: &1))
-    {:ok, Process, binary} = :compile.forms(forms, [:binary])
-    {:module, Process} = :code.load_binary(Process, ~c"explore", binary)
+
+    for {module, stood} <- Enum.group_by(@stood_in, &elem(&1, 0)) do
+      {:ok, {_, [abstract_code: {:raw_abstract_v1, forms}]}} = :beam_lib.chunks(:code.which(module), [:abstract_code])
+
+      forms =
+        Enum.map(forms, fn
+          {:function, _, name, arity, _} = function ->
+            case Enum.find(stood, &match?({_, ^name, ^arity, _, _}, &1)) do
+              {_, _, _, ours, first} ->
+                arguments = for n <- 1..arity//1, do: {:var, at, :"A#{n}"}
+                call = {:call, at, {:remote, at, {:atom, at, __MODULE__}, {:atom, at, ours}}, Enum.map(first, &{:atom, at, &1}) ++ arguments}
+                {:function, at, name, arity, [{:clause, at, arguments, [], [call]}]}
+
+              nil ->
+                function
+            end
+
+          form ->
+            form
+        end)
+
+      {:ok, ^module, binary} = :compile.forms(forms, [:binary])
+      {:module, ^module} = :code.load_binary(module, ~c"explore", binary)
+    end
   end
 
   # The explorer and the request, for a request's own process or a task it started, which may go on after the request
@@ -129,7 +186,8 @@ defmodule Explore do
   def explore(scenario) do
     if :ets.whereis(__MODULE__) == :undefined do
       :ets.new(__MODULE__, [:named_table, :public])
-      clock()
+      :ets.insert(__MODULE__, {:clock, 0})
+      stand_in()
     end
 
     explore(scenario, [], 0, %{})
@@ -149,17 +207,18 @@ defmodule Explore do
   end
 
   # The next choice sequence, depth first, from the last run's choices, latest first: the next pick at the latest
-  # choice that has one that isn't asleep.
+  # choice that has one that isn't asleep, each pick before it with the step it took, which its replay must take too.
   defp next([]), do: nil
 
-  defp next([{pick, of, asleep} | earlier]) do
+  defp next([{pick, of, asleep, _took} | earlier]) do
     case Enum.find((pick + 1)..(of - 1)//1, &(&1 not in asleep)) do
       nil -> next(earlier)
-      pick -> earlier |> Enum.reverse() |> Enum.map(&elem(&1, 0)) |> Kernel.++([pick])
+      pick -> earlier |> Enum.reverse() |> Enum.map(fn {pick, _of, _asleep, took} -> {pick, took} end) |> Kernel.++([{pick, nil}])
     end
   end
 
   defp run(scenario, prefix) do
+    :ets.insert(__MODULE__, {:clock, 0})
     world = scenario.world.()
     explorer = self()
 
@@ -169,6 +228,8 @@ defmodule Explore do
           spawn(fn ->
             Process.put(:explore, {explorer, name})
             :ets.insert(__MODULE__, {self(), {explorer, name}})
+            # The request draws the same random values (`:rand`) in every run, so a replay goes as its run did.
+            :rand.seed(:exsss, :erlang.phash2(name))
 
             result =
               try do
@@ -219,21 +280,24 @@ defmodule Explore do
 
   # While a request runs, the explorer waits for what it sends, or a millisecond, rather than look again and again,
   # which took the request's scheduler from it.
-  defp loop(run, wait \\ 0) do
+  defp loop(run, wait \\ 0, still \\ false) do
     receive do
       {:waiting, pid, step} -> loop(%{run | waiting: [{pid, step} | run.waiting]})
       {:done, who, result} -> loop(%{run | results: Map.put(run.results, who, result)})
       {:DOWN, _ref, :process, pid, reason} -> loop(%{run | ended: Map.put(run.ended, pid, reason)})
     after
       wait ->
+        # Processes run on other schedulers, so one looked at as blocked may be sent a message by one looked at after
+        # it, which then blocks too: the explorer looks again, and goes on only if no process ran in between, by
+        # the work each has done (its reductions). Then it receives once more: a message sent before its sender
+        # blocked reaches its mailbox only as it receives (`Process.info/2` doesn't see one that hasn't).
+        looked = if !still, do: looked(run)
+
         cond do
-          # Processes run on other schedulers, and a message or an exit may be on its way to one that looks blocked:
-          # the explorer looks again a moment later, and goes on only if nothing moved.
-          not settled?(run) -> loop(run, 1)
-          not still?(run) -> loop(run)
-          # Settled, but a message may have come since the mailbox was last looked at.
-          match?({:messages, [_ | _]}, Process.info(self(), :messages)) -> loop(run)
-          true -> next_step(run)
+          still -> next_step(run)
+          looked == nil -> loop(run, 1)
+          looked(run) != looked -> loop(run)
+          true -> loop(run, 0, true)
         end
     end
   end
@@ -243,28 +307,46 @@ defmodule Explore do
   # process other than theirs that sleeps moves once its time is up; and a request waiting on another process (the
   # file server writing a backup's file, the code server loading a module) moves once that answers. Taken as blocked,
   # either made a run's next steps whichever had come by then, so a replay on a busier machine chose among others.
-  defp settled?(%{requests: requests, waits: waits}) do
-    Enum.all?(Process.list() -- [self()], fn pid ->
-      case Process.info(pid, [:status, :message_queue_len, :current_function, :dictionary]) do
-        nil -> true
-        [status: :waiting, message_queue_len: 0, current_function: {Explore, :sleep, 1}, dictionary: _] -> false
-        [status: :waiting, message_queue_len: 0, current_function: at, dictionary: dictionary] -> not ours?(pid, dictionary, requests) or blocked?(at, waits)
-        _ -> false
+  # Each is given with the work it's done (where it's a request's, where it waits), or it's nil where one isn't
+  # blocked. A process that's asked where it waits, or what it holds, runs to answer: so only a request's is asked.
+  defp looked(%{requests: requests, waits: waits}) do
+    Enum.reduce_while(Process.list() -- [self()], %{}, fn pid, looked ->
+      case Process.info(pid, [:status, :message_queue_len, :reductions]) do
+        nil ->
+          {:cont, looked}
+
+        [status: :waiting, message_queue_len: 0, reductions: done] ->
+          cond do
+            not ours?(pid, requests) -> if :ets.member(__MODULE__, {:asleep, pid}), do: {:halt, nil}, else: {:cont, Map.put(looked, pid, done)}
+            blocked?(at = Process.info(pid, :current_function), waits) -> {:cont, Map.put(looked, pid, at)}
+            true -> {:halt, nil}
+          end
+
+        _ ->
+          {:halt, nil}
       end
     end)
   end
 
-  defp still?(run) do
-    Process.sleep(1)
-    settled?(run)
+  # A request's own process, or a task it started (`Task` names its callers in `$callers`), which is asked once.
+  defp ours?(pid, requests) do
+    pid in requests or
+      case Process.get({__MODULE__, pid}) do
+        nil ->
+          callers = with({:dictionary, dictionary} <- Process.info(pid, :dictionary), do: Keyword.get(dictionary, :"$callers", []), else: (_ -> []))
+          ours = Enum.any?(callers, &(&1 in requests))
+          Process.put({__MODULE__, pid}, ours)
+          ours
+
+        ours ->
+          ours
+      end
   end
 
-  # A request's own process, or a task it started (`Task` names its callers in `$callers`).
-  defp ours?(pid, dictionary, requests), do: pid in requests or Enum.any?(Keyword.get(dictionary, :"$callers", []), &(&1 in requests))
-
   # Where a request or its task is blocked till the explorer lets it go: at a step, or waiting for its own tasks.
-  defp blocked?({Explore, function, _}, _waits) when function in [:step, :ask], do: true
-  defp blocked?({module, _, _}, waits), do: module in waits
+  defp blocked?({:current_function, {Explore, function, _}}, _waits) when function in [:step, :ask], do: true
+  defp blocked?({:current_function, {module, _, _}}, waits), do: module in waits
+  defp blocked?(_gone, _waits), do: false
 
   # A run ends once every request has: one still running is waiting for something on its way.
   defp next_step(%{waiting: []} = run), do: if(Enum.any?(run.requests, &Process.alive?/1), do: loop(run), else: run)
@@ -285,14 +367,14 @@ defmodule Explore do
     moves = if run.switches == 0, do: Enum.reject(moves, switch?), else: moves
 
     asleep = for {{:go, {_pid, step}}, at} <- Enum.with_index(moves), step in run.sleep, into: MapSet.new(), do: at
-    pick = Enum.at(run.prefix, length(run.choices)) || Enum.find(0..(length(moves) - 1), &(&1 not in asleep)) || :asleep
+    {pick, took} = Enum.at(run.prefix, length(run.choices)) || {Enum.find(0..(length(moves) - 1), &(&1 not in asleep)) || :asleep, nil}
 
     if pick == :asleep do
       # Every step that's next was tried before, in an order that ends the same: this run goes no further.
       for {pid, _} <- waiting, pid, do: send(pid, :cut)
       drained(%{run | asleep: true})
     else
-      {move, {pid, {who, label, touches, losable} = step} = picked} = Enum.at(moves, pick)
+      {move, {pid, {who, label, touches, losable} = step} = picked} = replayed(Enum.at(moves, pick), took, run.trace, moves)
       if pid, do: send(pid, move), else: elem(losable, 1).()
       # The copy of an ask held up or sent twice, which the network does at a step to come.
       later = if move in [:late, :twice], do: [{nil, {who, "#{label}, #{if move == :late, do: "lands late", else: "lands again"}", touches, losable}}], else: []
@@ -303,8 +385,8 @@ defmodule Explore do
       loop(%{
         run
         | waiting: List.delete(waiting, picked) ++ later,
-          choices: [{pick, length(moves), asleep} | run.choices],
-          trace: [if(move == :go, do: "#{who} #{label}", else: "#{who} #{label}, #{move}") | run.trace],
+          choices: [{pick, length(moves), asleep, traced({move, picked})} | run.choices],
+          trace: [traced({move, picked}) | run.trace],
           crashes: if(move == :cut, do: run.crashes - 1, else: run.crashes),
           loses: if(move in [:dropped, :lost, :late, :twice], do: run.loses - 1, else: run.loses),
           switches: if(switch?.({move, picked}) and run.switches != :infinity, do: run.switches - 1, else: run.switches),
@@ -312,6 +394,24 @@ defmodule Explore do
           sleep: sleep
       })
     end
+  end
+
+  defp traced({:go, {_pid, {who, label, _, _}}}), do: "#{who} #{label}"
+  defp traced({move, {_pid, {who, label, _, _}}}), do: "#{who} #{label}, #{move}"
+
+  # The move a replay picks, which must be the one its run took there: a scenario whose runs differ (a random value
+  # in a step's label, a clock, a process outside it) can't be replayed.
+  defp replayed(move, nil, _trace, _moves) when move != nil, do: move
+
+  defp replayed(move, took, trace, moves) do
+    if move == nil or traced(move) != took do
+      raise "A replay went otherwise than the run it replays, after #{length(trace)} steps: the run took " <>
+              "#{inspect(took)}, and the replay could take #{inspect(Enum.map(moves, &traced/1))}. Something the " <>
+              "scenario runs isn't the same each time: a random value or the time in a step's label, or a process " <>
+              "outside it."
+    end
+
+    move
   end
 
   # Whether the network may do `move` to a step: lose what's sent across it, and hold up or copy an ask that changes
@@ -331,7 +431,7 @@ defmodule Explore do
       {:done, who, result} -> drained(%{run | results: Map.put(run.results, who, result)})
       {:DOWN, _ref, :process, pid, reason} -> drained(%{run | ended: Map.put(run.ended, pid, reason)})
     after
-      0 -> if settled?(run), do: run, else: :erlang.yield() && drained(run)
+      0 -> if looked(run), do: run, else: :erlang.yield() && drained(run)
     end
   end
 
@@ -423,8 +523,8 @@ defmodule Explore do
 
     failed =
       Enum.reduce(scenarios, false, fn scenario, failed ->
-        {orders, broken} = explore(scenario)
-        IO.puts("#{if broken == %{}, do: "ok    ", else: "BROKEN"} #{scenario.name}: #{orders} orders")
+        {took, {orders, broken}} = :timer.tc(fn -> explore(scenario) end)
+        IO.puts("#{if broken == %{}, do: "ok    ", else: "BROKEN"} #{scenario.name}: #{orders} orders, #{div(took, 1_000_000)} s")
 
         for {rule, run} <- broken do
           IO.puts("  #{rule}\n  order:\n    #{Enum.join(run.trace, "\n    ")}\n  answers: #{inspect(run.results)}\n")

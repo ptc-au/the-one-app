@@ -127,9 +127,10 @@ defmodule Database.Timers do
     )
   end
 
-  # Writes an alarm at `at`, with an id no other has, and gives `at`.
+  # Writes an alarm at `at`, with an id no other has, and gives `at`. The id is `:rand`'s, which a check draws the
+  # same in every run.
   defp write(prefix, at) do
-    OneCore.Bucket.write("#{prefix}#{at}-#{Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)}", "")
+    OneCore.Bucket.write("#{prefix}#{at}-#{Base.encode16(:rand.bytes(4), case: :lower)}", "")
     at
   end
 
