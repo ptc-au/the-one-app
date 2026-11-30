@@ -7,8 +7,10 @@
 # worktree made with copy-on-write off, as T3's are, and one such file failed the whole copy (23 Nov: first networks of
 # 12 minutes, Rust built from nothing).
 # `tooling/network` and `mix compile` (`core/server/mix.exs`) run it in a worktree with no `target/`; run it yourself
-# before a first `cargo build`. Of the worktrees beside it, one that builds from the same Cargo manifests is copied
-# first, as only its own crates differ, and of those the one whose commit is nearest, then the one that built last.
+# before a first `cargo build`. Of the worktrees beside it, the one whose build is fewest commits away is copied first,
+# then of those one that builds from the same Cargo manifests, then the one that built last. Same manifests came first,
+# and a release's checkout, which moves to every commit without building, was copied at 3,113 commits behind over
+# builds of 150 (30 Nov: 658 crates built again, a first network of 2:40, 55 s once the nearest was copied).
 #
 # The build of Android's app comes with it, when the worktree it's copied from built one: Cargo's builds for Android's
 # targets are in `target/`, and Gradle's (`gen/android/.gradle`, `build`, `app/build`, `buildSrc/build`) and the project
@@ -40,7 +42,7 @@ git worktree list --porcelain | sed -n 's/^worktree //p' | while read -r there; 
   apart=$(git rev-list --count "$head...$(git -C "$there" rev-parse HEAD)" 2>/dev/null) || continue
   since=$(git rev-list --count --after="$built" "$head")
   echo "$same $((apart > since ? apart : since)) $built $there"
-done | sort -k1,1nr -k2,2n -k3,3nr | cut -d' ' -f4- | while read -r there; do
+done | sort -k2,2n -k1,1nr -k3,3nr | cut -d' ' -f4- | while read -r there; do
   # Cargo holds this lock while it builds there, and a copy taken meanwhile could be half of a build.
   lock=$there/target/debug/.cargo-build-lock
   [[ -e $lock ]] || continue
