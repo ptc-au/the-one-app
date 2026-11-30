@@ -191,7 +191,17 @@ fi
 rm -f "$folder/ready"
 echo $$ >"$folder/pid"
 started=() names=()
-trap 'for job in "${started[@]}"; do kill -- "-$job" 2>/dev/null || true; done; wait; rm -f "$folder/pid" "$folder/ready"' EXIT
+# Stopped in the order they were started, last first: a server hands its leases on to the bucket as it stops, which the
+# edge it goes through must still answer, or each hand-over waits out its deadline (8 s of every stop).
+stopping() {
+  local at
+  for ((at = ${#started[@]} - 1; at >= 0; at--)); do
+    kill -- "-${started[at]}" 2>/dev/null || true
+    wait "${started[at]}" 2>/dev/null || true
+  done
+  rm -f "$folder/pid" "$folder/ready"
+}
+trap stopping EXIT
 trap exit TERM INT HUP
 one=$root/target/debug/one
 # Its Erlang nodes' schedulers sleep when they've nothing to do, as RabbitMQ advises where a machine runs more than
