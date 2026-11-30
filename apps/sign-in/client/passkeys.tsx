@@ -103,10 +103,11 @@ function Handle(props: { open: boolean; username?: string; show: Shown["show"] }
 /// The servers waiting for a key a passkey of this person's hands them: their own, and those of the network and the
 /// groups they own, whose keys are encrypted to theirs. One row each, by whose key it is.
 const waitingForAnswer = createProjection(async () => {
-  const me: Held = JSON.parse(await call("encryption_key"))
-  const groups: { group: string; owners: string[] }[] = JSON.parse(await call("permissions_groups")).groups
+  const [key, owned, people] = await Promise.all([call("encryption_key"), call("permissions_groups"), call("sign-in_people")])
+  const me: Held = JSON.parse(key)
+  const groups: { group: string; owners: string[] }[] = JSON.parse(owned).groups
   // A key's `owner` is who it was made for, by the username they had then: the groups they own say who they are now.
-  const who: string = JSON.parse(await call("sign-in_people")).people[0].who
+  const who: string = JSON.parse(people).people[0].who
   const scopes = ["network", ...groups.filter((group) => group.owners.includes(who)).map((group) => group.group)]
   const theirs = await Promise.all(scopes.map((subject) => call("encryption_key", {}, { subject }).then((text): Held => JSON.parse(text), () => null)))
   return {
