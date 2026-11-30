@@ -95,10 +95,8 @@ defmodule Chrome do
   """
 
   # What `screen` does to a browser behind the wall: its page's DevTools Protocol, as Node speaks it (its own WebSocket and
-  # fetch), the way Computer Use's actions would go to a display. Each run does one action to the page of the tab `tab`
-  # (the first page where it says none) and prints a JSON answer; its tabs are DevTools' own HTTP endpoints'
-  # (https://chromedevtools.github.io/devtools-protocol/#endpoints). A key is named as xdotool names it (ctrl+l, Return),
-  # as a screen's other kinds are.
+  # fetch), the way Computer Use's actions would go to a display. Each run does one action to the browser's first page
+  # and prints a JSON answer. A key is named as xdotool names it (ctrl+l, Return), as a screen's other kinds are.
   @screen """
   const [base, action, raw] = process.argv.slice(1)
   const inputs = JSON.parse(raw)
@@ -107,16 +105,8 @@ defmodule Chrome do
   const buttons = { left: "left", middle: "middle", right: "right" }
   ;(async () => {
     const pages = (await (await fetch(base + "/json/list")).json()).filter((t) => t.type === "page")
-    const said = (path, method) => fetch(base + path, { method }).then((r) => (r.ok ? r.text() : r.text().then((why) => { throw new Error(why.trim()) })))
-    const tabbed = {
-      tabs: async () => ({ tabs: pages.map(({ id, title, url }) => ({ id, title, url })) }),
-      new: async () => ({ tab: JSON.parse(await said("/json/new?" + encodeURIComponent(inputs.url || "about:blank"), "PUT")).id }),
-      close: async () => (await said("/json/close/" + inputs.tab), {}),
-    }[action]
-    if (tabbed) return process.stdout.write(JSON.stringify(await tabbed()), () => process.exit(0))
-    const page = inputs.tab ? pages.find((t) => t.id === inputs.tab) : pages[0]
-    if (!page) throw new Error(inputs.tab ? "that tab is closed" : "the browser has no page open")
-    const ws = new WebSocket(page.webSocketDebuggerUrl.replace(/^ws:\\/\\/[^/]+/, base.replace(/^http/, "ws")))
+    if (!pages.length) throw new Error("the browser has no page open")
+    const ws = new WebSocket(pages[0].webSocketDebuggerUrl.replace(/^ws:\\/\\/[^/]+/, base.replace(/^http/, "ws")))
     await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = () => reject(new Error("couldn't reach the page")) })
     let id = 0
     const waiting = new Map()
@@ -165,14 +155,6 @@ defmodule Chrome do
       case "type": await send("Input.insertText", { text: inputs.text }); break
       case "key": for (const name of inputs.keys.split(/\\s+/).filter(Boolean)) await key(name); break
       case "resize": await send("Emulation.setDeviceMetricsOverride", { width: inputs.width, height: inputs.height, deviceScaleFactor: 1, mobile: false }); break
-      case "navigate": await send("Page.navigate", { url: inputs.url }); break
-      case "reload": await send("Page.reload"); break
-      case "back": case "forward": {
-        const { currentIndex, entries } = await send("Page.getNavigationHistory")
-        const entry = entries[currentIndex + (action === "back" ? -1 : 1)]
-        if (entry) await send("Page.navigateToHistoryEntry", { entryId: entry.id })
-        break
-      }
       default: throw new Error(action + " isn't an action of a browser's screen")
     }
     process.stdout.write(JSON.stringify(out), () => process.exit(0))
@@ -493,13 +475,11 @@ defmodule Chrome do
       %{
         name: "screen",
         description:
-          "Look at or act on a browser's screen, for an app that lets its person use it: a tab's page (`tab`, the first where it says none), by its pixels, as Computer Use's tools say what each action takes, and the browser's tabs and address bar, which the UI library's LiveScreen draws (`browser`). `tabs` gives its tabs, {tabs: [{id, title, url}]}; `new` opens one at `url`, {tab}; `close` closes `tab`; `navigate` goes to `url`, and `back`, `forward` and `reload` do what a browser's buttons do. `resize` makes the page width × height. `stream` shows the tab's page as live video over WebRTC: with no `offer`, the ICE servers to connect with; with the app's whole SDP `offer`, {answer}.",
+          "Look at or act on a browser's screen by its pixels, for an app that lets its person use it: a headed browser's whole screen, Chrome's own window with its toolbar and tabs, and any other's first page. Computer Use's tools say what each action takes. `resize` makes a headless browser's page width × height; a headed one's keeps its size. `stream` shows it as live video over WebRTC, the person's mouse and keys going back: with no `offer`, the ICE servers to connect with; with the app's whole SDP `offer`, {answer}.",
         inputs:
           object(
             %{
-              action: %{type: "string", enum: ~w(screenshot click double_click move drag scroll type key resize stream tabs new close navigate back forward reload)},
-              tab: %{type: "string", description: "the tab, by its id as `tabs` gives it"},
-              url: %{type: "string", description: "for navigate and new: where to"},
+              action: %{type: "string", enum: ~w(screenshot click double_click move drag scroll type key resize stream)},
               offer: %{type: "string", description: "for stream: the app's SDP offer, with its candidates"},
               x: %{type: "integer", minimum: 0},
               y: %{type: "integer", minimum: 0},
@@ -516,10 +496,8 @@ defmodule Chrome do
           ),
         outputs: %{
           type: "object",
-          description: "As Computer Use says: a screenshot, what it did, or for stream, the ICE servers or the screen's answer; for tabs, the browser's tabs; for new, the tab it opened",
+          description: "As Computer Use says: a screenshot, what it did, or for stream, the ICE servers or the screen's answer",
           properties: %{
-            tabs: %{type: "array", items: %{type: "object", properties: %{id: %{type: "string"}, title: %{type: "string"}, url: %{type: "string"}}}},
-            tab: %{type: "string"},
             mimeType: %{type: "string"},
             size: %{type: "integer"},
             done: %{type: "string", description: "What it did, in a few words"},
@@ -778,23 +756,22 @@ defmodule Chrome do
     case action do
       "screenshot" -> {:blob, "image/png", run.("screenshot", %{}) |> JSON.decode!() |> Map.fetch!("png") |> Base.decode64!()}
       "resize" -> run.("resize", inputs) && %{done: "Resized to #{inputs["width"]}×#{inputs["height"]}"}
-      "stream" -> streamed(call, record, where, inputs)
-      tabbed when tabbed in ~w(tabs new) -> run.(action, inputs) |> JSON.decode!()
+      "stream" -> streamed(call, record, where, inputs["offer"])
       _ -> run.(action, inputs) && %{done: did(action, inputs)}
     end
   end
 
   # A stream's ICE servers, for the app, then, with its offer, WebRTC's sender run beside the browser's machine's service
   # with its own, and its answer.
-  defp streamed(call, record, where, inputs) do
+  defp streamed(call, record, where, offer) do
     ice_servers = Call.tool(call, "webrtc", "ice_servers", %{})
 
-    case inputs["offer"] do
+    case offer do
       nil ->
         ice_servers
 
       offer ->
-        request = Map.merge(ice_servers, %{"offer" => offer, "tab" => inputs["tab"], "sender" => Call.tool(call, "webrtc", "sender", %{})})
+        request = Map.merge(ice_servers, %{"offer" => offer, "sender" => Call.tool(call, "webrtc", "sender", %{})})
         %{"answer" => on_machine(call, record, :stream, [where, JSON.encode!(request)])}
     end
   end
@@ -806,10 +783,6 @@ defmodule Chrome do
   defp did("scroll", %{"direction" => direction} = inputs), do: "Scrolled #{direction} #{inputs["amount"] || 5}"
   defp did("type", %{"text" => text}), do: "Typed #{String.length(text)} characters"
   defp did("key", %{"keys" => keys}), do: "Pressed #{keys}"
-  defp did("close", %{"tab" => _}), do: "Closed the tab"
-  defp did("navigate", %{"url" => url}), do: "Went to #{url}"
-  defp did(went, _inputs) when went in ~w(back forward), do: "Went #{went}"
-  defp did("reload", _inputs), do: "Reloaded"
   defp did(action, _inputs), do: raise("#{action} needs more: Computer Use's tools say what each action takes")
 
   # Runs one of the hooks Chrome offers, and gives what's changed.

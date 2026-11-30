@@ -244,26 +244,19 @@ defmodule Chrome.Browser do
 
   @doc """
   Streams the browser's screen as WebRTC video, to the app whose SDP offer `request` has, as JSON, with the ICE servers
-  to use, WebRTC's sender for each kind of machine (`webrtc`'s `sender`) and the tab whose page it shows (`tab`, the
-  first where it says none), brought to the front as choosing it would: the sender for this machine, run here beside the
+  to use and WebRTC's sender for each kind of machine (`webrtc`'s `sender`): this machine's, run here beside the
   service, answers it and carries on by itself until the app goes or the browser stops. A headed browser's is its whole
-  screen, Chrome's window and all, by its display's socket; any other's is its page, reached by its DevTools address as
+  screen, Chrome's window and all, by its display; any other's is its page, reached by its DevTools address as
   Playwright's MCP server does. Gives the SDP answer.
   """
   def stream(service, session, request) do
     %{cdp: cdp, folder: folder} = b = GenServer.call(service, {:use, session}) || raise "#{session} isn't running"
     request = JSON.decode!(request)
     sender = sender(service, request["sender"])
-    tab = request["tab"]
-
-    # DevTools' own endpoint (https://chromedevtools.github.io/devtools-protocol/#endpoints), as choosing its tab does.
-    if tab && Req.get!("http://127.0.0.1:#{cdp}/json/activate/#{URI.encode_www_form(tab)}", retry: false).status != 200,
-      do: raise("That tab is closed")
-
     # The X11 source reaches the display DISPLAY names.
     {source, env} =
       case b[:display] do
-        nil -> {%{"kind" => "cdp", "port" => cdp, "target" => tab}, []}
+        nil -> {%{"kind" => "cdp", "port" => cdp}, []}
         display -> {%{"kind" => "x11"}, [{"DISPLAY", display}]}
       end
 
