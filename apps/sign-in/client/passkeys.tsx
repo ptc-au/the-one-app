@@ -158,10 +158,10 @@ async function allow(passkey: Passkey) {
 const here = createMemo(() => client().then((it) => it.device))
 const allowing = new Set<string>()
 createEffect(
-  () => [mine(), holds(), here()] as const,
-  ([list, holding, device]) => {
+  () => [mine().passkeys, holds(), here()] as const,
+  ([passkeys, holding, device]) => {
     if (!holding) return
-    for (const passkey of list.passkeys.filter((passkey) => waiting(passkey) && passkey.from === device && !allowing.has(passkey.id))) {
+    for (const passkey of passkeys.filter((passkey) => waiting(passkey) && passkey.from === device && !allowing.has(passkey.id))) {
       allowing.add(passkey.id)
       call("sign-in_encrypt_for_passkeys", { passkey: passkey.id, code: passkey.code }).then(() => refresh(mineAnswer), toast)
     }

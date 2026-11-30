@@ -281,6 +281,7 @@
     }
   },
   "Devices error": {
+    "like": "Devices",
     "answers": {
       "sign-in_devices": {
         "$error": "The server that runs this isn't answering right now."
@@ -289,7 +290,6 @@
         "waiting": []
       }
     },
-    "component": "devices",
     "errors": [
       "The server that runs this isn't answering right now."
     ]
