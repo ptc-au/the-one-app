@@ -556,9 +556,7 @@ let lastHeard
 /** @type {Set<string>} */
 let relisting = new Set()
 /// How many listings of apps' files are being answered (`apps`), and whether a server said its apps changed
-/// meanwhile: the page lists them again once those are answered, once however much was said. A server starting on a
-/// new build says so of each app as it loads it, each saying a little more, which every open page listed every
-/// subject's files again for, 30 times a second for minutes at each release (PTC, 30 Nov).
+/// meanwhile: the page lists them again once those are answered, once however much was said.
 let listings = 0
 let appsChanged = false
 function relist() {
@@ -566,6 +564,27 @@ function relist() {
   else (relisting.clear(), emit("changed", "client"))
 }
 const AGAIN = 2000
+/// How long a server saying anything changed has to say nothing before what it said last is acted on. A server starting on
+/// a new build says it of each app as it loads it, each saying a little more, and every open page listed its apps' files
+/// and had each open app ask again for each, 83 listings a second for 10 s at a release (PTC, 30 Nov). The first is acted
+/// on at once, and what comes while it's being answered once, when it's been quiet this long, as debouncing a search box does.
+const SETTLE = 1000
+/** @type {ReturnType<typeof setTimeout> | undefined} */
+let quiet
+let pending = false
+function anything() {
+  if (quiet) ((pending = true), clearTimeout(quiet))
+  else act()
+  quiet = setTimeout(() => ((quiet = undefined), pending && act()), SETTLE)
+}
+function act() {
+  pending = false
+  relist()
+  for (const view of views.keys()) {
+    if (shows(view)) refresh(view)
+    else missed.add(view)
+  }
+}
 /** @param {Changed} changed */
 function heard(changed) {
   if (typeof changed.app !== "string") {
@@ -573,7 +592,7 @@ function heard(changed) {
     if (lastHeard?.[0] === said && performance.now() - lastHeard[1] < AGAIN) return
     lastHeard = [said, performance.now()]
   }
-  if (typeof changed.app !== "string" && !Array.isArray(changed.tools)) relist()
+  if (typeof changed.app !== "string" && !Array.isArray(changed.tools)) return anything()
   for (const view of views.keys()) {
     if (shows(view)) refresh(view, changed)
     else missed.add(view)
