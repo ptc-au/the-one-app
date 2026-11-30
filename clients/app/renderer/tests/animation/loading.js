@@ -312,8 +312,11 @@ function judge(read, run, scene) {
     // A failure said in words on what the person acted on (a field's problem) is shown where they acted.
     const toasts = all.filter((node) => node.role === "listitem" && node.name?.includes(FAILING))
     const said = all.some((node) => node.name?.includes(FAILING) && node.role !== "listitem" && !toasts.some((one) => inside(node, one)))
+    // What the person pressed is gone by then if it's no longer the node it was: nothing is left to show it on.
     const target = scene.tapped?.target
-    const gone = target && (target.name !== undefined || target.role !== undefined) && !all.some((node) => (target.name === undefined || node.name === target.name) && (target.role === undefined || node.role === target.role))
+    const pressedNode = target && read.filter((frame) => frame.planned < run.tapped).at(-1)?.nodes
+    const was = pressedNode && [...pressedNode.values()].find((node) => (target.name === undefined || node.name === target.name) && (target.role === undefined || node.role === target.role))
+    const gone = was && !read.at(-1).nodes.has(was.node)
     if (!all.some((node) => node.role === "alert") && !said && !(toasted && gone)) broken.push(toasted ? [TOAST, `${run.failing} failed and only a toast says so`] : [SILENT, `${run.failing} failed and nothing says so`])
     else if (problem && actions.length !== 1) broken.push(["a problem without the one action that fixes it", `${actions.length} actions: ${actions.map(named).join(", ")}`])
   }
