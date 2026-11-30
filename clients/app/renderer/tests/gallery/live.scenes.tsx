@@ -13,6 +13,18 @@ const refused = async ({ action }: ScreenInputs) => {
   return { done: action }
 }
 
+/** A browser's screen with two tabs, on a network with no TURN key. */
+const browser = async (inputs: ScreenInputs) => {
+  if (inputs.action === "tabs")
+    return {
+      tabs: [
+        { id: "A", title: "Sign in to your account", url: "https://login.example.com/oauth2/authorize?client_id=one" },
+        { id: "B", title: "", url: "about:blank" },
+      ],
+    }
+  return unkeyed(inputs)
+}
+
 /** A live screen as an app draws it: in a screen's section, with the page's text under it. */
 const inScreen = (screen: JSX.Element) => (
   <Screen heading="Profile">
@@ -34,6 +46,17 @@ export default {
     errors: ["Live video didn't connect: Cloudflare refused"],
     taps: ["Show Details"],
     render: () => inScreen(<LiveScreen label="The desktop" screen={refused} />),
+  },
+  "Live screen/Browser": {
+    errors: ["Live video didn't connect: Live video needs a Cloudflare TURN key"],
+    render: () => inScreen(<LiveScreen label="The browser" browser screen={browser} />),
+  },
+  "Live screen/Browser wide": {
+    alone: true,
+    layout: "fullscreen",
+    size: [1440, 900],
+    errors: ["Live video didn't connect: Live video needs a Cloudflare TURN key"],
+    render: () => inScreen(<LiveScreen label="The browser" browser screen={browser} />),
   },
   "Live screen/Starting": () =>
     inScreen(

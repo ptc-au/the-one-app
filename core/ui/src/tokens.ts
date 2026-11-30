@@ -352,6 +352,8 @@ export const tokens = {
     columnMin: length(rem(18)),
     /** A window's sidebar, as macOS's and Raycast's Settings': 240px. */
     sidebar: length(rem(15)),
+    /** A browser's tab, as Chrome's at its widest: 240px. More than fit scroll sideways. */
+    tab: length(rem(15)),
     /** How tall a block of code grows before it scrolls. */
     excerpt: length(rem(12)),
     /** What the device keeps for itself at each edge of the window (a status bar, a notch, a home indicator), which

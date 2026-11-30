@@ -1,11 +1,12 @@
 // A screen as it is now, as a remote desktop app shows one: written once on the drawing primitives (#primitives),
 // the same on every host. Its live video is the `Video` primitive, which a host draws.
-import { createEffect, createSignal, onCleanup, Show, useContext } from "solid-js"
+import { createEffect, createSignal, For, onCleanup, Show, untrack, useContext } from "solid-js"
 import type { JSX } from "@solidjs/web"
 import { assign, createActor, fromPromise, setup } from "xstate"
-import { Portal, Pressable, Video, View } from "#primitives"
-import { displayMode, requestDisplayMode, safeArea, touch, viewport } from "#bridge"
+import { Portal, Pressable, ScrollView, Text, Video, View } from "#primitives"
+import { displayMode, requestDisplayMode, safeArea, touch, viewport, visible } from "#bridge"
 import { BarEnd, Button, Icon } from "./button.tsx"
+import { Input } from "./field.tsx"
 import { Room } from "./screen.tsx"
 import { Problem, Status } from "./states.tsx"
 import { fullScreen } from "../drawing-primitives/input.ts"
@@ -20,8 +21,8 @@ import { pixels, tokens } from "../tokens.ts"
 const DESKTOP = 1280
 // The least tall a view is, in CSS pixels.
 const LEAST = 256
-/** A desktop's view: 16:10, as tall as fits under the bar with a line or two left under it. */
-const desktop = (width: number) => Math.max(LEAST, Math.min(width * 0.625, viewport().height - 240))
+/** A desktop's view: 16:10, as tall as fits under the bar with a line or two left under it, and what's `over` it. */
+const desktop = (width: number, over = 0) => Math.max(LEAST, Math.min(width * 0.625, viewport().height - 240 - over))
 /** What a view says in place of its video (a problem, its steps) needs this much room, in CSS pixels, where it's less. */
 const STATES = 480
 const SIZES = { width: 7680, height: [240, 4320] }
@@ -50,6 +51,24 @@ const look = styles({
   leave: (top: number, end: number) => ({ position: "absolute", opacity: 0.85, top, end }),
   tall: (height: number) => ({ height }),
   bar: { flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: tokens.grid[2] },
+  // A browser's tabs and address bar, over its page, as Chrome's are.
+  tabs: { flexDirection: "row", alignItems: "center", gap: tokens.grid[1] },
+  strip: { flexDirection: "row", alignItems: "center", gap: tokens.grid[1], flexShrink: 1, minWidth: 0 },
+  tab: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: tokens.grid[1],
+    width: tokens.length.tab,
+    flexShrink: 0,
+    height: tokens.length.control,
+    paddingStart: tokens.grid[3],
+    borderRadius: tokens.radius.medium,
+    cursor: "default",
+  },
+  shownTab: { backgroundColor: tokens.colour.selection },
+  tabTitle: { flexGrow: 1, flexShrink: 1, minWidth: 0, font: tokens.type.medium, lineClamp: 1 },
+  toolbar: { flexDirection: "row", alignItems: "center", gap: tokens.grid[1] },
+  address: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
 })
 
 /** What's sent to a screen: its `action`, and what that action takes, as Computer Use's screens have them. */
@@ -76,7 +95,7 @@ const json = (answer: unknown) => (typeof answer === "string" ? JSON.parse(answe
 /// Screen (F11, or ⌃⌘F on a Mac) fills the window with it, and on a phone a tap is what opens it. `watch` only looks:
 /// nothing is sent to it, and it keeps its size. Until there's a `screen` (one that's still starting) its place shows
 /// what it's given instead, its `Steps` most often.
-export function LiveScreen(props: { label: string; screen?: (inputs: ScreenInputs) => Promise<unknown>; watch?: boolean; children?: JSX.Element }) {
+export function LiveScreen(props: { label: string; screen?: (inputs: ScreenInputs) => Promise<unknown>; watch?: boolean; browser?: boolean; children?: JSX.Element }) {
   const wide = column()
   return (
     <Show
@@ -90,8 +109,118 @@ export function LiveScreen(props: { label: string; screen?: (inputs: ScreenInput
         </View>
       }
     >
-      {(screen) => <Connected label={props.label} screen={screen} watch={props.watch} wide={wide()} />}
+      {(screen) => (props.browser ? <Browser label={props.label} screen={screen} wide={wide()} /> : <Connected label={props.label} screen={screen} watch={props.watch} wide={wide()} />)}
     </Show>
+  )
+}
+
+/** A browser's tab, as its screen's `tabs` gives it. */
+type Tab = { id: string; title: string; url: string }
+
+/** Where what's typed in an address bar goes, as Chrome's omnibox takes it: an address as it is, or with `https://`
+ * where it says none, and anything else searched for. */
+const address = (typed: string) =>
+  /^[a-z][a-z0-9+.-]*:/i.test(typed)
+    ? typed
+    : /^(localhost|[^\s/]+\.[^\s/]+)(:\d+)?(\/\S*)?$/i.test(typed)
+      ? `https://${typed}`
+      : `https://www.google.com/search?q=${encodeURIComponent(typed)}`
+
+/// A browser's screen, as Chrome is: its tabs and address bar, with Back, Forward and Reload, over the page of the tab
+/// shown, which is live. A tab the page opens (a sign-in's window, a link to a new tab) comes to the front, as Chrome
+/// brings it; one closed gives way to the last. Its tabs are asked for every two seconds while it's in view: DevTools'
+/// list of a browser's pages says nothing as it changes, so chrome://inspect asks each second too.
+function Browser(props: { label: string; screen: (inputs: ScreenInputs) => Promise<unknown>; wide: { pull: number; width: number } }) {
+  const screen = props.screen
+  const [tabs, setTabs] = createSignal<Tab[]>([])
+  const [shown, setShown] = createSignal<string>()
+  // What's being typed in the address bar, which keeps it while the page's own address changes under it.
+  const [typed, setTyped] = createSignal<string>()
+  // The tabs in the order they were first seen, so one chosen keeps its place, as a tab strip's do.
+  let order: string[] = []
+  let first = true
+  const ask = async () => {
+    const now: Tab[] = json(await screen({ action: "tabs" })).tabs
+    const opened = now.filter((tab) => !order.includes(tab.id)).map((tab) => tab.id)
+    order = [...order.filter((id) => now.some((tab) => tab.id === id)), ...opened]
+    setTabs(order.map((id) => now.find((tab) => tab.id === id)!))
+    const was = untrack(shown)
+    if (first) setShown(order[0])
+    else if (opened.length) setShown(opened.at(-1))
+    else if (!was || !order.includes(was)) setShown(order.at(-1))
+    first = false
+  }
+  // What the browser can't do is said by its live view, which shows the browser itself.
+  const refresh = () => void ask().catch(() => {})
+  refresh()
+  const asking = setInterval(() => visible() && refresh(), 2000)
+  onCleanup(() => clearInterval(asking))
+  const tab = () => tabs().find((t) => t.id === shown())
+  const act = (inputs: ScreenInputs) => void screen({ tab: shown(), ...inputs }).then(refresh, refresh)
+  const go = () => {
+    const to = typed()?.trim()
+    if (!to) return
+    setTyped(undefined)
+    act({ action: "navigate", url: address(to) })
+  }
+  const open = async () => {
+    const { tab } = json(await screen({ action: "new" }))
+    order = [...order.filter((id) => id !== tab), tab]
+    setShown(tab)
+    refresh()
+  }
+  const choose = (id: string) => (setTyped(undefined), setShown(id))
+  const over = () => 2 * pixels(tokens.length.control) + 2 * pixels(tokens.grid[1])
+  return (
+    <View style={[look.root, look.bleed(-props.wide.pull)]}>
+      <View style={look.tabs}>
+        <ScrollView role="tablist" aria-label={props.label} style={look.strip}>
+          <For each={tabs()}>
+            {(each) => {
+              const name = () => each.title || each.url || messages.newTab
+              return (
+                <Pressable role="tab" aria-selected={each.id === shown() ? "true" : "false"} aria-label={name()} onPress={() => choose(each.id)} style={[look.tab, each.id === shown() && look.shownTab]}>
+                  <Text style={look.tabTitle}>{name()}</Text>
+                  <Button variant="ghost" size="icon" aria-label={messages.closeTab(name())} onPress={() => act({ action: "close", tab: each.id })}>
+                    <Icon name="x" />
+                  </Button>
+                </Pressable>
+              )
+            }}
+          </For>
+        </ScrollView>
+        <Button variant="ghost" size="icon" aria-label={messages.newTab} onPress={() => void open().catch(refresh)}>
+          <Icon name="plus" />
+        </Button>
+      </View>
+      <View role="toolbar" style={look.toolbar}>
+        <Button variant="ghost" size="icon" aria-label={messages.back} onPress={() => act({ action: "back" })}>
+          <Icon name="arrow-left" />
+        </Button>
+        <Button variant="ghost" size="icon" aria-label={messages.forward} onPress={() => act({ action: "forward" })}>
+          <Icon name="arrow-right" />
+        </Button>
+        <Button variant="ghost" size="icon" aria-label={messages.reload} onPress={() => act({ action: "reload" })}>
+          <Icon name="arrow-clockwise" />
+        </Button>
+        <Input
+          aria-label={messages.address}
+          inputMode="url"
+          enterKeyHint="go"
+          autoCapitalize="none"
+          autoCorrect={false}
+          spellCheck={false}
+          selectTextOnFocus
+          value={typed() ?? tab()?.url ?? ""}
+          onChangeText={setTyped}
+          onSubmitEditing={go}
+          style={look.address}
+        />
+      </View>
+      <Show when={shown()} keyed>
+        {(id) => <Connected label={props.label} screen={(inputs) => screen({ ...inputs, tab: id })} wide={{ pull: 0, width: props.wide.width }} over={over()} />}
+      </Show>
+    </View>
   )
 }
 
@@ -102,7 +231,7 @@ type Happened = { type: "lost" } | { type: "resized" } | { type: "again" }
 /** Why, as words: an error's message, or what was said. */
 const said = (why: string | Error | undefined) => (why instanceof Error ? why.message : (why ?? ""))
 
-function Connected(props: { label: string; screen: (inputs: ScreenInputs) => Promise<unknown>; watch?: boolean; wide: { pull: number; width: number } }) {
+function Connected(props: { label: string; screen: (inputs: ScreenInputs) => Promise<unknown>; watch?: boolean; wide: { pull: number; width: number }; over?: number }) {
   // What it's of, for good: what's still on its way once it's gone goes to it.
   const screen = props.screen
   const watch = props.watch
@@ -197,7 +326,7 @@ function Connected(props: { label: string; screen: (inputs: ScreenInputs) => Pro
   const resize = () => {
     const { width: wide, height } = place()!
     // The shape the view has with video, not the taller one it has while it says something else.
-    const tall = full() ? height : desktop(wide)
+    const tall = full() ? height : desktop(wide, props.over)
     // A desktop's width, or the view's where that's wider, with the view's shape: its picture is scaled down to fit
     // the view, never squeezed into another shape.
     const width = Math.min(Math.max(DESKTOP, Math.round(wide)), SIZES.width)
@@ -257,7 +386,7 @@ function Connected(props: { label: string; screen: (inputs: ScreenInputs) => Pro
           ? look.full
           : (watch || fixed()) && size() && place()
             ? look.tall(Math.min((place()!.width * size()![1]) / size()![0], viewport().height - 128))
-            : look.tall(showsVideo() ? desktop(props.wide.width) : Math.max(desktop(props.wide.width), Math.min(viewport().height - 240, STATES))),
+            : look.tall(showsVideo() ? desktop(props.wide.width, props.over) : Math.max(desktop(props.wide.width, props.over), Math.min(viewport().height - 240, STATES))),
       ]}
     >
       <Pressable onLayout={laid} style={[look.fill, look.surface]}>

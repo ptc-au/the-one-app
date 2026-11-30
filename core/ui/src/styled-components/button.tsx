@@ -11,6 +11,9 @@ import { tokens } from "../tokens.ts"
 import type { Laid, Located } from "../types/ui.d.ts"
 import type { Host } from "../calls.ts"
 import arrowDown from "@phosphor-icons/core/assets/regular/arrow-down.svg?raw"
+import arrowLeft from "@phosphor-icons/core/assets/regular/arrow-left.svg?raw"
+import arrowRight from "@phosphor-icons/core/assets/regular/arrow-right.svg?raw"
+import arrowClockwise from "@phosphor-icons/core/assets/regular/arrow-clockwise.svg?raw"
 import arrowUp from "@phosphor-icons/core/assets/regular/arrow-up.svg?raw"
 import arrowCounterClockwise from "@phosphor-icons/core/assets/regular/arrow-counter-clockwise.svg?raw"
 import arrowElbowDownLeft from "@phosphor-icons/core/assets/regular/arrow-elbow-down-left.svg?raw"
@@ -121,6 +124,9 @@ const svgs = {
   files,
   "arrow-counter-clockwise": arrowCounterClockwise,
   "arrow-down": arrowDown,
+  "arrow-left": arrowLeft,
+  "arrow-right": arrowRight,
+  "arrow-clockwise": arrowClockwise,
   "arrow-up": arrowUp,
   "arrow-elbow-down-left": arrowElbowDownLeft,
   "calendar-blank": calendarBlank,
