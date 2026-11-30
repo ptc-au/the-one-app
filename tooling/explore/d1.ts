@@ -9,7 +9,7 @@
 import { Database } from "bun:sqlite";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { actor, alive, ask, Unanswered } from "./explore.ts";
+import { actor, alive, ask, Unanswered, type Touches } from "./explore.ts";
 
 const table = (sql: string) => /\b(?:from|into|update)\s+"?(\w+)"?/i.exec(sql)?.[1] ?? "?";
 const verb = (sql: string) => sql.trim().split(/\s+/)[0].toLowerCase();
@@ -22,9 +22,9 @@ export const label = (sql: string) => `${verb(sql)} ${table(sql)}`;
  * `log` is every statement run, by request.
  */
 /** An ask of D1, failing as D1's binding does where the network lost it or its answer. */
-async function sent<T>(label: string, answer: () => T, reads: boolean) {
+async function sent<T>(label: string, answer: () => T, reads: boolean, touches: Touches) {
   try {
-    return await ask(label, answer, reads);
+    return await ask(label, answer, reads, touches);
   } catch (error) {
     throw error instanceof Unanswered ? new Error("D1_ERROR: Network connection lost.") : error;
   }
@@ -36,6 +36,22 @@ export function d1(migrations: string, contended: Iterable<string>) {
   // D1 enforces foreign keys (https://developers.cloudflare.com/d1/sql-api/foreign-keys/); SQLite only when asked.
   sqlite.exec("PRAGMA foreign_keys = ON");
   const steps = new Set(contended);
+  // What a statement touches: each table it names, and each table a foreign key or a trigger ties to one of those, as
+  // SQLite checks a key, cascades a delete and runs a trigger in the same statement
+  // (https://www.sqlite.org/foreignkeys.html, https://www.sqlite.org/lang_createtrigger.html).
+  const named = (sql: string) => [...sql.matchAll(/\b(?:from|join|into|update)\s+"?(\w+)"?/gi)].map(([, name]) => name);
+  const tied = new Map<string, Set<string>>();
+  const tie = (a: string, b: string) => {
+    for (const [one, other] of [[a, b], [b, a]]) tied.set(one, (tied.get(one) ?? new Set([one])).add(other));
+  };
+  for (const { name, type, sql: made } of sqlite.query("select name, type, tbl_name, sql from sqlite_master where type in ('table', 'trigger')").all() as Record<string, string>[]) {
+    if (type === "table") for (const { table } of sqlite.query(`select "table" from pragma_foreign_key_list(?)`).all(name) as { table: string }[]) tie(name, table);
+    else for (const other of named(made)) tie((sqlite.query("select tbl_name from sqlite_master where name = ?").get(name) as { tbl_name: string }).tbl_name, other);
+  }
+  const touches = (statements: string[]): Touches => {
+    const tables = [...new Set(statements.flatMap((sql) => named(sql).flatMap((name) => [...(tied.get(name) ?? [name])])))];
+    return statements.every((sql) => verb(sql) === "select") ? { reads: tables } : { writes: tables };
+  };
   const log: { who: string; sql: string; changes: number }[] = [];
   const value = (v: unknown) => (v instanceof Date ? v.toISOString() : typeof v === "boolean" ? Number(v) : v);
   const execute = (sql: string, params: unknown[]) => {
@@ -47,7 +63,7 @@ export function d1(migrations: string, contended: Iterable<string>) {
     return { results, success: true, meta: { changes, last_row_id: 0, duration: 0, rows_read: 0, rows_written: changes } };
   };
   const statement = (sql: string, params: unknown[] = []) => {
-    const ran = async () => (steps.has(table(sql)) ? sent(label(sql), () => execute(sql, params), verb(sql) === "select") : execute(sql, params));
+    const ran = async () => (steps.has(table(sql)) ? sent(label(sql), () => execute(sql, params), verb(sql) === "select", touches([sql])) : execute(sql, params));
     return {
       sql,
       params,
@@ -70,7 +86,7 @@ export function d1(migrations: string, contended: Iterable<string>) {
     batch: async (statements: Statement[]) => {
       const run = () => sqlite.transaction(() => statements.map((s) => execute(s.sql, s.params)))();
       if (!statements.some((s) => steps.has(table(s.sql)))) return run();
-      return sent(`batch ${statements.map((s) => label(s.sql)).join(", ")}`, run, statements.every((s) => verb(s.sql) === "select"));
+      return sent(`batch ${statements.map((s) => label(s.sql)).join(", ")}`, run, statements.every((s) => verb(s.sql) === "select"), touches(statements.map((s) => s.sql)));
     },
     exec: async (sql: string) => (sqlite.exec(sql), { count: 1, duration: 0 }),
   };

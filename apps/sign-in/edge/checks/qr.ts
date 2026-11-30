@@ -44,7 +44,8 @@ type World = { auth: any; db: ReturnType<typeof d1>; own: Map<string, { data: st
  * meanwhile, as R2 writes on a condition. Reading and writing a blob in `contended` is a step, as a table's statement is.
  */
 function own(blobs: Map<string, { data: string }>, contended: string[]) {
-  const at = (what: string, name: string) => (contended.includes(name) ? step(`${what} ${name}`) : Promise.resolve());
+  const at = (what: string, name: string) =>
+    contended.includes(name) ? step(`${what} ${name}`, what === "read" ? { reads: [`blob ${name}`] } : { writes: [`blob ${name}`] }) : Promise.resolve();
   return {
     write: async (name: string, data: string) => {
       await at("write", name);

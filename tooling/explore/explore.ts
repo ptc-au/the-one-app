@@ -28,11 +28,19 @@ export class Cut extends Error {}
 export class Unanswered extends Error {}
 
 type Move = "go" | "cut" | "dropped" | "lost" | "late" | "twice";
+
+/** What a step reads and writes, by name (a table, a key): everything, where a step doesn't say. */
+export type Touches = { reads?: string[]; writes?: string[] };
+
+/** Whether two steps may end otherwise in one order than in the other: one writes what the other reads or writes. */
+const touch = (a?: Touches, b?: Touches) =>
+  !a || !b || !!a.writes?.some((name) => b.reads?.includes(name) || b.writes?.includes(name)) || !!b.writes?.some((name) => a.reads?.includes(name));
+
 /**
- * A step waiting to go, and how it's told what the world did: an ask (`answer`, `reads`), or the copy of one the
- * network holds up or sent twice, which `move` does, with no request waiting on it (`network`).
+ * A step waiting to go, what it touches, and how it's told what the world did: an ask (`answer`, `reads`), or the copy
+ * of one the network holds up or sent twice, which `move` does, with no request waiting on it (`network`).
  */
-type Waiting = { who: string; label: string; move: (move: Move) => void; cut: () => void; answer?: () => unknown; reads?: boolean; network?: true };
+type Waiting = { who: string; label: string; touches?: Touches; move: (move: Move) => void; cut: () => void; answer?: () => unknown; reads?: boolean; network?: true };
 let waiting: Waiting[] = [];
 let exploring = false;
 /**
@@ -47,12 +55,12 @@ export function alive(label: string) {
   if (who && who in cut) throw new Cut(label);
 }
 
-/** A point where the world may run another request's step first, or cut this request short. */
-export function step(label: string): Promise<void> {
+/** A point where the world may run another request's step first, or cut this request short; `touches` is what it reads and writes. */
+export function step(label: string, touches?: Touches): Promise<void> {
   const who = actor.getStore();
   if (!exploring || !who) return Promise.resolve();
   if (who in cut) return Promise.reject(new Cut(label));
-  return new Promise((go, fail) => waiting.push({ who, label, move: () => go(), cut: () => fail(new Cut(label)) }));
+  return new Promise((go, fail) => waiting.push({ who, label, touches, move: () => go(), cut: () => fail(new Cut(label)) }));
 }
 
 /**
@@ -61,11 +69,11 @@ export function step(label: string): Promise<void> {
  * twice, is done by the explorer at a later step of its choosing, the request that asked cut short or not. One that
  * only `reads` changes nothing there, so it's only ever answered or not.
  */
-export function ask<T>(label: string, answer: () => T, reads = false): Promise<Awaited<T>> {
+export function ask<T>(label: string, answer: () => T, reads = false, touches?: Touches): Promise<Awaited<T>> {
   const who = actor.getStore();
   if (!exploring || !who) return Promise.resolve().then(answer) as Promise<Awaited<T>>;
   if (who in cut) return Promise.reject(new Cut(label));
-  return new Promise<Move>((move, fail) => waiting.push({ who, label, move, cut: () => fail(new Cut(label)), answer, reads })).then(async (move) => {
+  return new Promise<Move>((move, fail) => waiting.push({ who, label, touches, move, cut: () => fail(new Cut(label)), answer, reads })).then(async (move) => {
     if (move === "go" || move === "twice") return await answer();
     if (move === "lost") await answer();
     throw new Unanswered(`${label}: the network lost it, or its answer, or held it up past the timeout`);
@@ -169,10 +177,10 @@ async function settle() {
   }
 }
 
-/** A choice: which move of how many, and what it took, which a replay must take too. */
-type Choice = { pick: number; of: number; took: string };
+/** A choice: which move of how many, which of them were asleep, and what it took, which a replay must take too. */
+type Choice = { pick: number; of: number; asleep: number[]; took: string };
 
-async function run<W>(scenario: Scenario<W>, prefix: { pick: number; took?: string }[]): Promise<Run & { choices: Choice[] }> {
+async function run<W>(scenario: Scenario<W>, prefix: { pick: number; took?: string }[]): Promise<Run & { choices: Choice[]; asleep: boolean }> {
   offset = 0;
   waiting = [];
   const world = await scenario.world();
@@ -195,10 +203,18 @@ async function run<W>(scenario: Scenario<W>, prefix: { pick: number; took?: stri
   let loses = scenario.loses ?? 0;
   let switches = scenario.switches ?? Infinity;
   let last: string | undefined;
+  // The steps tried before, at a choice on the way here, in an order that ends as this one does, till one they touch goes.
+  let sleep: { step: string; touches?: Touches }[] = [];
+  let asleep = false;
+  const order = (w: Waiting) => `${w.who}\0${w.label}`;
   for (;;) {
     await settle();
     if (!waiting.length) break;
-    const order = (w: Waiting) => `${w.who}\0${w.label}`;
+    if (asleep) {
+      // Every step that's next was tried before, in an order that ends the same: this run goes no further.
+      for (const w of waiting.splice(0)) if (!w.network) (cut[w.who] ??= w.label), w.cut();
+      continue;
+    }
     waiting.sort((a, b) => (order(a) < order(b) ? -1 : order(a) > order(b) ? 1 : 0));
     // Each waiting step runs next; or, while the world may, is cut short there, or, an ask, misbehaved with by the network.
     // A step of another request where the last one to go could go on switches away from it.
@@ -209,15 +225,27 @@ async function run<W>(scenario: Scenario<W>, prefix: { pick: number; took?: stri
         .filter((w) => switches > 0 || !switching(w))
         .map((w) => [move, w] as const),
     );
-    const { pick, took } = prefix[choices.length] ?? { pick: 0 };
+    const sleeping = moves.flatMap(([move, w], at) => (move === "go" && sleep.some(({ step }) => step === order(w)) ? [at] : []));
+    const { pick, took } = prefix[choices.length] ?? { pick: moves.findIndex((_, at) => !sleeping.includes(at)) };
+    if (pick < 0) {
+      asleep = true;
+      continue;
+    }
     const traced = ([move, next]: (typeof moves)[number]) =>
       move === "go" ? `${next.who} ${next.label}` : move === "cut" ? `${next.who} cut at ${next.label}` : `${next.who} ${next.label}, ${move}`;
     if (!moves[pick] || (took !== undefined && traced(moves[pick]) !== took))
       throw new Error(
         `A replay went otherwise than the run it replays, after ${trace.length} steps: the run took ${JSON.stringify(took)}, and the replay could take ${JSON.stringify(moves.map(traced))}. Something the scenario runs isn't the same each time.`,
       );
-    choices.push({ pick, of: moves.length, took: traced(moves[pick]) });
+    choices.push({ pick, of: moves.length, asleep: sleeping, took: traced(moves[pick]) });
     const [move, next] = moves[pick];
+    // Two steps that touch nothing of each other's end the same in either order, so only one of their orders is run:
+    // each choice puts to sleep the steps tried before it that it doesn't touch, till one that does goes (sleep sets,
+    // as Godefroid's "Partial-Order Methods for the Verification of Concurrent Systems" has them, 1996). What's cut or
+    // lost changes more than its step touches, so nothing stays asleep past it. A run bounded in its switches (`switches`)
+    // tries every order: two orders that end the same may have switched a different number of times getting there.
+    const tried = moves.slice(0, pick).flatMap(([was, w], at) => (was === "go" && !sleeping.includes(at) ? [{ step: order(w), touches: w.touches }] : []));
+    sleep = move === "go" && scenario.switches === undefined ? [...sleep, ...tried].filter(({ touches }) => !touch(touches, next.touches)) : [];
     if (switching(next)) switches--;
     last = next.who;
     waiting.splice(waiting.indexOf(next), 1);
@@ -233,14 +261,14 @@ async function run<W>(scenario: Scenario<W>, prefix: { pick: number; took?: stri
       const { answer } = next;
       // Done whatever it does, its request gone or not, and heard by nobody.
       const land = () => Promise.resolve().then(answer).catch(() => {});
-      waiting.push({ who: next.who, label: `${next.label}, lands ${move === "late" ? "late" : "again"}`, move: () => void land(), cut: () => {}, network: true });
+      waiting.push({ who: next.who, label: `${next.label}, lands ${move === "late" ? "late" : "again"}`, touches: next.touches, move: () => void land(), cut: () => {}, network: true });
     }
     next.move(move);
   }
   await all;
   exploring = false;
-  if (scenario.after) await scenario.after(world, results);
-  return { trace, cut, results, world, choices };
+  if (scenario.after && !asleep) await scenario.after(world, results);
+  return { trace, cut, results, world, choices, asleep };
 }
 
 /** Every order of `scenario`'s steps: how many there were, and each rule that broke, once, with an order that broke it. */
@@ -250,13 +278,18 @@ export async function explore<W>(scenario: Scenario<W>) {
   let orders = 0;
   for (;;) {
     const r = await run(scenario, prefix);
-    orders++;
-    const rule = scenario.always(r);
-    if (rule && !broken.has(rule)) broken.set(rule, r);
+    // A run whose every next step was asleep ends as one already run did.
+    if (!r.asleep) {
+      orders++;
+      const rule = scenario.always(r);
+      if (rule && !broken.has(rule)) broken.set(rule, r);
+    }
+    // The next pick at the latest choice that has one that isn't asleep, each pick before it with the step it took.
+    const awake = ({ pick, of, asleep }: Choice) => Array.from({ length: of - pick - 1 }, (_, at) => pick + 1 + at).find((at) => !asleep.includes(at));
     let i = r.choices.length - 1;
-    while (i >= 0 && r.choices[i].pick + 1 >= r.choices[i].of) i--;
+    while (i >= 0 && awake(r.choices[i]) === undefined) i--;
     if (i < 0) break;
-    prefix = [...r.choices.slice(0, i), { pick: r.choices[i].pick + 1 }];
+    prefix = [...r.choices.slice(0, i), { pick: awake(r.choices[i])! }];
   }
   return { orders, broken };
 }
