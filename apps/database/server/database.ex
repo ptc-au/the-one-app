@@ -9,10 +9,10 @@ defmodule Database do
   def icon, do: "icon.svg"
 
   @impl true
-  def requires, do: %{"core" => ">= 0.37.244"}
+  def requires, do: %{"core" => ">= 0.37.257"}
 
   require Logger
-  alias Database.Lease
+  alias Database.{Lease, Timers}
   alias OneCore.Call
 
   @doc """
@@ -25,7 +25,10 @@ defmodule Database do
   it, or whether a request is still waiting before granting it, `latest: true` has it answered only from the
   database as it was after the transaction was asked, as etcd's linearizable read is, which costs a look at the bucket.
   """
-  def transaction(%Call{} = call, schema \\ [], fun, options \\ []) when is_list(schema) and is_function(fun, 1) do
+  def transaction(%Call{} = call, schema \\ [], fun, options \\ []) when is_list(schema) and is_function(fun, 1),
+    do: Timers.transaction(&transact(call, schema, &1, options), alarms(call), fun)
+
+  defp transact(call, schema, fun, options) do
     lease = Lease.of(call)
     if lease == self(), do: raise("A transaction is already running here: use `query` inside it")
 
@@ -42,7 +45,7 @@ defmodule Database do
 
       :codec_changed ->
         opened_again(lease)
-        transaction(call, schema, fun, options)
+        transact(call, schema, fun, options)
 
       # Its lease ran out and the bucket didn't answer, which this server's log says more of.
       :unreached ->
@@ -58,7 +61,7 @@ defmodule Database do
       # The call ends here if the server holding the lease runs it, and otherwise goes on with who holds it now.
       {:held_by, server} ->
         taken_over(call, lease, server)
-        transaction(call, schema, fun, options)
+        transact(call, schema, fun, options)
     end
   end
 
@@ -219,9 +222,9 @@ defmodule Database do
     fire = fn called -> if called.tool == retry, do: OneCore.Events.redeliver(call), else: fire.(called) end
 
     case ask(lease, {call.own.codec, {:schedule, jobs, fire, System.os_time(:second)}}, :codec_changed) do
-      # What's due is being made, and its timers' alarm says when the next is, so the clock comes back then.
+      # What's due is being made, and its timers' alarms say when the next is, so the clock comes back then.
       :ok ->
-        alarm(call, transaction(call, fn db -> query(db, timers()) && next(db) end))
+        Timers.reconcile(&transaction(call, &1), alarms(call))
 
       {:raised, kind, reason, stacktrace} ->
         :erlang.raise(kind, reason, stacktrace)
@@ -266,43 +269,20 @@ defmodule Database do
   that many seconds after, by the server holding this database's lease, which One Core's clock finds within a
   minute of it (`OneCore.Jobs`). Setting it again for the same tool and inputs moves it, and `at` `nil` removes it.
   It's kept in the database, so it's made once whichever server holds it, and after any of them starts again.
+
+  Given a transaction's database rather than a call, it's set in that transaction, with whatever else it writes, so a
+  timer that goes with a row is never left without it (`Database.Timers`).
   """
-  def timer(%Call{} = call, tool, inputs, at, every \\ nil) when is_binary(tool) and is_map(inputs) do
-    job = "#{tool} #{JSON.encode!(inputs)}"
+  def timer(call_or_db, tool, inputs, at, every \\ nil)
 
-    next =
-      transaction(call, fn db ->
-        query(db, timers())
+  def timer(%Call{} = call, tool, inputs, at, every) when is_binary(tool) and is_map(inputs),
+    do: transaction(call, &Timers.set(&1, tool, inputs, at, every))
 
-        if at,
-          do: query(db, set_timer(), [job, tool, JSON.encode!(inputs), at, every]),
-          else: query(db, "delete from database_timers where job = ?", [job])
+  def timer(db, tool, inputs, at, every) when is_binary(tool) and is_map(inputs), do: Timers.set(db, tool, inputs, at, every)
 
-        next(db)
-      end)
-
-    alarm(call, next)
-  end
-
-  @doc false
-  def timers,
-    do: "create table if not exists database_timers (job text primary key, tool text not null, inputs text not null, at integer not null, every integer) without rowid"
-
-  defp set_timer,
-    do: "insert into database_timers (job, tool, inputs, at, every) values (?, ?, ?, ?, ?) on conflict (job) do update set at = excluded.at, every = excluded.every"
-
-  defp next(db), do: with([%{"next" => next}] <- query(db, "select min(at) as next from database_timers"), do: next)
-
-  # Says when this database's next timer is due, `next`, or that it has none, as the one key One Core's clock looks
-  # for (`OneCore.Jobs`), `<whose>/alarms/<installed for>/<app>/<due>`, under whose data it is.
-  defp alarm(call, next) do
-    whose = OneCore.User.owner(OneCore.Artifact.name(call.own))
-    prefix = "#{whose}/alarms/#{call.installed}/#{call.app}/"
-    keys = OneCore.Bucket.list(prefix)
-    if next && "#{prefix}#{next}" not in keys, do: OneCore.Bucket.write("#{prefix}#{next}", "")
-    for key <- keys, key != "#{prefix}#{next}", do: OneCore.Bucket.remove(key)
-    :ok
-  end
+  # Where this database's alarms are, for One Core's clock (`OneCore.Jobs`), `<whose>/alarms/<installed for>/<app>/`,
+  # under whose data it is.
+  defp alarms(call), do: "#{OneCore.User.owner(OneCore.Artifact.name(call.own))}/alarms/#{call.installed}/#{call.app}/"
 
   @doc "Runs one SQL statement in a transaction, with a `?` for each value, and gives its rows."
   def query({sqlite, db}, sql, values \\ []) do

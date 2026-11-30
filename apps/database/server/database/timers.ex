@@ -1,0 +1,140 @@
+defmodule Database.Timers do
+  @moduledoc """
+  An app's timers (`Database.timer/5`), kept in its database, and the alarms that have One Core's clock fire them
+  (`OneCore.Jobs`): keys `<prefix><due>-<id>`, which the clock lists each minute, under whose data it is.
+
+  Whatever order a transaction, the bucket's calls and a server stopping take, while the database has a timer there's
+  an alarm no later than the first one, so none is left with nothing to fire it, and no clock decides that. An alarm
+  that's early is only a wasted look: it fires, finds nothing due, and goes.
+
+  - The database says how early an alarm is sure to be there, `armed` in `database_alarm`. A transaction that leaves
+    its first timer earlier than that isn't committed: an alarm for it is written first, with an id of its own, and the
+    transaction is run again, which says so (`transaction/4`).
+  - Alarms are removed only once they're due, by `reconcile/2`, as a schedule's call does: it lists them, reads when
+    the first timer is, writes an alarm for that where none is, and removes those before it. Its transaction counts
+    in `epoch` that it's removing them, so a transaction whose alarm was written before it is run again, writing
+    another (`R2's DeleteObject takes no condition`, `core/server/checks/promises.exs`).
+
+  Checked in every order with a server stopping and the bucket losing a call: `apps/database/server/checks/timers.exs`.
+  """
+
+  @doc false
+  def table,
+    do: "create table if not exists database_timers (job text primary key, tool text not null, inputs text not null, at integer not null, every integer) without rowid"
+
+  @alarm "create table if not exists database_alarm (id integer primary key, armed integer, epoch integer not null)"
+
+  defmodule Unarmed do
+    @moduledoc false
+    # A transaction that left its first timer earlier than any alarm the database is sure of, at `at`, which wasn't
+    # committed: `epoch` is how many times alarms had been removed as it read.
+    defexception [:at, :epoch]
+
+    @impl true
+    def message(%{at: at}), do: "no alarm is set for the timer at #{at}"
+  end
+
+  @doc """
+  In a transaction, sets the app's `tool` to be called with `inputs` at `at`, in seconds since 1970, and with `every`
+  every that many seconds after, or with `at` nil, takes it away (`Database.timer/5`).
+  """
+  def set(db, tool, inputs, at, every) do
+    job = "#{tool} #{JSON.encode!(inputs)}"
+    Database.query(db, table())
+
+    if at do
+      Database.query(
+        db,
+        "insert into database_timers (job, tool, inputs, at, every) values (?, ?, ?, ?, ?) on conflict (job) do update set at = excluded.at, every = excluded.every",
+        [job, tool, JSON.encode!(inputs), at, every]
+      )
+    else
+      Database.query(db, "delete from database_timers where job = ?", [job])
+    end
+
+    Process.put(__MODULE__, true)
+    :ok
+  end
+
+  @doc """
+  Runs `fun` in a transaction by `transact`, which runs a function with the database in one. Where `fun` sets a timer
+  earlier than any alarm the database is sure of, an alarm under `prefix` is written for it, and it's run again.
+  """
+  def transaction(transact, prefix, fun, written \\ nil) do
+    transact.(fn db ->
+      Process.delete(__MODULE__)
+      result = fun.(db)
+      if Process.delete(__MODULE__), do: armed!(db, written)
+      result
+    end)
+  rescue
+    unarmed in Unarmed ->
+      transaction(transact, prefix, fun, {write(prefix, unarmed.at), unarmed.epoch})
+  end
+
+  # Commits only where an alarm is sure to be there no later than the first timer: one the database said, or the one
+  # written for this transaction, where no alarm was removed since it read.
+  defp armed!(db, written) do
+    first = first(db)
+    {armed, epoch} = alarm(db)
+
+    cond do
+      first == nil or (armed != nil and armed <= first) -> :ok
+      match?({at, ^epoch} when at <= first, written) -> armed(db, elem(written, 0), epoch)
+      true -> raise Unarmed, at: first, epoch: epoch
+    end
+  end
+
+  @doc """
+  Leaves the alarms under `prefix` at one no later than the first timer, and none before it, by `transact`, as
+  `transaction/4` takes it: a schedule's call does this once what's due was made.
+  """
+  def reconcile(transact, prefix) do
+    alarms = for key <- OneCore.Bucket.list(prefix), do: {key, due(prefix, key)}
+
+    {first, early} =
+      transact.(fn db ->
+        Database.query(db, table())
+        first = first(db)
+        early = for {key, due} <- alarms, first == nil or due < first, do: key
+        if early != [], do: armed(db, first, elem(alarm(db), 1) + 1)
+        {first, early}
+      end)
+
+    if first && not Enum.any?(alarms, &(elem(&1, 1) == first)), do: write(prefix, first)
+    for key <- early, do: OneCore.Bucket.remove(key)
+    :ok
+  end
+
+  defp first(db), do: with([%{"first" => first}] <- Database.query(db, "select min(at) as first from database_timers"), do: first)
+
+  defp alarm(db) do
+    Database.query(db, @alarm)
+
+    case Database.query(db, "select armed, epoch from database_alarm where id = 0") do
+      [%{"armed" => armed, "epoch" => epoch}] -> {armed, epoch}
+      [] -> {nil, 0}
+    end
+  end
+
+  defp armed(db, at, epoch) do
+    Database.query(db, @alarm)
+
+    Database.query(
+      db,
+      "insert into database_alarm (id, armed, epoch) values (0, ?, ?) on conflict (id) do update set armed = excluded.armed, epoch = excluded.epoch",
+      [at, epoch]
+    )
+  end
+
+  # Writes an alarm at `at`, with an id no other has, and gives `at`.
+  defp write(prefix, at) do
+    OneCore.Bucket.write("#{prefix}#{at}-#{Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)}", "")
+    at
+  end
+
+  defp due(prefix, key) do
+    {due, _id} = Integer.parse(String.replace_prefix(key, prefix, ""))
+    due
+  end
+end

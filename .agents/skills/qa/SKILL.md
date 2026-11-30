@@ -61,7 +61,9 @@ transfer, cut short and asked again: `elixir apps/permissions/server/checks/tran
 explorer's bucket and its SQLite stand-in for an app's database (`Explore.Database`). A backup made while
 Recently Deleted purges, then restored: `elixir apps/backups/server/checks/restore.exs`, about 4 minutes, with at
 most 3 switches between its two requests (`switches`). Two servers making one scheduled call at once, as one that
-took a database's lease does: `elixir apps/sign-in/server/checks/notify.exs`. A scenario is requests that run at
+took a database's lease does: `elixir apps/sign-in/server/checks/notify.exs`. An app's timers set, moved and taken away as a schedule's call
+removes the alarms that fired, so none is left with nothing to fire it: `elixir apps/database/server/checks/timers.exs`,
+a few minutes. A scenario is requests that run at
 once, what the world may do (`crashes`, a server stopping between any two steps; `loses`, an ask of another service,
 a bucket write or a D1 statement, lost, its answer lost, held up past its caller's timeout and done later, or done
 twice; a `clock` request), and a rule that must hold after every order (`tooling/explore/explore.ts` says how).

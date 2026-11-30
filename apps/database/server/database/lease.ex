@@ -270,11 +270,12 @@ defmodule Database.Lease do
       {type, content},
       state,
       data,
+      # A job's call is marked as run first, so what its transaction does to its own timer, as setting it for the next
+      # time, is what's kept.
       fn db ->
         migrate(db, schema)
-        result = fun.(db)
         if job, do: mark(db, job)
-        result
+        fun.(db)
       end,
       at_least
     )
@@ -659,7 +660,7 @@ defmodule Database.Lease do
   defp due(db, jobs, now), do: jobs_due(db, jobs, now) ++ timers_due(db, now)
 
   defp timers_due(db, now) do
-    Database.query(db, Database.timers())
+    Database.query(db, Database.Timers.table())
 
     for %{"job" => job, "tool" => tool, "inputs" => inputs, "at" => at} <-
           Database.query(db, "select job, tool, inputs, at from database_timers where at <= ?", [now]),
