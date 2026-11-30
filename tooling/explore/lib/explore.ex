@@ -24,7 +24,7 @@ defmodule Explore do
   (`switches`), as CHESS's iterative context bounding does: most bugs need only two or three ("Iterative Context
   Bounding for Systematic Testing of Multithreaded Programs", Musuvathi and Qadeer, 2007).
 
-  A scenario is a map: `name`; `world`, a function that sets up a fresh world; `requests`, names to functions that
+  A scenario is a map: `name`; `world`, a function that sets up a fresh world, the part of it that costs most done once (`once/1`); `requests`, names to functions that
   run at once; `crashes` and `loses`, how many of each the world may do in a run; `switches`, if bounded; and
   `always`, given the run (`trace`, `results`), giving nil or a sentence saying what broke; and `waits`, modules whose
   `receive` waits only for the request's own tasks, as `Task.yield/2` does (a hedge's, say), so a request waiting
@@ -129,6 +129,34 @@ defmodule Explore do
   @doc "Moves the explorer's clock (`time/2`) on by `ms` milliseconds."
   def jump(ms), do: :ets.update_counter(__MODULE__, :clock, System.convert_time_unit(ms, :millisecond, :native))
 
+  @doc """
+  Does `start`, the part of a scenario's world that's the same in every run and costs the most (calls of the code under
+  check that set it up), in the first run only, and gives what it gave. The explorer keeps what it left, the clock, the
+  explorer's own named ETS tables (`Explore.Bucket`'s, a check's) and `Explore.Database`, and puts that back in each
+  later run instead, as a model checker restores a state rather than take the steps that reached it again. So `start`
+  changes nothing else: no file, no process, nothing the world sets up again each run (a fuse).
+  """
+  def once(start) do
+    case :ets.lookup(__MODULE__, :once) do
+      [{:once, {clock, tables, database, result}}] ->
+        :ets.insert(__MODULE__, {:clock, clock})
+
+        for {table, objects} <- tables do
+          :ets.delete_all_objects(table)
+          :ets.insert(table, objects)
+        end
+
+        if database, do: Explore.Database.restore(database)
+        result
+
+      [] ->
+        result = start.()
+        tables = for table <- :ets.all(), is_atom(table), table != __MODULE__, :ets.info(table, :owner) == self(), do: {table, :ets.tab2list(table)}
+        :ets.insert(__MODULE__, {:once, {:ets.lookup_element(__MODULE__, :clock, 2), tables, Explore.Database.snapshot(), result}})
+        result
+    end
+  end
+
   # Elixir's functions the explorer stands in for while it runs, each with its own, given these arguments first.
   @stood_in [
     {Process, :sleep, 1, :sleep, []},
@@ -190,6 +218,8 @@ defmodule Explore do
       stand_in()
     end
 
+    # A scenario's world is its own: what `once/1` kept of another's isn't.
+    :ets.delete(__MODULE__, :once)
     explore(scenario, [], 0, %{})
   end
 

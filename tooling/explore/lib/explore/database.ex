@@ -16,6 +16,20 @@ defmodule Explore.Database do
     :ets.insert(__MODULE__, {:db, db})
   end
 
+  @doc "What it holds, for `Explore.once/1` to put back (`restore/1`), or nil where there's none."
+  def snapshot do
+    with true <- :ets.whereis(__MODULE__) != :undefined,
+         [{:db, db}] <- :ets.lookup(__MODULE__, :db),
+         {:ok, data} <- Exqlite.Sqlite3.serialize(db) do
+      data
+    else
+      _none -> nil
+    end
+  end
+
+  @doc "Holds what `snapshot/0` gave, and nothing since."
+  def restore(data), do: :ok = Exqlite.Sqlite3.deserialize(:ets.lookup_element(__MODULE__, :db, 2), data)
+
   @doc "Runs `fun` with the database in a transaction, after the statements of `schema` it hasn't run, as `Database.transaction/3`."
   def transaction(_call, schema, fun) do
     Explore.step("transaction", {:write, {__MODULE__}})

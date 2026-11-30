@@ -85,11 +85,14 @@ world = fn exports ->
     :fuse.install(:bucket_fuse, {{:standard, 5, 10_000}, {:reset, 60_000}})
     Explore.Bucket.start()
     Explore.Database.start()
-    Explore.jump(45 * 60_000)
-    Telemetry.Alerts.evaluate(call)
-    for {tokens, at} <- exports, do: keep.(tokens, at)
-    Telemetry.Alerts.evaluate(call)
-    Explore.jump(30 * 60_000)
+
+    Explore.once(fn ->
+      Explore.jump(45 * 60_000)
+      Telemetry.Alerts.evaluate(call)
+      for {tokens, at} <- exports, do: keep.(tokens, at)
+      Telemetry.Alerts.evaluate(call)
+      Explore.jump(30 * 60_000)
+    end)
   end
 end
 

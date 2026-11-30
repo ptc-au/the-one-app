@@ -84,8 +84,11 @@ world = fn first ->
     :fuse.install(:bucket_fuse, {{:standard, 5, 10_000}, {:reset, 60_000}})
     Explore.Bucket.start()
     Explore.Database.start()
-    Explore.jump(30 * 60_000)
-    first.()
+
+    Explore.once(fn ->
+      Explore.jump(30 * 60_000)
+      first.()
+    end)
   end
 end
 
