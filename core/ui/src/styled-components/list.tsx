@@ -2,9 +2,9 @@
 import { children, createContext, createEffect, createMemo, createSignal, For, Show, useContext } from "solid-js"
 import type { JSX } from "@solidjs/web"
 import { Pressable, Text, textOf, View, VirtualizedList } from "#primitives"
-import { direction, reducedMotion, touch } from "#bridge"
+import { direction, os, reducedMotion, touch } from "#bridge"
 import { Icon } from "./button.tsx"
-import { RowMenu, type RowMenu as Menu } from "./menu.tsx"
+import { RowHovered, RowMenu, type RowMenu as Menu } from "./menu.tsx"
 import { Room } from "./screen.tsx"
 import { negative, styles } from "../styles.ts"
 import { duration, tokens } from "../tokens.ts"
@@ -112,6 +112,11 @@ const look = styles({
   tall: (height: number) => ({ height }),
   moved: (translateX: number) => ({ translateX }),
   swiped: (width: number) => ({ width }),
+  // Android's: the whole row's back, its mark and words on the side it's leaving, as Gmail's.
+  // Android's: what the row leaves, its mark and words at the edge it's going from, as Gmail's.
+  behind: { position: "absolute", top: 0, bottom: 0, flexDirection: "row", alignItems: "center", gap: tokens.grid[2], paddingInline: tokens.grid[5], overflow: "hidden", backgroundColor: tokens.colour.red, color: tokens.colour.onAccent },
+  behindEnd: { end: 0, justifyContent: "flex-end" },
+  behindStart: { start: 0 },
   slot: { overflow: "hidden", transitionProperty: ["height", "opacity"], transition: tokens.motion.settle },
   entering: { opacity: { default: 1, entering: 0 } },
   leaving: { opacity: 0, transitionProperty: ["height", "opacity"], transition: tokens.motion.settle },
@@ -354,8 +359,10 @@ type RowProps = {
 /// `action` a button after all of it, pressed apart from the row, as Sign In is for an account that needs it; an action
 /// goes under the words under a finger in a narrow room, as a phone's rows keep their words wide, and elsewhere where it
 /// would leave them narrower than a menu. A ⋯ `Menu` in its `end` opens on a long press or a
-/// right-click on the row too, and its `destructive` item (Delete, Remove) shows as a finger swipes the row toward
-/// its start, as a phone's lists do: pressed, or swiped most of the way, it's done. A row that opens what isn't a page of
+/// right-click on the row too, its ⋯ shows on a computer only while the pointer's on the row, and its `destructive`
+/// item (Delete, Remove) shows as a finger swipes the row toward its start, as an iPhone's Mail does: pressed, or swiped
+/// most of the way, it's done. On Android it's swiped either way, as Gmail's rows are, and past half its width it's
+/// done: the app says so with Undo (`toast`'s action), as Gmail does. A row that opens what isn't a page of
 /// the app has `chevron={false}`, as iOS Reminders' rows have none.
 export function Row(props: RowProps): JSX.Element {
   const [menu, setMenu] = createSignal<Menu>()
@@ -364,8 +371,12 @@ export function Row(props: RowProps): JSX.Element {
   const at = (event: Located) => ({ x: event.clientX, y: event.clientY, width: 0, height: 0 })
   // Held, its menu opens where it was held; swiped toward its start by a finger, its destructive item shows.
   const hold = createHold({ accepts: () => !!menu() && !swipe.offset(), onHold: (event) => menu()?.open(at(event)) })
+  // On a computer, a row's ⋯ shows while the pointer's on it (menu.tsx's `Menu.Trigger`), as Raycast's actions do.
+  const [hovered, setHovered] = createSignal(false)
   const swipe = createSwipeActions({
     room: SHOWN,
+    // Android's rows go off either side, as Gmail's do; an iPhone's show their Delete toward their start, as Mail's.
+    either: () => os() === "Android",
     enabled: () => !!menu()?.destructive(),
     onFullSwipe: () => {
       const item = menu()?.destructive()
@@ -419,7 +430,7 @@ export function Row(props: RowProps): JSX.Element {
       </Show>
     </>
   )
-  const moving = () => [swipe.settling() && look.settling, swipe.offset() > 0 && look.moved(direction() === "rtl" ? swipe.offset() : -swipe.offset())]
+  const moving = () => [swipe.settling() && look.settling, swipe.offset() !== 0 && look.moved(direction() === "rtl" ? swipe.offset() : -swipe.offset())]
   // Its place in its list's keyboard: where it's drawn, or in a long list, where it is in it.
   const list = useContext(Keys)
 
@@ -434,10 +445,13 @@ export function Row(props: RowProps): JSX.Element {
   })
   const drawn = children(() => (
     <RowMenu value={setMenu}>
+      <RowHovered value={hovered}>
       <View
         role={inListbox ? undefined : "listitem"}
         {...together(hold.gesture, swipe.gesture)}
         onContextMenu={(event) => menu()?.open(at(event))}
+        onPointerEnter={() => setHovered(true)}
+        onPointerLeave={() => setHovered(false)}
         style={[look.row, !touch() && !grouped() && look.flatRow, grouped() && look.groupedRow, !!props.action && look.wraps, props.current && !grouped() && look.current, !!menu() && look.held]}
       >
         <Show when={grouped()}>
@@ -466,12 +480,25 @@ export function Row(props: RowProps): JSX.Element {
         <Show when={props.action}>{(action) => <View style={[look.action, room() < ROOMY && look.wrapped, moving()]}>{action()}</View>}</Show>
         <Show when={menu()?.destructive()}>
           {(item) => (
-            <Pressable aria-hidden="true" onPress={() => (menu()?.select(item().value), swipe.close())} style={[look.swipe, swipe.settling() && look.settling, look.swiped(swipe.offset())]}>
-              <Text>{item().label}</Text>
-            </Pressable>
+            <Show
+              when={os() === "Android"}
+              fallback={
+                <Pressable aria-hidden="true" onPress={() => (menu()?.select(item().value), swipe.close())} style={[look.swipe, swipe.settling() && look.settling, look.swiped(swipe.offset())]}>
+                  <Text>{item().label}</Text>
+                </Pressable>
+              }
+            >
+              <Show when={swipe.offset() !== 0}>
+                <View aria-hidden="true" style={[look.behind, swipe.offset() > 0 ? look.behindEnd : look.behindStart, swipe.settling() && look.settling, look.swiped(Math.abs(swipe.offset()))]}>
+                  <Icon name="trash" />
+                  <Text>{item().label}</Text>
+                </View>
+              </Show>
+            </Show>
           )}
         </Show>
       </View>
+      </RowHovered>
     </RowMenu>
   ))
 

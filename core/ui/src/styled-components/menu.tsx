@@ -3,6 +3,7 @@
 import { children, createContext, createSignal, onCleanup, Show, useContext } from "solid-js"
 import type { JSX } from "@solidjs/web"
 import { Modal, Pressable, Text, View } from "#primitives"
+import { touch } from "#bridge"
 import { Button, Icon, type ButtonProps } from "./button.tsx"
 import { messages } from "../words.ts"
 import { createMenu, type At, type MenuProps } from "../headless-components/menu.ts"
@@ -21,12 +22,17 @@ export interface RowMenu {
 /// bar, finds none.
 export const RowMenu = createContext<((menu: RowMenu | undefined) => void) | null>(null)
 
+/// Whether the pointer's on the row a menu is in, which shows its ⋯ on a computer.
+export const RowHovered = createContext<(() => boolean) | null>(null)
+
 /** What a menu's parts share: its state, and the destructive item a row's swipe shows. */
 const Opened = createContext<ReturnType<typeof createMenu> & { destructive: () => { value: string; label: JSX.Element } | undefined; setDestructive: (item: { value: string; label: JSX.Element } | undefined) => void }>()
 
 const look = styles({
   catcher: { position: "absolute", top: 0, bottom: 0, start: 0, end: 0, pointerEvents: "auto" },
   closed: { display: "none" },
+  // A row's ⋯ on a computer, until the pointer's on the row: its place kept, so nothing moves as it shows.
+  unseen: { opacity: 0 },
   // The mark of a button with no words, in the text's colour as iOS's `ellipsis.circle` is the tint's: a row's way into
   // what it does is seen, not the grey of what's beside it.
   more: { color: tokens.colour.label },
@@ -74,7 +80,8 @@ const look = styles({
 /// item starts with an `<Icon />` if it's given one, and `destructive` is for what can't be undone. A press outside,
 /// Escape and choosing an item close it. In a `Row`'s `end`, a long press or a right-click on the row opens it too,
 /// with no `Menu.Trigger` where the row shows no button (`<Show when={!touch()}>`), and a finger swipes the
-/// row to its `destructive` item.
+/// row to its `destructive` item. On a computer, a row's ⋯ shows only while the pointer's on the row, as Raycast's
+/// actions do: a right-click is the way most people open it.
 export const Menu = {
   Root: (props: MenuProps & { children?: JSX.Element }) => {
     const [destructive, setDestructive] = createSignal<{ value: string; label: JSX.Element }>()
@@ -92,7 +99,10 @@ export const Menu = {
     const inside = children(() => props.children)
     const words = () => inside.toArray().length > 0 && props.size !== "icon"
     const trigger = menu.trigger()
+    const row = useContext(RowHovered)
+    const unseen = () => !!row && !touch() && !row() && !menu.at()
     return (
+      <View style={unseen() && look.unseen}>
       <Button
         variant={props.variant ?? (words() ? "outline" : "ghost")}
         size={words() ? undefined : "icon"}
@@ -112,6 +122,7 @@ export const Menu = {
           </View>
         )}
       </Button>
+      </View>
     )
   },
   /** Where a menu's content shows: in a layer over the page, under what opened it, centred on its trigger or its end

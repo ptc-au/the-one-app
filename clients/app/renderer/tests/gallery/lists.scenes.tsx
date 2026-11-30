@@ -122,7 +122,45 @@ const handle = (owner: string) => ({ role: "button", name: `Reorder ${owner}` })
 // A row's handle dragged down past the next row, and held there, or let go.
 const dragged = (lift: boolean) => ({ from: handle("Family"), follow: { role: "listitem", name: "Family" }, gesture: { moves: [{ ms: 120 }, { dy: 70, ms: 400 }, { ms: 200 }], lift } })
 
+/// Receipts as Claims lists them, each with a menu whose destructive item a finger's swipe shows, and whose ⋯ a
+/// computer shows only under the pointer.
+const Removable = () => {
+  const [gone, setGone] = createSignal<string[]>([])
+  return (
+    <List each={["Coles", "Pearl Energy", "Main Beach Fish Grotto"].filter((name) => !gone().includes(name))} keyed={(name) => name}>
+      {(name) => (
+        <Row
+          heading={name()}
+          text="Tue, 13 Oct · Food and accommodation"
+          onPress={() => {}}
+          end={
+            <Menu.Root onSelect={(value) => value === "remove" && setGone((now) => [...now, name()])}>
+              <Menu.Trigger aria-label="More" />
+              <Menu.Positioner>
+                <Menu.Content>
+                  <Menu.Item value="leave">Leave off next claim</Menu.Item>
+                  <Menu.Separator />
+                  <Menu.Item value="remove" destructive>
+                    Remove
+                  </Menu.Item>
+                </Menu.Content>
+              </Menu.Positioner>
+            </Menu.Root>
+          }
+        />
+      )}
+    </List>
+  )
+}
+const held = (dx: number) => ({ from: { text: "Pearl Energy" }, follow: { text: "Pearl Energy" }, gesture: { moves: [{ dx, ms: 300 }, { ms: 200 }], lift: false } })
+
 export default {
+  // On a computer a row's ⋯ waits for the pointer, as Raycast's actions do: a right-click is the way in.
+  "Lists/A row's menu at rest on a computer": { touch: false, size: [560, 300], render: () => <Removable /> },
+  // An iPhone's row shows Remove toward its start, as Mail's; Android's goes either way, as Gmail's.
+  "Lists/A row swiped on an iPhone": { render: () => <Removable />, motions: { "Swiped toward its start": held(-140), "Swiped all the way": { from: { text: "Pearl Energy" }, gesture: { swipe: [-330, 0], speed: 900 } } } },
+  "Lists/A row swiped on Android": { os: "Android", render: () => <Removable />, motions: { "Swiped toward its end": held(140), "Swiped toward its start": held(-140), "Swiped off": { from: { text: "Pearl Energy" }, gesture: { swipe: [260, 0], speed: 900 } } } },
+
   "Lists/Reordered by hand on a computer": {
     size: [750, 475],
     render: Owners,
