@@ -665,9 +665,10 @@ function BoardApp() {
   )
 }
 
+// While it waits it's shaped as the Board it waits for, its list's side of a split, so the spinner is where its list will be.
 render(() => (
   <Errored heading="Can't show Board" screen={{ heading: "Board" }}>
-    <Loading fallback={<Screen heading="Board"><Spinner delay /></Screen>}>
+    <Loading fallback={<Split><Screen heading="Board"><Spinner delay /></Screen></Split>}>
       <BoardApp />
     </Loading>
   </Errored>
