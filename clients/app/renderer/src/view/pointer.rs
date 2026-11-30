@@ -36,6 +36,14 @@ impl Screen {
         chain
     }
 
+    /// Whether a right-click at `at` is the page's: something under it listens for `contextmenu` and it isn't on a
+    /// field, whose menu is the system's for text (`pointer_down`). A host with a menu of its own, a browser's, keeps
+    /// it away from what is.
+    pub fn handles_context_menu(&self, at: Point<f32>) -> bool {
+        let chain = self.under(at);
+        self.pressed_in(&chain).is_none_or(|id| !self.editing.fields.contains_key(&id)) && chain.iter().any(|id| self.tree.nodes.get(id).is_some_and(|node| node.listens("contextmenu")))
+    }
+
     /// What a press on `chain`, from the innermost out, reaches: the first in it that takes one.
     pub(super) fn pressed_in(&self, chain: &[Id]) -> Option<Id> {
         chain.iter().copied().find(|id| self.placed(*id).is_some_and(|placed| placed.pressable))

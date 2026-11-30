@@ -3,7 +3,7 @@
 use wasm_bindgen::prelude::*;
 
 use super::page::data;
-use super::{EVENTS, HOST, SCALE, WINDOW, soon};
+use super::{EVENTS, HOST, SCALE, WINDOW, WINDOWS, soon};
 use crate::Appearance;
 use crate::geometry::{DevicePixels, Size, point};
 use crate::platform::{Input, Native};
@@ -32,6 +32,13 @@ pub fn pointer(kind: &str, x: f32, y: f32, button: u8, shift: bool) {
         "leave" => Input::Left,
         _ => Input::Moved(at),
     });
+}
+
+/// Whether a right-click at `x`, `y` in CSS pixels is the page's (`Screen::handles_context_menu`), which the browser's own
+/// menu must not show over.
+#[wasm_bindgen]
+pub fn handles_context_menu(x: f32, y: f32) -> bool {
+    WINDOWS.with_borrow(|windows| windows.as_ref().and_then(|windows| windows.windows.get(&WINDOW)).and_then(|window| window.screen.as_ref().ok()).is_some_and(|screen| screen.handles_context_menu(point(x, y))))
 }
 
 /// Where the browser predicts the pointer or finger down is going (`getPredictedEvents`), at `x`, `y` in CSS pixels, after

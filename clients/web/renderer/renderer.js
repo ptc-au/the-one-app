@@ -221,6 +221,8 @@
       if (event.isTrusted) canvas.setPointerCapture(event.pointerId)
       pointer("down")(event)
     })
+    // A right click on what the page opens its own menu for is the page's alone, not shown over by the browser's.
+    canvas.addEventListener("contextmenu", (event) => renderer.handles_context_menu(event.offsetX, event.offsetY) && event.preventDefault())
     // What a press gives the keyboard is focused in the press itself, which is when a phone brings up its keyboard.
     canvas.addEventListener("pointerup", (event) => (pointer("up")(event), renderer.flush()))
     canvas.addEventListener("pointerleave", pointer("leave"))
