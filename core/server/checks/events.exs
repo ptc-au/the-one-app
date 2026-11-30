@@ -117,7 +117,7 @@ lost = fn _run ->
 
   cond do
     missing = Enum.find(posted, &(&1 not in told and &1 not in untold)) -> "the app kept #{missing}, and no app hooking into it was told, nor will be"
-    untold != [] and (timer == nil or timer > 1_767_225_600) -> "#{inspect(untold)} are yet to be told, and the timer is at #{inspect(timer)}"
+    untold != [] and (timer == nil or timer > 1_767_225_660) -> "#{inspect(untold)} are yet to be told, and the timer is at #{inspect(timer)}"
     missing = Enum.find(kept, &(&1 not in received and &1 not in pending)) -> "#{missing} was kept, never received, and isn't in the outbox"
     first && (timer == nil or timer > first) -> "the outbox's first delivery is at #{first} and its timer at #{inspect(timer)}"
     first && not Enum.any?(alarms, &(&1 <= timer)) -> "the timer is at #{timer} and the alarms at #{inspect(alarms)}: nothing fires it"

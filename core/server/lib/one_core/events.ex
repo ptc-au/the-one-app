@@ -418,11 +418,12 @@ defmodule OneCore.Events do
     )
   end
 
-  # Sets the app's database timer, in the transaction, for its outbox's next delivery, or now where an event is yet to
-  # be told, or takes it away where there's neither.
+  # Sets the app's database timer, in the transaction, for its outbox's next delivery, or a minute on where an event is
+  # yet to be told (the app tells it at once, `emit/4`: the timer is for a server that stopped first), or takes it
+  # away where there's neither.
   defp timed({database, db} = transaction) do
     [%{"next" => next}] =
-      query(transaction, "select min(at) as next from (select min(at) as at from events_outbox union all select ? from events_untold)", [div(System.system_time(:millisecond), 1000)])
+      query(transaction, "select min(at) as next from (select min(at) as at from events_outbox union all select ? from events_untold)", [div(System.system_time(:millisecond), 1000) + hd(@waits)])
 
     database.timer(db, @retry, %{}, next)
   end

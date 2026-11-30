@@ -7,7 +7,7 @@
 # and an agent's completion was refused only where another had claimed it since: the claim's number (`epoch`)
 # decides, as a fencing token does, never a clock. And always: a lease or a schedule has the database's timer set no
 # later than it, with an alarm no later than that; and each event a change implies (a task completed, ready, a reply
-# posted) was kept with it, and told the apps hooking into it, or is still to be, with the timer set for now.
+# posted) was kept with it, and told the apps hooking into it, or is still to be, with the timer set within a minute.
 root = Path.expand("../../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}, {:ex_json_schema, "~> 0.11"}])
 
@@ -119,7 +119,7 @@ kept = fn ->
     first && (timer == nil or timer * 1000 < first - 999) -> "the first lease or schedule is at #{first} ms and Board's timer at #{inspect(timer)} s"
     missing = Enum.find(messages ++ completed, &(&1 not in log)) -> "#{inspect(missing)} happened, and no event of it was kept"
     missing = Enum.find(log, &(&1 not in heard and &1 not in untold)) -> "#{inspect(missing)} was kept, never told, and isn't to be"
-    untold != [] and (told == nil or told > now.()) -> "#{inspect(untold)} are still to be told, and the timer is at #{inspect(told)}"
+    untold != [] and (told == nil or told > now.() + 60) -> "#{inspect(untold)} are still to be told, and the timer is at #{inspect(told)}"
     first_timer && not Enum.any?(alarms, &(&1 <= first_timer)) -> "the timer is at #{first_timer} and the alarms are at #{inspect(alarms)}: nothing fires it"
     true -> nil
   end
