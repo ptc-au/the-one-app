@@ -468,9 +468,10 @@ defmodule BoardGoogleChat do
       nil ->
         :ok
 
+      # Deleted on Board first: a server that stops between them leaves the link, so the event sent again finds it.
       link ->
-        forget(call, link.board_message_id)
         Call.tool(call, "board", "delete", %{"id" => link.board_message_id})
+        forget(call, link.board_message_id)
         :ok
     end
   end
@@ -863,8 +864,7 @@ defmodule BoardGoogleChat do
     end
   end
 
-  defp permanent_error?(msg) when is_binary(msg), do: msg =~ ~r/with (400|403|404):/
-  defp permanent_error?(_), do: false
+  defp permanent_error?(msg), do: msg =~ ~r/with (400|403|404):/
 
   defp short_error(msg) when is_binary(msg) do
     msg |> String.split("\n", parts: 2) |> hd() |> String.trim() |> String.slice(0, 240)
