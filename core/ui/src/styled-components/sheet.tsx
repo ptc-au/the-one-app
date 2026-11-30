@@ -8,7 +8,7 @@ import type { Rect } from "../drawing-primitives/renderer.ts"
 import { touch, viewport } from "#bridge"
 import { Button, Icon } from "./button.tsx"
 import { messages } from "../words.ts"
-import { Room, Within } from "./screen.tsx"
+import { createMoved, Room, Within } from "./screen.tsx"
 import { negative, styles } from "../styles.ts"
 import { pixels, tokens } from "../tokens.ts"
 import { createDialog, createPull, type DialogProps } from "../headless-components/dialog.ts"
@@ -16,13 +16,18 @@ import { createDialog, createPull, type DialogProps } from "../headless-componen
 /** Where a sheet is in the middle of the window, not at its foot: a window 40rem wide or more. */
 const wide = () => viewport().width >= 640
 
+/** An opacity by state. */
+type Fade = { default: number; entering: number; exiting: number }
+
 const look = styles({
   // Presented in a part of the window, it's drawn as a window is there: clipped to its rounded corners.
   context: (top: number, left: number, width: number, height: number) => ({ position: "absolute", top, left, width, height, overflow: "hidden", borderRadius: tokens.radius.window }),
   scrim: {
     position: "absolute", top: 0, bottom: 0, start: 0, end: 0, backgroundColor: tokens.colour.overlay, pointerEvents: "auto",
-    opacity: { default: 1, entering: 0, exiting: 0 }, transitionProperty: ["opacity"], transition: tokens.motion.travel,
+    transitionProperty: ["opacity"], transition: tokens.motion.travel,
   },
+  // What's open as it comes into sight isn't `entering` (`createMoved`): it's drawn where it is.
+  fades: (opacity: Fade) => ({ opacity }),
   place: { position: "absolute", top: 0, bottom: 0, start: 0, end: 0, alignItems: "stretch", justifyContent: "flex-end" },
   middle: { alignItems: "center", justifyContent: "center", padding: tokens.grid[4] },
   panel: {
@@ -31,9 +36,11 @@ const look = styles({
     // Up from the foot, it reaches the window's edge, and what's in it stays clear of the home indicator and the
     // keyboard, as an iPhone's sheet's does.
     paddingBottom: tokens.length.safeBottom,
-    translateY: { default: 0, entering: "100%", exiting: "100%" }, transitionProperty: ["translateY", "opacity", "scale"], transition: tokens.motion.travel,
+    transitionProperty: ["translateY", "opacity", "scale"], transition: tokens.motion.travel,
   },
-  floating: { width: "100%", maxWidth: tokens.length.sheet, borderRadius: tokens.radius.window, paddingBottom: 0, translateY: 0, opacity: { default: 1, entering: 0, exiting: 0 }, scale: { default: 1, entering: 0.97, exiting: 0.97 } },
+  rises: (translateY: { default: number; entering: number | "100%"; exiting: "100%" }) => ({ translateY }),
+  floating: { width: "100%", maxWidth: tokens.length.sheet, borderRadius: tokens.radius.window, paddingBottom: 0, translateY: 0 },
+  appears: (opacity: Fade, scale: { default: number; entering: number; exiting: number }) => ({ opacity, scale }),
   // On a computer, a panel of glass over the window, as Raycast's.
   glass: { backgroundColor: tokens.colour.panel, backdropFilter: tokens.material.glass },
   grabber: { alignSelf: "center", width: tokens.grid[10], height: tokens.length.grabber, marginTop: tokens.length.grabberGap, borderRadius: tokens.radius.full, backgroundColor: tokens.colour.quaternaryLabel },
@@ -59,13 +66,15 @@ export const PresentationContext = createContext<() => Rect | undefined>(() => u
 /// What a sheet and an alert share: shown over the window, or the part of it presented in (`PresentationContext`),
 /// in a modal layer while `open`, with what's around it dimmed, drawn going as it closes; Escape, the device's back
 /// and a press on what's around it close it, each calling `onClose`.
-function Over(props: DialogProps & { children: (dialog: ReturnType<typeof createDialog>) => JSX.Element }) {
+function Over(props: DialogProps & { children: (dialog: ReturnType<typeof createDialog>, moved: () => boolean) => JSX.Element }) {
   const dialog = createDialog(props)
   const within = useContext(PresentationContext)
+  // One open as its page comes into sight (a link's, behind a `Loading`) is drawn open, not slid in.
+  const moved = createMoved(() => props.open)
   const over = () => (
     <>
-      <Pressable {...dialog.outside()} style={look.scrim} />
-      {props.children(dialog)}
+      <Pressable {...dialog.outside()} style={[look.scrim, look.fades({ default: 1, entering: moved() ? 0 : 1, exiting: 0 })]} />
+      {props.children(dialog, moved)}
     </>
   )
   return (
@@ -89,13 +98,13 @@ export function Sheet(props: { heading?: JSX.Element; open?: boolean; onClose?: 
   const pull = createPull({ enabled: () => !wide(), onClose: () => props.onClose?.() })
   return (
     <Over open={props.open} onClose={props.onClose}>
-      {(dialog) => (
+      {(dialog, moved) => (
         <View style={[look.place, wide() && look.middle]}>
           <View
             {...dialog.content("dialog")}
             aria-label={typeof props.heading === "string" ? props.heading : undefined}
             {...pull}
-            style={[look.panel, wide() && look.floating, !touch() && look.glass]}
+            style={[look.panel, look.rises({ default: 0, entering: moved() ? "100%" : 0, exiting: "100%" }), wide() && look.floating, wide() && look.appears({ default: 1, entering: moved() ? 0 : 1, exiting: 0 }, { default: 1, entering: moved() ? 0.97 : 1, exiting: 0.97 }), !touch() && look.glass]}
           >
             <Show when={!wide()}>
               <View aria-hidden="true" style={look.grabber} />
@@ -129,12 +138,12 @@ export function Alert(props: { heading: JSX.Element; text?: JSX.Element; open?: 
   const actions = children(() => props.action)
   return (
     <Over open={props.open} onClose={props.onClose}>
-      {(dialog) => (
+      {(dialog, moved) => (
         <View style={[look.place, look.middle]}>
           <View
             {...dialog.content("alertdialog")}
             aria-label={typeof props.heading === "string" ? props.heading : undefined}
-            style={[look.panel, look.floating, !touch() && look.glass, look.alert]}
+            style={[look.panel, look.floating, look.appears({ default: 1, entering: moved() ? 0 : 1, exiting: 0 }, { default: 1, entering: moved() ? 0.97 : 1, exiting: 0.97 }), !touch() && look.glass, look.alert]}
           >
             <Text role="heading" aria-level={2} style={[look.heading, !touch() && look.computerHeading, look.centred]}>
               {props.heading}

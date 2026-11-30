@@ -171,6 +171,25 @@ const UNDER = 16
 /** Whether a `Loading` what's here is under is showing its fallback, so what's here, made meanwhile, isn't in sight. */
 export const Waiting = createContext<() => boolean>(() => false)
 
+/** Whether what's open may move: once it's in sight, its page settled and no `Loading` it's under waiting (`Waiting`), so a
+ * page opened at what it opens, or made under a `Loading` as what it shows came, doesn't slide it in. What's open as it
+ * comes into sight is drawn where it is first, and only a frame later may move, as a transition on the web starts from a
+ * style already drawn. */
+export function createMoved(open: () => boolean | undefined) {
+  const waiting = useContext(Waiting)
+  const [settled, setSettled] = createSignal(false)
+  onSettled(() => void setSettled(true))
+  const [moved, setMoved] = createSignal(false)
+  let seen = false
+  createEffect(() => settled() && !waiting(), (now) => {
+    if (!now || seen) return
+    seen = true
+    if (untrack(open)) requestAnimationFrame(() => setMoved(true))
+    else setMoved(true)
+  })
+  return moved
+}
+
 /** The bar's height and its large title's, as last laid out in this window, which are the window's more than a screen's: a
  * screen made again (as a `Loading`'s fallback gives way to what it waited for) starts with them, so its buttons, which
  * sit by its large title's middle, are drawn there from its first frame, not a frame later. */
@@ -581,21 +600,9 @@ export function Split(props: { open?: boolean; onClose?: () => void; pick?: stri
   // first.
   onSettled(() => keydown((event) => event.key === "Escape" && props.open && open.at(-1) === close && close()))
 
-  // It starts as it's written, and beside its list it shows at once; pushed over it, it moves once it's in sight, its
-  // page settled and no `Loading` it's under waiting (`moved`): a page opened at what it opens, or made under a
-  // `Loading` as what it shows came, doesn't slide it in. What's open as it comes into sight is drawn where it is
-  // first, and only a frame later may move, as a transition on the web starts from a style already drawn.
-  const waiting = useContext(Waiting)
-  const [settled, setSettled] = createSignal(false)
-  onSettled(() => void setSettled(true))
-  const [moved, setMoved] = createSignal(false)
-  let seen = false
-  createEffect(() => settled() && !waiting(), (now) => {
-    if (!now || seen) return
-    seen = true
-    if (untrack(() => props.open)) requestAnimationFrame(() => setMoved(true))
-    else setMoved(true)
-  })
+  // It starts as it's written, and beside its list it shows at once; pushed over it, it moves once it's in sight
+  // (`createMoved`): a page opened at what it opens, or made under a `Loading` as what it shows came, doesn't slide it in.
+  const moved = createMoved(() => props.open)
   createEffect(() => !!props.open, (now, was) => {
     if (was === undefined || beside()) setShown(now)
     else setShown(now)
