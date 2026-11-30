@@ -105,13 +105,14 @@ defmodule OneCore.Tools.Builds do
 
   # The network's update, as its updater says it, with the servers here that take builds and aren't on its build and
   # `one` yet. One that isn't connected, as a fallback stopped until it's needed or a laptop off, takes it as it comes,
-  # and the updater says which it missed (`skipped`).
+  # and the updater says which it missed (`skipped`): so does one the relay no longer knows, gone for over a day
+  # (`nil`), as Andre's Cloudflare fallback, off since 0.37.136, listed as behind it while the network was up to date.
   defp network(update, servers) do
     with {:ok, %{} = network} <- update do
       behind =
         for server <- servers,
             server["installed"],
-            server["connected"] != false,
+            server["connected"] == true,
             not Release.on?(Release.target(network, server), server),
             do: server["name"]
 
