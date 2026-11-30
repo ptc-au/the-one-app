@@ -39,6 +39,7 @@ import plus from "@phosphor-icons/core/assets/regular/plus.svg?raw"
 import trash from "@phosphor-icons/core/assets/regular/trash.svg?raw"
 import warningCircle from "@phosphor-icons/core/assets/fill/warning-circle-fill.svg?raw"
 import caretDown from "@phosphor-icons/core/assets/regular/caret-down.svg?raw"
+import caretDownFill from "@phosphor-icons/core/assets/fill/caret-down-fill.svg?raw"
 import deviceMobile from "@phosphor-icons/core/assets/regular/device-mobile.svg?raw"
 import laptop from "@phosphor-icons/core/assets/regular/laptop.svg?raw"
 import devices from "@phosphor-icons/core/assets/regular/devices.svg?raw"
@@ -124,6 +125,7 @@ const svgs = {
   "arrow-elbow-down-left": arrowElbowDownLeft,
   "calendar-blank": calendarBlank,
   "caret-down": caretDown,
+  "caret-down-fill": caretDownFill,
   "caret-left": caretLeft,
   "caret-right": caretRight,
   "caret-up-down": caretUpDown,

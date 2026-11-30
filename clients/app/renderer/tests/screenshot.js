@@ -107,10 +107,10 @@ async function scenesOf(target, built) {
     const all = JSON.parse(readFileSync(join(target, "client/previews.json"), "utf8"))
     const whole = (scene) => (scene.like ? { ...whole(all[scene.like]), taps: undefined, ...scene, answers: { ...whole(all[scene.like]).answers, ...scene.answers } } : scene)
     return Object.entries(all).map(([name, scene]) => {
-      const { component, uses = [], answers = {}, taps = [], size = sized ?? [390, 844], touch, timeZone = "UTC", errors, safeArea, wait = 0, checks } = whole(scene)
+      const { component, uses = [], answers = {}, taps = [], size = sized ?? [390, 844], touch, os, timeZone = "UTC", errors, safeArea, wait = 0, checks } = whole(scene)
       const at = whole(scene).page ?? (component ? `${COMPONENTS}/${component}.html` : "client/index.html")
       const [page, link] = at.split("#")
-      return { ...phone({ name, page, link, uses, answers, taps, size, touch: sized ? undefined : touch, timeZone, errors, safeArea: sized ? undefined : safeArea, checks }), wait }
+      return { ...phone({ name, page, link, uses, answers, taps, size, touch: sized ? undefined : touch, os, timeZone, errors, safeArea: sized ? undefined : safeArea, checks }), wait }
     })
   }
   // The gallery lists its own, drawn at `#scenes` by the headless renderer (animation.js).
@@ -579,7 +579,7 @@ const JUDGING = new Bun.CryptoHasher("sha256").update(["clients/app/renderer/tes
 async function native(built, scene, folder, again = false) {
   if (hosted < needed) return { missing: `the native host's runtime version is ${hosted}, the UI library needs ${needed}: nothing to compare until it's ${needed}` }
   const at = pageFolder(built, scene.page, folder, scene.uses)
-  const answers = { ...scene.answers, "ui/initialize": scene.answers["ui/initialize"] ?? { hostContext: { link: scene.link, containerDimensions: { width: scene.size[0], height: scene.size[1] }, deviceCapabilities: { touch: scene.touch, hover: !scene.touch } } } }
+  const answers = { ...scene.answers, "ui/initialize": scene.answers["ui/initialize"] ?? { hostContext: { link: scene.link, containerDimensions: { width: scene.size[0], height: scene.size[1] }, deviceCapabilities: { touch: scene.touch, hover: !scene.touch }, ...(scene.os ? { os: scene.os } : {}) } } }
   writeFileSync(join(folder, "answers.json"), JSON.stringify(answers))
   // The headless renderer's clock stands still, so what moves as the page opens and after each tap is moved on to where it
   // settles, as the DOM's is, and what's laid out once it's drawn (onLayout) is drawn again.

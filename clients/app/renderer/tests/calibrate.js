@@ -90,7 +90,7 @@ scenes.forEach((scene, n) => {
   const folder = join(batch, `${n}`)
   const page = pageFolder(built, scene.page, join(out, "pages", `${n}`))
   cpSync(page, join(folder, "page"), { recursive: true, dereference: true })
-  writeFileSync(join(folder, "answers.json"), JSON.stringify({ "ui/initialize": { hostContext: { link: scene.link, containerDimensions: { width: scene.size[0], height: scene.size[1] }, deviceCapabilities: { touch: scene.touch, hover: !scene.touch } } } }))
+  writeFileSync(join(folder, "answers.json"), JSON.stringify({ "ui/initialize": { hostContext: { link: scene.link, containerDimensions: { width: scene.size[0], height: scene.size[1] }, deviceCapabilities: { touch: scene.touch, hover: !scene.touch }, ...(scene.os ? { os: scene.os } : {}) } } }))
   const taps = scene.taps.flatMap((tap) => [tap.key ? { op: "key", ...tap } : tap.type ? { op: "type", text: tap.type } : { op: "tap", ...selector(tap) }, { op: "clock", step: 1000 }])
   const played = Object.values(scene.motions ?? {}).map((motion) => ({ op: "replay", ...selector(motion.from), ...moves(motion.gesture), hz: 60, after: 600 }))
   const requests = [{ op: "clock", step: 1000 }, ...taps, { op: "profile", at: [0, 17, 33, 50], snap: false }, ...played]

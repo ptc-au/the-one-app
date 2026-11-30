@@ -1,6 +1,6 @@
 // What's typed in or chosen: a field around it, a line or lines of text, a search, a checkbox, a switch and radios,
 // written once on the drawing primitives (#primitives), the same on every host.
-import { createSignal, For, omit, onCleanup, onSettled, Show, useContext } from "solid-js"
+import { children, createContext, createSignal, For, omit, onCleanup, onSettled, Show, useContext } from "solid-js"
 import type { JSX } from "@solidjs/web"
 import { Path, Pressable, Svg, Text, TextInput, View } from "#primitives"
 import { keydown, touch } from "#bridge"
@@ -17,7 +17,21 @@ import { pixels, tokens } from "../tokens.ts"
 /** How wide a field's room is at least for its label to go beside it, in CSS pixels: the label's and a field's. */
 const BESIDE = 30 * 16
 
+/** Whether its fields are a web form's, each label above its box (`Fields`). */
+const Above = createContext(false)
+/** Whether it's beside another field in a `Fields.Row`, where a switch or a checkbox lines up with the other's box. */
+const Paired = createContext(false)
+
 const look = styles({
+  // A web form's: its fields one under another, a row's side by side where each has a menu's width.
+  fields: { gap: tokens.grid[4], maxWidth: tokens.length.readable, minWidth: 0 },
+  pair: { flexDirection: "row", flexWrap: "wrap", alignItems: "flex-start", columnGap: tokens.grid[4], rowGap: tokens.grid[4] },
+  half: { flexGrow: 1, flexShrink: 1, flexBasis: tokens.grid[24], minWidth: 0 },
+  // Under where a label would be, beside the other field's box; under a finger, a line of its own, as iOS's switches are.
+  underLabel: { paddingTop: tokens.grid[6] },
+  ownLine: { minWidth: tokens.length.columnMin },
+  // Under a finger a cell is as wide as what's in it needs, so a switch's line of its own wraps it.
+  fitted: { minWidth: "auto" },
   field: { gap: tokens.grid[2], minWidth: 0, font: tokens.type.medium, color: tokens.colour.label },
   label: { alignSelf: "flex-start", font: tokens.type.medium, fontWeight: tokens.weight.medium, userSelect: "none" },
   // On a computer, as Raycast's and macOS's forms: the label beside what it names, grey and right-aligned, and the
@@ -114,7 +128,8 @@ const look = styles({
 export function Field(props: FieldProps & { children?: JSX.Element }) {
   // Its label beside what it names on a computer, where there's room for both: in an alert it's above it.
   const room = useContext(Room)
-  const beside = () => !touch() && !!props.label && room() >= BESIDE
+  const above = useContext(Above)
+  const beside = () => !above && !touch() && !!props.label && room() >= BESIDE
   const halves = () => beside() && room() >= pixels(tokens.length.readable)
   return (
     <Context value={createField(props)}>
@@ -134,6 +149,32 @@ export function Field(props: FieldProps & { children?: JSX.Element }) {
 }
 
 /** An `Input`'s props: a text input's, in a field's box, with styles of its own over it: a big typed number's. */
+/// `<Fields><Fields.Row><Field label="First name">…</Field><Field label="Surname">…</Field></Fields.Row><Field label="Email">…</Field></Fields>`:
+/// a web form's fields, as Google's and most sites' are, on a computer too: each label above its box, and a
+/// `Fields.Row`'s short fields side by side, a `Switch` or a `Checkbox` among them (on a line of its own under a
+/// finger, as iOS's switches are), one under another where there isn't room for each.
+export const Fields = Object.assign((props: { children?: JSX.Element }) => (
+  <Above value={true}>
+    <View style={look.fields}>{props.children}</View>
+  </Above>
+), {
+  Row: (props: { children?: JSX.Element }) => (
+    <Paired value={true}>
+      <Pair>{props.children}</Pair>
+    </Paired>
+  ),
+})
+
+/** A `Fields.Row`'s fields, each made inside it, so each knows it's paired. */
+function Pair(props: { children?: JSX.Element }) {
+  const each = children(() => props.children)
+  return (
+    <View style={look.pair}>
+      <For each={each.toArray()}>{(one) => <View style={[look.half, touch() && look.fitted]}>{one}</View>}</For>
+    </View>
+  )
+}
+
 export interface InputProps extends Omit<TextInputProps, "style" | "multiline"> {
   style?: Styles
 }
@@ -234,7 +275,9 @@ function Choice(props: ChoiceProps & { role: "checkbox" | "switch"; mark: (on: b
   const room = useContext(Room)
   // In a `Field`, it's that field's control, which has its label beside it already: not a second row of its own.
   const field = useField()
-  const beside = () => !field && !touch() && !!props.label && room() >= BESIDE
+  const above = useContext(Above)
+  const paired = useContext(Paired)
+  const beside = () => !field && !above && !touch() && !!props.label && room() >= BESIDE
   const switched = () => props.role === "switch"
   const halves = () => beside() && room() >= pixels(tokens.length.readable)
   const words = () => (
@@ -263,7 +306,7 @@ function Choice(props: ChoiceProps & { role: "checkbox" | "switch"; mark: (on: b
     </>
   )
   return (
-    <View style={[look.field, beside() && look.beside]}>
+    <View style={[look.field, beside() && look.beside, paired && (touch() ? look.ownLine : look.underLabel)]}>
       <Show when={beside()} fallback={control()}>
         <Show when={switched()} fallback={<View style={[look.besideLabel, halves() && look.halfLabel]} />}>
           <Text style={[look.label, look.besideLabel, halves() && look.halfLabel, props.disabled && look.dim]}>{props.label}</Text>

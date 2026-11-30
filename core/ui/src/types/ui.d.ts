@@ -391,7 +391,7 @@ export declare function Row(props: {
 
 export type IconName =
   | "sparkle" | "camera" | "camera-slash" | "prohibit" | "timer" | "image" | "scan" | "file-pdf" | "file-arrow-up" | "receipt" | "folder" | "folder-open" | "envelope-simple" | "paper-plane-tilt" | "clock-counter-clockwise" | "user" | "bank" | "credit-card" | "arrow-square-out" | "link" | "upload-simple" | "info" | "arrows-merge" | "arrows-split" | "file-zip" | "list-checks" | "hourglass" | "currency-dollar" | "files"
-  | "arrow-counter-clockwise" | "arrow-down" | "arrow-elbow-down-left" | "arrow-up" | "calendar-blank" | "caret-down" | "caret-left" | "caret-right" | "caret-up-down" | "check" | "check-circle" | "check-circle-fill" | "copy" | "corners-in"
+  | "arrow-counter-clockwise" | "arrow-down" | "arrow-elbow-down-left" | "arrow-up" | "calendar-blank" | "caret-down" | "caret-down-fill" | "caret-left" | "caret-right" | "caret-up-down" | "check" | "check-circle" | "check-circle-fill" | "copy" | "corners-in"
   | "corners-out" | "device-mobile" | "devices" | "dots-three" | "dots-three-circle" | "download-simple" | "file" | "flag" | "flag-fill" | "gear-six" | "globe" | "hard-drives" | "list" | "magnifying-glass" | "minus" | "minus-circle"
   | "eye" | "eye-slash" | "laptop" | "qr-code" | "paperclip" | "pencil-simple" | "plus" | "plus-circle" | "question" | "robot" | "squares-four" | "terminal-window" | "trash" | "video-camera" | "warning-circle" | "x"
 export declare function Icon(props: { name: IconName; along?: boolean; large?: boolean; glyph?: boolean }): Element
@@ -469,6 +469,8 @@ export declare function ScanCode(props: { onScan: (text: string) => CodeProblem 
 export declare function CodeTabs(props: { show: Element; onScan: (text: string) => CodeProblem | void | Promise<CodeProblem | void> }): Element
 
 export declare function Field(props: { label?: Element; hint?: Element; error?: string; disabled?: boolean; children?: Element }): Element
+/** A web form's fields: each label above its box, and a `Fields.Row`'s side by side where there's room. */
+export declare const Fields: ((props: { children?: Element }) => Element) & { Row: (props: { children?: Element }) => Element }
 /** An `Input`'s props: a text input's, in a field's box, with styles of its own over it. */
 export type InputProps = Omit<TextInputProps, "style" | "multiline"> & {
   style?: Styles
@@ -497,18 +499,23 @@ export declare function RadioGroup(props: {
 }): Element
 
 /** What a select chooses from, and what it's told of what's chosen, as React Native's `Picker` has them. */
-export type Choice = { value: string; label: string; disabled?: boolean }
+export type Choice = { value: string; label: string; disabled?: boolean; /** The small heading it's under, over the first of each group. */ group?: string }
 export declare function DatePicker(props: { value?: string; placeholder?: string; disabled?: boolean; "aria-label"?: string; onValueChange?: (value: string) => void }): Element
+export type SelectProps = {
+  items: Choice[]
+  value?: string
+  defaultValue?: string
+  placeholder?: string
+  disabled?: boolean
+  "aria-label"?: string
+  onValueChange?: (value: string) => void
+  /** Something to do instead of choosing, at the menu's end after a line. */
+  action?: Action
+}
 export declare const Select: {
-  Root: (props: {
-    items: Choice[]
-    value?: string
-    defaultValue?: string
-    placeholder?: string
-    disabled?: boolean
-    "aria-label"?: string
-    onValueChange?: (value: string) => void
-  }) => Element
+  Root: (props: SelectProps) => Element
+  /** The same as a row of a list: its heading, what's chosen under it. */
+  Row: (props: SelectProps & { heading: Element; start?: Element }) => Element
 }
 
 /** What a `LiveScreen` is told: its `action`, and what that action takes, as Computer Use's screens have them. */
@@ -593,7 +600,7 @@ export declare function Widget(props: {
 // draw, or that with what to press first (`taps`, by what each is named or says), whether it's drawn only by itself
 // (`alone`: something over the page), drawn edge to edge in its window, as a whole screen is, rather than inset in it
 // (`layout: "fullscreen"`, as Storybook's), how big its window is (`size`, a phone's 390 × 844 unless said) and whether a
-// finger points at it (`touch`: a window under 600 wide is a phone's unless it says `false`), what its window keeps at each
+// finger points at it (`touch`: a window under 600 wide is a phone's unless it says `false`), the device's system (`os`, `Android` for an Android phone's menus and swipes), what its window keeps at each
 // edge (`safeArea`, top, right, bottom and left: a phone's status bar and home indicator, an iPhone's for a touch scene), whether it's a Mac's
 // app window with its title row over the page (`titleRow`), where a press on what's empty moves the window, whether its page has drawn nothing yet, as its app's window shows its icon (`launching`), the gestures played on it, frame by frame (`motions`, clients/app/renderer/tests/animation.js), and what
 // people do with it and what must hold as they do (`checks`, `bun animation.js --checks`), with the seeds a check once
@@ -601,7 +608,7 @@ export declare function Widget(props: {
 // words a scene that shows an error says it logs (`errors`: "Couldn't reach the network"). Its name is its family's and its own: "Buttons/Variants".
 export type Scene =
   | (() => Element)
-  | { render: () => Element; taps?: Tap[]; alone?: boolean; layout?: "fullscreen"; size?: [number, number]; touch?: boolean; errors?: string[]; safeArea?: [number, number, number, number]; titleRow?: boolean; launching?: boolean; motions?: Record<string, Motion>; checks?: Record<string, CheckStep[]>; seeds?: number[] }
+  | { render: () => Element; taps?: Tap[]; alone?: boolean; layout?: "fullscreen"; size?: [number, number]; touch?: boolean; os?: "iOS" | "Android" | "macOS" | "Windows" | "Linux"; errors?: string[]; safeArea?: [number, number, number, number]; titleRow?: boolean; launching?: boolean; motions?: Record<string, Motion>; checks?: Record<string, CheckStep[]>; seeds?: number[] }
 /** A step of a check, as a test's (Playwright's, the UI SDK's): what's done, as a tap is (pressed, a key, typed), a
  * press held `hold` ms or tapped `clicks` times (an `agent`'s comes as an agent's request to a device's window does, by the inspector, though
  * nobody could press it, as on a panel put away), the pointer moved onto something (`hover`), a button held `down` on something and let go (`up`), input played as

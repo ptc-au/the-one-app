@@ -175,7 +175,7 @@ export function judgedRun(at, folder, scene, requests, seed, by, judge, passed) 
 
 /// What a run is given, written into `folder`: the headless renderer's arguments and requests, and the environment it runs in.
 function prepare(at, folder, scene, requests, seed) {
-  const answers = { ...scene.answers, "ui/initialize": scene.answers?.["ui/initialize"] ?? { hostContext: { link: scene.link, containerDimensions: { width: scene.size[0], height: scene.size[1] }, deviceCapabilities: { touch: scene.touch, hover: !scene.touch }, ...(scene.titleRow ? { titled: true } : {}) } } }
+  const answers = { ...scene.answers, "ui/initialize": scene.answers?.["ui/initialize"] ?? { hostContext: { link: scene.link, containerDimensions: { width: scene.size[0], height: scene.size[1] }, deviceCapabilities: { touch: scene.touch, hover: !scene.touch }, ...(scene.os ? { os: scene.os } : {}), ...(scene.titleRow ? { titled: true } : {}) } } }
   writeFileSync(join(folder, "answers.json"), JSON.stringify(answers))
   const lines = requests.map((request, id) => JSON.stringify({ v: 1, id: id + 1, ...request })).join("\n")
   writeFileSync(join(folder, "requests.jsonl"), lines)
@@ -238,5 +238,5 @@ export async function scenesOf(target, built, folder, all = false) {
   if (!text) throw new Error(`The gallery listed no scenes: ${listed.said}`)
   return JSON.parse(JSON.parse(`"${text}"`))
     .filter((scene) => all || (checking ? scene.checks : scene.motions))
-    .map(({ name, taps = [], size = [390, 844], touch, safeArea, titleRow, launching, errors, motions, checks, seeds }) => phone({ name, page: "index.html", link: name, answers: {}, taps, size, touch, safeArea, titleRow, launching, errors, motions, checks, seeds }))
+    .map(({ name, taps = [], size = [390, 844], touch, os, safeArea, titleRow, launching, errors, motions, checks, seeds }) => phone({ name, page: "index.html", link: name, answers: {}, taps, size, touch, os, safeArea, titleRow, launching, errors, motions, checks, seeds }))
 }

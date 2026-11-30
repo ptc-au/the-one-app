@@ -134,6 +134,8 @@ interface Context {
   /** MCP Apps' own: whether a finger points at it, and a mouse hovers; and ours, whether it has a document scanner of
    * the system's own (`canScan`), and whether it has a camera that reads a QR code (`canScanCode`). */
   deviceCapabilities?: { touch?: boolean; hover?: boolean; scan?: boolean; code?: boolean }
+  /** Ours: the device's system, as User-Agent Client Hints' `platform` names it (`os()`). */
+  os?: string
   /** Whether its window is on screen, as a computer's launcher put away isn't: the DOM's `visibilityState`. */
   visible?: boolean
   /** How pressed the device is, as the Compute Pressure API's `PressureRecord.state` says it. */
@@ -188,6 +190,12 @@ class PressureObserving {
 // (a screen in its loading fallback) is drawn for a finger too.
 const [fingered, setFingered] = createSignal(navigator.maxTouchPoints > 0)
 const [scans, setScans] = createSignal(false)
+// A browser says its own system (User-Agent Client Hints', or Safari's `platform`, which says iPhone or Mac); a native
+// host says its device's in its context.
+const [system, setSystem] = createSignal<string>(
+  (navigator as { userAgentData?: { platform?: string } }).userAgentData?.platform ||
+    (/iPhone|iPad|iPod/.test(navigator.userAgent ?? "") ? "iOS" : /Android/.test(navigator.userAgent ?? "") ? "Android" : /Mac/.test(navigator.userAgent ?? "") ? "macOS" : ""),
+)
 const [reads, setReads] = createSignal(false)
 // Told again, the same link is news too: Back to where the page was opened is a link to it again (`place`).
 const [opened, setOpened] = createSignal<string | undefined>(undefined, { equals: false })
@@ -197,6 +205,7 @@ function dress(context?: Context) {
   if (context?.deviceCapabilities && "touch" in context.deviceCapabilities) setFingered(context.deviceCapabilities.touch === true)
   if (context?.deviceCapabilities && "scan" in context.deviceCapabilities) setScans(context.deviceCapabilities.scan === true)
   if (context?.deviceCapabilities && "code" in context.deviceCapabilities) setReads(context.deviceCapabilities.code === true)
+  if (context?.os) setSystem(context.os)
   if (context && "titled" in context) setTitled(context.titled === true)
   if (context?.connection) setConnected(context.connection)
   if (context?.safeAreaInsets) setInsets(context.safeAreaInsets)
@@ -270,6 +279,9 @@ export const viewport: typeof Page.viewport = () => size()
 export const direction: typeof Page.direction = () => "ltr"
 /** Whether a finger points at it, as its host says (`deviceCapabilities.touch`): a phone's does, a computer's doesn't. */
 export const touch = () => fingered()
+/** The device's system, as User-Agent Client Hints' `platform` names it (`iOS`, `Android`, `macOS`, `Windows`,
+ * `Linux`), or "" where it isn't said: what a menu and a row's swipe look and act like, as that system's own do. */
+export const os = () => system()
 /// `<Show when={canScan()}><Button onPress={scan}>Scan</Button></Show>`: whether the device has a document scanner of its
 /// own, which finds a page's edges by itself (an iPhone's VisionKit, Android's ML Kit), as its host says: a computer and a
 /// browser have none, where `scanDocuments` only asks for images, so an app leaves Scan out there and offers its files'

@@ -3,21 +3,23 @@
 // packages/core/src/components/select/select-keyboard.ts and select-api.ts: the keyboard stays on its face (a
 // combobox) and says which option it's on (`aria-activedescendant`); closed, the arrows choose the next one, as a
 // Mac's pop-up button's do, and a letter the next that starts with it, as a `<select>`'s; open, the arrows, Home and
-// End move through the options, skipping those that can't be chosen, a letter to the next that starts with it, Enter
-// and Space (a press of its face) choose, and Escape, Tab, the keyboard leaving, a press outside and the device's back close it. Its list
-// opens under its face, as wide, flipped above where there isn't room. On our host's layout (`onLayout`,
-// `viewport()`).
+// End move through the options, skipping those that can't be chosen, and on to its action at the end, a letter to the
+// next that starts with it, Enter and Space (a press of its face) choose, and Escape, Tab, the keyboard leaving, a press
+// outside and the device's back close it. Its list opens under its face, lined up with its start or its end, flipped
+// above where there isn't room, and as tall as the room on the side it opens, where it scrolls. On our host's layout
+// (`onLayout`, `viewport()`).
 import { createEffect, createSignal } from "solid-js"
-import { direction, viewport } from "#bridge"
+import { direction, safeArea, viewport } from "#bridge"
 import { createControllableSignal } from "../behavior-primitives/controllable.ts"
 import { createDismissable } from "../behavior-primitives/dismissable.ts"
 import { computePlacement } from "../behavior-primitives/placement.ts"
 import { createTypeahead, isTypeaheadKey } from "../behavior-primitives/typeahead.ts"
 import { pixels, tokens } from "../tokens.ts"
-import type { Keyed, Laid, Located, Rect } from "../types/ui.d.ts"
+import type { Action, Keyed, Laid, Located, Rect } from "../types/ui.d.ts"
 
-/** One of what a select chooses from: what it's chosen as, what it says, and whether it can't be chosen. */
-export type Choice = { value: string; label: string; disabled?: boolean }
+/** One of what a select chooses from: what it's chosen as, what it says, whether it can't be chosen, and the group
+ * it's under, a small heading over the first of each, as a menu's sections are. */
+export type Choice = { value: string; label: string; disabled?: boolean; group?: string }
 
 /** A `Select.Root`'s props: what it chooses from (`items`), what's chosen (`value`), and what's told of a choice
  * (`onValueChange`), as React Native's `Picker` has them. */
@@ -29,12 +31,14 @@ export interface SelectProps {
   disabled?: boolean
   "aria-label"?: string
   onValueChange?: (value: string) => void
+  /** Something to do instead of choosing, at the list's end after a line, as "Add a card…" ends a macOS pop-up's. */
+  action?: Action
 }
 
 let selects = 0
 
 /** `const select = createSelect(props, { disabled })`: one select's state, and the props of each of its parts. */
-export function createSelect(props: SelectProps, field: { disabled: () => boolean }) {
+export function createSelect(props: SelectProps, field: { disabled: () => boolean }, place: { align: () => "start" | "end" } = { align: () => "start" }) {
   const id = `select-${++selects}`
   const items = () => props.items
   const value = (item: Choice) => item.value
@@ -58,21 +62,43 @@ export function createSelect(props: SelectProps, field: { disabled: () => boolea
     close()
     setOwn(value(item))
   }
+  // Its action is the one after the last option, which the keys reach as they reach an option.
+  const act = () => {
+    close()
+    props.action?.onAction()
+  }
+  const last = () => items().length + (props.action ? 1 : 0)
+  const pick = (at: number) => (at === items().length ? act() : items()[at] && choose(items()[at]))
   const open = (face: Rect) => {
     if (off()) return
     setHighlighted(Math.max(0, index()))
     setAt({ x: face.x, y: face.y, width: face.width, height: face.height })
   }
   // The next that can be chosen, `by` one way or the other from `from`, or the first or the last.
-  const step = (from: number, by: number) => {
+  const step = (from: number, by: number, open = true) => {
     const all = items()
-    for (let next = from + by; next >= 0 && next < all.length; next += by) if (!itemOff(all[next])) return next
+    for (let next = from + by; next >= 0 && next < (open ? last() : all.length); next += by) if (next === all.length || !itemOff(all[next])) return next
+  }
+  const margin = () => pixels(tokens.grid[2])
+  const gap = () => pixels(tokens.grid[1])
+  // The window inside its safe area, clear of a phone's status bar and home indicator.
+  const visible = () => {
+    const window = viewport()
+    const safe = safeArea()
+    return { x: safe.left, y: safe.top, width: window.width - safe.left - safe.right, height: window.height - safe.top - safe.bottom }
+  }
+  /** How tall its list may be: the room on the side of its face it opens, the larger, so a long one scrolls there. */
+  const room = () => {
+    const face = at()
+    if (!face) return 0
+    const { y, height } = visible()
+    return Math.max(face.y - y, y + height - face.y - face.height) - gap() - margin()
   }
   const placed = () => {
     const face = at()
     const measured = size()
     if (!face || !measured) return
-    return computePlacement(face, measured, viewport(), { side: "bottom", align: "start", sideOffset: pixels(tokens.grid[1]), alignOffset: 0, collisionPadding: pixels(tokens.grid[2]), rtl: direction() === "rtl" })
+    return computePlacement(face, measured, visible(), { side: "bottom", align: place.align(), sideOffset: gap(), alignOffset: 0, collisionPadding: margin(), rtl: direction() === "rtl" })
   }
   const keyed = (event: Keyed) => {
     if (off()) return
@@ -80,12 +106,12 @@ export function createSelect(props: SelectProps, field: { disabled: () => boolea
     if (by) {
       event.preventDefault()
       if (!at()) {
-        const next = step(index(), by)
+        const next = step(index(), by, false)
         if (next !== undefined) choose(items()[next])
       } else setHighlighted((now) => step(now, by) ?? now)
     } else if (at() && (event.key === "Home" || event.key === "End")) {
       event.preventDefault()
-      const next = event.key === "Home" ? step(-1, 1) : step(items().length, -1)
+      const next = event.key === "Home" ? step(-1, 1) : step(last(), -1)
       if (next !== undefined) setHighlighted(next)
     } else if (at() && event.key === "Tab") close()
     else if (at() && layer.keydown(event)) return
@@ -108,6 +134,7 @@ export function createSelect(props: SelectProps, field: { disabled: () => boolea
     off,
     at,
     placed,
+    room,
     highlighted,
     /** What its face says: the label of what's chosen. */
     text: () => items().find((item) => value(item) === chosen())?.label ?? "",
@@ -134,8 +161,7 @@ export function createSelect(props: SelectProps, field: { disabled: () => boolea
      * its press. While it's open, a pointer's press lands on what's around the list, so a press of the face is a key's. */
     toggle: (event: Located) => {
       if (!at()) return open(event.currentTarget.getBoundingClientRect())
-      const item = items()[highlighted()]
-      if (item) choose(item)
+      pick(highlighted())
     },
     outside: () => layer.outside,
     list: () => ({
@@ -160,6 +186,15 @@ export function createSelect(props: SelectProps, field: { disabled: () => boolea
       tabIndex: -1 as const,
       onPress: () => choose(item),
       onPointerEnter: () => setHighlighted(index()),
+    }),
+    /** Its action, after its options: a press, or Enter on it, does it and closes the list. */
+    action: () => ({
+      role: "option" as const,
+      id: option(items().length),
+      "aria-selected": "false" as const,
+      tabIndex: -1 as const,
+      onPress: act,
+      onPointerEnter: () => setHighlighted(items().length),
     }),
   }
 }

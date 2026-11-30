@@ -2,6 +2,22 @@
 
 use super::*;
 
+
+/// The device's system as User-Agent Client Hints' `platform` names it, or none in a browser, which says its own.
+const OS: Option<&str> = if cfg!(target_os = "ios") {
+    Some("iOS")
+} else if cfg!(target_os = "android") {
+    Some("Android")
+} else if cfg!(target_os = "macos") {
+    Some("macOS")
+} else if cfg!(target_os = "windows") {
+    Some("Windows")
+} else if cfg!(target_os = "linux") {
+    Some("Linux")
+} else {
+    None
+};
+
 impl Screen {
     /// Tells the app what the person did to node `id`, and takes what it changed.
     pub fn event(&mut self, id: Id, name: &str, value: Option<String>) {
@@ -48,6 +64,12 @@ impl Screen {
         answer["result"]["hostContext"]["safeAreaInsets"] = self.safe_area();
         answer["result"]["hostContext"]["visible"] = json!(self.visible);
         answer["result"]["hostContext"]["deviceCapabilities"]["scan"] = json!(self.device.scans());
+        // The device's system, named as the web's User-Agent Client Hints name it (`navigator.userAgentData.platform`),
+        // so a page's menus and swipes are the device's own (`os()`), unless its client said one (a test's phone). A
+        // browser's page reads its browser's.
+        if let (Some(os), true) = (OS, answer["result"]["hostContext"]["os"].is_null()) {
+            answer["result"]["hostContext"]["os"] = json!(os);
+        }
         // A camera its client says it has (a browser's, which its page asks the browser for) stays said.
         if self.device.reads_codes() {
             answer["result"]["hostContext"]["deviceCapabilities"]["code"] = json!(true);

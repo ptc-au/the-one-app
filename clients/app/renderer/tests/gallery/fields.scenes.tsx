@@ -1,10 +1,11 @@
 import { createSignal } from "solid-js"
-import { Checkbox, DatePicker, Field, Input, RadioGroup, type Scenes, Screen, Search, Select, styles, Switch, Text, Textarea, tokens, View } from "ui"
+import { Checkbox, DatePicker, Field, Icon, Input, List, RadioGroup, type Scenes, Screen, Search, Select, styles, Switch, Text, Textarea, tokens, View } from "ui"
 
 const look = styles({
   form: { gap: tokens.grid[4] },
   top: { paddingTop: tokens.length.safeTop, paddingStart: tokens.grid[4], paddingEnd: tokens.grid[4] },
   narrow: (width: number) => ({ gap: tokens.grid[2], width }),
+  low: (paddingTop: number) => ({ paddingTop }),
 })
 
 const fruits = [{ value: "apple", label: "Apple" }, { value: "pear", label: "Pear" }]
@@ -132,6 +133,33 @@ const Dated = (props: { value?: string }) => {
 
 const face = { role: "combobox", name: "Fruit" }
 
+const destinations = [{ value: "bank", label: "Bank account ending 4821" }, { value: "card", label: "PTC card ending 1093" }]
+/// A select as a list's row, as Claims' Payment Destination is: its heading, what's chosen under it, a menu under the
+/// row with what's chosen ticked, and something to do at its end.
+const Paid = () => {
+  const [to, setTo] = createSignal("bank")
+  const [added, setAdded] = createSignal(false)
+  return (
+    <View style={look.form}>
+      <List>
+        <Select.Row start={<Icon name="bank" />} heading="Payment Destination" items={destinations} value={to()} onValueChange={setTo} action={{ label: "Add a ministry credit card…", icon: "plus", onAction: () => setAdded(true) }} />
+      </List>
+      <Text>{`Paid to: ${to()}${added() ? ", adding a card" : ""}`}</Text>
+    </View>
+  )
+}
+const paid = "Payment Destination"
+const many = Array.from({ length: 30 }, (_, i) => ({ value: `c${i}`, label: `Category ${i + 1}` }))
+/// A long select near the window's foot: its menu opens above it, and scrolls.
+const Long = () => (
+  <View style={[look.form, look.low(560)]}>
+    <Field label="Category">
+      <Select.Root items={many} value="c3" />
+    </Field>
+  </View>
+)
+const category = { role: "combobox", name: "Category" }
+
 /// A field of each kind a phone's keyboard treats differently, as iOS's and Android's own fields do.
 const Keyboards = () => (
   <View style={look.form}>
@@ -227,7 +255,23 @@ export default {
       "Next month steps on": [{ role: "button", name: "Date" }, { role: "button", name: "Next Month" }, { expect: { shown: { text: "November 2026" } } }],
     },
   },
-  // A computer's popup, in a narrow window: under a finger a select is the system's own picker.
+  // A select's menu, drawn as each device's own pop-up menu: a Mac's, an iPhone's pop-up button's, Android's dropdown.
+  "Fields/A select's menu on a computer": { size: [560, 420], touch: false, render: () => <Paid />, taps: [paid] },
+  "Fields/A select's menu on an iPhone": { render: () => <Paid />, taps: [paid] },
+  "Fields/A select's menu on Android": { os: "Android", render: () => <Paid />, taps: [paid] },
+  "Fields/A select's field and menu on Android": { os: "Android", render: () => <Picked />, taps: [face] },
+  "Fields/A select's field and menu on an iPhone": { render: () => <Picked />, taps: [face] },
+  "Fields/A long select's menu, above it": { render: () => <Long />, taps: [category] },
+  "Fields/A long select's menu on a computer": { size: [560, 820], touch: false, render: () => <Long />, taps: [category] },
+  "Fields/A select as a row": {
+    render: () => <Paid />,
+    checks: {
+      "A press opens its menu, what's chosen ticked": [paid, { expect: { shown: { role: "listbox" } } }, { expect: { states: { of: { role: "option", name: "Bank account ending 4821" }, is: { selected: true } } } }],
+      "A press on an option chooses it and closes": [paid, { wait: 300 }, { role: "option", name: "PTC card ending 1093" }, { expect: { text: "Paid to: card" } }, { expect: { gone: { role: "listbox" } } }],
+      "Its action does what it says and closes": [paid, { wait: 300 }, { role: "option", name: "Add a ministry credit card…" }, { expect: { text: "Paid to: bank, adding a card" } }, { expect: { gone: { role: "listbox" } } }],
+    },
+  },
+  // A computer's popup, in a narrow window.
   "Fields/A select and what's chosen": {
     render: () => <Picked />,
     touch: false,

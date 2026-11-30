@@ -1,26 +1,8 @@
 // What a primitive makes of the props it's given.
-import { children, merge, omit, untrack, type Element } from "solid-js"
+import { merge, omit, untrack } from "solid-js"
 import type { PressableProps } from "../types/ui.d.ts"
 import { flat, styles, type Styled, type Styles } from "../styles.ts"
 import { tokens } from "../tokens.ts"
-
-/** A picker's props, as @react-native-picker/picker's: the value chosen, what's told as another is, and whether it
- * can be. */
-export interface PickerProps {
-  selectedValue?: string
-  onValueChange?: (value: string, index: number) => void
-  enabled?: boolean
-  "aria-label"?: string
-  style?: Styles
-  children?: Element
-}
-
-/** An option of a picker's, as @react-native-picker/picker's `Picker.Item`. */
-export interface PickerItemProps {
-  label: string
-  value: string
-  enabled?: boolean
-}
 
 /** The roles of what's pressed, which the keyboard reaches too (the renderer's
  * `BUTTON_ROLES`). */
@@ -57,12 +39,6 @@ export function renamed<T extends object>(props: T, from: readonly string[], nam
     Object.defineProperty(made, name, { get: () => read(props), enumerable: true })
   }
   return merge(omit(props as Record<string, unknown>, ...from), made)
-}
-
-/** A picker's options, as its items (`Picker.Item`) give them, as they change. */
-export function options(items: () => Element) {
-  const resolved = children(items)
-  return () => (resolved.toArray() as unknown as PickerItemProps[]).map(({ label, value, enabled }) => ({ label, value, disabled: enabled === false ? true : undefined }))
 }
 
 /** Whether what's typed in a text input is taken as it's typed, not capitalised or corrected, where it doesn't say

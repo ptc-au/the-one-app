@@ -66,7 +66,7 @@ async function play(built, scene, name, motion, hz, folder) {
     const played = events
       ? events.flatMap((event) => (event.kind === "wheel" ? [{ at: event.ms, op: "scroll", x: event.x, y: event.y, dx: event.dx, dy: event.dy, notchesX: event.notchesX, notchesY: event.notchesY }] : event.kind === "move" ? [{ at: event.ms, op: "hover", x: event.x, y: event.y }] : []))
       : [dx || dy ? { at: 0, op: "drag", ...selector(motion.from), dx, dy, ms } : { at: 0, op: "tap", ...selector(motion.from) }]
-    const answers = { ...scene.answers, "ui/initialize": scene.answers?.["ui/initialize"] ?? { hostContext: { link: scene.link, containerDimensions: { width: scene.size[0], height: scene.size[1] }, deviceCapabilities: { touch: scene.touch, hover: !scene.touch } } } }
+    const answers = { ...scene.answers, "ui/initialize": scene.answers?.["ui/initialize"] ?? { hostContext: { link: scene.link, containerDimensions: { width: scene.size[0], height: scene.size[1] }, deviceCapabilities: { touch: scene.touch, hover: !scene.touch }, ...(scene.os ? { os: scene.os } : {}) } } }
     writeFileSync(join(folder, "answers.json"), JSON.stringify(answers))
     const shown = await presentThere(at, folder, scene, played, taps.filter((tap) => tap.op !== "clock"))
     // A window the display doesn't show (it's off, or another window is over it) takes no time to present, where one

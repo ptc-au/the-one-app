@@ -7,7 +7,7 @@ import { createElement, detach, insert, insertNode, render as draw, root, spread
 import { layer } from "./layer.ts"
 import type { Mutations, Type } from "./renderer.ts"
 import type * as Page from "../types/ui.d.ts"
-import { focusable, literal, options, renamed, type PickerProps } from "./props.ts"
+import { focusable, literal, renamed } from "./props.ts"
 import { styles } from "../styles.ts"
 import { Problem } from "../styled-components/states.tsx"
 import { messages } from "../words.ts"
@@ -138,24 +138,6 @@ export const TextInput: typeof Page.TextInput = (props) =>
       autocomplete: (it) => it.autoComplete,
     }),
   )
-
-/** The device's own picker (renderer.ts's `picker`), which the UI library's Select draws under a finger, as
- * @react-native-picker/picker's: its options from its items. */
-const picker = primitive("picker")
-export const Picker = Object.assign(
-  (props: PickerProps) => {
-    const all = options(() => props.children)
-    return picker(
-      renamed(props, ["selectedValue", "onValueChange", "enabled", "children"], {
-        value: (it) => it.selectedValue,
-        options: () => all(),
-        disabled: (it) => (it.enabled === false ? true : undefined),
-        onInput: (it) => it.onValueChange && ((event: { currentTarget: { value: string } }) => it.onValueChange!(event.currentTarget.value, all().findIndex((option) => option.value === event.currentTarget.value))),
-      }),
-    )
-  },
-  { Item: (props: { label: string; value: string; enabled?: boolean }) => props as unknown as Element },
-)
 
 /** A part of the UI library this host doesn't draw yet (`what`, renderer.ts's `Mutations`), in its place: a problem
  * saying so, which Telemetry's told too (`reportError`), so only that part of its page fails. */
