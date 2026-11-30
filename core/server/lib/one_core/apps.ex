@@ -400,20 +400,24 @@ defmodule OneCore.Apps do
   def runs_for(at, own), do: [at | if(own == :subject, do: Servers.here(), else: [])]
 
   @doc """
-  Whether this server is of the narrowest scope that's up of those that run such a call (`servers/3`), and so takes
-  it: it acts for whose data it is as their own, or none of their own that allows the app's code is up and it's a
-  group's they're in, or none of those is up either.
+  The servers that take such a call (`servers/3`): of those that are up, this one among them, the ones that don't say
+  they're overloaded (`OneCore.Servers.overloaded?/1`), or all of them where every one does, and of those the
+  narrowest scope's: whose data it is's own servers, or else a group's they're in, or else the network's. A busy
+  machine is given no new work while another that runs it isn't busy. What a server says of its load may be stale,
+  and two servers may disagree, but a call passed on runs where it lands (`OneCore.Apps.Calls`), so it runs once.
   """
-  def first?(at, trusted, whose) do
-    up? = &(allows?(&1, at, trusted) and Servers.ready?(&1) == true)
+  def takers(at, trusted, whose) do
+    up = Enum.filter(servers(at, trusted, whose), &(&1 == Server.key() or Servers.ready?(&1) == true))
+    free = Enum.reject(up, &Servers.overloaded?/1)
+    pool = if free == [], do: up, else: free
 
-    cond do
-      whose in Servers.here() -> true
-      Enum.any?(Servers.own(whose), up?) -> false
-      groups(Servers.here()) != [] -> true
-      true -> not Enum.any?(grouped(whose), up?)
-    end
+    Enum.find_value([Servers.own(whose), grouped(whose), Servers.own(@network)], [], fn scope ->
+      with [] <- Enum.filter(pool, &(&1 in scope)), do: nil
+    end)
   end
+
+  @doc "Whether this server takes such a call (`takers/3`)."
+  def first?(at, trusted, whose), do: Server.key() in takers(at, trusted, whose)
 
   # Whose apps a server runs whether or not it's asked for them: the network's, those of whoever it acts for, and
   # the apps whose services it runs, which are installed for whoever's they are. Its owner installed those on its

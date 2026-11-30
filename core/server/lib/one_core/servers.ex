@@ -169,6 +169,12 @@ defmodule OneCore.Servers do
   def ready?(key), do: presence(key)["server_ready"]
 
   @doc """
+  Whether the server whose key is `key` says its machine is overloaded (`OneCore.Load`): this one as it knows, another
+  as the relay last said, which is a hint and may be stale.
+  """
+  def overloaded?(key), do: if(key == Server.key(), do: OneCore.Load.overloaded?(), else: presence(key)["server_overloaded"] == true)
+
+  @doc """
   Whether this server is behind: another of the network's servers that's ready runs a newer build, as each says
   (`OneCore.Builds.say/1`). One back after days away is, until it's updated, and so is one that hasn't yet taken the
   build a release is taking the network to. What it would build or deploy, another builds against the newer. Each

@@ -47,6 +47,8 @@ defmodule OneCore.Application do
         # and answering by its key, so nobody asks it what it would answer only once they have: another server's
         # lease it held before it stopped among them. `Servers.Report` says so as it starts, before them.
         Servers.Report,
+        # Whether it's overloaded, which it says as it changes, so it's given no new work while another can take it.
+        OneCore.Load,
         Apps,
         # A message is answered once the server is up, its apps there and running, since they say whose a device is
         # and hold its leases: so whoever asks while it starts waits for it, and isn't told the server can't be

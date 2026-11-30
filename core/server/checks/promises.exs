@@ -68,5 +68,19 @@
         "clock may jump either way without limit.",
     doc: "https://www.erlang.org/doc/apps/erts/time_correction.html",
     rules_out: "nothing: no bound on how far two machines' clocks run apart in speed is promised"
+  },
+  %{
+    id: "linux-load-average",
+    says:
+      "/proc/loadavg's first field is the number of jobs in the run queue (state R) or waiting for disk I/O (state D), " <>
+        "averaged over 1 minute.",
+    doc: "https://man7.org/linux/man-pages/man5/proc_loadavg.5.html",
+    rules_out: "nothing: it's a hint of how busy a machine is (`OneCore.Load`), never relied on for what a call does"
+  },
+  %{
+    id: "macos-load-average",
+    says: "A Mac's load average (`sysctl vm.loadavg`, getloadavg(3)) is the number of processes in its run queue, averaged over 1, 5 and 15 minutes.",
+    doc: "https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/getloadavg.3.html",
+    rules_out: "nothing: it's a hint, as Linux's is; Windows has none, so a server there never says it's overloaded"
   }
 ]
