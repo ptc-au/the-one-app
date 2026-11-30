@@ -310,9 +310,9 @@ defmodule Explore do
   # Each is given with the work it's done (where it's a request's, where it waits), or it's nil where one isn't
   # blocked. A process that's asked where it waits, or what it holds, runs to answer: so only a request's is asked.
   #
-  # A task that ended sent its caller its answer, which may not be in the caller's mailbox yet, as Erlang orders
-  # signals only between one sender and one receiver (https://www.erlang.org/doc/system/ref_man_processes.html): a
-  # caller waiting for its tasks isn't blocked till it has run since the explorer heard one ended (`owed/2`).
+  # A task that ended sent what watched it word, which may not be in its mailbox yet, as Erlang orders signals only
+  # between one sender and one receiver (https://www.erlang.org/doc/system/ref_man_processes.html): one that watched it
+  # isn't blocked till it has run since the explorer last saw the task (`owed/2`).
   defp looked(%{requests: requests, waits: waits}) do
     Enum.reduce_while(Process.list() -- [self()], %{}, fn pid, looked ->
       case Process.info(pid, [:status, :message_queue_len, :reductions]) do
@@ -321,8 +321,9 @@ defmodule Explore do
 
         [status: :waiting, message_queue_len: 0, reductions: done] ->
           cond do
+            Process.get({:owed, pid}) == done -> {:halt, nil}
             not ours?(pid, requests) -> if :ets.member(__MODULE__, {:asleep, pid}), do: {:halt, nil}, else: {:cont, Map.put(looked, pid, done)}
-            blocked?(at = Process.info(pid, :current_function), waits) and not owed?(pid, at, done) -> {:cont, Map.put(looked, pid, at)}
+            blocked?(at = Process.info(pid, :current_function), waits) -> {:cont, Map.put(looked, pid, watched(pid, requests, at))}
             true -> {:halt, nil}
           end
 
@@ -341,7 +342,7 @@ defmodule Explore do
           callers = with({:dictionary, dictionary} <- Process.info(pid, :dictionary), do: Keyword.get(dictionary, :"$callers", []), else: (_ -> []))
           ours = Enum.any?(callers, &(&1 in requests))
           Process.put({__MODULE__, pid}, ours)
-          if ours, do: Process.monitor(pid) && Process.put({:caller, pid}, hd(callers))
+          if ours and pid not in requests, do: Process.monitor(pid)
           ours
 
         ours ->
@@ -349,18 +350,29 @@ defmodule Explore do
       end
   end
 
-  # A task that ended: its caller is owed its answer till it runs again, by the work it's done when the explorer heard.
-  defp owed(run, pid) do
-    with caller when caller != nil <- Process.delete({:caller, pid}),
-         {:reductions, done} <- Process.info(caller, :reductions),
-         do: Process.put({:owed, caller}, done)
+  # What watches a task of a request, as the explorer saw it: each process that monitors it, or traps exits and is
+  # linked to it, by the work it had done. Each of them is told as the task ends, so runs after.
+  # Gives `at`, where it's blocked.
+  defp watched(pid, requests, at) do
+    with false <- pid in requests,
+         [monitored_by: monitors, links: links] <- Process.info(pid, [:monitored_by, :links]) do
+      trapping = for link <- links, is_pid(link), Process.info(link, :trap_exit) == {:trap_exit, true}, do: link
 
-    run
+      watching =
+        for watcher <- Enum.uniq(monitors ++ trapping), is_pid(watcher), watcher != self(), {:reductions, done} <- [Process.info(watcher, :reductions)],
+            do: {watcher, done}
+
+      Process.put({:watching, pid}, watching)
+    end
+
+    at
   end
 
-  # Whether a request or task waiting for its tasks, not at a step, hasn't run since one of them ended.
-  defp owed?(_pid, {:current_function, {Explore, _, _}}, _done), do: false
-  defp owed?(pid, _at, done), do: Process.get({:owed, pid}) == done
+  # A task that ended: what watched it is owed word of it till it has run since the explorer last saw the task.
+  defp owed(run, pid) do
+    for {watcher, done} <- Process.delete({:watching, pid}) || [], do: Process.put({:owed, watcher}, done)
+    run
+  end
 
   # Where a request or its task is blocked till the explorer lets it go: at a step, or waiting for its own tasks.
   defp blocked?({:current_function, {Explore, function, _}}, _waits) when function in [:step, :ask], do: true
