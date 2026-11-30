@@ -66,7 +66,8 @@ defmodule OneCore.Events do
   @tables [
     "create table if not exists events_log (seq integer primary key, at integer not null, name text not null, occurrence text not null)",
     "create table if not exists events_subscriptions (id text primary key, actor text, name text not null, url text not null, secret text not null, previous_secret text, previous_until integer, arguments text not null, expires_at integer, cursor integer not null, active integer not null, last_delivery_at integer, last_error text, failed_since integer)",
-    "create table if not exists events_outbox (id text primary key, subscription text not null, body text not null, tries integer not null, at integer not null)"
+    "create table if not exists events_outbox (id text primary key, subscription text not null, body text not null, tries integer not null, at integer not null)",
+    "create table if not exists events_untold (seq integer primary key, name text not null, data text not null, actor text, subject text not null)"
   ]
 
   @doc "What a server says it has of events, among its capabilities' extensions."
@@ -86,33 +87,54 @@ defmodule OneCore.Events do
     data = OneCore.JSON.normalize(data)
     now = System.system_time(:millisecond)
 
-    {body, deliveries} =
-      transaction(call, fn db ->
-        [%{"seq" => seq}] = query(db, "select coalesce(max(seq), 0) + 1 as seq from events_log")
-        body = JSON.encode!(occurrence(name, data, seq))
-        query(db, "insert into events_log (seq, at, name, occurrence) values (?, ?, ?, ?)", [seq, now, name, body])
-        query(db, "delete from events_log where seq <= ? or at < ?", [seq - @most, now - @kept])
-        query(db, "delete from events_subscriptions where expires_at <= ?", [now])
-
-        deliveries =
-          for subscription <- query(db, "select * from events_subscriptions where name = ?", [name]),
-              matches?(JSON.decode!(subscription["arguments"]), data),
-              do: {subscription, "msg_" <> random()}
-
-        # Each is tried again a minute on, unless the try made now is answered first.
-        for {subscription, id} <- deliveries,
-            do: query(db, "insert into events_outbox (id, subscription, body, tries, at) values (?, ?, ?, 0, ?)", [id, subscription["id"], body, div(now, 1000) + hd(@waits)])
-
-        if deliveries != [], do: timed(db)
-        {body, deliveries}
-      end)
-
+    # Each is tried again a minute on, unless the try made now is answered first.
+    {body, deliveries} = transaction(call, &kept(&1, name, data, now, div(now, 1000) + hd(@waits)))
     Hooks.observe(name, data, {actor, subject})
 
     for {subscription, id} <- deliveries,
         do: Task.Supervisor.start_child(OneCore.Asks, fn -> delivered(call, subscription, id, body) end)
 
     :ok
+  end
+
+  @doc """
+  Says `event` happened, as `emit/3` does, kept by the transaction whose database is `db` (`Database.transaction/4`'s),
+  with whatever else it writes: so what a change implies is kept exactly when the change is, and a server that stops
+  between them keeps neither or both. Each app that hooks into it is told, and each webhook is sent it, once that
+  transaction is done, by `redeliver/1`, which the app calls then, and which the database's timer, set in that
+  transaction, calls where its server stopped first.
+  """
+  def emit(%Call{app: app, actor: actor, subject: subject} = call, event, data, db) do
+    name = "#{app}.#{event}"
+    with {:error, _code, why} <- declared(name, subject), do: raise(why)
+    data = OneCore.JSON.normalize(data)
+    transaction = {Call.app(call, "database"), db}
+    for table <- @tables, do: query(transaction, table)
+    now = System.system_time(:millisecond)
+    kept(transaction, name, data, now, div(now, 1000))
+    query(transaction, "insert into events_untold (seq, name, data, actor, subject) select max(seq), ?, ?, ?, ? from events_log", [name, JSON.encode!(data), actor, subject])
+    timed(transaction)
+    :ok
+  end
+
+  # Keeps an event in the log, and each webhook's delivery of it in the outbox, due at `due`.
+  defp kept(db, name, data, now, due) do
+    [%{"seq" => seq}] = query(db, "select coalesce(max(seq), 0) + 1 as seq from events_log")
+    body = JSON.encode!(occurrence(name, data, seq))
+    query(db, "insert into events_log (seq, at, name, occurrence) values (?, ?, ?, ?)", [seq, now, name, body])
+    query(db, "delete from events_log where seq <= ? or at < ?", [seq - @most, now - @kept])
+    query(db, "delete from events_subscriptions where expires_at <= ?", [now])
+
+    deliveries =
+      for subscription <- query(db, "select * from events_subscriptions where name = ?", [name]),
+          matches?(JSON.decode!(subscription["arguments"]), data),
+          do: {subscription, "msg_" <> random()}
+
+    for {subscription, id} <- deliveries,
+        do: query(db, "insert into events_outbox (id, subscription, body, tries, at) values (?, ?, ?, 0, ?)", [id, subscription["id"], body, due])
+
+    if deliveries != [], do: timed(db)
+    {body, deliveries}
   end
 
   @doc """
@@ -282,22 +304,27 @@ defmodule OneCore.Events do
   end
 
   @doc """
-  Tries again each delivery of the app whose call is `call` that's due, as its database's timer has it, and sets that
-  timer for the next. One whose subscription has gone, or whose tries are over, is given up on.
+  Tells the apps that hook into them the events kept by `emit/4` and not yet told, in the order they happened, and
+  tries each delivery of the app whose call is `call` that's due, as its database's timer has it, and sets that timer
+  for the next. One whose subscription has gone, or whose tries are over, is given up on.
   """
   def redeliver(%Call{} = call) do
     now = div(System.system_time(:millisecond), 1000)
 
     # What's due is tried again a minute on too, unless this try is answered first, so a server that stops while it
     # sends loses none.
-    due =
+    {untold, due} =
       transaction(call, fn db ->
+        untold = query(db, "select * from events_untold order by seq")
+        query(db, "delete from events_untold")
         query(db, "delete from events_outbox where subscription not in (select id from events_subscriptions)")
         due = query(db, "select o.id as delivery, o.body, o.tries, s.* from events_outbox o join events_subscriptions s on s.id = o.subscription where o.at <= ?", [now])
         query(db, "update events_outbox set at = ? where at <= ?", [now + hd(@waits), now])
         timed(db)
-        due
+        {untold, due}
       end)
+
+    for event <- untold, do: Hooks.observe(event["name"], JSON.decode!(event["data"]), {event["actor"], event["subject"]})
 
     for delivery <- due do
       case Webhook.send(delivery, delivery["delivery"], delivery["body"]) do
@@ -391,10 +418,12 @@ defmodule OneCore.Events do
     )
   end
 
-  # Sets the app's database timer, in the transaction, for its outbox's next delivery, or takes it away where there's
-  # none.
+  # Sets the app's database timer, in the transaction, for its outbox's next delivery, or now where an event is yet to
+  # be told, or takes it away where there's neither.
   defp timed({database, db} = transaction) do
-    next = with [%{"next" => next}] <- query(transaction, "select min(at) as next from events_outbox"), do: next
+    [%{"next" => next}] =
+      query(transaction, "select min(at) as next from (select min(at) as at from events_outbox union all select ? from events_untold)", [div(System.system_time(:millisecond), 1000)])
+
     database.timer(db, @retry, %{}, next)
   end
 

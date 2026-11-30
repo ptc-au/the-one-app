@@ -18,8 +18,9 @@ defmodule OneCore.Apps do
   def running(_subject), do: %{"board" => %{events: [%{name: "message_posted", inputs: %{}, outputs: %{}}]}}
 end
 
+# The apps hooking into it: what they were told, by the event's data.
 defmodule OneCore.Hooks do
-  def observe(_name, _data, _principal), do: :ok
+  def observe(_name, data, _principal), do: :ets.insert(Explore.Database, {{:told, data["body"]}})
 end
 
 # The receiver: a send is one step, which the internet may lose on the way (`:dropped`) or lose the answer of
@@ -82,6 +83,8 @@ world = fn pending ->
       Database.query(db, "create table events_subscriptions (id text primary key, actor text, name text not null, url text not null, secret text not null, previous_secret text, previous_until integer, arguments text not null, expires_at integer, cursor integer not null, active integer not null, last_delivery_at integer, last_error text, failed_since integer)")
       Database.query(db, Database.Timers.table())
       Database.query(db, "create table events_outbox (id text primary key, subscription text not null, body text not null, tries integer not null, at integer not null)")
+      Database.query(db, "create table events_untold (seq integer primary key, name text not null, data text not null, actor text, subject text not null)")
+      Database.query(db, "create table posts (body text)")
       columns = Map.keys(subscription)
       Database.query(db, "insert into events_subscriptions (#{Enum.join(columns, ", ")}) values (#{Enum.map_join(columns, ", ", fn _ -> "?" end)})", Enum.map(columns, &subscription[&1]))
 
@@ -107,7 +110,14 @@ lost = fn _run ->
     for key <- Explore.Bucket.list_all(Database.alarms()),
         do: key |> String.replace_prefix(Database.alarms(), "") |> Integer.parse() |> elem(0)
 
+  # What the app kept with its event, which the apps hooking into it must hear of (`emit/4`).
+  posted = for %{"body" => body} <- rows.("select body from posts", []), do: body
+  told = for [body] <- :ets.match(Explore.Database, {{:told, :"$1"}}), do: body
+  untold = for %{"data" => data} <- rows.("select data from events_untold", []), do: JSON.decode!(data)["body"]
+
   cond do
+    missing = Enum.find(posted, &(&1 not in told and &1 not in untold)) -> "the app kept #{missing}, and no app hooking into it was told, nor will be"
+    untold != [] and (timer == nil or timer > 1_767_225_600) -> "#{inspect(untold)} are yet to be told, and the timer is at #{inspect(timer)}"
     missing = Enum.find(kept, &(&1 not in received and &1 not in pending)) -> "#{missing} was kept, never received, and isn't in the outbox"
     first && (timer == nil or timer > first) -> "the outbox's first delivery is at #{first} and its timer at #{inspect(timer)}"
     first && not Enum.any?(alarms, &(&1 <= timer)) -> "the timer is at #{timer} and the alarms at #{inspect(alarms)}: nothing fires it"
@@ -116,6 +126,16 @@ lost = fn _run ->
 end
 
 emit = fn _world -> OneCore.Events.emit(call, "message_posted", %{"body" => "hello"}) end
+
+# An app keeps a change and its event in one transaction, then has what it implies told (`emit/4`).
+change = fn _world ->
+  Database.transaction(call, fn db ->
+    Database.query(db, "insert into posts (body) values ('kept')")
+    OneCore.Events.emit(call, "message_posted", %{"body" => "kept"}, db)
+  end)
+
+  OneCore.Events.redeliver(call)
+end
 
 Explore.main([
   %{
@@ -130,6 +150,14 @@ Explore.main([
     name: "an event emitted as the timer sends an earlier one again",
     world: world.(true),
     requests: %{emit: emit, timer: fn _world -> OneCore.Events.redeliver(call) end},
+    crashes: 1,
+    loses: 1,
+    always: lost
+  },
+  %{
+    name: "a change kept with its event, as the timer runs",
+    world: world.(false),
+    requests: %{change: change, timer: fn _world -> OneCore.Events.redeliver(call) end},
     crashes: 1,
     loses: 1,
     always: lost
