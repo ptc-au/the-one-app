@@ -120,7 +120,8 @@ defmodule Board do
             profile: %{type: ["string", "null"]},
             display_author: %{type: "string"},
             body: %{type: "string"},
-            revision: %{type: "integer"}
+            revision: %{type: "integer"},
+            no_sync: %{type: "boolean"}
           }
         }
       },
@@ -887,8 +888,8 @@ defmodule Board do
 
       result =
         Store.transaction(call, fn db ->
-          case Store.query(db, "select channel, root_id, author, profile, revision, deleted_at from messages where id = ?", [id]) do
-            [%{"channel" => channel, "root_id" => root_id, "author" => msg_author, "profile" => msg_profile, "revision" => rev, "deleted_at" => nil}] ->
+          case Store.query(db, "select channel, root_id, author, profile, revision, no_sync, deleted_at from messages where id = ?", [id]) do
+            [%{"channel" => channel, "root_id" => root_id, "author" => msg_author, "profile" => msg_profile, "revision" => rev, "no_sync" => no_sync, "deleted_at" => nil}] ->
               cond do
                 not can_edit?(actor, profile, msg_author, msg_profile) ->
                   {:error, "Only the author can edit this message."}
@@ -938,6 +939,7 @@ defmodule Board do
                        body: body,
                        blocks: blocks,
                        revision: new_rev,
+                       no_sync: no_sync == 1,
                        edited_at: now
                      }}
                   end
@@ -961,7 +963,8 @@ defmodule Board do
             "profile" => msg.profile,
             "display_author" => msg.display_author,
             "body" => msg.body,
-            "revision" => msg.revision
+            "revision" => msg.revision,
+            "no_sync" => msg.no_sync
           })
 
           msg
