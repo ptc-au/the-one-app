@@ -55,6 +55,13 @@ defmodule OneCore.Call do
   @doc "Says what the call is doing, as the server's own does."
   def stage(%__MODULE__{id: id}, text) when is_binary(text), do: Child.request("stage", %{"text" => text}, id)
 
+  @doc "The newest number of `key` this call's caller has seen, as the server's own says."
+  def session(%__MODULE__{id: id}, key) when is_binary(key), do: Child.request("session", %{"key" => key}, id)
+
+  @doc "Says this call saw `key` at `number`, as the server's own does."
+  def seen(%__MODULE__{id: id}, key, number) when is_binary(key) and is_integer(number),
+    do: Child.request("seen", %{"key" => key, "number" => number}, id)
+
   @doc "Asks the person the call is for `question`, and gives their answer, as the server's own does."
   def ask(%__MODULE__{id: id}, question), do: Child.request("ask", %{"question" => question}, id)
 

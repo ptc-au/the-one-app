@@ -357,6 +357,11 @@ defmodule OneCore.Sandbox do
   defp op("deployed", _request, call, _context), do: Call.deployed(call)
   defp op("changed", _request, call, _context), do: Call.changed(call)
   defp op("stage", %{"text" => text}, call, _context) when is_binary(text), do: Call.stage(call, text)
+  defp op("session", %{"key" => key}, call, _context) when is_binary(key), do: Call.session(call, key)
+
+  defp op("seen", %{"key" => key, "number" => number}, call, _context) when is_binary(key) and is_integer(number),
+    do: Call.seen(call, key, number)
+
   defp op("ask", %{"question" => question}, call, _context), do: Call.ask(call, question)
   defp op(op, _request, _call, _context), do: raise("#{inspect(op)} isn't offered to an untrusted app")
 

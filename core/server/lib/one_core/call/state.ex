@@ -153,6 +153,25 @@ defmodule OneCore.Call.State do
   @doc "Which client asked for this process's call, or for the call it's part of (`OneCore.Call.client/1`), or `nil`."
   def client, do: Enum.find_value(Process.get(@stack, []), &get(&1)[:client])
 
+  @doc """
+  What the caller of this process's call has seen, as it said (`_meta.session`), with what the call saw since
+  (`seen/2`): each key's newest number, as Cosmos DB's session token keeps a partition's. `%{}` for a call nobody
+  asked for, as a scheduled job's.
+  """
+  def session, do: Enum.find_value(Process.get(@stack, []), %{}, &get(&1)[:session])
+
+  @doc """
+  Says this process's call saw `key` at `number`: the call's caller is answered with it (`session/0`), unless it had
+  seen a newer one. A call nobody asked for has nobody to answer it.
+  """
+  def seen(key, number) do
+    with id when id != nil <- Enum.find(Process.get(@stack, []), &is_map(get(&1)[:session])) do
+      changed(id, fn row -> {:ok, %{row | session: Map.update(row.session, key, number, &max(&1, number))}} end)
+    end
+
+    :ok
+  end
+
   @doc "This process's call's id, or `nil`."
   def id, do: with({id, _row} <- current(), do: id)
 

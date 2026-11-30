@@ -128,7 +128,8 @@ defmodule OneCore.Mcp do
         Process.put(:"$one_request", %{
           request: {from, User.device(from, meta(params)), id},
           ask: ask,
-          client: client(from, meta(params))
+          client: client(from, meta(params)),
+          session: session(meta(params))
         })
 
         version = meta(params)["io.modelcontextprotocol/protocolVersion"]
@@ -264,6 +265,12 @@ defmodule OneCore.Mcp do
   # What a request says of itself.
   defp meta(%{"_meta" => %{} = meta}), do: meta
   defp meta(_params), do: %{}
+
+  # What a request's caller has seen (`OneCore.Call.session/2`): each key's newest number, of those it says rightly.
+  defp session(%{"session" => %{} = session}),
+    do: Map.filter(session, fn {key, number} -> is_binary(key) and is_integer(number) and number >= 0 end)
+
+  defp session(_meta), do: %{}
 
   # Which client asked (`OneCore.Call.client/1`): the device it's from, whether it came in at the network's address
   # over the web, and the name and title its MCP client says it goes by in each request from MCP's 2026-07-28. A
@@ -450,7 +457,7 @@ defmodule OneCore.Mcp do
 
       run = fn ->
         inputs = Map.get(params, "arguments", %{})
-        unkept(aged(paged(rendered(name, call(name, inputs, principal, forwarded, caller, request), principal), name, found, principal), found), found)
+        sessioned(unkept(aged(paged(rendered(name, call(name, inputs, principal, forwarded, caller, request), principal), name, found, principal), found), found))
       end
 
       # A write asked again isn't run again, and what it answered is kept for when it is (`OneCore.Writes`).
@@ -919,7 +926,7 @@ defmodule OneCore.Mcp do
 
       _none ->
         asked = Process.get(:"$one_request", %{})
-        id = State.begin(asked |> Map.take([:request, :ask, :client]) |> Map.put(:write, write))
+        id = State.begin(asked |> Map.take([:request, :ask, :client, :session]) |> Map.put(:write, write))
 
         try do
           run.()
@@ -985,6 +992,22 @@ defmodule OneCore.Mcp do
     do: {:ok, with_meta(result, %{noStore: true})}
 
   defp unkept(outcome, _tool), do: outcome
+
+  # What a call answered says what it saw (`OneCore.Call.session/2`), with what the server it was passed to saw, which
+  # its answer says already, each key's newest, for its caller to say in its next request.
+  defp sessioned({:ok, %{} = result}) do
+    case State.session() do
+      session when session == %{} ->
+        {:ok, result}
+
+      session ->
+        said = Map.get(result, "_meta", Map.get(result, :_meta, %{}))
+        theirs = session(%{"session" => said["session"] || said[:session]})
+        {:ok, with_meta(result, %{session: Map.merge(theirs, session, fn _key, a, b -> max(a, b) end)})}
+    end
+  end
+
+  defp sessioned(outcome), do: outcome
 
   # `result` with `more` in its `_meta`, beside what's there: another server's answer, decoded, says it as "_meta", and
   # a write's that was done already keeps there what only its device opens (`OneCore.Writes`).

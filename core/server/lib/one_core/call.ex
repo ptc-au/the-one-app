@@ -74,6 +74,17 @@ defmodule OneCore.Call do
   def client(%__MODULE__{}), do: State.client()
 
   @doc """
+  The newest number of `key` this call's caller has seen, or `nil`: a counter of an app's that only goes up, as a
+  database's log, which the app answers no older than, so a caller never sees what it saw go back, whichever server
+  answers it next, as Cosmos DB's session token and MongoDB's `afterClusterTime` keep it. The caller says what it has
+  seen in each request (`_meta.session`), and is answered with what the call saw (`seen/3`).
+  """
+  def session(%__MODULE__{}, key) when is_binary(key), do: State.session()[key]
+
+  @doc "Says this call saw `key` at `number` (`session/2`), which its caller is answered with."
+  def seen(%__MODULE__{}, key, number) when is_binary(key) and is_integer(number), do: State.seen(key, number)
+
+  @doc """
   An app this call's app requires, or that one of those requires, whose module provides functions
   (`OneCore.App`): its module, whose functions take this call and run as this call's app, for whoever it runs
   for.
@@ -598,6 +609,9 @@ defmodule OneCore.Call do
   defp passed({method, params}, {actor, subject}, forwarded) do
     meta = %{forwarded: forwarded, actor: actor, subject: subject}
     meta = if client = State.client(), do: Map.put(meta, :client, client), else: meta
+    # What its caller has seen, and this call since, so the server it's passed to answers no older (`session/2`).
+    session = State.session()
+    meta = if session != %{}, do: Map.put(meta, :session, session), else: meta
     # A call whose caller asked for a task that isn't made yet is made one where it runs, which then answers it.
     meta = if method == "tools/call", do: Map.merge(meta, Tasks.asking()), else: meta
     # A write's idempotency key goes with it, so it's run once wherever it's asked (`OneCore.Writes`).
