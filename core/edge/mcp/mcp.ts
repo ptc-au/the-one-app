@@ -427,7 +427,9 @@ async function forward(
   const app = "device" in from ? meta.app : undefined;
   const traceparent = traced(meta.traceparent ?? headers?.get("traceparent") ?? undefined);
   const mcp = Object.fromEntries(Object.entries(meta).filter(([key]) => key.startsWith(MCP) || key === "progressToken"));
-  const forwardedMeta = { ...mcp, ...from, traceparent, ...(typeof subject === "string" && { subject }), ...(typeof app === "string" && { app }), ...(mode && { mode }) };
+  // What the client has seen of each app's data, which a server answers no older than (`OneCore.Call.session/2`).
+  const session = typeof meta.session === "object" && meta.session !== null ? meta.session : undefined;
+  const forwardedMeta = { ...mcp, ...from, traceparent, ...(typeof subject === "string" && { subject }), ...(typeof app === "string" && { app }), ...(mode && { mode }), ...(session && { session }) };
   message = JSON.stringify({ ...call, params: { ...call.params, _meta: forwardedMeta } });
   const lists = reader(env);
   const servers = [...new Set((await Promise.all(of.map((of) => acting(lists, of)))).flat())];

@@ -129,6 +129,11 @@ const CLIENT = { name: "one-web" }
 /// The JSON-RPC error the edge answers a browser whose servers don't know it as anyone's (`core/edge/mcp/mcp.ts`).
 const NOBODY = -32003
 
+/// What this page has seen of each app's data, as servers answered it (`_meta.session`): each key's newest number, as
+/// Cosmos DB's session token is kept, which each request says.
+/** @type {Record<string, number>} */
+const seen = {}
+
 /// Asks the network's servers `method`, as this browser's person. → its result. A browser that's no longer
 /// signed in goes to sign in again.
 /** @param {string} method @param {Record<string, any>} params @returns {Promise<any>} */
@@ -150,7 +155,8 @@ async function mcp(method, params = {}) {
   try {
     const headers = { "content-type": "application/json", traceparent: `00-${span.traceId}-${span.spanId}-01` }
     // It says which client it is, as MCP's 2026-07-28 has each request say, as the app's does (`say` in `core/client`).
-    const said = { ...params, _meta: { "io.modelcontextprotocol/clientInfo": CLIENT, ...params._meta } }
+    // And what this page has seen of each app's data, which a server answers no older than (`OneCore.Call.session/2`).
+    const said = { ...params, _meta: { "io.modelcontextprotocol/clientInfo": CLIENT, session: seen, ...params._meta } }
     response = await fetch("/mcp", { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: said }) })
   } catch {
     answered(false)
@@ -169,6 +175,9 @@ async function mcp(method, params = {}) {
   }
   answered(response.status !== 503)
   const { result, error } = await response.json()
+  for (const [key, number] of Object.entries(result?._meta?.session ?? {})) {
+    if (typeof number === "number" && !(seen[key] >= number)) seen[key] = number
+  }
   ended(error?.message ?? (result?.isError ? (result.content?.[0]?.text ?? "The tool failed") : undefined))
   if (error) throw Object.assign(new Error(error.message), { code: error.code })
   if (method === "tools/call") await keepFiles(result)
