@@ -7,6 +7,8 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+# The server's record, written whole and kept through a power cut (`serving::here`).
+atomic-write-file = "0.3"
 client = { path = "../../core/client" }
 data-encoding = "2"
 dirs = "7"

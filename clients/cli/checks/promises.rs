@@ -1,0 +1,60 @@
+//! What `one serve` relies on from the system it runs on as it keeps a server running and takes its builds
+//! (`src/serving*`), each with the doc that promises it. Anything not here is the system's free move, and the code has
+//! to be right without it.
+
+pub struct Kept {
+    pub id: &'static str,
+    /// What the doc says, in our words.
+    pub says: &'static str,
+    pub doc: &'static str,
+    /// What the system may then not do.
+    pub rules_out: &'static str,
+}
+
+pub const PROMISES: &[Kept] = &[
+    Kept {
+        id: "rename-atomic",
+        says: "rename() replaces the file it's renamed over in one step: anyone opening that name finds the old file or the new, never neither.",
+        doc: "https://pubs.opengroup.org/onlinepubs/9799919799/functions/rename.html",
+        rules_out: "a record (`state.json`) that's half the old and half the new",
+    },
+    Kept {
+        id: "fsync-durable",
+        says: "fsync() returns once the file's data is on the disk; the entry naming it in its folder is on it only once the folder is synced too.",
+        doc: "https://man7.org/linux/man-pages/man2/fsync.2.html",
+        rules_out: "a power cut after `Here::change` losing what it wrote, which `atomic-write-file` syncs, file and folder, before it returns",
+    },
+    Kept {
+        id: "pipe-order",
+        says: "What's written to a pipe is read from it in the order it was written, and once every write end is closed a read sees the end of it.",
+        doc: "https://man7.org/linux/man-pages/man7/pipe.7.html",
+        rules_out: "a server's `running` line read before what it said earlier, or lost while it runs; a server whose program is gone reading on, so it stops (`OneCore.Release.read/0`)",
+    },
+    Kept {
+        id: "unit-stops-children",
+        says: "A unit that stops, as one does once its main process exits, kills what's left in its control group: with KillMode=mixed (`core/client/src/system.rs`) the main process gets SIGTERM and the rest SIGKILL.",
+        doc: "https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html",
+        rules_out: "a Linux server outliving the `one serve run` that started it, whatever holds its input",
+    },
+    Kept {
+        id: "launchd-group",
+        says: "When a job's main process exits, launchd kills the rest of its process group, unless AbandonProcessGroup is set, which ours isn't.",
+        doc: "https://keith.github.io/xcode-man-pages/launchd.plist.5.html",
+        rules_out: "a Mac's server outliving the `one serve run` that started it",
+    },
+    Kept {
+        id: "job-kill-on-close",
+        says: "A job object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE ends every process in it once its last handle closes, as it does when the process holding it ends.",
+        doc: "https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_limit_information",
+        rules_out: "a Windows server outliving the `one serve run` that started it (`system::contain`)",
+    },
+];
+
+// Not promised, so the code is right without it:
+// - That a good build starts and says it's running within `START` (180 s), on a machine under any load. A build that
+//   doesn't is gone back from, saying why, and the network's update tries it again (`RETRIES` in
+//   `core/edge/updater/rules.ts`), as `core/edge/checks/update.ts` checks with updates that fail at any step: the
+//   deadline decides only how soon a slow start is given up, never which build a server ends on.
+// - That a rename survives a power cut on Windows, where `atomic-write-file` syncs the file but MoveFileEx is given no
+//   MOVEFILE_WRITE_THROUGH: the record is then as it was before, whole, and a server on the pair before is behind,
+//   which its update takes it from.

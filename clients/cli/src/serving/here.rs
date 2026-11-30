@@ -25,14 +25,18 @@ impl Here {
     /// every change holds while it does, so what another program changed meanwhile, as `one serve off` does while
     /// `one serve run` updates the server, is kept: each changes only what it does of the record, never writes a copy
     /// of it read before. A change where the server's folder has gone, as leaving removes it, fails.
+    ///
+    /// It's written beside the record, synced to disk, renamed over it and the folder synced, so a power cut leaves the
+    /// record whole, as it was or as changed (`checks/promises.rs`): renamed unsynced, as it was, a file system may
+    /// keep the rename and lose what was written, which leaves a record that doesn't read, and a server that won't start.
     pub(super) fn change(&self, change: impl FnOnce(&mut Record)) -> Result<Record> {
         let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(self.folder.join("state.lock"))?;
         lock.lock()?;
         let mut record = self.read()?;
         change(&mut record);
-        let writing = self.folder.join("state.json.new");
-        fs::write(&writing, serde_json::to_vec_pretty(&record)?)?;
-        fs::rename(writing, self.folder.join("state.json"))?;
+        let mut writing = atomic_write_file::AtomicWriteFile::open(self.folder.join("state.json"))?;
+        std::io::Write::write_all(&mut writing, &serde_json::to_vec_pretty(&record)?)?;
+        writing.commit()?;
         Ok(record)
     }
 
