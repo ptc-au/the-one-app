@@ -49,10 +49,12 @@ later, or done twice. Its rule says what a request that stopped, or wasn't answe
 did: never a half of what it does. Where every order is more than a few minutes, the scenario bounds how often a run
 switches between its requests (`switches`), saying how long every order would take.
 
-The checks, each with how long it took alone:
+Each explorer (`explore.ts`, `states.ts` and the Elixir `Explore`) searches on every core unless `EXPLORE_THREADS`
+says how many: on the shared machine, four, under `systemd-run --user --scope -p MemoryMax=4G -p CPUQuota=400%`.
+The checks, each with how long it took alone on four:
 
 - Sign-in's edge (`apps/sign-in/edge`, after `bun install` there): `bun tooling/explore/explore.ts
-  apps/sign-in/edge/checks/qr.ts`, about 4 minutes. What ran live is checked against what they ran: `bun
+  apps/sign-in/edge/checks/qr.ts`, about a minute. What ran live is checked against what they ran: `bun
   apps/sign-in/edge/checks/replay.ts 24` reads a day of the sign-in edge's requests, calls from other Workers and cron
   jobs from Telemetry (each says its statements, `one.statements`) and says which requests, and which two that ran at
   once on a table, the checks never ran alike: add a scenario for each that matters.
@@ -76,7 +78,7 @@ The checks, each with how long it took alone:
   each decided otherwise, each log entry two servers read as naming different servers (which conditional writes rule
   out), and each value no scenario gives a rule.
 - The network's update (`core/edge/updater/rules.ts`): `bun tooling/explore/states.ts core/edge/checks/update.ts`,
-  about 6 minutes on four cores (below); and what a server does as it's told (`OneCore.Release.decide/5`): `elixir
+  about 6 minutes (below); and what a server does as it's told (`OneCore.Release.decide/5`): `elixir
   core/server/checks/release.exs`, a few seconds. What ran live is checked against both: `bun
   core/edge/checks/replay.ts 24` runs a day of the updater's steps (`network update update` and `expire`) through
   `rules.ts` and `update.ts`'s rules and promises, and `elixir core/server/checks/release.exs replay 24` each server's
@@ -84,14 +86,14 @@ The checks, each with how long it took alone:
   what the check's stand-ins never give. Each takes the network's command last (`ptc` for PTC's; `one` if left out),
   as does the lease's.
 - An app's timers set, moved and taken away as a schedule's call removes the alarms that fired, so none is left with
-  nothing to fire it: `elixir apps/database/server/checks/timers.exs`, about 10 s.
+  nothing to fire it: `elixir apps/database/server/checks/timers.exs`, a few seconds.
 - Permissions' transfer, cut short and asked again: `elixir apps/permissions/server/checks/transfer.exs`, a few seconds.
 - A backup made while Recently Deleted purges, then restored: `elixir apps/backups/server/checks/restore.exs`,
   a few seconds.
 - Two servers making one scheduled call at once, as one that took a database's lease does: `elixir
   apps/sign-in/server/checks/notify.exs`, a few seconds.
 - An event's webhook deliveries, with a server stopping anywhere: `elixir core/server/checks/events.exs`, a few seconds.
-- Board's task claims as a clock passes a lease: `elixir apps/board/server/checks/claims.exs`, about 10 s.
+- Board's task claims as a clock passes a lease: `elixir apps/board/server/checks/claims.exs`, a few seconds.
 - A hook and a tool call passing their call to the server holding their database's lease as it stops and comes back,
   with a task the tool started beside them, on the real `OneCore.Call` and `OneCore.Hooks`: `elixir
   core/server/checks/hooks.exs`, a few seconds.
@@ -103,18 +105,18 @@ The checks, each with how long it took alone:
 - The network's update (`core/edge/updater/rules.ts`), each server its real `one serve` record and steps
   (`clients/cli/src/serving/record.rs`, which the check builds for WebAssembly as it starts), as servers stop, hang,
   lose a report or fail an update at any step: `bun tooling/explore/states.ts core/edge/checks/update.ts`, about 6
-  minutes on four cores. `states.ts` searches on every core unless `EXPLORE_THREADS` says how many, each holding about
-  450 MB: on the shared machine, four, under `systemd-run --user --scope -p MemoryMax=4G -p CPUQuota=400%`.
+  minutes, each of its threads holding about 450 MB.
 - One Core's pure modules: `elixir core/server/checks/pure.exs`, a second.
 - Telemetry's pipeline, each export kept, counted and read once however late it lands or how often a write is tried:
-  `elixir apps/telemetry/server/checks/buffer.exs` (a server's buffer, a second), `alerts.exs` (what Alerts reads, about
-  a minute and a half), `prune.exs` (two prunes folding an hour as an export lands late, about 3 minutes), and the
+  `elixir apps/telemetry/server/checks/buffer.exs` (a server's buffer, a second), `alerts.exs` (what Alerts reads, a
+  few seconds), `prune.exs` (two prunes folding an hour as an export lands late, about a minute), and the
   edge's minute, `bun tooling/explore/explore.ts apps/telemetry/edge/checks/alarm.ts` after `bun install` in
   `apps/telemetry/edge`, a few seconds.
 
 An Elixir check installs the explorer as a Mix package (`Mix.install([{:explore, path: …"tooling/explore"}])`; another
 repo's check installs it from git, as `Explore`'s doc says) and loads only the files it runs, over the explorer's
-bucket (`core/server/checks/explore/bucket.ex`) and its SQLite stand-in for an app's database (`Explore.Database`);
+bucket (`core/server/checks/explore/bucket.ex`) and its SQLite stand-in for an app's database (`Explore.Database`), a
+world's setup that calls the code it checks done once and restored for each later run (`Explore.once/1`);
 where a step calls another part (another app), that part comes in as a function the check stands in for. A sleep
 (`Bucket`'s backoff) is a step that goes whenever the explorer chooses, and the time the code reads is stopped until a
 scenario moves it (`clock.jump` in TypeScript, `Explore.jump/1` in Elixir), so no check waits for real and every run

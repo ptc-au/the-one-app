@@ -176,8 +176,8 @@ Explore.main([
     world: world.([{1, 20}, {2, 40}]),
     requests: %{a: prune, b: prune, late: late},
     crashes: 1,
-    # Every interleaving of the three, with a stop, is more than a quarter of an hour; switching once with a lost call
-    # too, more than half an hour.
+    # Every interleaving of the three, with a stop, is more than ten minutes on four cores; switching once with a lost
+    # call too is 786862 orders, all ok, in half an hour on four.
     switches: 1,
     always: once.(3)
   }
