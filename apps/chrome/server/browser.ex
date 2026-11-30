@@ -19,7 +19,8 @@ defmodule Chrome.Browser do
 
   A browser a person uses themselves (`headed`) draws Chrome's own window, its toolbar, tabs and extensions, on a screen
   of its own: on Linux, an X server (the machine's Xvfb) started inside the same wall, before Chrome, whose display the
-  wall's relay joins to a unix socket, which WebRTC's sender shows live and plays the person's input on. A Mac or
+  wall's relay joins to a unix socket, and that to a port of this machine's loopback, which WebRTC's sender shows live
+  and plays the person's input on. A Mac or
   Windows PC has no screen but its person's, where a window would appear, so only a Linux machine with Xvfb runs one.
 
   Playwright's MCP server is Node's: Node itself is downloaded from nodejs.org into this service's folder, checked by its
@@ -259,7 +260,7 @@ defmodule Chrome.Browser do
     if tab && Req.get!("http://127.0.0.1:#{cdp}/json/activate/#{URI.encode_www_form(tab)}", retry: false).status != 200,
       do: raise("That tab is closed")
 
-    # The X11 source reaches the display named by DISPLAY, which may be a socket's path.
+    # The X11 source reaches the display DISPLAY names.
     {source, env} =
       case b[:display] do
         nil -> {%{"kind" => "cdp", "port" => cdp, "target" => tab}, []}
@@ -492,9 +493,9 @@ defmodule Chrome.Browser do
 
   # What it holds open ending (its gate or its DevTools address) ends the browser: it couldn't load a page.
   def handle_info({:EXIT, pid, reason}, state) do
-    case Enum.find(state.browsers, fn {_, b} -> pid in [b.gate, b.bridge] end) do
+    case Enum.find(state.browsers, fn {_, b} -> pid in [b.gate, b.bridge, b.screen] end) do
       {session, b} ->
-        Logger.warning("The #{if pid == b.gate, do: "gate", else: "DevTools address"} of #{session} ended (#{inspect(reason)})#{if b.frozen, do: " while frozen"}")
+        Logger.warning("The #{%{b.gate => "gate", b.bridge => "DevTools address", b.screen => "screen's address"}[pid]} of #{session} ended (#{inspect(reason)})#{if b.frozen, do: " while frozen"}")
         {:noreply, %{state | browsers: Map.put(state.browsers, session, stop(b, :gate))}}
 
       nil -> {:noreply, state}
@@ -726,8 +727,17 @@ defmodule Chrome.Browser do
     File.mkdir_p!(output)
     {mcp_port, mcp} = mcp(node, cli, cdp, output, home)
     OneCore.Service.touch(service, session)
-    display = if headed, do: Path.join(run, "x11.sock")
-    %{wall: wall, run: run, gate: gate, bridge: bridge, cdp: cdp, mcp: mcp, mcp_port: mcp_port, folder: folder, said: said, version: major, waiters: [], frozen: false, display: display}
+    # The display by its TCP port, which is its number and 6000: x11rb 0.14, the sender's, reads a socket's path in DISPLAY
+    # and then connects to /tmp/.X11-unix/X0 all the same.
+    {display, screen} =
+      if headed do
+        {port, screen} = Chrome.Pump.listen(Path.join(run, "x11.sock"))
+        {"127.0.0.1:#{port - 6000}", screen}
+      else
+        {nil, nil}
+      end
+
+    %{wall: wall, run: run, gate: gate, bridge: bridge, cdp: cdp, mcp: mcp, mcp_port: mcp_port, folder: folder, said: said, version: major, waiters: [], frozen: false, display: display, screen: screen}
   end
 
   # What the wall runs: Chrome, or for a headed browser the X server first and Chrome on its display (`@x11`).
@@ -948,7 +958,7 @@ defmodule Chrome.Browser do
       end
     end
 
-    for pid <- [b.gate, b.bridge], do: Process.exit(pid, :kill)
+    for pid <- [b.gate, b.bridge, b.screen], pid, do: Process.exit(pid, :kill)
     File.rm_rf(b.run)
     %{b | wall: status, mcp: nil}
   end
@@ -1219,7 +1229,7 @@ defmodule Chrome.Browser do
   # that are running carry on.
   @impl GenServer
   def code_change(_old, state, _extra) do
-    state = %{state | browsers: Map.new(state.browsers, fn {session, b} -> {session, b |> Map.put_new(:frozen, false) |> Map.put_new(:display, nil)} end)}
+    state = %{state | browsers: Map.new(state.browsers, fn {session, b} -> {session, b |> Map.put_new(:frozen, false) |> Map.put_new(:display, nil) |> Map.put_new(:screen, nil)} end)}
     {:ok, if(match?(%Task{}, state.ready), do: state, else: prepare(state))}
   end
 
