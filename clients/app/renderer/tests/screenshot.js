@@ -398,6 +398,8 @@ async function web(browser, serve, key, scene, folder, broke) {
   await page.evaluate(() => /** @type {any} */ (globalThis).openApp())
   const frame = await (await page.waitForSelector("#page")).contentFrame()
   const drawn = await frame.waitForFunction(() => "drawn" in document.documentElement.dataset, null, { timeout: HANGS_AFTER_MS }).then(() => true, () => false)
+  // A tool the scene never answers (`$pending`) is a request pending for good, which its `settle`s don't wait for.
+  if (drawn && Object.values(scene.answers ?? {}).some((answer) => answer?.$pending)) await frame.evaluate(() => (/** @type {any} */ (globalThis).inspector.unanswered = true))
   await screen.send("Page.stopScreencast")
   const flash = drawn && opening([r, g, b], seen.slice(opened, before))
   if (flash) seen.slice(opened, before).forEach((f, i) => writeFileSync(join(folder, `opening-${i}.png`), PNG.sync.write(f)))

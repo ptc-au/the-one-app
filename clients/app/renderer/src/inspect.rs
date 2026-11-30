@@ -96,7 +96,7 @@
 //! - `clock` (`pause`: true or false, `step`: ms, `seek`: ms since it started) → `{time, paused}`. The app's clock
 //!   (`Date`, `performance.now`, its timers) and the host's animations run on it. Paused, nothing is due until it's
 //!   stepped; a step runs each timer due in it at its own time, in order.
-//! - `settle` (`deadline`, ms, 5000 unless given) → `{settled, ms, pending}`: waits until nothing's pending that ends
+//! - `settle` (`deadline`, ms, 5000 unless given, and `unanswered` for a page whose requests a test leaves unanswered for good) → `{settled, ms, pending}`: waits until nothing's pending that ends
 //!   by itself, or the deadline, and says what still is: `request`s the app asked its client that aren't answered
 //!   (`method`, `tool`, `ms`), `timer`s (`in`, ms, and `every` for an interval, which never ends by itself so is
 //!   listed but not waited for), `transition`s on their way (`properties`, how many), a `frame` that's due as
@@ -465,9 +465,11 @@ pub fn over(frames: &[Value], budget: f64) -> usize {
 /// Whether nothing's pending that ends by itself: no request unanswered, no frame due, nothing its page posted unapplied
 /// (`posted`), and, while the clock runs, no timer but intervals, its page not busy (`busy`) and nothing on its way. A
 /// paused clock (`paused`) holds what's on it, which a test steps; a timer that isn't (`real`: a browser's) or frames that
-/// aren't (`browser`) are pending still.
-pub fn settled(pending: &[Value], paused: bool) -> bool {
+/// aren't (`browser`) are pending still. A scene's tool that's never answered (`unanswered`) is a request that's pending for
+/// good, which isn't waited for.
+pub fn settled(pending: &[Value], paused: bool, unanswered: bool) -> bool {
     pending.iter().all(|pending| match pending["kind"].as_str() {
+        Some("request") => unanswered,
         Some("timer") => (paused && pending["real"] != true) || pending.get("every").is_some_and(|every| !every.is_null()),
         Some("busy" | "transition" | "animation") => paused,
         _ => false,

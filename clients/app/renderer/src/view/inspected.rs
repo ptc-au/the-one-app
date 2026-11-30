@@ -37,7 +37,7 @@ impl Screen {
             let deadline = Duration::from_secs_f64(request.f64("deadline").unwrap_or(5000.0).max(0.0) / 1000.0);
             let started = Instant::now();
             let id = request.id.clone();
-            self.settling.push((started + deadline, Box::new(move |result: Value| {
+            self.settling.push((started + deadline, request.bool("unanswered"), Box::new(move |result: Value| {
                 let mut result = result;
                 result["ms"] = json!(started.elapsed().as_millis() as u64);
                 reply(inspect::answer(&id, Ok(result)))
@@ -660,12 +660,12 @@ impl Screen {
             return;
         }
         let pending = self.pending();
-        let settled = inspect::settled(&pending, self.js.clock().paused());
+        let paused = self.js.clock().paused();
         let now = Instant::now();
-        let (told, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.settling).into_iter().partition(|(until, _)| settled || *until <= now);
+        let (told, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.settling).into_iter().partition(|(until, unanswered, _)| inspect::settled(&pending, paused, *unanswered) || *until <= now);
         self.settling = waiting;
-        for (_, tell) in told {
-            tell(json!({"settled": settled, "pending": pending, "repeating": self.transitions.repeating()}));
+        for (_, unanswered, tell) in told {
+            tell(json!({"settled": inspect::settled(&pending, paused, unanswered), "pending": pending, "repeating": self.transitions.repeating()}));
         }
     }
 }

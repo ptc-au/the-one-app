@@ -328,7 +328,7 @@ pub struct Screen {
     /// What the app asked its client that hasn't been answered, by its JSON-RPC id, for the inspector's `settle`.
     unanswered: HashMap<String, inspect::Asked>,
     /// The inspector's `settle`s waiting: until when, and what to tell when it's settled or that time comes.
-    settling: Vec<(Instant, Box<dyn FnOnce(Value)>)>,
+    settling: Vec<(Instant, bool, Box<dyn FnOnce(Value)>)>,
     /// The inspector's taps waiting for what they press (`tap_ready`).
     tapping: Vec<inspected::Tapping>,
     /// How tall its page says its content is (`ui/notifications/size-changed`), which a frame showing it is drawn as.

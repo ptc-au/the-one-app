@@ -183,7 +183,7 @@
     // `whole` to have its frame drawn again whole, beside the one drawn on what it kept, and `moved` to have it drawn whole
     // moved by whole device pixels, saying where it draws glass.
     const inspect = (/** @type {object} */ request) => renderer.inspect(JSON.stringify({ v: 1, id: 0, ...request }))
-    Object.assign(globalThis, { inspector: { settle: (/** @type {number} */ deadline) => inspect({ op: "settle", deadline }), query: (/** @type {object} */ selector) => inspect({ op: "query", ...selector }), clock: stepped ? stepping(inspect, browser) : (/** @type {object} */ request) => inspect({ op: "clock", ...request }), whole: () => renderer.whole(), frame: (/** @type {FrameRequestCallback} */ callback) => browser.requestAnimationFrame(callback), moved: (/** @type {number} */ dx, /** @type {number} */ dy) => [...renderer.moved(dx, dy)] } })
+    Object.assign(globalThis, { inspector: { unanswered: false, settle: (/** @type {number} */ deadline) => inspect({ op: "settle", deadline, unanswered: /** @type {any} */ (globalThis).inspector.unanswered }), query: (/** @type {object} */ selector) => inspect({ op: "query", ...selector }), clock: stepped ? stepping(inspect, browser) : (/** @type {object} */ request) => inspect({ op: "clock", ...request }), whole: () => renderer.whole(), frame: (/** @type {FrameRequestCallback} */ callback) => browser.requestAnimationFrame(callback), moved: (/** @type {number} */ dx, /** @type {number} */ dy) => [...renderer.moved(dx, dy)] } })
     if (!named) client.heard((data) => {
       if (answered(data)) return
       // Its client's answer that a voice was made, and nothing to draw.
@@ -646,7 +646,7 @@ function stepping(inspect, page) {
     // fading in), as a native host's display ticks its windows: a frame at each refresh while anything moves, where a
     // step in one piece drew one frame at its end, and what began there had no time left to run.
     const settled = async () => {
-      const { pending } = await inspect({ op: "settle", deadline: 120000 })
+      const { pending } = await inspect({ op: "settle", deadline: 120000, unanswered: /** @type {any} */ (globalThis).inspector.unanswered })
       moving = pending.some((/** @type {{ kind: string }} */ one) => one.kind === "transition" || one.kind === "animation")
     }
     do {

@@ -87,7 +87,7 @@ impl Screen {
     /// frame of what moves, or the caret's blink. The window calls `fire` then. The app's timers are its JS thread's.
     pub fn due(&self) -> Option<Duration> {
         let now = Instant::now();
-        let settle = self.settling.iter().map(|(until, _)| *until).chain(self.tapping.iter().map(inspected::Tapping::deadline)).map(|until| until.saturating_duration_since(now)).min();
+        let settle = self.settling.iter().map(|(until, ..)| *until).chain(self.tapping.iter().map(inspected::Tapping::deadline)).map(|until| until.saturating_duration_since(now)).min();
         let frames = self.frames.values().filter_map(|child| child.screen.due());
         // For a test, a picture decoded is there at its time on its clock (`Pictures::due`).
         let pictures = self.pictures.due().map(|ms| Duration::from_secs_f64(ms / 1000.0));
