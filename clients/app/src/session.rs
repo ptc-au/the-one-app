@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use url::Url;
 
+use crate::settle::Settle;
 use crate::*;
 
 /// How long the same change said with no app is taken as the one already heard: each of a network's servers says it
@@ -122,24 +123,36 @@ pub(crate) async fn opens() {
 
     // A server said something changed, so every view on screen asks again (`Views::refresh`), and the window is told which open apps
     // were loaded against a version it says is gone (`stale`). Servers tell this client for as long as it runs, so a
-    // notification reaches it with its window hidden. What came while the last was asked about is taken together and
-    // asked about once, as a busy network says many things a second and asking again for each would never catch up.
+    // notification reaches it with its window hidden. A server starting on a new build says anything changed many times a
+    // second, so the first is asked about at once, and what comes after it is asked about once things are quiet (`settle`).
     let mut notifications = client.notifications();
     spawn(async move {
         // The last change said with no app, and when it was heard: every server tells its clients of a change to what's
         // installed (`OneCore.Apps.Lifecycle`), so the same comes from each of them, a few ms apart, and only the first
         // is asked about.
         let mut last: Option<(Value, Instant)> = None;
+        let since = Instant::now();
+        let mut settle = Settle::default();
+        // What was said of anything since it last asked, which it asks about when things are quiet.
+        let mut held: Vec<Value> = Vec::new();
         loop {
             let mut heard = Vec::new();
             // What the channel dropped, as the oldest are when it's full, was something that changed as well: it
             // asks everything again, which is what a change without an app says.
             let mut dropped = false;
-            match notifications.recv().await {
-                Ok(message) => heard.push(message),
-                Err(broadcast::error::RecvError::Lagged(_)) => dropped = true,
+            let first = match settle.wake() {
+                Some(at) => tokio::select! {
+                    message = notifications.recv() => Some(message),
+                    () = tokio::time::sleep_until((since + at).into()) => None,
+                },
+                None => Some(notifications.recv().await),
+            };
+            match first {
+                Some(Ok(message)) => heard.push(message),
+                Some(Err(broadcast::error::RecvError::Lagged(_))) => dropped = true,
                 // Ending anywhere else would leave the app hearing nothing more, whatever it runs until.
-                Err(broadcast::error::RecvError::Closed) => return,
+                Some(Err(broadcast::error::RecvError::Closed)) => return,
+                None => {}
             }
             loop {
                 match notifications.try_recv() {
@@ -150,6 +163,7 @@ pub(crate) async fn opens() {
             }
             let mut changes = Vec::new();
             let mut said = Vec::new();
+            let mut new = Vec::new();
             for (server, message) in heard {
                 match message["method"].as_str() {
                     Some("notifications/one/update") => {
@@ -169,7 +183,7 @@ pub(crate) async fn opens() {
                             if changed["app"].is_null() {
                                 last = Some((changed.clone(), Instant::now()));
                             }
-                            changes.push(changed);
+                            new.push(changed);
                         }
                     }
                     _ => {}
@@ -179,15 +193,31 @@ pub(crate) async fn opens() {
                 eprintln!("servers said what changed: {}", said.join(", "));
             }
             if dropped {
-                changes.push(json!({}));
+                new.push(json!({}));
             }
-            if changes.is_empty() {
-                continue;
-            }
-            for (app, began) in changes.iter().flat_map(|changed| changed["deployed"].as_object().into_iter().flatten()) {
+            // When a deploy began is kept as it's said, whenever the rest is asked about.
+            for (app, began) in new.iter().flat_map(|changed| changed["deployed"].as_object().into_iter().flatten()) {
                 if let Some(began) = began.as_u64() {
                     views.deploys.lock().expect("no view panics").insert(app.clone(), began);
                 }
+            }
+            // Anything asked about now takes what was held with it.
+            let mut ask = false;
+            for changed in new {
+                if Changed::of(&changed) != Changed::Anything {
+                    changes.push(changed);
+                } else if settle.heard(since.elapsed()) {
+                    ask = true;
+                    changes.push(changed);
+                } else if !held.contains(&changed) {
+                    held.push(changed);
+                }
+            }
+            if ask || settle.elapsed(since.elapsed()) {
+                changes.append(&mut held);
+            }
+            if changes.is_empty() {
+                continue;
             }
             let listed = views.listed(None).await;
             // An app with a menu bar extra installed, removed, or with a new one, as a computer's menu bar shows them.

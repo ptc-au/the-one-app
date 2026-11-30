@@ -53,6 +53,7 @@ mod updater;
 mod app;
 mod commands;
 mod session;
+mod settle;
 mod views;
 mod waited;
 #[cfg(mobile)]
