@@ -174,13 +174,15 @@ function NewRepo() {
       <Field label="Name" hint="Lowercase letters, digits, - and _." error={sent() && !NAME.test(name()) ? "Use lowercase letters, digits, - and _, starting with a letter or digit." : undefined}>
         <Input required autoFocus autoCapitalize="none" autoCorrect={false} spellCheck={false} value={name()} onChangeText={setName} onSubmitEditing={make} />
       </Field>
-      <Loading>
-        <Show when={groups.groups.length}>
-          <Field label="Owner">
-            <Select.Root items={whose()} value={forWhom()} onValueChange={setFor} />
-          </Field>
-        </Show>
-      </Loading>
+      <Errored heading="Can't show who it can be for">
+        <Loading fallback={<Spinner delay />}>
+          <Show when={groups.groups.length}>
+            <Field label="Owner">
+              <Select.Root items={whose()} value={forWhom()} onValueChange={setFor} />
+            </Field>
+          </Show>
+        </Loading>
+      </Errored>
       <Button onPress={make}>Create</Button>
     </Sheet>
   )
@@ -840,7 +842,7 @@ function App() {
           <Show when={open()}>
             {(repo) => (
               <Errored heading="Can't show this repo">
-                <Loading fallback={<Spinner delay />}>
+                <Loading fallback={<Screen back><Spinner delay /></Screen>}>
                   <Repo repo={repo()} />
                 </Loading>
               </Errored>
