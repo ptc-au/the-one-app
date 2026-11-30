@@ -65,8 +65,8 @@ Exactly two rules hold at runtime:
 Publishing is all a release does: as the core's release, `builds` on GitHub, which every network takes its builds
 from, which `tooling/release` has every network's edge read as it publishes (`POST /relay/released`, which carries nothing, so a network takes only the core's own release), and each reads every five minutes anyway (`core/edge/updater/core.ts`), so no release names a build. Each
 network's update takes every server to the latest build by itself (`core/edge/updater/updater.ts`): each awake server
-prepares it, then each restarts on it, one at
-a time, never the last ready one. A build published while another is under way takes its
+prepares it and restarts on it once it has, one at
+a time, never the last ready one, and one that's slow to prepare holds none that's done. A build published while another is under way takes its
 place; a server asleep or gone is caught up once it's back; one that goes back holds it, saying which and why, until
 a newer build or Update Now (the `update` tool). A server behind the network's build with none prepared, as a laptop
 that slept through releases, steps aside until it's on it (`OneCore.Servers.Aside`): it takes no calls and runs no

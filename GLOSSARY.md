@@ -89,8 +89,8 @@ An app's own words are defined in that app's `SKILL.md`.
 - **Relay**: passes traffic between a network's servers and clients when they can't reach each other directly. It
   can't read it.
 - **Network update**: how a network takes each build published to it, by itself, which its edge's updater runs, one
-  per network (`core/edge/updater/updater.ts`): every awake server prepares the build, then each restarts on it,
-  one at a time, never the last ready one. A newer build takes the place of one under way, a server that goes back holds it, and one asleep or gone is
+  per network (`core/edge/updater/updater.ts`): every awake server prepares the build and restarts on it once it
+  has, one at a time, never the last ready one. A newer build takes the place of one under way, a server that goes back holds it, and one asleep or gone is
   caught up once it's back. Its state is `network_update_status`, beside each server's `server_update_status`.
   People see it as Software Update. Avoid: rollout, release (for what servers do; a release is what's published).
 - **Scheduled job**: a tool call made by the clock.
