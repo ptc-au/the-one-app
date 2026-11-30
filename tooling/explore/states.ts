@@ -50,8 +50,8 @@ export function search<S>(machine: Machine<S>) {
   // The path to where it is: each state on it, its moves, which it's at, and the label that reached the next.
   const stack: { state: S; moves: [string, S][]; at: number }[] = [];
   const labels = () => stack.map(({ moves, at }) => moves[at - 1][0]);
-  const enter = (state: S) => {
-    seen.add(hash(key(state)));
+  const enter = (state: S, hashed = hash(key(state))) => {
+    seen.add(hashed);
     const moves = machine.moves(state);
     if (!moves.length) breaks(machine.end?.(state) ?? null, labels());
     stack.push({ state, moves, at: 0 });
@@ -66,12 +66,13 @@ export function search<S>(machine: Machine<S>) {
     }
     const [label, after] = top.moves[top.at++];
     breaks(machine.always(top.state, label, after), labels());
-    if (seen.has(hash(key(after)))) continue;
+    const hashed = hash(key(after));
+    if (seen.has(hashed)) continue;
     if (seen.size >= most) {
       short = true;
       break;
     }
-    enter(after);
+    enter(after, hashed);
   }
   return { states: seen.size, short, broken };
 }
