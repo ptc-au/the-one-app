@@ -116,6 +116,9 @@ pub struct Renderer {
     /// many times its atlas had let tiles go then (`Atlas::evictions`).
     #[cfg(feature = "fake")]
     scene: Option<(Scene, u64)>,
+    /// Its fake native windows, which each of its targets holds as a surface holds its window, target by target.
+    #[cfg(feature = "fake")]
+    held: Vec<crate::platform::fake::Held>,
 }
 
 
@@ -317,15 +320,15 @@ impl Renderer {
         self.targets.push(Target::offscreen(&context.device, extent(size)));
     }
 
-    /// Lets go of its last target, a panel's part's, once the GPU's done what it was given, before its window goes.
+    /// Lets go of its last target, a panel's part's, once the GPU's done what it was given (or hung), before its
+    /// window goes (`destroy`).
     pub fn remove(&mut self) {
         let target = self.targets.pop();
-        if !self.wait(HANG) {
-            // A surface waits for its GPU with no limit as it goes (wgpu-hal's Direct3D 12 `unconfigure`).
-            return std::mem::forget(target);
-        }
+        self.wait(HANG);
         let _calling = super::watchdog::calling("letting go of a surface");
         drop(target);
+        #[cfg(feature = "fake")]
+        self.held.truncate(self.targets.len());
     }
 
     /// Waits for the GPU to finish what it was given, `HANG` at most: past that it hung, and its context is lost
@@ -397,7 +400,15 @@ impl Renderer {
             given: Default::default(),
             #[cfg(feature = "fake")]
             scene: None,
+            #[cfg(feature = "fake")]
+            held: Vec::new(),
         }
+    }
+
+    /// Its last target holds `held`, a fake native window, till it goes, as a surface holds its window.
+    #[cfg(feature = "fake")]
+    pub(crate) fn holds(&mut self, held: crate::platform::fake::Held) {
+        self.held.push(held);
     }
 
     /// Its target `at`'s new size, in device pixels: its window's, or a panel's part's.
@@ -630,15 +641,17 @@ impl Renderer {
         }
     }
 
-    /// Lets go of it, and its surfaces once the GPU's done what it was given, before its window goes.
+    /// Lets go of it, and its surfaces once the GPU's done what it was given (or hung), before its window goes or
+    /// has new ones. A surface holds its native window till it goes: a surface made on that window meanwhile is refused
+    /// (DirectComposition takes a window for one target at a time), so one kept as its GPU hung left the window with
+    /// nothing to draw on, and the app with no windows (a Windows VM's, 30 Nov). It waits for the GPU with no limit as
+    /// it goes (wgpu-hal's Direct3D 12 `unconfigure`), so a GPU that never comes back is a call that never returns,
+    /// which the watchdog stops.
     pub fn destroy(mut self) {
         for target in &mut self.targets {
             target.reserved = None;
         }
-        if !self.wait(HANG) {
-            // Its surfaces wait for their GPU with no limit as they go (wgpu-hal's Direct3D 12 `unconfigure`).
-            return std::mem::forget(self);
-        }
+        self.wait(HANG);
         let _calling = super::watchdog::calling("letting go of a surface");
         drop(self);
     }

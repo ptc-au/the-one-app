@@ -372,6 +372,10 @@ impl Renderer {
                 crate::platform::web::soon();
             });
         }
+        // Mutant: the device lost after a frame, as a driver's reset loses it, its surfaces then kept (`surface-kept`).
+        if crate::mutants::mutant("surface-kept") && crate::mutants::planted(&self.lost) {
+            *self.lost.lock().expect("nothing panics holding it") = Some("planted".into());
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.given.push_back(super::Given { frame, at: crate::platform::now(), work: self.work.get(), passes: self.passes.get(), draws: self.draws.get() });
         self.submitted = submitting.elapsed();

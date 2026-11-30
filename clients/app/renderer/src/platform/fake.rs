@@ -126,6 +126,18 @@ pub struct NativeWindow {
     /// Whether it's presented a frame since it came on the screen: what it presented before isn't shown then, as a
     /// Mac's window ordered in and an iPhone app's as iOS first shows it don't (`presented`).
     seen: Cell<bool>,
+    /// Whether a surface holds it (`surface`).
+    held: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// A window's surface, while it's alive: a system's window takes one at a time (DirectComposition takes a window for
+/// one target), and refuses another till it goes (`NativeWindow::surface`).
+pub(crate) struct Held(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 /// A window as `Display::arrange` places it.
@@ -140,6 +152,13 @@ impl NativeWindow {
     /// It draws offscreen from the start (`super::drawn_on`).
     pub fn has_surface(&self) -> bool {
         true
+    }
+
+    /// Its surface, drawn offscreen (`super::drawn_on`): refused while another holds it, as a system's window is.
+    pub(crate) fn surface(&self) -> anyhow::Result<Held> {
+        use std::sync::atomic::Ordering;
+        anyhow::ensure!(!self.held.swap(true, Ordering::Relaxed), "its native window has a surface already, which the system holds it for");
+        Ok(Held(self.held.clone()))
     }
 
     pub fn device_size(&self) -> Size<DevicePixels> {
@@ -355,12 +374,12 @@ impl Display {
         if options.title_row && options.panel.is_none() && self.phone.get().is_none() {
             self.push(id, Input::Lights(LIGHTS));
         }
-        Ok(NativeWindow { id, size: Cell::new(Size { width: device(size.width.0), height: device(size.height.0) }), scale: self.scale, slid: Cell::new(0.0), moved: Cell::new(super::rail::Moved::STILL), shown: Cell::new(false), seen: Cell::new(false) })
+        Ok(NativeWindow { id, size: Cell::new(Size { width: device(size.width.0), height: device(size.height.0) }), scale: self.scale, slid: Cell::new(0.0), moved: Cell::new(super::rail::Moved::STILL), shown: Cell::new(false), seen: Cell::new(false), held: Default::default() })
     }
 
     /// A part of a panel's: a window of its own for each pane of the system's glass its page asks for, as on a Mac.
     pub fn open_part(&self, parent: &NativeWindow, _: usize) -> anyhow::Result<NativeWindow> {
-        Ok(NativeWindow { id: parent.id, size: Cell::new(Size { width: DevicePixels(1), height: DevicePixels(1) }), scale: self.scale, slid: Cell::new(0.0), moved: Cell::new(super::rail::Moved::STILL), shown: Cell::new(true), seen: Cell::new(true) })
+        Ok(NativeWindow { id: parent.id, size: Cell::new(Size { width: DevicePixels(1), height: DevicePixels(1) }), scale: self.scale, slid: Cell::new(0.0), moved: Cell::new(super::rail::Moved::STILL), shown: Cell::new(true), seen: Cell::new(true), held: Default::default() })
     }
 
     pub fn summon(&self, window: &NativeWindow, _: &super::Places, _: Size<Pixels>, _: Option<crate::geometry::Bounds<f32>>) {

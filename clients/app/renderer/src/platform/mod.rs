@@ -537,7 +537,10 @@ fn drawn_on(context: &Context, atlas: Arc<Atlas>, native: &NativeWindow) -> anyh
 /// reads back (`Windows::presented`).
 #[cfg(feature = "fake")]
 fn drawn_on(context: &Context, atlas: Arc<Atlas>, native: &NativeWindow) -> anyhow::Result<Renderer> {
-    Ok(Renderer::offscreen(context, atlas, native.device_size()))
+    let held = native.surface()?;
+    let mut renderer = Renderer::offscreen(context, atlas, native.device_size());
+    renderer.holds(held);
+    Ok(renderer)
 }
 
 /// `renderer` draws on `native` too, a panel's part: its surface, after those it draws on.
@@ -549,7 +552,9 @@ fn also_on(renderer: &mut Renderer, context: &Context, native: &NativeWindow) ->
 /// `renderer` draws on `native` too on the fake platform: an image offscreen.
 #[cfg(feature = "fake")]
 fn also_on(renderer: &mut Renderer, context: &Context, native: &NativeWindow) -> anyhow::Result<()> {
+    let held = native.surface()?;
     renderer.add_offscreen(context, native.device_size());
+    renderer.holds(held);
     Ok(())
 }
 

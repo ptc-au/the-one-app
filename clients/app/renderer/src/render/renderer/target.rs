@@ -129,7 +129,16 @@ impl Target {
             view_formats: vec![],
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
+        // One the system refuses (DirectComposition's target for a window that has one) is never drawn on: wgpu panics
+        // taking an image from a surface it never configured. The browser's answer is a promise, which isn't waited
+        // for: a canvas's is its own.
+        #[cfg(not(target_arch = "wasm32"))]
+        let refused = context.device.push_error_scope(wgpu::ErrorFilter::Validation);
         surface.configure(&context.device, &config);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(error) = futures_lite::future::block_on(refused.pop()) {
+            anyhow::bail!("its surface wasn't configured: {error}");
+        }
         Ok((Self::with(Output::Surface { surface, config }, (width, height)), format))
     }
 

@@ -72,6 +72,7 @@ const MUTANTS = {
   // Planted hangs (22 Nov, a Surface's Intel driver hung on our frames): the app recovers on a new device, or stops
   // saying why, never freezes, and the headless renderer fails.
   "gpu-hang": { bug: "a fence that never signals: the GPU hung on a frame, which the system never says", plays: [checks("clients/app/renderer/tests/gallery", "Buttons/Pressed")] },
+  "surface-kept": { bug: "a lost GPU's surfaces kept as the new device's are made on the same windows, which the system refuses, so they never drew again (the app on a Windows VM, with no windows, 30 Nov)", plays: [checks("clients/app/renderer/tests/gallery", "Buttons/Pressed")] },
   "present-hang": { bug: "a present that never returns: the GPU's driver hung", plays: [checks("apps/settings", "Recently Deleted, an app and its older copy")] },
   "summon-after-draw": { bug: "a panel summoned before it had drawn put on the screen only once it had, which a Mac never lets it (the PTC App's launcher opened again on its app's new version, blank, 23 Nov)", plays: [checks("apps/home-screen", "Launcher on a computer")] },
   "drag-from-here": { bug: "a drag recognised drawn where it was, the same as the frame before, so it moved a frame late (the Home Screen's tips swiped at 120 Hz, 858f3fe89)", plays: [animation("apps/home-screen", "Home, its tips")] },
