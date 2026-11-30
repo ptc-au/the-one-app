@@ -1,4 +1,5 @@
 defmodule OneCore.JSON do
+  @moduledoc pure: true
   @moduledoc """
   What JSON holds of a term: maps with string keys, atoms as strings and tuples refused, as a term is once it's been
   encoded and decoded, which is how it's passed between servers, apps and clients.

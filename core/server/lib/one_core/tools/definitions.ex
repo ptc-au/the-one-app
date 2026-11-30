@@ -1,4 +1,5 @@
 defmodule OneCore.Tools.Definitions do
+  @moduledoc pure: true
   @moduledoc """
   What each of One Core's own tools says of itself, as an app's `tools/0` does: its name, what it takes and gives,
   and whether it only reads, runs as a task or exempts the app it names (`OneCore.Tools`). It's data alone, so what

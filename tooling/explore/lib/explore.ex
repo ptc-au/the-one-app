@@ -479,9 +479,12 @@ defmodule Explore do
   # What a pure module may call: functions of plain data, less the few in those modules that reach the world.
   @data ~w(Enum Map MapSet List Keyword String String.Chars Inspect Inspect.Algebra Integer Float Tuple Access Kernel
            Range Stream Regex Base URI Bitwise JSON Enumerable Collectable List.Chars Exception Version Date Time
-           DateTime NaiveDateTime Calendar Calendar.ISO)a
+           DateTime NaiveDateTime Calendar Calendar.ISO Path Kernel.Utils)a
         |> Enum.map(&Module.concat([&1]))
         |> Kernel.++([:lists, :maps, :binary, :math, :unicode, :string, :proplists, :queue, :sets, :gb_trees, :gb_sets, :orddict, :ordsets, :crypto, :erlang] ++
+          # A regex compiled with its module (`~r`) is read back by `:re.import/1`; `:io_lib` and `:elixir_quote`
+          # format and quote.
+          [:re, :io_lib, :elixir_quote] ++
           # How `value.name()` tells a map's field from a call of a module handed in.
           [:elixir_erl_pass])
   @world %{
@@ -494,7 +497,8 @@ defmodule Explore do
     Date => [:utc_today],
     Time => [:utc_now],
     DateTime => [:utc_now, :now, :now!],
-    NaiveDateTime => [:utc_now, :local_now]
+    NaiveDateTime => [:utc_now, :local_now],
+    Path => [:absname, :expand, :wildcard, :relative_to_cwd, :safe_relative, :safe_relative_to]
   }
 
   defp impure(module, bytecode, pure) do

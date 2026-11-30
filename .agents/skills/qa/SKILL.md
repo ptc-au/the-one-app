@@ -40,43 +40,62 @@ shrunk sequence is what the commit says.
 ## Model checks
 
 Code with a `checks/` folder beside it is checked in every order its steps could run: after any change to that code,
-run its checks, and add a scenario for what your change makes possible. Sign-in's edge (`apps/sign-in/edge`, after
-`bun install` there): `bun tooling/explore/explore.ts apps/sign-in/edge/checks/qr.ts`, under a minute. Each line says
-`ok` or `BROKEN`, with the order of steps that broke a rule; it exits 1 if any did. What ran live is checked against what they ran:
-`bun apps/sign-in/edge/checks/replay.ts 24` reads a day of the sign-in edge's requests, calls from other Workers and
-cron jobs from Telemetry (each says its statements, `one.statements`) and says which requests, and which two that ran at once on a table, the checks never ran
-alike: add a scenario for each that matters. The client's poll for its code's
-answer (`core/client/src/poll.rs`): `nice -n 10 cargo test -p client --test poll -j 4`, with Stateright.
-Encryption's slots for a person's key and which servers open what's encrypted: `elixir
-apps/encryption/server/checks/keys.exs`, about 5 s, which installs the Elixir explorer as a Mix package
-(`Mix.install([{:explore, path: …"tooling/explore"}])`; another repo's check installs it from git, as `Explore`'s doc
-says) and loads only the files it runs, over the explorer's bucket (`core/server/checks/explore/bucket.ex`); where a step calls another part (another app), that part comes in as a
-function the check stands in for. The bucket's conditional writes, as a write
-sent again after it may have landed: `elixir core/server/checks/bucket.exs`, about 10 s. A database's lease and log
-(`apps/database/server/database/lease/rules.ex`, `log.ex`): `elixir apps/database/server/checks/lease.exs`, about
-75 s: two servers writing the log's next entry
-in every order, then a caller asking the server that lost the lease after the other wrote, with what it has seen
-(`_meta.session`) and without, which must break, or the check couldn't tell, then two servers opening a database whose
-lease was handed on. A sleep (`Bucket`'s backoff) is a step
-on the explorer's clock, which goes whenever the explorer chooses, so no check waits for real. Permissions'
-transfer, cut short and asked again: `elixir apps/permissions/server/checks/transfer.exs`, a few seconds, over the
-explorer's bucket and its SQLite stand-in for an app's database (`Explore.Database`). A backup made while
-Recently Deleted purges, then restored: `elixir apps/backups/server/checks/restore.exs`, about 3 minutes, with at
-most 3 switches between its two requests (`switches`). Two servers making one scheduled call at once, as one that
-took a database's lease does: `elixir apps/sign-in/server/checks/notify.exs`, about 20 s. An app's timers set, moved and taken away as a schedule's call
-removes the alarms that fired, so none is left with nothing to fire it: `elixir apps/database/server/checks/timers.exs`,
-about a minute and a half. An event's webhook deliveries, with a server stopping anywhere: `elixir core/server/checks/events.exs`,
-under a minute. A hook and a tool call passing their call to the server holding their database's lease as it stops
-and comes back, with a task the tool started beside them, on the real `OneCore.Call` and `OneCore.Hooks`: `elixir
-core/server/checks/hooks.exs`, a few seconds. Board's task claims as a clock passes a lease: `elixir apps/board/server/checks/claims.exs`, about 20 s. Which backup is the one under way at a destination, as another server, whose clock runs at any
-rate, takes it over: `elixir apps/backups/server/checks/claim.exs`, a few seconds. Whether a database's next log
-entry is surely absent, as a write of it signed lands whenever the bucket's clock takes it: `bun
-tooling/explore/explore.ts core/edge/checks/absent.ts`, a few seconds. Which server a call the edge passes on pings
-first (`core/edge/relay/route.ts`), as servers go off, to sleep or slow: `bun tooling/explore/states.ts
-core/edge/checks/route.ts`, a second. A scenario is requests that run at
-once, what the world may do (`crashes`, a server stopping between any two steps; `loses`, an ask of another service,
-a bucket write or a D1 statement, lost, its answer lost, held up past its caller's timeout and done later, or done
-twice; a `clock` request), and a rule that must hold after every order (`tooling/explore/explore.ts` says how).
+run its checks, and add a scenario for what your change makes possible. Each line says `ok` or `BROKEN`, with the
+order of steps that broke a rule, how many orders ran and how long they took; it exits 1 if any did.
+
+Every scenario lets the world do all it may (`crashes: 1`, `loses: 1`): a server stopping at any step, and an ask of
+another service (a bucket write, a D1 statement) lost, its answer lost, held up past its caller's timeout and done
+later, or done twice. Its rule says what a request that stopped, or wasn't answered, may show, as it's unsure what it
+did: never a half of what it does. Where every order is more than a few minutes, the scenario bounds how often a run
+switches between its requests (`switches`), saying how long every order would take.
+
+The checks, each with how long it took with six running at once:
+
+- Sign-in's edge (`apps/sign-in/edge`, after `bun install` there): `bun tooling/explore/explore.ts
+  apps/sign-in/edge/checks/qr.ts`, about 7 minutes. What ran live is checked against what they ran: `bun
+  apps/sign-in/edge/checks/replay.ts 24` reads a day of the sign-in edge's requests, calls from other Workers and cron
+  jobs from Telemetry (each says its statements, `one.statements`) and says which requests, and which two that ran at
+  once on a table, the checks never ran alike: add a scenario for each that matters.
+- Whether a database's next log entry is surely absent, as a write of it signed lands whenever the bucket's clock takes
+  it: `bun tooling/explore/explore.ts core/edge/checks/absent.ts` (after `bun install` in `core/edge`), about a minute and a half.
+- The client's poll for its code's answer (`core/client/src/poll.rs`): `nice -n 10 cargo test -p client --test poll -j
+  4`, with Stateright.
+- Encryption's slots for a person's key and which servers open what's encrypted: `elixir
+  apps/encryption/server/checks/keys.exs`, about 2½ minutes.
+- The bucket's conditional writes, as a write sent again after it may have landed: `elixir
+  core/server/checks/bucket.exs`, about 30 s.
+- A database's lease and log (`apps/database/server/database/lease/rules.ex`, `log.ex`): `elixir
+  apps/database/server/checks/lease.exs`, about 4 minutes: two servers writing the log's next entry in every order, then a
+  caller asking the server that lost the lease after the other wrote, with what it has seen (`_meta.session`) and
+  without, which must break, or the check couldn't tell, then two servers opening a database whose lease was handed on.
+- An app's timers set, moved and taken away as a schedule's call removes the alarms that fired, so none is left with
+  nothing to fire it: `elixir apps/database/server/checks/timers.exs`, about 5 minutes.
+- Permissions' transfer, cut short and asked again: `elixir apps/permissions/server/checks/transfer.exs`, about a minute and a half.
+- A backup made while Recently Deleted purges, then restored: `elixir apps/backups/server/checks/restore.exs`,
+  one to 2½ minutes.
+- Two servers making one scheduled call at once, as one that took a database's lease does: `elixir
+  apps/sign-in/server/checks/notify.exs`, about a minute and a half.
+- An event's webhook deliveries, with a server stopping anywhere: `elixir core/server/checks/events.exs`, about 15 s.
+- Board's task claims as a clock passes a lease: `elixir apps/board/server/checks/claims.exs`, about 2 minutes.
+- A hook and a tool call passing their call to the server holding their database's lease as it stops and comes back,
+  with a task the tool started beside them, on the real `OneCore.Call` and `OneCore.Hooks`: `elixir
+  core/server/checks/hooks.exs`, HOOKS_TIME.
+- Which backup is the one under way at a destination, as another server, whose clock runs at any rate, takes it over:
+  `elixir apps/backups/server/checks/claim.exs`, CLAIM_TIME.
+- Which server a call the edge passes on pings first (`core/edge/relay/route.ts`), as servers go off, to sleep or slow:
+  `bun tooling/explore/states.ts core/edge/checks/route.ts`, a second.
+- One Core's pure modules: `elixir core/server/checks/pure.exs`, a second.
+
+An Elixir check installs the explorer as a Mix package (`Mix.install([{:explore, path: …"tooling/explore"}])`; another
+repo's check installs it from git, as `Explore`'s doc says) and loads only the files it runs, over the explorer's
+bucket (`core/server/checks/explore/bucket.ex`) and its SQLite stand-in for an app's database (`Explore.Database`);
+where a step calls another part (another app), that part comes in as a function the check stands in for. A sleep
+(`Bucket`'s backoff) is a step that goes whenever the explorer chooses, and the time the code reads is stopped until a
+scenario moves it (`clock.jump` in TypeScript, `Explore.jump/1` in Elixir), so no check waits for real and every run
+reads the same time. A scenario is requests that run at once, what the world may do, and a rule that must hold after
+every order (`tooling/explore/explore.ts` and `Explore` say how). A run must go the same each time it's replayed: a
+random value or the time in a step's label, or one drawn with `:crypto` where `:rand` would do, makes the explorer stop,
+saying where a replay went otherwise.
 
 A module that holds an area's decisions as step functions says it's pure: `@moduledoc pure: true` in Elixir, a
 `// @pure` line atop the file in TypeScript and Rust. It does no I/O itself (no other process, shared state, file,

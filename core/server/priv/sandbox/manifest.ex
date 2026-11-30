@@ -1,4 +1,5 @@
 defmodule OneCore.App.Manifest do
+  @moduledoc pure: true
   @moduledoc """
   What an app says of itself, its manifest, and what One Core offers it: the functions an app defines
   (`OneCore.App`) with what each gives where an app defines none, the hooks it can hook into, and what an

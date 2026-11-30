@@ -1,4 +1,5 @@
 defmodule OneCore.Protocol do
+  @moduledoc pure: true
   @moduledoc """
   The protocol the parts of the platform speak to each other, numbered as MCP's `protocolVersion` is, apart from the
   builds that speak it: what crosses the wire between a client, the edge and a server, and between servers. Every
