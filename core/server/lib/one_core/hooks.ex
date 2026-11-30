@@ -60,14 +60,18 @@ defmodule OneCore.Hooks do
   @timeout 10_000
 
   @doc """
-  Runs `fun`, an app's `hook/3` at `hook`, and gives what it answered, or raises what it raised. One that hasn't
-  answered within ten seconds is stopped and has refused: it raises, saying so.
+  Runs `fun`, an app's `hook/3` at `hook` for `call`, and gives what it answered, or raises or throws what it did. One
+  that hasn't answered within ten seconds is stopped and has refused: it raises, saying so.
+
+  `fun` runs in a process of its own, which can be stopped, and is handed the call as that process's: what it throws,
+  as a call another server ran ends (`OneCore.Call.forward_to/4`), ends this one, so it's the call's own process,
+  which may pass it on (`OneCore.Call`).
   """
-  def within(app, hook, fun) do
+  def within(%OneCore.Call{app: app} = call, hook, fun) do
     task =
       Task.async(fn ->
         try do
-          {:returned, fun.()}
+          {:returned, fun.(%{call | pid: self()})}
         catch
           kind, reason -> {kind, reason, __STACKTRACE__}
         end

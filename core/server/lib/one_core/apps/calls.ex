@@ -418,7 +418,7 @@ defmodule OneCore.Apps.Calls do
            Hooks.check_result(
              kind,
              hook,
-             Hooks.within(name, hook, fn -> invoked(versions, name, {:hook, hook, about}, call) end)
+             Hooks.within(call, hook, &invoked(versions, name, {:hook, hook, about}, &1))
            )},
         else: {:ok, Hooks.check_result(kind, hook, Hooks.nothing(kind))}
     end)
@@ -443,7 +443,7 @@ defmodule OneCore.Apps.Calls do
 
         # Each is told apart from the others: what one raised is logged, and one it passed on ended there.
         Apps.held(Map.values(versions), fn ->
-          Hooks.within(name, hook, fn ->
+          Hooks.within(call, hook, fn call ->
             if observes?(call, about), do: invoked(versions, name, {:hook, hook, about}, call)
           end)
         end)

@@ -66,7 +66,9 @@ most 3 switches between its two requests (`switches`). Two servers making one sc
 took a database's lease does: `elixir apps/sign-in/server/checks/notify.exs`, about 20 s. An app's timers set, moved and taken away as a schedule's call
 removes the alarms that fired, so none is left with nothing to fire it: `elixir apps/database/server/checks/timers.exs`,
 about a minute and a half. An event's webhook deliveries, with a server stopping anywhere: `elixir core/server/checks/events.exs`,
-under a minute. Board's task claims as a clock passes a lease: `elixir apps/board/server/checks/claims.exs`, about 20 s. Which backup is the one under way at a destination, as another server, whose clock runs at any
+under a minute. A hook and a tool call passing their call to the server holding their database's lease as it stops
+and comes back, with a task the tool started beside them, on the real `OneCore.Call` and `OneCore.Hooks`: `elixir
+core/server/checks/hooks.exs`, a few seconds. Board's task claims as a clock passes a lease: `elixir apps/board/server/checks/claims.exs`, about 20 s. Which backup is the one under way at a destination, as another server, whose clock runs at any
 rate, takes it over: `elixir apps/backups/server/checks/claim.exs`, a few seconds. Whether a database's next log
 entry is surely absent, as a write of it signed lands whenever the bucket's clock takes it: `bun
 tooling/explore/explore.ts core/edge/checks/absent.ts`, a few seconds. A scenario is requests that run at
