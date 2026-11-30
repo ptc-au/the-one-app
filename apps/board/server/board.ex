@@ -2209,7 +2209,7 @@ defmodule Board do
   # Runs `fun` in a transaction and, where it gives `{:ok, ...}`, `told` in that same transaction with what it gave: the
   # events it implies are kept with it (`OneCore.Events.emit/4`), and so is the database's timer for the next lease or
   # schedule (`timed/1`), so a server that stops once it's committed loses neither. What was kept is then told
-  # (`OneCore.Events.redeliver/1`), as the timer `emit/4` sets does where this server stops first.
+  # (`OneCore.Events.deliver/1`), as the timer `emit/4` sets does where this server stops first.
   defp changed(call, fun, told \\ nil) do
     result =
       Store.transaction(call, fn db ->
@@ -2220,7 +2220,7 @@ defmodule Board do
         end
       end)
 
-    if told && elem(result, 0) == :ok, do: Events.redeliver(call)
+    if told && elem(result, 0) == :ok, do: Events.deliver(call)
     result
   end
 

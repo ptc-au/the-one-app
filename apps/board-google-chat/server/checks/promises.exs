@@ -52,7 +52,7 @@
       "An app that hooks into an event is told it from the emitting app's database, kept with the event, until its " <>
         "hook answers: at least once, so now and then twice, and in no promised order between servers; one that raised " <>
         "is told again later, while the event is kept.",
-    doc: "core/server/lib/one_core/events.ex (`OneCore.Events`, `redeliver/1`)",
+    doc: "core/server/lib/one_core/events.ex (`OneCore.Events`, `deliver/1`, `redeliver/1`)",
     rules_out: "a hook never told, where a server stops or the hook raises; not one told twice, nor out of order"
   },
   %{

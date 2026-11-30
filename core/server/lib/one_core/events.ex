@@ -18,7 +18,9 @@ defmodule OneCore.Events do
 
   Each app that hooks into an event is told it from `events_hooks`, kept by the transaction that keeps the event (a
   transactional outbox, as a webhook's delivery is below), and it goes once that app's hook answered: so a server that
-  stops, or a hook that raises, loses none. It's told at least once, so now and then twice, and in no promised order
+  stops, or a hook that raises, loses none. It's told once that transaction is done, by the app's own sender
+  (`OneCore.Events.Sender`) and not by the call that emitted it, so a hook that's slow or never answers holds up no
+  call. It's told at least once, so now and then twice, and in no promised order
   between servers: an app that hooks into one takes it once by what it's about (a message's id and revision, say). One
   whose hook raised is told again 1, 5 and 30 minutes on, and every 30 minutes after that while the event is kept, each
   time an error in Telemetry; one no longer installed, or no longer hooking into it, is let go.
@@ -32,7 +34,7 @@ defmodule OneCore.Events do
 
   Each delivery is kept in `events_outbox` by the transaction that keeps the event, with the database's timer set for
   it in that same transaction (a transactional outbox), and goes once it's answered: so a server that stops just
-  after an event, or while it sends, loses none. It's sent once that transaction is done (`redeliver/1`), and one that
+  after an event, or while it sends, loses none. It's sent once that transaction is done (`deliver/1`), and one that
   fails, or that's still there a minute on, is tried again, as Standard Webhooks' senders do, by that timer, four more
   times at most. It's delivered at least once, so now and then twice: each try of one delivery has the same
   `webhook-id`, which a receiver keeps to take it once, as Standard Webhooks says.
@@ -40,7 +42,7 @@ defmodule OneCore.Events do
   require Logger
   alias OneCore.{Apps, Call, Hooks, Server}
   alias OneCore.Apps.Calls
-  alias OneCore.Events.Webhook
+  alias OneCore.Events.{Sender, Webhook}
 
   @extension "io.modelcontextprotocol/events"
 
@@ -93,19 +95,20 @@ defmodule OneCore.Events do
   @doc """
   Says `event` happened in the app whose call is `call`, with `data` about it, for whoever that call runs for: it's
   kept from now on, and each app that hooks into it is told, and each webhook subscribed to it is sent it, once it's
-  kept (`emit/4`, `redeliver/1`). Raises where the app has no such event of its own, as `events/0` says.
+  kept (`emit/4`, `deliver/1`), and the call doesn't wait for it. Raises where the app has no such event of its own,
+  as `events/0` says.
   """
   def emit(%Call{} = call, event, data) do
     Call.app(call, "database").transaction(call, &emit(call, event, data, &1))
-    redeliver(call)
+    deliver(call)
   end
 
   @doc """
   Says `event` happened, as `emit/3` does, kept by the transaction whose database is `db` (`Database.transaction/4`'s),
   with whatever else it writes: so what a change implies is kept exactly when the change is, and a server that stops
   between them keeps neither or both. Each app that hooks into it is told, and each webhook is sent it, once that
-  transaction is done, by `redeliver/1`, which the app calls then, and which the database's timer, set in that
-  transaction, calls where its server stopped first.
+  transaction is done, by `deliver/1`, which the app calls then, and by the database's timer, set in that transaction,
+  where its server stopped first.
   """
   def emit(%Call{app: app, actor: actor, subject: subject} = call, event, data, db) do
     name = "#{app}.#{event}"
@@ -127,6 +130,13 @@ defmodule OneCore.Events do
     timed(transaction)
     :ok
   end
+
+  @doc """
+  Has what's kept for the app whose call is `call` told and sent (`redeliver/1`) by its sender
+  (`OneCore.Events.Sender`), and answers at once: the app calls this once the transaction that kept an event
+  (`emit/4`) is done, and the call it's in doesn't wait for a hook or a webhook.
+  """
+  def deliver(%Call{} = call), do: Sender.wake(call)
 
   # Keeps an event in the log, and each webhook's delivery of it in the outbox, due now, and gives where it's kept.
   defp kept(db, name, data, now) do
@@ -311,7 +321,8 @@ defmodule OneCore.Events do
 
   @doc """
   Tells each app that hooks into them the events kept for it that are due (`emit/4`), and tries each delivery that's
-  due, of the app whose call is `call`, as its database's timer has it, and sets that timer for the next. What's told
+  due, of the app whose call is `call`, and sets its database's timer for the next. The app's sender does this
+  (`deliver/1`), and so does the timer, in a call of its own, where a server stopped first. What's told
   or sent goes once it's answered; a hook that raised is told again later, and said in Telemetry; a delivery whose
   subscription has gone, or whose tries are over, is given up on.
   """

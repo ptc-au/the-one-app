@@ -92,8 +92,9 @@ The checks, each with how long it took alone on four:
   a few seconds.
 - Two servers making one scheduled call at once, as one that took a database's lease does: `elixir
   apps/sign-in/server/checks/notify.exs`, a few seconds.
-- An event's webhook deliveries and the apps hooking into it, with a server stopping anywhere and a hook raising:
-  `elixir core/server/checks/events.exs`, a few seconds.
+- An event's webhook deliveries and the apps hooking into it, with a server stopping anywhere, a hook raising and a
+  hook that's slow, which no call that emitted the event waits for: `elixir core/server/checks/events.exs`, a few
+  seconds.
 - Board's task claims as a clock passes a lease: `elixir apps/board/server/checks/claims.exs`, a few seconds.
 - A hook and a tool call passing their call to the server holding their database's lease as it stops and comes back,
   with a task the tool started beside them, on the real `OneCore.Call` and `OneCore.Hooks`: `elixir

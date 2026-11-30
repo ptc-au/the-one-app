@@ -5,13 +5,15 @@
 # stand-in for the app's database, with the database's own timers (`Database.Timers`), and with a server stopping at
 # any step, the internet losing a send or its answer, and a hook raising. After each order, every event kept was
 # received and told to each app hooking into it, or is still to be, with the database's timer set no later than a
-# minute after it's due and an alarm no later than that, so it's done again.
+# minute after it's due and an alarm no later than that, so it's done again; and no hook, nor send, was waited for by
+# the call that emitted the event, as one that's slow, or never answers, is a step that goes last (`deliver/1`, the
+# app's sender).
 root = Path.expand("../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}])
 
 # What `OneCore.Events` asks of the rest of One Core, as a network with one app that has the event answers it.
 defmodule OneCore.Call do
-  defstruct [:app, :actor, :subject]
+  defstruct [:app, :actor, :subject, :own]
   def app(_call, "database"), do: Database
 end
 
@@ -32,9 +34,15 @@ defmodule OneCore.Hooks do
         {:error, "#{app} raised"}
 
       move ->
+        held(app, data["body"])
         :ets.insert(Explore.Database, {{:told, app, data["body"]}})
         if move == :lost, do: {:error, "#{app} didn't answer within 10 seconds"}, else: :ok
     end
+  end
+
+  # An app told an event, or a send made, while the call that emitted it hadn't answered: it waited for the hook.
+  def held(who, body) do
+    if body != nil and not :ets.member(Explore.Database, {:answered, body}), do: :ets.insert(Explore.Database, {{:held, who, body}})
   end
 
   # As main told them before `observe/4`: each app in turn, from memory, what one raised raised.
@@ -53,6 +61,7 @@ defmodule OneCore.Events.Webhook do
         {:error, "the connection was lost"}
 
       move ->
+        OneCore.Hooks.held("the send to #{subscription["id"]}", JSON.decode!(body)["data"]["body"])
         :ets.insert(Explore.Database, {{:received, JSON.decode!(body)["cursor"]}, id})
         if move == :lost, do: {:error, "the answer was lost"}, else: :ok
     end
@@ -70,12 +79,15 @@ end
 
 Code.with_diagnostics([log: false], fn ->
   for file <- ~w(core/server/lib/one_core/edge/unreachable.ex core/server/lib/one_core/bucket.ex core/server/checks/explore/bucket.ex
-                 core/server/lib/one_core/json.ex apps/database/server/database/timers.ex core/server/lib/one_core/events.ex),
+                 core/server/lib/one_core/json.ex apps/database/server/database/timers.ex core/server/lib/one_core/events/sender.ex
+                 core/server/lib/one_core/events.ex),
       do: Code.require_file(file, root)
 end)
 
 {:ok, _} = Task.Supervisor.start_link(name: OneCore.Asks)
-call = struct(OneCore.Call, app: "board", actor: "users/alice", subject: "users/alice")
+{:ok, _} = Registry.start_link(keys: :unique, name: OneCore.Events.Sender.Registry)
+{:ok, _} = DynamicSupervisor.start_link(name: OneCore.Events.Sender.Supervisor)
+call = struct(OneCore.Call, app: "board", actor: "users/alice", subject: "users/alice", own: %{prefix: "users/alice/board/"})
 secret = "whsec_" <> Base.encode64(:binary.copy("k", 32))
 rows = &Explore.Database.query(nil, &1, &2)
 
@@ -141,7 +153,11 @@ lost = fn _run ->
   untold = for %{"data" => data} <- rows.("select data from events_untold", []), {_at, app} <- OneCore.Hooks.apps(), do: {app, JSON.decode!(data)["body"]}
   now = div(System.system_time(:millisecond), 1000)
 
+  held = :ets.match(Explore.Database, {{:held, :"$1", :"$2"}})
+
   cond do
+    held != [] -> "#{hd(hd(held))} was told #{List.last(hd(held))} before the call that emitted it answered: it waited for the hook"
+
     missing = Enum.find(for(body <- happened, {_at, app} <- OneCore.Hooks.apps(), do: {app, body}), &(&1 not in told and &1 not in hooks and &1 not in untold)) ->
       "#{elem(missing, 1)} was kept, and #{elem(missing, 0)}, which hooks into it, wasn't told it, nor will be"
 
@@ -155,7 +171,13 @@ lost = fn _run ->
   end
 end
 
-emit = fn _world -> OneCore.Events.emit(call, "message_posted", %{"body" => "hello"}) end
+# What a call has answered: nothing it does after is waiting for a hook or a send.
+answered = &:ets.insert(Explore.Database, {{:answered, &1}})
+
+emit = fn _world ->
+  OneCore.Events.emit(call, "message_posted", %{"body" => "hello"})
+  answered.("hello")
+end
 
 # An app keeps a change and its event in one transaction, then has what it implies told (`emit/4`).
 change = fn _world ->
@@ -164,7 +186,8 @@ change = fn _world ->
     OneCore.Events.emit(call, "message_posted", %{"body" => "kept"}, db)
   end)
 
-  OneCore.Events.redeliver(call)
+  OneCore.Events.deliver(call)
+  answered.("kept")
 end
 
 Logger.configure(level: :critical)

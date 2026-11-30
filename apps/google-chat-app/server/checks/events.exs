@@ -41,6 +41,12 @@ defmodule Database do
   def timer(db, tool, inputs, at, every \\ nil), do: Database.Timers.set(db, tool, inputs, at, every)
 end
 
+# What tells an app's events once its call answered is a process of its own (`OneCore.Events.Sender`), which
+# `core/server/checks/events.exs` checks; here it's the request itself, as the explorer's orders are the requests'.
+defmodule OneCore.Events.Sender do
+  def wake(call), do: OneCore.Events.redeliver(call)
+end
+
 Code.with_diagnostics([log: false], fn ->
   for file <- ~w(core/server/lib/one_core/edge/unreachable.ex core/server/lib/one_core/bucket.ex core/server/checks/explore/bucket.ex
                  core/server/lib/one_core/json.ex apps/database/server/database/timers.ex core/server/lib/one_core/events.ex

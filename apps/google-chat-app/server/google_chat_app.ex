@@ -413,7 +413,7 @@ defmodule GoogleChatApp do
                 for whose <- watchers, do: OneCore.Events.emit(%{call | actor: nil, subject: whose}, name, data, db)
               end)
 
-          if handled, do: OneCore.Events.redeliver(call)
+          if handled, do: OneCore.Events.deliver(call)
 
           answer(200)
       end
@@ -432,7 +432,7 @@ defmodule GoogleChatApp do
     message = if message["space"], do: message, else: Map.put(message, "space", event["space"])
     id = message["name"] || Base.encode16(:crypto.hash(:sha256, JSON.encode!(event)), case: :lower)
     if Store.unseen(call, "chat:" <> id, fn {_database, db} -> OneCore.Events.emit(call, "mentioned", Api.payload(%{"message" => message}), db) end),
-      do: OneCore.Events.redeliver(call)
+      do: OneCore.Events.deliver(call)
     answer(200)
   end
 
