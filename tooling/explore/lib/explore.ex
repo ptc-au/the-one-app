@@ -284,7 +284,7 @@ defmodule Explore do
     receive do
       {:waiting, pid, step} -> loop(%{run | waiting: [{pid, step} | run.waiting]})
       {:done, who, result} -> loop(%{run | results: Map.put(run.results, who, result)})
-      {:DOWN, _ref, :process, pid, reason} -> loop(%{run | ended: Map.put(run.ended, pid, reason)})
+      {:DOWN, _ref, :process, pid, reason} -> loop(%{run | ended: Map.put(run.ended, pid, reason)} |> owed(pid))
     after
       wait ->
         # Processes run on other schedulers, so one looked at as blocked may be sent a message by one looked at after
@@ -309,6 +309,10 @@ defmodule Explore do
   # either made a run's next steps whichever had come by then, so a replay on a busier machine chose among others.
   # Each is given with the work it's done (where it's a request's, where it waits), or it's nil where one isn't
   # blocked. A process that's asked where it waits, or what it holds, runs to answer: so only a request's is asked.
+  #
+  # A task that ended sent its caller its answer, which may not be in the caller's mailbox yet, as Erlang orders
+  # signals only between one sender and one receiver (https://www.erlang.org/doc/system/ref_man_processes.html): a
+  # caller waiting for its tasks isn't blocked till it has run since the explorer heard one ended (`owed/2`).
   defp looked(%{requests: requests, waits: waits}) do
     Enum.reduce_while(Process.list() -- [self()], %{}, fn pid, looked ->
       case Process.info(pid, [:status, :message_queue_len, :reductions]) do
@@ -318,7 +322,7 @@ defmodule Explore do
         [status: :waiting, message_queue_len: 0, reductions: done] ->
           cond do
             not ours?(pid, requests) -> if :ets.member(__MODULE__, {:asleep, pid}), do: {:halt, nil}, else: {:cont, Map.put(looked, pid, done)}
-            blocked?(at = Process.info(pid, :current_function), waits) -> {:cont, Map.put(looked, pid, at)}
+            blocked?(at = Process.info(pid, :current_function), waits) and not owed?(pid, at, done) -> {:cont, Map.put(looked, pid, at)}
             true -> {:halt, nil}
           end
 
@@ -328,7 +332,8 @@ defmodule Explore do
     end)
   end
 
-  # A request's own process, or a task it started (`Task` names its callers in `$callers`), which is asked once.
+  # A request's own process, or a task it started (`Task` names its callers in `$callers`), which is asked once, and
+  # watched till it ends (`owed/2`).
   defp ours?(pid, requests) do
     pid in requests or
       case Process.get({__MODULE__, pid}) do
@@ -336,12 +341,26 @@ defmodule Explore do
           callers = with({:dictionary, dictionary} <- Process.info(pid, :dictionary), do: Keyword.get(dictionary, :"$callers", []), else: (_ -> []))
           ours = Enum.any?(callers, &(&1 in requests))
           Process.put({__MODULE__, pid}, ours)
+          if ours, do: Process.monitor(pid) && Process.put({:caller, pid}, hd(callers))
           ours
 
         ours ->
           ours
       end
   end
+
+  # A task that ended: its caller is owed its answer till it runs again, by the work it's done when the explorer heard.
+  defp owed(run, pid) do
+    with caller when caller != nil <- Process.delete({:caller, pid}),
+         {:reductions, done} <- Process.info(caller, :reductions),
+         do: Process.put({:owed, caller}, done)
+
+    run
+  end
+
+  # Whether a request or task waiting for its tasks, not at a step, hasn't run since one of them ended.
+  defp owed?(_pid, {:current_function, {Explore, _, _}}, _done), do: false
+  defp owed?(pid, _at, done), do: Process.get({:owed, pid}) == done
 
   # Where a request or its task is blocked till the explorer lets it go: at a step, or waiting for its own tasks.
   defp blocked?({:current_function, {Explore, function, _}}, _waits) when function in [:step, :ask], do: true
