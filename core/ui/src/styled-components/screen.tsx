@@ -168,6 +168,11 @@ const LARGE = 56
  * pixels. */
 const UNDER = 16
 
+/** The bar's height and its large title's, as last laid out in this window, which are the window's more than a screen's: a
+ * screen made again (as a `Loading`'s fallback gives way to what it waited for) starts with them, so its buttons, which
+ * sit by its large title's middle, are drawn there from its first frame, not a frame later. */
+const laid: { bar?: number; large: number } = { large: LARGE }
+
 /** How wide a split's list is beside what it opens (tokens.length.columnMin, 38%, tokens.length.column), and how
  * wide it has to be for both, in CSS pixels. */
 const columnMin = 18 * 16
@@ -341,9 +346,10 @@ export function Screen(props: { heading?: JSX.Element; action?: JSX.Element; flo
   // add and its main action.
   const footed = () => !floating() && !!props.floatingActions
   const [scrolled, setScrolled] = createSignal(0)
-  const [largeHeight, setLargeHeight] = createSignal(LARGE)
-  const [barHeight, setBarHeight] = createSignal<number>()
-  // How far the buttons are from the large title's middle, which they go to from as it goes under the bar.
+  const [largeHeight, setLargeHeight] = createSignal(laid.large)
+  const [barHeight, setBarHeight] = createSignal<number | undefined>(laid.bar)
+  // How far the buttons are from the large title's middle, which they go to from as it goes under the bar. Until the
+  // window's first bar is laid out, where that is isn't known, so they aren't drawn: never where they'd move from.
   const lift = () => (inline() && barHeight() ? (largeHeight() - (barHeight()! - safeArea().top)) / 2 * (1 - under()) : 0)
   // How far its large title has gone under the bar, or what's in it has, from 0 to 1, as Compose's top app bar's
   // `collapsedFraction` is: a large title from halfway under it to all the way.
@@ -365,7 +371,7 @@ export function Screen(props: { heading?: JSX.Element; action?: JSX.Element; flo
     <Typing value={typed}>
     <View style={[look.screen, ...(replacing?.style() ?? [])]} onLayout={replacing?.onLayout}>
       <Show when={barred()}>
-      <View role="banner" style={[look.bar, !computer && look.clear, !computer && look.floating, inline() && look.through]} onLayout={computer ? undefined : (event) => setBarHeight(event.currentTarget.getBoundingClientRect().height)}>
+      <View role="banner" style={[look.bar, !computer && look.clear, !computer && look.floating, inline() && look.through]} onLayout={computer ? undefined : (event) => setBarHeight((laid.bar = event.currentTarget.getBoundingClientRect().height))}>
         <Show when={!computer}>
           <View style={[look.backdrop, look.faded(under())]} />
         </Show>
@@ -398,7 +404,7 @@ export function Screen(props: { heading?: JSX.Element; action?: JSX.Element; flo
           <Heading level={1} aria-hidden={named() ? undefined : "true"} style={[look.title, computer && look.computerTitle, titleShown() < 1 && look.faded(titleShown())]}>
             {props.heading}
           </Heading>
-          <View style={[look.action, look.taken, look.lift(lift())]} onLayout={(event) => setEndWidth(event.currentTarget.getBoundingClientRect().width)}>
+          <View style={[look.action, look.taken, look.lift(lift()), inline() && barHeight() === undefined && look.faded(0)]} onLayout={(event) => setEndWidth(event.currentTarget.getBoundingClientRect().width)}>
             <Show when={!computer && tips()}>
               {(now) => <Tips tips={now()} />}
             </Show>
@@ -427,7 +433,7 @@ export function Screen(props: { heading?: JSX.Element; action?: JSX.Element; flo
             </Show>
           </Show>
           <Show when={large}>
-            <View onLayout={(event) => setLargeHeight(event.currentTarget.getBoundingClientRect().height)}>
+            <View onLayout={(event) => setLargeHeight((laid.large = event.currentTarget.getBoundingClientRect().height))}>
               <Heading level={1} aria-hidden={named() ? "true" : undefined} style={[look.large, inline() && endWidth() > 0 && look.largeEnd(pixels(tokens.length.gutter) + endWidth() + pixels(tokens.grid[2])), under() > 0 && look.faded(Math.max(0, 1 - 2 * under()))]}>
                 {props.heading}
               </Heading>
