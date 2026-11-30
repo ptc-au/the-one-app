@@ -535,7 +535,8 @@ const installed = (market: Market, all: Owners, name: string) => {
 export default function Store() {
   return (
     <Errored heading="Can't show apps" screen={{ heading: "App Store" }}>
-      <Loading fallback={<Screen heading="App Store"><Spinner delay /></Screen>}>
+      {/* An app's page, linked to, has its own title, which it waits for, not the Marketplace's. */}
+      <Loading fallback={<Screen heading={screen().app ? undefined : "App Store"} back={!!screen().app} onBack={out}><Spinner delay /></Screen>}>
         <AppStore market={market} all={owners()} />
       </Loading>
     </Errored>
