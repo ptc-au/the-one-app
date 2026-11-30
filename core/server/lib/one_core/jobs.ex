@@ -9,8 +9,8 @@ defmodule OneCore.Jobs do
   passed with no server up is made up for by the first that's back. What's done for a person is their timer's.
 
   An app also sets a timer for someone as they do something (`Database.timer/5` in the `database` app), kept with
-  their data and said by an alarm, a key `<whose>/alarms/<installed for>/<app>/<due>`, which the database holding
-  it keeps at its next one. Each minute a server acting for the network looks at everyone's alarms, as it acts for
+  their data and said by alarms, keys `<whose>/alarms/<installed for>/<app>/<due>-<id>`, of which the database holding
+  it keeps one no later than its next (`Database.Timers`): one that's early finds nothing due, and goes. Each minute a server acting for the network looks at everyone's alarms, as it acts for
   everyone, and any other server at those of whoever it's for, and one that's due has its app make what's due, on the
   server the one rule picks (`OneCore.Apps.Calls.schedule/4`), once.
   """
@@ -87,11 +87,17 @@ defmodule OneCore.Jobs do
 
   # Has each alarm that's due, of whoever this server looks at, make what's due. Where the bucket won't list them yet,
   # as for a server whose start the presigner hasn't heard of, they're looked for again the next minute.
+  # An app with several alarms due is asked once.
   defp alarmed(now) do
-    for whose <- looked_at(),
-        key <- Bucket.list(whose <> "/alarms/"),
-        {at, name, due} = alarm(whose, key),
-        due <= now do
+    due =
+      for whose <- looked_at(),
+          key <- Bucket.list(whose <> "/alarms/"),
+          {at, name, due} = alarm(whose, key),
+          due <= now,
+          uniq: true,
+          do: {at, name, whose}
+
+    for {at, name, whose} <- due do
       Task.Supervisor.start_child(OneCore.Asks, fn -> Calls.schedule(at, name, whose) end)
     end
   rescue
@@ -112,9 +118,11 @@ defmodule OneCore.Jobs do
     Enum.uniq(everyone ++ Servers.here())
   end
 
-  # An alarm's key: whoever the app was installed for, the app's name, and when it's due, in seconds since 1970.
+  # An alarm's key: whoever the app was installed for, the app's name, and when it's due, in seconds since 1970,
+  # with the id that tells it from another alarm due then.
   defp alarm(whose, key) do
     {at, [name, due]} = Enum.split(String.split(String.replace_prefix(key, whose <> "/alarms/", ""), "/"), -2)
-    {Enum.join(at, "/"), name, String.to_integer(due)}
+    {due, _id} = Integer.parse(due)
+    {Enum.join(at, "/"), name, due}
   end
 end
