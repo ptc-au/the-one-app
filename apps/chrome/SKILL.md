@@ -38,6 +38,9 @@ cheaper still.
   Computer Use's tools act on it by pixels, for what only a picture shows: it's the page alone, not Chrome's own address bar and
   tabs. Its screen is 1280×800 until a person's view
   resizes it to fit, and a screenshot says its size.
+- `headed` is for an app whose person uses the browser themselves, as Chrome Profiles' update does: Chrome's own
+  window, with its toolbar, tabs and extensions, on a screen of its own, which its live view shows whole. Only a Linux
+  machine with Xvfb runs one, and `open` picks it. Leave it off for your own work.
 
 The first browser on a machine fetches Chrome (Google's own, if the machine has none) and Node for Playwright's MCP server,
 which takes a minute or two; after that `open` takes a few seconds. A browser nobody has called or watched for 90 seconds

@@ -228,7 +228,8 @@ defmodule Chrome do
             %{
               description: %{type: "string", description: "what it's for, in a few words"},
               url: %{type: "string", description: "the page to open"},
-              machine: %{type: "string", description: "the machine to run it on, by its name (`services` lists them); default this one, or the first that's on. A browser stays on the machine it was started on"}
+              machine: %{type: "string", description: "the machine to run it on, by its name (`services` lists them); default this one, or the first that's on. A browser stays on the machine it was started on"},
+              headed: %{type: "boolean", description: "Chrome's own window, with its toolbar, tabs and extensions, on a screen of its own, for an app whose person uses it live (`screen`'s stream shows the whole screen); only a Linux machine with Xvfb runs one, and it's picked first. Default false: headless, for agents"}
             },
             [
             "description"
@@ -658,7 +659,8 @@ defmodule Chrome do
   # A browser behind the wall: started on a machine that runs Chrome's service, from its profile folder if it has one (a
   # stopped one starts again from where it was), else from what an app hands it as it's made (`chrome.starting`).
   defp behind_wall(call, %{"session" => session} = inputs, record) do
-    server = record["server"] || machine(call, inputs["machine"])
+    headed = inputs["headed"] == true
+    server = record["server"] || machine(call, inputs["machine"], headed)
     key = wall_key(call, session)
     machine = Service.name(server)
 
@@ -679,7 +681,7 @@ defmodule Chrome do
           end
 
         Call.stage(call, "Starting Chrome on #{machine}")
-        Service.call(call, Chrome.Browser, :open, [key, nil, user_data], server)
+        Service.call(call, Chrome.Browser, :open, [key, nil, user_data, headed], server)
         record(call, session, &Map.delete(&1, "mcp"))
         if inputs["url"], do: Map.put(mcp(call, session, "browser_navigate", %{"url" => inputs["url"]}), :session, session), else: %{session: session}
       end
@@ -701,12 +703,20 @@ defmodule Chrome do
     end
   end
 
-  # The machine a new browser starts on: this server where it runs Chrome's service, else the first of those that's on.
-  defp machine(call, name) when is_binary(name), do: Service.machine!(call, Chrome.Browser, name)
+  # The machine a new browser starts on: this server where it runs Chrome's service, else the first of those that's on;
+  # a headed one only where the machine can show Chrome's window (`Chrome.Browser.headed?/1`).
+  defp machine(call, name, _headed) when is_binary(name), do: Service.machine!(call, Chrome.Browser, name)
 
-  defp machine(call, nil) do
+  defp machine(call, nil, headed) do
     servers = Service.servers(call, Chrome.Browser)
-    Enum.find(servers, &(&1 == call.server)) || Enum.find(servers, &(not is_integer(Service.seen(&1)))) || raise(Call.Refused, "No computer that runs browsers is on")
+    on = Enum.filter([call.server | servers -- [call.server]], &(&1 in servers and not is_integer(Service.seen(&1))))
+    can = if headed, do: Enum.filter(on, &Service.call(call, Chrome.Browser, :headed?, [], &1)), else: on
+
+    case can do
+      [server | _] -> server
+      [] when on == [] -> raise(Call.Refused, "No computer that runs browsers is on")
+      [] -> raise(Call.Refused, "No computer that's on can show Chrome's own window: a Linux one with Xvfb (the package xvfb) can")
+    end
   end
 
   defp wall?(record), do: is_binary(record["server"])

@@ -17,6 +17,11 @@ defmodule Chrome.Browser do
   policies, and write only its own folder, `browsers/<session>`, whose
   `profile` is its user data dir.
 
+  A browser a person uses themselves (`headed`) draws Chrome's own window, its toolbar, tabs and extensions, on a screen
+  of its own: on Linux, an X server (the machine's Xvfb) started inside the same wall, before Chrome, whose display the
+  wall's relay joins to a unix socket, which WebRTC's sender shows live and plays the person's input on. A Mac or
+  Windows PC has no screen but its person's, where a window would appear, so only a Linux machine with Xvfb runs one.
+
   Playwright's MCP server is Node's: Node itself is downloaded from nodejs.org into this service's folder, checked by its
   published SHA-256, and the MCP server installed beside it with npm, once.
   """
@@ -97,7 +102,9 @@ defmodule Chrome.Browser do
     "A Linux machine with the wall (bubblewrap and systemd, as Sandbox's service says), and either Google Chrome " <>
       "installed from Google's package or dpkg, to unpack the one this downloads from Google, and the libraries Chrome " <>
       "needs; or a Mac, with Google Chrome in Applications or pkgutil, to expand the one this downloads from Google. " <>
-      "Node and Playwright's MCP server are downloaded here the first time, which takes the network."
+      "Node and Playwright's MCP server are downloaded here the first time, which takes the network. A browser a " <>
+      "person uses themselves, Chrome's own window on a screen of its own, needs a Linux machine with Xvfb (the " <>
+      "package xvfb)."
   end
 
   # A machine runs browsers where it has the wall and a Chrome it can run: Google's package, or the tool to unpack the one
@@ -165,12 +172,30 @@ defmodule Chrome.Browser do
 
   # --- what the machine does for the app
 
+  # The screen a headed browser's Chrome draws on, and its X server's display inside the wall: its TCP port is 6000 more.
+  @screen_size {1280, 800}
+  @display 0
+
+  # Starts the X server inside the wall, then the program it's given, on its display. Xvfb says its display once it's
+  # ready (`-displayfd`), down a pipe that ends with it, so Chrome never starts before it, nor waits for one that failed.
+  # It listens on the wall's own loopback too, for the relay. Its access control is off: nothing reaches that loopback
+  # but the relay's socket, which only this machine's user can.
+  @x11 ~S"""
+  { "$0" :__DISPLAY__ -screen 0 __SIZE__x24 -listen tcp -ac -displayfd 3 3>&1 >&2 & } | read -r _
+  export DISPLAY=:__DISPLAY__
+  exec "$@"
+  """
+
+  @doc "Whether this machine can run a headed browser: Linux, with Xvfb."
+  def headed?(_service), do: platform() == :linux and System.find_executable("Xvfb") != nil
+
   @doc """
   Starts the browser `session` (or gives the one running), at `url` if it's given, with `user_data` if it's given:
-  the link and key a profile's blob is fetched with, unpacked into its user data dir. Gives where it listens.
+  the link and key a profile's blob is fetched with, unpacked into its user data dir, and `headed`, Chrome's own window
+  on a screen of its own, for a person to use. Gives where it listens.
   """
-  def open(service, session, url, user_data) do
-    case GenServer.call(service, {:open, session, url, user_data}, :infinity) do
+  def open(service, session, url, user_data, headed \\ false) do
+    case GenServer.call(service, {:open, session, url, user_data, headed}, :infinity) do
       {:ok, running} -> running
       {:error, why} -> raise why
     end
@@ -217,14 +242,15 @@ defmodule Chrome.Browser do
 
 
   @doc """
-  Streams the browser's page as WebRTC video, to the app whose SDP offer `request` has, as JSON, with the ICE servers to
-  use, WebRTC's sender for each kind of machine (`webrtc`'s `sender`) and the tab whose page it shows (`tab`, the first
-  where it says none), brought to the front as choosing it would: the sender for this machine, run here beside the
-  service, reaching Chrome by its DevTools address as Playwright's MCP server does, answers it and carries on by itself until the
-  app goes or the browser stops. Gives the SDP answer.
+  Streams the browser's screen as WebRTC video, to the app whose SDP offer `request` has, as JSON, with the ICE servers
+  to use, WebRTC's sender for each kind of machine (`webrtc`'s `sender`) and the tab whose page it shows (`tab`, the
+  first where it says none), brought to the front as choosing it would: the sender for this machine, run here beside the
+  service, answers it and carries on by itself until the app goes or the browser stops. A headed browser's is its whole
+  screen, Chrome's window and all, by its display's socket; any other's is its page, reached by its DevTools address as
+  Playwright's MCP server does. Gives the SDP answer.
   """
   def stream(service, session, request) do
-    %{cdp: cdp, folder: folder} = GenServer.call(service, {:use, session}) || raise "#{session} isn't running"
+    %{cdp: cdp, folder: folder} = b = GenServer.call(service, {:use, session}) || raise "#{session} isn't running"
     request = JSON.decode!(request)
     sender = sender(service, request["sender"])
     tab = request["tab"]
@@ -233,12 +259,18 @@ defmodule Chrome.Browser do
     if tab && Req.get!("http://127.0.0.1:#{cdp}/json/activate/#{URI.encode_www_form(tab)}", retry: false).status != 200,
       do: raise("That tab is closed")
 
-    source = %{"kind" => "cdp", "port" => cdp, "target" => tab}
+    # The X11 source reaches the display named by DISPLAY, which may be a socket's path.
+    {source, env} =
+      case b[:display] do
+        nil -> {%{"kind" => "cdp", "port" => cdp, "target" => tab}, []}
+        display -> {%{"kind" => "x11"}, [{"DISPLAY", display}]}
+      end
+
     config = Map.merge(Map.take(request, ["offer", "iceServers"]), %{"log" => Path.join(folder, "stream.log"), "watching" => Path.join(folder, "watching"), "source" => source})
     file = Path.join(folder, "stream-#{System.unique_integer([:positive])}.json")
     File.write!(file, JSON.encode!(config))
 
-    case Command.run([sender, file], 30) do
+    case Command.run([sender, file], 30, env: env) do
       %{exit: 0, stdout: answer} -> answer
       %{stderr: why} -> raise "Couldn't stream the browser's screen: #{String.trim(why)}"
     end
@@ -371,7 +403,7 @@ defmodule Chrome.Browser do
 
     why =
       try do
-        stop(start(service, "self-test", nil, nil, ready, nil), nil)
+        stop(start(service, "self-test", nil, nil, ready, nil, false), nil)
         ""
       rescue
         e -> e |> Exception.message() |> String.trim() |> String.slice(0, 400)
@@ -487,7 +519,7 @@ defmodule Chrome.Browser do
   def handle_info(_other, state), do: {:noreply, state}
 
   @impl GenServer
-  def handle_call({:open, session, url, user_data} = ask, from, state) do
+  def handle_call({:open, session, url, user_data, headed} = ask, from, state) do
     case state.ready do
       %Task{} ->
         {:noreply, %{state | waiting: [{from, ask} | state.waiting]}}
@@ -503,7 +535,7 @@ defmodule Chrome.Browser do
 
           old ->
             try do
-              b = start(self(), session, url, user_data, ready, old)
+              b = start(self(), session, url, user_data, ready, old, headed)
               {:reply, {:ok, running(b)}, %{state | browsers: Map.put(state.browsers, session, b)}}
             rescue
               e -> {:reply, {:error, Exception.message(e)}, state}
@@ -623,7 +655,8 @@ defmodule Chrome.Browser do
 
   # Starts Chrome behind the wall, its gate and its DevTools address, then the MCP server beside it: the browser's
   # whole state.
-  defp start(service, session, url, user_data, %{version: version, node: node, mcp: cli, chrome: chrome}, old) do
+  defp start(service, session, url, user_data, %{version: version, node: node, mcp: cli, chrome: chrome}, old, headed) do
+    if headed and not headed?(service), do: raise("This machine can't show Chrome's own window: only a Linux machine with Xvfb can")
     folder = folder(service, session)
     fonts = Path.join(OneCore.Service.folder(service), "fonts")
     profile = Path.join(folder, "profile")
@@ -646,14 +679,18 @@ defmodule Chrome.Browser do
     File.mkdir_p!(run)
     {:ok, gate} = Chrome.Gate.start_link(Path.join(run, "proxy.sock"), session)
     {major, agent} = agent(version)
-    gpu? = platform() == :linux and File.dir?("/dev/dri")
+    # Xvfb has no GPU to give a headed Chrome, which draws its window by itself.
+    gpu? = platform() == :linux and File.dir?("/dev/dri") and not headed
+    {width, height} = @screen_size
     # Ports of the browser's own: the wall's loopback is its own on Linux, but a Mac has one for all that runs on it.
     {cdp_port, proxy_port} = {free_port(), free_port()}
 
     flags =
-      ["--headless=new", "--user-data-dir=#{profile}", "--remote-debugging-port=#{cdp_port}", "--proxy-server=http://127.0.0.1:#{proxy_port}"] ++
-        ["--proxy-bypass-list=<-loopback>", "--no-first-run", "--no-default-browser-check", "--window-size=1280,800"] ++
-        ["--user-agent=#{agent}", "--disable-blink-features=AutomationControlled"] ++
+      if(headed, do: ["--window-position=0,0"], else: ["--headless=new"]) ++
+        ["--user-data-dir=#{profile}", "--remote-debugging-port=#{cdp_port}", "--proxy-server=http://127.0.0.1:#{proxy_port}"] ++
+        ["--proxy-bypass-list=<-loopback>", "--no-first-run", "--no-default-browser-check", "--window-size=#{width},#{height}"] ++
+        # What a headless Chrome says of itself that a person's doesn't; a headed one says what a person's does already.
+        if(headed, do: [], else: ["--user-agent=#{agent}", "--disable-blink-features=AutomationControlled"]) ++
         @quiet_flags ++
         if(gpu?, do: ~w(--use-angle=vulkan --enable-features=Vulkan --ignore-gpu-blocklist), else: []) ++
         platform_flags(platform()) ++
@@ -662,10 +699,11 @@ defmodule Chrome.Browser do
     wall =
       OneCore.Apps.run(["network"], "sandbox", fn _at, versions ->
         sandbox = versions["sandbox"].app
-        arguments = ["--serve", "#{run}/cdp.sock=#{cdp_port}", "--forward", "#{proxy_port}=#{run}/proxy.sock"] ++ preload(platform(), sandbox) ++ ["--", chrome | flags]
+        serve = ["--serve", "#{run}/cdp.sock=#{cdp_port}"] ++ if(headed, do: ["--serve", "#{run}/x11.sock=#{6000 + @display}"], else: [])
+        arguments = serve ++ ["--forward", "#{proxy_port}=#{run}/proxy.sock"] ++ preload(platform(), sandbox) ++ ["--" | x11(headed, chrome)] ++ flags
 
         sandbox.start(sandbox.relay(), arguments, %{
-          read: Enum.filter([program(chrome), sandbox.relay(), "/etc/opt/chrome/policies", fonts] ++ preloaded(platform(), sandbox) ++ font_reads(platform()) ++ gpu_reads(gpu?), &(&1 && File.exists?(&1))),
+          read: Enum.filter([program(chrome), sandbox.relay(), "/etc/opt/chrome/policies", fonts] ++ preloaded(platform(), sandbox) ++ font_reads(platform()) ++ gpu_reads(gpu?) ++ x11_reads(headed), &(&1 && File.exists?(&1))),
           write: [run, profile, home],
           ports: [cdp_port, proxy_port],
           devices: if(gpu?, do: Enum.filter(["/dev/dri", "/dev/nvidia0", "/dev/nvidiactl", "/dev/nvidia-uvm"], &File.exists?/1), else: []),
@@ -688,8 +726,22 @@ defmodule Chrome.Browser do
     File.mkdir_p!(output)
     {mcp_port, mcp} = mcp(node, cli, cdp, output, home)
     OneCore.Service.touch(service, session)
-    %{wall: wall, run: run, gate: gate, bridge: bridge, cdp: cdp, mcp: mcp, mcp_port: mcp_port, folder: folder, said: said, version: major, waiters: [], frozen: false}
+    display = if headed, do: Path.join(run, "x11.sock")
+    %{wall: wall, run: run, gate: gate, bridge: bridge, cdp: cdp, mcp: mcp, mcp_port: mcp_port, folder: folder, said: said, version: major, waiters: [], frozen: false, display: display}
   end
+
+  # What the wall runs: Chrome, or for a headed browser the X server first and Chrome on its display (`@x11`).
+  defp x11(false, chrome), do: [chrome]
+
+  defp x11(true, chrome) do
+    {width, height} = @screen_size
+    script = @x11 |> String.replace("__DISPLAY__", to_string(@display)) |> String.replace("__SIZE__", "#{width}x#{height}")
+    ["/bin/sh", "-c", script, System.find_executable("Xvfb"), chrome]
+  end
+
+  # What the X server reads: itself, the shell it runs the keymap compiler with, that compiler and its keymaps.
+  defp x11_reads(true), do: ["/bin/sh", System.find_executable("Xvfb"), System.find_executable("xkbcomp"), "/usr/share/X11/xkb"]
+  defp x11_reads(false), do: []
 
   # Windows' preload for Chrome's crash handler (`Sandbox.hook/0`): the relay loads it into Chrome before it runs.
   defp preload(:windows, sandbox), do: ["--preload", sandbox.hook()]
@@ -1167,7 +1219,7 @@ defmodule Chrome.Browser do
   # that are running carry on.
   @impl GenServer
   def code_change(_old, state, _extra) do
-    state = %{state | browsers: Map.new(state.browsers, fn {session, b} -> {session, Map.put_new(b, :frozen, false)} end)}
+    state = %{state | browsers: Map.new(state.browsers, fn {session, b} -> {session, b |> Map.put_new(:frozen, false) |> Map.put_new(:display, nil)} end)}
     {:ok, if(match?(%Task{}, state.ready), do: state, else: prepare(state))}
   end
 
