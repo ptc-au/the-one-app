@@ -56,28 +56,49 @@ export function Summary(props: Props) {
   return <>{line()}</>
 }
 
-/// The profile's browser, open for its person, in the state its update is in: its steps while it starts, then the
-/// browser as it is, with its own address bar and tabs, then Save.
-function Updating(props: { profile: Profile; subject?: string }) {
-  const p = () => props.profile
-  const u = () => p().updating!
-  const subject = { subject: props.subject }
+/** Saving or discarding an update, which its screen's bar and its own buttons both do. */
+type Finish = { busy: () => "save" | "discard" | undefined; finish: (tool: "save" | "discard") => Promise<void> }
+
+/// Saves or discards the profile's update, saying which is under way.
+function useFinish(profile: () => string, subject?: string): Finish {
   const [busy, setBusy] = createSignal<"save" | "discard">()
   const finish = async (tool: "save" | "discard") => {
     setBusy(tool)
-    await call(`chrome-profiles_${tool}`, { profile: p().profile }, subject)
-      .then(() => toast(tool === "save" ? `Saved ${p().profile}` : `Closed ${p().profile} without saving`))
+    await call(`chrome-profiles_${tool}`, { profile: profile() }, { subject })
+      .then(() => toast(tool === "save" ? `Saved ${profile()}` : `Closed ${profile()} without saving`))
       // A save that fails says so on the update itself, with Try Again.
       .catch(tool === "save" ? () => {} : toast)
     setBusy()
   }
+  return { busy, finish }
+}
+
+/// Save, in the screen's bar while its browser is open, so it's always in reach, as a sheet's Done is.
+function Save(props: { profile: Profile; finish: Finish }) {
+  const u = () => props.profile.updating!
+  return (
+    <Show when={u().state !== "failed" && !u().why}>
+      <Button loading={props.finish.busy() === "save" || u().state === "saving"} disabled={u().state !== "ready" || !!props.finish.busy()} onPress={() => props.finish.finish("save")}>
+        Save
+      </Button>
+    </Show>
+  )
+}
+
+/// The profile's browser, open for its person, in the state its update is in: its steps while it starts, then the
+/// browser as it is, with its tabs and address bar, which they save from the screen's bar.
+function Updating(props: { profile: Profile; subject?: string; finish: Finish }) {
+  const p = () => props.profile
+  const u = () => p().updating!
+  const subject = { subject: props.subject }
+  const { busy, finish } = props.finish
   const again = () => call("chrome-profiles_update", { profile: p().profile }, subject).catch(toast)
   const session = u().session
   // One function for as long as it's ready, so the list asked again doesn't connect to it again.
   const screen = (inputs: { action: string }) => call("chrome_screen", { session, ...inputs }, subject)
   return (
     <Section heading="Updating">
-      <LiveScreen label="The browser" screen={u().state === "ready" ? screen : undefined}>
+      <LiveScreen label="The browser" browser screen={u().state === "ready" ? screen : undefined}>
         <Show when={u().state === "failed"}>
           <Problem heading="Couldn't start the browser" text={u().why} action={<Button onPress={again}>Try Again</Button>} />
         </Show>
@@ -103,11 +124,6 @@ function Updating(props: { profile: Profile; subject?: string }) {
         <Text style={look.note}>Use it as you would Chrome: sign in to any sites you like. It's saved by itself at {time(u().until)}.</Text>
       </Show>
       <View style={look.buttons}>
-        <Show when={u().state !== "failed" && !u().why}>
-          <Button loading={busy() === "save" || u().state === "saving"} disabled={u().state !== "ready" || !!busy()} onPress={() => finish("save")}>
-            Save
-          </Button>
-        </Show>
         <Button variant="outline" loading={busy() === "discard" || u().state === "discarding"} disabled={!["ready", "failed"].includes(u().state) || !!busy()} onPress={() => finish("discard")}>
           Discard
         </Button>
@@ -160,17 +176,18 @@ function Rename(props: Props) {
 /// The profile: updating it.
 export default function ChromeProfile(props: Props) {
   const profile = useProfile(props)
+  const finish = useFinish(() => props.item, props.subject)
   const remove = async () => {
     const yes = await confirm({ heading: `Delete ${props.item}?`, text: "It's in Recently Deleted for 30 days, then gone, with everything signed in on it.", action: "Delete", destructive: true })
     if (yes) await call("chrome-profiles_remove", { profile: props.item }, { subject: props.subject }).then(() => props.close?.()).catch(toast)
   }
   return (
-    <Screen heading={props.item} back>
+    <Screen heading={props.item} back action={<Show when={profile()?.updating?.session ? profile() : undefined}>{(p) => <Save profile={p()} finish={finish} />}</Show>}>
       <Show when={profile()}>
         {(p) => (
           <>
             <Show when={p().updating?.session} keyed fallback={<Update profile={p().profile} subject={props.subject} />}>
-              <Updating profile={p()} subject={props.subject} />
+              <Updating profile={p()} subject={props.subject} finish={finish} />
             </Show>
             <List>
               <Row heading="Rename…" onPress={() => props.sheeted?.("rename")} />
