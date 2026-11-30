@@ -2,10 +2,16 @@
 //! (clients/web/renderer/voice.js). WebRTC is str0m's and Opus's (opus-rs, libopus's own code ported to Rust), so the
 //! two ends are one stack on every kind of device, with no browser, no libwebrtc and no C to build; the microphone and
 //! the speakers are cpal's, as each system has them; and what the speakers play is taken out of what the microphone
-//! hears by aec3, the echo canceller Chrome's audio processing has. Each connection is a thread of its own: it reaches
-//! the screen only through a TURN server's relay, over TCP, as `video` does (`turn`), offers one Opus track to send and
-//! receive, takes the screen's answer or an SFU's offer, and encodes the microphone into the one and mixes the tracks
-//! it receives into the speakers. What it says the page hears as events (`offer`, `answer`, `state`, `speaking`).
+//! hears by aec3, the echo canceller Chrome's audio processing has. Each voice is a thread of its own, from when it's
+//! made: it lists its devices and opens the ones its page picked as they come and go (`devices`), and holds its call,
+//! which reaches the screen only through a TURN server's relay, over TCP, as `video` does (`turn`), offers one Opus
+//! track to send and receive, takes the screen's answer or an SFU's offer, and encodes the microphone into the one and
+//! mixes the tracks it receives into the speakers. What it says the page hears as events (`offer`, `answer`, `state`,
+//! `speaking`, `devices`).
+
+pub mod devices;
+#[cfg(target_os = "windows")]
+mod endpoints;
 
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
@@ -28,6 +34,7 @@ use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event as RtcEvent, IceConnectionState, Input as RtcInput, Output, Rtc};
 
 use crate::turn::{Ice, Turn, candidates, readable};
+use devices::{DEFAULT, Devices, Event, System, WAYS, Way};
 
 /// The rate every codec here is at, and how many samples a frame of 10 ms takes: aec3's and Opus's both.
 const RATE: usize = 48_000;
@@ -40,7 +47,7 @@ const QUIET: f32 = 0.008;
 /// Whether this build has audio devices at all: the headless renderer has none (`--features fake`).
 const DEVICES: bool = !cfg!(feature = "fake");
 
-/// What reaches a connection's thread: what its page did, or what its microphone heard.
+/// What reaches a voice's thread: what its page did, what its system or its streams said, or what its microphone heard.
 enum Command {
     /// The TURN server sent something, which the connection takes.
     Wake,
@@ -48,32 +55,35 @@ enum Command {
     Offer(String),
     /// The microphone's, mono at its device's rate.
     Mic(Vec<f32>),
-    /// Switch to another audio input device (or system default when `None`).
-    Input(Option<String>),
-    /// Switch to another audio output device (or system default when `None`).
-    Output(Option<String>),
+    /// A new call with these ICE servers, the last one ended; none (null) ends it.
+    Call(Value),
+    /// The device its page picked for a way: a device's id, a role's, or nothing ("").
+    Pick(Way, String),
+    /// Windows says its devices changed.
+    #[cfg(target_os = "windows")]
+    Devices,
+    /// A device's stream stopped, and why.
+    Stopped(Way, String, String),
     /// How loud the speakers play it, from 0 to 1.
     Volume(f32),
     Close,
 }
 
-/// What a connection has for its page: what it's to hear, and whether its microphone is off.
+/// What a voice has for its page: what it's to hear, and whether its microphone is off.
 #[derive(Default)]
 struct Shared {
     told: Vec<(&'static str, Value)>,
     muted: bool,
 }
 
-/// A `voice` node: its connection, the last made, and whether its page has had it.
+/// A `voice` node: its thread, which lists its devices from when it's made and holds its calls, and what its page set.
 pub(crate) struct Voice {
-    commands: Option<Sender<Command>>,
+    commands: Sender<Command>,
     shared: Arc<Mutex<Shared>>,
-    /// Its microphone is off, as its page last said.
-    muted: bool,
-    /// Chosen audio input and output device names (system default when `None`).
-    input: Option<String>,
-    output: Option<String>,
-    /// How loud its speakers play it, from 0 to 1, as `HTMLMediaElement.volume`.
+    /// The devices picked, as its page last said, and how loud its speakers play it, from 0 to 1, as
+    /// `HTMLMediaElement.volume`.
+    input: String,
+    output: String,
     volume: f32,
     /// An SFU's offer its page set, which its connection may not have been made for yet.
     offer: Option<String>,
@@ -81,69 +91,30 @@ pub(crate) struct Voice {
     pub shown: bool,
 }
 
-impl Default for Voice {
-    fn default() -> Self {
-        Self {
-            commands: None,
-            shared: Arc::default(),
-            muted: false,
-            input: None,
-            output: None,
-            volume: 1.0,
-            offer: None,
-            shown: false,
-        }
-    }
-}
-
 impl Drop for Voice {
     fn drop(&mut self) {
-        self.close();
+        let _ = self.commands.send(Command::Close);
     }
 }
 
 impl Voice {
-    /// A new connection with `ice`, the last one closed; `wake` wakes its window as it has something for it. No `ice`
-    /// is none.
-    pub fn connect(&mut self, ice: &Value, wake: Option<Arc<dyn Fn() + Send + Sync>>) {
-        self.close();
-        if ice.is_null() {
-            return;
-        }
+    /// A voice's thread, which tells its page the devices there are before it has a call to use them in; `wake` wakes
+    /// its window as it has something for it.
+    pub fn new(wake: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
         let (commands, received) = mpsc::channel();
         let shared = Arc::new(Mutex::new(Shared::default()));
-        self.shared = shared.clone();
-        self.commands = Some(commands.clone());
-        let muted = self.muted;
-        let input = self.input.clone();
-        let output = self.output.clone();
-        let volume = self.volume;
-        let offer = self.offer.clone();
-        let ice = ice.clone();
-        let _ = std::thread::Builder::new().name("voice".into()).spawn(move || {
-            let out = Out { shared, wake };
-            // What its page said before it was connected, which it hadn't a connection to say to.
-            if let Some(sdp) = offer {
-                let _ = commands.send(Command::Offer(sdp));
-            }
-            match connection(ice, muted, volume, input, output, &commands, &received, &out) {
-                Ok(why) => eprintln!("A voice's connection ended: {why}"),
-                Err(why) => eprintln!("A voice's connection failed: {why:#}"),
-            }
-            out.tell("state", json!({"state": "lost"}));
-        });
+        let out = Out { shared: shared.clone(), wake };
+        let sender = commands.clone();
+        let _ = std::thread::Builder::new().name("voice".into()).spawn(move || run(sender, received, out));
+        Self { commands, shared, input: String::new(), output: String::new(), volume: 1.0, offer: None, shown: false }
     }
 
-    /// Tells its page the audio devices there are, before it has a call to use them in.
-    pub fn announce(&mut self, wake: Option<Arc<dyn Fn() + Send + Sync>>) {
-        if DEVICES {
-            Out { shared: self.shared.clone(), wake }.tell("devices", list_devices());
-        }
-    }
-
-    fn close(&mut self) {
-        if let Some(commands) = self.commands.take() {
-            let _ = commands.send(Command::Close);
+    /// A new call with `ice`, the last one ended. No `ice` is none.
+    pub fn connect(&mut self, ice: &Value) {
+        self.send(Command::Call(ice.clone()));
+        // What its page said before it was connected, which it hadn't a connection to say to.
+        if let Some(sdp) = self.offer.clone().filter(|_| !ice.is_null()) {
+            self.send(Command::Offer(sdp));
         }
     }
 
@@ -164,7 +135,6 @@ impl Voice {
 
     /// Its microphone, on or off.
     pub fn mute(&mut self, muted: bool) {
-        self.muted = muted;
         lock(&self.shared).muted = muted;
     }
 
@@ -178,30 +148,22 @@ impl Voice {
         self.send(Command::Volume(volume));
     }
 
-    /// Its audio input device by name (`None` for the system default).
-    pub fn input(&mut self, name: Option<&str>) {
-        let next = name.map(str::to_owned);
-        if self.input == next {
+    /// The device its page picked for a way (`devices`): a device's id, "default" or "communications" for that role's,
+    /// or nothing ("").
+    pub fn pick(&mut self, way: Way, picked: &str) {
+        let now = match way {
+            Way::Input => &mut self.input,
+            Way::Output => &mut self.output,
+        };
+        if now == picked {
             return;
         }
-        self.input = next.clone();
-        self.send(Command::Input(next));
-    }
-
-    /// Its audio output device by name (`None` for the system default).
-    pub fn output(&mut self, name: Option<&str>) {
-        let next = name.map(str::to_owned);
-        if self.output == next {
-            return;
-        }
-        self.output = next.clone();
-        self.send(Command::Output(next));
+        *now = picked.to_owned();
+        self.send(Command::Pick(way, picked.to_owned()));
     }
 
     fn send(&self, command: Command) {
-        if let Some(commands) = &self.commands {
-            let _ = commands.send(command);
-        }
+        let _ = self.commands.send(command);
     }
 
     /// What its page is to hear since it was last asked.
@@ -214,7 +176,7 @@ fn lock<T>(shared: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// What a connection's thread gives its page, which is woken to take it.
+/// What a voice's thread gives its page, which is woken to take it.
 struct Out {
     shared: Arc<Mutex<Shared>>,
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -230,49 +192,231 @@ impl Out {
     }
 }
 
-/// One connection, from its offer until it's closed or lost: gives why it ended.
-fn connection(
-    ice: Value,
-    muted: bool,
+/// A voice's thread, until its node is dropped: its devices, as the system has them and its page picks them
+/// (`devices`), and its call, from its offer until it's ended or lost, which uses them.
+fn run(commands: Sender<Command>, received: Receiver<Command>, out: Out) {
+    let mut voice = Thread { system: Reader::new(&commands), devices: Devices::default(), call: None, volume: 1.0, commands, out };
+    for way in WAYS {
+        voice.read(way);
+    }
+    loop {
+        let wait = voice.call.as_mut().map(|call| call.turn(&voice.out));
+        let command = match wait {
+            None => received.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some(Err(why)) => {
+                voice.lost(why);
+                continue;
+            }
+            Some(Ok(wait)) if wait.is_zero() => received.try_recv().map_err(|_| RecvTimeoutError::Timeout),
+            Some(Ok(wait)) => received.recv_timeout(wait),
+        };
+        let done = match command {
+            Ok(Command::Call(ice)) => {
+                voice.end();
+                if !ice.is_null() {
+                    voice.start(ice);
+                }
+                Ok(())
+            }
+            Ok(Command::Pick(way, picked)) => {
+                voice.device(Event::Pick(way, picked));
+                Ok(())
+            }
+            #[cfg(target_os = "windows")]
+            Ok(Command::Devices) => {
+                for way in WAYS {
+                    voice.read(way);
+                }
+                Ok(())
+            }
+            Ok(Command::Stopped(way, id, why)) => {
+                voice.read(way);
+                voice.device(Event::Stopped(way, id, why));
+                Ok(())
+            }
+            Ok(Command::Volume(volume)) => {
+                voice.volume = volume;
+                if let Some(call) = &mut voice.call {
+                    call.audio.volume = volume;
+                }
+                Ok(())
+            }
+            // What the TURN server sent, which the next turn takes.
+            Ok(Command::Wake) => Ok(()),
+            Ok(Command::Close) | Err(RecvTimeoutError::Disconnected) => return,
+            Ok(command) => match &mut voice.call {
+                Some(call) => call.command(command, &voice.out),
+                None => Ok(()),
+            },
+            Err(RecvTimeoutError::Timeout) => match &mut voice.call {
+                Some(call) => call.timeout(),
+                None => Ok(()),
+            },
+        };
+        if let Err(why) = done {
+            voice.lost(why);
+        }
+    }
+}
+
+/// A voice's thread's own: its devices and its call.
+struct Thread {
+    system: Reader,
+    devices: Devices,
+    call: Option<Session>,
     volume: f32,
-    input: Option<String>,
-    output: Option<String>,
-    commands: &Sender<Command>,
-    received: &Receiver<Command>,
-    out: &Out,
-) -> anyhow::Result<String> {
-    lock(&out.shared).muted = muted;
-    let ice: Ice = serde_json::from_value(ice).context("its ICE servers")?;
-    let wake = {
-        let commands = commands.clone();
-        Arc::new(move || {
-            let _ = commands.send(Command::Wake);
+    commands: Sender<Command>,
+    out: Out,
+}
+
+impl Thread {
+    /// A call with `ice`, which opens the devices its page picked; one that doesn't connect is lost.
+    fn start(&mut self, ice: Value) {
+        match Session::connect(ice, self.volume, &self.commands, &self.out) {
+            Ok(call) => {
+                self.call = Some(call);
+                for way in WAYS {
+                    self.read(way);
+                }
+                self.device(Event::Call(true));
+            }
+            Err(why) => self.lost(why),
+        }
+    }
+
+    /// Ends its call, as its page asked.
+    fn end(&mut self) {
+        if self.call.take().is_some() {
+            self.device(Event::Call(false));
+        }
+    }
+
+    /// Its call ended by itself (the screen went, its TURN server closed, or it failed), which its page hears.
+    fn lost(&mut self, why: anyhow::Error) {
+        eprintln!("A voice's connection ended: {why:#}");
+        self.end();
+        self.out.tell("state", json!({"state": "lost"}));
+    }
+
+    /// What the system has for a way now.
+    fn read(&mut self, way: Way) {
+        let system = self.system.read(way);
+        self.device(Event::Read(way, system));
+    }
+
+    /// Steps its devices' choice (`devices`): it opens and closes its call's devices, and tells its page what changed.
+    fn device(&mut self, event: Event) {
+        if !DEVICES {
+            return;
+        }
+        let (call, commands) = (&mut self.call, &self.commands);
+        let act = |way: Way, id: Option<&str>| match (call.as_mut(), id) {
+            (Some(call), Some(id)) => call.audio.open(commands, way, id),
+            (Some(call), None) => {
+                call.audio.close(way);
+                Ok(())
+            }
+            (None, _) => Ok(()),
+        };
+        if let Some(told) = self.devices.apply(event, act) {
+            self.out.tell("devices", told.json());
+        }
+    }
+}
+
+/// What the system says it has: Windows' endpoints, as Chrome reads them (`endpoints`), which say as they change; or
+/// cpal's, read again as a call starts and as a stream stops.
+struct Reader {
+    #[cfg(target_os = "windows")]
+    endpoints: Option<endpoints::Endpoints>,
+}
+
+impl Reader {
+    fn new(commands: &Sender<Command>) -> Self {
+        #[cfg(target_os = "windows")]
+        {
+            let commands = commands.clone();
+            let changed = Arc::new(move || {
+                let _ = commands.send(Command::Devices);
+            });
+            let endpoints = endpoints::Endpoints::new(changed)
+                .inspect_err(|why| eprintln!("A voice can't read Windows' audio devices: {why:#}"))
+                .ok();
+            Self { endpoints }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = commands;
+            Self {}
+        }
+    }
+
+    fn read(&self, way: Way) -> System {
+        if !DEVICES {
+            return System::default();
+        }
+        #[cfg(target_os = "windows")]
+        return self.endpoints.as_ref().map(|endpoints| endpoints.read(way)).unwrap_or_default();
+        #[cfg(not(target_os = "windows"))]
+        {
+            let host = cpal::default_host();
+            let (devices, default) = match way {
+                Way::Input => (host.input_devices().map(|all| all.collect::<Vec<_>>()), host.default_input_device()),
+                Way::Output => (host.output_devices().map(|all| all.collect::<Vec<_>>()), host.default_output_device()),
+            };
+            let mut seen = std::collections::HashSet::new();
+            let devices = devices
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|device| {
+                    let id = device.id().ok()?.to_string();
+                    let label = device.description().ok()?.name().to_owned();
+                    (!id.is_empty() && !label.is_empty() && seen.insert(id.clone())).then_some(devices::Device { id, label })
+                })
+                .collect();
+            let default = default.map(|device| devices::Device {
+                id: DEFAULT.into(),
+                label: device.description().map(|d| d.name().to_owned()).unwrap_or_default(),
+            });
+            System { devices, default, communications: None }
+        }
+    }
+}
+
+impl Session {
+    /// A connection with `ice`, offering one Opus track, with what it plays and hears; its devices are opened as its
+    /// thread's choice says (`Thread::device`).
+    fn connect(ice: Value, volume: f32, commands: &Sender<Command>, out: &Out) -> anyhow::Result<Self> {
+        let ice: Ice = serde_json::from_value(ice).context("its ICE servers")?;
+        let wake = {
+            let commands = commands.clone();
+            Arc::new(move || {
+                let _ = commands.send(Command::Wake);
+            })
+        };
+        let mut turn = Turn::connect(&ice, wake)?;
+        let relay = turn.allocate()?;
+
+        let mut rtc = Rtc::builder().clear_codecs().enable_opus(true, false).build(Instant::now());
+        rtc.add_local_candidate(Candidate::relayed(relay, turn.local(), "udp")?);
+        let mut change = rtc.sdp_api();
+        let mid = change.add_media(MediaKind::Audio, Direction::SendRecv, None, None, None);
+        let (offer, pending) = change.apply().ok_or_else(|| anyhow!("there was nothing to offer"))?;
+        out.tell("offer", json!({"sdp": offer.to_sdp_string()}));
+        out.tell("state", json!({"state": "connecting"}));
+
+        Ok(Session {
+            rtc,
+            turn,
+            relay,
+            mid,
+            pending: Some(pending),
+            pt: None,
+            sent: 0,
+            speaking: false,
+            audio: Audio::new(volume)?,
         })
-    };
-    let mut turn = Turn::connect(&ice, wake)?;
-    let relay = turn.allocate()?;
-
-    let mut rtc = Rtc::builder().clear_codecs().enable_opus(true, false).build(Instant::now());
-    rtc.add_local_candidate(Candidate::relayed(relay, turn.local(), "udp")?);
-    let mut change = rtc.sdp_api();
-    let mid = change.add_media(MediaKind::Audio, Direction::SendRecv, None, None, None);
-    let (offer, pending) = change.apply().ok_or_else(|| anyhow!("there was nothing to offer"))?;
-    out.tell("offer", json!({"sdp": offer.to_sdp_string()}));
-    out.tell("state", json!({"state": "connecting"}));
-
-    let mut session = Session {
-        rtc,
-        turn,
-        relay,
-        mid,
-        pending: Some(pending),
-        ended: None,
-        pt: None,
-        sent: 0,
-        speaking: false,
-        audio: Audio::open(commands, volume, input.as_deref(), output.as_deref(), out)?,
-    };
-    session.run(commands, received, out)
+    }
 }
 
 struct Session {
@@ -282,7 +426,6 @@ struct Session {
     /// Where it sends its microphone's track, as the last answer or offer said.
     mid: Mid,
     pending: Option<SdpPendingOffer>,
-    ended: Option<String>,
     /// The payload type its Opus is sent as, once negotiated.
     pt: Option<Pt>,
     /// How many samples it has sent, which is their RTP time.
@@ -293,65 +436,48 @@ struct Session {
 }
 
 impl Session {
-    fn run(&mut self, commands: &Sender<Command>, received: &Receiver<Command>, out: &Out) -> anyhow::Result<String> {
-        loop {
-            if let Some(why) = self.ended.take() {
-                return Ok(why);
-            }
-            self.pump_turn(out)?;
-            let at = self.drain(out)?;
-            self.turn.events();
-            let wait = at.saturating_duration_since(Instant::now()).min(self.turn.wait());
-            let command = if wait.is_zero() {
-                received.try_recv().map_err(|_| RecvTimeoutError::Timeout)
-            } else {
-                received.recv_timeout(wait)
-            };
-            match command {
-                Ok(Command::Answer(sdp)) => {
-                    let sdp = readable(&sdp);
-                    // An answer has the m-lines of the offer it answers. One that doesn't is the SFU's offer of a
-                    // renegotiation, as Cloudflare sends for a track it publishes back to the session, which an app may
-                    // hand its page as either, so it's answered as an offer.
-                    if !answers(&sdp, self.mid) {
-                        self.answered(&sdp, out)?;
-                        continue;
-                    }
-                    let Some(pending) = self.pending.take() else { continue };
-                    // What the screen reaches the relay from, which the relay takes from only once permitted.
-                    for ip in candidates(&sdp) {
-                        self.turn.permit(ip);
-                    }
-                    self.rtc
-                        .sdp_api()
-                        .accept_answer(pending, SdpAnswer::from_sdp_string(&sdp).context("the screen's answer")?)?;
-                    self.pt = self.opus();
-                    self.turn.flush()?;
-                }
-                Ok(Command::Offer(sdp)) => self.answered(&readable(&sdp), out)?,
-                Ok(Command::Mic(samples)) => self.heard(&samples, out)?,
-                Ok(Command::Input(name)) => {
-                    if DEVICES {
-                        self.audio.microphone(commands, name.as_deref());
-                    }
-                }
-                Ok(Command::Output(name)) => {
-                    if DEVICES {
-                        self.audio.speaker(name.as_deref());
-                    }
-                }
-                Ok(Command::Volume(volume)) => self.audio.volume = volume,
-                // What the TURN server sent, which the next turn takes.
-                Ok(Command::Wake) => {}
-                Ok(Command::Close) | Err(RecvTimeoutError::Disconnected) => return Ok("it was closed".into()),
-                Err(RecvTimeoutError::Timeout) => {
-                    self.rtc.handle_input(RtcInput::Timeout(Instant::now()))?;
-                    self.turn.flush()?;
-                }
-            }
-        }
+    /// Takes what the TURN server sent and everything str0m has to do now. → How long until it next has something.
+    fn turn(&mut self, out: &Out) -> anyhow::Result<std::time::Duration> {
+        self.pump_turn(out)?;
+        let at = self.drain(out)?;
+        self.turn.events();
+        Ok(at.saturating_duration_since(Instant::now()).min(self.turn.wait()))
     }
 
+    fn timeout(&mut self) -> anyhow::Result<()> {
+        self.rtc.handle_input(RtcInput::Timeout(Instant::now()))?;
+        self.turn.flush()?;
+        Ok(())
+    }
+
+    /// What its page said, or its microphone heard.
+    fn command(&mut self, command: Command, out: &Out) -> anyhow::Result<()> {
+        match command {
+            Command::Answer(sdp) => {
+                let sdp = readable(&sdp);
+                // An answer has the m-lines of the offer it answers. One that doesn't is the SFU's offer of a
+                // renegotiation, as Cloudflare sends for a track it publishes back to the session, which an app may
+                // hand its page as either, so it's answered as an offer.
+                if !answers(&sdp, self.mid) {
+                    return self.answered(&sdp, out);
+                }
+                let Some(pending) = self.pending.take() else { return Ok(()) };
+                // What the screen reaches the relay from, which the relay takes from only once permitted.
+                for ip in candidates(&sdp) {
+                    self.turn.permit(ip);
+                }
+                self.rtc
+                    .sdp_api()
+                    .accept_answer(pending, SdpAnswer::from_sdp_string(&sdp).context("the screen's answer")?)?;
+                self.pt = self.opus();
+                self.turn.flush()?;
+                Ok(())
+            }
+            Command::Offer(sdp) => self.answered(&readable(&sdp), out),
+            Command::Mic(samples) => self.heard(&samples, out),
+            _ => Ok(()),
+        }
+    }
     /// Answers the SDP the SFU offered, renegotiating what it publishes back: what it sends now is on the audio m-line
     /// it answered as sending, which its page hears as `answer`.
     fn answered(&mut self, sdp: &str, out: &Out) -> anyhow::Result<()> {
@@ -374,10 +500,7 @@ impl Session {
             heard.push(one);
         }
         for one in heard {
-            let Some(bytes) = one else {
-                self.ended = Some("the TURN server closed its connection".into());
-                return Ok(());
-            };
+            let Some(bytes) = one else { anyhow::bail!("the TURN server closed its connection") };
             for (peer, data) in self.turn.receive(&bytes) {
                 let Ok(contents) = data.as_slice().try_into() else { continue };
                 let receive = Receive { proto: Protocol::Udp, source: peer, destination: self.relay, contents };
@@ -399,9 +522,7 @@ impl Session {
                     // A call is connected once DTLS does, which is when its audio's keys are there: the side that offers
                     // ICE is the controlling one, so its ICE says `Completed` and never `Connected`.
                     RtcEvent::Connected => out.tell("state", json!({"state": "connected"})),
-                    RtcEvent::IceConnectionStateChange(IceConnectionState::Disconnected) => {
-                        self.ended = Some("the screen went".into())
-                    }
+                    RtcEvent::IceConnectionStateChange(IceConnectionState::Disconnected) => anyhow::bail!("the screen went"),
                     RtcEvent::MediaData(data) => self.played(&data)?,
                     _ => {}
                 },
@@ -637,42 +758,11 @@ struct Audio {
 /// The frame format every codec here takes: 10 ms of 48 kHz mono.
 const FORMAT: AudioFormat = AudioFormat::ten_ms(RATE as u32, 1);
 
-/// Enumerates the host's audio input and output devices for the page's `onDevices` event.
-fn list_devices() -> Value {
-    let host = cpal::default_host();
-    let mut inputs = Vec::new();
-    let mut seen_in = std::collections::HashSet::new();
-    if let Ok(devices) = host.input_devices() {
-        for device in devices {
-            if let (Ok(id), Ok(desc)) = (device.id(), device.description()) {
-                let id = id.to_string();
-                let label = desc.name().to_owned();
-                if !id.is_empty() && !label.is_empty() && seen_in.insert(id.clone()) {
-                    inputs.push(json!({"id": id, "label": label}));
-                }
-            }
-        }
-    }
-    let mut outputs = Vec::new();
-    let mut seen_out = std::collections::HashSet::new();
-    if let Ok(devices) = host.output_devices() {
-        for device in devices {
-            if let (Ok(id), Ok(desc)) = (device.id(), device.description()) {
-                let id = id.to_string();
-                let label = desc.name().to_owned();
-                if !id.is_empty() && !label.is_empty() && seen_out.insert(id.clone()) {
-                    outputs.push(json!({"id": id, "label": label}));
-                }
-            }
-        }
-    }
-    json!({"inputs": inputs, "outputs": outputs})
-}
-
 impl Audio {
-    /// The microphone and the speakers, with aec3 and Opus: the devices where this build and this machine have them,
-    /// and none where they don't, as a headless machine's or a server's, so a call still connects and is heard.
-    fn open(commands: &Sender<Command>, volume: f32, input: Option<&str>, output: Option<&str>, out: &Out) -> anyhow::Result<Self> {
+    /// What the speakers play and the microphone hears, with aec3 and Opus, and none of the devices yet: they're
+    /// opened as its voice's choice says (`open`), where this build and this machine have them, and none where they
+    /// don't, as a headless machine's or a server's, so a call still connects and is heard.
+    fn new(volume: f32) -> anyhow::Result<Self> {
         let mut audio = Self {
             _mic: None,
             _speaker: None,
@@ -696,95 +786,101 @@ impl Audio {
         audio.encoder.bitrate_bps = 32_000;
         if DEVICES {
             audio._session = Some(AudioSession::open()?);
-            out.tell("devices", list_devices());
-            audio.speaker(output);
-            audio.microphone(commands, input);
         }
         Ok(audio)
     }
 
-    /// The speakers, which play what's mixed for them: each frame as it comes, and silence where there's nothing.
-    fn speaker(&mut self, wanted: Option<&str>) {
-        self._speaker = None;
-        lock(&self.playing).clear();
+    /// Opens a way's device by its id, `DEFAULT` being the system's own default, which it follows itself; its stream
+    /// says as it stops (`Command::Stopped`). → Why it didn't open.
+    fn open(&mut self, commands: &Sender<Command>, way: Way, id: &str) -> Result<(), String> {
+        self.close(way);
         let host = cpal::default_host();
-        let device = wanted
-            .and_then(|id| id.parse::<cpal::DeviceId>().ok())
-            .and_then(|id| host.device_by_id(&id))
-            .filter(|device| device.supports_output())
-            .or_else(|| host.default_output_device());
-        let Some(device) = device else {
-            eprintln!("A voice has no speakers: it plays nothing");
-            return;
+        let device = match (way, id) {
+            (Way::Input, DEFAULT) => host.default_input_device(),
+            (Way::Output, DEFAULT) => host.default_output_device(),
+            (way, id) => id
+                .parse::<cpal::DeviceId>()
+                .ok()
+                .and_then(|id| host.device_by_id(&id))
+                .filter(|device| if way == Way::Input { device.supports_input() } else { device.supports_output() }),
         };
+        let device = device.ok_or_else(|| "it isn't connected".to_owned())?;
+        let stopped = {
+            let (commands, id) = (commands.clone(), id.to_owned());
+            move |why: cpal::Error| {
+                // A stream from the default device that cpal moved to the new one goes on, as cpal says.
+                if why.kind() != cpal::ErrorKind::DeviceChanged {
+                    let _ = commands.send(Command::Stopped(way, id.clone(), why.to_string()));
+                }
+            }
+        };
+        let stream = match way {
+            Way::Input => self.microphone(commands, &device, stopped),
+            Way::Output => self.speaker(&device, stopped),
+        }?;
+        stream.play().map_err(|why| why.to_string())?;
+        match way {
+            Way::Input => self._mic = Some(stream),
+            Way::Output => self._speaker = Some(stream),
+        }
+        Ok(())
+    }
+
+    fn close(&mut self, way: Way) {
+        match way {
+            Way::Input => {
+                self._mic = None;
+                self.capture.clear();
+            }
+            Way::Output => {
+                self._speaker = None;
+                lock(&self.playing).clear();
+            }
+        }
+    }
+
+    /// The speakers' stream, which plays what's mixed for them: each frame as it comes, and silence where there's
+    /// nothing.
+    fn speaker(&mut self, device: &cpal::Device, stopped: impl FnMut(cpal::Error) + Send + 'static) -> Result<cpal::Stream, String> {
         // The rate and the format the speakers are already at, which they play without either changing: asking a device
         // to move to 48 kHz is what a Mac fails on (`Sample rate update timed out`), so what's mixed is brought to its
         // rate instead.
-        let config = match device.default_output_config() {
-            Ok(config) => config,
-            Err(why) => return eprintln!("A voice's speakers didn't open: {why}"),
-        };
+        let config = device.default_output_config().map_err(|why| why.to_string())?;
         let rate = config.sample_rate() as usize;
         self.speaker_frame = (rate / 100).max(1);
         self.speaker_resampler = (rate != RATE).then(|| PushSincResampler::new(FRAME, self.speaker_frame));
         let playing = self.playing.clone();
         use cpal::SampleFormat as Format;
-        let stream = match config.sample_format() {
-            Format::F32 => output::<f32>(&device, &config, playing),
-            Format::I16 => output::<i16>(&device, &config, playing),
-            Format::I32 => output::<i32>(&device, &config, playing),
-            Format::U16 => output::<u16>(&device, &config, playing),
-            Format::U32 => output::<u32>(&device, &config, playing),
-            format => return eprintln!("A voice's speakers take no {format} audio: it plays nothing"),
-        };
-        match stream {
-            Ok(stream) => match stream.play() {
-                Ok(()) => self._speaker = Some(stream),
-                Err(why) => eprintln!("A voice's speakers didn't start: {why}"),
-            },
-            Err(why) => eprintln!("A voice's speakers didn't open: {why}"),
+        match config.sample_format() {
+            Format::F32 => output::<f32>(device, &config, playing, stopped),
+            Format::I16 => output::<i16>(device, &config, playing, stopped),
+            Format::I32 => output::<i32>(device, &config, playing, stopped),
+            Format::U16 => output::<u16>(device, &config, playing, stopped),
+            Format::U32 => output::<u32>(device, &config, playing, stopped),
+            format => return Err(format!("it takes no {format} audio")),
         }
+        .map_err(|why| why.to_string())
     }
 
-    /// The microphone, whose samples it hands its connection as they come, mono.
-    fn microphone(&mut self, commands: &Sender<Command>, wanted: Option<&str>) {
-        self._mic = None;
-        self.capture.clear();
-        let host = cpal::default_host();
-        let device = wanted
-            .and_then(|id| id.parse::<cpal::DeviceId>().ok())
-            .and_then(|id| host.device_by_id(&id))
-            .filter(|device| device.supports_input())
-            .or_else(|| host.default_input_device());
-        let Some(device) = device else {
-            eprintln!("A voice has no microphone: it sends nothing");
-            return;
-        };
+    /// The microphone's stream, whose samples it hands its connection as they come, mono.
+    fn microphone(&mut self, commands: &Sender<Command>, device: &cpal::Device, stopped: impl FnMut(cpal::Error) + Send + 'static) -> Result<cpal::Stream, String> {
         // The rate and the format the microphone is already at, as the speakers': one that gives no float audio is read
         // as the samples it does give, at the rate it runs.
-        let config = match device.default_input_config() {
-            Ok(config) => config,
-            Err(why) => return eprintln!("A voice's microphone didn't open: {why}"),
-        };
+        let config = device.default_input_config().map_err(|why| why.to_string())?;
         let rate = config.sample_rate() as usize;
         self.frame = (rate / 100).max(1);
         self.resampler = (rate != RATE).then(|| PushSincResampler::new(self.frame, FRAME));
+        let commands = commands.clone();
         use cpal::SampleFormat as Format;
-        let stream = match config.sample_format() {
-            Format::F32 => input::<f32>(&device, &config, commands.clone()),
-            Format::I16 => input::<i16>(&device, &config, commands.clone()),
-            Format::I32 => input::<i32>(&device, &config, commands.clone()),
-            Format::U16 => input::<u16>(&device, &config, commands.clone()),
-            Format::U32 => input::<u32>(&device, &config, commands.clone()),
-            format => return eprintln!("A voice's microphone gives no {format} audio: it sends nothing"),
-        };
-        match stream {
-            Ok(stream) => match stream.play() {
-                Ok(()) => self._mic = Some(stream),
-                Err(why) => eprintln!("A voice's microphone didn't start: {why}"),
-            },
-            Err(why) => eprintln!("A voice's microphone didn't open: {why}"),
+        match config.sample_format() {
+            Format::F32 => input::<f32>(device, &config, commands, stopped),
+            Format::I16 => input::<i16>(device, &config, commands, stopped),
+            Format::I32 => input::<i32>(device, &config, commands, stopped),
+            Format::U16 => input::<u16>(device, &config, commands, stopped),
+            Format::U32 => input::<u32>(device, &config, commands, stopped),
+            format => return Err(format!("it gives no {format} audio")),
         }
+        .map_err(|why| why.to_string())
     }
 
     /// A frame of the call's from the microphone's, at its device's rate: with what the speakers played taken out of
@@ -812,11 +908,13 @@ impl Audio {
     }
 }
 
+
 /// The speakers' stream, playing what's mixed for them in the format they take.
 fn output<T: cpal::SizedSample + cpal::FromSample<f32>>(
     device: &cpal::Device,
     config: &cpal::SupportedStreamConfig,
     playing: Arc<Mutex<VecDeque<f32>>>,
+    stopped: impl FnMut(cpal::Error) + Send + 'static,
 ) -> Result<cpal::Stream, cpal::Error> {
     let channels = config.channels() as usize;
     device.build_output_stream(
@@ -830,7 +928,7 @@ fn output<T: cpal::SizedSample + cpal::FromSample<f32>>(
                 }
             }
         },
-        |why| eprintln!("A voice's speakers stopped: {why}"),
+        stopped,
         None,
     )
 }
@@ -840,6 +938,7 @@ fn input<T: cpal::SizedSample>(
     device: &cpal::Device,
     config: &cpal::SupportedStreamConfig,
     samples: Sender<Command>,
+    stopped: impl FnMut(cpal::Error) + Send + 'static,
 ) -> Result<cpal::Stream, cpal::Error>
 where
     f32: cpal::FromSample<T>,
@@ -854,7 +953,7 @@ where
                 .collect();
             let _ = samples.send(Command::Mic(mono));
         },
-        |why| eprintln!("A voice's microphone stopped: {why}"),
+        stopped,
         None,
     )
 }

@@ -51,6 +51,13 @@ mutants = []
 [dev-dependencies]
 # The memory the headless renderer's `--measure` says drawing took.
 memory-stats = "1"
+# A voice's choice of microphone checked in every order Windows could give it (`checks/voice_devices.rs`):
+# `cargo test -p renderer --features fake --test voice_devices`.
+stateright = "0.31"
+
+[[test]]
+name = "voice_devices"
+path = "checks/voice_devices.rs"
 
 # What only a native host has: its QuickJS sandbox (`js`), where on the web a page's JS is the browser's own, with its
 # own Web APIs and Intl; and what draws a page's pictures (an SVG, its `text` in Allo, `view::svg`, and a JPEG, a GIF
@@ -151,6 +158,7 @@ wgpu = { version = "30.0.2", default-features = false, features = ["dx12"] }
 # Windows' own picker of files to open (IFileOpenDialog), as rfd shows it.
 rfd = { version = "0.18", default-features = false }
 windows = { version = "0.62", features = [
+  "Win32_Devices_FunctionDiscovery",
   "Win32_Foundation",
   "Win32_Globalization",
   "Foundation_Numerics",
@@ -162,7 +170,9 @@ windows = { version = "0.62", features = [
   "Win32_Graphics_DirectWrite",
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
+  "Win32_Media_Audio",
   "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
   "Win32_System_LibraryLoader",
   "Win32_System_Ole",
   "Win32_System_Performance",
@@ -171,6 +181,7 @@ windows = { version = "0.62", features = [
   "Win32_System_SystemInformation",
   "Win32_System_SystemServices",
   "Win32_System_Threading",
+  "Win32_System_Variant",
   "Win32_System_WinRT",
   "Win32_System_WinRT_Composition",
   "Win32_UI_Controls",
@@ -178,6 +189,7 @@ windows = { version = "0.62", features = [
   "Win32_UI_Input_Ime",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Shell",
+  "Win32_UI_Shell_PropertiesSystem",
   "Win32_UI_WindowsAndMessaging",
 ] }
 windows-core = "0.62"

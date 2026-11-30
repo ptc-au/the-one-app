@@ -1,20 +1,25 @@
-//! A page's voices natively (`crate::voice`): each connected as its `ice` is set, given the screen's `answer` or an
-//! SFU's `offer`, its microphone muted as it says, and its events told its page.
+//! A page's voices natively (`crate::voice`): each made as it's created, connected as its `ice` is set, given the
+//! screen's `answer` or an SFU's `offer`, its microphone muted and its devices picked as it says, and its events told
+//! its page.
 
 use super::Screen;
 use crate::tree::{Id, Kind, Mutation};
+use crate::voice::Voice;
+use crate::voice::devices::Way;
 
 impl Screen {
     /// What a mutation does to a voice: a new `ice` is a new connection, an `answer` is the screen's, an `offer` is an
-    /// SFU's to answer, `muted` is its microphone, `volume` its speakers', and one dropped is closed. One made tells its page the devices.
+    /// SFU's to answer, `muted` is its microphone, `volume` its speakers', `input` and `output` its devices, and one
+    /// dropped is closed. One made tells its page its devices, before any call.
     pub(super) fn voice_mutation(&mut self, mutation: &Mutation) {
         match mutation {
             Mutation::Set { id, name, value }
                 if self.tree.nodes.get(id).is_some_and(|node| node.kind == Kind::Voice) =>
             {
-                let voice = self.voices.entry(*id).or_default();
+                let wake = self.wake.clone();
+                let voice = self.voices.entry(*id).or_insert_with(|| Voice::new(wake));
                 match name.as_str() {
-                    "ice" => voice.connect(value, self.wake.clone()),
+                    "ice" => voice.connect(value),
                     "answer" => {
                         if let Some(sdp) = value.as_str() {
                             voice.answer(sdp);
@@ -27,14 +32,17 @@ impl Screen {
                     }
                     "muted" => voice.mute(value.as_bool().unwrap_or(false)),
                     "volume" => voice.volume(value.as_f64().unwrap_or(1.0) as f32),
-                    "input" => voice.input(value.as_str().filter(|name| !name.is_empty())),
-                    "output" => voice.output(value.as_str().filter(|name| !name.is_empty())),
+                    "input" => voice.pick(Way::Input, value.as_str().unwrap_or_default()),
+                    "output" => voice.pick(Way::Output, value.as_str().unwrap_or_default()),
                     _ => {}
                 }
             }
             // Its devices, told as it's made, so its page lists them before any call: nothing is opened until it has
             // `ice`.
-            Mutation::Create { id, kind: Kind::Voice, .. } => self.voices.entry(*id).or_default().announce(self.wake.clone()),
+            Mutation::Create { id, kind: Kind::Voice, .. } => {
+                let wake = self.wake.clone();
+                self.voices.entry(*id).or_insert_with(|| Voice::new(wake));
+            }
             Mutation::Drop { id } => {
                 self.voices.remove(id);
             }

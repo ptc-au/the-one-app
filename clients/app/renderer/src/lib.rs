@@ -28,7 +28,7 @@ pub(crate) mod view;
 #[cfg(not(target_arch = "wasm32"))]
 mod video;
 #[cfg(not(target_arch = "wasm32"))]
-mod voice;
+pub mod voice;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod sound;
 
