@@ -555,6 +555,16 @@ let lastHeard
 /// answered from what was kept.
 /** @type {Set<string>} */
 let relisting = new Set()
+/// How many listings of apps' files are being answered (`apps`), and whether a server said its apps changed
+/// meanwhile: the page lists them again once those are answered, once however much was said. A server starting on a
+/// new build says so of each app as it loads it, each saying a little more, which every open page listed every
+/// subject's files again for, 30 times a second for minutes at each release (PTC, 30 Nov).
+let listings = 0
+let appsChanged = false
+function relist() {
+  if (listings) appsChanged = true
+  else (relisting.clear(), emit("changed", "client"))
+}
 const AGAIN = 2000
 /** @param {Changed} changed */
 function heard(changed) {
@@ -563,7 +573,7 @@ function heard(changed) {
     if (lastHeard?.[0] === said && performance.now() - lastHeard[1] < AGAIN) return
     lastHeard = [said, performance.now()]
   }
-  if (typeof changed.app !== "string" && !Array.isArray(changed.tools)) (relisting.clear(), emit("changed", "client"))
+  if (typeof changed.app !== "string" && !Array.isArray(changed.tools)) relist()
   for (const view of views.keys()) {
     if (shows(view)) refresh(view, changed)
     else missed.add(view)
@@ -765,18 +775,18 @@ const commands = {
   /// The files a server lists for `subject`, and the open apps that are out of date.
   /// Those kept from before are answered at once, and listed again: an open app whose app has a new version since is
   /// told it's stale, and the page lists them again where anything changed, as a server says it. What the page lists
-  /// again for that is what was just kept, not asked again: while a network updates, its servers on two builds list
-  /// different versions, and each answer, from whichever server took it, differed from the last, so a page listed
-  /// again and again, up to 17 times a second (PTC, 30 Nov).
+  /// again for that is what was just kept, not asked again, or each answer that differed would have it ask again.
   async apps({ subject }) {
     const at = subject ?? ""
     const before = kept.lists[at]
     if (before && relisting.delete(at)) return { ...before, outdated: outdated(subject, before.resources) }
+    listings += 1
     const listing = mcp("resources/list", subject ? { _meta: { subject } } : {}).then((listed) => {
       kept.lists[at] = listed
       keep()
       return listed
     })
+    listing.finally(() => (listings -= 1) || (appsChanged && ((appsChanged = false), relist()))).catch(() => {})
     if (!before) {
       const listed = await listing
       return { ...listed, outdated: outdated(subject, listed.resources) }
