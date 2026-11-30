@@ -79,9 +79,8 @@ fn keys(value: &Value) -> Vec<String> {
 }
 
 /// What this device has seen of who signs which servers open what (`chosen`), kept in its home: each owner's signer,
-/// by its public key, and each artifact it has seen a signed list of. So a server can't later say an owner signs with
-/// another key, or that an artifact's list was never signed: trust on first use, as SSH's known hosts and Signal's
-/// safety numbers are.
+/// by its public key. So a server can't later say an owner signs with another key: trust on first use, as SSH's known
+/// hosts and Signal's safety numbers are.
 fn seen_file() -> Result<std::path::PathBuf> {
     Ok(client::home()?.join("encryption-seen.json"))
 }
@@ -108,18 +107,13 @@ fn owner_of(artifact: &str) -> String {
 
 /// Whether the servers an app's tool says open an artifact (`unlocked_on`) are the ones its owner chose: signed with
 /// the owner's signer, which this device derives where it holds their key, and otherwise is the one it saw first.
-/// `Ok(true)` for a list its owner signed, `Ok(false)` for an unsigned one of an artifact this device never saw signed
-/// (one chosen before lists were signed), and an error for any other, which nothing is sent to.
-async fn chosen(client: &Client, unlocked_on: &Value, subject: Option<&str>) -> Result<bool> {
+/// An unsigned list is an error, as is one signed by anyone else: nothing is sent to those servers.
+async fn chosen(client: &Client, unlocked_on: &Value, subject: Option<&str>) -> Result<()> {
     let artifact = unlocked_on["artifact"].as_str().context("the tool didn't name the artifact")?;
     let epoch = unlocked_on["epoch"].as_u64().unwrap_or_default() as u32;
     let mut seen = seen();
-    let signed_before = seen["signed"].as_array().is_some_and(|signed| signed.iter().any(|a| a == artifact));
     let Some(signature) = unlocked_on["signature"].as_str() else {
-        if signed_before {
-            bail!("Which servers open {artifact} was signed by its owner before, and isn't now, so nothing was sent. Choose them again from a trusted device.")
-        }
-        return Ok(false);
+        bail!("The servers said to open {artifact} aren't signed by its owner, so nothing was sent. Choose them again from a trusted device.")
     };
     let owner = owner_of(artifact);
     let signer = match owner_key_of(client, subject).await {
@@ -138,23 +132,17 @@ async fn chosen(client: &Client, unlocked_on: &Value, subject: Option<&str>) -> 
     if signature.is_none_or(|signature| signer.verify(&signed_list(artifact, epoch, &servers), &signature).is_err()) {
         bail!("The servers said to open {artifact} aren't the ones its owner chose, so nothing was sent.")
     }
-    if !signed_before {
-        let mut signed = seen["signed"].as_array().cloned().unwrap_or_default();
-        signed.push(artifact.into());
-        seen["signed"] = signed.into();
-    }
-    keep_seen(&seen)?;
-    Ok(true)
+    keep_seen(&seen)
 }
 
 /// `text` encrypted to each server that opens what it's kept in, by the server's key, as its owner chose them.
 async fn secret(client: &Client, app: &str, says: &Value, text: &str, subject: Option<&str>) -> Result<String> {
     let unlocked_on = unlocked_on(client, app, says, subject).await?;
-    chosen(client, &unlocked_on, subject).await?;
     let servers = keys(&unlocked_on["servers"]);
     if servers.is_empty() {
         bail!("No server opens what this is kept in yet. Choose one first, from a trusted device.")
     }
+    chosen(client, &unlocked_on, subject).await?;
     let mut sealed = Map::new();
     for server in &servers {
         let to: PublicKey = server.parse().context("that isn't a server's key")?;
