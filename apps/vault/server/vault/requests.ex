@@ -85,8 +85,9 @@ defmodule Vault.Requests do
   declining it. Allowing gives whoever asked access to the item, and lets its secrets go to the request's websites too.
   """
   def answer(call, db, id, inputs) do
+    # As the database is now, since allowing it gives access: a copy a little behind would allow one declined already.
     request =
-      case Store.transaction(call, db, &Store.query(&1, "select * from requests where id = ? and state = 'waiting'", [id])) do
+      case Store.transaction(call, db, &Store.query(&1, "select * from requests where id = ? and state = 'waiting'", [id]), latest: true) do
         [request] -> request
         [] -> raise "That request isn't waiting any more."
       end

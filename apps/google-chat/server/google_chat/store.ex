@@ -19,9 +19,9 @@ defmodule GoogleChat.Store do
   @seen_for 7 * 24 * 60 * 60 * 1000
   @seen_most 10_000
 
-  def transaction(call, fun) do
+  def transaction(call, fun, options \\ []) do
     database = Call.app(call, "database")
-    database.transaction(call, @schema, &fun.({database, &1}))
+    database.transaction(call, @schema, &fun.({database, &1}), options)
   end
 
   def query({database, db}, sql, values \\ []), do: database.query(db, sql, values)
@@ -53,14 +53,18 @@ defmodule GoogleChat.Store do
     end)
   end
 
-  @doc "The subscription watching `space`, or nil where there's none."
+  @doc """
+  The subscription watching `space`, or nil where there's none, as the database is now: whether to subscribe at Google
+  or unsubscribe there is decided by it, so a copy a little behind another server's would leave one behind or end
+  another person's (`latest`, `Database.transaction/4`).
+  """
   def subscription(call, space) do
     transaction(call, fn db ->
       case query(db, "select space, name, account, expire_time from subscriptions where space = ?", [space]) do
         [row] -> row(row)
         [] -> nil
       end
-    end)
+    end, latest: true)
   end
 
   defp row(%{"space" => space, "name" => name, "account" => account, "expire_time" => expire}),

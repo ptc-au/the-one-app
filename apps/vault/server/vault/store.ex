@@ -75,10 +75,10 @@ defmodule Vault.Store do
   def encryption(call), do: Call.app(call, "encryption")
 
   @doc "A transaction on someone's Vault's database. It's theirs, so this server's copy of it is kept by its name."
-  def transaction(call, artifact, fun) do
+  def transaction(call, artifact, fun, options \\ []) do
     database = Call.app(call, "database")
     call = %{call | own: artifact, folder: Path.join(Server.home(), Artifact.name(artifact))}
-    database.transaction(call, @schema, &fun.({database, &1}))
+    database.transaction(call, @schema, &fun.({database, &1}), options)
   end
 
   def query({database, db}, sql, values \\ []), do: database.query(db, sql, values)

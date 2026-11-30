@@ -20,9 +20,9 @@ defmodule GoogleChatApp.Store do
   @seen_for 7 * 24 * 60 * 60 * 1000
   @seen_most 10_000
 
-  def transaction(call, fun) do
+  def transaction(call, fun, options \\ []) do
     database = Call.app(call, "database")
-    database.transaction(call, @schema, &fun.({database, &1}))
+    database.transaction(call, @schema, &fun.({database, &1}), options)
   end
 
   def query({database, db}, sql, values \\ []), do: database.query(db, sql, values)
@@ -54,14 +54,18 @@ defmodule GoogleChatApp.Store do
     end)
   end
 
-  @doc "The subscription watching `space`, or nil where there's none."
+  @doc """
+  The subscription watching `space`, or nil where there's none, as the database is now: whether to subscribe at Google
+  or unsubscribe there is decided by it, so a copy a little behind another server's would leave one behind or end
+  another person's (`latest`, `Database.transaction/4`).
+  """
   def subscription(call, space) do
     transaction(call, fn db ->
       case query(db, "select space, name, expire_time, last_event_at from subscriptions where space = ?", [space]) do
         [row] -> row(row)
         [] -> nil
       end
-    end)
+    end, latest: true)
   end
 
   defp row(%{"space" => space, "name" => name, "expire_time" => expire, "last_event_at" => last_event_at}),
@@ -113,8 +117,9 @@ defmodule GoogleChatApp.Store do
     end)
   end
 
+  # Who watches `space` as the database is now, as whether to unsubscribe at Google is decided by it.
   def watchers(call, space) do
-    transaction(call, fn db -> for %{"owner" => owner} <- query(db, "select owner from watchers where space = ? order by owner", [space]), do: owner end)
+    transaction(call, fn db -> for %{"owner" => owner} <- query(db, "select owner from watchers where space = ? order by owner", [space]), do: owner end, latest: true)
   end
 
   @doc """
