@@ -50,6 +50,8 @@ defmodule OneCore.Application do
         # Whether it's overloaded, which it says as it changes, so it's given no new work while another can take it.
         OneCore.Load,
         Apps,
+        # Whether it does real work, so it answers pings and the relay's heartbeat only while it does.
+        OneCore.Liveness,
         # A message is answered once the server is up, its apps there and running, since they say whose a device is
         # and hold its leases: so whoever asks while it starts waits for it, and isn't told the server can't be
         # reached, that their device isn't signed in, or that it's starting.

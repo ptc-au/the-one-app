@@ -106,20 +106,23 @@ defmodule OneCore.Mcp do
   end
 
   @doc """
-  The answer to one message from whoever holds the key `from`, as JSON. A notification's is empty. `ask` is the
+  The answer to one message from whoever holds the key `from`, as JSON, or `nil` for none: a notification's is
+  empty, and a server failing its liveness check answers no ping or heartbeat (`OneCore.Liveness`). `ask` is the
   message as this server took it, which says what a call it asks for is doing while it runs (`OneCore.Iroh`), with
   the build of the NIF that took it, which is the one it's used with: `{nif, ask}`.
   """
   def handle(message, from, ask \\ nil) do
     case JSON.decode(message) do
       # MCP's ping is about this server and nobody else, so it's answered whoever asks, on whatever version, before
-      # anyone is asked who they are, saying which build it is.
+      # anyone is asked who they are, saying which build it is, while it does real work: so a call goes to another.
       {:ok, %{"method" => "ping", "id" => id}} ->
-        JSON.encode!(%{
-          jsonrpc: "2.0",
-          id: id,
-          result: %{_meta: %{"io.modelcontextprotocol/serverInfo" => server_info()}}
-        })
+        if OneCore.Liveness.working?(),
+          do: JSON.encode!(%{jsonrpc: "2.0", id: id, result: %{_meta: %{"io.modelcontextprotocol/serverInfo" => server_info()}}})
+
+      # The relay's heartbeat, which it drops a server for not answering within 45 s (`SILENT` in
+      # `core/edge/relay/worker.ts`): answered while it does real work, so one that's stuck isn't ready or cover.
+      {:ok, %{"method" => "notifications/one/heartbeat"}} when from == nil ->
+        if OneCore.Liveness.working?(), do: ""
 
       {:ok, %{"method" => method, "id" => id} = request} ->
         params = Map.get(request, "params", %{})
