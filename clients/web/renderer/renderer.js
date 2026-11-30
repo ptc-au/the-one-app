@@ -193,12 +193,19 @@
     })
     // Its page is gone, and its microphone with it.
     addEventListener("pagehide", () => calls.ended())
-    // The canvas as the DOM says it is, in device pixels, and how many to a CSS pixel (the display's and the zoom),
-    // and what happens on it.
+    // The canvas as the DOM says it is: its CSS size, and how many device pixels go to a CSS pixel (the display's and
+    // the zoom), which is what it's drawn at, and what happens on it. A canvas is as many device pixels as that, not as
+    // `devicePixelContentBoxSize` says: Chromium's DevTools device mode sets a ratio and leaves that box in CSS pixels, so
+    // a phone emulated at 3 would be drawn at 1 and stretched. A ratio changes with no change in the canvas's CSS size
+    // (the window moved to another display), which only its media query says.
+    let box = [0, 0]
+    const resize = () => box[0] && renderer.resized(...sized(box[0] * devicePixelRatio, box[1] * devicePixelRatio), devicePixelRatio)
     new ResizeObserver(([entry]) => {
-      const [box] = entry.devicePixelContentBoxSize ?? [{ inlineSize: entry.contentRect.width * devicePixelRatio, blockSize: entry.contentRect.height * devicePixelRatio }]
-      if (entry.contentRect.width) renderer.resized(...sized(box.inlineSize, box.blockSize), box.inlineSize / entry.contentRect.width)
+      box = [entry.contentRect.width, entry.contentRect.height]
+      resize()
     }).observe(canvas)
+    const ratio = () => matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener("change", () => (resize(), ratio()), { once: true })
+    ratio()
     // A finger is the renderer's to pan with, as a phone's app has it (`touch`: past the slop it scrolls what's under it,
     // and flings as it's let go); a mouse and a pen point and press.
     const pointer = (/** @type {string} */ kind) => (/** @type {PointerEvent} */ event) =>
