@@ -27,8 +27,8 @@ const look = styles({
   code: { width: "100%", height: "100%" },
   // What's over the tile once it's scanned, or before it's shown.
   over: { position: "absolute", top: 0, start: 0, width: "100%", height: "100%", alignItems: "center", justifyContent: "center", gap: tokens.grid[2] },
-  done: { width: tokens.grid[10], height: tokens.grid[10], alignItems: "center", justifyContent: "center", borderRadius: tokens.radius.full, backgroundColor: tokens.colour.label, color: tokens.colour.background },
-  said: { font: tokens.type.headline },
+  done: { width: tokens.grid[10], height: tokens.grid[10], alignItems: "center", justifyContent: "center", borderRadius: tokens.radius.full, backgroundColor: tokens.colour.onThumb, color: tokens.colour.thumb },
+  said: { font: tokens.type.headline, color: tokens.colour.onThumb },
   faded: { opacity: 0.12 },
 })
 

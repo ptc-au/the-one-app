@@ -267,6 +267,8 @@ const roles = {
   onAccent: colour(white, black),
   /** A switch's thumb while it's off: white in light and dark, as iOS's and macOS's are, off its track by its edge's shadow. */
   thumb: colour(white),
+  /** Words and marks on what's white in light and dark (`thumb`): a QR code's tile, which a camera reads dark on light. */
+  onThumb: colour(zinc[224]),
   loader: alpha(label, 40),
   /** The row that's open among a few, each showing what it's about where it's open (Welcome's four, Connect your AI's
    * assistants), and one under the pointer. */
