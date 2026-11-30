@@ -3,7 +3,7 @@
 // says so once this device holds it. Beside Unlock with Passkey wherever a passkey is asked for: the Vault's, and
 // onboarding's Unlock Your Vault (`component("sign-in", "unlock-code")`).
 import { createEffect, createMemo, createProjection, onCleanup, refresh, Show } from "solid-js"
-import { call, client, QrCode, styles, Text, tokens, View, visible } from "ui"
+import { call, client, Errored, Loading, QrCode, styles, Text, tokens, View, visible } from "ui"
 
 const look = styles({
   shown: { alignSelf: "stretch", alignItems: "center", gap: tokens.grid[3], textAlign: "center" },
@@ -30,22 +30,31 @@ export default function UnlockCode(props: { onDone?: () => void }) {
     (holds) => void (holds && props.onDone?.()),
   )
   const where = () => (/^macos/.test(here().target ?? "") ? "Mac" : /^(ios|android)/.test(here().target ?? "") ? "phone" : "device")
-  return (
-    <Show
-      when={!held.holds}
-      fallback={
-        <View style={look.said}>
-          <Text>Your Vault is unlocked on this {where()}.</Text>
-        </View>
-      }
-    >
-      <View style={look.shown}>
-        <QrCode link={asked.link} label="A code a device where your Vault is unlocked scans to unlock it here" />
-        <View style={look.said}>
-          <Text>Scan with a phone where your Vault is unlocked</Text>
-          <Text style={look.grey}>It hands this {where()} your key. Nothing to type.</Text>
-        </View>
+  const label = "A code a device where your Vault is unlocked scans to unlock it here"
+  // The code's own tile and the words under it are there from the start, so the sheet doesn't grow once the code is made.
+  const shown = (link?: string) => (
+    <View style={look.shown}>
+      <QrCode link={link} label={label} />
+      <View style={look.said}>
+        <Text>Scan with a phone where your Vault is unlocked</Text>
+        <Text style={look.grey}>It hands this {where()} your key. Nothing to type.</Text>
       </View>
-    </Show>
+    </View>
+  )
+  return (
+    <Errored heading="Can't make a code">
+      <Loading fallback={shown()}>
+        <Show
+          when={!held.holds}
+          fallback={
+            <View style={look.said}>
+              <Text>Your Vault is unlocked on this {where()}.</Text>
+            </View>
+          }
+        >
+          {shown(asked.link)}
+        </Show>
+      </Loading>
+    </Errored>
   )
 }
