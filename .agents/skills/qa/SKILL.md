@@ -100,6 +100,10 @@ The checks, each with how long it took with six running at once:
 - Which server a call the edge passes on pings first (`core/edge/relay/route.ts`), and where a server passes it, as
   servers (a laptop among them) go off, to sleep, slow, or busy, and say they're overloaded or not, right or stale:
   `bun tooling/explore/states.ts core/edge/checks/route.ts`, a few seconds.
+- The network's update (`core/edge/updater/rules.ts`), each server its real `one serve` record and steps
+  (`clients/cli/src/serving/record.rs`, which the check builds for WebAssembly as it starts), as servers stop, hang,
+  lose a report or fail an update at any step: `bun tooling/explore/states.ts core/edge/checks/update.ts`, about 40
+  minutes.
 - One Core's pure modules: `elixir core/server/checks/pure.exs`, a second.
 - Telemetry's pipeline, each export kept, counted and read once however late it lands or how often a write is tried:
   `elixir apps/telemetry/server/checks/buffer.exs` (a server's buffer, a second), `alerts.exs` (what Alerts reads, about

@@ -113,40 +113,24 @@ pub(super) async fn prepare(
     program: &Path,
     reports: &Reports,
 ) -> Result<()> {
-    *record = here
-        .save(server, |record| {
-            record.server_update_status = ServerUpdateStatus::Downloading;
-            record.server_update_stage = None;
-            record.next = None;
-        })
-        .await?;
+    *record = here.save(server, Record::prepare).await?;
     let prepared = async {
         let builds = own(&reports.client, program, latest_builds(server, said).await?).await?;
         prepared(&reports.client, here, record, server, program, &builds).await
     }
     .await;
-    let on = record.current.as_ref().map(|current| current.build.clone()).unwrap_or_default();
-    *record = here
-        .save(server, |record| match prepared {
-            Ok(true) => {}
-            Ok(false) => {
-                println!("This device is on the latest builds already.");
-                record.server_update_status = ServerUpdateStatus::UpToDate;
-                record.went_back = None;
-            }
-            Err(error) => {
-                let to = record.next.take().map(|next| next.build).unwrap_or_default();
-                reports.update(&on, &to, None, Some(format!("{error:#}")), "stayed");
-                record.server_update_status = ServerUpdateStatus::UpToDate;
-                record.server_update_stage = None;
-                record.went(format!("Stayed on {on}: {error:#}"));
-            }
-        })
-        .await?;
+    if let Err(error) = prepared {
+        let on = record.current.as_ref().map(|current| current.build.clone()).unwrap_or_default();
+        let mut to = None;
+        *record = here.save(server, |record| to = record.stayed(&format!("{error:#}"))).await?;
+        println!("{}", record.went_back.as_deref().unwrap_or_default());
+        let to = to.map(|to| to.build).unwrap_or_default();
+        reports.update(&on, &to, None, Some(format!("{error:#}")), "stayed");
+    }
     Ok(())
 }
 
-/// Takes the latest pair among the network's `builds` and checks it (`prepare`): `false` where it's on it already.
+/// Takes the latest pair among the network's `builds` and checks it (`prepare`), where it isn't on it already.
 pub(super) async fn prepared(
     client: &Client,
     here: &Here,
@@ -154,45 +138,31 @@ pub(super) async fn prepared(
     server: &mut Child,
     program: &Path,
     builds: &Map<String, Value>,
-) -> Result<bool> {
-    let current = record.current.clone().context("a build it's on")?;
-    let Some(next) = latest_pair(builds, &current) else { return Ok(false) };
-    *record = here
-        .save(server, |record| {
-            record.next = Some(next.clone());
-            record.server_update_stage = Some(ServerUpdateStage::Checking);
-        })
-        .await?;
+) -> Result<()> {
+    let mut next = None;
+    *record = here.save(server, |record| next = record.latest(builds)).await?;
+    let Some(next) = next else {
+        println!("This device is on the latest builds already.");
+        return Ok(());
+    };
     take(client, here, record, program, builds).await?;
+    let current = record.current.as_ref().context("a build it's on")?;
     let taking = if next.build == current.build { format!("{} {}", client::command(), next.program) } else { next.build.clone() };
     println!("Prepared {taking}");
-    *record = here
-        .save(server, |record| {
-            record.server_update_status = ServerUpdateStatus::Checked;
-            record.server_update_stage = None;
-        })
-        .await?;
-    Ok(true)
+    *record = here.save(server, Record::checked).await?;
+    Ok(())
 }
 
 /// Takes the pair it has prepared and checked: has the system start both in the server's place, kept once the server
 /// says it's on it at the network's edge. Only what it's told to do is done here, so it's quick: a server with nothing
 /// checked does nothing.
 pub(super) async fn go(here: &Here, record: &mut Record, server: &mut Child, program: &Path) -> Result<()> {
-    if record.server_update_status != ServerUpdateStatus::Checked {
-        return Ok(());
-    }
-    let current = record.current.clone().context("a build it's on")?;
-    let next = record.next.clone().context("a pair it checked")?;
+    let mut going = None;
+    *record = here.change(|record| going = record.go(now()))?;
+    let Some(next) = going else { return Ok(()) };
     println!("Taking {} with one {} by restarting", next.build, next.program);
-    *record = here.change(|record| {
-        record.server_update_status = ServerUpdateStatus::Verifying;
-        record.server_update_stage = Some(ServerUpdateStage::Starting);
-        record.update_began = Some(now());
-        record.ended = Some(format!("It restarted to take {}", next.build));
-    })?;
     stop(server, &record.told(ServerDaemonStatus::Stopping)).await?;
-    if next.program != current.program {
+    if Some(&next.program) != record.current.as_ref().map(|current| &current.program) {
         here.put_program(&next.program, program)?;
     }
     Err(again(here, program))
@@ -235,19 +205,4 @@ pub(super) async fn take(client: &Client, here: &Here, record: &Record, program:
         }
     }
     Ok(())
-}
-
-/// The pair the network's latest `builds` make for a server on `current`, where it's another.
-pub(super) fn latest_pair(builds: &Map<String, Value>, current: &Pair) -> Option<Pair> {
-    let next = Pair {
-        build: latest(builds).unwrap_or(&current.build).to_owned(),
-        program: builds.get(PROGRAM).and_then(|one| one["build"].as_str()).unwrap_or(&current.program).to_owned(),
-    };
-    (&next != current).then_some(next)
-}
-
-/// The latest server build among the network's `builds`: its code's, where there's a runtime for this kind of machine
-/// to go with it.
-pub(super) fn latest(builds: &Map<String, Value>) -> Option<&str> {
-    builds.get("server-runtime").and(builds.get("server-code")).and_then(|code| code["build"].as_str())
 }

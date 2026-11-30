@@ -385,7 +385,7 @@ defmodule OneCore.Release do
 
   # Whether the core's list of builds for the kind of machine `status` names, as it is now
   # (`Builds.download/2`), has a pair other than `from`'s, its `build` and `program`: what the program keeping it
-  # running would take if told to prepare (`latest_pair` in `clients/cli/src/serving/update.rs`).
+  # running would take if told to prepare (`latest_pair` in `clients/cli/src/serving/record.rs`).
   defp listed?(status, from) do
     with [program, target] <- String.split(status["program_name"] || "", "/", parts: 2) do
       list = Builds.download(target, :now)

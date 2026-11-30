@@ -38,21 +38,7 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
         eprintln!("Couldn't rewrite how the system runs it, so it runs as it was set up: {error:#}");
     }
 
-    // A download cut short, as this program or the server stopped, is one that failed: it's up to date again on what
-    // it was on. A build being checked when they stopped wasn't kept, and the server starts on the one it was on.
-    let mut record = here.change(|record| {
-        record.subject = Some(who.clone());
-        if record.server_update_status == ServerUpdateStatus::Downloading {
-            record.server_update_status = ServerUpdateStatus::UpToDate;
-            record.server_update_stage = None;
-            record.next = None;
-        }
-        if record.server_update_status == ServerUpdateStatus::Verifying
-            && record.server_update_stage == Some(ServerUpdateStage::Checking)
-        {
-            record.go_back("it stopped while checking it");
-        }
-    })?;
+    let mut record = here.change(|record| record.begun(who.clone()))?;
     // A machine whose disk is its image's again at each start, as the network's fallback server's container
     // (`core/edge/fallback`), keeps only its record and keys, so the build the record names isn't here: it takes the
     // core's latest release, as a server joining with no server to ask does, and the network's update takes it on.
@@ -146,22 +132,13 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
         let why = format!("{why:#}. Its last lines: {}", Vec::from(last).join(" | "));
         return didnt_start(here, reports, &pair, verifying, &program, spawned, why).await;
     }
-    let mut restarted = None;
-    let mut began = None;
-    let from = record.current.as_ref().map(|current| current.build.clone()).unwrap_or_default();
-    record = here.change(|record| {
-        restarted = record.ended.take();
-        began = record.update_began.take();
-        if verifying {
-            let was = record.current.as_ref().map(|was| was.build.clone()).unwrap_or_default();
-            record.took(pair.clone());
-            println!("The server is on the build {} now, from {was}.", pair.build);
-        }
-        if record.server_membership == ServerMembership::Joining {
-            record.server_membership = ServerMembership::Active;
-            record.server_membership_stage = None;
-        }
-    })?;
+    let mut started = Started::default();
+    record = here.change(|record| started = record.started(&pair, verifying))?;
+    let Started { ended: restarted, began, from } = started;
+    let from = from.unwrap_or_default();
+    if verifying {
+        println!("The server is on the build {} now, from {from}.", pair.build);
+    }
     here.prune(&record)?;
     tell(&mut server, &record.told(ServerDaemonStatus::Running)).await;
     system::ready(&key)?;
@@ -186,7 +163,7 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
                 None => {
                     let why = format!("The server stopped: {}", server.wait().await?);
                     let mut ends = 0;
-                    here.change(|record| ends = record.ended_unasked(&why))?;
+                    here.change(|record| ends = record.ended_unasked(&why, now()))?;
                     reports.ended_unasked(json!({"name": "one.server.stop", "error": why}), ends, &why);
                     bail!(why)
                 }
@@ -214,15 +191,11 @@ pub(super) async fn didnt_start(
     why: String,
 ) -> Result<()> {
     let failed = format!("The server on {} didn't start: {why}", pair.build);
-    let mut ends = 0;
-    let mut began = None;
-    let was = here.change(|record| {
-        ends = record.ended_unasked(&failed);
-        began = record.update_began.take();
-        if verifying {
-            record.go_back(&why);
-        }
-    })?;
+    let (mut ends, mut began) = (0, None);
+    let was = here.change(|record| (ends, began) = record.didnt_start(&failed, &why, verifying, now()))?;
+    if verifying {
+        println!("{}", was.went_back.as_deref().unwrap_or_default());
+    }
     let start = json!({"name": "one.server.start", "took": spawned.elapsed().as_secs_f64() * 1000.0, "error": failed,
         "attributes": {"one.server.build": pair.build}});
     reports.ended_unasked(start, ends, &failed);

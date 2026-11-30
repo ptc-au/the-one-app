@@ -65,7 +65,6 @@ use std::{env, fs};
 
 use anyhow::{Context, Result, bail, ensure};
 use ed25519_dalek::{Signature, VerifyingKey};
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -73,13 +72,9 @@ use tokio::process::{Child, Command};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::timeout;
 
-use client::serve::{
-    Said, ServerDaemonStatus, ServerMembership, ServerUpdateStage, ServerUpdateStatus, Status, Told,
-};
+use client::serve::{Said, ServerDaemonStatus, ServerMembership, ServerUpdateStatus, Told};
 use client::{BUILD, Client, target};
 
-/// Which build of `one` an update takes the latest of: the app, with its window, or `one` built without it.
-const PROGRAM: &str = if cfg!(feature = "window") { "one" } else { "one-cli" };
 /// The public half of the key the platform signs each build it publishes with, BUILD_SIGNING_KEY in `tooling/release`
 /// (in 1Password, "The One App build signing key").
 const KEY: &str = "3fd5f3516020dafc3690044ac56dceef578b1f162b72ec4687af2d764192d2f2";
@@ -94,114 +89,14 @@ const STOP: Duration = Duration::from_secs(20);
 /// How many of the last lines a build said are kept to say why it didn't start.
 const LAST: usize = 5;
 /// A server that ends without being asked `LOOP_ENDS` times within `LOOP` is in a crash loop.
-const LOOP: Duration = Duration::from_secs(600);
 const LOOP_ENDS: usize = 3;
 /// How long what's reported has to reach a server as this program ends, before it's kept for next time.
 const TELLING: Duration = Duration::from_secs(5);
 
-/// Where joining or leaving is: each has the one way out on failure, back to where it began.
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
-#[serde(rename_all = "snake_case")]
-pub enum ServerMembershipStage {
-    Registering,
-    Downloading,
-    Installing,
-    Starting,
-    Draining,
-    Deregistering,
-    Uninstalling,
-}
-
-/// A server's build and the `one` that runs it, which an update takes, keeps and goes back from together.
-#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
-struct Pair {
-    build: String,
-    program: String,
-}
-
-/// What this device is as a server, written in one step (`Here::write`).
-#[derive(Serialize, Deserialize, Default, Debug)]
-struct Record {
-    server_membership: ServerMembership,
-    server_membership_stage: Option<ServerMembershipStage>,
-    server_update_status: ServerUpdateStatus,
-    server_update_stage: Option<ServerUpdateStage>,
-    current: Option<Pair>,
-    previous: Option<Pair>,
-    next: Option<Pair>,
-    /// Why the last update didn't take, which the server says until one does.
-    went_back: Option<String>,
-    /// Why the server's last run ended, as this program saw it, which its next start reports.
-    ended: Option<String>,
-    /// When it ended without being asked within the last `LOOP`, in milliseconds since 1970.
-    #[serde(default)]
-    unasked: Vec<u64>,
-    /// When the update being taken by restarting was told to go, in milliseconds since 1970.
-    update_began: Option<u64>,
-    /// Whom the server is for (`ONE_SUBJECT`), as it was joined and says as it starts, so `one serve on` registers it
-    /// for them again whoever runs it.
-    #[serde(default)]
-    subject: Option<String>,
-}
-
 impl Record {
     /// What's told the server of itself, as its daemon is `daemon`: on its input, and as any build of it is started.
     fn told(&self, daemon: ServerDaemonStatus) -> Told {
-        Told::Status(Status {
-            server_membership: self.server_membership,
-            server_daemon_status: daemon,
-            server_update_status: self.server_update_status,
-            server_update_stage: self.server_update_stage,
-            next_build: self.next.as_ref().map(|next| next.build.clone()),
-            program_name: Some(name()),
-            program: self.pair().map(|pair| pair.program),
-            next_program: self.next.as_ref().map(|next| next.program.clone()),
-            went_back: self.went_back.clone(),
-        })
-    }
-
-    /// The pair a start of the server runs: the one being verified, or the one it's on.
-    fn pair(&self) -> Option<Pair> {
-        if self.server_update_status == ServerUpdateStatus::Verifying {
-            self.next.clone()
-        } else {
-            self.current.clone()
-        }
-    }
-
-    /// Goes back from the pair being verified, which didn't take for `why`, to the one it's on, saying so until an
-    /// update takes. The `one` paired with it is put in place as it's started (`run`).
-    fn go_back(&mut self, why: impl std::fmt::Display) {
-        let build = |pair: &Option<Pair>| pair.as_ref().map(|pair| pair.build.clone()).unwrap_or_default();
-        self.went(format!("Went back to {} from {}: {why}", build(&self.current), build(&self.next)));
-        self.next = None;
-        self.server_update_status = ServerUpdateStatus::UpToDate;
-        self.server_update_stage = None;
-    }
-
-    /// Says why the last update didn't take, which the server says until one does.
-    fn went(&mut self, why: String) {
-        println!("{why}");
-        self.went_back = Some(why);
-    }
-
-    /// Keeps the pair being verified, `next`, which took: the server is on it, up to date.
-    fn took(&mut self, next: Pair) {
-        self.previous = self.current.replace(next);
-        self.next = None;
-        self.went_back = None;
-        self.server_update_status = ServerUpdateStatus::UpToDate;
-        self.server_update_stage = None;
-    }
-
-    /// The server ended without being asked to, for `why`, which its next start reports. Gives how many times it has
-    /// within `LOOP`.
-    fn ended_unasked(&mut self, why: &str) -> usize {
-        let now = now();
-        self.unasked.retain(|at| now.saturating_sub(*at) < LOOP.as_millis() as u64);
-        self.unasked.push(now);
-        self.ended = Some(why.to_owned());
-        self.unasked.len()
+        Told::Status(self.status(daemon, name()))
     }
 }
 
@@ -277,11 +172,13 @@ mod builds;
 mod daemon;
 mod here;
 mod membership;
+mod record;
 mod update;
 
 pub use builds::*;
 pub use daemon::*;
 pub use membership::*;
+use record::*;
 pub use update::*;
 
 /// What's the server's own of how the system keeps it running (`client::system`): on Linux, where systemd waits for it to
