@@ -10,9 +10,9 @@ defmodule Vault.SignIns do
       started --anything else----------------> failed
 
   It's `started` as its link is given, and kept by its `state` with where it began (`began/1`): an app's screen, an
-  agent, or `one` in a terminal. Its service sends its person's browser back, which moves it, written once from
-  `started` (`move!/4`), so its page shows the same ending however often it's opened, until it's let go with the rest
-  that waited too long. Try Again on one that didn't sign in, waited too long (`@waits`) or was opened in another browser
+  agent, or `one` in a terminal. Its service sends its person's browser back, which swaps its code for tokens once
+  (`returned/4`) and moves it, written once from `started` (`move!/4`), so its page shows the same ending however
+  often it's opened, until it's let go with the rest that waited too long. Try Again on one that didn't sign in, waited too long (`@waits`) or was opened in another browser
   starts another as it began.
 
   The protocol is ours, not a library's: what it needs (a link, a code swapped for tokens, a renewal, an ID token's
@@ -160,8 +160,21 @@ defmodule Vault.SignIns do
     end
   end
 
-  # It ends as the service said, written once.
+  # It ends as the service said, written once. Its code is swapped for tokens once too: a service refuses one sent
+  # again, and may end the tokens it gave for it (RFC 6749 4.1.2), so of a browser that came back twice, as a reload
+  # or a call passed on again does, only the first finishes it, and the other says it's finishing, writing nothing.
   defp returned(call, db, sign_in, inputs) do
+    finishing = "update sign_ins set finishing = ? where state = ? and finishing is null and ended is null returning state"
+    ended = "select ending from sign_ins where state = ?"
+
+    case Store.transaction(call, db, &{Store.query(&1, finishing, [Store.now(), sign_in["state"]]), Store.query(&1, ended, [sign_in["state"]])}) do
+      {[_finishing], _ended} -> finish(call, db, sign_in, inputs)
+      {[], [%{"ending" => ending}]} when is_binary(ending) -> ending(sign_in, JSON.decode!(ending))
+      {[], _ended} -> unfinished(sign_in, "This sign-in is being finished already. See how it ends in Vault, under Accounts.")
+    end
+  end
+
+  defp finish(call, db, sign_in, inputs) do
     service = JSON.decode!(sign_in["service"])
 
     ending =

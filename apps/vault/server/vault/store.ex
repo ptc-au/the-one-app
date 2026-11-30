@@ -49,7 +49,9 @@ defmodule Vault.Store do
       id integer primary key, item text not null, field text not null, value text not null, secret integer not null,
       kind text not null, at integer not null, by text not null
     )
-    """
+    """,
+    # When a sign-in's browser came back and its code began to be swapped for tokens, which happens once.
+    "alter table sign_ins add column finishing integer"
   ]
 
   # Someone's Vault is theirs alone: no relation tuple has anyone else ask for a user, the network's owner included.
