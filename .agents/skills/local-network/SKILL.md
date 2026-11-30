@@ -48,8 +48,7 @@ believes; `ONE_SUBJECT=groups/<name>` or `ONE_SUBJECT=network` runs a call for a
 
 `owner`, `alice` and `bob` start with their encryption set up, their keys on `<folder>/client`'s device, so the
 Vault opens at once in `one` and in the app run with that home. Anyone else is set up as a passkey would, from that
-device: `ONE_AS=<name> bun tooling/keys.ts make`, then `ONE_AS=<name> one vault list` (which lists their Vault for
-its servers) and `ONE_AS=<name> bun tooling/keys.ts servers`. To try the passkey itself, a headless Chromium with
+device: `ONE_PROGRAM=target/debug/one ONE_AS=<name> bun tooling/keys.ts setup`. To try the passkey itself, a headless Chromium with
 a CDP virtual authenticator that has PRF joins by `one sign-in invite`'s link (type a name in its field first, which
 is drawn: click it, then type) and opens `unlock_with_passkey`'s.
 
