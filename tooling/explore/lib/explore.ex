@@ -16,13 +16,16 @@ defmodule Explore do
   the explorer's too, stopped until a scenario moves it (`jump/1`), and each request draws the same random values
   (`:rand`) in every run, so a replay goes as its run did; one that doesn't says where it went otherwise.
 
-  Two steps that touch different blobs, or only read one, end the same in either order, so only one of their orders
-  is run: each choice puts to sleep the steps tried before it that it doesn't touch, until a step that does runs
-  (sleep sets, as Godefroid's "Partial-Order Methods for the Verification of Concurrent Systems" has them, 1996).
+  Two steps that touch different blobs, or only read one, end the same in either order, so of the orders that differ
+  only in the order of such steps, one is run, by dynamic partial-order reduction with source sets (`Explore.Tree`):
+  a run goes on with whichever step comes first, and where two of its steps touch and the second could have gone
+  first, the explorer tries next an order in which it does.
 
   A scenario too big to run every order of may bound how often a run switches away from a request that could go on
   (`switches`), as CHESS's iterative context bounding does: most bugs need only two or three ("Iterative Context
-  Bounding for Systematic Testing of Multithreaded Programs", Musuvathi and Qadeer, 2007).
+  Bounding for Systematic Testing of Multithreaded Programs", Musuvathi and Qadeer, 2007). Every order within the
+  bound is then run, or one that ends the same within it (bounded partial-order reduction), which takes longer than
+  the reduction does unbounded: two orders that end the same may switch a different number of times.
 
   A scenario is a map: `name`; `world`, a function that sets up a fresh world, the part of it that costs most done once (`once/1`); `requests`, names to functions that
   run at once; `crashes` and `loses`, how many of each the world may do in a run; `switches`, if bounded; and
@@ -222,11 +225,32 @@ defmodule Explore do
   end
 
   @doc "Every order of `scenario`'s steps: how many there were, and each rule that broke, once, with an order that broke it."
-  def explore(scenario), do: explore(scenario, make_ref(), [], nil)
+  def explore(scenario) do
+    key = make_ref()
+    explored(Explore.Tree.new(Map.has_key?(scenario, :switches)), &ran(scenario, key, &1), 0, %{})
+  end
 
-  # The orders under `prefix`, of the scenario `key` names in this VM, for `link` where workers share it
-  # (`Explore.Workers`), which may ask for a share of what's left.
-  defp explore(scenario, key, prefix, link) do
+  defp explored(tree, ran, orders, broken) do
+    case Explore.Tree.take(tree) do
+      nil ->
+        {orders, broken}
+
+      {tree, job} ->
+        found = ran.(job)
+        explored(Explore.Tree.put(tree, job, found), ran, orders + found.orders, merge(broken, found.broken))
+    end
+  end
+
+  @doc "The rules that broke in `broken` and in `more`, each with the shorter order that broke it."
+  def merge(broken, more), do: Map.merge(broken, more, fn _rule, one, other -> Enum.min_by([one, other], &length(&1.trace)) end)
+
+  @doc """
+  Runs `job` of `scenario`, which `key` names in this VM, as `Explore.Tree` handed it out: its prefix replayed, then on
+  from there with the steps it says are asleep. Gives whether it was an order (one whose every next step was asleep
+  ends as an order already run does), what rule it broke, and what the tree needs: the choices it made after the
+  prefix, and its races.
+  """
+  def ran(scenario, key, job) do
     if :ets.whereis(__MODULE__) == :undefined do
       :ets.new(__MODULE__, [:named_table, :public])
       :ets.insert(__MODULE__, {:clock, 0})
@@ -239,61 +263,124 @@ defmodule Explore do
       :ets.insert(__MODULE__, {:scenario, key})
     end
 
-    explore(scenario, prefix, length(prefix), 0, %{}, link)
-  end
-
-  # Each choice from the `floor`th on is tried every way; those before it are the prefix's, or handed to another worker.
-  defp explore(scenario, prefix, floor, orders, broken, link) do
-    run = run(scenario, prefix)
-    # A run whose every next step was asleep ends as one already run did.
+    run = run(scenario, job.prefix, job.sleep)
     rule = if !run.asleep, do: scenario.always.(run)
-    broken = if rule && !Map.has_key?(broken, rule), do: Map.put(broken, rule, Map.take(run, [:trace, :results])), else: broken
-    orders = if run.asleep, do: orders, else: orders + 1
-    floor = if Explore.Workers.split?(link), do: split(run.choices, floor, link), else: floor
 
-    case next(Enum.reverse(run.choices), floor) do
-      nil -> {orders, broken}
-      prefix -> explore(scenario, prefix, floor, orders, broken, link)
-    end
+    %{
+      orders: if(run.asleep, do: 0, else: 1),
+      broken: if(rule, do: %{rule => Map.take(run, [:trace, :results])}, else: %{}),
+      states: run.states,
+      races: races(run.events, length(job.prefix) - 1, Map.has_key?(scenario, :switches))
+    }
   end
 
-  # The next choice sequence, depth first, from the last run's choices, latest first: the next pick at the latest
-  # choice from the `floor`th on that has one that isn't asleep, each pick before it with the step it took, which its
-  # replay must take too.
-  defp next(choices, floor) when length(choices) <= floor, do: nil
+  # The races of a run's steps from the `from`th on with those before them, as source sets' Algorithm 1 finds them:
+  # two steps of different processes that touch, the second not caused by the first (a step's process waits for the
+  # explorer, or was started, as one went: that one caused it), nor ordered after it by any step between. For each,
+  # the choice the first was made at, and the steps any of which, going first there, begin an order with the second
+  # before the first: of the steps between them not ordered after the first, and the second, those that nothing among
+  # them orders after another (`notdep(e, E).e'`'s initials). Each step's past is a bitmask of the steps before it.
+  defp races(events, from, false) do
+    events = events |> Enum.reverse() |> List.to_tuple()
+    bit = &Bitwise.bsl(1, &1)
 
-  defp next([{pick, of, asleep, _took} | earlier], floor) do
-    case Enum.find((pick + 1)..(of - 1)//1, &(&1 not in asleep)) do
-      nil -> next(earlier, floor)
-      pick -> earlier |> Enum.reverse() |> Enum.map(fn {pick, _of, _asleep, took} -> {pick, took} end) |> Kernel.++([{pick, nil}])
-    end
-  end
+    {races, pasts} =
+      Enum.reduce(0..(tuple_size(events) - 1)//1, {[], {}}, fn j, {races, pasts} ->
+        %{event: event, thread: thread, cause: cause} = elem(events, j)
+        touched = for k <- 0..(j - 1)//1, elem(events, k).thread == thread or not independent?(elem(events, k).event, event), do: k
+        before = Enum.sort(Enum.uniq(if(cause >= 0, do: [cause | touched], else: touched)), :desc)
+        past = Enum.reduce(before, 0, &Bitwise.bor(&2, Bitwise.bor(elem(pasts, &1), bit.(&1))))
 
-  # Hands another worker the picks not tried yet at the earliest choice from the `floor`th on that has any, each the
-  # prefix of a share of its own, and gives the floor this worker goes on from: the choice after that one. Which
-  # steps sleep at a choice follows from the picks before it alone, so a share runs the orders this worker would have.
-  defp split(choices, floor, link) do
-    left =
-      choices
-      |> Enum.with_index()
-      |> Enum.drop(floor)
-      |> Enum.find_value(fn {{pick, of, asleep, _took}, at} ->
-        with [_ | _] = picks <- for(pick <- (pick + 1)..(of - 1)//1, pick not in asleep, do: pick), do: {at, picks}, else: (_none -> nil)
+        {raced, _later} =
+          Enum.reduce(before, {[], 0}, fn k, {raced, later} ->
+            raced =
+              if j >= from and k != cause and elem(events, k).thread != thread and Bitwise.band(later, bit.(k)) == 0 do
+                between = for x <- (k + 1)..(j - 1)//1, Bitwise.band(elem(pasts, x), bit.(k)) == 0, do: x
+                mask = Enum.reduce(between, 0, &Bitwise.bor(&2, bit.(&1)))
+
+                initials =
+                  for {x, past} <- Enum.map(between, &{&1, elem(pasts, &1)}) ++ [{j, past}], Bitwise.band(past, mask) == 0, uniq: true,
+                    do: elem(events, x).event.key
+
+                [{k, initials} | raced]
+              else
+                raced
+              end
+
+            {raced, Bitwise.bor(later, elem(pasts, k))}
+          end)
+
+        {raced ++ races, Tuple.insert_at(pasts, j, past)}
       end)
 
-    case left do
-      nil ->
-        Explore.Workers.tell(link, {:work, []})
-        floor
+    races ++ taken(events, pasts, from)
+  end
 
-      {at, picks} ->
-        before = for {pick, _of, _asleep, took} <- Enum.take(choices, at), do: {pick, took}
-        Explore.Workers.tell(link, {:work, for(pick <- picks, do: before ++ [{pick, nil}])})
-        at + 1
+  # Where the scenario bounds its switches, the races as Flanagan and Godefroid's DPOR finds them ("Dynamic
+  # Partial-Order Reduction for Model Checking Software", POPL 2005), each with the choices it asks a step to go at, as
+  # bounded partial-order reduction does (Coons, Musuvathi and McKinley, "Bounded Partial-Order Reduction", OOPSLA
+  # 2013): a step and each step before it that it touches, of another process, after its own process came to wait at
+  # it, and the latest before then that didn't cause it. Its own step is asked to go at the earlier's choice, and again
+  # where the earlier's request began the steps it ran with no switch, as going first at the earlier's choice may take a
+  # switch more than the bound allows, and a switch was made there anyway; or every step, where its process wasn't
+  # waiting there. No step sleeps: two orders that end the same may switch a different number of times.
+  defp races(events, from, true) do
+    events = events |> Enum.reverse() |> List.to_tuple()
+    bit = &Bitwise.bsl(1, &1)
+
+    {races, _pasts} =
+      Enum.reduce(0..(tuple_size(events) - 1)//1, {[], {}}, fn j, {races, pasts} ->
+        %{event: event, thread: thread, cause: cause} = elem(events, j)
+        own = for k <- 0..(j - 1)//1, elem(events, k).thread == thread, do: k
+        touched = for k <- 0..(j - 1)//1, elem(events, k).thread != thread, not independent?(elem(events, k).event, event), do: k
+        before = Enum.uniq(own ++ touched ++ if(cause >= 0, do: [cause], else: []))
+        past = Enum.reduce(before, 0, &Bitwise.bor(&2, Bitwise.bor(elem(pasts, &1), bit.(&1))))
+        # What the process had done, or been caused by, as it came to wait at this step.
+        came = Enum.reduce(own ++ if(cause >= 0, do: [cause], else: []), 0, &Bitwise.bor(&2, Bitwise.bor(elem(pasts, &1), bit.(&1))))
+        waited = Enum.max([cause | own], fn -> -1 end)
+        {since, earlier} = Enum.split_with(touched, &(&1 > waited))
+        latest = earlier |> Enum.reverse() |> Enum.find(&(Bitwise.band(came, bit.(&1)) == 0))
+
+        wanted = fn at ->
+          case Enum.find(at..j, &(elem(events, &1).thread == thread)) do
+            x when elem(events, x).cause < at -> {at, {:step, elem(events, x).event.key}}
+            _ -> {at, :all}
+          end
+        end
+
+        began = fn k -> Enum.find(k..0//-1, &(&1 == 0 or elem(events, &1 - 1).event.who != elem(events, &1).event.who)) end
+
+        raced =
+          for k <- if(j >= from, do: Enum.reject([latest | since], &is_nil/1), else: []), at <- Enum.uniq([k, began.(k)]), do: wanted.(at)
+
+        # A step this one took away could have gone first, and what its process did after it.
+        gone =
+          for %{event: taken, cause: came} <- elem(events, j).gone, j >= from, at <- Enum.uniq([j, began.(j)]),
+              do: {at, if(came < at, do: {:step, taken.key}, else: :all)}
+
+        {Enum.uniq(raced ++ gone) ++ races, Tuple.insert_at(pasts, j, past)}
+      end)
+
+    races
+  end
+
+  # A step a move took away (its process stopped) could have gone before it, and what its process did after. It stands
+  # after the run's last step, ordered after each step it touches, and races with the move as a step that went would.
+  defp taken(events, pasts, from) do
+    bit = &Bitwise.bsl(1, &1)
+    last = tuple_size(events) - 1
+
+    for j <- max(from, 0)..last//1, %{event: taken, cause: cause} <- elem(events, j).gone do
+      before = for(k <- 0..last//1, k == cause or not independent?(elem(events, k).event, taken), do: k)
+      past = Enum.reduce(before, 0, &Bitwise.bor(&2, Bitwise.bor(elem(pasts, &1), bit.(&1))))
+      between = for x <- (j + 1)..last//1, Bitwise.band(elem(pasts, x), bit.(j)) == 0, do: x
+      mask = Enum.reduce(between, 0, &Bitwise.bor(&2, bit.(&1)))
+      initials = for x <- between, Bitwise.band(elem(pasts, x), mask) == 0, do: elem(events, x).event.key
+      {j, Enum.uniq(initials ++ if(Bitwise.band(past, mask) == 0, do: [taken.key], else: []))}
     end
   end
 
-  defp run(scenario, prefix) do
+  defp run(scenario, prefix, sleep) do
     :ets.insert(__MODULE__, {:clock, 0})
     world = scenario.world.()
     explorer = self()
@@ -330,7 +417,7 @@ defmodule Explore do
         waits: [Task, Task.Supervised | Map.get(scenario, :waits, [])],
         waiting: [],
         prefix: prefix,
-        choices: [],
+        at: 0,
         trace: [],
         results: %{},
         ended: %{},
@@ -338,7 +425,9 @@ defmodule Explore do
         loses: Map.get(scenario, :loses, 0),
         switches: Map.get(scenario, :switches, :infinity),
         last: nil,
-        sleep: [],
+        sleep: sleep,
+        states: [],
+        events: [],
         asleep: false
       })
 
@@ -351,17 +440,18 @@ defmodule Explore do
         {name, Map.get(run.results, name) || ended(reason)}
       end)
 
-    %{run | trace: Enum.reverse(run.trace), choices: Enum.reverse(run.choices), results: results} |> Map.put(:world, world)
+    %{run | trace: Enum.reverse(run.trace), states: Enum.reverse(run.states), results: results} |> Map.put(:world, world)
   end
 
   # While a request runs, the explorer waits for what it sends; with nothing sent, it looks whether everything is
   # blocked (`quiet?/0`), letting others run between looks (`:erlang.yield/0`), and after a hundred looks waits a
   # millisecond for each, rather than take a core from what runs. It looks again after asking where each request waits:
   # a process made ready to run as the run queues were read, one after another, can be missed by one look. Then it
-  # receives once more: a message sent before its sender blocked is in its mailbox by then.
+  # receives once more: a message sent before its sender blocked is in its mailbox by then. A step that comes to wait
+  # was caused by the last step to go: nothing else moved since.
   defp loop(run, wait \\ 0, looks \\ 0) do
     receive do
-      {:waiting, pid, step} -> loop(%{run | waiting: [{pid, step} | run.waiting]})
+      {:waiting, pid, step} -> loop(%{run | waiting: [{pid, step, run.at - 1} | run.waiting]})
       {:done, who, result} -> loop(%{run | results: Map.put(run.results, who, result)})
       {:DOWN, _ref, :process, pid, reason} -> loop(%{run | ended: Map.put(run.ended, pid, reason)})
     after
@@ -409,58 +499,109 @@ defmodule Explore do
   defp next_step(%{waiting: []} = run), do: if(Enum.any?(run.requests, &Process.alive?/1), do: loop(run), else: run)
 
   defp next_step(run) do
-    waiting = Enum.sort_by(run.waiting, fn {_pid, {who, label, _, _}} -> {who, label} end)
+    # A step whose process stopped, as one of its request's was cut short, never goes: the last step to go took it away.
+    {waiting, gone} = Enum.split_with(run.waiting, fn {pid, _step, _cause} -> pid == nil or Process.alive?(pid) end)
+    run = if gone == [], do: run, else: %{run | waiting: waiting, events: gone(run.events, gone)}
+    waiting = Enum.sort_by(waiting, fn {_pid, {who, label, _, _}, _} -> {who, label} end)
+    if waiting == [], do: next_step(run), else: next_step(run, waiting)
+  end
+
+  defp next_step(run, waiting) do
+    case Enum.map(waiting, fn {_pid, {who, label, _, _}, _} -> {who, label} end) |> then(&(&1 -- Enum.uniq(&1))) do
+      [] -> :ok
+      [{who, label} | _] -> raise "Two of #{who}'s steps wait at once as #{inspect(label)}: a step's label says which it is, so a replay can take the same one."
+    end
 
     # Every step may go next; then, where the world may, each may be cut, each losable one lost, and each ask that
     # changes something held up or sent twice. Asks held up or sent twice wait among the steps, with no process.
     moves =
       for move <- [:go, :cut, :dropped, :lost, :late, :twice],
-          {pid, {_who, _label, touches, losable}} = one <- waiting,
+          {pid, {_who, _label, touches, losable}, _cause} = one <- waiting,
           move == :go or (pid != nil and run.crashes > 0 and move == :cut) or (pid != nil and run.loses > 0 and network?(move, touches, losable)),
           do: {move, one}
 
     # A step of another request where the last one to go could go on switches away from it.
-    switch? = fn {_move, {_pid, {who, _, _, _}}} -> who != run.last and Enum.any?(waiting, &(elem(elem(&1, 1), 0) == run.last)) end
+    switch? = fn {_move, {_pid, {who, _, _, _}, _}} -> who != run.last and Enum.any?(waiting, &(elem(elem(&1, 1), 0) == run.last)) end
     moves = if run.switches == 0, do: Enum.reject(moves, switch?), else: moves
+    events = Enum.map(moves, &event/1)
+    replaying = run.at < length(run.prefix)
 
-    asleep = for {{:go, {_pid, step}}, at} <- Enum.with_index(moves), step in run.sleep, into: MapSet.new(), do: at
-    {pick, took} = Enum.at(run.prefix, length(run.choices)) || {Enum.find(0..(length(moves) - 1), &(&1 not in asleep)) || :asleep, nil}
+    # Past the prefix, the first step that isn't asleep goes.
+    {pick, took} =
+      if replaying do
+        Enum.at(run.prefix, run.at)
+      else
+        # Under a bound, the request that went last goes on where it can, as a run takes no switch it isn't asked to.
+        asleep = MapSet.new(run.sleep, & &1.traced)
+        on = if run.switches != :infinity, do: Enum.find_index(events, &(&1.who == run.last and &1.traced not in asleep))
+        {on || Enum.find_index(events, &(&1.traced not in asleep)) || :asleep, nil}
+      end
 
     if pick == :asleep do
       # Every step that's next was tried before, in an order that ends the same: this run goes no further.
-      for {pid, _} <- waiting, pid, do: send(pid, :cut)
+      for {pid, _, _} <- waiting, pid, do: send(pid, :cut)
       drained(%{run | asleep: true})
     else
-      {move, {pid, {who, label, touches, losable} = step} = picked} = replayed(Enum.at(moves, pick), took, run.trace, moves)
+      {move, {pid, {who, label, touches, losable}, cause} = picked} = replayed(Enum.at(moves, pick), took, run.trace, moves)
+      event = Enum.at(events, pick)
       if pid, do: send(pid, move), else: elem(losable, 1).()
-      # The copy of an ask held up or sent twice, which the network does at a step to come.
-      later = if move in [:late, :twice], do: [{nil, {who, "#{label}, #{if move == :late, do: "lands late", else: "lands again"}", touches, losable}}], else: []
-      tried = for {{:go, {_pid, step}}, at} <- Enum.with_index(moves), at < pick, at not in asleep, do: step
-      # A step stays asleep past one it doesn't touch. A request cut short, or an ask dropped or held up, changes
-      # nothing another reads then, and an ask lost or sent twice was done as it goes; but each changes what its own
-      # request does next, so none of that request's steps stays asleep past it.
-      sleep =
-        for {sleeper, _label, _touches, _losable} = asleep <- run.sleep ++ tried,
-            move == :go or sleeper != who,
-            move in [:cut, :dropped, :late] or not touch?(asleep, step),
-            do: asleep
+      # The copy of an ask held up or sent twice, which the network does at a step to come, caused by this one.
+      later = if move in [:late, :twice], do: [{nil, {who, "#{label}, #{if move == :late, do: "lands late", else: "lands again"}", touches, losable}, run.at}], else: []
 
       loop(%{
         run
         | waiting: List.delete(waiting, picked) ++ later,
-          choices: [{pick, length(moves), asleep, traced({move, picked})} | run.choices],
-          trace: [traced({move, picked}) | run.trace],
+          at: run.at + 1,
+          trace: [event.traced | run.trace],
           crashes: if(move == :cut, do: run.crashes - 1, else: run.crashes),
           loses: if(move in [:dropped, :lost, :late, :twice], do: run.loses - 1, else: run.loses),
           switches: if(switch?.({move, picked}) and run.switches != :infinity, do: run.switches - 1, else: run.switches),
           last: who,
-          sleep: sleep
+          # A step stays asleep past one it doesn't touch.
+          sleep: if(replaying, do: run.sleep, else: Enum.filter(run.sleep, &independent?(&1, event))),
+          states: if(replaying, do: run.states, else: [%{moves: events, sleep: run.sleep, took: {pick, event.traced}} | run.states]),
+          # A copy is a process of its own, which the step that made it caused. A step races as each of its moves
+          # here would: one that went could have been cut short, and the other way round.
+          events: [%{event: whole(events, event), thread: pid || {:copy, cause}, cause: cause, gone: []} | run.events]
       })
     end
   end
 
-  defp traced({:go, {_pid, {who, label, _, _}}}), do: "#{who} #{label}"
-  defp traced({move, {_pid, {who, label, _, _}}}), do: "#{who} #{label}, #{move}"
+  # A step as all its moves are: touching what it touches, and the world's where any of its moves is.
+  defp whole(events, event) do
+    moves = Enum.filter(events, &(&1.key == event.key))
+    %{event | touches: hd(moves).touches, world: Enum.any?(moves, & &1.world)}
+  end
+
+  # The last step to go, with the steps it took away.
+  defp gone([last | events], gone), do: [%{last | gone: last.gone ++ for({_pid, _step, cause} = one <- gone, do: %{event: event({:go, one}), cause: cause})} | events]
+
+  # A move of a step as `Explore.Tree` and its races see it: what it reads or changes, `:none` where the world cut it
+  # short, dropped it or held it up, so it changed nothing anyone reads then; and whether it's the world's, as each such
+  # move changes what its own request does next.
+  defp event({move, {pid, {who, label, touches, _losable}, _cause}} = moved) do
+    %{
+      traced: traced(moved),
+      key: "#{who} #{label}",
+      who: who,
+      world: pid != nil and move != :go,
+      touches: if(move in [:cut, :dropped, :late], do: :none, else: touches)
+    }
+  end
+
+  @doc """
+  Whether two moves (as a run gives them to `Explore.Tree`) end the same in either order: they're moves of different
+  steps, neither changes what the other reads, and neither is the world's move on a step of the other's request where
+  the other changes something: a request the world cut short, or that heard a timeout, may stop, and what it only
+  read goes with it.
+  """
+  def independent?(a, b),
+    do: a.key != b.key and not (a.world and a.who == b.who and changes?(b)) and not (b.world and b.who == a.who and changes?(a)) and not touch?(a.touches, b.touches)
+
+  defp changes?(move), do: move.touches == nil or match?({:write, _}, move.touches)
+
+  defp traced({:go, {_pid, {who, label, _, _}, _}}), do: "#{who} #{label}"
+  defp traced({move, {_pid, {who, label, _, _}, _}}), do: "#{who} #{label}, #{move}"
 
   # The move a replay picks, which must be the one its run took there: a scenario whose runs differ (a random value
   # in a step's label, a clock, a process outside it) can't be replayed.
@@ -502,15 +643,18 @@ defmodule Explore do
   defp ended({error, stack}) when is_exception(error) and is_list(stack), do: {:raised, Exception.message(error)}
   defp ended(reason), do: {:raised, inspect(reason)}
 
-  # Whether two steps may end differently in one order than in the other.
-  defp touch?({_, _, nil, _}, _), do: true
-  defp touch?(_, {_, _, nil, _}), do: true
-  defp touch?({_, _, {:write, key}, _}, {_, _, other, _}), do: on?(key, other)
-  defp touch?({_, _, other, _}, {_, _, {:write, key}, _}), do: on?(key, other)
+  # Whether two moves may end differently in one order than in the other: one changes what the other reads or changes.
+  defp touch?(:none, _), do: false
+  defp touch?(_, :none), do: false
+  defp touch?(nil, _), do: true
+  defp touch?(_, nil), do: true
+  defp touch?({:write, key}, other), do: on?(key, other)
+  defp touch?(other, {:write, key}), do: on?(key, other)
   defp touch?(_, _), do: false
 
   defp on?(key, {:list, prefix}), do: is_binary(key) and String.starts_with?(key, prefix)
   defp on?(key, {_, other}), do: key == other
+
 
   @doc """
   Loads `files`, paths from `root`, as a check does the code it runs, and halts with 1 if a module among them that
@@ -584,7 +728,7 @@ defmodule Explore do
   defp cut_report(_event, _), do: :ignore
 
   @doc """
-  Explores each scenario and prints what broke. Halts with 1 if any rule did. It shares each scenario's orders among
+  Explores each scenario and prints what broke. Halts with 1 if any rule did. It shares each scenario's runs among
   as many workers as the machine has cores, or `EXPLORE_THREADS` (`Explore.Workers`).
   """
   def main(scenarios) do
@@ -593,7 +737,7 @@ defmodule Explore do
 
     case System.get_env("EXPLORE_COORDINATOR") do
       nil -> coordinate(scenarios)
-      port -> Explore.Workers.serve(port, &explore(Enum.at(scenarios, &1), &1, &2, &3))
+      port -> Explore.Workers.serve(port, &ran(Enum.at(scenarios, &1), &1, &2))
     end
   end
 
@@ -604,9 +748,7 @@ defmodule Explore do
       scenarios
       |> Enum.with_index()
       |> Enum.reduce(false, fn {scenario, i}, failed ->
-        {took, {orders, broken}} =
-          :timer.tc(fn -> if workers, do: Explore.Workers.share(workers, i, &explore(scenario, i, &1, &2)), else: explore(scenario) end)
-
+        {took, {orders, broken}} = :timer.tc(fn -> Explore.Workers.share(workers, i, Map.has_key?(scenario, :switches), &ran(scenario, i, &1)) end)
         IO.puts("#{if broken == %{}, do: "ok    ", else: "BROKEN"} #{scenario.name}: #{orders} orders, #{div(took, 1_000_000)} s")
 
         for {rule, run} <- broken do
