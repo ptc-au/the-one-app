@@ -261,12 +261,13 @@ export function Icon(props: { name: IconName; along?: boolean; large?: boolean; 
 /// spinner's place as soon as it came.
 export const SpinnerShown = createContext<(at: number) => void>(() => {})
 
-/// `<Spinner />`: something's under way, an icon's size. `<Loading fallback={<Spinner delay />}>`: what's loading,
+/// `<Spinner />`: something's under way, an icon's size, `label`led for a screen reader as what (Loading unless said).
+/// `<Loading fallback={<Spinner delay />}>`: what's loading,
 /// in the place it'll take, as Apple's own apps show it: nothing for the first half second, as most answers come
 /// sooner (the client answers at once with what it kept), then a grey spinner in the middle of that place. A screen
 /// keeps its title, search and tabs outside its `<Loading>`, so they're drawn at once. How long it was in sight is told
 /// to the client as it goes (`notifications/one/waited`), which tells Telemetry with the tool it waited on.
-export function Spinner(props: { delay?: boolean }) {
+export function Spinner(props: { delay?: boolean; label?: string }) {
   const middle = useContext(Middle)
   const alone = useContext(Alone)
   const told = useContext(SpinnerShown)
@@ -282,7 +283,7 @@ export function Spinner(props: { delay?: boolean }) {
   // All there is of a screen, it's in the screen's middle, as an empty screen's line is.
   let node: unknown
   node = (
-    <View role="status" aria-label={messages.loading} style={[props.delay && look.waiting, props.delay && (middle() || alone(node)) && look.middle, props.delay && late() && look.late]}>
+    <View role="status" aria-label={props.label ?? messages.loading} style={[props.delay && look.waiting, props.delay && (middle() || alone(node)) && look.middle, props.delay && late() && look.late]}>
       <Svg viewBox="0 0 24 24" style={look.spinner}><Path d="M12 3a9 9 0 1 0 9 9" style={look.spinnerArc} /></Svg>
     </View>
   )
