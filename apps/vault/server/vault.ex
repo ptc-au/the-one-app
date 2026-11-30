@@ -503,7 +503,7 @@ defmodule Vault do
             },
             body: %{type: "string", description: "The request's body, with {{<field>}} where a value goes"},
             body_base64: %{type: "string", description: "Or a body that isn't text, in base64, as it's sent"},
-            timeout: %{type: "integer", description: "How many seconds it may take to answer. 15 if left out"}
+            timeout: %{type: "integer", minimum: 1, maximum: 120, description: "How many seconds it may take to answer, up to 120. 15 if left out"}
           },
           required: ["item", "url"]
         },
@@ -1343,18 +1343,21 @@ defmodule Vault do
 
   def call("oauth_callback", inputs, call), do: SignIns.callback(call, inputs)
 
-  # An item's fields filled into a request, for whoever may use it. Its tokens are renewed first if they've ended,
-  # and once more if the site says they have.
+  # An item's fields filled into a request, for whoever may use it. Its tokens are renewed first if they've ended, or
+  # else once if the site says they have. This server's calls renew an item one at a time, so one that waited for
+  # another's renewal is given its tokens (`SignIns.renewed/4`).
   defp fetched(call, db, name, request, by) do
     Store.quietly("The request", fn ->
       item = Access.may!(Items.find!(call, db, name), by)
       secret = for %{"name" => field, "secret" => true} <- item["fields"], do: field
       oauth = item["oauth"]
-      fields = if oauth && oauth["expires"] <= Store.now() + 60, do: SignIns.renewed(call, db, item, Items.fields(item)), else: Items.fields(item)
+      renewed = fn had -> :global.trans({{SignIns, item["id"]}, self()}, fn -> SignIns.renewed(call, db, item, had) end, [node()]) end
+      ended? = oauth && oauth["expires"] <= Store.now() + 60
+      fields = if ended?, do: renewed.(Items.fields(item)), else: Items.fields(item)
       response = Fetch.request(request, fields, secret, item["hosts"])
 
-      if oauth && response.status == 401,
-        do: Fetch.request(request, SignIns.renewed(call, db, item, fields), secret, item["hosts"]),
+      if oauth && response.status == 401 and not ended?,
+        do: Fetch.request(request, renewed.(fields), secret, item["hosts"]),
         else: response
     end)
   end

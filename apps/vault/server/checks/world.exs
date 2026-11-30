@@ -1,0 +1,254 @@
+# What the Vault's checks share: the Vault's own code, run for real, over stand-ins for what it asks of One Core
+# (`Call`, the apps it calls, the encryption of its database), the explorer's bucket and SQLite database, and a fake
+# outside service whose token address answers as `promises.exs` says it may.
+#
+#     Code.require_file("world.exs", __DIR__)
+#
+# A database transaction is as `Database.transaction/4` promises (`database-transaction`, `promises.exs`): its function
+# runs on a copy of the database as it was, and what it wrote is kept only if nobody wrote since, or else it runs again.
+# One that only reads is answered from the copy. That's more than a server holding the lease does (it runs one at a
+# time), and no more than the docs promise: of two servers that think they hold it, one writes.
+root = Path.expand("../../../..", __DIR__)
+Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}])
+
+Code.with_diagnostics([log: false], fn ->
+  for file <- ~w(core/server/lib/one_core/edge/unreachable.ex core/server/lib/one_core/bucket.ex core/server/checks/explore/bucket.ex
+                 core/server/lib/one_core/artifact.ex core/server/lib/one_core/json.ex apps/database/server/database/timers.ex),
+      do: Code.require_file(file, root)
+end)
+
+defmodule OneCore.Call do
+  defstruct [:actor, :subject, :caller, :own, :folder, :app, :app_artifact, :server, :forwarded, :installed]
+  def app(_call, "database"), do: Database
+  def app(_call, "encryption"), do: Encryption
+  def app(_call, "notifications"), do: Notifications
+  def make(call, name), do: %OneCore.Artifact{prefix: "#{call.subject}/made/vault/#{name}/"}
+  def reach(_call, artifact, _as), do: %OneCore.Artifact{prefix: artifact <> "/"}
+  def changed(_call), do: :ok
+  def client(_call), do: nil
+end
+
+defmodule Encryption do
+  def encrypted(_call, artifact), do: artifact
+end
+
+defmodule Notifications do
+  # Each notification, with who was told what, for a rule to look at.
+  def send(_call, body), do: :ets.insert(Explore.Database, {{:notified, body["title"]}, Process.get(:explore) |> elem(1)}) && :ok
+end
+
+defmodule OneCore.Server do
+  def home, do: "/home"
+end
+
+defmodule OneCore.User do
+  def owner?(_owner), do: true
+  def link(link), do: link
+  def owner(name), do: name |> String.split("/") |> Enum.take(2) |> Enum.join("/")
+end
+
+defmodule OneCore.Apps do
+  def running(_subject), do: %{}
+  def covering(_subject), do: []
+end
+
+defmodule OneCore.Apps.Calls do
+  def call(_app, _tool, _inputs, _principal), do: {:ok, %{}}
+end
+
+defmodule OneCore.Hooks do
+  def collect(_hook, _about, _principal), do: {:ok, %{}, []}
+  def observe(_name, _about, _principal), do: :ok
+end
+
+# The database as the explorer has it (`Explore.Database`), with each transaction as above, and timers as `Database.Timers`.
+defmodule Database do
+  def transaction(call, schema, fun, options \\ [])
+
+  def transaction(_call, schema, fun, _options) do
+    Explore.step("transaction begins", {:read, {Explore.Database}})
+    was = Explore.Database.snapshot()
+    {:ok, copy} = Exqlite.Sqlite3.open(":memory:")
+    :ok = Exqlite.Sqlite3.deserialize(copy, was)
+    [%{"user_version" => ran}] = Explore.Database.query(copy, "pragma user_version")
+    for statement <- Enum.drop(schema, ran), do: Explore.Database.query(copy, statement)
+    if schema != [], do: Explore.Database.query(copy, "pragma user_version = #{length(schema)}")
+    Explore.Database.query(copy, "begin")
+    result = fun.(copy)
+    Explore.Database.query(copy, "commit")
+    {:ok, now} = Exqlite.Sqlite3.serialize(copy)
+    Exqlite.Sqlite3.close(copy)
+
+    # Where it wrote nothing, it's answered from its copy. Where it wrote, it's kept at one step, if nobody wrote
+    # since, or it runs again.
+    if now == was do
+      result
+    else
+      Explore.step("transaction commits", {:write, {Explore.Database}})
+
+      if Explore.Database.snapshot() == was do
+        Explore.Database.restore(now)
+        result
+      else
+        transaction(nil, schema, fun, [])
+      end
+    end
+  end
+
+  def query(db, sql, values \\ []), do: Explore.Database.query(db, sql, values)
+
+  # A timer is set in a transaction of its own, in the app's own database, as `Database.timer/5` does for a call.
+  def timer(db_or_call, tool, inputs, at, every \\ nil)
+  def timer(%OneCore.Call{}, tool, inputs, at, every), do: transaction(nil, [], &Database.Timers.set(&1, tool, inputs, at, every))
+  def timer(db, tool, inputs, at, every), do: Database.Timers.set(db, tool, inputs, at, every)
+end
+
+defmodule OneCore.Hooks.Told do
+end
+
+# The outside service's token address (`promises.exs`): a refresh token it gave is good once, and one sent again ends
+# the one that's good now (RFC 9700 4.14.2), and a code is good once (RFC 6749 4.1.2); what it says is the explorer's
+# ask, which the internet may lose.
+defmodule Req do
+  def post(_url, options) do
+    form = Map.new(options[:form])
+    grant = form[:grant_type]
+    who = Process.get(:explore) |> elem(1)
+
+    case Explore.ask("the service's token address, #{grant}", {:write, {:service}}, fn -> Service.token(form, who) end) do
+      {:ok, answer} ->
+        with {:ok, %{status: 200, body: tokens}} <- answer do
+          for token <- [tokens["access_token"], tokens["refresh_token"]], token, do: :ets.insert(Explore.Database, {{:delivered, token}, who})
+        end
+
+        answer
+
+      # What was sent, as its answer never came: whether the service had it, only it knows.
+      :timeout ->
+        :ets.insert(Explore.Database, {{:unanswered, form[:refresh_token] || form[:code], who}})
+        {:error, :timeout}
+    end
+  end
+end
+
+defmodule Service do
+  @doc "Starts what the service holds: the refresh token that's good now, and the codes that are."
+  def start(refresh, codes) do
+    :ets.insert(Explore.Database, [{:valid, refresh}, {:codes, codes}, {:issued, 0}])
+  end
+
+  def valid, do: :ets.lookup_element(Explore.Database, :valid, 2)
+
+  # Whether a token the service gave reached a request that wasn't cut short, as `run.results` says.
+  def reached?(token, results) do
+    case :ets.lookup(Explore.Database, {:delivered, token}) do
+      [{_, who}] -> results[who] != :cut
+      [] -> false
+    end
+  end
+
+  def token(%{grant_type: "refresh_token", refresh_token: sent}, who) do
+    :ets.insert(Explore.Database, {{:sent, sent, who}})
+
+    cond do
+      sent == valid() ->
+        {:ok, %{status: 200, body: issue()}}
+
+      # One it gave and rotated, sent again: it ends the one that's good now too (RFC 9700 4.14.2).
+      sent =~ ~r/^r\d+$/ ->
+        :ets.insert(Explore.Database, {:valid, nil})
+        {:ok, %{status: 400, body: %{"error" => "invalid_grant"}}}
+
+      true ->
+        {:ok, %{status: 400, body: %{"error" => "invalid_grant"}}}
+    end
+  end
+
+  def token(%{grant_type: "authorization_code", code: code}, who) do
+    codes = :ets.lookup_element(Explore.Database, :codes, 2)
+    :ets.insert(Explore.Database, {{:redeemed, code, who}})
+
+    if code in codes do
+      :ets.insert(Explore.Database, {:codes, codes -- [code]})
+      {:ok, %{status: 200, body: issue()}}
+    else
+      {:ok, %{status: 400, body: %{"error" => "invalid_grant"}}}
+    end
+  end
+
+  defp issue do
+    n = :ets.update_counter(Explore.Database, :issued, 1)
+    :ets.insert(Explore.Database, {:valid, "r#{n}"})
+    %{"access_token" => "a#{n}", "refresh_token" => "r#{n}", "expires_in" => 3600}
+  end
+
+  @doc "How often `token` was sent to the token address, by each request."
+  def sent(token), do: for([who] <- :ets.match(Explore.Database, {{:sent, token, :"$1"}}), do: who)
+
+  @doc "Who sent the code `code` to be redeemed."
+  def redeemed(code), do: for([who] <- :ets.match(Explore.Database, {{:redeemed, code, :"$1"}}), do: who)
+
+  @doc "Who sent `token` and heard no answer."
+  def unanswered(token), do: for([who] <- :ets.match(Explore.Database, {{:unanswered, token, :"$1"}}), do: who)
+end
+
+Code.with_diagnostics([log: false], fn ->
+  for file <- ~w(apps/vault/server/vault/public_suffix.ex apps/vault/server/vault/store.ex apps/vault/server/vault/items.ex
+                 apps/vault/server/vault/access.ex apps/vault/server/vault/fetch.ex apps/vault/server/vault/requests.ex
+                 apps/vault/server/vault/handles.ex apps/vault/server/vault/versions.ex apps/vault/server/vault/sign_ins.ex),
+      do: Code.require_file(file, root)
+end)
+
+Logger.configure(level: :error)
+Application.put_env(:one_core, :address, "https://net.example")
+
+defmodule World do
+  @items "users/alice/made/vault/items/"
+  def call(opts \\ []), do: struct(OneCore.Call, [actor: "users/alice", subject: "users/alice", app: "vault"] ++ opts)
+  def db(call), do: Vault.Store.own(call)
+  def rows(sql, values \\ []), do: Explore.Database.query(nil, sql, values)
+
+  @doc "A fresh world: the explorer's bucket and database, and what `setup` makes in them, once."
+  def start(setup) do
+    fn ->
+      :fuse.install(:bucket_fuse, {{:standard, 5, 10_000}, {:reset, 60_000}})
+      Explore.Bucket.start()
+      Explore.Database.start()
+      Explore.once(setup)
+    end
+  end
+
+  # An item as `Vault.Store.create/4` makes it, with an id of ours: a random one would be a different step's name in each
+  # VM, where a check's workers must run the same orders.
+  def create(call, id, name, record) do
+    db = db(call)
+    Vault.Store.transaction(call, db, &Vault.Store.query(&1, "insert into artifacts (id, name) values (?, ?)", [id, name]))
+    :ok = OneCore.Artifact.write(Vault.Store.root(db), "#{id}/item", JSON.encode!(Map.merge(record, %{"id" => id, "name" => name, "changed" => 0})))
+  end
+
+  @doc "A sign-in's item, signed in with a refresh token that's the service's, and its client."
+  def signed_in(call) do
+    client(call)
+
+    create(call, "i1", "Google a", %{
+      "kind" => "account",
+      "type" => nil,
+      "app" => "apps/google",
+      "hosts" => ["api.example"],
+      "access" => ["apps/google"],
+      "oauth" => %{"name" => "Google", "token" => "https://oauth2.example/token", "client" => "Google client", "expires" => 0},
+      "fields" => [%{"name" => "access_token", "value" => "a0", "secret" => true}, %{"name" => "refresh_token", "value" => "r0", "secret" => true}],
+      "contents" => %{},
+      "status" => nil,
+      "added" => nil
+    })
+  end
+
+  @doc "The OAuth client a sign-in uses."
+  def client(call) do
+    create(call, "c1", "Google client", %{"kind" => "password", "type" => nil, "app" => nil, "hosts" => ["oauth2.example"], "access" => ["agents"], "oauth" => nil, "fields" => [%{"name" => "client_id", "value" => "id", "secret" => false}, %{"name" => "client_secret", "value" => "shh", "secret" => true}], "contents" => %{}, "status" => nil, "added" => nil})
+  end
+
+  def item(call, name \\ "Google a"), do: Vault.Store.find(call, db(call), name)
+  def items_artifact, do: @items
+end

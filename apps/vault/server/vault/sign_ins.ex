@@ -377,55 +377,117 @@ defmodule Vault.SignIns do
   end
 
   @doc """
-  An item's fields with its tokens renewed, unless another call renewed them meanwhile. One renewal at a time, in a
-  transaction on its person's Vault's database, which one server at a time runs, so two calls on two servers don't
-  both spend a refresh token a service gives once.
+  An item's fields with its tokens renewed, unless another call renewed them since `had`. A refresh token is spent
+  once, wherever it's spent from: a service may give a new one with each renewal and end the old (RFC 6749 6), and
+  one that's sent an old one again ends the new one too (RFC 9700 4.14.2), so two servers spending one would have
+  their person sign in again for nothing. So a renewal is claimed in the item first, by a conditional write of its
+  record (`Store.change!/3`), and only its claimer spends the refresh token, outside any transaction. A call that finds
+  another's claim uses the access token it has while that's good, and is otherwise told to try again in a moment,
+  never to sign in again. A claim goes as its tokens are kept or its renewal fails, or is taken over once it's
+  `@renews` old, as one whose server stopped is.
   """
   def renewed(call, db, item, had) do
     client = client_fields(call, db, item["oauth"]["client"])
+    Items.fields(item)["refresh_token"] || raise "#{item["name"]} has no way to renew its sign-in. Sign in again."
+    mine = Store.random(9)
+    claimed = Store.change!(db, item, &claim(&1, had, mine))
+    fields = Items.fields(claimed)
 
-    renewed =
-      Store.transaction(call, db, fn _d ->
-        latest = Store.record(db, item["id"]) || raise "There's no item named #{item["name"]} in the Vault."
-
-        if Items.fields(latest)["access_token"] != had["access_token"] do
-          {:ok, Items.fields(latest)}
-        else
-          refresh = Items.fields(latest)["refresh_token"] || raise "#{item["name"]} has no way to renew its sign-in. Sign in again."
-
-          case renew(latest["oauth"], client, refresh) do
-            {:ok, tokens} -> {:ok, Items.fields(Store.change!(db, latest, &kept_tokens(&1, latest["oauth"], tokens)))}
-            :ended -> {:ended, latest}
-          end
-        end
-      end)
-
-    case renewed do
-      {:ok, fields} -> fields
-      {:ended, latest} -> ended!(call, db, latest)
+    cond do
+      fields["access_token"] != had["access_token"] -> fields
+      claimed["oauth"]["renewing"]["id"] == mine -> renew!(call, db, claimed, client, mine)
+      claimed["oauth"]["expires"] > Store.now() -> fields
+      true -> raise "#{item["name"]}'s sign-in is being renewed. Try again in a moment."
     end
   end
 
-  # The service says its refresh token is no good any more (RFC 6749 5.2, `invalid_grant`: a Google client in testing
-  # ends them after a week, and its person can revoke one), so only its person signing in again helps. The item says
-  # so, with the one thing that fixes it where its type has one (signing in again is the same as signing in), and
-  # its person is told once, as it starts to; every call that needed it is told plainly, and fails.
-  defp ended!(call, db, item) do
-    if get_in(item, ["status", "state"]) != "needs_action" do
-      action = Items.sign_in_action(call, item)
-      status = Map.merge(%{"state" => "needs_action", "message" => "Sign in again", "by" => item["app"] && Items.app_name(call, item["app"])}, if(action, do: %{"action" => action}, else: %{}))
-      Store.change!(db, item, &Map.put(&1, "status", status))
-      Call.changed(call)
+  # How long a renewal is its claimer's alone, in seconds: far longer than a request for tokens takes (`tokens/3`
+  # waits 15 s for an answer), so only a clock that's off takes over one still going, and one whose server stopped
+  # holds its item's renewals up no longer than this.
+  @renews 120
 
-      Store.notify(
-        call,
-        "#{item["name"]} needs signing in again",
-        "#{item["oauth"]["name"]} ended its sign-in. Open it in Vault to sign in again.",
-        "accounts#item=#{URI.encode_www_form(item["name"])}&owner=#{URI.encode_www_form(call.subject)}"
-      )
+  # An item whose renewal is claimed for `mine`, unless its tokens were renewed since `had`, or another's claim holds.
+  defp claim(record, had, mine) do
+    renewing = record["oauth"]["renewing"]
+
+    if Items.fields(record)["access_token"] != had["access_token"] or (renewing && renewing["at"] > Store.now() - @renews),
+      do: record,
+      else: put_in(record, ["oauth", "renewing"], %{"id" => mine, "at" => Store.now()})
+  end
+
+  defp let_go(record, mine) do
+    if get_in(record, ["oauth", "renewing", "id"]) == mine, do: update_in(record, ["oauth"], &Map.delete(&1, "renewing")), else: record
+  end
+
+  # Spends the refresh token the item holds, claimed for `mine`, and keeps what the service gave for it.
+  defp renew!(call, db, item, client, mine) do
+    refresh = Items.fields(item)["refresh_token"]
+
+    renewal =
+      try do
+        renew(item["oauth"], client, refresh)
+      rescue
+        error in RuntimeError ->
+          Store.change!(db, item, &let_go(&1, mine))
+          reraise error, __STACKTRACE__
+      end
+
+    case renewal do
+      {:ok, tokens} -> Items.fields(Store.change!(db, item, &renewed_with(&1, refresh, tokens, mine)))
+      :ended -> ended!(call, db, item, refresh, mine)
     end
+  end
 
-    raise "#{item["name"]} needs signing in again. Its person does that in Vault, under Accounts."
+  # The tokens a renewal of `refresh` gave, kept unless the item holds another refresh token now, as one signed in
+  # again does, whose are the ones to use. Renewed, nothing says it must sign in again.
+  defp renewed_with(record, refresh, tokens, mine) do
+    record = let_go(record, mine)
+
+    cond do
+      Items.fields(record)["refresh_token"] != refresh -> record
+      get_in(record, ["status", "state"]) == "needs_action" -> record |> kept_tokens(record["oauth"], tokens) |> Map.put("status", nil)
+      true -> kept_tokens(record, record["oauth"], tokens)
+    end
+  end
+
+  # The service says the refresh token `refresh` is no good any more (RFC 6749 5.2, `invalid_grant`: a Google client in
+  # testing ends them after a week, and its person can revoke one), so only its person signing in again helps, unless
+  # the item holds another one now. Only the call whose claim still holds says so: the item, with the one thing that
+  # fixes it where its type has one (signing in again is the same as signing in), and its person, told once, as it
+  # starts to; every call that needed it is told plainly, and fails.
+  defp ended!(call, db, item, refresh, mine) do
+    action = Items.sign_in_action(call, item)
+    status = Map.merge(%{"state" => "needs_action", "message" => "Sign in again", "by" => item["app"] && Items.app_name(call, item["app"])}, if(action, do: %{"action" => action}, else: %{}))
+
+    marked =
+      Store.change!(db, item, fn record ->
+        if Items.fields(record)["refresh_token"] == refresh and get_in(record, ["oauth", "renewing", "id"]) == mine,
+          do: record |> let_go(mine) |> Map.put("status", status),
+          else: record
+      end)
+
+    cond do
+      Items.fields(marked)["refresh_token"] != refresh ->
+        Items.fields(marked)
+
+      get_in(marked, ["status", "state"]) != "needs_action" ->
+        raise "#{item["name"]}'s sign-in is being renewed. Try again in a moment."
+
+      get_in(item, ["status", "state"]) != "needs_action" ->
+        Call.changed(call)
+
+        Store.notify(
+          call,
+          "#{item["name"]} needs signing in again",
+          "#{item["oauth"]["name"]} ended its sign-in. Open it in Vault to sign in again.",
+          "accounts#item=#{URI.encode_www_form(item["name"])}&owner=#{URI.encode_www_form(call.subject)}"
+        )
+
+        raise "#{item["name"]} needs signing in again. Its person does that in Vault, under Accounts."
+
+      true ->
+        raise "#{item["name"]} needs signing in again. Its person does that in Vault, under Accounts."
+    end
   end
 
   defp kept_tokens(record, service, tokens) do
