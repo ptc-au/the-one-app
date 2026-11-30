@@ -72,6 +72,9 @@ const SPINNER_DELAY_MS = 500
 /// shows nothing of (an avatar's picture, which is its initials where it's not had; what a step before the Home Screen
 /// needn't) loses no word, and isn't a problem to show.
 const SILENT = "a failed answer showed no problem"
+/// The rule a failure that only a toast says breaks: a toast goes in seconds and isn't where the person acted (DESIGN.md: a
+/// problem shows on the thing itself). A page that means it says why, in a comment, and its scene says so (`toasts`).
+const TOAST = "a failure only a toast shows"
 /// A tool's failure as a server says it.
 const FAILING = "isn't answering right now"
 /// Roles a press is taken by.
@@ -303,7 +306,11 @@ function judge(read, run, scene) {
     const problem = all.find((node) => node.role === "alert" && all.some((text) => text.name?.includes(FAILING) && inside(text, node)))
     // Those that follow it in the tree, which are in it: a screen behind a sheet it's in comes before.
     const actions = problem && all.slice(all.indexOf(problem) + 1).filter((node) => PRESSABLE.has(node.role) && inside(node, problem) && node.name !== messages.showDetails && node.name !== messages.hideDetails)
-    if (!all.some((node) => node.role === "alert")) broken.push([SILENT, `${run.failing} failed and nothing says so`])
+    // A toast is a listitem of the Notifications region (`toast.tsx`), drawn over the window for a few seconds.
+    const toasted = read.some((frame) => [...frame.nodes.values()].some((node) => node.role === "listitem" && node.name?.includes(FAILING)))
+    // A failure said in words on what the person acted on (a field's problem) is shown where they acted.
+    const said = all.some((node) => node.name?.includes(FAILING) && node.role !== "listitem")
+    if (!all.some((node) => node.role === "alert") && !said) broken.push(toasted ? [TOAST, `${run.failing} failed and only a toast says so`] : [SILENT, `${run.failing} failed and nothing says so`])
     else if (problem && actions.length !== 1) broken.push(["a problem without the one action that fixes it", `${actions.length} actions: ${actions.map(named).join(", ")}`])
   }
   return { broken, score, shift: first && { planned: first.planned }, words: wordsOf(all), ever: wordsOf(read.flatMap((frame) => [...frame.nodes.values()])) }
