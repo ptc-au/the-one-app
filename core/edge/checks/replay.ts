@@ -38,6 +38,8 @@ const [hours, command] = [Number(process.argv[2] ?? 1), process.argv[3] ?? "one"
 const answer = Bun.spawnSync([command, "telemetry", "spans", "--name", "network update", "--hours", String(hours)], { stderr: "inherit" });
 if (answer.exitCode !== 0) throw new Error(`${command} telemetry spans --name "network update" failed`);
 const spans = JSON.parse(answer.stdout.toString()).spans as { trace: string; events?: { name: string; attributes: Record<string, string> }[] }[];
+// A network whose Telemetry is older than its spans' events (0.37.306) says none.
+if (spans.some((span) => !("events" in span))) throw new Error(`${command}'s Telemetry gives no span events yet: it's older than 0.37.306`);
 const steps: Step[] = spans
   .flatMap((span) =>
     (span.events ?? [])

@@ -75,10 +75,13 @@ end
 
 replay = fn hours, command ->
   {out, 0} = System.cmd(command, ["telemetry", "spans", "--name", "server update", "--hours", hours])
+  spans = JSON.decode!(out)["spans"]
+  # A network whose Telemetry is older than its spans' events (0.37.306) says none.
+  if Enum.any?(spans, &(not is_map_key(&1, "events"))), do: raise("#{command}'s Telemetry gives no span events yet: it's older than 0.37.306")
   pair = fn list -> with [build, program] <- list, do: {build, program} end
 
   given =
-    for span <- JSON.decode!(out)["spans"], %{"name" => "server update decide", "attributes" => a} = event <- span["events"] do
+    for span <- spans, %{"name" => "server update decide", "attributes" => a} = event <- span["events"] do
       said = Map.new(~w(told target status running asked decided), &{&1, JSON.decode!(a["one.update." <> &1])})
       decided = with(["prepare", from] <- said["decided"], do: {:prepare, from}) |> then(&if(is_binary(&1), do: String.to_atom(&1), else: &1))
       {span["server"], span["trace"], event["at"], {said["told"], pair.(said["target"]), said["status"], said["running"], pair.(said["asked"])}, decided}

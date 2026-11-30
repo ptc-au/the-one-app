@@ -41,6 +41,9 @@ alias Database.{Log, Lease.Rules}
 # for the world too narrowly.
 replay = fn hours, command ->
   {out, 0} = System.cmd(command, ["telemetry", "spans", "--name", "database lease", "--hours", hours])
+  spans = JSON.decode!(out)["spans"]
+  # A network whose Telemetry is older than its spans' events (0.37.306) says none.
+  if Enum.any?(spans, &(not is_map_key(&1, "events"))), do: raise("#{command}'s Telemetry gives no span events yet: it's older than 0.37.306")
   plain = fn
     %{server: _} = entry -> Map.delete(entry, :number)
     {number, %{server: _} = entry} -> {number, Map.delete(entry, :number)}
@@ -49,7 +52,7 @@ replay = fn hours, command ->
   unreached = fn decided -> with({:unreached, _why} <- decided, do: {:unreached, "unreached"}) end
 
   said =
-    for span <- JSON.decode!(out)["spans"], %{"name" => "database lease " <> rule, "attributes" => a} = event <- span["events"] do
+    for span <- spans, %{"name" => "database lease " <> rule, "attributes" => a} = event <- span["events"] do
       given = a["one.lease.given"] |> Base.decode64!() |> :erlang.binary_to_term([:safe])
       %{rule: String.to_existing_atom(rule), given: given, decided: a["one.lease.decided"], database: a["one.database"], app: a["one.app"], server: span["server"], trace: span["trace"], at: event["at"]}
     end
