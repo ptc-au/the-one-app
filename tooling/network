@@ -330,11 +330,13 @@ store_scope=$(sed -n 's|.*/||p' "/proc/$store_pid/cgroup" 2>/dev/null || true)
   [[ -z $store_scope ]] || journalctl --user -u "$store_scope" -n 4 --no-pager >&2 ) &
 started+=($!) names+=(bucket)
 ln -sfn "$store/bucket.log" "$folder/bucket.log"
-(cd "$root/core/edge" && ACCESS=$access SECRET=$secret BUCKET=http://$bucket/$name bun -e '
+# While the edge starts: the first server is the first to use it.
+(cd "$root/core/edge" && ACCESS=$access SECRET=$secret BUCKET=http://$bucket/$name exec bun -e '
   import { AwsClient } from "aws4fetch";
   const { ACCESS: accessKeyId, SECRET: secretAccessKey, BUCKET } = process.env;
   const response = await new AwsClient({ accessKeyId, secretAccessKey, service: "s3", region: "auto" }).fetch(BUCKET, { method: "PUT" });
-  if (!response.ok && response.status !== 409) throw new Error(`the bucket answered ${response.status}`);')
+  if (!response.ok && response.status !== 409) throw new Error(`the bucket answered ${response.status}`);') &
+making_bucket=$!
 # `wrangler dev` gives the presigner its secrets from the environment.
 (cd "$root/core/edge" && BUCKET=http://$bucket/$name ACCESS_KEY_ID=$access SECRET_ACCESS_KEY=$secret FIRST_SERVER=$first \
   WRANGLER_SEND_METRICS=false exec bun edge.js dev "${live[@]}" --port "$edge_port" \
@@ -402,6 +404,7 @@ start() {
     start "$1"
   fi
 }
+wait "$making_bucket" || { echo "FAILED: the network's bucket wasn't made" >&2 && exit 1; }
 say "starts the server"
 start server
 say "the server is running"
@@ -440,10 +443,12 @@ if [[ -z $owner ]]; then
   # Their browser, made last, says it was done: a network started again in its folder has it all.
   if [[ ! -s $folder/browser.json ]]; then
     for user in "${users[@]}"; do ready "$user" & readying+=($!); done
-    for job in "${readying[@]}"; do wait "$job"; done
     # A browser signed in as its first owner, with no passkey (`one sign-in browser`): Playwright's storage state, which a
     # test browser loads to open the network's address signed in.
-    ONE_AS=owner ONE_HOME=$folder/client "$one" sign-in browser >"$folder/browser.json"
+    ONE_AS=owner ONE_HOME=$folder/client "$one" sign-in browser >"$folder/browser.json.new" &
+    readying+=($!)
+    for job in "${readying[@]}"; do wait "$job"; done
+    mv "$folder/browser.json.new" "$folder/browser.json"
   fi
 fi
 
