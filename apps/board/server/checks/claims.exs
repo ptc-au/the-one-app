@@ -1,10 +1,13 @@
-# A task's claims, in every order: `elixir apps/board/server/checks/claims.exs`.
+# A task's claims, and schedules, in every order: `elixir apps/board/server/checks/claims.exs`.
 #
 # Two agents claim one task and complete it, while a server's clock passes the first one's lease, as a clock running
-# fast does: no doc bounds how far one runs from another, so a lease may lapse at any step. It runs the real `Board`
-# over the explorer's SQLite stand-in for its database (`tooling/explore`). After each order, at most one
-# agent completed it, and an agent's completion was refused only where another had claimed it since: the claim's
-# number (`epoch`) decides, as a fencing token does, never a clock.
+# fast does: no doc bounds how far one runs from another, so a lease may lapse at any step (`checks/promises.exs`). It
+# runs the real `Board` and `OneCore.Events` over the explorer's SQLite stand-in for its database, with the database's
+# own timers (`Database.Timers`), and a server may stop at any step. After each order, at most one agent completed it,
+# and an agent's completion was refused only where another had claimed it since: the claim's number (`epoch`)
+# decides, as a fencing token does, never a clock. And always: a lease or a schedule has the database's timer set no
+# later than it, with an alarm no later than that; and each event a change implies (a task completed, ready, a reply
+# posted) was kept with it, and told the apps hooking into it, or is still to be, with the timer set for now.
 root = Path.expand("../../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}, {:ex_json_schema, "~> 0.11"}])
 
@@ -20,28 +23,55 @@ defmodule OneCore.Call.Refused do
   defexception [:message]
 end
 
-defmodule Database do
-  def transaction(_call, schema, fun), do: Explore.Database.transaction(nil, schema, fun)
-  def query(db, sql, values \\ []), do: Explore.Database.query(db, sql, values)
-  def timer(_call_or_db, _tool, _inputs, _at, _every \\ nil), do: :ok
+defmodule OneCore.Apps do
+  @events ~w(message_posted task_ready task_completed task_blocked message_edited message_deleted)
+  def running(_subject), do: %{"board" => %{events: for(name <- @events, do: %{name: name})}}
 end
 
-defmodule OneCore.Events do
-  def emit(_call, _event, _data), do: :ok
+# The apps hooking into Board's events: what each was told, by the event and the id it's about.
+defmodule OneCore.Hooks do
+  def observe(name, data, _principal), do: :ets.insert(Explore.Database, {{:told, name, data["id"]}})
+end
+
+defmodule Notifications do
+  def send(_call, _notification), do: :ok
+end
+
+# Board's database, as `Database` is: the explorer's stand-in, with its timers set as `Database.Timers` does.
+defmodule Database do
+  @alarms "users/alice/alarms/users/alice/board/"
+  def alarms, do: @alarms
+  def transaction(call, fun), do: transaction(call, Board.Store.schema(), fun)
+  def transaction(_call, schema, fun), do: Database.Timers.transaction(&Explore.Database.transaction(nil, schema, &1), @alarms, fun)
+  def query(db, sql, values \\ []), do: Explore.Database.query(db, sql, values)
+  def timer(call_or_db, tool, inputs, at, every \\ nil)
+  def timer(%OneCore.Call{} = call, tool, inputs, at, every), do: transaction(call, &Database.Timers.set(&1, tool, inputs, at, every))
+  def timer(db, tool, inputs, at, every), do: Database.Timers.set(db, tool, inputs, at, every)
 end
 
 Code.with_diagnostics([log: false], fn ->
-  for file <- ~w(apps/board/server/board/store.ex apps/board/server/board.ex),
+  for file <- ~w(core/server/lib/one_core/edge/unreachable.ex core/server/lib/one_core/bucket.ex core/server/checks/explore/bucket.ex
+                 core/server/lib/one_core/json.ex apps/database/server/database/timers.ex core/server/lib/one_core/events.ex
+                 apps/board/server/board/store.ex apps/board/server/board.ex),
       do: Code.require_file(file, root)
 end)
+
+Logger.configure(level: :error)
 
 call = struct(OneCore.Call, actor: "users/alice", subject: "users/alice", app: "board")
 rows = &Explore.Database.query(nil, &1, &2)
 
 world = fn ->
+  :fuse.install(:bucket_fuse, {{:standard, 5, 10_000}, {:reset, 60_000}})
+  Explore.Bucket.start()
   Explore.Database.start()
-  %{id: id} = Board.call("task_create", %{"channel" => "work", "body" => "Do it", "profile" => "owner"}, call)
-  :ets.insert(Explore.Database, {:task, id})
+
+  Explore.once(fn ->
+    Database.transaction(call, fn db -> Database.query(db, Database.Timers.table()) end)
+    %{id: id} = Board.call("task_create", %{"channel" => "work", "body" => "Do it", "profile" => "owner"}, call)
+    %{id: after_it} = Board.call("task_create", %{"channel" => "work", "body" => "Then this", "profile" => "owner", "needs" => [id]}, call)
+    :ets.insert(Explore.Database, [{:task, id}, {:after, after_it}])
+  end)
 end
 
 task = fn -> :ets.lookup_element(Explore.Database, :task, 2) end
@@ -63,9 +93,41 @@ end
 # write that it ran out, as it does once it's due.
 clock = fn _world ->
   Explore.step("clock passes the lease", {:write, {Explore.Database}})
-  rows.("update tasks set lease_until = 0 where lease_until is not null", [])
+  Explore.jump(:timer.hours(2))
   Board.call("tick_schedules", %{}, call)
 end
+
+now = fn -> System.system_time(:second) end
+
+# What's wrong with the timers and events Board keeps, or nil.
+kept = fn ->
+  [%{"at" => first}] =
+    rows.("select min(at) as at from (select min(lease_until) as at from tasks where state = 'claimed' and lease_until is not null union all select min(next_run_at) from schedules where failed is null)", [])
+
+  at = fn job -> Enum.find_value(rows.("select at from database_timers where job = ?", [job]), & &1["at"]) end
+  timer = at.("tick_schedules {}")
+  told = at.("events/deliver {}")
+  alarms = for key <- Explore.Bucket.list_all(Database.alarms()), do: key |> String.replace_prefix(Database.alarms(), "") |> Integer.parse() |> elem(0)
+  log = for %{"occurrence" => o} <- rows.("select occurrence from events_log", []), do: (o = JSON.decode!(o); {o["name"], o["data"]["id"]})
+  untold = for %{"name" => name, "data" => data} <- rows.("select name, data from events_untold", []), do: {name, JSON.decode!(data)["id"]}
+  heard = for [name, id] <- :ets.match(Explore.Database, {{:told, :"$1", :"$2"}}), do: {name, id}
+  messages = for %{"id" => id} <- rows.("select id from messages", []), do: {"board.message_posted", id}
+  completed = for %{"root_id" => id} <- rows.("select root_id from tasks where state = 'completed'", []), do: {"board.task_completed", id}
+  first_timer = Enum.min([timer, told] |> Enum.reject(&is_nil/1), fn -> nil end)
+
+  cond do
+    first && (timer == nil or timer * 1000 < first - 999) -> "the first lease or schedule is at #{first} ms and Board's timer at #{inspect(timer)} s"
+    missing = Enum.find(messages ++ completed, &(&1 not in log)) -> "#{inspect(missing)} happened, and no event of it was kept"
+    missing = Enum.find(log, &(&1 not in heard and &1 not in untold)) -> "#{inspect(missing)} was kept, never told, and isn't to be"
+    untold != [] and (told == nil or told > now.()) -> "#{inspect(untold)} are still to be told, and the timer is at #{inspect(told)}"
+    first_timer && not Enum.any?(alarms, &(&1 <= first_timer)) -> "the timer is at #{first_timer} and the alarms are at #{inspect(alarms)}: nothing fires it"
+    true -> nil
+  end
+end
+
+# A schedule made, as the tick runs.
+schedule = fn _world -> Board.call("schedule_create", %{"target" => "work", "body" => "Standup", "in_seconds" => 60, "every_seconds" => 3600, "profile" => "owner"}, call) end
+tick = fn _world -> Explore.jump(:timer.minutes(2)) && Board.call("tick_schedules", %{}, call) end
 
 Explore.main([
   %{
@@ -76,7 +138,7 @@ Explore.main([
     loses: 1,
     always: fn run ->
       completed = for {who, %{state: "completed"}} <- run.results, do: who
-      [%{"claim_epoch" => epoch}] = rows.("select claim_epoch from tasks", [])
+      [%{"claim_epoch" => epoch}] = rows.("select claim_epoch from tasks where root_id = ?", [task.()])
 
       refused =
         for {who, {:raised, "claim_lost" <> _ = why}} <- run.results, do: {who, why}
@@ -85,8 +147,16 @@ Explore.main([
         length(completed) > 1 -> "both agents completed it"
         # Each claim takes the next epoch: an agent refused where no other claimed after it lost its work to a clock.
         refused != [] and epoch < 2 -> "#{inspect(refused)}, though no other agent claimed it"
-        true -> nil
+        true -> kept.()
       end
     end
+  },
+  %{
+    name: "a schedule made as the tick runs, and an agent claims the task",
+    world: world,
+    requests: %{schedule: schedule, tick: tick, a: agent.("a")},
+    crashes: 1,
+    loses: 1,
+    always: fn _run -> kept.() end
   }
 ])

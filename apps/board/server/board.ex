@@ -31,7 +31,7 @@ defmodule Board do
   @impl true
   def requires do
     %{
-      "core" => ">= 0.37.182",
+      "core" => ">= 0.37.317",
       "database" => "to keep channels, threads, tasks, schemas, and schedules",
       "notifications" => "to alert people when a task is blocked"
     }
@@ -765,7 +765,7 @@ defmodule Board do
       no_sync = if inputs["no_sync"] == true, do: 1, else: 0
 
       result =
-        Store.transaction(call, fn db ->
+        changed(call, fn db ->
           with {:ok, blocks} <- Store.parse_and_validate_blocks(db, body) do
             id = Store.new_id("msg")
             now = Store.now_iso()
@@ -802,11 +802,10 @@ defmodule Board do
                created_at: now
              }}
           end
-        end)
+        end, fn db, {:ok, msg} -> posted(call, db, msg) end)
 
       case result do
         {:ok, msg} ->
-          posted(call, msg)
           msg
 
         {:error, why} ->
@@ -824,7 +823,7 @@ defmodule Board do
       no_sync = if inputs["no_sync"] == true, do: 1, else: 0
 
       result =
-        Store.transaction(call, fn db ->
+        changed(call, fn db ->
           case Store.query(db, "select channel, deleted_at from messages where id = ? and root_id is null", [root_id]) do
             [%{"channel" => channel, "deleted_at" => nil}] ->
               with :ok <- check_after(db, root_id, inputs["after"]),
@@ -867,11 +866,10 @@ defmodule Board do
             [] ->
               {:error, "Thread #{root_id} not found."}
           end
-        end)
+        end, fn db, {:ok, msg} -> posted(call, db, msg) end)
 
       case result do
         {:ok, msg} ->
-          posted(call, msg)
           msg
 
         {:error, why} ->
@@ -887,7 +885,7 @@ defmodule Board do
       actor = call.actor || call.subject
 
       result =
-        Store.transaction(call, fn db ->
+        changed(call, fn db ->
           case Store.query(db, "select channel, root_id, author, profile, revision, no_sync, deleted_at from messages where id = ?", [id]) do
             [%{"channel" => channel, "root_id" => root_id, "author" => msg_author, "profile" => msg_profile, "revision" => rev, "no_sync" => no_sync, "deleted_at" => nil}] ->
               cond do
@@ -951,12 +949,8 @@ defmodule Board do
             [] ->
               {:error, "Message #{id} not found."}
           end
-        end)
-
-      case result do
-        {:ok, msg} ->
-
-          Events.emit(call, "message_edited", %{
+        end, fn db, {:ok, msg} ->
+          emit(call, db, "message_edited", %{
             "id" => msg.id,
             "channel" => msg.channel,
             "root_id" => msg.root_id,
@@ -966,7 +960,10 @@ defmodule Board do
             "revision" => msg.revision,
             "no_sync" => msg.no_sync
           })
+        end)
 
+      case result do
+        {:ok, msg} ->
           msg
 
         {:error, why} ->
@@ -981,7 +978,7 @@ defmodule Board do
       actor = call.actor || call.subject
 
       result =
-        Store.transaction(call, fn db ->
+        changed(call, fn db ->
           case Store.query(db, "select channel, root_id, author, profile, revision, deleted_at from messages where id = ?", [id]) do
             [%{"channel" => channel, "root_id" => root_id, "author" => msg_author, "profile" => msg_profile, "revision" => rev, "deleted_at" => nil}] ->
               cond do
@@ -1022,13 +1019,19 @@ defmodule Board do
             [] ->
               {:error, "Message #{id} not found."}
           end
+        end, fn
+          db, {:ok, %{channel: channel, root_id: root_id} = res} ->
+            for rid <- res.replies, do: emit(call, db, "message_deleted", %{"id" => rid, "channel" => channel, "root_id" => res.id})
+            emit(call, db, "message_deleted", %{"id" => res.id, "channel" => channel, "root_id" => root_id})
+            for dependent <- res.blocked, do: posted(call, db, dependent.reply)
+
+          _db, {:ok, _already} ->
+            :ok
         end)
 
       case result do
-        {:ok, %{channel: channel, root_id: root_id, blobs: blobs} = res} ->
+        {:ok, %{channel: channel, blobs: blobs} = res} ->
           for blob <- blobs, do: Artifact.remove(call.own, blob)
-          for rid <- res.replies, do: Events.emit(call, "message_deleted", %{"id" => rid, "channel" => channel, "root_id" => res.id})
-          Events.emit(call, "message_deleted", %{"id" => res.id, "channel" => channel, "root_id" => root_id})
           announce_blocked(call, actor, profile, channel, hd(res.blocked ++ [%{id: res.id}]).id, res.blocked, "deleted a task")
           Map.take(res, [:id, :channel, :root_id, :deleted, :revision])
 
@@ -1049,7 +1052,7 @@ defmodule Board do
       prof_key = profile || ""
 
       result =
-        Store.transaction(call, fn db ->
+        changed(call, fn db ->
           case Store.query(db, "select channel, deleted_at from messages where id = ?", [id]) do
             [%{"channel" => channel, "deleted_at" => nil}] ->
               if inputs["remove"] == true do
@@ -1063,12 +1066,8 @@ defmodule Board do
             _ ->
               {:error, "Message #{id} not found."}
           end
-        end)
-
-      case result do
-        {:ok, res} ->
-
-          Events.emit(call, "reaction_changed", %{
+        end, fn db, {:ok, res} ->
+          emit(call, db, "reaction_changed", %{
             "id" => id,
             "channel" => res.channel,
             "emoji" => emoji,
@@ -1078,7 +1077,10 @@ defmodule Board do
             "profile" => profile,
             "no_sync" => inputs["no_sync"] == true
           })
+        end)
 
+      case result do
+        {:ok, res} ->
           res
 
         {:error, why} ->
@@ -1095,7 +1097,7 @@ defmodule Board do
       actor = call.actor || call.subject
 
       result =
-        Store.transaction(call, fn db ->
+        changed(call, fn db ->
           case Store.query(db, "select channel, author, profile from messages where id = ? and deleted_at is null", [id]) do
             [%{"channel" => channel, "author" => author, "profile" => msg_profile}] ->
               current = Store.labels_for(db, id)
@@ -1117,11 +1119,10 @@ defmodule Board do
             [] ->
               {:error, "Message #{id} not found."}
           end
-        end)
+        end, fn db, {:ok, res} -> emit(call, db, "labels_changed", res) end)
 
       case result do
         {:ok, res} ->
-          Events.emit(call, "labels_changed", res)
           res
 
         {:error, why} ->
@@ -1232,23 +1233,18 @@ defmodule Board do
          true <- length(plan) in 1..100 || {:error, "Plan must contain between 1 and 100 tasks."} do
       owner = call.actor || call.subject
 
+      display = Store.display_author(owner, profile)
+
       result =
-        Store.transaction(call, fn db ->
-          create_plan(db, channel, owner, profile, plan)
+        changed(call, &create_plan(&1, channel, owner, profile, plan), fn db, {:ok, created} ->
+          for t <- created do
+            posted(call, db, %{id: t.id, channel: channel, root_id: nil, author: owner, profile: profile, display_author: display, body: t.body, no_sync: false})
+            if t.state == "ready", do: emit(call, db, "task_ready", %{id: t.id, channel: channel, body: t.body, owner: owner, assigned_profile: t.assigned_profile})
+          end
         end)
 
       case result do
         {:ok, created} ->
-          display = Store.display_author(owner, profile)
-
-          for t <- created do
-            posted(call, %{id: t.id, channel: channel, root_id: nil, author: owner, profile: profile, display_author: display, body: t.body, no_sync: false})
-
-            if t.state == "ready" do
-              Events.emit(call, "task_ready", %{id: t.id, channel: channel, body: t.body, owner: owner, assigned_profile: t.assigned_profile})
-            end
-          end
-
           %{tasks: created}
 
         {:error, why} ->
@@ -1264,7 +1260,7 @@ defmodule Board do
       needs = inputs["needs"] || []
 
       result =
-        Store.transaction(call, fn db ->
+        changed(call, fn db ->
           case Store.query(db, "select channel, body from messages where id = ? and root_id is null and deleted_at is null", [root_id]) do
             [%{"channel" => channel, "body" => body}] ->
               case Store.query(db, "select state from tasks where root_id = ?", [root_id]) do
@@ -1275,9 +1271,13 @@ defmodule Board do
             [] ->
               {:error, "Thread #{root_id} not found."}
           end
-        end)
+        end, &created(call, &1, &2))
 
-      finish_task_create(call, result)
+      case result do
+        {:ok, task, _msg} -> task
+        {:ok, task} -> task
+        {:error, why} -> {:error, why}
+      end
     end
   end
 
@@ -1292,7 +1292,7 @@ defmodule Board do
       needs = inputs["needs"] || []
 
       result =
-        Store.transaction(call, fn db ->
+        changed(call, fn db ->
           with {:ok, blocks} <- Store.parse_and_validate_blocks(db, body) do
             id = Store.new_id("msg")
             now = Store.now_iso()
@@ -1324,9 +1324,13 @@ defmodule Board do
                }}
             end
           end
-        end)
+        end, &created(call, &1, &2))
 
-      finish_task_create(call, result)
+      case result do
+        {:ok, task, _msg} -> task
+        {:ok, task} -> task
+        {:error, why} -> {:error, why}
+      end
     end
   end
 
@@ -1338,7 +1342,7 @@ defmodule Board do
       target_owner = inputs["from"] || actor
 
       result =
-        Store.transaction(call, fn db ->
+        changed(call, fn db ->
           cond do
             is_binary(inputs["id"]) and inputs["id"] != "" ->
               claim_by_id(db, inputs["id"], target_owner, actor, profile, lease_until)
@@ -1353,7 +1357,6 @@ defmodule Board do
 
       case result do
         {:ok, claimed} ->
-          timed(call)
           claimed
 
         {:error, why} ->
@@ -1367,7 +1370,7 @@ defmodule Board do
     lease_until = Store.now_ms() + lease_s * 1_000
 
     result =
-      Store.transaction(call, fn db ->
+      changed(call, fn db ->
         with :ok <- verify_claim(db, id, epoch, token) do
           Store.query(db, "update tasks set state = 'claimed', lease_until = ?, updated_at = ? where root_id = ?", [lease_until, Store.now_iso(), id])
           {:ok, %{id: id, epoch: epoch, lease_until: lease_until}}
@@ -1388,7 +1391,7 @@ defmodule Board do
       actor = call.actor || call.subject
 
       result =
-        Store.transaction(call, fn db ->
+        changed(call, fn db ->
           with :ok <- verify_claim_or_owner(db, id, inputs["epoch"], inputs["token"], actor, profile),
                [%{"channel" => channel, "owner_actor" => owner}] <- Store.query(db, "select m.channel, t.owner_actor from tasks t join messages m on m.id = t.root_id where t.root_id = ?", [id]) do
             now = Store.now_iso()
@@ -1419,17 +1422,14 @@ defmodule Board do
             [] -> {:error, "Task #{id} not found."}
             {:error, why} -> {:error, why}
           end
+        end, fn db, {:ok, done} ->
+          posted(call, db, done.reply)
+          emit(call, db, "task_completed", %{id: done.id, channel: done.channel, result: done.result, owner: done.owner, author: actor, profile: profile})
+          for r <- done.readied, do: emit(call, db, "task_ready", r)
         end)
 
       case result do
         {:ok, done} ->
-          posted(call, done.reply)
-          Events.emit(call, "task_completed", %{id: done.id, channel: done.channel, result: done.result, owner: done.owner, author: actor, profile: profile})
-
-          for r <- done.readied do
-            Events.emit(call, "task_ready", r)
-          end
-
           %{id: done.id, state: "completed", result: done.result, readied: Enum.map(done.readied, & &1.id)}
 
         {:error, why} ->
@@ -1443,7 +1443,7 @@ defmodule Board do
       actor = call.actor || call.subject
 
       result =
-        Store.transaction(call, fn db ->
+        changed(call, fn db ->
           with :ok <- verify_claim_or_owner(db, id, inputs["epoch"], inputs["token"], actor, profile),
                [%{"channel" => channel}] <- Store.query(db, "select channel from messages where id = ?", [id]) do
             now = Store.now_iso()
@@ -1461,11 +1461,10 @@ defmodule Board do
             [] -> {:error, "Task #{id} not found."}
             {:error, why} -> {:error, why}
           end
-        end)
+        end, &replied(call, &1, &2))
 
       case result do
         {:ok, res} ->
-          posted(call, res.reply)
           announce_blocked(call, actor, profile, res.channel, id, res.blocked, "failed a task", reason)
           %{id: id, state: "failed", reason: reason, blocked: Enum.map(res.blocked, & &1.id)}
 
@@ -1480,7 +1479,7 @@ defmodule Board do
       actor = call.actor || call.subject
 
       result =
-        Store.transaction(call, fn db ->
+        changed(call, fn db ->
           with :ok <- verify_claim(db, id, epoch, token),
                [%{"channel" => channel}] <- Store.query(db, "select channel from messages where id = ?", [id]) do
             now = Store.now_iso()
@@ -1499,11 +1498,10 @@ defmodule Board do
             reply_msg = append_system_reply(db, id, channel, actor, profile, "Released back to queue.")
             {:ok, %{id: id, state: "ready", reply: reply_msg}}
           end
-        end)
+        end, &replied(call, &1, &2))
 
       case result do
         {:ok, res} ->
-          posted(call, res.reply)
           Map.delete(res, :reply)
 
         {:error, why} ->
@@ -1518,7 +1516,7 @@ defmodule Board do
       kind = inputs["kind"] || "needs_input"
 
       result =
-        Store.transaction(call, fn db ->
+        changed(call, fn db ->
           with :ok <- verify_claim_or_owner(db, id, inputs["epoch"], inputs["token"], actor, profile),
                [%{"channel" => channel, "owner_actor" => owner}] <- Store.query(db, "select m.channel, t.owner_actor from tasks t join messages m on m.id = t.root_id where t.root_id = ?", [id]) do
             now = Store.now_iso()
@@ -1540,12 +1538,13 @@ defmodule Board do
             [] -> {:error, "Task #{id} not found."}
             {:error, why} -> {:error, why}
           end
+        end, fn db, {:ok, blocked} ->
+          posted(call, db, blocked.reply)
+          emit(call, db, "task_blocked", %{id: blocked.id, channel: blocked.channel, question: blocked.question, kind: blocked.kind, owner: blocked.owner, author: actor, profile: profile})
         end)
 
       case result do
         {:ok, blocked} ->
-          posted(call, blocked.reply)
-          Events.emit(call, "task_blocked", %{id: blocked.id, channel: blocked.channel, question: blocked.question, kind: blocked.kind, owner: blocked.owner, author: actor, profile: profile})
           notify_blocked(call, blocked, profile)
           %{id: blocked.id, state: "blocked", kind: blocked.kind}
 
@@ -1559,7 +1558,7 @@ defmodule Board do
     actor = call.actor || call.subject
 
     result =
-      Store.transaction(call, fn db ->
+      changed(call, fn db ->
         case Store.query(db, "select m.channel, m.body, t.state, t.owner_actor, t.assigned_profile from tasks t join messages m on m.id = t.root_id where t.root_id = ?", [id]) do
           [%{"channel" => channel, "body" => body, "state" => "blocked", "owner_actor" => owner, "assigned_profile" => assigned}] ->
             case Store.state_for(db, Store.deps_for(db, id)) do
@@ -1578,16 +1577,10 @@ defmodule Board do
           [] ->
             {:error, "Task #{id} not found."}
         end
-      end)
+      end, &replied(call, &1, &2))
 
     case result do
       {:ok, res} ->
-        posted(call, res.reply)
-
-        if res.state == "ready" do
-          Events.emit(call, "task_ready", %{id: res.id, channel: res.channel, body: res.body, owner: res.owner, assigned_profile: res.assigned_profile})
-        end
-
         %{id: res.id, state: res.state}
 
       {:error, why} ->
@@ -1601,7 +1594,7 @@ defmodule Board do
       reason = inputs["reason"] || "Canceled."
 
       result =
-        Store.transaction(call, fn db ->
+        changed(call, fn db ->
           case Store.query(db, "select m.channel, m.body, m.profile, t.state, t.owner_actor from tasks t join messages m on m.id = t.root_id where t.root_id = ?", [id]) do
             [%{"owner_actor" => owner, "profile" => msg_profile}] when owner != actor or (profile not in [nil, ""] and profile != msg_profile) ->
               {:error, "Only the task's owner can cancel it."}
@@ -1622,11 +1615,10 @@ defmodule Board do
             [] ->
               {:error, "Task #{id} not found."}
           end
-        end)
+        end, &replied(call, &1, &2))
 
       case result do
         {:ok, res} ->
-          posted(call, res.reply)
           announce_blocked(call, actor, profile, res.channel, id, res.blocked, "canceled a task")
           %{id: id, state: "canceled", blocked: Enum.map(res.blocked, & &1.id)}
 
@@ -1640,7 +1632,7 @@ defmodule Board do
     actor = call.actor || call.subject
 
     result =
-      Store.transaction(call, fn db ->
+      changed(call, fn db ->
         case Store.query(db, "select m.channel, m.body, t.state, t.owner_actor, t.assigned_profile from tasks t join messages m on m.id = t.root_id where t.root_id = ?", [id]) do
           [%{"channel" => channel, "body" => body, "state" => state, "owner_actor" => owner, "assigned_profile" => assigned}] when state in ["failed", "canceled"] ->
             next_state = Store.state_for(db, Store.deps_for(db, id))
@@ -1659,17 +1651,10 @@ defmodule Board do
           [] ->
             {:error, "Task #{id} not found."}
         end
-      end)
+      end, &replied(call, &1, &2))
 
     case result do
       {:ok, res} ->
-        posted(call, res.reply)
-        for reply <- res.waiting, do: posted(call, reply)
-
-        if res.state == "ready" do
-          Events.emit(call, "task_ready", %{id: res.id, channel: res.channel, body: res.body, owner: res.owner, assigned_profile: res.assigned_profile})
-        end
-
         %{id: res.id, state: res.state}
 
       {:error, why} ->
@@ -1683,13 +1668,14 @@ defmodule Board do
          {:ok, profile} <- Store.validate_profile(inputs["profile"]),
          {:ok, next_run_at} <- compute_next_run(inputs["in_seconds"], inputs["at"]),
          {:ok, every_ms} <- validate_every(inputs["every_seconds"]),
-         {:ok, until_at} <- parse_optional_time(inputs["until"]) do
+         {:ok, until_at} <- parse_optional_time(inputs["until"]),
+         true <- until_at == nil or until_at >= next_run_at || {:error, "until is before the schedule's first run."},
+         {:ok, times} <- validate_times(inputs["times"]) do
       author = call.actor || call.subject
       no_sync = if inputs["no_sync"] == true, do: 1, else: 0
-      times = inputs["times"]
 
       result =
-        Store.transaction(call, fn db ->
+        changed(call, fn db ->
           with :ok <- known_target(db, target),
                {:ok, _blocks} <- Store.parse_and_validate_blocks(db, body) do
             id = Store.new_id("sch")
@@ -1710,7 +1696,6 @@ defmodule Board do
 
       case result do
         {:ok, res} ->
-          timed(call)
           res
 
         {:error, why} ->
@@ -1761,7 +1746,7 @@ defmodule Board do
       actor = call.actor || call.subject
 
       result =
-        Store.transaction(call, fn db ->
+        changed(call, fn db ->
           case Store.query(db, "select author, profile from schedules where id = ?", [id]) do
             [%{"author" => author, "profile" => scheduled_profile}] ->
               with :ok <- author_only(actor, profile, author, scheduled_profile, "cancel") do
@@ -1787,14 +1772,14 @@ defmodule Board do
   defp dispatch("tick_schedules", _inputs, call) do
     now = Store.now_ms()
 
-    {expired, fired} =
-      Store.transaction(call, fn db ->
+    {:ok, expired, fired} =
+      changed(call, fn db ->
         expired = Store.expire_leases(db)
 
         due =
           Store.query(
             db,
-            "select id, target, body, author, profile, no_sync, every_ms, until_at, remaining, sent_count from schedules where next_run_at <= ? and failed is null order by next_run_at asc",
+            "select id, target, body, author, profile, no_sync, next_run_at, every_ms, until_at, remaining, sent_count from schedules where next_run_at <= ? and failed is null order by next_run_at asc",
             [now]
           )
 
@@ -1806,6 +1791,7 @@ defmodule Board do
                 "author" => author,
                 "profile" => profile,
                 "no_sync" => no_sync,
+                "next_run_at" => due_at,
                 "every_ms" => every_ms,
                 "until_at" => until_at,
                 "remaining" => rem,
@@ -1814,7 +1800,9 @@ defmodule Board do
             case fire_scheduled_message(db, target, body, author, profile, no_sync) do
               {:ok, msg} ->
                 next_rem = if is_integer(rem), do: rem - 1, else: nil
-                next_at = if every_ms, do: now + every_ms, else: nil
+                # The next of its times after now, each a whole number of `every` from its first: runs missed while
+                # nothing ran it are one, and its times don't drift by how late this tick is.
+                next_at = if every_ms, do: due_at + every_ms * (div(now - due_at, every_ms) + 1)
 
                 keep =
                   next_at != nil and (next_rem == nil or next_rem > 0) and (until_at == nil or next_at <= until_at)
@@ -1834,7 +1822,10 @@ defmodule Board do
             end
           end
 
-        {expired, fired}
+        {:ok, expired, fired}
+      end, fn db, {:ok, expired, fired} ->
+        for r <- expired, do: emit(call, db, "task_ready", r)
+        for {:sent, msg} <- fired, do: posted(call, db, msg)
       end)
 
     sent = for {:sent, msg} <- fired, do: msg
@@ -1847,15 +1838,6 @@ defmodule Board do
 
     for {sid, why} <- failed, do: Logger.error("Board's scheduled message #{sid} couldn't be posted, and is marked failed: #{why}")
 
-    for r <- expired do
-      Events.emit(call, "task_ready", r)
-    end
-
-    for msg <- sent do
-      posted(call, msg)
-    end
-
-    timed(call)
     %{expired_leases: length(expired), sent_schedules: length(sent), failed_schedules: length(failed)}
   end
 
@@ -1917,20 +1899,16 @@ defmodule Board do
 
   # --- Private Helpers ---
 
-  defp finish_task_create(call, {:ok, task, msg}) do
-    posted(call, msg)
-    finish_task_create(call, {:ok, task})
+  # What a task made implies: its thread's first message where it posted one, and that it's ready.
+  defp created(call, db, {:ok, task, msg}) do
+    posted(call, db, msg)
+    created(call, db, {:ok, task})
   end
 
-  defp finish_task_create(call, {:ok, task}) do
-    if task.state == "ready" do
-      Events.emit(call, "task_ready", %{id: task.id, channel: task.channel, body: task.body, owner: task.owner, assigned_profile: task.assigned_profile})
-    end
-
-    task
+  defp created(call, db, {:ok, task}) do
+    if task.state == "ready",
+      do: emit(call, db, "task_ready", %{id: task.id, channel: task.channel, body: task.body, owner: task.owner, assigned_profile: task.assigned_profile})
   end
-
-  defp finish_task_create(_call, {:error, why}), do: {:error, why}
 
   defp collect_channel_status(call, about) do
     case Call.run_hook(call, "channel_status", about) do
@@ -2227,27 +2205,52 @@ defmodule Board do
     end
   end
 
-  # Has the database's timer go off when the next lease lapses or schedule is due (`Database.timer/5`), and not before,
-  # so a Board with neither is called by nothing. `tick_schedules` sets it again for the next.
-  defp timed(call) do
-    due =
+  # Runs `fun` in a transaction and, where it gives `{:ok, ...}`, `told` in that same transaction with what it gave: the
+  # events it implies are kept with it (`OneCore.Events.emit/4`), and so is the database's timer for the next lease or
+  # schedule (`timed/1`), so a server that stops once it's committed loses neither. What was kept is then told
+  # (`OneCore.Events.redeliver/1`), as the timer `emit/4` sets does where this server stops first.
+  defp changed(call, fun, told \\ nil) do
+    result =
       Store.transaction(call, fn db ->
-        [%{"at" => at}] =
-          Store.query(
-            db,
-            """
-            select min(at) as at from (
-              select min(lease_until) as at from tasks where state = 'claimed' and lease_until is not null
-              union all
-              select min(next_run_at) from schedules where failed is null
-            )
-            """
-          )
-
-        at && div(at + 999, 1000)
+        with done when elem(done, 0) == :ok <- fun.(db) do
+          if told, do: told.(db, done)
+          timed(db)
+          done
+        end
       end)
 
-    Call.app(call, "database").timer(call, "tick_schedules", %{}, due)
+    if told && elem(result, 0) == :ok, do: Events.redeliver(call)
+    result
+  end
+
+  # A task's note in its thread, those it blocked and, where it's now ready, that it is.
+  defp replied(call, db, {:ok, res}) do
+    posted(call, db, res.reply)
+    for reply <- Map.get(res, :waiting, []), do: posted(call, db, reply)
+    for dependent <- Map.get(res, :blocked, []), do: posted(call, db, dependent.reply)
+
+    if Map.get(res, :state) == "ready" and Map.has_key?(res, :body),
+      do: emit(call, db, "task_ready", %{id: res.id, channel: res.channel, body: res.body, owner: res.owner, assigned_profile: res.assigned_profile})
+  end
+
+  defp emit(call, {_database, db}, event, data), do: Events.emit(call, event, data, db)
+
+  # Has the database's timer go off when the next lease lapses or schedule is due (`Database.timer/5`), and not before,
+  # so a Board with neither is called by nothing. It's set in the transaction that changes either.
+  defp timed({database, db} = transaction) do
+    [%{"at" => at}] =
+      Store.query(
+        transaction,
+        """
+        select min(at) as at from (
+          select min(lease_until) as at from tasks where state = 'claimed' and lease_until is not null
+          union all
+          select min(next_run_at) from schedules where failed is null
+        )
+        """
+      )
+
+    database.timer(db, "tick_schedules", %{}, at && div(at + 999, 1000))
   end
 
   defp known_target(db, target) do
@@ -2391,6 +2394,9 @@ defmodule Board do
 
   defp compute_next_run(_, _), do: {:error, "Provide either in_seconds (1..31536000) or at (ISO 8601), not both."}
 
+  defp validate_times(times) when times == nil or (is_integer(times) and times > 0), do: {:ok, times}
+  defp validate_times(_), do: {:error, "times is a whole number, 1 or more."}
+
   defp validate_every(nil), do: {:ok, nil}
   defp validate_every(s) when is_integer(s) and s >= 60 and s <= 31_536_000, do: {:ok, s * 1_000}
   defp validate_every(_), do: {:error, "every_seconds must be between 60 and 31536000."}
@@ -2449,7 +2455,7 @@ defmodule Board do
 
   # A message that's now on the board: the event says it happened, and each app observing the board hears it. Both
   # are told whether it's `no_sync`, so a bridge that posted it on the board's behalf doesn't hear its own post.
-  defp posted(call, msg) do
+  defp posted(call, db, msg) do
     data = %{
       "id" => msg.id,
       "channel" => msg.channel,
@@ -2461,7 +2467,7 @@ defmodule Board do
       "no_sync" => msg.no_sync
     }
 
-    Events.emit(call, "message_posted", data)
+    emit(call, db, "message_posted", data)
   end
 
   defp notify_blocked(call, blocked, profile) do
@@ -2469,13 +2475,16 @@ defmodule Board do
     notify(call, "#{who} blocked a task in #{blocked.channel}", blocked.question, blocked.id)
   end
 
-  # Tells whoever the board is for, and a tap opens the thread.
+  # Tells whoever the board is for, and a tap opens the thread. What it's about is kept already, so one that couldn't be
+  # sent is said in Telemetry's errors, never as the change failing, which a retry would then find done.
   defp notify(call, title, text, thread_id) do
     Call.app(call, "notifications").send(call, %{
       "title" => title,
       "text" => String.slice(text, 0, 140),
       "page" => "client/index.html#thread&id=#{thread_id}"
     })
+  rescue
+    error -> Logger.error("Board couldn't tell anyone about #{thread_id}: #{Exception.message(error)}")
   end
 
   # A task that failed, was canceled or deleted: each task waiting on it is blocked, with a note in its thread saying why,
@@ -2487,11 +2496,9 @@ defmodule Board do
     end
   end
 
-  # Tells observers of the board about those notes, and the person: a failed task is theirs to clear, and so is whatever
+  # Tells the person about those notes (posted with the change that made them): a failed task is theirs to clear, and so is whatever
   # now waits on one that's gone. `opens` is the thread a tap opens (the first blocked, where the task itself is deleted).
   defp announce_blocked(call, actor, profile, channel, opens, blocked, what, reason \\ nil) do
-    for dependent <- blocked, do: posted(call, dependent.reply)
-
     if reason != nil or blocked != [] do
       count = length(blocked)
       waiting = if count > 0, do: "#{count} #{if count == 1, do: "task", else: "tasks"} waiting on it #{if count == 1, do: "is", else: "are"} blocked."
