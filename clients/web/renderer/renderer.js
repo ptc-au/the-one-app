@@ -553,7 +553,20 @@ function timed(told, stepped = false, framing = (/** @type {boolean} */ _asking)
     const frames = new Map()
     const refresh = 1000 / 60
     let [now, handles, framed] = [0, 0, -1]
+    // Its time is on the clock too, as a native host's is: the instant it opened at (a test fixes it) and the clock's time since, so a countdown or
+    // "1 minute ago" reads the same a step on as it does there.
+    const opened = Date.now()
+    const Stepped = class extends Date {
+      constructor(/** @type {any[]} */ ...args) {
+        // @ts-ignore a Date given nothing is now, and given anything is that
+        args.length ? super(...args) : super(opened + now)
+      }
+      static now() {
+        return opened + now
+      }
+    }
     Object.assign(globalThis, {
+      Date: Stepped,
       requestAnimationFrame: (/** @type {FrameRequestCallback} */ callback) => (frames.set(++handles, callback), framing(true), handles),
       cancelAnimationFrame: (/** @type {number} */ handle) => (frames.delete(handle), framing(frames.size > 0)),
       setTimeout: (/** @type {unknown} */ callback, /** @type {unknown} */ delay, /** @type {unknown[]} */ ...args) => (waiting.set(++handles, { at: now + Math.max(0, Number(delay) || 0), callback, args }), handles),

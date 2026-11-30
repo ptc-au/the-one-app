@@ -810,7 +810,7 @@
         "kind": "browser",
         "key": null,
         "where": "Brisbane, Queensland",
-        "asked": "2025-12-31T23:59:30Z"
+        "asked": "2025-12-31T23:59:00Z"
       }
     }
   },
@@ -843,7 +843,7 @@
         "kind": "app",
         "key": "ad18edb391d7008750fcb938de9d99b2180a399ec07e66e4bdfb1980a8ace190",
         "where": "Brisbane, Queensland",
-        "asked": "2025-12-31T23:59:30Z"
+        "asked": "2025-12-31T23:59:00Z"
       },
       "encryption_key": {
         "owner": "users/alex",

@@ -139,7 +139,7 @@ const windowFile = async (name) => {
 /// app is opened from a window that shows its background: sliding in from the end, as a link opens one there
 /// (move-machine.js's `moves` with no icon). Whether the window's page could scroll at any frame, wider or taller than
 /// the window, is `scrolled`: with Chrome's scroll bars shown, as a Mac's with a mouse, it showed one under the Home Screen.
-const host = (page, link, answers, [width, height], touch, safeArea, src = `/${page}${link ? `#${encodeURIComponent(link)}` : ""}`) => `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/window/tokens.css"><link rel="stylesheet" href="/window/client.css">
+const host = (page, link, answers, [width, height], touch, safeArea, os, src = `/${page}${link ? `#${encodeURIComponent(link)}` : ""}`) => `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/window/tokens.css"><link rel="stylesheet" href="/window/client.css">
 <script>
 window.openApp = () => {
   const frame = Object.assign(document.createElement("iframe"), { id: "page", src: ${JSON.stringify(src)} })
@@ -160,9 +160,10 @@ addEventListener("message", ({ data, source }) => {
   if (!data || data.id === undefined) return
   const reply = (body) => source.postMessage({ jsonrpc: "2.0", id: data.id, ...body }, "*")
   const own = (method) => (method in answers ? answers[method] : undefined)
-  if (data.method === "ui/initialize") return reply({ result: own("ui/initialize") ?? { hostContext: { containerDimensions: { width: ${width}, height: ${height} }, deviceCapabilities: { touch: ${touch}, hover: ${!touch} }, theme: ${JSON.stringify(dark ? "dark" : "light")}${safeArea ? `, safeAreaInsets: ${JSON.stringify(insets(safeArea))}` : ""} } } })
+  if (data.method === "ui/initialize") return reply({ result: own("ui/initialize") ?? { hostContext: { containerDimensions: { width: ${width}, height: ${height} }, deviceCapabilities: { touch: ${touch}, hover: ${!touch} }, ${os ? `os: ${JSON.stringify(os)}, ` : ""}theme: ${JSON.stringify(dark ? "dark" : "light")}${safeArea ? `, safeAreaInsets: ${JSON.stringify(insets(safeArea))}` : ""} } } })
   if (data.method === "tools/call") {
-    const answer = own(data.params.name)
+    // The tool's answer for someone ("<tool> for <subject>", as the headless renderer looks it up) before its answer for any.
+    const answer = own(data.params.name + " for " + data.params._meta?.subject) ?? own(data.params.name)
     if (answer?.$pending) return
     if (answer?.$code) return reply({ error: { code: answer.$code, message: answer.$error } })
     if (answer === undefined || answer?.$error) return reply({ result: { isError: true, content: [{ type: "text", text: answer?.$error ?? "No answer for " + data.params.name }] } })
@@ -199,7 +200,7 @@ function server(built, target, used) {
   return {
     url: (key) => `http://localhost:${listener.port}/host.html?scene=${encodeURIComponent(key)}`,
     // The renderer's frame, drawing the page at its address here.
-    hostWeb: (key, scene) => pages.set(key, host(scene.page, scene.link, scene.answers, scene.size, !!scene.touch, scene.safeArea, `/renderer/?runtime=${needed}&paused#/${scene.page}${scene.link ? `#${scene.link}` : ""}`)),
+    hostWeb: (key, scene) => pages.set(key, host(scene.page, scene.link, scene.answers, scene.size, !!scene.touch, scene.safeArea, scene.os, `/renderer/?runtime=${needed}&paused#/${scene.page}${scene.link ? `#${scene.link}` : ""}`)),
     stop: () => listener.stop(true),
   }
 }
@@ -249,6 +250,22 @@ async function press(frame, name) {
   if (name.key) return page.keyboard.press([...["ctrl", "shift", "alt", "meta"].filter((held) => name[held]).map((held) => ({ ctrl: "Control", shift: "Shift", alt: "Alt", meta: "Meta" })[held]), name.key].join("+"))
   if (name.type) return page.keyboard.type(name.type)
   const at = await page.locator("#page").boundingBox()
+  // A trace of the pointer as a device delivered it (`op: "trace"`: each event's `ms` from the first, `after` ms to rest), as
+  // the headless renderer plays it: the pointer's moves, its button down and up, on the page's clock.
+  if (name.op === "trace") {
+    const { mouse } = page
+    const step = (ms) => frame.evaluate((ms) => /** @type {any} */ (globalThis).inspector.clock({ step: ms }), ms)
+    let now = 0
+    for (const { ms, kind, x, y } of name.events) {
+      if (ms > now) await step(ms - now)
+      now = Math.max(now, ms)
+      await mouse.move(at.x + x, at.y + y)
+      if (kind === "down") await mouse.down()
+      else if (kind === "up") await mouse.up()
+      else if (kind !== "move") throw new Error(`there's no kind of event ${kind} on the web: move, down and up are`)
+    }
+    return step(name.after ?? 1000)
+  }
   if (name.x !== undefined) return click(frame, at.x + name.x, at.y + name.y)
   // Files dragged over what's named, as the browser tells its canvas a drag from the computer's own files.
   if (name.files) {
@@ -260,7 +277,7 @@ async function press(frame, name) {
       document.querySelector("canvas")?.dispatchEvent(new DragEvent("dragover", { dataTransfer: files, clientX: x, clientY: y, bubbles: true, cancelable: true }))
     }, [x, y])
   }
-  const found = typeof name === "object" ? frame.getByRole(name.role, { name: name.name, exact: true }).first() : frame.locator(`#semantics [aria-label="${name.replaceAll('"', '\\"')}"], #semantics :text-is("${name.replaceAll('"', '\\"')}")`).last()
+  const found = typeof name === "object" ? (name.role ? frame.getByRole(name.role, { name: name.name, exact: true }) : frame.locator(`#semantics [aria-label="${name.name.replaceAll('"', '\\"')}"], #semantics :text-is("${name.name.replaceAll('"', '\\"')}")`)).nth(name.nth ?? 0) : frame.locator(`#semantics [aria-label="${name.replaceAll('"', '\\"')}"], #semantics :text-is("${name.replaceAll('"', '\\"')}")`).last()
   let box = await found.boundingBox({ timeout: 5000 }).catch(() => null)
   const out = (/** @type {any} */ box) => box.y < at.y || box.y + box.height > at.y + at.height
   if (box && out(box)) {
@@ -279,7 +296,7 @@ async function press(frame, name) {
   }
   if (!box) throw new Error(`Nothing named or saying "${typeof name === "object" ? name.name : name}" to press`)
   // Its box is the page's, the frame's place in it already in it.
-  await click(frame, box.x + box.width / 2, box.y + box.height / 2)
+  await click(frame, box.x + box.width / 2, box.y + box.height / 2, name.hold)
 }
 
 /// How long a click holds the button down on the page's clock, as a person's does and the headless renderer's tap (CLICK_MS in
@@ -287,12 +304,12 @@ async function press(frame, name) {
 /// it makes as a press goes down (a category's contents, ahead of its opening) has had its frames.
 const CLICK_MS = 80
 
-/// A click at `x`, `y` of the page, held for CLICK_MS on its clock.
-async function click(frame, x, y) {
+/// A click at `x`, `y` of the page, held for `hold` ms (CLICK_MS unless the scene says) on its clock.
+async function click(frame, x, y, hold = CLICK_MS) {
   const { mouse } = frame.page()
   await mouse.move(x, y)
   await mouse.down()
-  await frame.evaluate((ms) => /** @type {any} */ (globalThis).inspector.clock({ step: ms }), CLICK_MS)
+  await frame.evaluate((ms) => /** @type {any} */ (globalThis).inspector.clock({ step: ms }), hold)
   await mouse.up()
 }
 
@@ -635,7 +652,13 @@ async function native(built, scene, folder, again = false) {
     return [...(here && node.name ? [node.name] : []), ...inSight(node.children ?? [], here)]
   })
   // And the pieces of a line (raw text), which the inspector places but doesn't say are seen: those in the window.
-  const pieces = queried.filter((node) => node.kind === "raw-text" && node.name && node.rect && node.rect.width > 0 && clear(node.rect)).map((node) => node.name)
+  // A piece in what the tree leaves out (what's behind a modal sheet or dialog isn't in it, nor in the web's) isn't a word of it.
+  const parents = new Map(queried.flatMap((node) => (node.children ?? []).map((child) => [child, node.node])))
+  const ids = new Set()
+  const collect = (list) => list.forEach((node) => (ids.add(node.id), collect(node.children ?? [])))
+  collect(Array.isArray(nodes) ? nodes : [nodes])
+  const inTree = (id) => { for (let at = id; at !== undefined; at = parents.get(at)) if (ids.has(at)) return true; return false }
+  const pieces = queried.filter((node) => node.kind === "raw-text" && node.name && node.rect && node.rect.width > 0 && clear(node.rect) && inTree(node.node)).map((node) => node.name)
   const words = [...inSight(Array.isArray(nodes) ? nodes : [nodes]), ...pieces]
   // Where each text in sight is, in points, to see on the web's picture that it's drawn there too.
   const texts = queried.filter((node) => node.kind === "text" && node.rect && node.rect.width > 0 && node.opacity > 0 && node.seen >= 0.99 && clear(node.rect)).map((node) => ({ name: node.name, ...node.rect }))
@@ -991,7 +1014,10 @@ const WEB_TEXT_LEVELS = 48
 const WEB_TEXT_INK = 8
 
 /// Scenes whose web picture, or text, differs for a known reason that isn't a fault, by `<folder> · <scene>`, each with why.
-const WEB_DIFFERS = {}
+const WEB_DIFFERS = {
+  "home-screen · Home, installing": "its toast, \"Couldn't install\", is 150 ms from gone natively, where each answer comes a round trip (LATENCY_MS) after it's asked on the page's clock, and the web answers at once with its clock stepped by hand, so it's drawn there before it fades",
+  "gallery · Fields/A date's calendar open": "its weekdays are narrow ('S'), which the browser's Intl gives and ICU4X's field sets, which stop at medium, give natively as 'Sun'",
+}
 
 // Our renderer on the web, on WebGPU, in Chrome on the machine's GPU through Vulkan (as the headless renderer draws), at a
 // phone's two pixels a point; with `--lavapipe`, on SwiftShader's, which draws every frame on the CPU, the second GPU whose
@@ -1094,7 +1120,9 @@ const drawnTargets = await Promise.all(targets.map(async (target) => {
     // One kept from before (`cached`) was drawn twice as it was kept, and isn't drawn again.
     const drawn = await native(built, scene, folder)
     const drawnAgain = drawn.kept ? undefined : await native(built, scene, again, true)
-    const [onWeb = {}, onWebAgain] = await Promise.all((onTheWeb ? [folder, again] : []).map((where) => webDrawn(serve, `${name}/${scene.name}`, scene, where)))
+    // The app's icon a window shows while its page loads (`launching`) is the native window's: a browser shows its tab's, never in the page.
+    const onTheWebToo = onTheWeb && !scene.launching
+    const [onWeb = {}, onWebAgain] = await Promise.all((onTheWebToo ? [folder, again] : []).map((where) => webDrawn(serve, `${name}/${scene.name}`, scene, where)))
     const said = [`${name} · ${scene.name}`]
     if (ratios) {
       ratios = false
@@ -1176,13 +1204,13 @@ const drawnTargets = await Promise.all(targets.map(async (target) => {
       if (native === 0) {
         said.push(failing("  native: the picture is blank (nothing drawn)"))
       }
-      const onWebPicture = onTheWeb && !onWeb.missing ? inked(join(folder, "web.png")) : native
+      const onWebPicture = onTheWebToo && !onWeb.missing ? inked(join(folder, "web.png")) : native
       if (onWebPicture === 0 && native > 0) {
         said.push(failing(`  web: the picture is blank (nothing drawn), where the native one has ${native} pixels`))
       }
     }
     const excused = WEB_DIFFERS[`${name} · ${scene.name}`]
-    const asWindow = onTheWeb && !onWeb.missing && !drawn.missing && (await windowed(drawn, scene, folder))
+    const asWindow = onTheWebToo && !onWeb.missing && !drawn.missing && (await windowed(drawn, scene, folder))
     if (onWeb.missing) said.push(failing(`  web: ${onWeb.missing}`))
     else if (asWindow?.missing) {
       said.push(failing(`  native, as a window: ${asWindow.missing}`))
