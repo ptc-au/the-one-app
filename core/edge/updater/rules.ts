@@ -185,7 +185,16 @@ const NETWORK = "network";
 const MESSAGE = "notifications/one/update";
 
 /** A line Telemetry's Tail Worker keeps as a span (`apps/telemetry/edge/worker.ts`). */
-export type Said = { telemetry: { name: string; start: number; end: number; attributes: Record<string, unknown>; error?: string } };
+export type Said = {
+  telemetry: {
+    name: string;
+    start: number;
+    end: number;
+    attributes: Record<string, unknown>;
+    error?: string;
+    events?: { name: string; time: number; attributes: Record<string, string> }[];
+  };
+};
 
 /** Everything a decision is handed besides the state: who's here, what each said, whom each acts for, the time. */
 interface Heard {
@@ -630,7 +639,7 @@ export function alarmAt(state: State): number | null {
  * when its build was published to now, with its status, build and how far it is, and as an error, which servers are
  * behind and why. Telemetry's `update` alert reads the status itself (`OneCore.Servers.network/0`).
  */
-function said(state: State, status: ReturnType<typeof statusOf>, now: number): Said {
+export function said(state: State, status: ReturnType<typeof statusOf>, now: number): Said {
   const wentBack = status.went_back.length ? status.went_back.map(({ name, why }) => `${name}: ${why}`).join("; ") : null;
   const attributes = {
     "one.update.status": status.network_update_status,
@@ -642,6 +651,34 @@ function said(state: State, status: ReturnType<typeof statusOf>, now: number): S
     ...(status.went_back.length && { "one.update.went_back": status.went_back.map(({ name }) => name).join(", ") }),
   };
   return { telemetry: { name: "network update", start: state.published ?? now, end: now, attributes, ...(wentBack && { error: wentBack }) } };
+}
+
+/**
+ * `value` with every machine's name left out, as a step's event says what it was given (`updater.ts`), so
+ * `checks/replay.ts` runs it again through these same functions: nothing decides by a name.
+ */
+export function hidden<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value), (key, inner) => (key === "name" ? undefined : inner));
+}
+
+/** Whom each server acts for, each but the network as its kind and a hash of it (`groups/1f2e3d4c`), as a step's event says it. */
+export function pseudonymous(actsFor: Record<string, string[]>): Record<string, string[]> {
+  return Object.fromEntries(Object.entries(actsFor).map(([key, whom]) => [key, whom.map((one) => (one === NETWORK ? one : `${one.split("/")[0]}/${fnv(one)}`))]));
+}
+
+/**
+ * What a step decided, as a hash of the state it left, without names (`hidden`), and what it told each server: the
+ * same steps given the same give the same.
+ */
+export function digest(state: State, reported: Record<string, Reported>) {
+  return fnv(JSON.stringify([hidden(state), instructions(state, reported)]));
+}
+
+/** FNV-1a's 32-bit hash of `text`, in hexadecimal. */
+function fnv(text: string) {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
+  return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
 /**
