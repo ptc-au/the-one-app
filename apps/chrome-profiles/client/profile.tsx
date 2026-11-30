@@ -86,7 +86,7 @@ function Save(props: { profile: Profile; finish: Finish }) {
 }
 
 /// The profile's browser, open for its person, in the state its update is in: its steps while it starts, then the
-/// browser as it is, with its tabs and address bar, which they save from the screen's bar.
+/// browser as it is, Chrome's own window with its tabs, address bar and extensions, which they save from the screen's bar.
 function Updating(props: { profile: Profile; subject?: string; finish: Finish }) {
   const p = () => props.profile
   const u = () => p().updating!
@@ -98,7 +98,7 @@ function Updating(props: { profile: Profile; subject?: string; finish: Finish })
   const screen = (inputs: { action: string }) => call("chrome_screen", { session, ...inputs }, subject)
   return (
     <Section heading="Updating">
-      <LiveScreen label="The browser" browser screen={u().state === "ready" ? screen : undefined}>
+      <LiveScreen label="The browser" screen={u().state === "ready" ? screen : undefined}>
         <Show when={u().state === "failed"}>
           <Problem heading="Couldn't start the browser" text={u().why} action={<Button onPress={again}>Try Again</Button>} />
         </Show>

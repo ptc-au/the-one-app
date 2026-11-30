@@ -294,7 +294,8 @@ defmodule ChromeProfiles do
     # Only a browser that's ready is carried on with as it is: any other (one a carry left half done) starts.
     event = if running and match?(%{"state" => "ready"}, note(call, session)), do: "update", else: "start"
     %{"update" => until, "state" => state} = step(call, session, event, changes)
-    opening = Map.merge(%{"session" => session, "description" => "Updating #{name}"}, Map.take(inputs, ["url"]))
+    # Chrome's own window, toolbar, tabs and extensions, which its person uses live, as they would their own Chrome.
+    opening = Map.merge(%{"session" => session, "description" => "Updating #{name}", "headed" => true}, Map.take(inputs, ["url"]))
 
     try do
       Call.tool(call, "chrome", "open", opening)
