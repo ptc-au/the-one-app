@@ -22,8 +22,9 @@ const KEPT = 30_000;
 /** How long, in milliseconds, what's signed may still land: the time it's signed for, and a few seconds for clocks. */
 const LANDS = (SIGNED_FOR + 5) * 1000;
 /**
- * An entry of a database's log (`Database.Log`). The server holding a database's lease reads its next one every two
- * seconds while it's in use, which is almost always absent (`Database.Lease`), so whether it is, is kept (`Changes`).
+ * An entry of a database's log (`Database.Log`), its number after the log's prefix. The server holding a database's
+ * lease reads its next one every two seconds while it's in use, which is almost always absent (`Database.Lease`), so
+ * whether it is, is kept (`Changes`).
  */
 const LOG = /\/log\/\d{16}$/;
 /** How long, in milliseconds, a blob known to be absent is still kept as that after it was last asked for. */
@@ -347,7 +348,7 @@ async function read(env: Env, by: string, token: string | null, tokens: string[]
   }
   if (!response) return new Response(null, { status: 404, headers: { "content-type": "application/octet-stream" } });
   const got = await response;
-  if (asked && got.status === 404) await changes(env).absent(ask.key, asked.at);
+  if (asked && got.status === 404) await changes(env).absent(ask.key);
   const tag = got.headers.get("etag");
   const write = got.headers.get("x-amz-meta-one-write");
   // Only what the presigner says itself is JSON, so a server tells it from the bucket's answer by its type. A blob's
@@ -470,11 +471,10 @@ export async function servers(lists: Lists, of: unknown): Promise<string[]> {
  */
 type Lists = ((prefix: string | undefined) => Promise<Listed>) & { asked?: Promise<Asked>; renamed?: (prefix: string) => Promise<string | undefined> };
 
-/** The lists of servers asked for, whether the blob asked about is surely not in the bucket, and when it was asked. */
+/** The lists of servers asked for, and whether the blob asked about is surely not in the bucket. */
 interface Asked {
   lists: Listed[];
   absent: boolean;
-  at: number;
 }
 
 /** A list of servers as the bucket gave it, `null` where there's none yet, and those on it that chose whoever it's of. */
@@ -500,35 +500,41 @@ export class Changes extends DurableObject<Env> {
   #members = new Map<string, { at: number; members: Promise<string[]> }>();
   /** Log entries the bucket said weren't there, by key, with when each was last asked about. */
   #absent = new Map<string, number>();
-  /** When a write of each log entry was last signed, while it may still land. */
-  #written = new Map<string, number>();
-  /** When this copy of the object started: what was signed before, it wasn't told of. */
-  #started = Date.now();
 
   /**
    * The lists of servers `prefixes` names, as `lists` gives them, and whether the log entry `key` is surely not in
-   * the bucket: it said so after every write of it that was signed had had its time to land, and none was signed
-   * since. Every write of a blob is signed here (`sign`) or made by an app's part (`Own`), which says so first.
+   * the bucket: it said so, and no write of it was ever signed (`absent`). Every write of a blob is signed here
+   * (`sign`) or made by an app's part (`Own`), which says so first.
    */
   async ask(prefixes: string[], key?: string): Promise<Asked> {
     const at = Date.now();
     for (const [old, asked] of this.#absent) if (at - asked >= FORGOTTEN) this.#absent.delete(old);
     const absent = key !== undefined && this.#absent.has(key);
     if (absent) this.#absent.set(key, at);
-    return { lists: await this.lists(prefixes), absent, at };
+    return { lists: await this.lists(prefixes), absent };
   }
 
-  /** The bucket said the log entry `key` wasn't there, read once `ask` had answered at `at`. */
-  async absent(key: string, at: number): Promise<void> {
-    if (at - this.#started >= LANDS && !((this.#written.get(key) ?? -Infinity) > at - LANDS)) this.#absent.set(key, Date.now());
+  /**
+   * The bucket said the log entry `key` wasn't there. That's believed only where no write of it was ever signed: the
+   * highest entry of its log signed so far, kept in this object's storage, is before it. A write that was signed may
+   * land whenever the bucket's clock still takes its signature, which no doc bounds against this object's clock, so no
+   * time is taken to have passed it. A log written before that was kept isn't believed absent until it's written again.
+   */
+  async absent(key: string): Promise<void> {
+    const [log, entry] = numbered(key);
+    const signed = await this.ctx.storage.get<number>(`signed:${log}`);
+    if (signed !== undefined && entry > signed) this.#absent.set(key, Date.now());
   }
 
-  /** A write of the log entry `key` is signed now, or about to be made. */
+  /**
+   * A write of the log entry `key` is signed now, or about to be made. Only the highest of each log is kept: a log's
+   * next entry is written only once the one before is there, so no write signed of one before can land.
+   */
   async writing(key: string): Promise<void> {
-    const at = Date.now();
-    for (const [old, written] of this.#written) if (at - written >= LANDS) this.#written.delete(old);
     this.#absent.delete(key);
-    this.#written.set(key, at);
+    const [log, entry] = numbered(key);
+    const signed = await this.ctx.storage.get<number>(`signed:${log}`);
+    if (signed === undefined || entry > signed) await this.ctx.storage.put(`signed:${log}`, entry);
   }
 
   /**
@@ -588,6 +594,9 @@ export class Changes extends DurableObject<Env> {
 }
 
 const changes = (env: Env) => env.CHANGES.getByName("lists");
+
+/** A log entry's key, as its log's prefix and its number. */
+const numbered = (key: string): [string, number] => [key.slice(0, -16), Number(key.slice(-16))];
 
 /**
  * Reads the lists of servers for one request: each once, however often it's asked for, and all that are asked for

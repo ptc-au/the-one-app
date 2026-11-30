@@ -12,5 +12,6 @@
     "verbatimModuleSyntax": true,
     "resolveJsonModule": true
   },
-  "include": ["*.ts", "*/*.ts"]
+  "include": ["*.ts", "*/*.ts"],
+  "exclude": ["checks"]
 }
