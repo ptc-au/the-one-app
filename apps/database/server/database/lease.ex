@@ -63,8 +63,8 @@ defmodule Database.Lease do
   Only a server that's up takes the lease (`OneCore.Server.up?/0`): a build being tried that can't be reached by its
   key, or a server that's stopping, would have everyone pass their calls to it and wait. It still holds the lease
   the log gave it before it started, which everyone passes their calls to already. Nor does one whose machine sleeps,
-  as a laptop does, while one that doesn't is ready to, or is restarting (`Rules.leaves_to/2`), and one holding it
-  hands it on once one is ready.
+  as a laptop does, while one that doesn't is ready to, or is restarting, nor one that's overloaded while one that
+  isn't is ready to (`Rules.leaves_to/2`, `OneCore.Load`), and one holding it hands it on once one is ready.
 
   A server whose own work on the database fails, as one out of files does, hands its lease on as well, and takes
   none for a while: an app's own error is its caller's, but one opening its copy or reading SQLite's log is this
@@ -338,17 +338,19 @@ defmodule Database.Lease do
     end
   end
 
-  # Its server says it's stopping: the lease is handed on now, once a write being logged is done.
+  # Its server says it's stopping, or overloaded where another that may hold it isn't (`yields?/1`): the lease is
+  # handed on now, once a write being logged is done.
   def handle_event(:info, :status, :writing, _data), do: {:keep_state_and_data, :postpone}
 
   def handle_event(:info, :status, :holding, data) do
-    if OneCore.Release.status()["server_daemon_status"] == "stopping",
+    if OneCore.Release.status()["server_daemon_status"] == "stopping" or yields?(data),
       do: {:next_state, {:following, nil}, hand_on(close(data))},
       else: :keep_state_and_data
   end
 
-  # Another server came or went, or said what it is: a lease on a machine that sleeps goes to one that doesn't, once
-  # one is ready (`yields?/1`), once a write being logged is done.
+  # Another server came or went, or said what it is: a lease on a machine that sleeps goes to one that doesn't, and
+  # one on a machine that's overloaded to one that isn't, once one is ready (`yields?/1`), once a write being logged is
+  # done.
   def handle_event(:info, :seen, :writing, _data), do: {:keep_state_and_data, :postpone}
 
   def handle_event(:info, :seen, :holding, data) do
@@ -740,8 +742,9 @@ defmodule Database.Lease do
   end
 
   # Reads what was logged after the last entry it read, as the server it follows, `server`, didn't run a call passed on to
-  # it, `why`: `:stopping` where this server is stopping, handed its lease on, and has a call it took before that still
-  # to run, which no other server could (`Database.transaction/3`), `:cannot_run` where it answered that it would pass
+  # it, `why`: `:unrun` where none of the others ran a call this one passed on, as this server is stopping, handed its
+  # lease on, and has a call it took before that still to run, or leaves the lease to another that didn't take it
+  # (`Database.transaction/3`), `:cannot_run` where it answered that it would pass
   # it on in turn, `:unanswered` where neither this server nor another it asked, the relay at the network's address among them, reached it, and `:alone` where this one
   # couldn't and had no other to ask, or `:relayed` where the relay at the network's address still reached it meanwhile (`Database.transaction/3`). If it handed the lease on,
   # this server takes it; if the log names nobody after it, this server takes it, unless it's `:relayed` and that server
@@ -790,15 +793,19 @@ defmodule Database.Lease do
     end
   end
 
-  # Whether this server hands the lease it holds on: another that may hold it, whose machine doesn't sleep, is ready.
+  # Whether this server hands the lease it holds on: another that may hold it, which ranks above it, is ready.
   defp yields?(data), do: leaves_to(data) == :ready
 
-  # Which other server this one leaves the lease to, as one whose machine sleeps (a laptop, a tablet) does to one that
-  # doesn't (`OneCore.Builds.sleeps?/0`): a laptop asleep holding it had the next call wait for it to be taken over
-  # from, 2 to 4 s, and on a slow bucket past the 10 s a hook has (Permissions on PTC's Surface, 27 Nov). Where every
-  # server that may sleeps, one of them holds it, as before.
+  # Which other server this one leaves the lease to (`Rules.leaves_to/2`), as one whose machine sleeps (a laptop, a
+  # tablet) does to one that doesn't (`OneCore.Builds.sleeps?/0`), and one that's overloaded to one that isn't
+  # (`OneCore.Load`): a laptop asleep holding it had the next call wait for it to be taken over from, 2 to 4 s, and on
+  # a slow bucket past the 10 s a hook has (Permissions on PTC's Surface, 27 Nov). Where every server that may sleeps,
+  # or is overloaded, one of them holds it, as before. One that neither sleeps nor is overloaded leaves it to none, and
+  # reads nothing of the others.
   defp leaves_to(data) do
-    if OneCore.Builds.sleeps?() do
+    me = %{sleeps: OneCore.Builds.sleeps?(), overloaded: OneCore.Load.overloaded?()}
+
+    if me.sleeps or me.overloaded do
       whose = OneCore.User.owner(OneCore.Artifact.name(data.artifact))
 
       others =
@@ -806,10 +813,11 @@ defmodule Database.Lease do
           {status, sleeps} = {presence["server_daemon_status"], OneCore.Servers.sleeps?(key)}
           # Only one that may be restarting is asked whether it's updating, which reads the bucket.
           updating = not sleeps and status in ["starting", "stopping"] and OneCore.Servers.updating?(key)
-          %{ready: presence["server_ready"] == true, status: status, updating: updating, sleeps: sleeps}
+          overloaded = presence["server_overloaded"] == true
+          %{ready: presence["server_ready"] == true, status: status, updating: updating, sleeps: sleeps, overloaded: overloaded}
         end
 
-      Rules.leaves_to(true, others)
+      Rules.leaves_to(me, others)
     end
   end
 

@@ -24,7 +24,8 @@ defmodule Database.Lease.Rules do
   @doc """
   What a server that follows `holder` does once that one didn't run a call passed to it, `why`, and it read what was
   logged after the last entry it read, `entries`: `:take` the lease, `{:follow, other}`, `:look` (the log names this
-  one), or say why it takes nothing (`:not_up`, `:restarting`, `:failed`, `:connected`). `takes` is `true`, or why it
+  one), or say why it takes nothing (`:not_up`, `:restarting`, `:failed`, `:connected`), which, where the log names
+  nobody, it takes anyway where none of the others ran the call (`:unrun`). `takes` is `true`, or why it
   doesn't (`Database.Lease`'s `takes/1`: `:not_up`, or `:restarting` where it leaves it to a server restarting for an
   update, `leaves_to/2`), `failed` is its `failed?/1`, and `lost_to` the server that last took the lease from this one.
   """
@@ -40,7 +41,7 @@ defmodule Database.Lease.Rules do
 
       free when free in [nil, %{server: nil}] ->
         cond do
-          takes != true and why != :stopping -> takes
+          takes != true and why != :unrun -> takes
           failed -> :failed
           true -> :take
         end
@@ -86,29 +87,38 @@ defmodule Database.Lease.Rules do
   def renewed(_renewal, _now, _server, _writing), do: :lost
 
   @doc """
-  Which of the other servers that may hold the lease, `others`, a server leaves it to rather than take it, where its
-  machine `sleeps` (a laptop): `:ready` where one whose machine doesn't is ready, `:restarting` where one is stopping
-  or starting to take an update, which takes seconds, and `nil` where there's none, so it takes it. Each of `others`
-  says whether it's `ready`, what it says it's doing (`status`, as the relay has it), whether it's `updating`
-  (`OneCore.Servers.updating?/1`), and whether it `sleeps`.
+  Which of the other servers that may hold the lease, `others`, a server, `me`, leaves it to rather than take it, as
+  one holding it hands it on to (`Database.Lease`): `:ready` where one that ranks above it is ready, `:restarting`
+  where one that ranks above it, whose machine doesn't sleep, is stopping or starting to take an update, which takes
+  seconds, and `nil` where there's none, so it takes it. One whose machine doesn't sleep ranks above one whose machine
+  does (a laptop), and of those alike, one that isn't overloaded above one that is (`OneCore.Load`). Each says whether
+  its machine `sleeps` and is `overloaded`, and each of `others` whether it's `ready`, what it says it's doing
+  (`status`, as the relay has it), and whether it's `updating` (`OneCore.Servers.updating?/1`).
 
   A laptop that took every lease an always-on server handed on as it restarted, as PTC's Surface did on each of
   ptc-network-server's updates (30 Nov), opened them all at once, didn't answer for 20 s, failed its reads of the log
   past `@renew_within`, and moved them back as that server came back seconds later: calls failed with "isn't
   answering right now" at each restart. Its calls wait for that server instead (`Database.transaction/3`). One that
   stops otherwise, as its machine shuts down, or went without saying, is neither, so the laptop takes the lease from
-  it as before, where waiting would leave its calls unanswered until the relay says it stopped, a minute on.
-  """
-  def leaves_to(sleeps, others)
-  def leaves_to(false, _others), do: nil
+  it as before, where waiting would leave its calls unanswered until the relay says it stopped, a minute on. And a
+  machine kept busy by others' work, as PTC's `workspace` was by agents' builds, answered every call of its person's
+  apps late while it held their databases (30 Nov).
 
-  def leaves_to(true, others) do
-    awake = Enum.reject(others, & &1.sleeps)
+  What each says of its load is a hint, which may be stale, and two servers may each rank the other above: each then
+  leaves the lease to the other, and a call one of them can't pass on is run there anyway (`Database.transaction/3`).
+  Only where each ranks the other alike does it stay, so it moves only as what a server says changes, which a server
+  says with a margin, never back and forth while that holds.
+  """
+  def leaves_to(me, others) do
+    above = Enum.filter(others, &(rank(&1) < rank(me)))
 
     cond do
-      Enum.any?(awake, & &1.ready) -> :ready
-      Enum.any?(awake, &(&1.updating and &1.status in ["starting", "stopping"])) -> :restarting
+      Enum.any?(above, & &1.ready) -> :ready
+      Enum.any?(above, &(not &1.sleeps and &1.updating and &1.status in ["starting", "stopping"])) -> :restarting
       true -> nil
     end
   end
+
+  # Lower ranks above: `false` is before `true`.
+  defp rank(server), do: {server.sleeps, server.overloaded}
 end

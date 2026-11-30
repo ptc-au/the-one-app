@@ -9,7 +9,7 @@ defmodule Database do
   def icon, do: "icon.svg"
 
   @impl true
-  def requires, do: %{"core" => ">= 0.37.288"}
+  def requires, do: %{"core" => ">= 0.37.295"}
 
   require Logger
   alias Database.{Lease, Timers}
@@ -172,25 +172,27 @@ defmodule Database do
           Logger.warning("#{app}'s database: #{holder} took its lease from this server and answers the network's relay, but didn't answer this server within #{waited} ms, and no other server could be asked, so this server doesn't take it back")
           unreachable(call)
 
-        # This server is stopping, or not one of its network's yet, or its machine sleeps and one that doesn't is
-        # ready, so it takes no lease that others would then come to it for: the call goes to one of the servers that
-        # are, which takes it.
+        # This server is stopping, or not one of its network's yet, or it leaves the lease to another that's ready, as
+        # one whose machine sleeps does to one that doesn't, and one that's overloaded to one that isn't
+        # (`Database.Lease.Rules.leaves_to/2`), so it takes no lease that others would then come to it for: the call
+        # goes to one of the servers that are, which takes it.
         :not_up ->
           Call.forward(call, OneCore.Apps.servers(whose))
 
-          # A server that's stopping answers what it took already (`OneCore.Application.prep_stop/1`), and it handed its
-          # lease on as it began, for the servers that run what comes next. This call is one it took, and none of them
-          # ran it, as when only this server holds a Vault's keys: it takes the lease back, for the call to run, and
-          # hands it on again as it stops (`Database.Lease.terminate/3`).
-          if OneCore.Release.status()["server_daemon_status"] == "stopping" do
-            ask(lease, {:take_over, server, :stopping}, :ok)
+          # None of them ran it. A server that's stopping answers what it took already
+          # (`OneCore.Application.prep_stop/1`), and it handed its lease on as it began, for the servers that run what
+          # comes next. This call is one it took, as when only this server holds a Vault's keys: it takes the lease
+          # back, for the call to run, and hands it on again as it stops (`Database.Lease.terminate/3`). One that's up
+          # takes it too: what the one it left it to said of itself was stale, or each of them left it to the other.
+          if OneCore.Release.status()["server_daemon_status"] == "stopping" or OneCore.Server.up?() do
+            with took when took != :ok <- ask(lease, {:take_over, server, :unrun}, :ok), do: unreachable(call)
           else
             held = if server, do: "#{holder} holds it and didn't answer", else: "nobody holds it"
             Logger.warning("#{app}'s database: this server is starting, so it doesn't take its lease over, #{held}, and no other server took it")
             unreachable(call)
           end
 
-        # Its machine sleeps, and leaves the lease to one that doesn't, which is restarting for an update
+        # It leaves the lease to one that ranks above it, which is restarting for an update
         # (`Database.Lease.Rules.leaves_to/2`): that one runs the call once it's back, and takes the lease.
         :restarting ->
           Call.run_elsewhere(call, OneCore.Apps.servers(whose))

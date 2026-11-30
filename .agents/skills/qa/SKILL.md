@@ -65,9 +65,10 @@ The checks, each with how long it took with six running at once:
 - The bucket's conditional writes, as a write sent again after it may have landed: `elixir
   core/server/checks/bucket.exs`, about 30 s.
 - A database's lease and log (`apps/database/server/database/lease/rules.ex`, `log.ex`): `elixir
-  apps/database/server/checks/lease.exs`, about 4 minutes: two servers writing the log's next entry in every order, then a
+  apps/database/server/checks/lease.exs`, about 8 minutes: two servers writing the log's next entry in every order, then a
   caller asking the server that lost the lease after the other wrote, with what it has seen (`_meta.session`) and
-  without, which must break, or the check couldn't tell, then two servers opening a database whose lease was handed on.
+  without, which must break, or the check couldn't tell, then two servers opening a database whose lease was handed on,
+  then a server overloaded or not handing it on as each reads the other's load, right, stale or changing.
 - An app's timers set, moved and taken away as a schedule's call removes the alarms that fired, so none is left with
   nothing to fire it: `elixir apps/database/server/checks/timers.exs`, about 5 minutes.
 - Permissions' transfer, cut short and asked again: `elixir apps/permissions/server/checks/transfer.exs`, about a minute and a half.
@@ -82,7 +83,8 @@ The checks, each with how long it took with six running at once:
   core/server/checks/hooks.exs`, about 20 s.
 - Which backup is the one under way at a destination, as another server, whose clock runs at any rate, takes it over:
   `elixir apps/backups/server/checks/claim.exs`, a second.
-- Which server a call the edge passes on pings first (`core/edge/relay/route.ts`), as servers go off, to sleep or slow:
+- Which server a call the edge passes on pings first (`core/edge/relay/route.ts`), and where a server passes it, as
+  servers go off, to sleep, slow, or busy, and say they're overloaded or not, right or stale:
   `bun tooling/explore/states.ts core/edge/checks/route.ts`, a second.
 - One Core's pure modules: `elixir core/server/checks/pure.exs`, a second.
 
