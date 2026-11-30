@@ -28,7 +28,7 @@
 // first draw must be the window's background (`opening`), light and dark. It says, scene by scene, how much of the pictures
 // differs (a web picture more than 1% from its native one fails, `WEB_DIFFERS_MOST`, as does one drawn on what its frame kept
 // that differs from the same drawn whole, `web-whole.png`, by more than a level, or drawn moved by whole device pixels, `web-moved-<dx>,<dy>.png`, by more than rounding, as animation.js's checks have it natively) and whether the text in sight is the same (any
-// difference fails, however small the pictures'), and drawn as much (a text whose box has half the ink or less on the web fails, `textDrawnOtherwise`), and keeps them all in `--out` to look at. A native host that can't draw a page yet (an older runtime
+// difference fails, however small the pictures'), and drawn as much (a text whose box has half the ink or less on the web fails, `textDrawnOtherwise`), and keeps them all in `--out` to look at. Once, on the first scene, its canvas is its CSS size times the display's pixel ratio at 2 and 3 (`pixelRatios`). A native host that can't draw a page yet (an older runtime
 // version) gives nothing, which it says. It says too how quickly the native host drew each (the headless renderer's
 // `--measure`): its first frame, a frame when nothing changes, as its first field is typed in and as its first list
 // scrolls, the memory drawing took and what a second window adds, to compare a change's before and after.
@@ -1024,11 +1024,45 @@ const webDrawn = (serve, key, scene, folder) =>
     browser.close().catch(() => {})
     return { missing: result === hung ? `it hung for ${WEB_HANGS_AFTER_MS / 60000} minutes` : result.failed }
   }))
+/// The canvas is its CSS size times the display's pixel ratio, at a phone's two and three, on a browser that isn't told one
+/// (the other pages are, by `--force-device-scale-factor`): a ratio emulated, as Chromium's DevTools device mode does, is the
+/// page's `devicePixelRatio` and no more, where a canvas read from the device-pixel box it reports (in CSS pixels there) was
+/// drawn at one and stretched. → the problems found.
+async function pixelRatios(serve, key, scene) {
+  const problems = []
+  const browser = await chromium.launch({ args: webgpuArgs.filter((arg) => !arg.startsWith("--force-device-scale-factor")) })
+  try {
+    for (const ratio of [2, 3]) {
+      const page = await browser.newPage({ viewport: { width: scene.size[0], height: scene.size[1] }, deviceScaleFactor: ratio, hasTouch: scene.touch, colorScheme: dark ? "dark" : "light", locale: "en-US", timezoneId: scene.timeZone })
+      // Its clock is Playwright's, as `web`'s: the frame's page runs its timers on its renderer's clock, which a wait for it isn't on.
+      await page.clock.setFixedTime(new Date(Date.UTC(2026, 0, 1)))
+      serve.hostWeb(`${key} (ratio ${ratio})`, scene)
+      await page.goto(serve.url(`${key} (ratio ${ratio})`))
+      await page.evaluate(() => /** @type {any} */ (globalThis).openApp())
+      const frame = await (await page.waitForSelector("#page")).contentFrame()
+      const drawn = await frame.waitForFunction(() => "drawn" in document.documentElement.dataset, null, { timeout: HANGS_AFTER_MS }).then(() => true, () => false)
+      if (!drawn) {
+        problems.push(failing(`at a pixel ratio of ${ratio} it hadn't drawn after ${HANGS_AFTER_MS} ms`))
+        continue
+      }
+      const [backing, css, reported] = await frame.evaluate(() => {
+        const canvas = document.querySelector("canvas")
+        return [canvas.width, canvas.clientWidth, devicePixelRatio]
+      })
+      if (reported !== ratio || Math.abs(backing - css * ratio) > 1) problems.push(failing(`at a pixel ratio of ${ratio} (the page's: ${reported}) its canvas is ${backing} device pixels wide, where ${css} CSS pixels are ${css * ratio}`))
+    }
+  } finally {
+    await browser.close()
+  }
+  return problems
+}
 // The renderer's frame, built once for every scene drawn on the web (clients/web/renderer/build.js).
 const rendererFrame = join(out, "renderer")
 const framed = onTheWeb && Bun.spawnSync(["bun", join(root, "clients/web/renderer/build.js"), rendererFrame])
 if (framed && framed.exitCode !== 0) throw new Error(`The renderer's frame didn't build: ${framed.stderr}`)
 const report = []
+// The first scene drawn on the web is the one the pixel ratios are checked on.
+let ratios = onTheWeb
 // A token pair that can't be read is found where it's written, before any scene draws it.
 for (const line of lint()) {
   report.push(`tokens: ${line}`)
@@ -1056,6 +1090,10 @@ const drawnTargets = await Promise.all(targets.map(async (target) => {
     const drawnAgain = drawn.kept ? undefined : await native(built, scene, again, true)
     const [onWeb = {}, onWebAgain] = await Promise.all((onTheWeb ? [folder, again] : []).map((where) => webDrawn(serve, `${name}/${scene.name}`, scene, where)))
     const said = [`${name} · ${scene.name}`]
+    if (ratios) {
+      ratios = false
+      for (const problem of await pixelRatios(serve, `${name}/${scene.name}`, scene)) said.push(`  web: ${problem}`)
+    }
     // The web's pictures are drawn by Chrome's GPU, whose blends and blurs round a level apart from one run to the next
   // (5 pixels of an open select's shadow), as a picture drawn whole is compared within a level (`levels`); native's are exact.
   for (const [run, twice, files, within] of [["native", drawnAgain, ["native.png", "native.txt", "native-text.txt", "native-answers.jsonl"], 0], ["web", onWebAgain, ["web.png", "web-text.txt"], 1]]) {
