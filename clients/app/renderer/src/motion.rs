@@ -1,6 +1,6 @@
 //! How things move by themselves, the one place it's worked out: a spring, as SwiftUI's and Motion's (a style's
 //! transition, a window let go), a fling slowing down, as UIScrollView's deceleration, the rubber band past an edge, as
-//! UIScrollView's bounce, and how fast a finger was going as it let go.
+//! UIScrollView's bounce (`velocity` is how fast a finger was going as it let go).
 
 use web_time::Instant;
 
@@ -119,41 +119,8 @@ pub fn rubber_band_slope(past: f32, size: f32, elastic: f32) -> f32 {
     elastic / (pulled * pulled)
 }
 
-/// Where a finger has been lately, for how fast it was going as it lets go, by whatever clock its caller keeps, in
-/// milliseconds: a screen's, which an agent's paused clock steps, or the system's (`now`).
-#[derive(Default)]
-pub struct Velocity {
-    lately: Vec<(f64, Point<f32>)>,
-}
-
-/// How far back a finger's speed is measured, in milliseconds: UIScrollView's pan measures it over its last tenth of
-/// a second.
-const LATELY: f64 = 100.0;
-
 /// The system's clock, in milliseconds since this process first asked.
 pub fn now() -> f64 {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0
-}
-
-impl Velocity {
-    /// The finger is at `at` at `time`.
-    pub fn add(&mut self, at: Point<f32>, time: f64) {
-        self.lately.retain(|(when, _)| time - when <= LATELY);
-        self.lately.push((time, at));
-    }
-
-    /// Where it was last.
-    pub fn last(&self) -> Option<Point<f32>> {
-        self.lately.last().map(|(_, at)| *at)
-    }
-
-    /// How fast it's been going over its last tenth of a second until `time`, in its points a second, along and down:
-    /// a finger that stopped before it let go was going slower, and one still all that time not at all.
-    pub fn get(&self, time: f64) -> Point<f32> {
-        let first = self.lately.iter().find(|(when, _)| time - when <= LATELY);
-        let (Some(first), Some(last)) = (first, self.lately.last()) else { return point(0.0, 0.0) };
-        let seconds = ((time - first.0) / 1000.0).max(0.008) as f32;
-        point((last.1.x - first.1.x) / seconds, (last.1.y - first.1.y) / seconds)
-    }
 }

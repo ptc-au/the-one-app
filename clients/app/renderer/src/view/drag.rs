@@ -14,7 +14,8 @@ use serde_json::{Value, json};
 
 use super::{Phase, Screen};
 use crate::geometry::{Point, point};
-use crate::motion::{Velocity, rubber_band, rubber_band_slope};
+use crate::motion::{rubber_band, rubber_band_slope};
+use crate::velocity::Velocity;
 use crate::tree::Id;
 
 /// How far a pointer moves before it drags, in points: Motion's three for a mouse, and for a finger, UIScrollView's

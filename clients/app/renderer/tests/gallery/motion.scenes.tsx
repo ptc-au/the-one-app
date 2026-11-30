@@ -186,6 +186,9 @@ export default {
     motions: {
       Flung: { from: { x: 195, y: 600 }, gesture: { fling: [0, -300] }, keeps: "older iPhone" },
       "Pulled past its top": { from: { x: 195, y: 300 }, gesture: { swipe: [0, 240], speed: 800 } },
+      "Steady 1500": { from: { x: 195, y: 600 }, gesture: { moves: [{ dy: -300, ms: 200 }], lift: true } },
+      "Still 60 ms then lifted": { from: { x: 195, y: 600 }, gesture: { moves: [{ dy: -300, ms: 200 }, { ms: 60 }], lift: true } },
+      "Eases to a stop": { from: { x: 195, y: 600 }, gesture: { moves: [{ dy: -240, ms: 100 }, { dy: -60, ms: 30 }, { dy: -30, ms: 30 }, { dy: -12, ms: 30 }, { dy: -4, ms: 30 }], lift: true } },
     },
     render: () => <List each={notes}>{(note) => <Row heading={note()} />}</List>,
   },

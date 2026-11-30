@@ -18,7 +18,7 @@
 use super::Screen;
 use super::text_selection::End;
 use crate::geometry::{Point, point};
-use crate::motion::Velocity;
+use crate::velocity::Velocity;
 use crate::tree::Id;
 
 /// How far a finger moves before it pans rather than presses, in points: UIScrollView's.
@@ -146,8 +146,9 @@ impl Screen {
             return self.touch_down(fingers, id, at, time);
         }
         let Some(mut finger) = self.finger.take().filter(|finger| finger.id == id) else { return Touched::Done };
-        finger.velocity.add(at, time);
         if phase == Phase::Moved {
+            // Only its moves are samples, as Flutter's tracker is given: its lift at the last one's position would be a pair of no length.
+            finger.velocity.add(at, time);
             let touched = self.touch_moved(fingers, &mut finger, at);
             self.finger = Some(finger);
             return touched;
@@ -311,7 +312,8 @@ impl Screen {
             if fingers.flings {
                 return Touched::Panning;
             }
-            self.release_scroll(finger.scrolled, point(-going.x, -going.y));
+            let flung = finger.velocity.fling(time);
+            self.release_scroll(finger.scrolled, point(-flung.x, -flung.y));
             return Touched::Done;
         }
         if finger.stopped {

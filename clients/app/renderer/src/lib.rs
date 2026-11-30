@@ -22,6 +22,7 @@ mod style;
 pub mod text;
 pub mod tokens;
 pub mod tree;
+pub mod velocity;
 #[cfg(not(target_arch = "wasm32"))]
 mod turn;
 pub(crate) mod view;

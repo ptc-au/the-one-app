@@ -14,7 +14,8 @@
 use web_time::Instant;
 
 use crate::geometry::{Bounds, Point, Size, point};
-use crate::motion::{Spring, Velocity};
+use crate::motion::Spring;
+use crate::velocity::Velocity;
 
 /// How far through the pull its first part goes, where the window is a card, how small, and its corners' radius, in
 /// the card's points.

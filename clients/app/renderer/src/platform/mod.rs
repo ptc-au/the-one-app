@@ -13,7 +13,7 @@
 //! `examples/host.rs` does on a computer:
 //!
 //! - **Input as it happened**, in order (`Display::events`, or a phone's touches handed to its window's screen), each
-//!   with the device's own time for it, which how fast a finger went is worked out from (`motion::Velocity`), and,
+//!   with the device's own time for it, which how fast a finger went is worked out from (`velocity::Velocity`), and,
 //!   while a press moves, where the device predicts it's going (`Input::Predicted`: iOS's `predictedTouches`,
 //!   Android's `MotionPredictor`, the web's `getPredictedEvents`). No host gives the device's time yet, so each event
 //!   is timed as it's handled, which events handled together get wrong: the check says so.
