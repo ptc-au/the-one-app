@@ -127,7 +127,11 @@ end
 
 # A schedule made, as the tick runs.
 schedule = fn _world -> Board.call("schedule_create", %{"target" => "work", "body" => "Standup", "in_seconds" => 60, "every_seconds" => 3600, "profile" => "owner"}, call) end
-tick = fn _world -> Explore.jump(:timer.minutes(2)) && Board.call("tick_schedules", %{}, call) end
+tick = fn _world ->
+  Explore.step("clock passes two minutes", {:write, {Explore.Database}})
+  Explore.jump(:timer.minutes(2))
+  Board.call("tick_schedules", %{}, call)
+end
 
 Explore.main([
   %{
