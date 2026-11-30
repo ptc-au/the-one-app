@@ -424,8 +424,14 @@ defmodule Explore do
       # The copy of an ask held up or sent twice, which the network does at a step to come.
       later = if move in [:late, :twice], do: [{nil, {who, "#{label}, #{if move == :late, do: "lands late", else: "lands again"}", touches, losable}}], else: []
       tried = for {{:go, {_pid, step}}, at} <- Enum.with_index(moves), at < pick, at not in asleep, do: step
-      # What's cut or lost changes more than its step touches, so nothing stays asleep past it.
-      sleep = if move == :go, do: Enum.filter(run.sleep ++ tried, &(not touch?(&1, step))), else: []
+      # A step stays asleep past one it doesn't touch. A request cut short, or an ask dropped or held up, changes
+      # nothing another reads then, and an ask lost or sent twice was done as it goes; but each changes what its own
+      # request does next, so none of that request's steps stays asleep past it.
+      sleep =
+        for {sleeper, _label, _touches, _losable} = asleep <- run.sleep ++ tried,
+            move == :go or sleeper != who,
+            move in [:cut, :dropped, :late] or not touch?(asleep, step),
+            do: asleep
 
       loop(%{
         run

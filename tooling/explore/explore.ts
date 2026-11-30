@@ -208,7 +208,7 @@ async function run<W>(scenario: Scenario<W>, prefix: { pick: number; took?: stri
   let switches = scenario.switches ?? Infinity;
   let last: string | undefined;
   // The steps tried before, at a choice on the way here, in an order that ends as this one does, till one they touch goes.
-  let sleep: { step: string; touches?: Touches }[] = [];
+  let sleep: { who: string; step: string; touches?: Touches }[] = [];
   let asleep = false;
   const order = (w: Waiting) => `${w.who}\0${w.label}`;
   for (;;) {
@@ -245,11 +245,17 @@ async function run<W>(scenario: Scenario<W>, prefix: { pick: number; took?: stri
     const [move, next] = moves[pick];
     // Two steps that touch nothing of each other's end the same in either order, so only one of their orders is run:
     // each choice puts to sleep the steps tried before it that it doesn't touch, till one that does goes (sleep sets,
-    // as Godefroid's "Partial-Order Methods for the Verification of Concurrent Systems" has them, 1996). What's cut or
-    // lost changes more than its step touches, so nothing stays asleep past it. A run bounded in its switches (`switches`)
-    // tries every order: two orders that end the same may have switched a different number of times getting there.
-    const tried = moves.slice(0, pick).flatMap(([was, w], at) => (was === "go" && !sleeping.includes(at) ? [{ step: order(w), touches: w.touches }] : []));
-    sleep = move === "go" && scenario.switches === undefined ? [...sleep, ...tried].filter(({ touches }) => !touch(touches, next.touches)) : [];
+    // as Godefroid's "Partial-Order Methods for the Verification of Concurrent Systems" has them, 1996). A request cut
+    // short, or an ask dropped or held up, changes nothing another reads then, and an ask lost or sent twice was done as
+    // it goes; but each changes what its own request does next, so none of that request's steps stays asleep past it. A
+    // run bounded in its switches (`switches`) tries every order: two orders that end the same may have switched a
+    // different number of times getting there.
+    const tried = moves.slice(0, pick).flatMap(([was, w], at) => (was === "go" && !sleeping.includes(at) ? [{ who: w.who, step: order(w), touches: w.touches }] : []));
+    const unchanged = move === "cut" || move === "dropped" || move === "late";
+    sleep =
+      scenario.switches === undefined
+        ? [...sleep, ...tried].filter(({ who, touches }) => (move === "go" || who !== next.who) && (unchanged || !touch(touches, next.touches)))
+        : [];
     if (switching(next)) switches--;
     last = next.who;
     waiting.splice(waiting.indexOf(next), 1);
