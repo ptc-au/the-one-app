@@ -207,25 +207,21 @@ defmodule Telemetry.Store do
   defp listed(call, folder), do: Artifact.list(call.own, folder <> "/")
 
   @doc """
-  Every export that ended after `from`, in nanoseconds since 1970, that isn't among `read`, by its name: the names,
-  and each export laid flat with its name, read from the hours they're in before those are put together (`prune/1`).
-  One put together meanwhile is named, and not given.
+  Every export kept in the hours that started after `from`, in nanoseconds since 1970, that isn't among `read`, by its
+  name, whenever it was kept: the names, and each export laid flat with its name, read from the hours they're in before
+  those are put together (`prune/1`). One put together meanwhile is named, and not given. An export's hour is the one
+  its name says, by the clock of the server that kept it, which may be behind, or long before it landed, as a buffer
+  whose bucket was away keeps it: so it's never judged by that time.
   """
   def since(call, from, read) do
     to = System.os_time(:nanosecond)
     hours = Enum.uniq(for(at <- from..to//@hour, do: hour(at)) ++ [hour(to)])
-
-    names =
-      for hour <- hours,
-          name <- Artifact.list(call.own, hour <> "/"),
-          not hour?(name),
-          not rollup?(name),
-          to_of(name) > from,
-          name not in read,
-          do: name
-
+    names = for hour <- hours, name <- Artifact.list(call.own, hour <> "/"), not hour?(name), not rollup?(name), name not in read, do: name
     {names, decoded(call.own, names)}
   end
+
+  @doc "Whether the export kept as `name` is in an hour that started after `from`, in nanoseconds since 1970, as `since/3` reads them."
+  def since?(name, from), do: Path.dirname(name) >= hour(from)
 
   @doc """
   Rolls the exports `read`, each laid flat with its name, into a piece of each hour they're of, which holds only

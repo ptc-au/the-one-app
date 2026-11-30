@@ -24,9 +24,9 @@ defmodule Telemetry.Alerts do
   `resolved` once the symptom has been gone for its kind's while. The same kind and key firing again after it's
   resolved is a new alert.
 
-  What it reads is each batch kept since it last looked that it hasn't read, by its name (`Telemetry.Store.since/3`),
-  so one kept late is read all the same, and it keeps of that only what its rules need: each server's last start and
-  failure, each kind of error and when it first and last arrived, and per app per minute its calls, its failures and
+  What it reads is each batch kept in the last `@look` hours' folders that it hasn't read, by its name
+  (`Telemetry.Store.since/3`), so one kept late, or named by a clock that's behind, is read all the same, once, and it
+  keeps of that only what its rules need: each server's last start and failure, each kind of error and when it first and last arrived, and per app per minute its calls, its failures and
   how often it didn't answer, what AI used each day per model (`spending/2`), what Backups last said of each destination, and what Encryption last said of each encrypted artifact. Its first look reads the last 14 days for the kinds of error there were, and has no alert for
   any of them. An error and a crash loop are judged by when they arrive, not when they happened, as Prometheus's alerts
   are by when they're evaluated: what a device kept while it was away, or a server said once it was back, is told
@@ -37,9 +37,13 @@ defmodule Telemetry.Alerts do
   alias Telemetry.{Read, Store}
   alias OneCore.Call
 
-  # How far back it looks for batches it hasn't read, in milliseconds: a minute's batches are put together in their
-  # hour's blob 10 minutes after it ends (`Store.prune/1`), and the rules look back no further.
-  @gap 5 * 60_000
+  # How far back it looks for batches it hasn't read, in milliseconds, by the hour each is named for: a batch may land
+  # long after the time in its name, as one a buffer kept for a while does, or one named by a clock that's behind.
+  @look 2 * 3_600_000
+  # How long it remembers a batch it read, in milliseconds: as long as the batch may be listed again. It's listed while
+  # its hour is in the last `@look`, and isn't listed before its hour begins, so it's read at most an hour and `@look`
+  # before it's listed for the last time.
+  @remember @look + 2 * 3_600_000
   @minute 60_000
   @day 86_400_000
   # How long an error kind isn't logged before its alert resolves: its recovery window, as Grafana's and Datadog's.
@@ -216,8 +220,14 @@ defmodule Telemetry.Alerts do
 
     asked = %{presence: Map.new(failing, &{&1, presence(&1)}), update: update(), latest: latest(), names: Map.new(Call.apps(call), &{&1.name, &1.title})}
 
-    {names, exports} = if looked, do: Store.since(call, (now - @gap) * 1_000_000, read), else: {[], []}
-    signals = if looked, do: signals(Enum.map(exports, &elem(&1, 1))), else: first_look(call, (now - Store.days() * 86_400_000) * 1_000_000)
+    {names, exports, signals} =
+      if looked do
+        {names, exports} = Store.since(call, (now - @look) * 1_000_000, read)
+        {names, exports, signals(Enum.map(exports, &elem(&1, 1)))}
+      else
+        {names, signals} = first_look(call, (now - Store.days() * @day) * 1_000_000, (now - @look) * 1_000_000)
+        {names, [], signals}
+      end
 
     fresh =
       transaction(call, fn db ->
@@ -226,7 +236,7 @@ defmodule Telemetry.Alerts do
           keep(db, signals, not looked, now)
           newest(db, asked.latest, now)
           for name <- names, do: query(db, "insert into batches (name, at) values (?, ?)", [name, now])
-          query(db, "delete from batches where at < ?", [now - 2 * @gap])
+          query(db, "delete from batches where at < ?", [now - @remember])
           # Said once: a minute that read nothing writes nothing, so it adds nothing to the database's log.
           if not looked, do: query(db, "insert into looked (id, at) values (1, ?)", [now])
           step(db, now, conditions(db, now, asked), unknown(asked))
@@ -237,8 +247,9 @@ defmodule Telemetry.Alerts do
       end)
 
     # What's newly kept is rolled up into a piece, for looks over hours to read, and sent where its owner said, if they did.
-    Store.piece(call.own, for({name, _batch} = export <- exports, name in fresh, do: export))
-    Telemetry.Forward.send(call, fresh)
+    read = for {name, _batch} = export <- exports, name in fresh, do: export
+    Store.piece(call.own, read)
+    Telemetry.Forward.send(call, Enum.map(read, &elem(&1, 0)))
   end
 
   defp read?(_db, []), do: false
@@ -285,14 +296,19 @@ defmodule Telemetry.Alerts do
 
   ## Signals
 
-  # What its first look needs of the last 14 days, from their rollups: each kind of error there was, and what AI used.
-  defp first_look(call, from) do
-    call
-    |> Store.read(from, fn rollup ->
-      spent = for point <- Telemetry.Rollup.points(rollup, fn name, _attributes -> String.starts_with?(name, "gen_ai.client.") end), signal <- metric(point), do: signal
-      for({kind, device, place, message} <- rollup["seen"], do: {:error, kind, device, place, message}) ++ spent
-    end)
-    |> Enum.concat()
+  # What its first look needs of the last 14 days, from their rollups: each kind of error there was, and what AI used,
+  # and the names of the exports they hold of the hours after `look`, which it has read now: the next look reads those
+  # hours' exports it hasn't.
+  defp first_look(call, from, look) do
+    read =
+      Store.read(call, from, fn rollup ->
+        spent = for point <- Telemetry.Rollup.points(rollup, fn name, _attributes -> String.starts_with?(name, "gen_ai.client.") end), signal <- metric(point), do: signal
+        seen = for {kind, device, place, message} <- rollup["seen"], do: {:error, kind, device, place, message}
+        {seen ++ spent, for(name <- rollup["exports"], Store.since?(name, look), do: name)}
+      end)
+      |> Enum.to_list()
+
+    {read |> Enum.flat_map(&elem(&1, 1)) |> Enum.uniq(), Enum.flat_map(read, &elem(&1, 0))}
   end
 
   @doc "Each kind of error in `batches`, exports laid flat, as it's told of when it's new: `{kind, device, place, message}`."
