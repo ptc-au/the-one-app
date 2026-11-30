@@ -687,7 +687,9 @@ defmodule Chrome.Browser do
     {cdp_port, proxy_port} = {free_port(), free_port()}
 
     flags =
-      if(headed, do: ["--window-position=0,0"], else: ["--headless=new"]) ++
+      # A headed Chrome's own bar warning of the flags the wall needs (`--no-sandbox` where its sandbox can't nest) is
+      # one its person can't act on: `--test-type` is the switch Chrome's bad-flags prompt skips it for.
+      if(headed, do: ["--window-position=0,0", "--test-type"], else: ["--headless=new"]) ++
         ["--user-data-dir=#{profile}", "--remote-debugging-port=#{cdp_port}", "--proxy-server=http://127.0.0.1:#{proxy_port}"] ++
         ["--proxy-bypass-list=<-loopback>", "--no-first-run", "--no-default-browser-check", "--window-size=#{width},#{height}"] ++
         # What a headless Chrome says of itself that a person's doesn't; a headed one says what a person's does already.

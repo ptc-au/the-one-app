@@ -659,13 +659,14 @@ defmodule Chrome do
   # A browser behind the wall: started on a machine that runs Chrome's service, from its profile folder if it has one (a
   # stopped one starts again from where it was), else from what an app hands it as it's made (`chrome.starting`).
   defp behind_wall(call, %{"session" => session} = inputs, record) do
-    headed = inputs["headed"] == true
+    # A browser started again (one stopped as unused) is as it was started.
+    headed = record["headed"] == true or inputs["headed"] == true
     server = record["server"] || machine(call, inputs["machine"], headed)
     key = wall_key(call, session)
     machine = Service.name(server)
 
     if not is_map_key(record, "server") do
-      record(call, session, fn _ -> %{"server" => server, "state" => "running", "description" => inputs["description"], "created" => System.system_time(:millisecond)} end)
+      record(call, session, fn _ -> %{"server" => server, "state" => "running", "description" => inputs["description"], "created" => System.system_time(:millisecond), "headed" => headed} end)
     end
 
     try do
@@ -772,6 +773,8 @@ defmodule Chrome do
     end
 
     case action do
+      # Xvfb's screen keeps the size it started with, and a view takes its shape, as a phone's.
+      "resize" when record["headed"] == true -> raise "A headed browser's screen keeps its size"
       "screenshot" -> {:blob, "image/png", run.("screenshot", %{}) |> JSON.decode!() |> Map.fetch!("png") |> Base.decode64!()}
       "resize" -> run.("resize", inputs) && %{done: "Resized to #{inputs["width"]}×#{inputs["height"]}"}
       "stream" -> streamed(call, record, where, inputs)
