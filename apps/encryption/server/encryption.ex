@@ -221,25 +221,7 @@ defmodule Encryption do
   can't take off a server a newer one kept.
   """
   def chosen(%Artifact{} = artifact) do
-    case Artifact.read(%{artifact | codec: nil}, "keys/chosen") do
-      {:ok, json, tag} -> {JSON.decode!(json), tag}
-      :absent -> one_blob(artifact)
-    end
-  end
-
-  # An artifact chosen before its choice was one blob has it in several: `keys/epoch`, `keys/signed`, and
-  # `keys/<server>` for each server's slot. They're put in one the first time it's read, only if no choice is there.
-  defp one_blob(artifact) do
-    raw = %{artifact | codec: nil}
-
-    with {:ok, epoch, _tag} <- Artifact.read(raw, "keys/epoch") do
-      servers = for "keys/" <> server <- Artifact.list(raw, "keys/"), server =~ ~r/^[0-9a-f]{64}$/, do: server
-      [signed | slots] = Artifact.read_all(raw, ["keys/signed" | Enum.map(servers, &("keys/" <> &1))])
-      signed = with({:ok, json, _tag} <- signed, do: Map.take(JSON.decode!(json), ["signature", "signer"]), else: (:absent -> %{}))
-      slots = for {server, {:ok, slot, _tag}} <- Enum.zip(servers, slots), into: %{}, do: {server, Base.encode64(slot)}
-      Artifact.write(raw, "keys/chosen", JSON.encode!(Map.merge(signed, %{"epoch" => String.to_integer(epoch), "slots" => slots})))
-      chosen(artifact)
-    end
+    with {:ok, json, tag} <- Artifact.read(%{artifact | codec: nil}, "keys/chosen"), do: {JSON.decode!(json), tag}
   end
 
   # What's chosen of an artifact, as a device and `access/1` read it.
