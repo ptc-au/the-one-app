@@ -304,8 +304,10 @@ export function createPaging(props: { owners: Owner[] }, layout: Screens) {
     return () => (sliding.unsubscribe(), arranging.unsubscribe(), keys())
   })
   // The room it's given may change, and every owner's pages stay on the page they were.
+  // Not before the owners are there: the effect's first run is made as the page is, while they may still be on their way.
+  const owning = createMemo(() => props.owners.length)
   createEffect(
-    () => ({ width: room().width, height: room().height, fit: room().fit }),
+    () => ({ width: room().width, height: room().height, fit: room().fit, owning: owning() }),
     () => {
       const { at, last } = home.getSnapshot().context
       owned().forEach((_, owner) => jump(sideways(owner), (owner === at.owner ? at.screen : (last[owner] ?? 0)) * pitch()))
