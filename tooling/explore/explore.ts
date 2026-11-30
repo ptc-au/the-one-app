@@ -12,11 +12,15 @@
 //
 //   bun tooling/explore/explore.ts apps/sign-in/edge/checks/qr.ts [more checks…]
 //
+// It shares each scenario's orders among as many worker threads as the machine has cores, or `EXPLORE_THREADS`.
+//
 // Each checks file exports `scenarios`. It exits 1 if any rule broke, printing the order that broke it, or if a pure
 // module of the area the checks are in (`impure`) reaches the world.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, readFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
+import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 
 /** Which request a step belongs to: each runs in its own async context. */
 export const actor = new AsyncLocalStorage<string>();
@@ -272,10 +276,24 @@ async function run<W>(scenario: Scenario<W>, prefix: { pick: number; took?: stri
 }
 
 /** Every order of `scenario`'s steps: how many there were, and each rule that broke, once, with an order that broke it. */
-export async function explore<W>(scenario: Scenario<W>) {
+export const explore = <W>(scenario: Scenario<W>) => share(scenario, []);
+
+/** A prefix of choices, each pick with the step it took, which a replay must take too, and the last pick to try. */
+type Prefix = { pick: number; took?: string }[];
+
+/**
+ * The orders under `prefix`, each choice from its length on tried every way. Between runs, where another worker asks
+ * for a share (`split`), it's handed the picks not tried yet at the earliest choice from the floor that has any, each the
+ * prefix of a share of its own, and this one goes on from the choice after that. Which steps sleep at a choice follows
+ * from the picks before it alone, so a share runs the orders this one would have.
+ */
+async function share<W>(scenario: Scenario<W>, prefix: Prefix, split?: { asked: () => boolean; give: (prefixes: Prefix[]) => void }) {
   const broken = new Map<string, Run>();
-  let prefix: { pick: number; took?: string }[] = [];
   let orders = 0;
+  let floor = prefix.length;
+  // The picks at a choice not tried yet and not asleep.
+  const awake = ({ pick, of, asleep }: Choice) => Array.from({ length: of - pick - 1 }, (_, at) => pick + 1 + at).filter((at) => !asleep.includes(at));
+  const before = (choices: Choice[], at: number) => choices.slice(0, at).map(({ pick, took }) => ({ pick, took }));
   for (;;) {
     const r = await run(scenario, prefix);
     // A run whose every next step was asleep ends as one already run did.
@@ -284,12 +302,70 @@ export async function explore<W>(scenario: Scenario<W>) {
       const rule = scenario.always(r);
       if (rule && !broken.has(rule)) broken.set(rule, r);
     }
-    // The next pick at the latest choice that has one that isn't asleep, each pick before it with the step it took.
-    const awake = ({ pick, of, asleep }: Choice) => Array.from({ length: of - pick - 1 }, (_, at) => pick + 1 + at).find((at) => !asleep.includes(at));
+    if (split?.asked()) {
+      const at = r.choices.findIndex((choice, at) => at >= floor && awake(choice).length > 0);
+      split.give(at < 0 ? [] : awake(r.choices[at]).map((pick) => [...before(r.choices, at), { pick }]));
+      if (at >= 0) floor = at + 1;
+    }
+    // The next pick at the latest choice from the floor that has one that isn't asleep, each pick before it with the step it took.
     let i = r.choices.length - 1;
-    while (i >= 0 && awake(r.choices[i]) === undefined) i--;
-    if (i < 0) break;
-    prefix = [...r.choices.slice(0, i), { pick: awake(r.choices[i])! }];
+    while (i >= floor && !awake(r.choices[i]).length) i--;
+    if (i < floor) break;
+    prefix = [...before(r.choices, i), { pick: awake(r.choices[i])[0] }];
+  }
+  return { orders, broken };
+}
+
+/**
+ * Every order of the scenario at `index` of `file`, shared among `threads` workers, as TLC and Stateright search on
+ * each core: each runs the orders under a prefix it's given, and when one is idle with nothing left to give out, a busy
+ * one is asked to hand over what it hasn't tried at its earliest choice that has any (work stealing), so each order is
+ * run once, by one of them, and they count the orders one explorer does. Of the orders that broke a rule, the shortest.
+ */
+async function shared(file: string, index: number, threads: number) {
+  const workers = Array.from({ length: threads }, () => new Worker(new URL(import.meta.url), { workerData: { file, index } }));
+  const queue: Prefix[] = [[]];
+  const ready = new Set<number>();
+  const busy = new Set<number>();
+  const asked = new Set<number>();
+  // A busy worker that had none to give is on its last share's last picks.
+  const dry = new Set<number>();
+  const broken = new Map<string, { trace: string[]; answers: string }>();
+  let orders = 0;
+  try {
+    await new Promise<void>((done, fail) => {
+      const dispatch = () => {
+        for (const worker of ready) {
+          if (busy.has(worker) || !queue.length) continue;
+          busy.add(worker), dry.delete(worker);
+          workers[worker].postMessage({ job: queue.shift() });
+        }
+        const idle = ready.size - busy.size;
+        if (ready.size === threads && !busy.size && !queue.length && !asked.size) return done();
+        for (const worker of [...busy].filter((worker) => !asked.has(worker) && !dry.has(worker)).slice(0, Math.max(0, idle - asked.size)))
+          asked.add(worker), workers[worker].postMessage({ split: true });
+      };
+      workers.forEach((each, worker) => {
+        each.on("error", fail);
+        each.on("message", (message) => {
+          if (message.ready) ready.add(worker);
+          if (message.work) {
+            asked.delete(worker);
+            if (!message.work.length) dry.add(worker);
+            queue.push(...message.work);
+          }
+          if (message.done) {
+            busy.delete(worker);
+            orders += message.done.orders;
+            for (const [rule, trace, answers] of message.done.broken as [string, string[], string][])
+              if (!broken.has(rule) || broken.get(rule)!.trace.length > trace.length) broken.set(rule, { trace, answers });
+          }
+          dispatch();
+        });
+      });
+    });
+  } finally {
+    await Promise.all(workers.map((worker) => worker.terminate()));
   }
   return { orders, broken };
 }
@@ -316,7 +392,31 @@ export function impure(file: string) {
   return [...imports.map(({ path }) => `imports ${path}, which isn't pure`), ...new Set([...code.matchAll(WORLD)].map(([name]) => `uses ${name}`))];
 }
 
-if (import.meta.main) {
+if (!isMainThread) {
+  // A worker of `shared`: it runs each share it's given, telling between runs whether it was asked for one.
+  const { file, index } = workerData as { file: string; index: number };
+  const { scenarios } = (await import(Bun.pathToFileURL(file).href)) as { scenarios: Scenario[] };
+  let working = false;
+  let asked = false;
+  parentPort!.on("message", async (message) => {
+    if (message.split && !working) parentPort!.postMessage({ work: [] });
+    else if (message.split) asked = true;
+    if (!message.job) return;
+    working = true;
+    const split = {
+      asked: () => {
+        const was = asked;
+        asked = false;
+        return was;
+      },
+      give: (work: Prefix[]) => parentPort!.postMessage({ work }),
+    };
+    const { orders, broken } = await share(scenarios[index], message.job, split);
+    working = false;
+    parentPort!.postMessage({ done: { orders, broken: [...broken].map(([rule, r]) => [rule, r.trace, JSON.stringify(r.results)]) } });
+  });
+  parentPort!.postMessage({ ready: true });
+} else if (import.meta.main) {
   let failed = false;
   // The area of each checks file is the folder its `checks/` is in.
   for (const area of new Set(process.argv.slice(2).map((file) => dirname(dirname(resolve(file)))))) {
@@ -327,16 +427,21 @@ if (import.meta.main) {
       console.log(found.length ? `IMPURE ${relative(process.cwd(), join(area, path))}:\n  ${found.join("\n  ")}` : `ok     ${relative(process.cwd(), join(area, path))} does no I/O`);
     }
   }
-  for (const file of process.argv.slice(2)) {
+  // Each scenario's orders are shared among as many workers as the machine has cores, or `EXPLORE_THREADS`.
+  const threads = Number(process.env.EXPLORE_THREADS) || availableParallelism();
+  for (const file of process.argv.slice(2).map((file) => resolve(file))) {
     const { scenarios } = (await import(Bun.pathToFileURL(file).href)) as { scenarios: Scenario[] };
-    for (const scenario of scenarios) {
+    for (const [index, scenario] of scenarios.entries()) {
       const started = performance.now();
-      const { orders, broken } = await explore(scenario);
+      const { orders, broken } =
+        threads > 1
+          ? await shared(file, index, threads)
+          : await explore(scenario).then(({ orders, broken }) => ({ orders, broken: new Map([...broken].map(([rule, r]) => [rule, { trace: r.trace, answers: JSON.stringify(r.results) }])) }));
       const took = Math.floor((performance.now() - started) / 1000);
       console.log(`${broken.size ? "BROKEN" : "ok    "} ${scenario.name}: ${orders} orders, ${took} s${broken.size ? `, ${broken.size} rule(s) broken` : ""}`);
-      for (const [rule, r] of broken) {
+      for (const [rule, { trace, answers }] of broken) {
         failed = true;
-        console.log(`  ${rule}\n  order:\n    ${r.trace.join("\n    ")}\n  answers: ${JSON.stringify(r.results)}\n`);
+        console.log(`  ${rule}\n  order:\n    ${trace.join("\n    ")}\n  answers: ${answers}\n`);
       }
     }
   }
