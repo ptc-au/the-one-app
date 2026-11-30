@@ -66,7 +66,16 @@ defmodule Explore.Workers do
   @doc "Whether the coordinator asked this worker, between runs, for a share of what it has left."
   def split?(nil), do: false
   def split?({:local, _coordinator}), do: receive(do: ({:explore, :split} -> true), after: (0 -> false))
-  def split?(socket), do: receive(do: ({:tcp, ^socket, data} -> :split = :erlang.binary_to_term(data)), after: (0 -> false))
+
+  # A worker whose coordinator is gone stops at once: nothing would hear what it found.
+  def split?(socket) do
+    receive do
+      {:tcp, ^socket, data} -> :split = :erlang.binary_to_term(data)
+      {:tcp_closed, ^socket} -> System.halt(0)
+    after
+      0 -> false
+    end
+  end
 
   @doc "Tells the coordinator what a worker did."
   def tell({:local, coordinator}, message), do: send(coordinator, {:local, message})
