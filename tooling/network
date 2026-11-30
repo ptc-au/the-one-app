@@ -261,7 +261,11 @@ for job in "${installing[@]}"; do wait "$job" || exit 1; done
 # GNU's tail follows a file for as long as a process runs, which on a Mac is Homebrew's coreutils' `gtail`.
 tail=$(command -v gtail || command -v tail)
 wait_for() { grep -q -m1 -E "$1" <("$tail" -F --pid="${started[-1]}" -n +1 "$2"); }
-free_port() { bun -e 'const server = Bun.serve({ port: 0, fetch: () => new Response() }); console.log(server.port); server.stop()'; }
+# A port below the ones the OS gives outgoing connections (32768 and up on Linux, 49152 on a Mac), which the edge binds
+# seconds after it's chosen: an ephemeral one was taken by then in 1 start in 15 ("Address already in use").
+free_port() {
+  bun -e 'for (;;) try { const server = Bun.serve({ port: 20000 + Math.floor(Math.random() * 12000), fetch: () => new Response() }); console.log(server.port); server.stop(); break } catch {}'
+}
 random() { od -An -tx1 -N"$1" /dev/urandom | tr -d ' \n'; }
 
 # Waits until `$2` answers, however long the process `$1` that serves it takes to start on a busy machine, and stops
