@@ -13,7 +13,7 @@
 // carried onto any owner's pages. Where it is, what's open over it and the editing are one state machine (machine.ts),
 // whose snapshot is one signal here. It's written on the UI library's primitives, so a native host draws it as the DOM does.
 import { createEffect, createMemo, createProjection, createSignal, onCleanup, refresh, Show } from "solid-js"
-import { Button, call, client, connection, covers, Errored, haptic, keydown, Loading, PresentationContext, Problem, render, Screen, Status, Stepper, styles, toast, tokens, type Element, View, viewport } from "ui"
+import { Button, call, client, connection, covers, Errored, haptic, keydown, Loading, PresentationContext, Problem, render, Screen, Spinner, Stepper, styles, toast, tokens, type Element, View, viewport } from "ui"
 import { looks } from "./looks.ts"
 import { home, state, at, editing, launcher, windowWidth, device } from "./store.ts"
 import { answered, json, type Owner, owners } from "./owners.ts"
@@ -212,7 +212,7 @@ function HomeScreenShown(props: { owners: Owner[]; layout: ReturnType<typeof cre
 }
 
 /// The Home Screen while what it shows hasn't come: nothing for a moment, as most of the time it's there at once, then
-/// that it's opening, and once that lasts, its problem box with Try Again, as DESIGN.md has one, never a blank screen,
+/// a spinner, and once that lasts, its problem box with Try Again, as DESIGN.md has one, never a blank screen,
 /// which a phone that asked as a server restarted showed until its person closed the app (20 Nov).
 function Waiting() {
   const [waited, setWaited] = createSignal(0)
@@ -222,13 +222,7 @@ function Waiting() {
   return (
     <Show
       when={waited() >= 10}
-      fallback={
-        <View style={[looks.broken, looks.tall(viewport().height)]}>
-          <Show when={waited() >= 1}>
-            <Status heading="Opening your Home Screen…" />
-          </Show>
-        </View>
-      }
+      fallback={<Spinner delay />}
     >
       <Screen heading="Home Screen">
         <Problem heading="Home Screen didn't open" text={said()} action={<Button onPress={() => (setWaited(0), refresh(answered))}>Try Again</Button>} />
