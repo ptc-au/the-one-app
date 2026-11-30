@@ -593,7 +593,7 @@ defmodule Board do
       %{
         name: "tick_schedules",
         changes: [],
-        description: "Posts due scheduled messages and expires lapsed task leases. Board's timer calls it when the next lease lapses or schedule is due, and again for the next.",
+        description: "Posts due scheduled messages, expires lapsed task leases and removes deleted attachments' files. Board's timer calls it when the next lease lapses or schedule is due, or a file is still to be removed, and again for the next.",
         inputs: %{type: "object", properties: %{}},
         outputs: %{type: "object"}
       },
@@ -1031,7 +1031,7 @@ defmodule Board do
 
       case result do
         {:ok, %{channel: channel, blobs: blobs} = res} ->
-          for blob <- blobs, do: Artifact.remove(call.own, blob)
+          if blobs != [], do: removed(call)
           announce_blocked(call, actor, profile, channel, hd(res.blocked ++ [%{id: res.id}]).id, res.blocked, "deleted a task")
           Map.take(res, [:id, :channel, :root_id, :deleted, :revision])
 
@@ -1837,6 +1837,7 @@ defmodule Board do
     end
 
     for {sid, why} <- failed, do: Logger.error("Board's scheduled message #{sid} couldn't be posted, and is marked failed: #{why}")
+    removed(call)
 
     %{expired_leases: length(expired), sent_schedules: length(sent), failed_schedules: length(failed)}
   end
@@ -2235,8 +2236,9 @@ defmodule Board do
 
   defp emit(call, {_database, db}, event, data), do: Events.emit(call, event, data, db)
 
-  # Has the database's timer go off when the next lease lapses or schedule is due (`Database.timer/5`), and not before,
-  # so a Board with neither is called by nothing. It's set in the transaction that changes either.
+  # Has the database's timer go off when the next lease lapses or schedule is due (`Database.timer/5`), or a minute on
+  # where deleted files are still to be removed (`removed/1`), and not before, so a Board with none is called by
+  # nothing. It's set in the transaction that changes any.
   defp timed({database, db} = transaction) do
     [%{"at" => at}] =
       Store.query(
@@ -2246,8 +2248,11 @@ defmodule Board do
           select min(lease_until) as at from tasks where state = 'claimed' and lease_until is not null
           union all
           select min(next_run_at) from schedules where failed is null
+          union all
+          select ? + 60000 where exists (select 1 from removed_files)
         )
-        """
+        """,
+        [Store.now_ms()]
       )
 
     database.timer(db, "tick_schedules", %{}, at && div(at + 999, 1000))
@@ -2509,12 +2514,29 @@ defmodule Board do
 
   defp title_of(body), do: body |> String.split("\n") |> hd() |> String.slice(0, 48)
 
-  # A message deleted: its text, labels, reactions and attachments go, and a tombstone stays. Gives the attachments' blobs.
+  # A message deleted: its text, labels, reactions and attachments go, and a tombstone stays. The attachments' files
+  # are kept to be removed once that's committed (`removed/1`). Gives them.
   defp tombstone(db, id, revision, now) do
     Store.query(db, "update messages set body = '', blocks = '[]', revision = ?, deleted_at = ? where id = ?", [revision, now, id])
     Store.query(db, "delete from labels where message_id = ?", [id])
     Store.query(db, "delete from reactions where message_id = ?", [id])
-    for %{"blob" => blob} <- Store.query(db, "delete from attachments where message_id = ? returning blob", [id]), do: blob
+    blobs = for %{"blob" => blob} <- Store.query(db, "delete from attachments where message_id = ? returning blob", [id]), do: blob
+    for blob <- blobs, do: Store.query(db, "insert into removed_files (blob) values (?) on conflict do nothing", [blob])
+    blobs
+  end
+
+  # Removes from the bucket the files of what was deleted (`tombstone/4`), and then what's kept of them: where this
+  # server stops first, the database's timer, set for a minute on while there are any (`timed/1`), has the tick do it.
+  defp removed(call) do
+    blobs = Store.transaction(call, fn db -> for %{"blob" => blob} <- Store.query(db, "select blob from removed_files"), do: blob end)
+    for blob <- blobs, do: Artifact.remove(call.own, blob)
+
+    if blobs != [] do
+      Store.transaction(call, fn db ->
+        for blob <- blobs, do: Store.query(db, "delete from removed_files where blob = ?", [blob])
+        timed(db)
+      end)
+    end
   end
 
   # What a task's state or block kind says, as a person reads it: `awaiting_approval` is "Awaiting approval".

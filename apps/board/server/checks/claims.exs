@@ -7,13 +7,15 @@
 # and an agent's completion was refused only where another had claimed it since: the claim's number (`epoch`)
 # decides, as a fencing token does, never a clock. And always: a lease or a schedule has the database's timer set no
 # later than it, with an alarm no later than that; and each event a change implies (a task completed, ready, a reply
-# posted) was kept with it, and told the apps hooking into it, or is still to be, with the timer set within a minute.
+# posted) was kept with it, and told the apps hooking into it, or is still to be, with the timer set within a minute;
+# and a file in the bucket is a message's, or kept to be removed with the timer set within a minute, as one whose message
+# was deleted is.
 root = Path.expand("../../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}, {:ex_json_schema, "~> 0.11"}])
 
 # What Board asks of One Core, as a network of one person with Board answers it.
 defmodule OneCore.Call do
-  defstruct [:actor, :subject, :app]
+  defstruct [:actor, :subject, :app, :own]
   def app(_call, "database"), do: Database
   def app(_call, "notifications"), do: Notifications
   def changed(_call), do: :ok
@@ -34,6 +36,15 @@ defmodule OneCore.Hooks do
 
   def observe(_installed, name, data, _principal) do
     :ets.insert(Explore.Database, {{:told, name, data["id"]}})
+    :ok
+  end
+end
+
+# The bucket's files: removing one is a step, which a server may stop before.
+defmodule OneCore.Artifact do
+  def remove(_artifact, name) do
+    Explore.step("remove #{name}", {:write, {:file, name}})
+    :ets.delete(Explore.Database, {:file, name})
     :ok
   end
 end
@@ -66,20 +77,50 @@ Logger.configure(level: :error)
 call = struct(OneCore.Call, actor: "users/alice", subject: "users/alice", app: "board")
 rows = &Explore.Database.query(nil, &1, &2)
 
-world = fn ->
-  :fuse.install(:bucket_fuse, {{:standard, 5, 10_000}, {:reset, 60_000}})
-  Explore.Bucket.start()
-  Explore.Database.start()
+# A world with a task and one that needs it, and what `more` adds.
+world = fn more ->
+  fn ->
+    :fuse.install(:bucket_fuse, {{:standard, 5, 10_000}, {:reset, 60_000}})
+    Explore.Bucket.start()
+    Explore.Database.start()
 
-  Explore.once(fn ->
-    Database.transaction(call, fn db -> Database.query(db, Database.Timers.table()) end)
-    %{id: id} = Board.call("task_create", %{"channel" => "work", "body" => "Do it", "profile" => "owner"}, call)
-    %{id: after_it} = Board.call("task_create", %{"channel" => "work", "body" => "Then this", "profile" => "owner", "needs" => [id]}, call)
-    :ets.insert(Explore.Database, [{:task, id}, {:after, after_it}])
-  end)
+    Explore.once(fn ->
+      Database.transaction(call, fn db -> Database.query(db, Database.Timers.table()) end)
+      %{id: id} = Board.call("task_create", %{"channel" => "work", "body" => "Do it", "profile" => "owner"}, call)
+      %{id: after_it} = Board.call("task_create", %{"channel" => "work", "body" => "Then this", "profile" => "owner", "needs" => [id]}, call)
+      :ets.insert(Explore.Database, [{:task, id}, {:after, after_it}])
+      more.()
+    end)
+  end
 end
 
 task = fn -> :ets.lookup_element(Explore.Database, :task, 2) end
+
+# A message with a file attached, as `attach` leaves it.
+attached = fn ->
+  %{id: id} = Board.call("post", %{"channel" => "work", "body" => "A picture", "profile" => "owner"}, call)
+
+  Database.transaction(call, fn db ->
+    Database.query(db, "insert into attachments (id, message_id, blob, name, mime_type, size, created_at) values ('a1', ?, 'files/a.png', 'a.png', 'image/png', 1, '2026-01-01')", [id])
+  end)
+
+  :ets.insert(Explore.Database, [{:message, id}, {{:file, "files/a.png"}}])
+end
+
+# What's wrong with the files a deleted message leaves, or nil: each file in the bucket is attached to a message, or
+# kept to be removed with Board's timer set within a minute.
+files = fn ->
+  bucket = for [name] <- :ets.match(Explore.Database, {{:file, :"$1"}}), do: name
+  attachments = for %{"blob" => blob} <- rows.("select blob from attachments", []), do: blob
+  kept = if rows.("select 1 from sqlite_master where name = 'removed_files'", []) != [], do: for(%{"blob" => blob} <- rows.("select blob from removed_files", []), do: blob), else: []
+  timer = Enum.find_value(rows.("select at from database_timers where job = 'tick_schedules {}'", []), & &1["at"])
+
+  cond do
+    leftover = Enum.find(bucket, &(&1 not in attachments and &1 not in kept)) -> "#{leftover} is in the bucket, no message's, and nothing will remove it"
+    kept != [] and (timer == nil or timer > System.system_time(:second) + 61) -> "#{inspect(kept)} are still to be removed, and Board's timer is at #{inspect(timer)}"
+    true -> nil
+  end
+end
 
 # An agent claims the task, and completes it if that's given to it.
 agent = fn profile ->
@@ -141,7 +182,7 @@ end
 Explore.main([
   %{
     name: "two agents claim and complete one task as a clock passes the first's lease",
-    world: world,
+    world: world.(fn -> nil end),
     requests: %{a: agent.("a"), b: agent.("b"), clock: clock},
     crashes: 1,
     loses: 1,
@@ -162,10 +203,18 @@ Explore.main([
   },
   %{
     name: "a schedule made as the tick runs, and an agent claims the task",
-    world: world,
+    world: world.(fn -> nil end),
     requests: %{schedule: schedule, tick: tick, a: agent.("a")},
     crashes: 1,
     loses: 1,
     always: fn _run -> kept.() end
+  },
+  %{
+    name: "a message with a file deleted, as the tick runs",
+    world: world.(attached),
+    requests: %{delete: fn _world -> Board.call("delete", %{"id" => :ets.lookup_element(Explore.Database, :message, 2), "profile" => "owner"}, call) end, tick: tick},
+    crashes: 1,
+    loses: 1,
+    always: fn _run -> files.() || kept.() end
   }
 ])

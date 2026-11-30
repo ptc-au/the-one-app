@@ -108,7 +108,9 @@ defmodule Board.Store do
     )
     """,
     "create index attachments_by_message on attachments (message_id, created_at)",
-    "alter table schedules add column failed text"
+    "alter table schedules add column failed text",
+    # The files of attachments deleted, kept by the transaction that deleted them until they're removed from the bucket.
+    "create table removed_files (blob text primary key)"
   ]
 
   @channel_re ~r"\A[a-z0-9_-]+(?:/[a-z0-9_-]+)*\z"
