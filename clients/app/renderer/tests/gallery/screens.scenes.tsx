@@ -224,8 +224,8 @@ export default {
     render: () => <View style={look.narrow}><Devices /></View>,
     taps: [{ role: "button", name: "More" }],
   },
-  // A narrow list pane on a computer (Claims' beside its detail), with a screen's floating actions in its bar: the main
-  // one, at the bar's end, stays whole, and the icons that don't fit beside the heading go into More Actions.
+  // A narrow list pane on a computer (Claims' beside its detail), with a screen's floating actions in a row at its foot:
+  // the leading ones at its start, the main one at its end.
   "Screens/A list pane's actions, narrow": {
     alone: true,
     layout: "fullscreen",
@@ -239,13 +239,6 @@ export default {
     titleRow: true,
     size: [1280, 720],
     render: () => <View style={look.window}><Split detail={<Screen heading="Third Wave BBQ Gold Coast" back><Text>Its page.</Text></Screen>}><Claims /></Split></View>,
-  },
-  "Screens/A list pane's actions, narrow, More Actions open": {
-    alone: true,
-    layout: "fullscreen",
-    size: [900, 475],
-    render: () => <View style={look.pane}><Claims /></View>,
-    taps: [{ role: "button", name: "More Actions" }],
   },
   "Screens/A large title": {
     alone: true,

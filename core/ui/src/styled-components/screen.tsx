@@ -11,7 +11,6 @@ import { createButton } from "../headless-components/button.ts"
 import { createPop } from "../headless-components/split.ts"
 import { ListKeys, ListStyle } from "./list.tsx"
 import { Empty } from "./states.tsx"
-import { Menu } from "./menu.tsx"
 import { Tips, type Tip } from "./tips.tsx"
 import { negative, styles, type Styles } from "../styles.ts"
 import { pixels, tokens } from "../tokens.ts"
@@ -158,6 +157,8 @@ const look = styles({
   floatMain: { width: tokens.grid[12], height: tokens.grid[12], backgroundColor: tokens.colour.label, color: tokens.colour.background },
   floatPill: { width: "auto", flexDirection: "row", gap: tokens.grid[2], paddingInline: tokens.grid[5], font: tokens.type.large, whiteSpace: "nowrap" },
   floatOff: { opacity: 0.5, cursor: "default" },
+  foot: { flexDirection: "row", alignItems: "center", gap: tokens.grid[2], paddingInline: tokens.length.gutter, paddingBlock: tokens.grid[3] },
+  footEnd: { marginStart: "auto" },
 })
 
 /** How far a screen whose own page draws its large title (`largeTitle`) is scrolled when that's gone under its bar, in
@@ -286,8 +287,8 @@ function FloatingButton(props: { action: FloatingAction; pill?: boolean }) {
 /// are, over what scrolls, always in view: under a finger in a narrow window, a stack of round buttons at the start (the
 /// `primary` one larger, at its bottom) and one pill at the end, clear of the home indicator, with room left at the end of
 /// what scrolls so the last row clears them, and away while a field has the keyboard. Where there's room (a computer's
-/// window, an iPad's wide one) they're in the bar instead: the leading ones before `action`, the trailing one after it,
-/// whole, with the leading ones that don't fit beside the heading in a ⋯ menu (More Actions), as a toolbar's overflow.
+/// window, an iPad's wide one) they're a row at its foot instead, the leading ones at its start and the trailing one at
+/// its end, as a Mail or Finder pane's bottom bar is.
 export function Screen(props: { heading?: JSX.Element; action?: JSX.Element; floatingActions?: { leading?: FloatingAction[]; trailing?: FloatingAction }; tips?: Tip[]; back?: boolean; onBack?: () => void; largeTitle?: boolean; readable?: boolean; children?: JSX.Element }) {
   const opened = useContext(Opened)
   const leave = useContext(Leave)
@@ -333,33 +334,12 @@ export function Screen(props: { heading?: JSX.Element; action?: JSX.Element; flo
   // One or two small buttons sit at the end of a large title's line, vertically centred on it, and the bar has no row
   // of its own above it till the title scrolls under, as Music's, Photos' and the App Store's do; three or more keep
   // their row above it, as UINavigationBar's do.
-  const buttons = () => action.toArray().filter(Boolean).length + (tips() ? 1 : 0) + (floating() ? 0 : (props.floatingActions?.leading?.length ?? 0) + (props.floatingActions?.trailing ? 1 : 0))
+  const buttons = () => action.toArray().filter(Boolean).length + (tips() ? 1 : 0)
   const inline = () => large && buttons() <= 2
   const [endWidth, setEndWidth] = createSignal(0)
-  // On a computer, how many leading actions fit in the bar beside its heading and its trailing one, which is kept whole:
-  // those that don't are in a ⋯ menu before it, the last first, as a macOS toolbar's overflow is. Each layout where the
-  // actions overflow the row puts one more there, and a row grown by more than a button since tries all of them again.
-  const [kept, setKept] = createSignal(Infinity)
-  let row: Rect | undefined
-  let end: Rect | undefined
-  let narrowedAt = Infinity
-  const leading = () => props.floatingActions?.leading ?? []
-  const inBar = () => leading().slice(0, kept())
-  const inMenu = () => leading().slice(kept())
-  const fit = () => {
-    if (!computer || !row || !end || floating() || !leading().length) return
-    // How far the actions run past the row's end padding: one more goes each layout they do, the ⋯ coming in with the
-    // first, whose own layout is the next turn (it takes the room of the icon it holds, so the actions' width stays).
-    const over = end.x + end.width - (row.x + row.width - pixels(edge().end ? tokens.length.titleBarEnd : tokens.length.gutter))
-    const now = Math.min(kept(), leading().length)
-    if (over > 0.5 && now > 0) {
-      narrowedAt = row.width
-      setKept(now - 1)
-    } else if (kept() < leading().length && row.width > narrowedAt + pixels(tokens.length.control)) {
-      narrowedAt = Infinity
-      setKept(Infinity)
-    }
-  }
+  // Where there's room, its floating actions are a row at its foot, as Mail's and Finder's bottom bars hold a pane's
+  // add and its main action.
+  const footed = () => !floating() && !!props.floatingActions
   const [scrolled, setScrolled] = createSignal(0)
   const [largeHeight, setLargeHeight] = createSignal(LARGE)
   const [barHeight, setBarHeight] = createSignal<number>()
@@ -389,7 +369,7 @@ export function Screen(props: { heading?: JSX.Element; action?: JSX.Element; flo
         <Show when={!computer}>
           <View style={[look.backdrop, look.faded(under())]} />
         </Show>
-        <View style={[look.row, computer && edge().start && look.atStart, computer && edge().end && look.atEnd]} onLayout={computer ? (event) => ((row = event.currentTarget.getBoundingClientRect()), fit()) : undefined}>
+        <View style={[look.row, computer && edge().start && look.atStart, computer && edge().end && look.atEnd]}>
           <Show when={backed() || (computer && history())}>
             <View role="group" style={[look.pill, !(computer && history()) && look.round]}>
               <Pressable
@@ -418,55 +398,13 @@ export function Screen(props: { heading?: JSX.Element; action?: JSX.Element; flo
           <Heading level={1} aria-hidden={named() ? undefined : "true"} style={[look.title, computer && look.computerTitle, titleShown() < 1 && look.faded(titleShown())]}>
             {props.heading}
           </Heading>
-          <View style={[look.action, look.taken, look.lift(lift())]} onLayout={(event) => {
-            end = event.currentTarget.getBoundingClientRect()
-            setEndWidth(end.width)
-            fit()
-          }}>
+          <View style={[look.action, look.taken, look.lift(lift())]} onLayout={(event) => setEndWidth(event.currentTarget.getBoundingClientRect().width)}>
             <Show when={!computer && tips()}>
               {(now) => <Tips tips={now()} />}
             </Show>
-            <Show when={action.toArray().some(Boolean) || (!floating() && props.floatingActions)}>
+            <Show when={action.toArray().some(Boolean)}>
               <BarEnd value={true}>
-                <View style={look.action}>
-                  <Show when={!floating()}>
-                    <Show when={inMenu().length}>
-                      <View style={look.action} onLayout={fit}>
-                      <Menu.Root onSelect={(label) => inMenu().find((one) => one.label === label)?.onPress()}>
-                        <Menu.Trigger aria-label={messages.moreActions} />
-                        <Menu.Positioner>
-                          <Menu.Content>
-                            <For each={inMenu()}>
-                              {(one) => (
-                                <Menu.Item value={one.label} disabled={one.disabled}>
-                                  <Icon name={one.icon} />
-                                  {one.label}
-                                </Menu.Item>
-                              )}
-                            </For>
-                          </Menu.Content>
-                        </Menu.Positioner>
-                      </Menu.Root>
-                      </View>
-                    </Show>
-                    <For each={inBar()}>
-                      {(one) => (
-                        <Button size="icon" variant={one.primary ? "default" : "ghost"} aria-label={one.label} disabled={one.disabled} onPress={one.onPress}>
-                          <Icon name={one.icon} />
-                        </Button>
-                      )}
-                    </For>
-                  </Show>
-                  {action()}
-                  <Show when={!floating() && props.floatingActions?.trailing}>
-                    {(one) => (
-                      <Button variant="outline" disabled={one().disabled} onPress={one().onPress}>
-                        <Icon name={one().icon} />
-                        {one().label}
-                      </Button>
-                    )}
-                  </Show>
-                </View>
+                <View style={look.action}>{action()}</View>
               </BarEnd>
             </Show>
             <Show when={computer && tips()}>
@@ -505,6 +443,25 @@ export function Screen(props: { heading?: JSX.Element; action?: JSX.Element; flo
           </Show>
         </View>
       </ScrollView>
+      <Show when={footed()}>
+        <View role="toolbar" style={look.foot}>
+          <For each={props.floatingActions?.leading}>
+            {(one) => (
+              <Button size="icon" shape="capsule" variant={one.primary ? "default" : "secondary"} aria-label={one.label} disabled={one.disabled} onPress={one.onPress}>
+                <Icon name={one.icon} />
+              </Button>
+            )}
+          </For>
+          <Show when={props.floatingActions?.trailing}>
+            {(one) => (
+              <Button shape="capsule" variant="secondary" disabled={one().disabled} onPress={one().onPress} style={look.footEnd}>
+                <Icon name={one().icon} />
+                {one().label}
+              </Button>
+            )}
+          </Show>
+        </View>
+      </Show>
       <Show when={floating() && !typing()}>
         <Show when={props.floatingActions?.leading?.length}>
           <View role="toolbar" style={[look.floatAt, look.floatStart]} onLayout={(event) => setLeadingHeight(event.currentTarget.getBoundingClientRect().height)}>

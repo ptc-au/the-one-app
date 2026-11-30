@@ -24,7 +24,6 @@ export const [messages, setMessages] = createStore({
   hideDetails: "Hide Details",
   loading: "Loading",
   more: "More",
-  moreActions: "More Actions",
   nextMonth: "Next Month",
   nextTip: "Next Tip",
   notifications: "Notifications",
