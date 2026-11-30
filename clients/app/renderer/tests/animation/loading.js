@@ -222,25 +222,27 @@ function cls(found) {
   return worst
 }
 
-/// What came into sight and went again in less than MIN_SHOWN_MS, but what the person's press took away.
+/// What came into sight and went again in less than MIN_SHOWN_MS, but what the person's press took away. A node first read
+/// at a time may have come any time since the read before, so it's a flash only if it wasn't there MIN_SHOWN_MS even from then.
 function flashes(read, pressed) {
   let seen = new Map()
   let last = new Map()
+  let before
   const found = []
   for (const { time, nodes } of read) {
     const next = new Map()
     for (const node of nodes.values()) {
       if (!content(node)) continue
       const was = same(node, last, nodes)
-      next.set(node.node, was && seen.has(was.node) ? seen.get(was.node) : { node, from: time })
+      next.set(node.node, was && seen.has(was.node) ? seen.get(was.node) : { node, from: time, since: before ?? time })
     }
     const kept = new Set(next.values())
     for (const shown of seen.values()) {
       if (kept.has(shown)) continue
-      const { node, from } = shown
-      if (time - from < MIN_SHOWN_MS && !(pressed !== undefined && time >= pressed)) found.push({ node, from, to: time })
+      const { node, from, since } = shown
+      if (time - since < MIN_SHOWN_MS && !(pressed !== undefined && time >= pressed)) found.push({ node, from, to: time })
     }
-    ;[seen, last] = [next, nodes]
+    ;[seen, last, before] = [next, nodes, time]
   }
   return found
 }
