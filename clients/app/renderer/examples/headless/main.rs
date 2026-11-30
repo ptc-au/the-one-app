@@ -3,7 +3,7 @@
 //!     cargo run -p renderer --example headless --features fake -- <page's built folder> <out.png> <out.json> \
 //!       [--ui core/ui/dist/client] [--answers answers.json] [--size 480x360] [--scale 2] [--dark] [--requests <file>|-]
 //!       [--safe-area <top>,<right>,<bottom>,<left>] [--touch] [--reduced-motion] [--panel <corner>] [--title <name>] [--icon <png>] [--measure] [--seed <n>]
-//!       [--latency <ms> [--cached <tool>,…]] [--slower <times>] [--memory <GB>] [--time-zone <IANA name>] [--hz <n>]
+//!       [--latency <ms> [--cached <tool>,…]] [--delays <tool>=<ms>,…] [--slower <times>] [--memory <GB>] [--time-zone <IANA name>] [--hz <n>]
 //!       [--notice <words>]
 //!
 //! It runs the module the folder's `index.html` loads, as `bun app.js` built it, with the UI library a native host
@@ -45,6 +45,9 @@
 //! (a tool that only reads): so a page that opens on what isn't kept, or asks again for what an answer said, opens
 //! slowly here as on a device. The page's clock runs as it opens until it's had every answer, at most 5 s; one due
 //! later comes at its time as the clock moves, however it's moved, as a server's answer does.
+//! `--delays` has each tool it names answer that many milliseconds after it's asked, whatever `--latency` and `--cached`
+//! say, and its clock stays paused as it opens: so a test steps the clock through what a page shows while its answers
+//! come, one at a time, in the order the network chose (animation.js's `--loading`).
 //! `--slower` has each picture take that many times as long to decode as on this machine, as on a device with a slower
 //! CPU, where they come later after the page asks for them: the inspector's `window` says the longest one took
 //! (`picture_ms`).
@@ -205,6 +208,7 @@ fn run(args: &[String], context: &Context, bytecode: Option<&std::path::Path>, o
     input::PRESSED.set(None);
     BETWEEN.set(None);
     let cached: Vec<String> = flag("--cached").map(|tools| tools.split(',').map(str::to_owned).collect()).unwrap_or_default();
+    let delays: std::collections::HashMap<String, f64> = flag("--delays").map(|delays| delays.split(',').filter_map(|delay| delay.split_once('=')).filter_map(|(tool, ms)| Some((tool.to_owned(), ms.parse().ok()?))).collect()).unwrap_or_default();
     // The answers on their way, each with when it comes on the page's clock (`--latency`).
     let coming: std::rc::Rc<std::cell::RefCell<Vec<(f64, Value)>>> = Default::default();
     let sent = coming.clone();
@@ -261,13 +265,15 @@ fn run(args: &[String], context: &Context, bytecode: Option<&std::path::Path>, o
             calling.borrow_mut().push(asked_of(params).unwrap_or_else(|| tool.to_owned()));
         }
         let answer = answer?;
-        match params["name"].as_str() {
-            Some(tool) if method == "tools/call" && latency > 0.0 && !cached.iter().any(|kept| kept == tool) => {
-                sent.borrow_mut().push((renderer::platform::fake_time() + latency, answer));
-                None
-            }
-            _ => Some(answer),
+        let delay = match params["name"].as_str() {
+            Some(tool) if method == "tools/call" => delays.get(tool).copied().unwrap_or(if cached.iter().any(|kept| kept == tool) { 0.0 } else { latency }),
+            _ => 0.0,
+        };
+        if delay > 0.0 {
+            sent.borrow_mut().push((renderer::platform::fake_time() + delay, answer));
+            return None;
         }
+        Some(answer)
     });
     let mut screen = Screen::new(js, Some(asked));
     // Another app's page in a frame of its own (`Frame`), its app's client built beside the page at `<app>/client/`,

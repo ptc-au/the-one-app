@@ -356,9 +356,12 @@ impl Screen {
                 node["opacity"] = json!((opacity * 1000.0).round() / 1000.0);
                 node["seen"] = json!((seen * 1000.0).round() / 1000.0);
             }
-            node["focused"] = json!(self.focus.focused == Some(id));
+            let layout = request.bool("layout");
+            if !layout {
+                node["focused"] = json!(self.focus.focused == Some(id));
+            }
             // A text cut short with an ellipsis as it was last drawn, as a check finds a name that didn't fit.
-            if let Some(kept) = self.layout.kept.get(&id) {
+            if let Some(kept) = self.layout.kept.get(&id).filter(|_| !layout) {
                 if let Some((_, paragraph)) = &self.layout.leaf(kept.node).paragraph {
                     node["cut"] = json!(paragraph.cut);
                     // Where it wrapped: each line's words, where the node's name is its text, as a check finds a date broken in two.

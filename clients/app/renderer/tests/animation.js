@@ -61,6 +61,12 @@
 // moved by whole device pixels too, as nothing it draws may hang on where in the window it is (a dither, a tile's
 // grid, rounding to pixels).
 //
+// `--loading` loads each app's previews instead, its answers coming in every order the network may send them, fast, slow,
+// failing, and pressed as each comes, and holds what it shows meanwhile to the rules a page that loads well keeps (animation/loading.js
+// says which): nothing shown moves (Core Web Vitals' Cumulative Layout Shift, from where each node is drawn), nothing
+// flashes, every wait ends, and a press lands where it went down. It says, scene by scene, the worst CLS and the order
+// that made it, with pictures of the frames either side of the worst move.
+//
 // `--generated <count>` plays that many generated scenes instead, from seed 1 or `--from`'s (gallery/generated.scenes.tsx:
 // pages no app draws, a random tree of cards, shadows, glass, lists that scroll, things moved, turned and faded, and
 // text, changing as their seed says), each in a phone's window under a finger's drags and flings or a computer's under
@@ -71,8 +77,9 @@
 import { existsSync, readdirSync, readFileSync, watch } from "node:fs"
 import { join } from "node:path"
 import { checks } from "./animation/checks.js"
+import { loadings } from "./animation/loading.js"
 import { changed } from "./animation/changed.js"
-import { againstMain, built, checking, firstSeed, flag, folders, generating, headless, here, out, root, setAgainst, setHeadless, ssh, ui } from "./animation/options.js"
+import { againstMain, built, checking, firstSeed, loading, flag, folders, generating, headless, here, out, root, setAgainst, setHeadless, ssh, ui } from "./animation/options.js"
 import { baseline } from "./animation/baseline.js"
 import { generated } from "./animation/generated.js"
 import { copied, stale } from "./animation/pages.js"
@@ -92,7 +99,7 @@ export { COMPACT, IPHONE, mac, panel, phone, runThere, scenesOf, TITLE_ROW } fro
 export { build, COMPONENTS, copied, library, pageFolder, stale, usedFolder } from "./animation/pages.js"
 
 /// Every folder with motions, or with `--checks` every folder with scenes: the gallery, and each app's.
-const every = () => [here("gallery"), ...readdirSync(join(root, "apps")).map((app) => join(root, "apps", app)).filter((app) => existsSync(join(app, "client/previews.json")) && (checking || readFileSync(join(app, "client/previews.json"), "utf8").includes('"motions"')))]
+const every = () => [here("gallery"), ...readdirSync(join(root, "apps")).map((app) => join(root, "apps", app)).filter((app) => existsSync(join(app, "client/previews.json")) && (checking || loading || readFileSync(join(app, "client/previews.json"), "utf8").includes('"motions"')))]
 /// Of those, the ones what changed since main draws differently (`changed`).
 const everything = () => changed(every())
 
@@ -113,6 +120,11 @@ if (import.meta.main) {
   }
   if (checking) {
     const { said, failed } = await checks(folders().length ? folders() : everything())
+    console.log(said.join("\n"), `\nin ${Math.round(performance.now() - started)} ms`)
+    process.exit(failed ? 1 : 0)
+  }
+  if (loading) {
+    const { said, failed } = await loadings((folders().length ? folders() : everything()).filter((target) => !target.endsWith("renderer/tests/gallery")))
     console.log(said.join("\n"), `\nin ${Math.round(performance.now() - started)} ms`)
     process.exit(failed ? 1 : 0)
   }

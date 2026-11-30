@@ -136,6 +136,12 @@ and what judges it, so a pass over what already passed, as on main, takes 3 s, a
     bun animation.js --generated 4 --release
     bun animation.js --generated 4 --release --dark
 
+A change to an app's client, or to the UI library, also loads its previews in every order their answers may come
+(about half a second a screen, a few seconds an app, and seconds again from the cache), and what it shows meanwhile must
+not move, flash, wait for ever or take a press somewhere else (animation/loading.js says each rule and where it's from):
+
+    bun animation.js --loading --release [<folder>…]
+
 A gallery scene's `checks` (the `CheckStep` type in `core/ui/src/types/ui.d.ts`) are what people do with it and what must
 hold, as the UI SDK's own tests have them, played on the headless renderer's window, a fake platform's under the loop
 every host's windows run, once as it is and again with seeds that make it adversarial (refreshes late, input as
