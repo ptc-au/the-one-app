@@ -20,7 +20,7 @@ import { bytesToHex, randomBytes } from "@noble/hashes/utils.js";
 import Bowser from "bowser";
 import * as z from "zod";
 import { keepGoogle, keepNetwork, MOST, removeAll, setOwn } from "./pictures.ts";
-import { traced } from "./traced.ts";
+import { bound, traced } from "./traced.ts";
 import type { BetterAuthOptions, BetterAuthPlugin, DBAdapter, GenericEndpointContext, User as AuthUser } from "better-auth";
 
 declare global {
@@ -239,7 +239,8 @@ const KEPT = ["user", "passkey", "device", "setting"] as const;
  */
 export async function keep() {
   const anyone = await DB.prepare("select 1 from user limit 1").first();
-  await env.OWN.update("accounts.json", async (was) => {
+  // Its statements are said with the cron's, as `update` calls it back from the edge's Worker (`bound`).
+  await env.OWN.update("accounts.json", bound(async (was: string | null) => {
     if (!anyone && was) {
       const kept: Record<string, Record<string, unknown>[]> = JSON.parse(was);
       await DB.batch(
@@ -256,7 +257,7 @@ export async function keep() {
     }
     const rows = await DB.batch(KEPT.map((table) => DB.prepare(`select * from "${table}" order by rowid`)));
     return JSON.stringify(Object.fromEntries(KEPT.map((table, at) => [table, rows[at].results])));
-  });
+  }));
 }
 
 /**

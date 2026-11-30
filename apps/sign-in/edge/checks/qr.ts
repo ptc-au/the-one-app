@@ -11,16 +11,21 @@ import type { Run, Scenario } from "../../../../tooling/explore/explore.ts";
 /** The Worker's bindings, which each world sets its database in. */
 const env: Record<string, unknown> = {
   NETWORK: { owners: async () => ["users/alice"], verifiedKey: async (_url: string, _headers: unknown, body: string) => new URLSearchParams(body).get("client_id"), servers: async () => [] },
-  OWN: { write: async () => true, update: async (_: string, change: (was: string | null) => string) => change(null), remove: async () => {} },
   RELAY: { notify: async () => {}, presence: async () => ({ [Symbol.dispose]: () => {} }) },
 };
 Bun.plugin({
   name: "cloudflare:workers",
   setup(build) {
-    build.module("cloudflare:workers", () => ({ loader: "object", exports: { env, waitUntil: (p: Promise<unknown>) => p?.catch?.(() => {}) } }));
+    build.module("cloudflare:workers", () => ({ loader: "object", exports: { env, waitUntil: (p: Promise<unknown>) => p?.catch?.(() => {}), WorkerEntrypoint: class {} } }));
   },
 });
+// What a Worker says to Telemetry (`traced.ts`) goes nowhere here.
+const log = console.log;
+console.log = (...said: unknown[]) => void (typeof said[0] === "string" && said[0].startsWith('{"telemetry"') ? null : log(...said));
 const { options, asked, expire } = await import("../auth.ts");
+const { default: worker } = await import("../worker.ts");
+/** The ten minutes' jobs, as the cron trigger runs them. */
+const scheduled = worker.scheduled as () => Promise<void>;
 
 const ORIGIN = "https://net.example";
 const SECRET = "x".repeat(32);
@@ -31,13 +36,47 @@ const MIGRATIONS = join(import.meta.dir, "..", "migrations");
 const ADDRESS = "203.0.113.7";
 const POSTED = ["/browser/token", "/one-time-token/sign-in", "/device/approve"] as const;
 
-type World = { auth: any; db: ReturnType<typeof d1>; token?: string; link?: string; cookie?: string };
+type World = { auth: any; db: ReturnType<typeof d1>; own: Map<string, { data: string }>; token?: string; link?: string; cookie?: string };
+
+/**
+ * The app's own blobs, as the edge's `Own` keeps them (`core/edge/presigner/presigner.ts`): `update` reads one, has
+ * `change` say what's to be there, and writes it only over what it read, asking `change` again where another wrote
+ * meanwhile, as R2 writes on a condition. Reading and writing a blob in `contended` is a step, as a table's statement is.
+ */
+function own(blobs: Map<string, { data: string }>, contended: string[]) {
+  const at = (what: string, name: string) => (contended.includes(name) ? step(`${what} ${name}`) : Promise.resolve());
+  return {
+    write: async (name: string, data: string) => {
+      await at("write", name);
+      return !blobs.has(name) && !!blobs.set(name, { data });
+    },
+    update: async (name: string, change: (was: string | null) => string | Promise<string>) => {
+      for (;;) {
+        await at("read", name);
+        const got = blobs.get(name);
+        const now = await change(got?.data ?? null);
+        if (now === got?.data) return now;
+        await at("write", name);
+        if (blobs.get(name) !== got) continue;
+        blobs.set(name, { data: now });
+        return now;
+      }
+    },
+    remove: async (name: string) => {
+      await at("remove", name);
+      blobs.delete(name);
+    },
+  };
+}
 
 /** A network with Alice and Mallory in it, each with a phone, and whatever `seed` adds, its statements on `contended` tables steps. */
 function network(contended: string[], seed: (w: World) => Promise<void> = async () => {}) {
   return async (): Promise<World> => {
     const db = d1(MIGRATIONS, contended);
+    // The network's picture is kept, as the edge's first ten minutes made it (`pictures`).
+    const blobs = new Map([["pictures/network", { data: "{}" }]]);
     env.DB = db;
+    env.OWN = own(blobs, contended);
     const auth = betterAuth({ ...options(ORIGIN, SECRET, db), logger: { disabled: true } });
     const { adapter } = await auth.$context;
     const now = new Date();
@@ -47,7 +86,7 @@ function network(contended: string[], seed: (w: World) => Promise<void> = async 
     }
     // The sign-in page asked each of these an hour ago, as Better Auth's rate limiter counts it (`post`).
     for (const path of POSTED) await adapter.create({ model: "rateLimit", data: { key: `${ADDRESS}|${path}`, count: 1, lastRequest: now.getTime() - 60 * 60_000 } });
-    const world: World = { auth, db };
+    const world: World = { auth, db, own: blobs };
     await seed(world);
     return world;
   };
@@ -368,6 +407,36 @@ export const scenarios: Scenario<World>[] = [
       const read = r.trace.indexOf("approve select device");
       const removed = r.trace.indexOf("remove delete device");
       if (r.results.approve?.approved && removed >= 0 && removed < read) return "a phone let the browser in after it was removed";
+      return null;
+    },
+  },
+  {
+    // The ten minutes' jobs (`scheduled`) run as Alice removes her laptop. What's kept in the bucket of who's in
+    // (`keep`, `accounts.json`) holds every person and device the database held throughout, and once the jobs run again
+    // it's what the database holds.
+    name: "the ten minutes' jobs as a device is removed",
+    world: network(["user", "device", "session", "deviceCode", "accounts.json"], async (w) => {
+      const { adapter } = await w.auth.$context;
+      await adapter.create({ model: "device", data: { id: "d-laptop", userId: "u-alice", kind: "app", name: "Alice's laptop", createdAt: new Date() }, forceAllowId: true });
+    }),
+    requests: {
+      cron: async (w) => {
+        await scheduled();
+        return JSON.parse(w.own.get("accounts.json")!.data);
+      },
+      remove: (w) => ask(w, { ask: "remove_device", who: "alice", device: "d-laptop" }),
+    },
+    after: async (w, results) => {
+      await scheduled();
+      results.again = JSON.parse(w.own.get("accounts.json")!.data);
+    },
+    always: (r) => {
+      const { cron, again } = r.results;
+      if (cron.threw) return `the ten minutes' jobs failed: ${cron.threw}`;
+      const ids = (rows: { id: string }[]) => rows.map((row) => row.id).sort().join(", ");
+      for (const [table, held] of [["user", ["u-alice", "u-mallory"]], ["device", ["d-alice", "d-mallory"]]] as const)
+        if (held.some((id) => !cron[table].some((row: { id: string }) => row.id === id))) return `the bucket's copy lost one of ${held.join(", ")}: it has ${ids(cron[table])}`;
+      if (ids(again.device) !== ids(query(r, "select id from device"))) return `the jobs run again kept devices ${ids(again.device)}`;
       return null;
     },
   },

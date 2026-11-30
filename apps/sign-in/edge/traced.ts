@@ -24,6 +24,13 @@ export async function said<T>(handle: () => Promise<T>, name?: string): Promise<
   }
 }
 
+/**
+ * `change`, run in the request's context wherever it's called from, so the statements it runs are said with the
+ * request's. A function handed to another Worker over RPC, as `OWN.update` takes one, is called back as a call into
+ * this Worker, not within the request that handed it (https://developers.cloudflare.com/workers/runtime-apis/rpc/#send-functions-as-parameters-of-rpc-methods).
+ */
+export const bound = <F extends (...args: never[]) => unknown>(change: F): F => AsyncLocalStorage.bind(change);
+
 const compact = (sql: string) => sql.replace(/\s+/g, " ").trim();
 
 /** The database `database()` gives as each statement runs, with each a request runs kept for its telemetry line. */
