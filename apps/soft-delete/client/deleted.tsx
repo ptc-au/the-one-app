@@ -159,7 +159,7 @@ function Deleted(props: { items: Item[]; open?: string; show: (inputs?: { item: 
                 current={open() === item().item}
                 onPress={() => setOpen(item().item)}
                 end={
-                  <Show when={item().state === "deleted"} fallback={<View style={look.working}><Spinner /></View>}>
+                  <Show when={item().state === "deleted"} fallback={<View style={look.working}><Spinner label="Deleting" /></View>}>
                     <Menu.Root onSelect={(value) => (value === "restore" ? restore(item()) : purge(item()))}>
                       <Menu.Trigger aria-label={`More for ${heading(item())}`} />
                       <Menu.Positioner>
