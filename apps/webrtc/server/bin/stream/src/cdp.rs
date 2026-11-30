@@ -1,5 +1,5 @@
 //! A browser's screen over its DevTools Protocol (Chrome behind Sandbox's wall, whose DevTools port this server reaches):
-//! its first page's screencast, JPEG frames as the page changes, encoded as `h264` says; what the viewer does is sent
+//! the screencast of a tab's page (`target`, the first page where it says none), JPEG frames as the page changes, encoded as `h264` says; what the viewer does is sent
 //! back as `Input.dispatch*`. Nothing of a display is needed, so it's the same on every kind of machine.
 //!
 //! The viewer's positions are in the pictures sent, which are the page's CSS pixels or a whole number of times fewer.
@@ -25,6 +25,8 @@ use zune_jpeg::zune_core::options::DecoderOptions;
 pub struct Config {
     /// Chrome's DevTools port on this machine's loopback.
     port: u16,
+    /// The tab whose page is shown, by its target id, as DevTools' list of pages has it.
+    target: Option<String>,
 }
 
 pub struct Cdp {
@@ -34,7 +36,7 @@ pub struct Cdp {
 
 impl Cdp {
     pub fn start(config: Config, events: Sender<Event>) -> anyhow::Result<Self> {
-        let socket = page(config.port)?;
+        let socket = page(config.port, config.target.as_deref())?;
         let (taken, pictures) = sync_channel(1);
         let (inputs, received) = std::sync::mpsc::channel();
         let keyframe = Arc::new(AtomicBool::new(true));
@@ -67,8 +69,8 @@ impl Source for Cdp {
     }
 }
 
-/// A WebSocket to the browser's first page, which DevTools lists over HTTP.
-fn page(port: u16) -> anyhow::Result<WebSocket<TcpStream>> {
+/// A WebSocket to the tab's page, or the browser's first, which DevTools lists over HTTP.
+fn page(port: u16, target: Option<&str>) -> anyhow::Result<WebSocket<TcpStream>> {
     let mut http = std::io::BufReader::new(TcpStream::connect(("127.0.0.1", port)).context("couldn't reach the browser's DevTools")?);
     write!(http.get_mut(), "GET /json/list HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")?;
     let mut length = 0;
@@ -87,7 +89,11 @@ fn page(port: u16) -> anyhow::Result<WebSocket<TcpStream>> {
     let mut body = vec![0; length];
     http.read_exact(&mut body)?;
     let pages: Vec<Value> = serde_json::from_slice(&body).context("DevTools' list of pages")?;
-    let url = pages.iter().find(|p| p["type"] == "page").and_then(|p| p["webSocketDebuggerUrl"].as_str()).context("the browser has no page open")?;
+    let url = pages
+        .iter()
+        .find(|p| p["type"] == "page" && target.is_none_or(|id| p["id"] == id))
+        .and_then(|p| p["webSocketDebuggerUrl"].as_str())
+        .context(if target.is_some() { "that tab is closed" } else { "the browser has no page open" })?;
     // The address it gives is the one Chrome listens on, which here is behind the wall: it's reached on `port`.
     let path = url.splitn(4, '/').nth(3).context("DevTools' address for the page")?;
     let socket = TcpStream::connect(("127.0.0.1", port))?;
