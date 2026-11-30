@@ -359,6 +359,14 @@ impl ContentMask<f32> {
     /// along a rounded edge's, as a pill's avatar passing a pane's corner), its side is pulled in to the arc, which
     /// cuts a sliver more than the two do.
     pub fn intersect(&self, other: &ContentMask<f32>) -> ContentMask<f32> {
+        // One the other doesn't cut at all (its box holds it and its rounding is clear of its corners) is what both clip
+        // to as it is, its own rounding kept: what's drawn in a window's whole box, or a layer's, isn't cut otherwise.
+        for (inner, outer) in [(self, other), (other, self)] {
+            let (start, end, outer_end) = (inner.bounds.origin, inner.bounds.bottom_right(), outer.bounds.bottom_right());
+            if start.x >= outer.bounds.origin.x && start.y >= outer.bounds.origin.y && end.x <= outer_end.x && end.y <= outer_end.y && (0..4).all(|at| outer.cut(&inner.bounds, at) == Some(0.0)) {
+                return *inner;
+            }
+        }
         let mut bounds = self.bounds.intersect(&other.bounds);
         for _ in 0..4 {
             let before = bounds;
