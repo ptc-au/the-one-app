@@ -39,6 +39,9 @@ export function createDismissable(options: { open: () => boolean; onDismiss: (re
     outside: {
       onPointerDown: () => void (down = true),
       onPress: () => down && ((down = false), options.onDismiss("outside-press")),
+      // A right-click outside closes it too, and is the page's alone: a browser's menu isn't shown over it (a host's
+      // `Screen::handles_context_menu` asks what listens).
+      onContextMenu: () => options.onDismiss("outside-press"),
     },
   }
 }
