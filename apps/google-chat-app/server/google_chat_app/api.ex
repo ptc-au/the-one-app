@@ -43,6 +43,15 @@ defmodule GoogleChatApp.Api do
     %{messages: Enum.map(found["messages"] || [], &message(&1, space)), next_page_token: found["nextPageToken"]}
   end
 
+  @doc """
+  The messages posted in `space` after `since` (RFC 3339), oldest first, each as `payload/1` makes it, a page at a
+  time: what the Chat app catches up on where its subscription may have missed some.
+  """
+  def messages_since(call, config, space, since, page_token) do
+    found = chat(call, config, @read, "GET", space <> "/messages?" <> query(filter: ~s(createTime > "#{since}"), pageSize: 100, pageToken: page_token))
+    %{messages: Enum.map(found["messages"] || [], &payload(%{"message" => &1})), next_page_token: found["nextPageToken"]}
+  end
+
   # Where a reply goes when its thread is gone: a thread of its own.
   @fallback "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD"
 
@@ -85,12 +94,32 @@ defmodule GoogleChatApp.Api do
     %{space: space, subscription: subscription["name"], expire_time: subscription["expireTime"]}
   end
 
-  @doc "Stops watching the subscription `name`. One Google already ended (404) is already stopped."
+  @doc "Stops watching the subscription `name`. One Google already ended is already stopped (`allowMissing`)."
   def unsubscribe(call, config, name) do
-    case fetch(call, config, @bot, "DELETE", @events <> name) do
-      %{status: status} when status in 200..299 or status == 404 -> :ok
-      response -> refuse_or_raise!(config, @bot, "DELETE", @events <> name, response)
-    end
+    request(call, config, @bot, "DELETE", @events <> name <> "?allowMissing=true")
+    :ok
+  end
+
+  @doc """
+  The subscriptions Google holds of `space` for the Chat app, each with its state and the topic it sends to. App
+  authentication lists the app's own; the filter needs an event type, so it names the first one each has.
+  """
+  def subscriptions(call, config, space, page_token \\ nil) do
+    filter = ~s(event_types:"#{hd(@event_types)}" AND target_resource="//chat.googleapis.com/#{space}")
+    found = request(call, config, @bot, "GET", @events <> "subscriptions?" <> query(filter: filter, pageToken: page_token))
+
+    held =
+      for subscription <- found["subscriptions"] || [] do
+        %{
+          space: space,
+          subscription: subscription["name"],
+          expire_time: subscription["expireTime"],
+          state: subscription["state"],
+          topic: get_in(subscription, ["notificationEndpoint", "pubsubTopic"])
+        }
+      end
+
+    if found["nextPageToken"], do: held ++ subscriptions(call, config, space, found["nextPageToken"]), else: held
   end
 
   @doc "Renews the subscription `name` for as long as Google lets it last, or `:not_found` where Google already ended it."

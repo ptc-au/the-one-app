@@ -70,7 +70,10 @@ export default defineEmulator({
       if (!state.spaces.some((s) => s.name === space)) return c.json(error(404, "NOT_FOUND", `Requested entity was not found.`), 404);
       const size = Number(c.req.query("pageSize") || 25);
       const from = Number(c.req.query("pageToken") || 0);
-      const all = state.messages.filter((m) => m.space.name === space).reverse();
+      // Oldest first, as Google lists them unless `orderBy` says otherwise, after `createTime > "…"` where the filter says it.
+      const since = /createTime > "([^"]+)"/.exec(c.req.query("filter") ?? "")?.[1];
+      const after = state.messages.filter((m) => m.space.name === space && (!since || Date.parse(m.createTime) > Date.parse(since)));
+      const all = /desc/i.test(c.req.query("orderBy") ?? "") ? after.reverse() : after;
       const messages = all.slice(from, from + size);
       return c.json({ messages, ...(from + size < all.length ? { nextPageToken: String(from + size) } : {}) });
     });
@@ -157,9 +160,21 @@ export default defineEmulator({
     app.delete("/v1/subscriptions/:subscription", (c) => {
       const name = "subscriptions/" + c.req.param("subscription");
       const at = state.subscriptions.findIndex((s) => s.name === name);
+      if (at < 0 && c.req.query("allowMissing") === "true") return c.json({ name: "operations/" + id(), done: true, response: {} });
       if (at < 0) return c.json(error(404, "NOT_FOUND", "Requested entity was not found."), 404);
       state.subscriptions.splice(at, 1);
       return c.json({ name: "operations/" + id(), done: true, response: {} });
+    });
+    // The app's live subscriptions, by `event_types:"…"`, which the filter must say, and `target_resource="…"` where it does.
+    app.get("/v1/subscriptions", (c) => {
+      const filter = c.req.query("filter") ?? "";
+      const type = /event_types:"([^"]+)"/.exec(filter)?.[1];
+      if (!type) return c.json(error(400, "INVALID_ARGUMENT", "The filter must specify at least one event type."), 400);
+      const target = /target_resource="([^"]+)"/.exec(filter)?.[1];
+      const subscriptions = state.subscriptions
+        .filter((s) => live(s.name) && s.eventTypes.includes(type) && (!target || s.targetResource === target))
+        .map((s) => ({ name: s.name, targetResource: s.targetResource, eventTypes: s.eventTypes, notificationEndpoint: { pubsubTopic: s.topic }, expireTime: s.expireTime, state: "ACTIVE" }));
+      return c.json({ subscriptions });
     });
     app.get("/v1/subscriptions/:subscription", (c) => {
       const found = live("subscriptions/" + c.req.param("subscription"));

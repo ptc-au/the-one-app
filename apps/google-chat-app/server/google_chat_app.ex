@@ -17,7 +17,7 @@ defmodule GoogleChatApp do
   @behaviour OneCore.App
   require Logger
 
-  alias GoogleChatApp.{Api, Store}
+  alias GoogleChatApp.{Api, Store, Watch}
   alias OneCore.Call
 
   @item "Google Chat App"
@@ -298,67 +298,98 @@ defmodule GoogleChatApp do
     %{name: message, deleted: true}
   end
 
-  # Google ends a subscription four hours after it was last renewed, or earlier if suspended/deleted: one that's
-  # lapsed or gone (404) is made again for the same space. One that fails doesn't stop the others being renewed: the
-  # first failure is raised once they all have been.
+  # Each space someone watches, or whose subscription may still be at Google, is brought to what its watchers want,
+  # as the clock does every half hour: Google ends a subscription four hours after it was last renewed. One that fails
+  # doesn't stop the others: the first failure is raised once they all have been looked at.
   defp run("renew_subscriptions", _inputs, call) do
-    now = DateTime.utc_now()
     config = configured!(call)
 
     results =
-      for subscription <- Store.subscriptions(call), expiring?(subscription.expire_time, now) do
+      for space <- Store.spaces(call) do
         try do
-          subscription = renew_or_subscribe(call, config, subscription, now)
-          Store.save_subscription(call, subscription)
-          {:ok, subscription}
+          {:ok, reconcile(call, config, space)}
         rescue
           failed -> {:error, failed}
         end
       end
 
     with {:error, failed} <- Enum.find(results, &match?({:error, _}, &1)), do: raise(failed)
-    %{renewed: for({:ok, subscription} <- results, do: subscription)}
+    %{renewed: for({:ok, %{} = kept} <- results, do: Store.subscription(call, kept.space))}
   end
 
-  # Whose its events are is whoever asked to watch it: a group whose app watches it, or a person.
+  # Whose its events are is whoever asked to watch it: a group whose app watches it, or a person. A watch Google
+  # refuses (the Chat app not in the space, or not yet approved by the admin) isn't kept: the caller is told it failed.
   defp run("watch_space", %{"space" => space}, call) do
     space = space!(space)
     config = configured!(call)
-    now = DateTime.utc_now()
+    topic!(config)
+    Store.watch(call, space, call.subject)
 
-    subscription =
-      case Store.subscription(call, space) do
-        nil -> Api.subscribe(call, config, space, topic!(config))
-        kept -> renew_or_subscribe(call, config, kept, now)
-      end
-
-    Store.save_subscription(call, subscription)
-    Store.add_watcher(call, space, call.subject)
-    Store.subscription(call, space)
-  end
-
-  defp renew_or_subscribe(call, config, kept, now) do
-    if lapsed?(kept.expire_time, now) do
-      Api.subscribe(call, config, kept.space, topic!(config))
-    else
-      case Api.renew(call, config, kept.subscription) do
-        {:ok, renewed} -> %{kept | expire_time: renewed.expire_time}
-        :not_found -> Api.subscribe(call, config, kept.space, topic!(config))
-      end
+    try do
+      reconcile(call, config, space)
+    rescue
+      refused in Call.Refused ->
+        Store.unwatch(call, space, call.subject)
+        seen = Store.look(call, space)
+        if not seen.watched, do: Store.settle(call, space, seen, nil)
+        reraise refused, __STACKTRACE__
     end
+
+    Store.subscription(call, space)
   end
 
   defp run("unwatch_space", %{"space" => space}, call) do
     space = space!(space)
-    subscription = Store.subscription(call, space)
-    removed = Store.remove_watcher(call, space, call.subject)
+    removed = Store.unwatch(call, space, call.subject)
+    row = Store.subscription(call, space)
+    if row, do: reconcile(call, configured!(call), space)
+    %{space: space, subscription: row && row.subscription, removed: removed}
+  end
 
-    if subscription && Store.watchers(call, space) == [] do
-      Api.unsubscribe(call, configured!(call), subscription.subscription)
-      Store.remove_subscription(call, space)
+  # Brings what Google holds of `space` to what its watchers want (`Watch.next/4`), from what Google says it holds:
+  # so a subscription a stop or a racing call left there is found and ended, and a lapsed one made again. What it was
+  # brought to is kept only where nothing changed since it looked: nobody started or stopped watching, and no other
+  # call settled it first (`Store.settle/4`); where something did, it looks again, so two calls that each made one end
+  # one of them. A watched space's messages are then caught up on.
+  defp reconcile(call, config, space) do
+    seen = Store.look(call, space)
+    step = Watch.next(seen.watched, Api.subscriptions(call, config, space), config["pubsub_topic"], DateTime.utc_now())
+    for name <- step.delete, do: Api.unsubscribe(call, config, name)
+
+    kept =
+      case step.then do
+        :create -> Api.subscribe(call, config, space, topic!(config))
+        :renew -> renew(call, config, step.keep)
+        :none -> step.keep
+      end
+
+    case Store.settle(call, space, seen, kept) do
+      :changed ->
+        reconcile(call, config, space)
+
+      :settled ->
+        if kept, do: catch_up(call, config, space, Store.caught_up_to(call, space), nil)
+        kept
     end
+  end
 
-    %{space: space, subscription: subscription && subscription.subscription, removed: removed}
+  # A subscription renewed, or made again where Google already ended it.
+  defp renew(call, config, kept) do
+    case Api.renew(call, config, kept.subscription) do
+      {:ok, renewed} -> %{kept | expire_time: renewed.expire_time}
+      :not_found -> Api.subscribe(call, config, kept.space, topic!(config))
+    end
+  end
+
+  # What was posted in a space since the newest message caught up on, once a subscription is there to send what's
+  # posted next: what a lapse, or a subscription made late, missed is said now, and what came anyway isn't said twice.
+  # Google's list filters by when a message was posted, not when it was edited, so edits, deletions and reactions in a
+  # lapse aren't caught up on (`chat-messages-list`, `apps/board-google-chat/server/checks/promises.exs`).
+  defp catch_up(call, config, space, since, page_token) do
+    page = Api.messages_since(call, config, space, since, page_token)
+    emit = fn db, whose, data -> OneCore.Events.emit(%{call | actor: nil, subject: whose}, "message_created", data, db) end
+    if Store.caught_up(call, space, page.messages, emit), do: OneCore.Events.deliver(call)
+    if page.next_page_token, do: catch_up(call, config, space, since, page.next_page_token)
   end
 
   # What Google sends to the webhook configure made: a Pub/Sub push of a Workspace Events event, or an event sent
@@ -404,6 +435,7 @@ defmodule GoogleChatApp do
           watchers = Store.watchers(call, subscription: sub)
 
           data = Api.payload(event)
+          id = if name == "message_created", do: Store.created(data["message"]), else: id
 
           # Kept with its being seen, and told once that's committed (`OneCore.Events.emit/4`).
           handled =
@@ -534,25 +566,4 @@ defmodule GoogleChatApp do
   defp most(nil), do: 25
   defp most(size) when is_integer(size) and size > 0, do: min(size, 100)
   defp most(_size), do: raise(Call.Refused, "page_size is a whole number, 1 to 100.")
-
-  # Whether Google has already ended a subscription, which it does at the time it said.
-  defp lapsed?(expire_time, now) when is_binary(expire_time) do
-    case DateTime.from_iso8601(expire_time) do
-      {:ok, expires, _offset} -> DateTime.compare(expires, now) == :lt
-      {:error, _why} -> false
-    end
-  end
-
-  defp lapsed?(_expire_time, _now), do: false
-
-  # Whether a subscription ends within two hours, as `renew_subscriptions` renews it. One it can't read the date of is
-  # renewed too: Google stops it at four hours whatever it said.
-  defp expiring?(nil, _now), do: true
-
-  defp expiring?(expire_time, now) when is_binary(expire_time) do
-    case DateTime.from_iso8601(expire_time) do
-      {:ok, expires, _offset} -> DateTime.compare(expires, DateTime.add(now, 2 * 3600)) == :lt
-      {:error, _why} -> true
-    end
-  end
 end

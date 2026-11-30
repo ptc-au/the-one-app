@@ -23,7 +23,9 @@ they installed that requires it, as Board Google Chat Sync does, which calls the
   `edit` and `delete` change only the Chat app's own messages.
 - `watch_space` watches a space for you, so its messages and reactions come to you as events, and `unwatch_space`
   stops them. `status` says what it's set up with, what it watches and when each subscription ends;
-  `renew_subscriptions` extends them, as it does every half hour by itself.
+  `renew_subscriptions` extends them, as it does every half hour by itself, makes one again where Google let it
+  lapse, and says the messages posted meanwhile. Edits, deletions and reactions in a lapse aren't said: Google's list
+  can't find them.
 
 The Chat app must be a member of a space for any of it: someone in the space adds it there by its name.
 

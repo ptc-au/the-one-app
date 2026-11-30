@@ -68,7 +68,7 @@ world = fn ->
   Explore.once(fn ->
     GoogleChatApp.Store.transaction(call, fn db ->
       GoogleChatApp.Store.query(db, Database.Timers.table())
-      GoogleChatApp.Store.query(db, "insert into subscriptions (space, name, created_at) values ('spaces/S', 'subscriptions/s1', '2026-01-01')")
+      GoogleChatApp.Store.query(db, "insert into subscriptions (space, name, created_at, caught_up_to) values ('spaces/S', 'subscriptions/s1', '2026-01-01', '2026-01-01T00:00:00Z')")
       GoogleChatApp.Store.query(db, "insert into watchers (space, owner) values ('spaces/S', 'users/alice')")
     end)
   end)

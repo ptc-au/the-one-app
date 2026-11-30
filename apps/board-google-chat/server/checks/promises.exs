@@ -44,7 +44,44 @@
         "without up to 7 days; expired subscriptions are deleted automatically. Whether events in a lapse are sent later " <>
         "isn't said.",
     doc: "https://developers.google.com/workspace/events/guides",
-    rules_out: "nothing about a lapse: a message posted in Chat while the space isn't watched may never come"
+    rules_out:
+      "nothing about a lapse: a message posted in Chat while the space isn't watched may never come, so it's caught up " <>
+        "on by listing (`chat-messages-list`)"
+  },
+  %{
+    id: "workspace-events-create",
+    says:
+      "subscriptions.create: if successful, the response contains a newly created Operation. Nothing is said of a " <>
+        "subscription of the same target, event types and endpoint already there.",
+    doc: "https://developers.google.com/workspace/events/reference/rest/v1/subscriptions/create",
+    rules_out: "nothing: two creates, at once or one sent twice, may make two subscriptions of one space"
+  },
+  %{
+    id: "workspace-events-list",
+    says:
+      "subscriptions.list: filter is required; you can filter by event type (event_types) and target resource " <>
+        "(target_resource), and must specify at least one event type. With app authentication, the list can contain " <>
+        "any subscription for the app. (Whether a list made just after a create shows it isn't said: the checks take " <>
+        "it to say what Google holds as it answers, and the clock's list half an hour on covers one that didn't.)",
+    doc: "https://developers.google.com/workspace/events/reference/rest/v1/subscriptions/list",
+    rules_out: "a subscription of the app's that a list doesn't show, once it's been there a while"
+  },
+  %{
+    id: "workspace-events-delete",
+    says: "subscriptions.delete with allowMissing: if set to true and the subscription isn't found, the request succeeds.",
+    doc: "https://developers.google.com/workspace/events/reference/rest/v1/subscriptions/delete",
+    rules_out: "a delete of a subscription already gone failing"
+  },
+  %{
+    id: "chat-messages-list",
+    says:
+      "spaces.messages.list: to filter messages by the date they were created, specify createTime with a timestamp in " <>
+        "RFC-3339 format and double quotation marks, with > or <; the default ordering is createTime ASC. The only " <>
+        "fields it filters by are createTime and thread.name.",
+    doc: "https://developers.google.com/workspace/chat/api/reference/rest/v1/spaces.messages/list",
+    rules_out:
+      "a message posted after a time missing from a list of those posted after it; not an edit, deletion or reaction " <>
+        "in a lapse, which no list finds"
   },
   %{
     id: "events-hooks",
