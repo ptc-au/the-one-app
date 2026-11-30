@@ -4,7 +4,7 @@
 import { children, createContext, createEffect, createSignal, For, onSettled, Show, useContext } from "solid-js"
 import type { JSX } from "@solidjs/web"
 import { Pressable, ScrollView, Text, View } from "#primitives"
-import { back as goBack, covers, go, keydown, reducedMotion, safeArea, step, titled, touch, viewport } from "#bridge"
+import { arrived, back as goBack, covers, keydown, reducedMotion, safeArea, step, titled, touch, viewport } from "#bridge"
 import { BarEnd, Button, Icon, type IconName } from "./button.tsx"
 import { messages } from "../words.ts"
 import { createButton } from "../headless-components/button.ts"
@@ -116,6 +116,21 @@ const look = styles({
   pushed: (translateX: { default: number; entering: number; exiting: number }) => ({ translateX }),
   timeline: (name: `--${string}`) => ({ translateTimelineName: name, translateTimelineAxis: "x" }),
   fades: { opacity: { default: 1, entering: 0, exiting: 0 } },
+  // A screen that replaces another (`replaces`) comes in from the end, or from the start where it's Back, fading in, as
+  // Material's shared axis has it, which is the same at any width; with less motion it only fades. The one it replaces
+  // fades out where it was, taken out of the flow so the new one is where it will be from the first frame.
+  replacing: {
+    position: { default: "relative", exiting: "absolute" },
+    top: { exiting: 0 },
+    bottom: { exiting: 0 },
+    start: { exiting: 0 },
+    end: { exiting: 0 },
+    transitionProperty: ["translateX", "opacity"],
+    transition: tokens.motion.travel,
+  },
+  // Out of the flow it keeps the size it had in it (`held`), so what's in it stays where it was.
+  held: (width: { exiting: number }, height: { exiting: number }) => ({ width, height }),
+  comes: (translateX: { default: number; entering: number }, opacity: { default: number; entering: number; exiting: number }) => ({ translateX, opacity }),
   out: { pointerEvents: "none" },
   whole: { flexGrow: 1, flexShrink: 1, minHeight: 0, minWidth: 0 },
   under: { animationName: { from: { translateX: "-30%" }, to: { translateX: 0 } } },
@@ -187,6 +202,19 @@ export function History(props: { value: Went; children?: JSX.Element }) {
     }),
   )
   return <Went value={() => props.value}>{props.children}</Went>
+}
+/** Whether it's in another screen, a split or a layer over the page, which moves it, so it doesn't move itself. */
+export const Within = createContext<() => boolean>(() => false)
+/** How a screen or a split that isn't in another comes in and goes as `navigate` and `go` change which one shows: the
+ * style it's drawn in, and what tells it how big it is. */
+function replaces() {
+  if (useContext(Within)()) return undefined
+  const way = arrived()
+  const [size, setSize] = createSignal({ width: 0, height: 0 })
+  return {
+    style: () => [look.replacing, look.held({ exiting: size().width }, { exiting: size().height }), look.comes({ default: 0, entering: reducedMotion() ? 0 : way * pixels(tokens.grid[8]) }, { default: 1, entering: way ? 0 : 1, exiting: 0 })],
+    onLayout: (event: { currentTarget: { getBoundingClientRect(): Rect } }) => setSize(event.currentTarget.getBoundingClientRect()),
+  }
 }
 /** Which of the window's edges a screen's bar reaches, where its title row's controls and title are: a split's
  * list beside what it opens reaches the start, and what it opens the end. */
@@ -282,6 +310,7 @@ export function Screen(props: { heading?: JSX.Element; action?: JSX.Element; flo
   const tips = () => (splitTips().drawn ? undefined : props.tips?.length ? props.tips : undefined)
   const computer = !touch()
   const room = useContext(Room)
+  const replacing = replaces()
   const floating = () => !computer && room() < wide && !!props.floatingActions
   const [typing, setTyping] = createSignal(0)
   const typed = (on: boolean) => void setTyping((count) => count + (on ? 1 : -1))
@@ -352,8 +381,9 @@ export function Screen(props: { heading?: JSX.Element; action?: JSX.Element; flo
   // has no bar; under a finger the bar keeps clear of the status bar.
   const barred = () => !computer || !!props.heading || !!props.action || !!props.floatingActions || !!tips() || backed() || titled() || (computer && !!history())
   return (
+    <Within value={() => true}>
     <Typing value={typed}>
-    <View style={look.screen}>
+    <View style={[look.screen, ...(replacing?.style() ?? [])]} onLayout={replacing?.onLayout}>
       <Show when={barred()}>
       <View role="banner" style={[look.bar, !computer && look.clear, !computer && look.floating, inline() && look.through]} onLayout={computer ? undefined : (event) => setBarHeight(event.currentTarget.getBoundingClientRect().height)}>
         <Show when={!computer}>
@@ -491,6 +521,7 @@ export function Screen(props: { heading?: JSX.Element; action?: JSX.Element; flo
       </Show>
     </View>
     </Typing>
+    </Within>
   )
 }
 
@@ -560,6 +591,7 @@ export function Split(props: { open?: boolean; onClose?: () => void; pick?: stri
   // What a split in another's detail opens is pushed over its list, as a window's page of settings opens what's in it.
   const inDetail = useContext(InDetail)
   const beside = () => room() >= wide && !inDetail()
+  const replacing = replaces()
   // A sidebar's list is a sidebar's width (`ListStyle`), and the detail has the rest.
   const sidebar = useContext(ListStyle) === "sidebar"
   const listWidth = () => (sidebar ? sidebarWidth : Math.min(column, Math.max(columnMin, room() * 0.38)))
@@ -589,7 +621,7 @@ export function Split(props: { open?: boolean; onClose?: () => void; pick?: stri
   onSettled(() => void setMoved(true))
   createEffect(() => !!props.open, (now, was) => {
     if (was === undefined || beside()) setShown(now)
-    else go(() => setShown(now), { back: !now })
+    else setShown(now)
   })
 
   // Open, it's what the device's back closes: beside its list as it closes a sheet, pushed over the list as a step
@@ -608,7 +640,8 @@ export function Split(props: { open?: boolean; onClose?: () => void; pick?: stri
   const follows = () => !beside() && !reducedMotion()
 
   return (
-    <View style={[look.split, beside() ? look.beside : look.clipped]}>
+    <Within value={() => true}>
+    <View style={[look.split, beside() ? look.beside : look.clipped, ...(replacing?.style() ?? [])]} onLayout={replacing?.onLayout}>
       <View aria-hidden={!beside() && shown() ? "true" : undefined} inert={!beside() && shown() ? true : undefined} style={[look.pane, beside() ? look.list : [look.below, follows() && [look.under, look.follows(timeline)], shown() && look.out], beside() && sidebar && look.sidebar]}>
         <Room value={() => (beside() ? listWidth() : room())}>
           <Edge value={() => ({ start: edge().start, end: edge().end && !beside() })}>
@@ -666,5 +699,6 @@ export function Split(props: { open?: boolean; onClose?: () => void; pick?: stri
         )}
       </Show>
     </View>
+    </Within>
   )
 }

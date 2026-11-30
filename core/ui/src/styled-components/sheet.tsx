@@ -8,7 +8,7 @@ import type { Rect } from "../drawing-primitives/renderer.ts"
 import { touch, viewport } from "#bridge"
 import { Button, Icon } from "./button.tsx"
 import { messages } from "../words.ts"
-import { Room } from "./screen.tsx"
+import { Room, Within } from "./screen.tsx"
 import { negative, styles } from "../styles.ts"
 import { pixels, tokens } from "../tokens.ts"
 import { createDialog, createPull, type DialogProps } from "../headless-components/dialog.ts"
@@ -71,9 +71,11 @@ function Over(props: DialogProps & { children: (dialog: ReturnType<typeof create
   return (
     <Show when={props.open}>
       <Modal>
-        <Show when={within()} fallback={over()}>
-          {(part) => <View style={look.context(part().y, part().x, part().width, part().height)}>{over()}</View>}
-        </Show>
+        <Within value={() => true}>
+          <Show when={within()} fallback={over()}>
+            {(part) => <View style={look.context(part().y, part().x, part().width, part().height)}>{over()}</View>}
+          </Show>
+        </Within>
       </Modal>
     </Show>
   )

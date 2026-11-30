@@ -1,10 +1,11 @@
-import { createSignal } from "solid-js"
-import { Button, List, Row, Screen, ScrollView, Sheet, Split, styles, Text, tokens, View, type Scenes } from "ui"
+import { createSignal, Match, Switch } from "solid-js"
+import { Button, List, navigate, Row, Screen, ScrollView, Sheet, Split, styles, Text, tokens, toolInput, View, type Scenes } from "ui"
 
 const look = styles({
   card: { padding: tokens.grid[4], borderRadius: tokens.radius.large, backgroundColor: tokens.colour.card, boxShadow: tokens.shadow.lifted, gap: tokens.grid[1] },
   page: { padding: tokens.grid[4], gap: tokens.grid[4] },
   phone: { height: 844 },
+  window: { height: 340 },
   strip: { flexDirection: "row", height: 80 },
   box: { width: 64, height: 64, borderRadius: tokens.radius.medium, backgroundColor: tokens.colour.blue },
   // About to move: a surface of its own, drawn from its picture.
@@ -105,6 +106,39 @@ const Pushed = () => {
   )
 }
 
+/// An app whose screens replace each other as `navigate` says, as Claims' do: a list (in a split, as Claims' is, where
+/// it's `beside`), and its details in place of it.
+const Replaced = (props: { beside?: boolean }) => {
+  const list = () => (
+    <Screen heading="Claims">
+      <Button variant="ghost" onPress={() => navigate("claims_details")}>Your Details</Button>
+      <Button variant="ghost" onPress={() => navigate("claims_history")}>History</Button>
+    </Screen>
+  )
+  return (
+    <View style={look.window}>
+      <Switch fallback={props.beside ? <Split pick="Pick a receipt to see it.">{list()}</Split> : list()}>
+        <Match when={toolInput("claims_draft").name === "claims_details"}>
+          <Screen heading="Your Claim Details" back onBack={() => navigate("claims_draft")}>
+            <List>
+              <Row heading="Name" meta="Alex Sample" />
+              <Row heading="Ministry" meta="Power to Change" />
+              <Row heading="RC" meta="1234567" />
+              <Row heading="Account" meta="062-000 12345678" />
+              <Row heading="Bank" meta="Commonwealth Bank" />
+              <Row heading="Address" meta="1 Example Street" />
+              <Row heading="Phone" meta="0400 000 000" />
+            </List>
+          </Screen>
+        </Match>
+        <Match when={toolInput("claims_draft").name === "claims_history"}>
+          <Screen heading="History" back onBack={() => navigate("claims_draft")}><Text>The claims you've sent.</Text></Screen>
+        </Match>
+      </Switch>
+    </View>
+  )
+}
+
 // What moves under a pointer or a finger, each with the gestures animation.js plays on it, frame by frame.
 export default {
   "Motion/Card dragged along": {
@@ -195,5 +229,25 @@ export default {
     checks: {
       "In from the left edge, it goes back a page": ["Alex's Laptop", { wait: 400 }, { expect: { text: "Its page." } }, { trace: "traces/finger-from-left-edge.json" }, { expect: { gone: { text: "Its page." } } }],
     },
+  },
+  // A screen that replaces another, by `navigate`: it moves in from the end and the old one out, and back the other way.
+  "Motion/A screen replaced, on a computer": {
+    size: [800, 340],
+    motions: {
+      "Open Your Details": { from: { role: "button", name: "Your Details" }, gesture: { moves: [{ ms: 90 }] }, follow: { role: "heading", name: "Your Claim Details" } },
+      "Back from Your Details": { before: [{ role: "button", name: "Your Details" }, { wait: 1000 }], from: { role: "button", name: "Back" }, gesture: { moves: [{ ms: 90 }] }, follow: { role: "heading", name: "Claims" } },
+      "Open Your Details with less motion": { from: { role: "button", name: "Your Details" }, gesture: { moves: [{ ms: 90 }] }, reducedMotion: true, follow: { role: "heading", name: "Your Claim Details" } },
+    },
+    render: () => <Replaced beside />,
+    checks: {
+      "Opened and back, nothing is left drawn going": [{ role: "button", name: "Your Details" }, { wait: 1000 }, { expect: { shown: { role: "heading", name: "Your Claim Details" } } }, { role: "button", name: "Back" }, { wait: 1000 }, { expect: { shown: { role: "heading", name: "Claims" } } }],
+    },
+  },
+  "Motion/A screen replaced, under a finger": {
+    touch: true,
+    motions: {
+      "Open Your Details": { from: { role: "button", name: "Your Details" }, gesture: { moves: [{ ms: 90 }] }, follow: { role: "heading", name: "Your Claim Details" } },
+    },
+    render: () => <Replaced />,
   },
 } satisfies Scenes

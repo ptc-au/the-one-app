@@ -1,6 +1,6 @@
 // The bridge: the JSON-RPC a page and its client say to each other, through the host, and what the client says of
 // where the page is shown. The UI library's components import it as `#bridge`.
-import { configureClientErrors, createSignal } from "solid-js"
+import { configureClientErrors, createSignal, untrack } from "solid-js"
 import { event, modalOpen } from "./drawing-primitives/renderer.native.ts"
 import type { Host, Sandbox } from "./calls.ts"
 import type { Event, Events } from "./drawing-primitives/renderer.ts"
@@ -382,9 +382,26 @@ const place = (at: string, replace = false) => {
 /** Opening something is a step back closes, as the device's back closes what covers the page: a screen pushed over the
  * last, which isn't drawn over the page as a sheet or a menu is (a layer), as the DOM's history step isn't one. */
 export const step = (close: () => void): (() => void) => covers(close, { layer: false })
-/// `go(() => setOpen(note))`: changes which screen shows, as a move. `change` puts the new screen in place, at once:
-/// no move is drawn between screens yet.
-export const go: typeof Page.go = (change) => change()
+/** How many screens deep the page is: a step for each `navigate` that opens one, and back for each that goes back. */
+const [depth, setDepth] = createSignal(0)
+/** How deep it was when a screen was last drawn. */
+let drawn = 0
+/** Which way the screen being drawn came since the last: `1` from the end, opened; `-1` from the start, Back; `0` where
+ * neither (the page's first, or one that replaces another where it is). A screen that replaces another moves in as it
+ * says (`Screen`, `Split`). */
+export function arrived(): 1 | -1 | 0 {
+  const now = untrack(depth)
+  const way = Math.sign(now - drawn) as 1 | -1 | 0
+  drawn = now
+  return way
+}
+/// `go(() => setOpen(note))`: changes which screen shows, as a move. `change` puts the new screen in place, at once, and
+/// the screen it shows moves in over the one it replaces: from the end, or with `{ back: true }` from the start, as a
+/// push and a pop do. `navigate` moves them itself.
+export const go: typeof Page.go = (change, { back = false } = {}) => {
+  setDepth((now) => now + (back ? -1 : 1))
+  change()
+}
 
 /// `keydown((event) => event.key === "Escape" && close())`: each key pressed that isn't something's own: not one a field,
 /// a menu or a dialog used first, and none at all while a modal layer (a sheet, a dialog, an alert) is open, which
@@ -526,8 +543,12 @@ const linkOfShown = () => {
 /** A link the page is told: Back to the screen it navigated from, or anywhere else, from where nothing is navigated. */
 function linked(to: string) {
   const last = navigated.at(-1)
-  if (last?.from === to) (navigated.pop(), last.done())
-  else for (const one of navigated.splice(0)) one.done()
+  if (last?.from === to) (navigated.pop(), last.done(), setDepth((now) => now - 1))
+  else {
+    const gone = navigated.splice(0)
+    for (const one of gone) one.done()
+    setDepth((now) => now - gone.length)
+  }
   placed = to
   setShownCall(to)
 }
@@ -564,6 +585,7 @@ export const navigate: typeof Page.navigate = (name, inputs = {}, { replace = fa
   if (last?.from === to) {
     navigated.pop()
     last.done()
+    setDepth((now) => now - 1)
     setShownCall(to)
     return place(to)
   }
@@ -571,11 +593,14 @@ export const navigate: typeof Page.navigate = (name, inputs = {}, { replace = fa
   one.done = step(() => {
     const at = navigated.indexOf(one)
     if (at < 0) return
-    for (const later of navigated.splice(at)) later.done()
+    const gone = navigated.splice(at)
+    for (const later of gone) later.done()
+    setDepth((now) => now - gone.length)
     setShownCall(from)
     place(from)
   })
   navigated.push(one)
+  setDepth((now) => now + 1)
   setShownCall(to)
   place(to)
 }

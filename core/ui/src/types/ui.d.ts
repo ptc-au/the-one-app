@@ -750,6 +750,7 @@ export declare function navigate(name: string, inputs?: Record<string, unknown>,
 export declare function component(app: string, name: string): Promise<Record<string, (props: Record<string, unknown>) => Element>>
 export declare function showRecoveryKey(options?: Subject): Promise<boolean>
 export declare function useRecoveryKey(options?: Subject): Promise<boolean>
+/** `go(() => setOpen(note))`: changes which screen shows as a move: the new one comes in from the end, or with `{ back: true }` from the start, over the one it replaces. `navigate` does this itself. */
 export declare function go(change: () => void, options?: { back?: boolean }): void
 export declare function share(text: string): Promise<"shared" | "copied" | undefined>
 /** Puts `text` on the device's clipboard, as a Copy button does, which its client does: a page has none of its own. */
