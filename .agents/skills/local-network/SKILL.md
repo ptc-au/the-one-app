@@ -15,7 +15,7 @@ the folder has the rest. Don't wait for a start with `sleep` or a log's last lin
 starts, which builds the Rust workspace's debug build with `cargo build`), starts the server, and prints how to use it once it's
 running. A worktree's first build starts from a copy of the build of a worktree beside it (`tooling/copy-build`, which
 `tooling/network` and `mix compile` run; run it yourself before a first `cargo`), so its first network builds only what
-differs, and starts in about a minute on the shared Linux machine (23 Nov), its own crates rebuilt.
+differs, and starts in about a minute on the shared Linux machine (23 Nov), its own crates rebuilt. In it, a new folder starts in about 30 s and a stopped one again in about 12, and a stop takes 1 s (30 Nov, a busy machine).
 Put the folder in your scratch folder. Without `start`, it runs in the foreground, as `docker compose up` does.
 
 ## The fastest loop
