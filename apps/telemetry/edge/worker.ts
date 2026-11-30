@@ -25,6 +25,7 @@ import { W3CTraceContextPropagator } from "@opentelemetry/core";
 import { ProtobufTraceSerializer } from "@opentelemetry/otlp-transformer";
 import { resourceFromAttributes } from "@opentelemetry/resources";
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider, type IdGenerator } from "@opentelemetry/sdk-trace";
+import { minute, type Minute } from "./minute.ts";
 
 declare global {
   namespace Cloudflare {
@@ -56,8 +57,6 @@ interface LogLine {
 const ROUTINE = /^\/(ping|relay|relay\/seen|presigner\/.*)$|\.[a-z0-9]+$/;
 /** How long a minute's spans wait to be kept, in milliseconds. */
 const EVERY = 60_000;
-/** The most a minute keeps, in bytes: past it, the newest. */
-const MOST = 2 * 1024 * 1024;
 
 /** A request that reached none of the network's servers (`error`), or one that reached one, from `start` to `end`. */
 interface Reach {
@@ -232,19 +231,32 @@ export class Batch extends DurableObject {
     }
   }
 
+  /**
+   * Keeps the minute's spans as one blob. The minute is chosen once (`minute.ts`) and kept here before the bucket is
+   * written, and its keys go with it in one write, so an alarm run again where it threw, after it wrote, as Cloudflare
+   * runs one (at least once), writes the same blob, which the bucket has, rather than another of the same spans.
+   * What's added meanwhile is the next minute's, with the alarm that adding set.
+   */
   async alarm() {
-    const listed = await this.ctx.storage.list<Uint8Array>({ prefix: "otlp/" });
-    const exports = [...listed.values()].map((otlp) => new Uint8Array(otlp));
-    let bytes = 0;
-    const kept = exports.reverse().filter((otlp) => (bytes += otlp.length) <= MOST).reverse();
-    const data = new Uint8Array(kept.reduce((sum, otlp) => sum + otlp.length, 0));
-    kept.reduce((at, otlp) => (data.set(otlp, at), at + otlp.length), 0);
-    const to = Date.now() * 1e6;
-    const at = new Date(to / 1e6).toISOString();
-    if (data.length) await env.OWN.write(`otlp/${at.slice(0, 10)}/${at.slice(11, 13)}/${to}-edge-${data.length}.traces`, data);
-    // Only what was listed goes: what's added while it's written is the next minute's, with the alarm that adding
-    // set. Storage deletes at most 128 keys a call.
-    const keys = [...listed.keys()];
-    for (let from = 0; from < keys.length; from += 128) await this.ctx.storage.delete(keys.slice(from, from + 128));
+    let kept = await this.ctx.storage.get<Minute>("minute");
+    if (!kept) {
+      const listed = await this.ctx.storage.list<Uint8Array>({ prefix: "otlp/" });
+      kept = minute([...listed].map(([key, otlp]) => [key, otlp.length]), Date.now());
+      await this.ctx.storage.put("minute", kept);
+    }
+    // Storage reads at most 128 keys a call.
+    const exports: Uint8Array[] = [];
+    for (let from = 0; from < kept.keys.length; from += 128) {
+      const read = await this.ctx.storage.get<Uint8Array>(kept.keys.slice(from, from + 128));
+      exports.push(...kept.keys.slice(from, from + 128).map((key) => new Uint8Array(read.get(key)!)));
+    }
+    const data = new Uint8Array(exports.reduce((sum, otlp) => sum + otlp.length, 0));
+    exports.reduce((at, otlp) => (data.set(otlp, at), at + otlp.length), 0);
+    if (data.length) await env.OWN.write(kept.name, data);
+    // Deletes with no await between them are one write; storage deletes at most 128 keys a call.
+    const gone = [...kept.keys, ...kept.gone, "minute"];
+    const deleted: Promise<unknown>[] = [];
+    for (let from = 0; from < gone.length; from += 128) deleted.push(this.ctx.storage.delete(gone.slice(from, from + 128)));
+    await Promise.all(deleted);
   }
 }
