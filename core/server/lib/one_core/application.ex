@@ -74,12 +74,15 @@ defmodule OneCore.Application do
           Deploy.rebuild()
         end
 
-        # A server nothing keeps running, as a network being built runs one, has nothing to answer by its key to.
+        # It's running once its apps have started, so it answers calls: an installed one says so to the program
+        # keeping it running, and one nothing keeps running, as a network being built runs one, is running then.
         up = fn ->
           Apps.started()
           Logger.info("This server's apps are started, #{elem(:erlang.statistics(:wall_clock), 0)} ms after the runtime began")
           OneCore.Hooks.observe("started", %{"server" => key}, {nil, OneCore.Servers.owner()})
-          if not Application.get_env(:one_core, :installed, false), do: Release.told(%{"server_daemon_status" => "running"})
+          if Application.get_env(:one_core, :installed, false),
+            do: Release.running(),
+            else: Release.told(%{"server_daemon_status" => "running"})
           # A new network's first server makes it, once it's running (`OneCore.Apps.Lifecycle.found/1`).
           if owner = Application.get_env(:one_core, :first_owner) do
             with {:error, why} <- OneCore.Apps.Lifecycle.found("users/" <> owner),

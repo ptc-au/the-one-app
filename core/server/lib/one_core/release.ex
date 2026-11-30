@@ -34,7 +34,7 @@ defmodule OneCore.Release do
   alias OneCore.{Builds, Iroh, Server, Servers}
 
   @doc """
-  Starts the server, says so, and runs until it's stopped: until its input closes, as the program that started it
+  Starts the server, and runs until it's stopped: until its input closes, as the program that started it
   stops it, or as a system stops a program, with SIGTERM. Either way it takes nothing new and answers what it took
   already (`OneCore.Application`). Until then, each line on its input says what changed of it.
 
@@ -45,7 +45,6 @@ defmodule OneCore.Release do
   def serve do
     case Application.ensure_all_started(:one_core, :permanent) do
       {:ok, _started} ->
-        say(%{"running" => %{"key" => Server.key()}})
         read()
 
       {:error, {:one_core, {{:not_joined, key}, _start}}} ->
@@ -95,6 +94,13 @@ defmodule OneCore.Release do
 
   # Says `message`, the terms of one of the `client` crate's `Said` as JSON has them, to the program keeping this
   # server running, or to the program checking this build: a line of JSON.
+  @doc """
+  Says this server is running, to the program keeping it running, which then says so at the edge, where it's ready:
+  once its apps have started, so it answers calls (`OneCore.Application`). Said as its runtime started, the network's
+  update had the next server restart while this one's apps were still starting (PTC, 30 Nov, 01:54).
+  """
+  def running, do: say(%{"running" => %{"key" => Server.key()}})
+
   @doc "Says this server is waiting to start, for `why`, so the program keeping it running waits on it."
   def waiting(why), do: say(%{"waiting" => %{"why" => why}})
 
