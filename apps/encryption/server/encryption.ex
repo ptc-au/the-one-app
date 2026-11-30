@@ -657,7 +657,12 @@ defmodule Encryption do
 
   # The first key's check written is the owner's from then on: what's handed over is kept only if it's that one's.
   defp checked!(key, check) do
-    Artifact.write(key, "check", check)
+    # What's there decides, so a write the bucket can't say it made (`Ambiguous`) is as good as one refused.
+    try do
+      Artifact.write(key, "check", check)
+    rescue
+      OneCore.Bucket.Ambiguous -> :unknown
+    end
 
     if Artifact.read(key, "check") |> elem(1) != check,
       do: raise("That isn't your key: another was made before it. Use your passkey that unlocks it, or your recovery key.")
