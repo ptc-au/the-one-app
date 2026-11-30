@@ -259,7 +259,7 @@ function judge(read, run, scene) {
   }
   const all = [...read.at(-1).nodes.values()]
   if (!run.pending && all.some(spinner)) broken.push(["a spinner never ended", `${SETTLE_MS} ms after every answer came`])
-  if (run.failing) {
+  if (run.failing && !run.pending) {
     // The failure is shown as a problem, with the one action that fixes it (Try Again, as the tool isn't answering).
     // Where another answer's problem is shown already (a device that's nobody's), that one's is what's said.
     const problem = all.find((node) => node.role === "alert" && all.some((text) => text.name?.includes(FAILING) && inside(text, node)))
@@ -293,7 +293,9 @@ async function loaded(at, folder, scene, run, snaps = []) {
   const answers = run.failing ? { ...scene.answers, [run.failing]: { $error: `${run.failing} ${FAILING}.` } } : scene.answers
   const { requests, reads } = plan(times(Object.values(run.delays)), run.press, snaps)
   const done = await play(at, folder, { ...scene, answers, delays: run.delays, errors: [...(scene.errors ?? []), FAILING] }, requests)
-  if (done.failed) return { failed: `the headless renderer failed: ${done.said.split("\n").at(-1)}` }
+  // A page that threw as its answers came in this order (it reads one before it's there, outside its `Loading`) broke
+  // a rule of its own; a run that failed otherwise says why.
+  if (done.failed) return done.said.includes("the page threw") ? { broken: [["the page threw as its answers came", done.said.split("\n").at(-1).replace(/^Error: the page threw: /, "")]], score: 0 } : { failed: `the headless renderer failed: ${done.said.split("\n").at(-1)}` }
   const read = frames(done.answers, reads)
   // What it read, to look at: each time, and each node in sight then, its id, what it says and where it is.
   writeFileSync(join(folder, "timeline.json"), JSON.stringify(read.map(({ time, nodes }) => ({ time, nodes: [...nodes.values()].map((node) => [node.node, said(node), Math.round(node.rect.x), Math.round(node.rect.y), Math.round(node.rect.width), Math.round(node.rect.height), Number((node.opacity ?? 1).toFixed(2))]) }))))
