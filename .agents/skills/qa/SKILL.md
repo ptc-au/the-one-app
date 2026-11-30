@@ -51,19 +51,19 @@ Encryption's slots for a person's key and which servers open what's encrypted: `
 apps/encryption/server/checks/keys.exs`, about 5 s, which loads only the files it runs, over the Elixir explorer's
 bucket (`tooling/explore/explore.ex`); where a step calls another part (another app), that part comes in as a
 function the check stands in for. The bucket's conditional writes, as a write
-sent again after it may have landed: `elixir core/server/checks/bucket.exs`, about 15 s. A database's lease and log
-(`apps/database/server/database/lease/rules.ex`, `log.ex`): `elixir apps/database/server/checks/lease.exs`, under a
-minute: two servers writing the log's next entry
+sent again after it may have landed: `elixir core/server/checks/bucket.exs`, about 10 s. A database's lease and log
+(`apps/database/server/database/lease/rules.ex`, `log.ex`): `elixir apps/database/server/checks/lease.exs`, about
+35 s: two servers writing the log's next entry
 in every order, then a caller asking the server that lost the lease after the other wrote, with what it has seen
 (`_meta.session`) and without, which must break, or the check couldn't tell. A sleep (`Bucket`'s backoff) is a step
 on the explorer's clock, which goes whenever the explorer chooses, so no check waits for real. Permissions'
 transfer, cut short and asked again: `elixir apps/permissions/server/checks/transfer.exs`, a few seconds, over the
 explorer's bucket and its SQLite stand-in for an app's database (`Explore.Database`). A backup made while
-Recently Deleted purges, then restored: `elixir apps/backups/server/checks/restore.exs`, about 5 minutes, with at
+Recently Deleted purges, then restored: `elixir apps/backups/server/checks/restore.exs`, about 3 minutes, with at
 most 3 switches between its two requests (`switches`). Two servers making one scheduled call at once, as one that
-took a database's lease does: `elixir apps/sign-in/server/checks/notify.exs`, about 30 s. An app's timers set, moved and taken away as a schedule's call
+took a database's lease does: `elixir apps/sign-in/server/checks/notify.exs`, about 20 s. An app's timers set, moved and taken away as a schedule's call
 removes the alarms that fired, so none is left with nothing to fire it: `elixir apps/database/server/checks/timers.exs`,
-a few minutes. An event's webhook deliveries, with a server stopping anywhere: `elixir core/server/checks/events.exs`,
+about a minute and a half. An event's webhook deliveries, with a server stopping anywhere: `elixir core/server/checks/events.exs`,
 under a minute. Board's task claims as a clock passes a lease: `elixir apps/board/server/checks/claims.exs`, about 20 s. Whether a database's next log
 entry is surely absent, as a write of it signed lands whenever the bucket's clock takes it: `bun
 tooling/explore/explore.ts core/edge/checks/absent.ts`, a few seconds. A scenario is requests that run at

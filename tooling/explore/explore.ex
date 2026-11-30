@@ -206,17 +206,19 @@ defmodule Explore do
     %{run | trace: Enum.reverse(run.trace), choices: Enum.reverse(run.choices), results: results} |> Map.put(:world, world)
   end
 
-  defp loop(run) do
+  # While a request runs, the explorer waits for what it sends, or a millisecond, rather than look again and again,
+  # which took the request's scheduler from it.
+  defp loop(run, wait \\ 0) do
     receive do
       {:waiting, pid, step} -> loop(%{run | waiting: [{pid, step} | run.waiting]})
       {:done, who, result} -> loop(%{run | results: Map.put(run.results, who, result)})
       {:DOWN, _ref, :process, pid, reason} -> loop(%{run | ended: Map.put(run.ended, pid, reason)})
     after
-      0 ->
+      wait ->
         cond do
           # Processes run on other schedulers, and a message or an exit may be on its way to one that looks blocked:
           # the explorer looks again a moment later, and goes on only if nothing moved.
-          not settled?(run.requests) -> :erlang.yield() && loop(run)
+          not settled?(run.requests) -> loop(run, 1)
           not still?(run.requests) -> loop(run)
           # Settled, but a message may have come since the mailbox was last looked at.
           match?({:messages, [_ | _]}, Process.info(self(), :messages)) -> loop(run)
