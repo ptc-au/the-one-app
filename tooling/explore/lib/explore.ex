@@ -211,7 +211,11 @@ defmodule Explore do
   end
 
   @doc "Every order of `scenario`'s steps: how many there were, and each rule that broke, once, with an order that broke it."
-  def explore(scenario) do
+  def explore(scenario), do: explore(scenario, make_ref(), [], nil)
+
+  # The orders under `prefix`, of the scenario `key` names in this VM, for `link` where workers share it
+  # (`Explore.Workers`), which may ask for a share of what's left.
+  defp explore(scenario, key, prefix, link) do
     if :ets.whereis(__MODULE__) == :undefined do
       :ets.new(__MODULE__, [:named_table, :public])
       :ets.insert(__MODULE__, {:clock, 0})
@@ -219,31 +223,62 @@ defmodule Explore do
     end
 
     # A scenario's world is its own: what `once/1` kept of another's isn't.
-    :ets.delete(__MODULE__, :once)
-    explore(scenario, [], 0, %{})
+    if :ets.lookup(__MODULE__, :scenario) != [{:scenario, key}] do
+      :ets.delete(__MODULE__, :once)
+      :ets.insert(__MODULE__, {:scenario, key})
+    end
+
+    explore(scenario, prefix, length(prefix), 0, %{}, link)
   end
 
-  defp explore(scenario, prefix, orders, broken) do
+  # Each choice from the `floor`th on is tried every way; those before it are the prefix's, or handed to another worker.
+  defp explore(scenario, prefix, floor, orders, broken, link) do
     run = run(scenario, prefix)
     # A run whose every next step was asleep ends as one already run did.
     rule = if !run.asleep, do: scenario.always.(run)
-    broken = if rule && !Map.has_key?(broken, rule), do: Map.put(broken, rule, run), else: broken
+    broken = if rule && !Map.has_key?(broken, rule), do: Map.put(broken, rule, Map.take(run, [:trace, :results])), else: broken
     orders = if run.asleep, do: orders, else: orders + 1
+    floor = if Explore.Workers.split?(link), do: split(run.choices, floor, link), else: floor
 
-    case next(Enum.reverse(run.choices)) do
+    case next(Enum.reverse(run.choices), floor) do
       nil -> {orders, broken}
-      prefix -> explore(scenario, prefix, orders, broken)
+      prefix -> explore(scenario, prefix, floor, orders, broken, link)
     end
   end
 
   # The next choice sequence, depth first, from the last run's choices, latest first: the next pick at the latest
-  # choice that has one that isn't asleep, each pick before it with the step it took, which its replay must take too.
-  defp next([]), do: nil
+  # choice from the `floor`th on that has one that isn't asleep, each pick before it with the step it took, which its
+  # replay must take too.
+  defp next(choices, floor) when length(choices) <= floor, do: nil
 
-  defp next([{pick, of, asleep, _took} | earlier]) do
+  defp next([{pick, of, asleep, _took} | earlier], floor) do
     case Enum.find((pick + 1)..(of - 1)//1, &(&1 not in asleep)) do
-      nil -> next(earlier)
+      nil -> next(earlier, floor)
       pick -> earlier |> Enum.reverse() |> Enum.map(fn {pick, _of, _asleep, took} -> {pick, took} end) |> Kernel.++([{pick, nil}])
+    end
+  end
+
+  # Hands another worker the picks not tried yet at the earliest choice from the `floor`th on that has any, each the
+  # prefix of a share of its own, and gives the floor this worker goes on from: the choice after that one. Which
+  # steps sleep at a choice follows from the picks before it alone, so a share runs the orders this worker would have.
+  defp split(choices, floor, link) do
+    left =
+      choices
+      |> Enum.with_index()
+      |> Enum.drop(floor)
+      |> Enum.find_value(fn {{pick, of, asleep, _took}, at} ->
+        with [_ | _] = picks <- for(pick <- (pick + 1)..(of - 1)//1, pick not in asleep, do: pick), do: {at, picks}, else: (_none -> nil)
+      end)
+
+    case left do
+      nil ->
+        Explore.Workers.tell(link, {:work, []})
+        floor
+
+      {at, picks} ->
+        before = for {pick, _of, _asleep, took} <- Enum.take(choices, at), do: {pick, took}
+        Explore.Workers.tell(link, {:work, for(pick <- picks, do: before ++ [{pick, nil}])})
+        at + 1
     end
   end
 
@@ -530,14 +565,30 @@ defmodule Explore do
   defp cut_report(%{msg: {:report, %{label: {Task.Supervisor, :terminating}, report: %{reason: {:cut, _stack}}}}}, _), do: :stop
   defp cut_report(_event, _), do: :ignore
 
-  @doc "Explores each scenario and prints what broke. Halts with 1 if any rule did."
+  @doc """
+  Explores each scenario and prints what broke. Halts with 1 if any rule did. It shares each scenario's orders among
+  as many workers as the machine has cores, or `EXPLORE_THREADS` (`Explore.Workers`).
+  """
   def main(scenarios) do
     # A task cut short ends with `:cut`, which is the world's move, not an error to report.
     :logger.add_primary_filter(:explore_cut, {&cut_report/2, nil})
 
+    case System.get_env("EXPLORE_COORDINATOR") do
+      nil -> coordinate(scenarios)
+      port -> Explore.Workers.serve(port, &explore(Enum.at(scenarios, &1), &1, &2, &3))
+    end
+  end
+
+  defp coordinate(scenarios) do
+    workers = Explore.Workers.start(String.to_integer(System.get_env("EXPLORE_THREADS") || "#{System.schedulers_online()}"))
+
     failed =
-      Enum.reduce(scenarios, false, fn scenario, failed ->
-        {took, {orders, broken}} = :timer.tc(fn -> explore(scenario) end)
+      scenarios
+      |> Enum.with_index()
+      |> Enum.reduce(false, fn {scenario, i}, failed ->
+        {took, {orders, broken}} =
+          :timer.tc(fn -> if workers, do: Explore.Workers.share(workers, i, &explore(scenario, i, &1, &2)), else: explore(scenario) end)
+
         IO.puts("#{if broken == %{}, do: "ok    ", else: "BROKEN"} #{scenario.name}: #{orders} orders, #{div(took, 1_000_000)} s")
 
         for {rule, run} <- broken do

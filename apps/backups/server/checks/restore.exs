@@ -50,7 +50,7 @@ aside = "users/alice/made/soft-delete/i1/0"
 blobs = %{"text" => "Buy milk", "title" => "Shopping"}
 soft_delete = %{app: "soft-delete", own: struct(OneCore.Artifact, prefix: "network/own/soft-delete/"), actor: "users/alice", subject: "users/alice"}
 backups = %{app: "backups", actor: nil, subject: "network", server: "s1", forwarded: false}
-folder = Path.join(System.tmp_dir!(), "restore-check-#{System.unique_integer([:positive])}")
+folder = Path.join(System.tmp_dir!(), "restore-check-#{System.pid()}")
 disk = %{"id" => "d1", "name" => "Disk", "kind" => "folder", "folder" => folder, "machine" => nil}
 
 # Alice deleted her note: it's aside, waiting to be purged.
