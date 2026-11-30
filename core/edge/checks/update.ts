@@ -103,7 +103,7 @@ if (!built.success) throw new Error("clients/cli/checks/record-wasm didn't build
 const wasm = new WebAssembly.Instance(
   new WebAssembly.Module(readFileSync(join(process.env.CARGO_TARGET_DIR ?? join(root, "target"), "wasm32-unknown-unknown/release/record_wasm.wasm"))),
   {},
-).exports as { memory: WebAssembly.Memory; alloc: (len: number) => number; free: (at: number, len: number) => void; step: (at: number, len: number) => bigint };
+).exports as { memory: WebAssembly.Memory; alloc: (len: number) => number; dealloc: (at: number, len: number) => void; step: (at: number, len: number) => bigint };
 
 /** The answers given, by request: a step is a function of it, and the same few records come up over and over. */
 const answers = new Map<string, Answer>();
@@ -119,7 +119,7 @@ function serve(record: Record, now: number, step: { step: string; [arg: string]:
   const where = wasm.step(at, bytes.length);
   const [from, length] = [Number(where >> 32n), Number(where & 0xffffffffn)];
   const answer: Answer = JSON.parse(new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, from, length)));
-  wasm.free(from, length);
+  wasm.dealloc(from, length);
   if (answers.size > 10_000) answers.clear();
   answers.set(request, answer);
   return answer;

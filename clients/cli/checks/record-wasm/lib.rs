@@ -46,7 +46,7 @@ pub extern "C" fn alloc(len: usize) -> *mut u8 {
 
 /// Frees an answer `step` gave.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn free(at: *mut u8, len: usize) {
+pub unsafe extern "C" fn dealloc(at: *mut u8, len: usize) {
     drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(at, len)) });
 }
 
