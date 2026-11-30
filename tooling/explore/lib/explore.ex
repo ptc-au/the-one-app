@@ -356,8 +356,9 @@ defmodule Explore do
 
   # While a request runs, the explorer waits for what it sends; with nothing sent, it looks whether everything is
   # blocked (`quiet?/0`), letting others run between looks (`:erlang.yield/0`), and after a hundred looks waits a
-  # millisecond for each, rather than take a core from what runs. Then it receives once more: a message sent before its
-  # sender blocked is in its mailbox by then.
+  # millisecond for each, rather than take a core from what runs. It looks again after asking where each request waits:
+  # a process made ready to run as the run queues were read, one after another, can be missed by one look. Then it
+  # receives once more: a message sent before its sender blocked is in its mailbox by then.
   defp loop(run, wait \\ 0, looks \\ 0) do
     receive do
       {:waiting, pid, step} -> loop(%{run | waiting: [{pid, step} | run.waiting]})
@@ -367,7 +368,7 @@ defmodule Explore do
       wait ->
         cond do
           looks == :quiet -> next_step(run)
-          quiet?() and blocked?(run) -> loop(run, 0, :quiet)
+          quiet?() and blocked?(run) and quiet?() -> loop(run, 0, :quiet)
           looks < 100 -> :erlang.yield() && loop(run, 0, looks + 1)
           true -> loop(run, 1, looks)
         end
