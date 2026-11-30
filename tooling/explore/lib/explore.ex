@@ -12,9 +12,9 @@ defmodule Explore do
   arrives (`:dropped`), or its answer is lost after it was done (`:lost`), or it's held up past its caller's timeout
   and done at any later step (`:late`), each heard by the caller as a timeout; or it's done twice, the copy at any
   later step (`:twice`). An answer that's merely slow is any order in which other steps go first, which every run
-  tries. The time the code reads (`System.system_time`, `os_time` and `monotonic_time`) is the explorer's too, stopped
-  until a scenario moves it (`jump/1`), and each request draws the same random values (`:rand`) in every run, so a
-  replay goes as its run did; one that doesn't says where it went otherwise.
+  tries. The time the code reads (`System.system_time`, `os_time` and `monotonic_time`, and `DateTime.utc_now`) is
+  the explorer's too, stopped until a scenario moves it (`jump/1`), and each request draws the same random values
+  (`:rand`) in every run, so a replay goes as its run did; one that doesn't says where it went otherwise.
 
   Two steps that touch different blobs, or only read one, end the same in either order, so only one of their orders
   is run: each choice puts to sleep the steps tried before it that it doesn't touch, until a step that does runs
@@ -126,6 +126,13 @@ defmodule Explore do
     System.convert_time_unit(if(kind == :monotonic, do: now, else: @epoch + now), :native, unit)
   end
 
+  @doc "`DateTime.utc_now/0,1,2` at the explorer's time (`time/2`), which doesn't read the clock through `System`."
+  def utc_now(unit_or_calendar \\ :native)
+  def utc_now(unit) when is_integer(unit) or unit in [:second, :millisecond, :microsecond, :nanosecond, :native],
+    do: utc_now(unit, Calendar.ISO)
+  def utc_now(calendar), do: utc_now(:native, calendar)
+  def utc_now(unit, calendar), do: DateTime.from_unix!(time(:system, unit), unit, calendar)
+
   @doc "Moves the explorer's clock (`time/2`) on by `ms` milliseconds."
   def jump(ms), do: :ets.update_counter(__MODULE__, :clock, System.convert_time_unit(ms, :millisecond, :native))
 
@@ -165,7 +172,10 @@ defmodule Explore do
     {System, :os_time, 0, :time, [:system]},
     {System, :os_time, 1, :time, [:system]},
     {System, :monotonic_time, 0, :time, [:monotonic]},
-    {System, :monotonic_time, 1, :time, [:monotonic]}
+    {System, :monotonic_time, 1, :time, [:monotonic]},
+    {DateTime, :utc_now, 0, :utc_now, []},
+    {DateTime, :utc_now, 1, :utc_now, []},
+    {DateTime, :utc_now, 2, :utc_now, []}
   ]
 
   # Loads each module again, from its own debug info, with those functions calling the explorer's, as `:meck`
