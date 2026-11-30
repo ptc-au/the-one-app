@@ -6,7 +6,7 @@
 // it may land at any later step, a minute after or more. Meanwhile the server holding the lease looks at that entry
 // twice, as it does every two seconds, through the presigner, which answers from what `Changes` knows where it's
 // surely absent. It runs the real `Changes`. After each order, no look was answered absent while the entry was there.
-import { clock, step, type Scenario } from "../../../tooling/explore/explore.ts";
+import { ask, clock, step, type Scenario } from "../../../tooling/explore/explore.ts";
 
 /** A Durable Object's storage, as a Map keeps it: one get of several keys gives a Map of those there. */
 class Storage {
@@ -46,14 +46,11 @@ type World = { changes: InstanceType<typeof Changes>; bucket: Set<string>; looks
 
 /** The holder looks at the log's next entry, as `read` in the presigner does: absent from `Changes`, or the bucket. */
 async function look(world: World) {
-  await step("asks Changes");
-  const asked = await world.changes.ask([], ENTRY);
+  const asked = await ask("asks Changes", () => world.changes.ask([], ENTRY), true);
   if (asked.absent) return world.looks.push({ answer: "absent", there: world.bucket.has(ENTRY) });
-  await step("reads the bucket");
-  if (world.bucket.has(ENTRY)) return world.looks.push({ answer: "there", there: true });
+  if (await ask("reads the bucket", () => world.bucket.has(ENTRY), true)) return world.looks.push({ answer: "there", there: true });
   world.looks.push({ answer: "not there yet", there: false });
-  await step("tells Changes it's not there");
-  await world.changes.absent(ENTRY);
+  await ask("tells Changes it's not there", () => world.changes.absent(ENTRY));
 }
 
 export const scenarios: Scenario<World>[] = [
@@ -68,10 +65,8 @@ export const scenarios: Scenario<World>[] = [
     },
     requests: {
       taker: async (world) => {
-        await step("has its write signed");
-        await world.changes.writing(ENTRY);
-        await step("its write lands");
-        world.bucket.add(ENTRY);
+        await ask("has its write signed", () => world.changes.writing(ENTRY));
+        await ask("its write lands", () => world.bucket.add(ENTRY));
       },
       holder: async (world) => {
         await look(world);
@@ -83,6 +78,10 @@ export const scenarios: Scenario<World>[] = [
         clock.jump(70_000);
       },
     },
+    crashes: 1,
+    loses: 1,
+    // Every order, with a stop and a lost call, is about four minutes.
+    switches: 2,
     always: ({ world }) => {
       const wrong = world.looks.find((looked: { answer: string; there: boolean }) => looked.answer === "absent" && looked.there);
       return wrong ? "a look was answered absent from what Changes knew while the entry was in the bucket" : null;

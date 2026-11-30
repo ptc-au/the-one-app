@@ -124,9 +124,10 @@ reads = fn marked ->
     name: "a caller asks h1 after h2 took the lease and wrote",
     world: world,
     requests: %{h1: h1, h2: h2, caller: caller},
-    # A lost request is heard as one not answered, or refused, as part 1 explores: a server that didn't hear its
-    # write logged answers nothing of it. Each costs `OneCore.Bucket`'s backoff, waited out for real.
     crashes: 1,
+    loses: 1,
+    # Every order, with a stop and a lost call, is about ten minutes: one switch is about one.
+    switches: 1,
     always: fn run ->
       case run.results do
         %{caller: {:ok, {:answered, number, seen}}} when is_integer(seen) and number < seen ->

@@ -13,8 +13,6 @@ Code.with_diagnostics([log: false], fn ->
       do: Code.require_file(file, root)
 end)
 
-:fuse.install(:bucket_fuse, {{:standard, 5, 10_000}, {:reset, 60_000}})
-
 # Made once the files above are loaded, so as a function call rather than a struct literal.
 key = struct(OneCore.Artifact, prefix: "users/alice/encryption/key/")
 device = String.duplicate("d", 64)
@@ -24,6 +22,7 @@ hold = fn given -> fn _world -> Encryption.hold(key, device, "Alice's phone", "c
 
 world = fn had ->
   fn ->
+    :fuse.install(:bucket_fuse, {{:standard, 5, 10_000}, {:reset, 60_000}})
     Explore.Bucket.start()
     Explore.Bucket.put(key.prefix <> "check", "check")
     Explore.Bucket.put(key.prefix <> "asking/" <> device, ~s({"name":"Alice's phone"}))
@@ -38,6 +37,7 @@ notes = struct(OneCore.Artifact, prefix: "users/alice/made/notes/")
 [x, y] = for c <- ~w(a b), do: String.duplicate(c, 64)
 
 notes_world = fn ->
+  :fuse.install(:bucket_fuse, {{:standard, 5, 10_000}, {:reset, 60_000}})
   Explore.Bucket.start()
   Explore.Bucket.put(notes.prefix <> "keys/chosen", JSON.encode!(%{epoch: 1, slots: %{x => Base.encode64("1"), y => Base.encode64("1")}, signature: "1", signer: "alice"}))
 end
@@ -60,18 +60,17 @@ end
 kept = fn -> as_chosen.(JSON.decode!(Explore.Bucket.get(notes.prefix <> "keys/chosen"))) end
 before = %{epoch: 1, signed: "1", slots: %{"x" => "1", "y" => "1"}}
 
-# What's kept is the whole of one choice a device was told is kept, or what was there, if none was; or, `unless_told`,
-# only where no device was told to do it again.
-one_choice = fn givens, unless_told ->
+# What's kept is the whole of one device's choice, or what was there. A device told its choice was kept finds it
+# there, or one made after it; one whose server stopped, or that wasn't answered, may have had it kept or not.
+one_choice = fn givens ->
   fn run ->
     told = for {who, {:ok, _}} <- run.results, do: as_chosen.(givens[who])
-    again = Enum.any?(run.results, &match?({_, {:raised, _}}, &1))
     now = kept.()
 
     cond do
-      unless_told and again -> nil
-      now in told or (told == [] and now == before) -> nil
-      true -> "#{if told == [], do: "nothing was kept", else: "a device was told its choice was kept"}, but the keys are #{inspect(now)}"
+      now not in [before | Enum.map(Map.values(givens), as_chosen)] -> "the keys are #{inspect(now)}, which is no device's whole choice"
+      Enum.any?(told, &(&1 != now and &1.epoch >= now.epoch)) -> "a device was told its choice was kept, but the keys are #{inspect(now)}"
+      true -> nil
     end
   end
 end
@@ -81,7 +80,8 @@ same_epoch = %{laptop: choice.("laptop", 1, [x]), phone: choice.("phone", 1, [x]
 # The laptop takes y off, and the phone, from the epoch the laptop's choice made, keeps it.
 kept_again = %{laptop: choice.("laptop", 1, [x]), phone: choice.("phone", 2, [x, y])}
 
-raised = fn run -> Enum.find_value(run.results, fn {who, {:raised, why}} -> "#{who} raised: #{why}"; _ -> nil end) end
+# A request that raised, but for the bucket not saying what it did, which is the network's to do.
+raised = fn run -> Enum.find_value(run.results, fn {who, {:raised, why}} -> if(not (why =~ ~r/[Tt]he bucket/), do: "#{who} raised: #{why}"); _ -> nil end) end
 
 Explore.main([
   %{
@@ -89,7 +89,9 @@ Explore.main([
     name: "two devices choose the servers from one epoch at once",
     world: notes_world,
     requests: Map.new(same_epoch, fn {who, given} -> {who, choose.(given)} end),
-    always: one_choice.(same_epoch, false)
+    crashes: 1,
+    loses: 1,
+    always: one_choice.(same_epoch)
   },
   %{
     # Alice's laptop takes server y off and stalls; her phone, from the epoch the laptop's choice made, keeps y.
@@ -97,7 +99,9 @@ Explore.main([
     world: notes_world,
     requests: Map.new(kept_again, fn {who, given} -> {who, choose.(given)} end),
     # The laptop's choice may be told to do it again: it's older.
-    always: one_choice.(kept_again, true)
+    crashes: 1,
+    loses: 1,
+    always: one_choice.(kept_again)
   },
   %{
     # Alice's phone is handed her key again (a new passkey unlocked it), and the server stops partway.
@@ -105,11 +109,14 @@ Explore.main([
     world: world.("old"),
     requests: %{hand: hold.("new")},
     crashes: 1,
+    loses: 1,
     always: fn run ->
       cond do
         slot.() == nil -> "the device lost the slot it had"
         run.results[:hand] == {:ok, device} and (slot.() != "new" or asking?.()) -> "a hand-over that ended didn't leave the new slot"
-        true -> raised.(run)
+        # Alone, with one call lost, the hand-over can find out all it did.
+        run.results[:hand] not in [{:ok, device}, :cut] -> "a hand-over with nothing else at once ended #{inspect(run.results[:hand])}"
+        true -> nil
       end
     end
   },
@@ -118,11 +125,16 @@ Explore.main([
     name: "two devices hand one device its slot at once",
     world: world.(nil),
     requests: %{laptop: hold.("from the laptop"), tablet: hold.("from the tablet")},
+    crashes: 1,
+    loses: 1,
+    # Every order, with a stop and a lost call, is more than an hour's.
+    switches: 1,
     always: fn run ->
       cond do
         raised.(run) -> raised.(run)
         slot.() not in ["from the laptop", "from the tablet"] -> "the device was left with #{inspect(slot.())}"
-        asking?.() -> "the device still asks for a key it holds"
+        # One that stopped, or wasn't answered, after it handed the key over may not have taken the ask away.
+        asking?.() and Enum.all?(run.results, &match?({_, {:ok, _}}, &1)) -> "the device still asks for a key it holds"
         true -> nil
       end
     end
@@ -133,6 +145,13 @@ Explore.main([
     world: world.(nil),
     requests: %{hand: hold.("first")},
     crashes: 1,
-    always: fn _run -> if slot.() == nil and not asking?.(), do: "the device holds no key and no longer asks for one" end
+    loses: 1,
+    always: fn run ->
+      cond do
+        slot.() == nil and not asking?.() -> "the device holds no key and no longer asks for one"
+        run.results[:hand] not in [{:ok, device}, :cut] -> "a hand-over with nothing else at once ended #{inspect(run.results[:hand])}"
+        true -> nil
+      end
+    end
   }
 ])

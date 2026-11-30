@@ -68,6 +68,7 @@ cut_short = fn name, who, ask, now ->
     world: world,
     requests: %{who => fn _ -> ask.() end},
     crashes: 1,
+    loses: 1,
     always: fn run ->
       asked_again = if run.results[who] == :cut, do: (try do ask.() && nil rescue error -> Exception.message(error) end)
 

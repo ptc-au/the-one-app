@@ -141,6 +141,10 @@ async function laptop(w: World) {
 
 const ask = (w: World, what: Record<string, unknown>) => asked(w.auth, ORIGIN, what);
 
+/** Whether `who` stopped partway, or failed where the network lost one of its calls: what it did is anyone's guess. */
+const unsure = (r: Run, who: string) =>
+  who in r.cut || (!!(r.results[who]?.threw ?? r.results[who]?.error) && r.trace.some((t) => t.startsWith(`${who} `) && /, (dropped|lost|late)$/.test(t)));
+
 export const scenarios: Scenario<World>[] = [
   {
     // What `promises.ts` pins of Better Auth (S4): its conditional change is one D1 statement, which changes a row only
@@ -162,6 +166,8 @@ export const scenarios: Scenario<World>[] = [
         return { changed: !!(await change()), again: !!(await change()), used: !!(await use()), usedAgain: !!(await use()), deleted: await remove(), none: await remove() };
       },
     },
+    crashes: 1,
+    loses: 1,
     always: (r) => {
       const said = (r.world as World).db.log.filter((s) => s.who === "adapter").map((s) => s.sql);
       const answers = JSON.stringify(r.results.adapter);
@@ -187,10 +193,15 @@ export const scenarios: Scenario<World>[] = [
       waiting: (w) => ask(w, { ask: "waiting", who: "alice" }),
     },
     after: async (w, results) => void (results.browser = await poll(w)),
+    crashes: 1,
+    loses: 1,
+    // Every order, with a stop and a lost call, is many minutes; two switches, two.
+    switches: 1,
     always: (r) => {
       // Alice's scan is refused where Mallory's came first.
       if (r.results.waiting?.mine?.length && r.results.alice?.scanned) return "Alice was asked to answer a code Mallory scanned";
-      const approved = !!r.results.alice?.approve?.approved;
+      // Alice's approval may have landed where her request stopped, or wasn't answered: she let it in, unsure.
+      const approved = !!r.results.alice?.approve?.approved || unsure(r, "alice");
       for (const s of query(r, "select * from session")) if (!approved || s.userId !== "u-alice") return `the browser was signed in as ${s.userId}, though ${approved ? "Alice" : "nobody"} let it in`;
       return null;
     },
@@ -200,6 +211,10 @@ export const scenarios: Scenario<World>[] = [
     name: "the browser's poll arrives twice",
     world: network(["deviceCode", "session"], (w) => browserCode(w, { status: "approved", userId: "u-alice", letInBy: "d-alice" })),
     requests: { poll: poll, again: poll },
+    crashes: 1,
+    loses: 1,
+    // Every order, with a stop and a lost call, is minutes.
+    switches: 2,
     always: (r) => {
       const made = query(r, "select * from session");
       if (made.length > 1) return `one approval made ${made.length} sessions`;
@@ -236,6 +251,8 @@ export const scenarios: Scenario<World>[] = [
       },
     },
     after: async (w, results) => void (results.browser = await poll(w)),
+    crashes: 1,
+    loses: 1,
     always: (r) => {
       const [approved, denied] = [!!r.results.approve?.approved, !!r.results.deny?.denied];
       if (approved && denied) return "the code was both approved and denied";
@@ -262,6 +279,8 @@ export const scenarios: Scenario<World>[] = [
       one: async (w) => (await post(w, "/one-time-token/sign-in", { token: w.token })).json,
       two: async (w) => (await post(w, "/one-time-token/sign-in", { token: w.token })).json,
     },
+    crashes: 1,
+    loses: 1,
     always: (r) => {
       const made = query(r, "select * from session");
       return made.length > 1 ? `one phone code made ${made.length} sessions` : null;
@@ -287,6 +306,10 @@ export const scenarios: Scenario<World>[] = [
         },
       ]),
     ),
+    crashes: 1,
+    loses: 1,
+    // Every order, with a stop and a lost call, is minutes.
+    switches: 2,
     always: (r) => {
       const joined = query(r, "select * from user where id like 'new-%'");
       return joined.length > 1 ? `one invitation made ${joined.length} people` : null;
@@ -304,6 +327,8 @@ export const scenarios: Scenario<World>[] = [
         return { status: answer.status, ...(await answer.json()) };
       },
     },
+    crashes: 1,
+    loses: 1,
     always: (r) => {
       // Told it's approved, the laptop asks next whether it's its person's (`one/token`): it has to be by then.
       if (r.results.laptop?.status !== 200) return null;
@@ -326,6 +351,10 @@ export const scenarios: Scenario<World>[] = [
       },
       laptop,
     },
+    crashes: 1,
+    loses: 1,
+    // Every order, with a stop and a lost call, is many minutes; two switches, two.
+    switches: 1,
     always: (r) => {
       // Told an answer and not in, the laptop shows a new code: it has to stay out.
       const placed = query(r, "select id from device where id = 'laptop-key'").length > 0;
@@ -345,6 +374,8 @@ export const scenarios: Scenario<World>[] = [
       browser: poll,
     },
     after: async (w, results) => void (results.again = await poll(w)),
+    crashes: 1,
+    loses: 1,
     always: (r) => {
       // A browser a code signed in lets nothing in (`letsIn`), so it says which browser let it in.
       const made = query(r, `select * from session where passkey is null`);
@@ -365,6 +396,8 @@ export const scenarios: Scenario<World>[] = [
       unlock: (w) => ask(w, { ask: "encrypt_for_passkeys", who: "alice", passkey: "new", keys: { "credential-new": { prf_key: "k", key: "sealed" } } }),
       remove: (w) => ask(w, { ask: "remove_passkey", who: "alice", passkey: "new" }),
     },
+    crashes: 1,
+    loses: 1,
     always: (r) => (query(r, "select * from passkey").length ? null : "Alice was left with no passkey"),
   },
   {
@@ -380,11 +413,14 @@ export const scenarios: Scenario<World>[] = [
       remove: (w) => ask(w, { ask: "remove_passkey", who: "alice", passkey: "two" }),
       devices: (w) => ask(w, { ask: "devices", who: "alice" }),
     },
+    crashes: 1,
+    loses: 1,
     always: (r) => {
       const listed = r.results.devices?.passkeys?.map((p: { id: string }) => p.id) ?? [];
       const removed = r.trace.indexOf("remove delete passkey");
       const read = r.trace.indexOf("devices select passkey");
-      if (!listed.includes("one")) return `Sign In & Security listed ${JSON.stringify(r.results.devices)}`;
+      // A listing that stopped, or wasn't answered, shows nothing.
+      if (!listed.includes("one") && !unsure(r, "devices")) return `Sign In & Security listed ${JSON.stringify(r.results.devices)}`;
       return removed >= 0 && removed < read && listed.includes("two") ? "a passkey was listed after it was removed" : null;
     },
   },
@@ -399,6 +435,8 @@ export const scenarios: Scenario<World>[] = [
       whose: (w) => ask(w, { ask: "whose", device: "d-alice" }),
     },
     after: async (w, results) => void (results.browser = await poll(w)),
+    crashes: 1,
+    loses: 1,
     always: (r) => {
       const whose = r.results.whose;
       if (whose?.who !== undefined && whose.who !== "users/alice") return `the phone was said to be ${JSON.stringify(whose)}`;
@@ -431,12 +469,17 @@ export const scenarios: Scenario<World>[] = [
       await scheduled();
       results.again = JSON.parse(w.own.get("accounts.json")!.data);
     },
+    crashes: 1,
+    loses: 1,
+    // Every order, with a stop and a lost call, is many minutes; two switches, two.
+    switches: 1,
     always: (r) => {
       const { cron, again } = r.results;
-      if (cron.threw) return `the ten minutes' jobs failed: ${cron.threw}`;
+      if (cron?.threw && !unsure(r, "cron")) return `the ten minutes' jobs failed: ${cron.threw}`;
       const ids = (rows: { id: string }[]) => rows.map((row) => row.id).sort().join(", ");
+      // Jobs that stopped, or weren't answered by D1, kept what they kept, and the next run keeps the rest.
       for (const [table, held] of [["user", ["u-alice", "u-mallory"]], ["device", ["d-alice", "d-mallory"]]] as const)
-        if (held.some((id) => !cron[table].some((row: { id: string }) => row.id === id))) return `the bucket's copy lost one of ${held.join(", ")}: it has ${ids(cron[table])}`;
+        if (!unsure(r, "cron") && held.some((id) => !cron[table].some((row: { id: string }) => row.id === id))) return `the bucket's copy lost one of ${held.join(", ")}: it has ${ids(cron[table])}`;
       if (ids(again.device) !== ids(query(r, "select id from device"))) return `the jobs run again kept devices ${ids(again.device)}`;
       return null;
     },
@@ -450,9 +493,11 @@ export const scenarios: Scenario<World>[] = [
       cron: () => scheduled(),
       whose: (w) => ask(w, { ask: "whose", device: "d-alice" }),
     },
+    crashes: 1,
+    loses: 1,
     always: (r) => {
-      if (r.results.cron?.threw) return `the ten minutes' jobs failed: ${r.results.cron.threw}`;
-      return r.results.whose?.who === "users/alice" ? null : `Alice's phone was said to be ${JSON.stringify(r.results.whose)}`;
+      if (r.results.cron?.threw && !unsure(r, "cron")) return `the ten minutes' jobs failed: ${r.results.cron.threw}`;
+      return r.results.whose?.who === "users/alice" || unsure(r, "whose") ? null : `Alice's phone was said to be ${JSON.stringify(r.results.whose)}`;
     },
   },
 ];

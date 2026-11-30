@@ -73,14 +73,16 @@ parts = fn ->
       do: "#{there} of #{map_size(blobs)} blobs at #{prefix}"
 end
 
+requests = %{
+  purge: fn _ -> SoftDelete.call("purge", %{"item" => "i1"}, soft_delete) end,
+  backup: fn _ -> Backups.Run.back_up(backups, disk) end
+}
+
 Explore.main([
   %{
     name: "a backup is made while alice's deleted note is purged, then restored",
     world: world,
-    requests: %{
-      purge: fn _ -> SoftDelete.call("purge", %{"item" => "i1"}, soft_delete) end,
-      backup: fn _ -> Backups.Run.back_up(backups, disk) end
-    },
+    requests: requests,
     # Every order is millions: a backup reading the item before its erase and after needs two switches.
     switches: 3,
     always: fn run ->
@@ -90,6 +92,24 @@ Explore.main([
         not match?({:ok, _}, run.results.purge) -> "the purge failed: #{inspect(run.results.purge)}"
         not match?({:ok, _}, run.results.backup) -> "the backup failed: #{inspect(run.results.backup)}"
         (part = parts.()) != [] -> "the restore brought back part of it: #{Enum.join(part, ", ")} (#{inspect(restored.restored)})"
+        true -> nil
+      end
+    end
+  },
+  %{
+    # A backup alone, with its server stopping at any step and the bucket losing a call: with the purge at once too,
+    # every order is more than an hour's. One that stopped, or raised as the bucket didn't answer, made no backup.
+    name: "a backup stops partway or loses a call, then restored",
+    world: world,
+    requests: Map.take(requests, [:backup]),
+    crashes: 1,
+    loses: 1,
+    always: fn run ->
+      if match?({:ok, %{}}, run.results.backup), do: Backups.Run.restore(backups, disk, nil, "users/alice/")
+
+      cond do
+        run.results.backup != :cut and not match?({_, _}, run.results.backup) -> "the backup ended #{inspect(run.results.backup)}"
+        (part = parts.()) != [] -> "the restore brought back part of it: #{Enum.join(part, ", ")}"
         true -> nil
       end
     end

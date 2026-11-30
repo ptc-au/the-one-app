@@ -51,6 +51,7 @@ Explore.main([
     name: "two servers run notify at once, and Bob's phone waits, and the internet loses one request",
     world: world,
     requests: %{s1: notify, s2: notify},
+    crashes: 1,
     loses: 1,
     always: fn run ->
       told = with [{_, n}] <- :ets.lookup(:sent, "users/alice"), do: n, else: (_ -> 0)

@@ -72,6 +72,8 @@ Explore.main([
     name: "two agents claim and complete one task as a clock passes the first's lease",
     world: world,
     requests: %{a: agent.("a"), b: agent.("b"), clock: clock},
+    crashes: 1,
+    loses: 1,
     always: fn run ->
       completed = for {who, %{state: "completed"}} <- run.results, do: who
       [%{"claim_epoch" => epoch}] = rows.("select claim_epoch from tasks", [])
