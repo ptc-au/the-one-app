@@ -7,9 +7,12 @@ defmodule OneCore.Servers.Aside do
   another (`OneCore.Server.aside/1`); and it runs no services, scheduled jobs or looks for apps' updates (`unless/1`).
   It still hears and takes its update, which is all it does.
 
-  One that has prepared the build, as every server has before the first of them restarts on it in an update, takes
-  it in its turn, within moments, and doesn't step aside. One that stepped aside stays aside until it's on the
-  network's build, which it starts again for, or no ready server is newer.
+  One whose update is under way, downloading and checking the build or checked it, takes it in its turn and doesn't
+  step aside (`aside?/3`). An update has every awake server prepare, but restarts the first that's checked without
+  waiting for the rest, and a newer build has them all prepare again: ptc-network-server, still downloading as the
+  Surface restarted on the build, stepped aside and took no calls for 45 s, holding every database's lease while the
+  Surface started, so nothing answered for the network's apps (30 Nov, 06:13). One that stepped aside stays aside
+  until it's on the network's build, which it starts again for, or no ready server is newer.
 
   It looks as it starts, before its services and jobs do, and every `@every` after: a laptop that slept through
   releases is behind once it wakes, without starting again.
@@ -52,10 +55,15 @@ defmodule OneCore.Servers.Aside do
     {:noreply, state}
   end
 
+  @doc """
+  Whether a server steps aside, or stays aside where it `was`: it's `behind` its network, and was aside already, or
+  has no update under way, as its `server_update_status` (`OneCore.Release`) says.
+  """
+  def aside?(behind, was, update_status), do: behind and (was or update_status not in ~w(downloading checked verifying))
+
   defp look(started) do
     was = Server.aside?()
-    prepared = Release.status()["server_update_status"] in ["checked", "verifying"]
-    aside = Servers.behind?() and (was or not prepared)
+    aside = aside?(Servers.behind?(), was, Release.status()["server_update_status"])
     # Said each time, as the endpoint it's said to may have opened since.
     Server.aside(aside)
 

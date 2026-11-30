@@ -7,9 +7,14 @@
 # - it says `prepare` only as it's told to, only where it isn't on that pair and hasn't checked it, or one as new or
 #   newer in its build and its `one`, never while it's downloading or verifying, and once until it begins;
 # - told to prepare a pair it isn't on, with nothing under way, it says `prepare`, so it says it began at once.
+#
+# And `OneCore.Servers.Aside.aside?/3`, for every way it can be behind or not, aside already or not, and its update
+# status: one whose update is under way answers until it takes it in its turn, as the update relies on servers that
+# answer meanwhile; one behind with none under way steps aside; one that isn't behind doesn't.
 root = Path.expand("../../..", __DIR__)
 Code.compiler_options(ignore_module_conflict: true)
-for file <- ~w(core/server/lib/one_core/builds.ex core/server/lib/one_core/release.ex), do: Code.require_file(file, root)
+for file <- ~w(core/server/lib/one_core/builds.ex core/server/lib/one_core/release.ex core/server/lib/one_core/servers/aside.ex),
+    do: Code.require_file(file, root)
 
 alias OneCore.Release
 
@@ -61,7 +66,21 @@ broken =
 
 IO.puts("#{length(cases)} ways a server can be told and be")
 
-case Enum.uniq_by(broken, &elem(&1, 0)) do
+asides =
+  for behind <- [true, false], was <- [true, false], at <- statuses,
+      aside = OneCore.Servers.Aside.aside?(behind, was, at),
+      broke =
+        (cond do
+           not behind and aside -> "steps aside while it isn't behind"
+           behind and not was and at != "up_to_date" and aside -> "steps aside while its update is under way (#{at}), which it takes in its turn"
+           behind and at == "up_to_date" and not aside -> "stays on an older build with no update under way, answering"
+           behind and was and not aside -> "comes back while it's still behind"
+           true -> nil
+         end),
+      broke != nil,
+      do: {broke, {behind, was, at}, aside}
+
+case Enum.uniq_by(broken ++ asides, &elem(&1, 0)) do
   [] ->
     IO.puts("ok     every one keeps what the network's update relies on")
 
