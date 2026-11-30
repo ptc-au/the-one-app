@@ -4,10 +4,10 @@
 //! thread (`super`) does what it says, and `checks/voice_devices.rs` runs it against Windows in every order Windows'
 //! promises allow (`checks/promises.rs`).
 //!
-//! The list is Chrome's on Windows, word for word (`media::AudioDeviceDescription`, `AudioManagerWin`): "Default - "
-//! and the device Windows gives most apps, "Communications - " and the device it gives calls, then each device. With
-//! nothing picked, a call uses Communications, the role Microsoft's docs give calls. Another system has only its
-//! default, which it follows itself.
+//! The list is each device once, by the name its system gives it, as Zoom's is. A page that wants what the system
+//! gives picks nothing (""): on Windows a call then uses the Communications device, the role Microsoft's docs give
+//! calls; another system has only its default, which it follows itself. A page may also pick a role by its id
+//! (`DEFAULT`, `COMMUNICATIONS`), as it may have from an older list.
 
 use serde_json::{Value, json};
 
@@ -20,7 +20,7 @@ pub enum Way {
 
 pub const WAYS: [Way; 2] = [Way::Input, Way::Output];
 
-/// The ids a page picks a role by, Chrome's (`kDefaultDeviceId`, `kCommunicationsDeviceId`). Elsewhere than Windows,
+/// The ids a page picks a role by, Chrome's (`kDefaultDeviceId`, `kCommunicationsDeviceId`); they aren't listed. Elsewhere than Windows,
 /// `DEFAULT` is also what's opened for the system's default, which the system follows itself.
 pub const DEFAULT: &str = "default";
 pub const COMMUNICATIONS: &str = "communications";
@@ -243,8 +243,8 @@ impl Devices {
     fn told(&self) -> Told {
         let using = |side: &Side| Using { id: side.open.clone(), error: side.error.clone() };
         Told {
-            inputs: self.input.system.listed(),
-            outputs: self.output.system.listed(),
+            inputs: self.input.system.devices.clone(),
+            outputs: self.output.system.devices.clone(),
             input: using(&self.input),
             output: using(&self.output),
         }
@@ -263,22 +263,5 @@ impl Side {
             id => system.devices.iter().find(|device| device.id == id).or(calls),
         };
         device.map(|device| device.id.as_str())
-    }
-}
-
-impl System {
-    /// Its list as Chrome's: each role's first, by its name and its device's, then each device.
-    pub fn listed(&self) -> Vec<Device> {
-        let role = |id: &str, name: &str, device: &Option<Device>| {
-            device.as_ref().map(|device| Device {
-                id: id.into(),
-                label: if device.label.is_empty() { name.into() } else { format!("{name} - {}", device.label) },
-            })
-        };
-        role(DEFAULT, "Default", &self.default)
-            .into_iter()
-            .chain(role(COMMUNICATIONS, "Communications", &self.communications))
-            .chain(self.devices.iter().cloned())
-            .collect()
     }
 }

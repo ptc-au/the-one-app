@@ -100,7 +100,10 @@ const applyOutput = (/** @type {any} */ one, /** @type {HTMLAudioElement} */ el)
   el.setSinkId(one.output || "").catch((/** @type {unknown} */ err) => logVoice("set_sink_id", one, err))
 }
 
-/** Enumerates audio inputs and outputs and tells the page (`onDevices`). */
+/** What Chrome on Windows adds after a device's name, " (045e:0810)" or " (Bluetooth)", which the system's own name for it lacks. */
+const chromeSuffix = / \((?:[0-9a-f]{4}:[0-9a-f]{4}|Bluetooth)\)$/
+
+/** Enumerates audio inputs and outputs, each once and by its own name, and tells the page (`onDevices`). */
 const listDevices = async (/** @type {any} */ one, /** @type {(event: Record<string, unknown>) => void} */ tell) => {
   if (!navigator.mediaDevices?.enumerateDevices) return
   try {
@@ -116,8 +119,9 @@ const listDevices = async (/** @type {any} */ one, /** @type {(event: Record<str
       const key = `${d.kind}:${d.deviceId}`
       if (seen.has(key)) continue
       seen.add(key)
-      if (d.kind === "audioinput") inputs.push({ id: d.deviceId, label: d.label || `Microphone ${inputs.length + 1}` })
-      else if (d.kind === "audiooutput") outputs.push({ id: d.deviceId, label: d.label || `Speaker ${outputs.length + 1}` })
+      const label = d.label.replace(chromeSuffix, "")
+      if (d.kind === "audioinput") inputs.push({ id: d.deviceId, label: label || `Microphone ${inputs.length + 1}` })
+      else if (d.kind === "audiooutput") outputs.push({ id: d.deviceId, label: label || `Speaker ${outputs.length + 1}` })
     }
     tell({ name: "devices", inputs, outputs })
   } catch (err) {

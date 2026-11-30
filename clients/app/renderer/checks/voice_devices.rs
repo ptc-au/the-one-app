@@ -363,19 +363,8 @@ impl<C: Choice> Model for Check<C> {
 
     fn properties(&self) -> Vec<Property<Self>> {
         vec![
-            Property::always("the list always matches what's present", |_, w: &World<C>| {
-                if !w.quiet() {
-                    return true;
-                }
-                let told: Vec<&Device> = w.voice.told().inputs.iter().filter(|d| d.id != DEFAULT && d.id != COMMUNICATIONS).collect();
-                told == w.windows.system().devices.iter().collect::<Vec<_>>()
-            }),
-            Property::always("each role's entry names Windows' device in it", |_, w: &World<C>| {
-                if !w.quiet() {
-                    return true;
-                }
-                let roles = |list: &[Device]| list.iter().filter(|d| d.id == DEFAULT || d.id == COMMUNICATIONS).cloned().collect::<Vec<_>>();
-                roles(&w.voice.told().inputs) == roles(&w.windows.system().listed())
+            Property::always("the list is each device present, once, by its name", |_, w: &World<C>| {
+                !w.quiet() || w.voice.told().inputs == w.windows.system().devices
             }),
             Property::always("the picked device is used whenever present", |_, w: &World<C>| {
                 let Some(i) = IDS.iter().position(|id| *id == w.voice.picked()) else { return true };
@@ -428,7 +417,7 @@ fn main_before_30_nov() {
             }
         }
     }
-    assert_eq!(broken, 7, "main breaks every rule");
+    assert_eq!(broken, 6, "main breaks every rule");
 }
 
 #[path = "../../../../tooling/explore/pure.rs"]
