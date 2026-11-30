@@ -65,7 +65,7 @@ defmodule OneCore.Mcp do
 
   alias OneCore.Call.State
   alias OneCore.Mcp.Principal
-  alias OneCore.Apps.{Calls, Icons, Store, Version, Webhooks}
+  alias OneCore.Apps.{Calls, Icons, LoadedVersion, Store, Version, Webhooks}
 
   # The rules every agent is told first, here and in the network's `/llms.txt` (`core/edge/mcp/mcp.ts`).
   @external_resource Path.expand("../../priv/rules.md", __DIR__)
@@ -632,9 +632,60 @@ defmodule OneCore.Mcp do
           do: %{uri: uri, name: name, description: description, mimeType: "text/markdown"}
 
     # Each copy of an app whoever asks reaches (`OneCore.Apps.copies/1`), a group's too: its tools' pages are under
-    # its own version.
-    running = Enum.uniq(for {app, copies} <- Enum.sort(Apps.copies(who)), {_owner, version} <- copies, do: {app, version})
+    # its own version. Each is held loaded while it's listed, as the version of it running now (`OneCore.Apps.hold/1`):
+    # one an update replaced after `copies` found it is unloaded, with what it kept of its files (`Version.hashes/1`).
+    reached = Enum.uniq(for {app, copies} <- Enum.sort(Apps.copies(who)), {_owner, version} <- copies, do: {app, version.artifact})
+    running = for {app, artifact} <- reached, {:ok, version} <- [Apps.hold(artifact)], do: {app, version}
 
+    try do
+      {:ok, %{resources: skills ++ pages(running)}}
+    after
+      LoadedVersion.release(Enum.map(running, &elem(&1, 1)))
+    end
+  end
+
+  defp resources("resources/read", %{"uri" => "skill://" <> _ = uri}, who) do
+    case Skills.text(who, uri) do
+      {:ok, text} -> {:ok, %{contents: [%{uri: uri, mimeType: "text/markdown", text: text}]}}
+      :absent -> {:error, -32602, "There's no skill at #{uri}. skills/list says what there is."}
+    end
+  end
+
+  defp resources("resources/read", %{"uri" => "ui://ui/" <> _ = uri}, _who) do
+    library = Entrypoint.library()
+
+    with ["ui:", "", "ui", code, path] when code == library.code <- String.split(uri, "/", parts: 5),
+         true <- Version.client?(path),
+         %{^path => data} <- library.files do
+      {:ok, %{contents: [Map.merge(%{uri: uri, mimeType: Version.kind(path)}, content(data))]}}
+    else
+      _ -> {:error, -32002, "There's nothing at #{uri}"}
+    end
+  end
+
+  defp resources("resources/read", %{"uri" => "ui://icons/" <> _ = uri}, _who) do
+    case Icons.read(uri) do
+      {:ok, kind, data} -> {:ok, %{contents: [Map.merge(%{uri: uri, mimeType: kind}, content(data))]}}
+      :absent -> {:error, -32002, "There's nothing at #{uri}"}
+    end
+  end
+
+  defp resources("resources/read", %{"uri" => uri}, who) do
+    with ["ui:", "", app, code, path] <- String.split(uri, "/", parts: 5),
+         true <- Version.client?(path),
+         {_owner, version} <- Enum.find(Apps.copies(who)[app] || [], &(elem(&1, 1).code == code)),
+         {:ok, data} <- Store.file(version.artifact, code, path) do
+      data = if Path.extname(path) == ".html", do: mapped(data, path, [app | Map.keys(version.requires)]), else: data
+      {:ok, %{contents: [Map.merge(%{uri: uri, mimeType: Version.kind(path)}, content(data))]}}
+    else
+      _ -> {:error, -32002, "There's nothing at #{uri}"}
+    end
+  end
+
+  defp resources(method, _params, _who), do: {:error, -32601, "This server has no method #{method}"}
+
+  # The pages of the versions `running`, each `{app, version}`, and the UI library's.
+  defp pages(running) do
     # A tool's page is listed as an entrypoint's is, under its app's name, with the runtime version it says, but
     # with no icon: it isn't an app on a device's list of them (`clients/app/src/shortcuts.rs`).
     uis =
@@ -691,48 +742,8 @@ defmodule OneCore.Mcp do
         end
       end
 
-    {:ok, %{resources: skills ++ library ++ resources}}
+    library ++ resources
   end
-
-  defp resources("resources/read", %{"uri" => "skill://" <> _ = uri}, who) do
-    case Skills.text(who, uri) do
-      {:ok, text} -> {:ok, %{contents: [%{uri: uri, mimeType: "text/markdown", text: text}]}}
-      :absent -> {:error, -32602, "There's no skill at #{uri}. skills/list says what there is."}
-    end
-  end
-
-  defp resources("resources/read", %{"uri" => "ui://ui/" <> _ = uri}, _who) do
-    library = Entrypoint.library()
-
-    with ["ui:", "", "ui", code, path] when code == library.code <- String.split(uri, "/", parts: 5),
-         true <- Version.client?(path),
-         %{^path => data} <- library.files do
-      {:ok, %{contents: [Map.merge(%{uri: uri, mimeType: Version.kind(path)}, content(data))]}}
-    else
-      _ -> {:error, -32002, "There's nothing at #{uri}"}
-    end
-  end
-
-  defp resources("resources/read", %{"uri" => "ui://icons/" <> _ = uri}, _who) do
-    case Icons.read(uri) do
-      {:ok, kind, data} -> {:ok, %{contents: [Map.merge(%{uri: uri, mimeType: kind}, content(data))]}}
-      :absent -> {:error, -32002, "There's nothing at #{uri}"}
-    end
-  end
-
-  defp resources("resources/read", %{"uri" => uri}, who) do
-    with ["ui:", "", app, code, path] <- String.split(uri, "/", parts: 5),
-         true <- Version.client?(path),
-         {_owner, version} <- Enum.find(Apps.copies(who)[app] || [], &(elem(&1, 1).code == code)),
-         {:ok, data} <- Store.file(version.artifact, code, path) do
-      data = if Path.extname(path) == ".html", do: mapped(data, path, [app | Map.keys(version.requires)]), else: data
-      {:ok, %{contents: [Map.merge(%{uri: uri, mimeType: Version.kind(path)}, content(data))]}}
-    else
-      _ -> {:error, -32002, "There's nothing at #{uri}"}
-    end
-  end
-
-  defp resources(method, _params, _who), do: {:error, -32601, "This server has no method #{method}"}
 
   # A page, with the import map its modules are resolved by in its head, before anything loads: what every app shares
   # by name, the UI library's one copy, which an app's build already imports by where it's served (`core/ui/app.js`),
