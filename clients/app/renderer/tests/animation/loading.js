@@ -30,7 +30,7 @@ import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { messages } from "../../../../../core/ui/src/words.ts"
 import { only, out } from "./options.js"
-import { pressed as tap } from "./gesture.js"
+import { pressed as tap, selector } from "./gesture.js"
 import { build, pageFolder } from "./pages.js"
 import { run as play, scenesOf } from "./headless.js"
 
@@ -73,7 +73,8 @@ const SPINNER_DELAY_MS = 500
 /// needn't) loses no word, and isn't a problem to show.
 const SILENT = "a failed answer showed no problem"
 /// The rule a failure that only a toast says breaks: a toast goes in seconds and isn't where the person acted (DESIGN.md: a
-/// problem shows on the thing itself). A page that means it says why, in a comment, and its scene says so (`toasts`).
+/// problem shows on the thing itself). Unless what they pressed is gone by then (a Continue that went on to the next
+/// step before what it saved came back): there is nothing left to show it on.
 const TOAST = "a failure only a toast shows"
 /// A tool's failure as a server says it.
 const FAILING = "isn't answering right now"
@@ -309,8 +310,11 @@ function judge(read, run, scene) {
     // A toast is a listitem of the Notifications region (`toast.tsx`), drawn over the window for a few seconds.
     const toasted = read.some((frame) => [...frame.nodes.values()].some((node) => node.role === "listitem" && node.name?.includes(FAILING)))
     // A failure said in words on what the person acted on (a field's problem) is shown where they acted.
-    const said = all.some((node) => node.name?.includes(FAILING) && node.role !== "listitem")
-    if (!all.some((node) => node.role === "alert") && !said) broken.push(toasted ? [TOAST, `${run.failing} failed and only a toast says so`] : [SILENT, `${run.failing} failed and nothing says so`])
+    const toasts = all.filter((node) => node.role === "listitem" && node.name?.includes(FAILING))
+    const said = all.some((node) => node.name?.includes(FAILING) && node.role !== "listitem" && !toasts.some((one) => inside(node, one)))
+    const target = scene.tapped?.target
+    const gone = target && (target.name !== undefined || target.role !== undefined) && !all.some((node) => (target.name === undefined || node.name === target.name) && (target.role === undefined || node.role === target.role))
+    if (!all.some((node) => node.role === "alert") && !said && !(toasted && gone)) broken.push(toasted ? [TOAST, `${run.failing} failed and only a toast says so`] : [SILENT, `${run.failing} failed and nothing says so`])
     else if (problem && actions.length !== 1) broken.push(["a problem without the one action that fixes it", `${actions.length} actions: ${actions.map(named).join(", ")}`])
   }
   return { broken, score, shift: first && { planned: first.planned }, words: wordsOf(all), ever: wordsOf(read.flatMap((frame) => [...frame.nodes.values()])) }
@@ -458,7 +462,7 @@ export async function loadings(targets) {
         const key = JSON.stringify(loads)
         if (tapped.has(key)) continue
         const earlier = scene.taps.slice(0, -1)
-        tapped.set(key, { ...scene, name: `${scene.name}, after its taps`, taps: [], alike: [scene.name], tapped: { before: [{ op: "clock", seek: 1000 }, ...earlier.flatMap((one) => [tap(one), { op: "clock", step: 1000 }])], ops: [tap(scene.taps.at(-1))], at: 1400 + 1000 * earlier.length } })
+        tapped.set(key, { ...scene, name: `${scene.name}, after its taps`, taps: [], alike: [scene.name], tapped: { before: [{ op: "clock", seek: 1000 }, ...earlier.flatMap((one) => [tap(one), { op: "clock", step: 1000 }])], ops: [tap(scene.taps.at(-1))], target: selector(scene.taps.at(-1)), at: 1400 + 1000 * earlier.length } })
       }
       return Promise.all(
         [...alike.values(), ...tapped.values()].map(async (scene) => {
