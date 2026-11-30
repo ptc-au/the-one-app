@@ -114,6 +114,10 @@ async function offered(offer: string | null, peers: { session_id: string }[]) {
   await tool("virtual-office_voice_renegotiate", { session_id: session, sdp, heard }).catch(() => {})
 }
 
+// Present, as the page is (it sends a heartbeat every 20 s): someone who looks away has a knock taken back (Virtual Office 45).
+await tool("virtual-office_heartbeat")
+const heartbeat = setInterval(() => void tool("virtual-office_heartbeat").catch(() => {}), 10_000)
+
 // A room with someone in it is knocked on; HOST (a user of the network, such as the one on Windows) lets this listener in.
 try {
   await tool("virtual-office_enter", { room_id: room })
@@ -161,3 +165,4 @@ if (process.env.DEBUG) console.error(await page.evaluate(() => (window as any).l
 console.log(JSON.stringify({ heard: tones.length ? "tone" : "silent", tones: tones.filter((t) => t.to - t.from >= 0.3), samples: heard.length }))
 await tool("virtual-office_voice_leave", { session_id: session }).catch(() => {})
 await browser.close()
+clearInterval(heartbeat)

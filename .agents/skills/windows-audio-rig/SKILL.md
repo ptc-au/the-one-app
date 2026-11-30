@@ -48,29 +48,34 @@ there (`Bus 'hda3.0' does not support hotplugging`). `usb-audio` is real: it app
 The VM's app is today's released build (`app/` in the rig folder: the one `https://github.com/ptc-au/the-one-app/releases/
 download/builds/windows-x86_64.json` names), `C:\rig\one.exe` with `ONE_HOME=C:\rig\home`, on the local network at
 `http://localhost:38495` (the VM's own loopback forwards to the host: `netsh interface portproxy`; the network's servers
-tell it to use that address). `alice` stands in Virtual Office's Meeting Room (room 1) with the VM's client:
-
-    rig ssh '$env:ONE_HOME="C:\rig\home"; & C:\rig\one.exe virtual-office enter --room_id 1'
-
-The call's audio is on the device that last entered, so enter from the VM. The other user listens with `listen.ts`, which
+tell it to use that address). `alice` stands in Virtual Office's Meeting Room (room 1) by pressing its tile in the VM's window,
+as a person does (`ONE_AS=alice one inspector tap --role button --name "Meeting Room"`, the window found by `inspector windows`).
+The call's audio is on the window that moved in, so moving in from the VM's CLI (`virtual-office enter`) starts no call. The
+other user listens with `listen.ts`, which
 joins the room's voice as Virtual Office's page does, in headless Chromium, and reports the tones it hears:
 
     ONE=$PWD/target/debug/one HOST=alice bun tooling/windows-audio-rig/listen.ts ~/vm-windows-audio-rig/net bob 1 20
     JOINED
     {"heard":"tone","tones":[{"freq":879,"from":1796005528.93,"to":1796005534.13}],"samples":200}
 
-`cases a b c d e` (2 minutes each; `ONE=` as above) does this for each case, and says what was heard, in seconds from the change, which
-is when `rig ssh` was run, so a second or two before Windows has changed. Its cases are in its header: a Default Device only, b a
-headset only as Default Communication Device, e the reverse, c the default changed mid-call, d the headset unplugged and plugged in.
-It clicks the call's mic menu by pixel (the app's window must be in front, at the corner it opens in: a console window of the
-`rigapp` task can cover it, which `rig shot` shows). Live calls need Cloudflare Realtime: the
+`cases` (`ONE=` as above; 2 minutes a case, a to j) does this for each case, and says what was heard, in seconds from the
+start of the changes (0). Its header lists the cases: the Default Device and the Default Communication Device (a, b, e), changed
+mid-call (c), a headset unplugged and plugged (d), a mic picked in the menu and disabled, enabled, kept across leaving the
+room, and kept as Windows' roles move (f, g, h), a speaker picked mid-call (i, which plays bob's 523 Hz and says which of the
+VM's two speakers got it: each is its own PulseAudio sink, `spk1` and `spk2`, read with `parec -d spk1.monitor`), and the
+menu's text (j). The menu is driven by `one inspector` as alice on the VM's Virtual Office window, by name. Two things
+Virtual Office 45 needs: alice's window takes the mic only when it moves into the room itself (a press on the room's tile;
+`virtual-office enter` from the VM's CLI is another window and starts no call), and bob must be present (`listen.ts` sends a
+heartbeat) or the knock he makes is taken back. A host at load above 50 starves the VM's software GPU: the app can lose its
+windows ("the GPU hung" in `C:\rig\app.out`; `schtasks /run /tn rigapp` after `Stop-Process -Name one` starts it again).
+Live calls need Cloudflare Realtime: the
 local network's Vault has a TURN key and an SFU app made for this (named `windows-audio-rig test`, safe to delete in
 Cloudflare's dashboard), and `webrtc` is installed and allowed them. A network started again needs them again.
 
 ## Starting it all
 
     tooling/network start ~/vm-windows-audio-rig/net        # then deploy Virtual Office (the PTC repo's app) and the Vault items
-    rig reset ready && rig start && tooling/windows-audio-rig/cases a b c d e
+    rig reset ready && rig start && tooling/windows-audio-rig/cases
 
 A network that was started has the Vault items in `net/client`'s Vault (`vault list` as the network) and `virtual-office`
 deployed (`ONE_SUBJECT=network one deploy --name virtual-office --files-from apps/virtual-office` from a clean checkout of

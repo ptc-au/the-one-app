@@ -32,7 +32,7 @@ running() { [ -f "$RIG/qemu.pid" ] && kill -0 "$(cat "$RIG/qemu.pid")" 2>/dev/nu
 
 audio() {
   # PulseAudio null sinks stand for the host's sound: tone files are played into mic1, mic2 or mic3 (the one plugged in while it runs) and the VM's
-  # microphones listen to their monitors; what the VM plays goes to `speakers`.
+  # microphones listen to their monitors; what each controller plays goes to its own sink, `spk1` and `spk2` (`parec -d spk1.monitor`), and what the USB speaker plays to `speakers`.
   pulseaudio --check 2>/dev/null && return
   mkdir -p "$RIG/pulse"
   pulseaudio -n --daemonize=yes --exit-idle-time=-1 --disable-shm=yes --log-target="file:$RIG/pulse/log" \
@@ -40,7 +40,9 @@ audio() {
     -L "module-null-sink sink_name=mic1 sink_properties=device.description=Mic1" \
     -L "module-null-sink sink_name=mic2 sink_properties=device.description=Mic2" \
     -L "module-null-sink sink_name=mic3 sink_properties=device.description=Mic3" \
-    -L "module-null-sink sink_name=speakers sink_properties=device.description=Speakers"
+    -L "module-null-sink sink_name=speakers sink_properties=device.description=Speakers" \
+    -L "module-null-sink sink_name=spk1 sink_properties=device.description=Spk1" \
+    -L "module-null-sink sink_name=spk2 sink_properties=device.description=Spk2"
 }
 
 tpm() {
@@ -69,8 +71,8 @@ boot() {
     -device ich9-ahci,id=ahci "${discs[@]}" \
     -nic "user,model=e1000e,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22" \
     -device VGA -device qemu-xhci -device usb-kbd -device usb-tablet \
-    -audiodev "pa,id=mic1,server=unix:$RIG/pulse/sock,in.name=mic1.monitor,out.name=speakers" \
-    -audiodev "pa,id=mic2,server=unix:$RIG/pulse/sock,in.name=mic2.monitor,out.name=speakers" \
+    -audiodev "pa,id=mic1,server=unix:$RIG/pulse/sock,in.name=mic1.monitor,out.name=spk1" \
+    -audiodev "pa,id=mic2,server=unix:$RIG/pulse/sock,in.name=mic2.monitor,out.name=spk2" \
     -audiodev "pa,id=mic3,server=unix:$RIG/pulse/sock,in.name=mic3.monitor,out.name=speakers" \
     -device intel-hda,id=hda1,addr=0x6 -device hda-micro,bus=hda1.0,audiodev=mic1 \
     -device intel-hda,id=hda2,addr=0x7 -device hda-micro,bus=hda2.0,audiodev=mic2 \
