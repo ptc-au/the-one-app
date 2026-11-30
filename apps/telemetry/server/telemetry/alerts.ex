@@ -137,7 +137,11 @@ defmodule Telemetry.Alerts do
     )
     """,
     "delete from builds where key not like 'server|%' and key not like '%|app'",
-    "delete from alerts where kind = 'behind' and key not like 'server|%' and key not like '%|app'"
+    "delete from alerts where kind = 'behind' and key not like 'server|%' and key not like '%|app'",
+    # What AI used is added up again by a first look, from what's kept, which names what it read: the look before it
+    # remembered 10 minutes of what it read, of the 2 hours it reads now, and counted some exports twice.
+    "delete from spending",
+    "delete from looked"
   ]
 
   @kinds %{
