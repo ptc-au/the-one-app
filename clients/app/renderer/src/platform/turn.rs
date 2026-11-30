@@ -165,7 +165,12 @@ impl Windows {
             self.display.wrong(format!("the GPU hung drawing {}", window.title));
             (window.on_event)(Event::Hung(frame));
         }
-        if self.context.lost() {
+        // The web's new device comes with a promise, a turn or more after the loss was seen.
+        #[cfg(target_arch = "wasm32")]
+        let recovering = web::recovering();
+        #[cfg(not(target_arch = "wasm32"))]
+        let recovering = false;
+        if self.context.lost() || recovering {
             if let Some(why) = self.context.loss()
                 && let Some(window) = self.windows.values_mut().next()
             {

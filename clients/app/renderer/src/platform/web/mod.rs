@@ -84,13 +84,22 @@ struct Host {
 /// The one window a frame has: its page's.
 const WINDOW: WindowId = 1;
 
+thread_local! {
+    /// Whether a new GPU device has been asked of the browser (`recover`) and not yet taken.
+    static ASKING: Cell<bool> = const { Cell::new(false) };
+    /// The new device, once the browser has given it.
+    static CAME: RefCell<Option<anyhow::Result<crate::render::context::Context>>> = const { RefCell::new(None) };
+}
+
+/// Whether a new GPU device is on its way or has come and isn't taken yet (`recover`): the loop turns until it is, as the
+/// loss was told once (`Context::loss`) and the old device's `lost` says nothing from then on.
+pub fn recovering() -> bool {
+    ASKING.get() || CAME.with_borrow(Option::is_some)
+}
+
 /// A new GPU device, where the one drawn with was lost (`Windows::recover`): → it, once the browser has given it, having
 /// been asked for the first time this is asked.
 pub fn recover() -> Option<anyhow::Result<crate::render::context::Context>> {
-    thread_local! {
-        static ASKING: Cell<bool> = const { Cell::new(false) };
-        static CAME: RefCell<Option<anyhow::Result<crate::render::context::Context>>> = const { RefCell::new(None) };
-    }
     if let Some(made) = CAME.take() {
         return Some(made);
     }
