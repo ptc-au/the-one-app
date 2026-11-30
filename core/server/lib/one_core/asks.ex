@@ -3,10 +3,12 @@ defmodule OneCore.Asks do
   What this server asks of others, in processes of their own under the `Task.Supervisor` of this name
   (`OneCore.Application`), and the one way to ask several at once: `each/3`.
 
-  A target that missed its deadline is given a short one (`@short`) for a while after (`@open`), as a circuit
-  breaker is open: a machine that's connected but too slow to answer, as the Surface was, cost every call that asked
-  every server its full wait, each time (1,304 times in 6 days). Once that while has passed it's given the full
-  deadline again, and keeps it once it answers in time.
+  A target that missed its deadline isn't asked for a while (`@first`), as a circuit breaker opens, and its part fails
+  at once. Then one ask is let through with a short deadline (`@short`), as a breaker half-opens: if it misses that
+  too, it isn't asked for twice as long as before, up to `@most`; once it answers, it has its full deadline again. A
+  machine that's connected but too slow to answer, as the Surface was, cost every call that asked every server its
+  full wait, each time (1,304 times in 6 days), and one that hung, as PTC's systems server did (30 Nov), still cost
+  every call a second, and one in each minute its full eight, ~100 times a minute on each server.
   """
   require Logger
 
@@ -15,21 +17,23 @@ defmodule OneCore.Asks do
   # one doesn't.
   @deadline 8_000
 
-  # How long a target that missed its deadline has to answer, in milliseconds, and for how long after it missed it: a
-  # server that's up answers in well under a second.
+  # How long a target that missed its deadline has to answer once it's asked again, in milliseconds, as a server that's
+  # up answers in well under a second; and how long it isn't asked after it missed, at first and at most, as a server
+  # restarting is back within a minute or two.
   @short 1_000
-  @open 60_000
+  @first 15_000
+  @most 120_000
 
   @doc "Makes the table of when each target last missed its deadline. Whatever calls this owns it."
   def table, do: :ets.new(__MODULE__, [:named_table, :public, write_concurrency: true])
 
   @doc """
   Asks each of `targets` (servers, devices, apps) at once, by calling `ask` with it, each under its own deadline of
-  `deadline` milliseconds, eight seconds unless given, or `@short` for one that missed its own lately, as
-  `Promise.allSettled` does, in this call's trace. Gives `{answers, failed}`: what each that answered gave, as
-  `{target, answer}` in the order of `targets`, and why each that didn't couldn't, by target: it raised or exited, or
-  didn't answer in time and was stopped. One that doesn't answer takes away only its own part, and none keeps the
-  caller past its deadline.
+  `deadline` milliseconds, eight seconds unless given, as `Promise.allSettled` does, in this call's trace, but one that
+  missed its deadline lately as `within/3` says. Gives `{answers, failed}`: what each that answered gave, as
+  `{target, answer}` in the order of `targets`, and why each that didn't couldn't, by target: it raised or exited,
+  didn't answer in time and was stopped, or wasn't asked as it missed lately. One that doesn't answer takes away only
+  its own part, and none keeps the caller past its deadline.
   """
   def each(targets, ask, deadline \\ @deadline) do
     {trace, call} = {OpenTelemetry.Ctx.get_current(), OneCore.Call.State.id()}
@@ -48,38 +52,67 @@ defmodule OneCore.Asks do
       end
     end
 
-    asking = for target <- targets, do: {target, within(target, deadline, began), Task.Supervisor.async_nolink(__MODULE__, fn -> asked.(target) end)}
+    asking =
+      for target <- targets do
+        missed = missed(target)
+
+        case within(missed, deadline, began) do
+          {:skip, _in} = skip -> {target, missed, skip, nil}
+          within -> {target, missed, within, Task.Supervisor.async_nolink(__MODULE__, fn -> asked.(target) end)}
+        end
+      end
 
     results =
-      for {target, within, task} <- asking do
-        left = max(began + within - System.monotonic_time(:millisecond), 0)
-        result = Task.yield(task, left) || Task.shutdown(task, :brutal_kill) || {:exit, :timeout}
-        missed(target, result, within == deadline, began)
+      for {target, missed, within, task} <- asking do
+        result =
+          if task do
+            left = max(began + within - System.monotonic_time(:millisecond), 0)
+            result = Task.yield(task, left) || Task.shutdown(task, :brutal_kill) || {:exit, :timeout}
+            keep(target, next(missed, if(result == {:exit, :timeout}, do: :missed, else: :answered), began))
+            result
+          end
+
         {target, within, result}
       end
 
     answers = for {target, _within, {:ok, {:ok, answer}}} <- results, do: {target, answer}
     failed = for {target, within, result} <- results, why = why(result, within), into: %{}, do: {target, why}
-    for {target, why} <- failed, do: Logger.warning("Asking #{inspect(target)} failed: #{why}")
+
+    for {target, within, result} <- results,
+        result != nil,
+        why = why(result, within),
+        do: Logger.warning("Asking #{inspect(target)} failed: #{why}")
+
     {answers, failed}
   end
 
-  # The deadline `target` has: `@short` where it missed its own within `@open`.
-  defp within(target, deadline, now) do
+  @doc """
+  The deadline a target has at `now`, of `deadline` it's given, where it last `missed` (`{at, wait}`: it isn't asked
+  for `wait` milliseconds after `at`), or `nil` for not lately: `{:skip, in}` where it isn't asked, and is in `in`.
+  """
+  def within(nil, deadline, _now), do: deadline
+
+  def within({at, wait}, deadline, now),
+    do: if(now - at < wait, do: {:skip, at + wait - now}, else: min(deadline, @short))
+
+  @doc "What a target that `missed` as `within/3` has it, asked at `now`, has missed after it `:missed` or `:answered`."
+  def next(_missed, :answered, _now), do: nil
+  def next(nil, :missed, now), do: {now, @first}
+  def next({_at, wait}, :missed, now), do: {now, min(wait * 2, @most)}
+
+  defp missed(target) do
     case :ets.lookup(__MODULE__, target) do
-      [{_target, at}] when now - at < @open -> min(deadline, @short)
-      _ -> deadline
+      [{_target, missed}] -> missed
+      [] -> nil
     end
   end
 
-  # One that missed its full deadline has a short one from now; one that missed only its short one keeps when it
-  # missed the full one, so it's given that again once `@open` has passed.
-  defp missed(target, {:exit, :timeout}, true, now), do: :ets.insert(__MODULE__, {target, now})
-  defp missed(_target, {:exit, :timeout}, false, _now), do: :ok
-  defp missed(target, _answered, _full, _now), do: :ets.delete(__MODULE__, target)
+  defp keep(target, nil), do: :ets.delete(__MODULE__, target)
+  defp keep(target, missed), do: :ets.insert(__MODULE__, {target, missed})
 
   defp why({:ok, {:ok, _answer}}, _within), do: nil
   defp why({:ok, {:error, why}}, _within), do: why
   defp why({:exit, :timeout}, within), do: "didn't answer within #{div(within, 1000)} seconds"
   defp why({:exit, reason}, _within), do: Exception.format_exit(reason)
+  defp why(nil, {:skip, in_}), do: "it didn't answer lately, so it's asked again in #{div(in_ + 999, 1000)} s"
 end
