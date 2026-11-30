@@ -59,10 +59,6 @@ const look = styles({
     backgroundColor: tokens.colour.panel,
     backdropFilter: tokens.material.glass,
     boxShadow: tokens.shadow.window,
-    opacity: { default: 1, entering: 0 },
-    scale: { default: 1, entering: 0.95 },
-    transitionProperty: ["opacity", "scale"],
-    transition: tokens.motion.quick,
   },
   computerList: { padding: tokens.grid[1], borderRadius: tokens.radius.medium },
   // An iPhone's: rounder and larger, a line between its items, as UIMenu's.
