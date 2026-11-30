@@ -182,15 +182,24 @@ export interface Event {
   height?: number
   /** A `voice`'s `speaking`: whether the person is speaking, as its microphone's level says. */
   speaking?: boolean
-  /** A `voice`'s `devices`: the system's audio inputs and outputs. */
+  /** A `voice`'s `devices`: the system's audio inputs and outputs, and what each uses in a call. */
   inputs?: VoiceDevice[]
   outputs?: VoiceDevice[]
+  input?: VoiceUsing
+  output?: VoiceUsing
 }
 
-/** An audio input or output device a `voice` can use. */
+/** An audio input or output device a `voice` can use: a device's, or a role's (`default`, and on Windows
+ * `communications`), as Chrome lists them. */
 export interface VoiceDevice {
   id: string
   label: string
+}
+
+/** The device a `voice`'s call uses for a way, or why it uses none. */
+export interface VoiceUsing {
+  id: string | null
+  error: string | null
 }
 
 /** A trackpad's fingers' phase, by AppKit's names. */

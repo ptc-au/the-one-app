@@ -236,6 +236,12 @@ export type VoiceDevice = {
   label: string
 }
 
+/** The device a `Voice`'s call uses for a way, or why it uses none. */
+export type VoiceUsing = {
+  id: string | null
+  error: string | null
+}
+
 /** A call's audio over WebRTC, which the host connects and plays (renderer.ts's `voice`): the page does its
  * signalling, a new `ice` connecting, its `offer` answered with the screen's `answer`, and an SFU's `offer` answered
  * as `onAnswer`. It draws nothing. */
@@ -248,17 +254,19 @@ export type VoiceProps = {
   muted?: boolean
   /** How loud the call plays, from 0 (silent) to 1 (the default), as `HTMLMediaElement.volume`. */
   volume?: number
-  /** The audio input device id (empty or omitted for system default). */
+  /** The audio input device's id from `onDevices`: a device's, `default` or `communications` for that role's, or
+   * empty or omitted for the one the system gives calls (natively on Windows, its Communications device). */
   input?: string
-  /** The audio output device id (empty or omitted for system default). */
+  /** The audio output device's id, as `input`'s. */
   output?: string
   onOffer?: (event: { sdp: string }) => void
   onAnswer?: (event: { sdp: string }) => void
   onState?: (event: { state: "connecting" | "connected" | "lost" }) => void
   /** Whether the person is speaking, as the microphone's level says. */
   onSpeaking?: (event: { speaking: boolean }) => void
-  /** Available audio input and output devices, once permission is granted and whenever devices change. */
-  onDevices?: (event: { inputs: VoiceDevice[]; outputs: VoiceDevice[] }) => void
+  /** Available audio input and output devices whenever they change; natively as Chrome lists them ("Default - …", on
+   * Windows "Communications - …", then each device), with the device a call uses for each, or why it uses none. */
+  onDevices?: (event: { inputs: VoiceDevice[]; outputs: VoiceDevice[]; input?: VoiceUsing; output?: VoiceUsing }) => void
 }
 export declare function Voice(props: VoiceProps): Element
 
