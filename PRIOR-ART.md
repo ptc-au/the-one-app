@@ -248,16 +248,26 @@ chose the same: an app's code on a server is free, and which servers act for who
   Its support for client ID metadata documents wants a fetch that pins the address a name resolved to, which a
   Worker's fetch can't, so assistants register themselves, which MCP still allows.
 
-- **Executor** (executor.sh, `UsefulSoftwareCo/executor`, MIT): an MCP server that gives agents many apps' tools
-  through a few of its own: `skills`, `search`, `describe`, `call`, `execute` and `resume`. Its `search` is BM25 over
-  each tool's path, description and labels, and the `search()` inside an `execute` script ranks the same; `call`
-  makes one call or several at once with no script. Chosen on 16 November 2026 as how agents find and call tools
-  here: code mode is `search`, `call`, `execute` and `skills` as it has them, and `search` ranks as OpenCode's
-  `search()` in a script does, with an app's description as its namespace's, so the two agree. MCP without code
+- **Executor** (executor.sh, `UsefulSoftwareCo/executor`, MIT): since version 2 (2.0.0-beta.79 on 25 November 2026),
+  "the cloud for agent apps": apps with tools, skills, a UI, SQLite storage, schedules, webhooks, workflows, accounts
+  and desktop windows, published to a public directory, much as a network's apps are. Agents reach every app's tools
+  through six of its own, with no mode that lists them all: `skills`, `search`, `describe`, `call`, `execute` and
+  `resume`. Its `search` matches words in each tool's path, description, labels, account names and input names, ten
+  to a page of about 25 KB, and the `search()` inside an `execute` script ranks the same; `describe` gives up to 20
+  tools' whole signatures, with the closest names for one it doesn't know; `call` makes one call or several at once
+  with no script. Beside them: an app's code gives a tool an approval rule (always, never, or decided from its
+  input), which a connection asks the person for automatically, through the agent and `resume`, in a browser or by
+  MCP's elicitation; a query's database handle can't write, so read-only is enforced, not hinted; tools have a
+  `title` and `destructiveHint`; images, audio and files in an answer are lifted out of its JSON into content
+  blocks; an answer over a limit is an error, never cut short; and a scoped connection is an MCP address for some
+  apps, accounts or tools only (read-only ones, say), revoked on its own. Chosen on 16 November 2026 as how agents
+  find and call tools here: code mode is `search`, `call`, `execute` and `skills` as it has them, and `search`
+  ranks as OpenCode's `search()` in a script does, with an app's description as its namespace's, so the two agree. MCP without code
   mode lists every tool and `skills`, since clients there search tools themselves. Left out: `describe`, as our
   `search` gives each tool's whole signature, and `resume`, as nothing of ours pauses a script for a person to
   answer. Its index of tools kept as rows in a database neither: a network has hundreds of tools, not thousands, so
-  they're ranked in memory as they're asked for.
+  they're ranked in memory as they're asked for. Its approval rules and scoped connections aren't here either: an
+  agent's yes to the person is its own word, and there are no tool filters per client.
 
 ## Decided earlier, and easy to miss
 
