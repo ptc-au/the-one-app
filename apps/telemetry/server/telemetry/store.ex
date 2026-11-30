@@ -50,11 +50,11 @@ defmodule Telemetry.Store do
   @doc "How many bytes are kept at most."
   def most_bytes, do: @most_bytes
 
-  @doc "Keeps an OTLP export request of `signal` that the server `source` held."
-  def keep(own, source, signal, otlp) when is_binary(otlp) do
-    to = System.os_time(:nanosecond)
-    :ok = Artifact.write(own, "#{hour(to)}/#{to}-#{source}-#{byte_size(otlp)}.#{signal}", otlp)
-  end
+  @doc """
+  Keeps an OTLP export request as `name` (`Telemetry.Held.name/4`). One there already is this one, written by an
+  earlier try whose answer was lost: a name is a batch's alone.
+  """
+  def keep(own, name, otlp) when is_binary(otlp), do: if(Artifact.write(own, name, otlp) in [:ok, :exists], do: :ok)
 
   @doc """
   What `fun` gives of each rollup (`Telemetry.Rollup`) of what's kept of each hour that started after `from`, in
