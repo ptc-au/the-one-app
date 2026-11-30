@@ -772,9 +772,10 @@ defmodule Chrome do
       done["stdout"]
     end
 
+    # Xvfb's screen keeps the size it started with, and a view takes its shape, as a phone's.
+    if action == "resize" and record["headed"] == true, do: raise("A headed browser's screen keeps its size")
+
     case action do
-      # Xvfb's screen keeps the size it started with, and a view takes its shape, as a phone's.
-      "resize" when record["headed"] == true -> raise "A headed browser's screen keeps its size"
       "screenshot" -> {:blob, "image/png", run.("screenshot", %{}) |> JSON.decode!() |> Map.fetch!("png") |> Base.decode64!()}
       "resize" -> run.("resize", inputs) && %{done: "Resized to #{inputs["width"]}×#{inputs["height"]}"}
       "stream" -> streamed(call, record, where, inputs)
