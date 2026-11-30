@@ -300,8 +300,8 @@ async function click(frame, x, y) {
 /// machine takes to draw it on the CPU (SwiftShader): its picture is of what it came to rest on, never of a moment on the
 /// way there. This is only for a page that hangs, which fails the scene, saying what's pending.
 const HANGS_AFTER_MS = 120000
-/// A scene's whole web half (its taps, each pictured, its text) that takes longer than this hung.
-const WEB_HANGS_AFTER_MS = 10 * 60000
+/// A scene's whole web half (its taps, each pictured, its text) that takes longer than this hung: the slowest take seconds.
+const WEB_HANGS_AFTER_MS = 3 * 60000
 
 /// What shows from the moment an app is opened until it has drawn is the window's own background, `[r, g, b]`, in light and
 /// dark, so opening an app never flashes (a frame whose document is light in a dark window is painted white by the browser
@@ -320,8 +320,9 @@ function opening([r, g, b], frames) {
 
 /// A scene drawn by our renderer on the web, in headless Chromium's WebGPU, as `web.png`, once its first frame is drawn
 /// and what moves as it opens has settled, on the headless renderer's clock, language and time zone, each tap pressed
-/// through its ARIA tree. `broke` is told the page's first uncaught error or panic, which ends the scene at once.
-async function web(browser, serve, key, scene, folder, broke) {
+/// through its ARIA tree. `broke` is told the page's first uncaught error or panic, which ends the scene at once, and `progress.at`
+/// is what it was doing last, which a hang says.
+async function web(browser, serve, key, scene, folder, broke, progress) {
   const page = await browser.newPage({ viewport: { width: scene.size[0], height: scene.size[1] }, deviceScaleFactor: 2, hasTouch: scene.touch, colorScheme: dark ? "dark" : "light", locale: "en-US", timezoneId: scene.timeZone })
   const problems = []
   // Once its GPU is lost on purpose (below), that it says so isn't a fault.
@@ -407,6 +408,7 @@ async function web(browser, serve, key, scene, folder, broke) {
   // Each picture is taken once the renderer says nothing is pending, as the headless renderer's `settle`, and the frame
   // it drew last is on the screen.
   const settled = async () => {
+    progress.at = "settling"
     const { settled, pending } = await frame.evaluate((deadline) => /** @type {any} */ (globalThis).inspector.settle(deadline), HANGS_AFTER_MS)
     if (!settled) {
       problems.push(failing(`it hadn't settled after ${HANGS_AFTER_MS} ms: ${JSON.stringify(pending)}`))
@@ -418,7 +420,7 @@ async function web(browser, serve, key, scene, folder, broke) {
   // run, however long a loaded machine took to draw each frame: it was where the real time since it opened had it.
   const step = () => frame.evaluate(() => /** @type {any} */ (globalThis).inspector.clock({ step: 1000 }))
   if (drawn) await settled().then(step).then(settled)
-  for (const name of drawn ? scene.taps : []) await press(frame, name).then(settled).then(step).then(settled)
+  for (const name of drawn ? scene.taps : []) await ((progress.at = `pressing ${name}`), press(frame, name)).then(settled).then(step).then(settled)
   // The page's own time runs on here, as a native host's clock is stepped by it: a state that comes in seconds is there.
   if (drawn && scene.wait) {
     await page.waitForTimeout(scene.wait).then(settled)
@@ -442,6 +444,7 @@ async function web(browser, serve, key, scene, folder, broke) {
   // taken again until two in a row are the same, as Playwright's `toHaveScreenshot` waits for. The clock is paused,
   // so only a frame shown late can change it.
   const picture = async (name) => {
+    progress.at = `taking ${name}`
     let shown = await page.screenshot()
     for (let tries = 0; tries < 10; tries++) {
       const again = await page.screenshot()
@@ -1012,11 +1015,12 @@ const webDrawn = (serve, key, scene, folder) =>
     const browser = browsers.pop() ?? (await chromium.launch({ args: webgpuArgs }))
     // A page that never answers (a browser whose GPU process starved) fails the scene, saying so, where it held the run for ever.
     const hung = Symbol()
+    const progress = { at: "opening" }
     let timer
     const gone = new Promise((resolve) => (timer = setTimeout(resolve, WEB_HANGS_AFTER_MS, hung)))
     let broke
     const broken = new Promise((_, reject) => (broke = reject))
-    const result = await Promise.race([web(browser, serve, key, scene, folder, broke), gone, broken]).catch((error) => ({ failed: String(error) }))
+    const result = await Promise.race([web(browser, serve, key, scene, folder, broke, progress), gone, broken]).catch((error) => ({ failed: String(error) }))
     clearTimeout(timer)
     if (result !== hung && !result.failed) {
       browsers.push(browser)
@@ -1024,7 +1028,7 @@ const webDrawn = (serve, key, scene, folder) =>
     }
     process.exitCode = 1
     browser.close().catch(() => {})
-    return { missing: result === hung ? `it hung for ${WEB_HANGS_AFTER_MS / 60000} minutes` : result.failed }
+    return { missing: result === hung ? `it hung for ${WEB_HANGS_AFTER_MS / 60000} minutes, last ${progress.at}` : result.failed }
   }))
 /// The canvas is its CSS size times the display's pixel ratio, at a phone's two and three, on a browser that isn't told one
 /// (the other pages are, by `--force-device-scale-factor`): a ratio emulated, as Chromium's DevTools device mode does, is the
