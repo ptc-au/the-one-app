@@ -131,6 +131,8 @@ pub struct Tree {
     /// What changed since the window last took it (`take_changed`): each node whose own props, style, text or
     /// children did, and each `text` whose words did, so only that's laid out and painted again.
     changed: HashSet<Id>,
+    /// What was made since the window last took it (`take_changed`): never drawn, so it has no way to be drawn going.
+    born: HashSet<Id>,
     /// The inputs, and what says `autofocus` or listens for `layout`, found without going through every node.
     inputs: BTreeSet<Id>,
     autofocus: BTreeSet<Id>,
@@ -149,6 +151,7 @@ impl Default for Tree {
         Tree {
             nodes: HashMap::from([(0, Node::new(Kind::Box, None))]),
             changed: HashSet::from([0]),
+            born: HashSet::new(),
             inputs: BTreeSet::new(),
             autofocus: BTreeSet::new(),
             layout: BTreeSet::new(),
@@ -308,6 +311,7 @@ impl Tree {
 
     /// What's changed since this was last asked, and forgets it.
     pub fn take_changed(&mut self) -> HashSet<Id> {
+        self.born.clear();
         std::mem::take(&mut self.changed)
     }
 
@@ -344,6 +348,7 @@ impl Tree {
                         self.inputs.insert(id);
                     }
                     self.changed.insert(id);
+                    self.born.insert(id);
                 }
                 Mutation::Set { id, name, value } => {
                     let node = self.nodes.get_mut(&id).with_context(|| format!("there's no node {id}"))?;
@@ -377,8 +382,8 @@ impl Tree {
                     self.nodes.get_mut(&id).expect("it's there").parent = Some(parent);
                     self.change(parent);
                 }
-                // What looks a way of its own as it goes is drawn going first.
-                Mutation::Remove { id, .. } if self.exits(id) => {
+                // What looks a way of its own as it goes is drawn going first, if it was ever drawn.
+                Mutation::Remove { id, .. } if !self.born.contains(&id) && self.exits(id) => {
                     self.leaving.insert(id);
                     self.change(id);
                 }
