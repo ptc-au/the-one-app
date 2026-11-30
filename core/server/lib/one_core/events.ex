@@ -10,7 +10,7 @@ defmodule OneCore.Events do
   named as a hook is, the app's name where it's installed and the event's: `board.message_posted`.
 
   What happened and who subscribed are kept in the app's own database (the `database` app, which an app with events
-  requires), in the tables `events_log`, `events_subscriptions` and `events_retries`, so every server acting for
+  requires), in the tables `events_log`, `events_subscriptions` and `events_outbox`, so every server acting for
   whoever it's for sees the same order, and each event costs one write. The last 1,000 events of the last seven days
   are kept. A client reads them from a cursor, `ev_<n>`, which only moves forward. One whose events have since gone is
   answered `truncated`. `events/list` says the events of the apps installed for whoever asks, `events/poll` what
@@ -20,9 +20,15 @@ defmodule OneCore.Events do
   subscribed, who for, the address, the event and what it's filtered by, so the same subscription asked again is the
   same one. A secret that changed is kept beside the one before for five minutes, and each delivery in that time is
   signed with both. Its secret is kept with the rest of the app's data, which is encrypted where its owner has a key
-  (the `encryption` app). What its deliveries have been like is written only when it changes. A delivery that fails
-  is tried again, as Standard Webhooks' senders do, by a timer of the app's database, three times at most. A
-  subscription stops when it's unsubscribed, or when what it lasts is over (`ttlMs`).
+  (the `encryption` app). What its deliveries have been like is written only when it changes. A subscription stops
+  when it's unsubscribed, or when what it lasts is over (`ttlMs`).
+
+  Each delivery is kept in `events_outbox` by the transaction that keeps the event, with the database's timer set for
+  it in that same transaction (a transactional outbox), and goes once it's answered: so a server that stops just
+  after an event, or while it sends, loses none. It's sent at once, and one that fails, or that's still there a minute
+  on, is tried again, as Standard Webhooks' senders do, by that timer, four more times at most. It's delivered at
+  least once, so now and then twice: each try of one delivery has the same `webhook-id`, which a receiver keeps to
+  take it once, as Standard Webhooks says.
   """
   alias OneCore.{Apps, Call, Hooks, Server}
   alias OneCore.Apps.Calls
@@ -60,7 +66,7 @@ defmodule OneCore.Events do
   @tables [
     "create table if not exists events_log (seq integer primary key, at integer not null, name text not null, occurrence text not null)",
     "create table if not exists events_subscriptions (id text primary key, actor text, name text not null, url text not null, secret text not null, previous_secret text, previous_until integer, arguments text not null, expires_at integer, cursor integer not null, active integer not null, last_delivery_at integer, last_error text, failed_since integer)",
-    "create table if not exists events_retries (id text primary key, subscription text not null, body text not null, tries integer not null, at integer not null)"
+    "create table if not exists events_outbox (id text primary key, subscription text not null, body text not null, tries integer not null, at integer not null)"
   ]
 
   @doc "What a server says it has of events, among its capabilities' extensions."
@@ -72,7 +78,7 @@ defmodule OneCore.Events do
   @doc """
   Says `event` happened in the app whose call is `call`, with `data` about it, for whoever that call runs for: it's
   kept from now on, each app that hooks into it is told, and each webhook subscribed to it is sent it in the
-  background. Raises where the app has no such event of its own, as `events/0` says.
+  background, kept until it's answered. Raises where the app has no such event of its own, as `events/0` says.
   """
   def emit(%Call{app: app, actor: actor, subject: subject} = call, event, data) do
     name = "#{app}.#{event}"
@@ -80,22 +86,31 @@ defmodule OneCore.Events do
     data = OneCore.JSON.normalize(data)
     now = System.system_time(:millisecond)
 
-    {occurrence, subscriptions} =
+    {body, deliveries} =
       transaction(call, fn db ->
         [%{"seq" => seq}] = query(db, "select coalesce(max(seq), 0) + 1 as seq from events_log")
-        occurrence = occurrence(name, data, seq)
-        query(db, "insert into events_log (seq, at, name, occurrence) values (?, ?, ?, ?)", [seq, now, name, JSON.encode!(occurrence)])
+        body = JSON.encode!(occurrence(name, data, seq))
+        query(db, "insert into events_log (seq, at, name, occurrence) values (?, ?, ?, ?)", [seq, now, name, body])
         query(db, "delete from events_log where seq <= ? or at < ?", [seq - @most, now - @kept])
         query(db, "delete from events_subscriptions where expires_at <= ?", [now])
-        {occurrence, query(db, "select * from events_subscriptions where name = ?", [name])}
+
+        deliveries =
+          for subscription <- query(db, "select * from events_subscriptions where name = ?", [name]),
+              matches?(JSON.decode!(subscription["arguments"]), data),
+              do: {subscription, "msg_" <> random()}
+
+        # Each is tried again a minute on, unless the try made now is answered first.
+        for {subscription, id} <- deliveries,
+            do: query(db, "insert into events_outbox (id, subscription, body, tries, at) values (?, ?, ?, 0, ?)", [id, subscription["id"], body, div(now, 1000) + hd(@waits)])
+
+        if deliveries != [], do: timed(db)
+        {body, deliveries}
       end)
 
     Hooks.observe(name, data, {actor, subject})
-    body = JSON.encode!(occurrence)
 
-    for subscription <- subscriptions, matches?(JSON.decode!(subscription["arguments"]), data) do
-      Task.Supervisor.start_child(OneCore.Asks, fn -> delivered(call, subscription, "msg_" <> random(), body) end)
-    end
+    for {subscription, id} <- deliveries,
+        do: Task.Supervisor.start_child(OneCore.Asks, fn -> delivered(call, subscription, id, body) end)
 
     :ok
   end
@@ -258,7 +273,7 @@ defmodule OneCore.Events do
       within(name, {"events/unsubscribe", params}, principal, forwarded, fn call ->
         transaction(call, fn db ->
           query(db, "delete from events_subscriptions where id = ?", [id])
-          query(db, "delete from events_retries where subscription = ?", [id])
+          query(db, "delete from events_outbox where subscription = ?", [id])
         end)
 
         {:ok, %{resultType: "complete"}}
@@ -267,38 +282,44 @@ defmodule OneCore.Events do
   end
 
   @doc """
-  Tries again each delivery of the app whose call is `call` that failed and is due, as its database's timer has it,
-  and sets that timer for the next. One whose subscription has gone, or whose tries are over, is given up on.
+  Tries again each delivery of the app whose call is `call` that's due, as its database's timer has it, and sets that
+  timer for the next. One whose subscription has gone, or whose tries are over, is given up on.
   """
   def redeliver(%Call{} = call) do
-    now = System.system_time(:millisecond)
+    now = div(System.system_time(:millisecond), 1000)
 
+    # What's due is tried again a minute on too, unless this try is answered first, so a server that stops while it
+    # sends loses none.
     due =
       transaction(call, fn db ->
-        query(db, "select r.id as retry, r.body, r.tries, s.* from events_retries r join events_subscriptions s on s.id = r.subscription where r.at <= ?", [div(now, 1000)])
+        query(db, "delete from events_outbox where subscription not in (select id from events_subscriptions)")
+        due = query(db, "select o.id as delivery, o.body, o.tries, s.* from events_outbox o join events_subscriptions s on s.id = o.subscription where o.at <= ?", [now])
+        query(db, "update events_outbox set at = ? where at <= ?", [now + hd(@waits), now])
+        timed(db)
+        due
       end)
 
-    for retry <- due do
-      case Webhook.send(retry, retry["retry"], retry["body"]) do
+    for delivery <- due do
+      case Webhook.send(delivery, delivery["delivery"], delivery["body"]) do
         :ok ->
           transaction(call, fn db ->
-            query(db, "delete from events_retries where id = ?", [retry["retry"]])
-            succeeded(db, retry)
+            query(db, "delete from events_outbox where id = ?", [delivery["delivery"]])
+            succeeded(db, delivery)
           end)
 
         {:error, why} ->
           transaction(call, fn db ->
-            case Enum.at(@waits, retry["tries"]) do
-              nil -> query(db, "delete from events_retries where id = ?", [retry["retry"]])
-              wait -> query(db, "update events_retries set tries = tries + 1, at = ? where id = ?", [div(now, 1000) + wait, retry["retry"]])
+            case Enum.at(@waits, delivery["tries"]) do
+              nil -> query(db, "delete from events_outbox where id = ?", [delivery["delivery"]])
+              wait -> query(db, "update events_outbox set tries = tries + 1, at = ? where id = ?", [now + wait, delivery["delivery"]])
             end
 
-            failed(db, retry, why)
+            failed(db, delivery, why)
           end)
       end
     end
 
-    timed(call)
+    :ok
   end
 
   # The event `name`, as the app installed for `subject` declares it (`OneCore.App`), or why no app of theirs says it.
@@ -338,22 +359,18 @@ defmodule OneCore.Events do
 
   defp query({database, db}, sql, values \\ []), do: database.query(db, sql, values)
 
-  # A delivery, sent once at once. One that failed is tried again later, by a timer of the app's database.
+  # A delivery's first try, at once. One that's answered goes from the outbox, and one that failed is tried again
+  # later, by a timer of the app's database.
   defp delivered(call, subscription, id, body) do
     case Webhook.send(subscription, id, body) do
       :ok ->
-        if subscription["active"] != 1 or subscription["last_delivery_at"] == nil,
-          do: transaction(call, &succeeded(&1, subscription))
-
-      {:error, why} ->
-        now = System.system_time(:second)
-
         transaction(call, fn db ->
-          query(db, "insert into events_retries (id, subscription, body, tries, at) values (?, ?, ?, 0, ?)", [id, subscription["id"], body, now + hd(@waits)])
-          failed(db, subscription, why)
+          query(db, "delete from events_outbox where id = ?", [id])
+          succeeded(db, subscription)
         end)
 
-        timed(call)
+      {:error, why} ->
+        transaction(call, &failed(&1, subscription, why))
     end
   end
 
@@ -374,10 +391,11 @@ defmodule OneCore.Events do
     )
   end
 
-  # Sets the app's database timer for its next retry, or takes it away where there's none.
-  defp timed(call) do
-    next = transaction(call, fn db -> with [%{"next" => next}] <- query(db, "select min(at) as next from events_retries"), do: next end)
-    Call.app(call, "database").timer(call, @retry, %{}, next)
+  # Sets the app's database timer, in the transaction, for its outbox's next delivery, or takes it away where there's
+  # none.
+  defp timed({database, db} = transaction) do
+    next = with [%{"next" => next}] <- query(transaction, "select min(at) as next from events_outbox"), do: next
+    database.timer(db, @retry, %{}, next)
   end
 
   defp status(subscription) do
