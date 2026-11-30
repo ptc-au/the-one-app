@@ -696,7 +696,9 @@ defmodule OneCore.App do
     struct, with a field the old code didn't have at its default, which a running process otherwise lacks and
     crashes on. A service that can't carry on starts afresh in the new code: one whose `code_change` refuses,
     one that takes over 5 seconds to get to it, one that has become a `:gen_statem` or stopped being one, and
-    one whose state holds a function, so keep only data there.
+    one whose state holds a function, so keep only data there. Nor is it started again for what it kept outside
+    itself (a file in its folder, a blob, a row): the version before wrote that, and one on a server not updated yet
+    may still, so a new version that keeps it in another shape reads the old one too.
   - A service can bring a program in another language, as source in a folder of the app's files.
     `OneCore.Service.folder(self(), "server/meter")` gives a folder on the machine holding the files under
     `server/meter/`, which is the service's to build the program in, with what the machine has, and to start it
