@@ -84,8 +84,8 @@ The checks, each with how long it took with six running at once:
 - Which backup is the one under way at a destination, as another server, whose clock runs at any rate, takes it over:
   `elixir apps/backups/server/checks/claim.exs`, a second.
 - Which server a call the edge passes on pings first (`core/edge/relay/route.ts`), and where a server passes it, as
-  servers go off, to sleep, slow, or busy, and say they're overloaded or not, right or stale:
-  `bun tooling/explore/states.ts core/edge/checks/route.ts`, a second.
+  servers (a laptop among them) go off, to sleep, slow, or busy, and say they're overloaded or not, right or stale:
+  `bun tooling/explore/states.ts core/edge/checks/route.ts`, a few seconds.
 - One Core's pure modules: `elixir core/server/checks/pure.exs`, a second.
 
 An Elixir check installs the explorer as a Mix package (`Mix.install([{:explore, path: …"tooling/explore"}])`; another

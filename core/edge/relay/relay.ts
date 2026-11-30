@@ -194,7 +194,7 @@ export async function forward(env: Env, servers: string[], message: string, hold
       reached.close();
       step(parent, "relay ask", asked, { "one.server": server.slice(0, 8), "one.bytes": answer?.length ?? 0, ...(ran && { "one.first": groups[0].includes(server) }) });
       said({ "one.servers": ready.length, "one.server": server.slice(0, 8) }, answer === null ? `${server.slice(0, 8)} left before it answered` : undefined);
-      const keep = route === undefined ? undefined : learned(ran, late, server, ranOn(answer));
+      const keep = route === undefined ? undefined : learned(ran, late, server, ranOn(answer), (server) => here[server]?.server_overloaded === true);
       if (keep) await relay(env, (relay) => relay.ran(route!, keep)).catch(() => {});
       return answer === null ? { server, why: NONE } : { server, answer };
     }
@@ -208,7 +208,7 @@ export async function forward(env: Env, servers: string[], message: string, hold
       await timed(parent, "relay hold", relay(env, (relay) => relay.next(Math.max(left - REACH, 0))));
       continue;
     }
-    const keep = route === undefined ? undefined : learned(ran, late, undefined, undefined);
+    const keep = route === undefined ? undefined : learned(ran, late, undefined, undefined, (server) => here[server]?.server_overloaded === true);
     if (keep) await relay(env, (relay) => relay.ran(route!, keep)).catch(() => {});
     // With none reached, every try has failed, and each says why.
     const why = (tried: Promise<unknown>, at: number) => tried.then(() => "", (error: Error) => `${pinged[at].slice(0, 8)} ${error.message}`);
