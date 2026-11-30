@@ -153,8 +153,11 @@ export async function forward(env: Env, servers: string[], message: string, hold
     missed ||= ready.some((server) => here[server]?.server_ready);
     const back = talking.some((server) => coming(here[server]));
     const left = until - Date.now();
+    // A server that's there but busy, as one building every app again for a new build is, says nothing new, so the
+    // wait for one to come back ends `REACH` before the hold does, and each ready one is pinged again with time to
+    // answer, where the last round had none left and every server failed it "within 0 s".
     if (left > 0 && (back || missed)) {
-      await relay(env, (relay) => relay.next(left));
+      await relay(env, (relay) => relay.next(Math.max(left - REACH, 0)));
       continue;
     }
     // With none reached, every try has failed, and each says why.
