@@ -63,7 +63,7 @@ end
 
 Explore.require(root, ~w(core/server/lib/one_core/edge/unreachable.ex core/server/lib/one_core/bucket.ex core/server/checks/explore/bucket.ex
   core/server/lib/one_core/artifact.ex apps/telemetry/server/telemetry/read.ex apps/telemetry/server/telemetry/rollup.ex
-  apps/telemetry/server/telemetry/store.ex apps/telemetry/server/telemetry/alerts.ex))
+  apps/telemetry/server/telemetry/blobs.ex apps/telemetry/server/telemetry/store.ex apps/telemetry/server/telemetry/alerts.ex))
 
 own = struct(OneCore.Artifact, prefix: "network/own/telemetry/")
 call = struct(OneCore.Call, own: own, server: "s1", app: "telemetry", subject: "network")

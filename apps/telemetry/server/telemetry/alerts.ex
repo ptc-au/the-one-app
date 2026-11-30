@@ -141,7 +141,11 @@ defmodule Telemetry.Alerts do
     # What AI used is added up again by a first look, from what's kept, which names what it read: the look before it
     # remembered 10 minutes of what it read, of the 2 hours it reads now, and counted some exports twice.
     "delete from spending",
-    "delete from looked"
+    "delete from looked",
+    # Each export a fold has claimed (`Telemetry.Store.prune/1`), until it's let go.
+    "create table folds (name text primary key, fold integer not null) without rowid",
+    # The last fold claimed, so each is named apart from every other, whatever two servers' clocks read.
+    "create table fold (id integer primary key check (id = 1), last integer not null)"
   ]
 
   @kinds %{
@@ -178,6 +182,38 @@ defmodule Telemetry.Alerts do
 
   @doc "Each kind of alert, with what fires it."
   def kinds, do: @kinds
+
+  @doc "How far back it reads exports it hasn't, in milliseconds, by the hour each is named for."
+  def look, do: @look
+
+  @doc """
+  Claims for a new fold, named `at` (`Telemetry.Store.prune/1`), or after the last fold where that's no later, those of
+  an hour's `exports` it has read, or all of them where the hour is `late`, past what it reads, that no fold has claimed
+  (`Telemetry.Blobs.claim/5`): each fold's exports by the fold, any that stopped partway among them, each with every
+  export it claimed.
+  """
+  def claim(call, exports, at, late) do
+    transaction(call, fn db ->
+      fold = max(at, Enum.max([0 | for(%{"last" => last} <- query(db, "select last from fold", []), do: last + 1)]))
+      query(db, "insert or replace into fold (id, last) values (1, ?)", [fold])
+      names = JSON.encode!(exports)
+      read = for %{"name" => name} <- query(db, "select name from batches where name in (select value from json_each(?))", [names]), do: name
+      # Every export of a fold any of them is in, listed here or not: a fold is finished whole, never part of it.
+      sql = "select name, fold from folds where fold in (select fold from folds where name in (select value from json_each(?)))"
+      claimed = for %{"name" => name, "fold" => by} <- query(db, sql, [names]), do: {name, by}
+      {taken, folds} = Telemetry.Blobs.claim(exports, read, claimed, fold, late)
+      for name <- taken, do: query(db, "insert into folds (name, fold) values (?, ?)", [name, fold])
+      folds
+    end)
+  end
+
+  @doc "Forgets the claims on `exports`, which their fold has let go, and any claim older than what's kept."
+  def folded(call, exports) do
+    transaction(call, fn db ->
+      query(db, "delete from folds where name in (select value from json_each(?))", [JSON.encode!(exports)])
+      query(db, "delete from folds where fold < ?", [(System.os_time(:millisecond) - Store.days() * @day) * 1_000_000])
+    end)
+  end
 
   @doc """
   The alerts not resolved, and those resolved in the last `hours`, newest first, each kind of alert, and where a copy

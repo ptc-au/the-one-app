@@ -486,17 +486,16 @@ defmodule Telemetry do
       %{
         name: "prune",
         description:
-          "Rolls up each hour that's over and puts it into one blob of each signal, puts the hours of a day older than two into one rollup, and lets go of what's older than #{Store.days()} days or past #{div(Store.most_bytes(), 1024 * 1024)} MB. The clock calls it every hour",
+          "Folds each hour that's over, once its exports are read, into a rollup and a blob of each signal, puts the hours of a day older than two into one rollup, and lets go of what's older than #{Store.days()} days or past #{div(Store.most_bytes(), 1024 * 1024)} MB. The clock calls it every hour",
         inputs: %{type: "object", properties: %{}},
         outputs: %{
           type: "object",
           properties: %{
-            put_together: %{type: "integer", description: "How many hours were put into one blob each"},
-            rolled_up: %{type: "integer", description: "How many hours were rolled up whole, for looks over hours to read"},
+            folded: %{type: "integer", description: "How many exports were folded into their hour's rollup and blobs"},
             compacted: %{type: "integer", description: "How many days of hours were put into one rollup, an hour a data point"},
             let_go: %{type: "integer", description: "How many hours were let go"}
           },
-          required: ["put_together", "rolled_up", "compacted", "let_go"]
+          required: ["folded", "compacted", "let_go"]
         }
       }
     ]
@@ -600,7 +599,7 @@ defmodule Telemetry do
     %{recorded: length(records)}
   end
 
-  def call("prune", _inputs, call), do: Store.prune(call.own)
+  def call("prune", _inputs, call), do: Store.prune(call)
 
   def call("forward", %{"endpoint" => endpoint} = inputs, call) do
     if endpoint && !inputs["item"], do: raise("Name the Vault item its headers are filled in from, as item.")

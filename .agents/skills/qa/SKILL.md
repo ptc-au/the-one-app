@@ -89,6 +89,11 @@ The checks, each with how long it took with six running at once:
   servers (a laptop among them) go off, to sleep, slow, or busy, and say they're overloaded or not, right or stale:
   `bun tooling/explore/states.ts core/edge/checks/route.ts`, a few seconds.
 - One Core's pure modules: `elixir core/server/checks/pure.exs`, a second.
+- Telemetry's pipeline, each export kept, counted and read once however late it lands or how often a write is tried:
+  `elixir apps/telemetry/server/checks/buffer.exs` (a server's buffer, a second), `alerts.exs` (what Alerts reads, about
+  a minute and a half), `prune.exs` (two prunes folding an hour as an export lands late, about 8 minutes), and the
+  edge's minute, `bun tooling/explore/explore.ts apps/telemetry/edge/checks/alarm.ts` after `bun install` in
+  `apps/telemetry/edge`, about 30 s.
 
 An Elixir check installs the explorer as a Mix package (`Mix.install([{:explore, path: …"tooling/explore"}])`; another
 repo's check installs it from git, as `Explore`'s doc says) and loads only the files it runs, over the explorer's

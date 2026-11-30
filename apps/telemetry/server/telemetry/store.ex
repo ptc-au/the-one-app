@@ -8,17 +8,17 @@ defmodule Telemetry.Store do
   - `otlp/<day>/<hour>/<to>-<source>-<bytes>.<signal>` is the exports of `traces`, `metrics` or `logs` that the server
     `source` held until `to`, in nanoseconds since 1970, its own SDK's and its clients' (`Telemetry.Buffer`). A busy
     server writes about two a minute of each, and an idle one none.
-  - `otlp/<day>/<hour>/hour-<to>-<bytes>.<signal>.gz` is all of an hour's exports of a signal, once the hour is over
-    (`prune/1`): protobuf's messages put one after the other are one message holding all of theirs, so it's still one
-    export request, gzipped as OTLP/HTTP's `content-encoding: gzip` has it (`curl --data-binary @<blob> -H
-    'content-encoding: gzip'`), which is what makes 14 days fit. It holds every export of its hour up to `to`, so one
-    left over by a tidying that stopped partway is let go, not put in again. One kept before it was gzipped has no
-    `.gz` and is read as it is.
+  - `otlp/<day>/<hour>/hour-<fold>-<bytes>.<signal>.gz` is a fold's exports of a signal, once their hour is over and
+    Alerts has read them (`prune/1`): protobuf's messages put one after the other are one message holding all of
+    theirs, so it's still one export request, gzipped as OTLP/HTTP's `content-encoding: gzip` has it (`curl
+    --data-binary @<blob> -H 'content-encoding: gzip'`), which is what makes 14 days fit. A fold holds exports no
+    other does (`Telemetry.Blobs`): an hour usually has one, and another for each export kept after it. One kept before
+    it was gzipped has no `.gz` and is read as it is.
   - `otlp/<day>/<hour>/piece-<at>-<bytes>.rollup` is what a look at the exports that arrived since the one before
     rolled up (`Telemetry.Rollup`), naming the exports it holds. Alerts write one a minute (`piece/2`) and never read
     or change one.
-  - `otlp/<day>/<hour>/whole-<at>-<bytes>.rollup` is those of an hour put together once it's over (`prune/1`),
-    with any export that wasn't rolled up.
+  - `otlp/<day>/<hour>/whole-<fold>-<bytes>.rollup` is a fold's exports rolled up, its pieces put together and any
+    export that wasn't in one, naming them (`prune/1`).
   - `otlp/<day>/whole-<at>-<bytes>.rollup` is a day's hours put together, a data point of each metric for each hour
     where the hours had one for each minute, once the day is older than `@fine_days`: what a look over hours reads,
     since reading hundreds of blobs takes longer than a look should.
@@ -33,7 +33,7 @@ defmodule Telemetry.Store do
   """
   require Logger
   require OpenTelemetry.Tracer, as: Tracer
-  alias Telemetry.{Cache, Otlp, Rollup}
+  alias Telemetry.{Alerts, Blobs, Cache, Otlp, Rollup}
   alias OneCore.Artifact
 
   @days 14
@@ -78,7 +78,7 @@ defmodule Telemetry.Store do
       |> Enum.concat()
       |> Enum.uniq()
 
-    names = for folder <- held, name <- listed(call, folder), not rollup?(name), signal(name) in ["traces", "logs"], do: name
+    names = for folder <- held, name <- exported(call, listed(call, folder)), signal(name) in ["traces", "logs"], do: name
 
     Tracer.with_span "telemetry fetch", %{attributes: %{"one.blobs" => length(names)}} do
       for {name, {:ok, data, _tag}} <- Enum.zip(names, Artifact.read_all(call.own, names)), batch = export(name, data, id), do: batch
@@ -93,7 +93,7 @@ defmodule Telemetry.Store do
     since = hour(from - @hour)
 
     names =
-      for {folder, names} <- listed_days(call, from), hour_folder?(folder), folder > since, blob <- names, not rollup?(blob), signal(blob) == "traces",
+      for {folder, names} <- listed_days(call, from), hour_folder?(folder), folder > since, blob <- exported(call, names), signal(blob) == "traces",
           do: blob
 
     names
@@ -139,11 +139,11 @@ defmodule Telemetry.Store do
   end
 
   # What reading a blob takes: its size, but not one that isn't read.
-  defp weight(name), do: if(current?(name) or not (hour?(name) or rollup?(name)), do: bytes(name), else: 0)
+  defp weight(name), do: if(Blobs.current?(name) or Blobs.export?(name), do: bytes(name), else: 0)
 
   # The rollups of `units`, each a day's whole or an hour's folder and the names kept in it.
   defp load_all(units, call) do
-    wholes = for {_folder, names} <- units, name <- names, current?(name), do: name
+    wholes = for {_folder, names} <- units, name <- names, Blobs.current?(name), do: name
     read = fn _name, data -> Rollup.decode(data) end
     rollups = call |> Cache.read(wholes, read) |> Map.new()
 
@@ -152,7 +152,7 @@ defmodule Telemetry.Store do
 
     hours =
       for {folder, names} <- hours do
-        chosen = chosen(for name <- names, current?(name), rollup = rollups[name], do: {name, rollup})
+        chosen = chosen(for name <- names, Blobs.current?(name), rollup = rollups[name], do: {name, rollup})
         {folder, names, chosen}
       end
 
@@ -165,25 +165,19 @@ defmodule Telemetry.Store do
           do: {folder, rollup}
   end
 
-  # The rollups of an hour that hold an export no other holds, the one holding most first.
+  # The rollups of an hour a read takes (`Telemetry.Blobs.chosen/1`), of `rollups`, each with its name.
   defp chosen(rollups) do
-    {chosen, _held} =
-      rollups
-      |> Enum.map(&elem(&1, 1))
-      |> Enum.sort_by(&length(&1["exports"]), :desc)
-      |> Enum.reduce({[], MapSet.new()}, fn rollup, {chosen, held} ->
-        exports = MapSet.new(rollup["exports"])
-        if MapSet.subset?(exports, held), do: {chosen, held}, else: {[rollup | chosen], MapSet.union(held, exports)}
-      end)
-
-    chosen
+    taken = MapSet.new(Blobs.chosen(for {name, rollup} <- rollups, do: {name, rollup["exports"]}), &elem(&1, 0))
+    for {name, rollup} <- rollups, MapSet.member?(taken, name), do: rollup
   end
 
-  # The exports of an hour, by their names, that none of its `rolled` rollups holds, as they're read: not its hour
-  # blobs, which `prune/1` has rolled up before it put them together.
-  defp unrolled(names, rolled) do
-    held = MapSet.new(Enum.flat_map(rolled, & &1["exports"]))
-    for name <- names, not rollup?(name), not hour?(name), not MapSet.member?(held, name), do: name
+  # The exports of an hour, by their names, that none of its `rolled` rollups holds, which a read rolls up itself.
+  defp unrolled(names, rolled), do: Blobs.unrolled(names, for(rollup <- rolled, do: {nil, rollup["exports"]}))
+
+  # The blobs of an hour's `names` that hold each of its exports once, as its wholes say (`Telemetry.Blobs.exports/2`).
+  defp exported(call, names) do
+    wholes = call |> Cache.read(Enum.filter(names, &(Blobs.current?(&1) and Blobs.whole?(&1))), fn _name, data -> Rollup.decode(data) end)
+    Blobs.exports(names, for({name, rollup} <- wholes, do: {name, rollup["exports"]}))
   end
 
   defp export_rollup(name, data) do
@@ -216,7 +210,7 @@ defmodule Telemetry.Store do
   def since(call, from, read) do
     to = System.os_time(:nanosecond)
     hours = Enum.uniq(for(at <- from..to//@hour, do: hour(at)) ++ [hour(to)])
-    names = for hour <- hours, name <- Artifact.list(call.own, hour <> "/"), not hour?(name), not rollup?(name), name not in read, do: name
+    names = for hour <- hours, name <- Artifact.list(call.own, hour <> "/"), Blobs.export?(name), name not in read, do: name
     {names, decoded(call.own, names)}
   end
 
@@ -242,7 +236,7 @@ defmodule Telemetry.Store do
   def raw(call, names), do: for({name, {:ok, data, _tag}} <- Enum.zip(names, Artifact.read_all(call.own, names)), do: {name, data})
 
   @doc "The signal an export kept as `name` is of, `traces`, `metrics` or `logs`, or `nil` for one kept before OTLP."
-  def signal("otlp/" <> _ = name), do: String.trim_leading(extension(name), ".")
+  def signal("otlp/" <> _ = name), do: String.trim_leading(Blobs.extension(name), ".")
   def signal(_name), do: nil
 
   @doc "How much is kept: since when, in milliseconds since 1970, how many bytes, for how many days, and the most."
@@ -258,32 +252,32 @@ defmodule Telemetry.Store do
   end
 
   @doc """
-  Rolls up each hour that's over whole, puts its exports into one blob of each signal, puts the hours of a day that's
-  older than a couple of days into one rollup, and lets go of hours older than `days/0`, and then of the oldest while
-  more than `most_bytes/0` is kept. Gives what it did.
+  Folds each hour's exports once it's over and Alerts has read them, puts the hours of a day that's older than a couple
+  of days into one rollup, and lets go of hours older than `days/0`, and then of the oldest while more than
+  `most_bytes/0` is kept. Gives what it did.
   """
-  def prune(own) do
+  def prune(call) do
+    own = call.own
     now = System.os_time(:nanosecond)
     oldest = hour(now - @days * @day)
     names = Artifact.list(own, "otlp/") ++ Artifact.list(own, "batches/")
     kept = Enum.group_by(names, &folder/1)
 
-    # An hour is rolled up whole and put together 10 minutes after it ends, once alerts have read its last exports
-    # one by one (`since/3`, `Telemetry.Alerts`).
-    # A day that's put together has nothing more to roll up.
+    # An hour's exports are folded 10 minutes after it ends, those Alerts has read one by one (`since/3`), and the rest
+    # once Alerts reads that hour no more, as one kept long after its hour.
+    # A day that's put together has nothing more to fold.
     days = MapSet.new(for {day, _names} <- kept, String.ends_with?(day, "/24"), do: String.replace_suffix(day, "/24", ""))
+    late = hour(now - Alerts.look() * 1_000_000)
 
-    ended =
+    folded =
       for {hour, names} <- kept,
           hour_folder?(hour),
           hour >= oldest,
           hour < hour(now - 600_000_000_000),
-          not MapSet.member?(days, Path.dirname(hour)) do
-        {rolled_up, put_together} = whole(own, hour, names)
-        {hour, rolled_up, put_together}
-      end
+          not MapSet.member?(days, Path.dirname(hour)),
+          do: fold(call, hour, names, hour < late, now)
 
-    compacted = for {day, names} <- Enum.group_by(Enum.flat_map(kept, fn {_f, names} -> names end), &day_of/1), compact(own, day, names, now), do: day
+    compacted = for {day, names} <- Enum.group_by(Enum.flat_map(kept, fn {_f, names} -> names end), &day_of/1), compact(call, day, names, now), do: day
 
     names = Artifact.list(own, "otlp/") ++ Artifact.list(own, "batches/")
     {old, retained} = Enum.split_with(Enum.sort(Enum.group_by(names, &folder/1)), fn {hour, _names} -> hour < oldest end)
@@ -300,82 +294,86 @@ defmodule Telemetry.Store do
     })
 
     remove(own, let_go_names)
-
-    %{
-      put_together: Enum.count(ended, &elem(&1, 2)),
-      rolled_up: Enum.count(ended, &elem(&1, 1)),
-      compacted: length(compacted),
-      let_go: length(let_go)
-    }
+    %{folded: Enum.sum(folded), compacted: length(compacted), let_go: length(let_go)}
   end
 
-  # An hour that's over, rolled up whole, then its exports put together: whether each was done.
-  defp whole(own, hour, names) do
-    exports = Enum.reject(names, &(rollup?(&1) or hour?(&1)))
-    legacy = Enum.filter(names, &(rollup?(&1) and hour?(&1)))
-    rollups = Enum.filter(names, &current?/1)
-    # An hour with nothing but its whole rollup and its blobs put together holds nothing to roll up.
-    done = exports == [] and legacy == [] and match?([_], rollups) and Enum.all?(rollups, &whole?/1)
-    rolled_up = not done and roll_up(own, hour, names, rollups)
-    remove(own, legacy)
+  # Folds an hour's exports, those Alerts read, or all of them where it's `late`: claims them for a new fold, `now`,
+  # with any fold that stopped partway (`Telemetry.Alerts.claim/4`), writes each and lets go of its exports, then lets go
+  # of what no read takes any more. How many exports it folded.
+  defp fold(call, hour, names, late, now) do
+    exports = Enum.filter(names, &Blobs.export?/1)
+    folds = if exports == [], do: %{}, else: Alerts.claim(call, exports, now, late)
+    pieces = Enum.filter(names, &(Blobs.current?(&1) and not Blobs.whole?(&1)))
+    rollups = Map.new(Cache.read(call, pieces, fn _name, data -> Rollup.decode(data) end))
+    for {fold, exports} <- folds, do: fold(call, hour, names, rollups, fold, exports)
 
-    for {signal, names} <- Enum.group_by(Enum.reject(names, &rollup?/1), &extension/1), exports != [], do: together(own, hour, signal, names)
-    {rolled_up, exports != []}
-  end
-
-  # The rollup of an hour made whole: its rollups, the exports they don't name, and, where it has no rollup but one
-  # kept before pieces (`legacy`) and has blobs put together, those. The pieces and the whole before it are let go.
-  defp roll_up(own, hour, names, rollups) do
-    read = for {name, {:ok, data, _tag}} <- Enum.zip(rollups, Artifact.read_all(own, rollups)), do: {name, Rollup.decode(data)}
-    rolled = chosen(read)
-    blobs = if rolled == [], do: Enum.filter(names, &(hour?(&1) and not rollup?(&1))), else: []
-    fresh = for {name, batch} <- decoded(own, unrolled(names, rolled) ++ blobs), do: Rollup.of([batch], hour) |> Map.put("exports", [name])
-
-    if rolled ++ fresh == [] do
-      false
-    else
-      whole = Map.put(Rollup.merge(rolled ++ fresh, 60_000_000_000), "exports", Enum.flat_map(rolled ++ fresh, & &1["exports"]))
-      write(own, "#{hour}/whole-#{System.os_time(:nanosecond)}", Rollup.encode(whole), ".rollup")
-      remove(own, rollups)
-      true
+    if folds != %{} or pieces != [] do
+      names = listed(call, hour)
+      read = Cache.read(call, Enum.filter(names, &Blobs.current?/1), fn _name, data -> Rollup.decode(data) end)
+      remove(call.own, Blobs.spare(names, for({name, rollup} <- read, do: {name, rollup["exports"]})))
     end
+
+    Enum.sum_by(folds, fn {_fold, exports} -> length(exports) end)
+  end
+
+  # A fold of an hour's `exports`: its whole rollup, its pieces that hold only its exports put together with the
+  # rest rolled up, and a blob of each signal's exports, written unless they're there, and then its exports let go.
+  # Where one of them can't be read, another server did the fold meanwhile, and let them go.
+  defp fold(call, hour, names, rollups, fold, exports) do
+    exports = Enum.sort(exports)
+
+    with false <- Blobs.folded?(names, fold, exports),
+         read = Artifact.read_all(call.own, exports),
+         true <- Enum.all?(read, &match?({:ok, _data, _tag}, &1)) do
+      data = Enum.zip(exports, for({:ok, data, _tag} <- read, do: data))
+      held = MapSet.new(exports)
+      pieces = for {_name, rollup} <- rollups, rollup["exports"] != [], Enum.all?(rollup["exports"], &MapSet.member?(held, &1)), do: rollup
+      rolled = MapSet.new(Enum.flat_map(pieces, & &1["exports"]))
+      fresh = for {name, data} <- data, not MapSet.member?(rolled, name), batch = export(name, data), do: batch
+      whole = Map.put(Rollup.merge(pieces ++ [Rollup.of(fresh, hour)], 60_000_000_000), "exports", exports)
+      write(call.own, "#{hour}/whole-#{fold}", Rollup.encode(whole), ".rollup")
+
+      for {extension, data} <- Enum.group_by(data, &Blobs.extension(elem(&1, 0)), &elem(&1, 1)),
+          do: write(call.own, "#{hour}/hour-#{fold}", :zlib.gzip(data), extension <> ".gz")
+    end
+
+    remove(call.own, exports)
+    Alerts.folded(call, exports)
   end
 
   # A day's hours, once the day is older than a couple of days, put into one rollup, an hour a data point. Whether it was.
-  defp compact(own, day, names, now) do
+  defp compact(call, day, names, now) do
     day_folder = "otlp/#{day}"
 
     if day_folder < "otlp/#{day(now - @fine_days * @day)}" do
-      {wholes, hours} = Enum.split_with(Enum.filter(names, &rollup?/1), &day?(Path.dirname(&1)))
-      {legacy, hours} = Enum.split_with(hours, &hour?/1)
-      if hours == [], do: false, else: roll_day(own, day_folder, wholes, hours, legacy)
+      {wholes, hours} = Enum.split_with(Enum.filter(names, &Blobs.rollup?/1), &day?(Path.dirname(&1)))
+      {legacy, hours} = Enum.split_with(hours, &Blobs.hour?/1)
+      if hours == [], do: false, else: roll_day(call, day_folder, wholes, hours, legacy)
     else
       false
     end
   end
 
-  defp roll_day(own, day_folder, wholes, hours, legacy) do
-    read = for {_name, {:ok, data, _tag}} <- Enum.zip(wholes ++ hours, Artifact.read_all(own, wholes ++ hours)), do: Rollup.decode(data)
-    day = Rollup.merge(read, 3_600_000_000_000)
-    write(own, "#{day_folder}/whole-#{System.os_time(:nanosecond)}", Rollup.encode(day), ".rollup")
-    remove(own, wholes ++ hours ++ legacy)
-    true
-  end
-
-  # An hour's exports of a signal as one blob, after what it held already: an export it holds isn't added again.
-  defp together(own, hour, signal, names) do
-    {hours, exports} = Enum.split_with(names, &hour?/1)
-    held = Enum.max(Enum.map(hours, &to_of/1), fn -> 0 end)
-    {added, gone} = Enum.split_with(exports, &(to_of(&1) > held))
+  # The day's latest whole, and the rollups of its hours it doesn't hold yet that a read takes, put together, naming the
+  # hours' rollups it holds: one left over by a compaction that stopped partway is let go, not put in again.
+  defp roll_day(call, day_folder, wholes, hours, legacy) do
+    read = Cache.read(call, Enum.filter([latest(wholes) | hours], & &1), fn _name, data -> Rollup.decode(data) end)
+    {day, hours_read} = Enum.split_with(read, &day?(Path.dirname(elem(&1, 0))))
+    held = MapSet.new(for {_name, whole} <- day, name <- whole["exports"], do: name)
+    added = Enum.reject(hours_read, &MapSet.member?(held, elem(&1, 0)))
 
     if added != [] do
-      read = Artifact.read_all(own, hours ++ added)
-      data = for({name, {:ok, data, _tag}} <- Enum.zip(hours ++ added, read), do: if(gzipped?(name), do: :zlib.gunzip(data), else: data)) |> IO.iodata_to_binary()
-      to = Enum.max(Enum.map(hours ++ added, &to_of/1))
-      write(own, "#{hour}/hour-#{to}", :zlib.gzip(data), signal <> ".gz")
+      taken = for {_folder, read} <- Enum.group_by(added, &Path.dirname(elem(&1, 0))), rollup <- chosen(read), do: rollup
+      exports = MapSet.to_list(held) ++ Enum.map(added, &elem(&1, 0))
+      whole = Map.put(Rollup.merge(Enum.map(day, &elem(&1, 1)) ++ taken, 3_600_000_000_000), "exports", exports)
+      write(call.own, "#{day_folder}/whole-#{System.os_time(:nanosecond)}", Rollup.encode(whole), ".rollup")
     end
 
-    remove(own, if(added == [], do: gone, else: names))
+    # The day's new whole holds what the one before did: every whole before it goes, or, with nothing added, all but the
+    # latest.
+    kept = if added == [], do: latest(wholes)
+    remove(call.own, (wholes -- [kept]) ++ hours ++ legacy)
+    true
   end
 
   # Writes a blob, its size in its name. One that's there already was written by another look at the same hour that
@@ -417,17 +415,9 @@ defmodule Telemetry.Store do
   end
 
   # The latest of the rollups kept as `names`, or `nil`: a day's whole.
-  defp latest(names), do: names |> Enum.filter(&current?/1) |> Enum.max_by(&to_of/1, fn -> nil end)
+  defp latest(names), do: names |> Enum.filter(&Blobs.current?/1) |> Enum.max_by(&Blobs.at/1, fn -> nil end)
 
   defp gzipped?(name), do: Path.extname(name) == ".gz"
-  # What a blob is of, `.traces`, `.metrics`, `.logs` or `.rollup`, whether or not it's gzipped.
-  defp extension(name), do: name |> String.replace_suffix(".gz", "") |> Path.extname()
-  defp rollup?(name), do: extension(name) == ".rollup"
-  # A rollup in the form kept now: one kept before pieces is `hour-<at>-<bytes>.rollup`, and isn't read.
-  defp current?(name), do: rollup?(name) and not hour?(name)
-  defp hour?(name), do: String.starts_with?(Path.basename(name), "hour-")
-  defp whole?(name), do: String.starts_with?(Path.basename(name), "whole-")
-  defp to_of(name), do: ~r/^[a-z]+-/ |> Regex.replace(Path.basename(name), "") |> String.split("-") |> hd() |> String.to_integer()
   defp bytes(name), do: name |> String.replace_suffix(".gz", "") |> Path.rootname() |> String.split("-") |> List.last() |> String.to_integer()
 
   # The folder of the hour a blob is of, or of its day's: `otlp/2026-11-15/07`, `otlp/2026-11-15`. What was kept before
