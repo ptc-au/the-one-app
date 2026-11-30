@@ -7,8 +7,9 @@
 # a delete may be lost, have its answer lost, be held up past its caller's timeout or be done twice.
 #
 # After each order, Chat holds each part of a message at most once; whatever's still to do is in the outbox with the
-# timer set no later than it; and once that timer has run, with Google answering, Chat holds what Board says: each
-# message once, with its latest text, and nothing of a deleted one.
+# timer set no later than it; and once that timer has run, and One Core's has told again each hook a stop cut short,
+# with Google answering, Chat holds what Board says: each message once, with its latest text, and nothing of a deleted
+# one.
 root = Path.expand("../../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}])
 
@@ -99,8 +100,7 @@ rows = &Explore.Database.query(nil, &1, &2)
 text = fn body -> "*claude*\n#{body}" end
 
 # What Board held of each message, in turn, each with the request that told the bridge of it: `:absent` before it was
-# posted, its text, or `:deleted`. A hook is told once, from memory (`events-hooks`, `checks/promises.exs`), so one cut
-# short before the bridge kept it is lost: Chat may then hold what Board held before it.
+# posted, its text, or `:deleted`.
 history = fn id -> with([{_, states}] <- :ets.lookup(Explore.Database, {:board, id}), do: states, else: (_ -> [])) end
 board = fn id, state, by -> :ets.insert(Explore.Database, {{:board, id}, history.(id) ++ [{state, by}]}) end
 
@@ -131,16 +131,26 @@ about = fn id, root, body, revision ->
   %{"id" => id, "root_id" => root, "channel" => "dev", "profile" => "claude", "display_author" => "claude", "body" => body, "revision" => revision, "no_sync" => false}
 end
 
+# The hooks Board kept with a change, by the request that tells them, until they all answered: One Core tells them
+# again till they do (`events-hooks`, `checks/promises.exs`), which the timer, an hour on, does below.
+untold = fn by, hooks -> :ets.insert(Explore.Database, {{:untold, by}, hooks}) end
+
+told = fn by, hooks ->
+  untold.(by, hooks)
+  for {hook, about} <- hooks, do: BoardGoogleChat.hook(hook, about, call)
+  :ets.delete(Explore.Database, {:untold, by})
+end
+
 # Board tells the bridge it posted these, in turn, from one server.
 post = fn posts ->
-  fn _world -> for {id, root, body} <- posts, do: BoardGoogleChat.hook("board.message_posted", about.(id, root, body, 1), call) end
+  fn _world -> told.(:post, for({id, root, body} <- posts, do: {"board.message_posted", about.(id, root, body, 1)})) end
 end
 
 edit = fn id, body, by ->
   fn _world ->
     Explore.step("Board edits #{id}", {:write, {:board, id}})
     board.(id, text.(body), by)
-    BoardGoogleChat.hook("board.message_edited", about.(id, nil, body, 2), call)
+    told.(by, [{"board.message_edited", about.(id, nil, body, 2)}])
   end
 end
 
@@ -148,7 +158,7 @@ delete = fn id, by ->
   fn _world ->
     Explore.step("Board deletes #{id}", {:write, {:board, id}})
     board.(id, :deleted, by)
-    BoardGoogleChat.hook("board.message_deleted", %{"id" => id, "channel" => "dev"}, call)
+    told.(by, [{"board.message_deleted", %{"id" => id, "channel" => "dev"}}])
   end
 end
 
@@ -156,20 +166,6 @@ timer = fn _world -> BoardGoogleChat.call("retry_outbox", %{}, clock) end
 
 # Which message each of Chat's is, by the texts Board's messages ever had.
 said = fn -> for({{:said, id}, texts} <- :ets.tab2list(Explore.Database), text <- texts, do: {text, id}) |> Map.new() end
-
-# What Chat may hold of a message once the timer has run: what Board holds, or, where the request that told the bridge
-# of that was cut short, what Board held before.
-allowed = fn states, results ->
-  {allowed, _} =
-    states
-    |> Enum.reverse()
-    |> Enum.reduce({[], true}, fn
-      {state, by}, {allowed, true} -> {[state | allowed], by != nil and results[by] == :cut}
-      _earlier, done -> done
-    end)
-
-  allowed
-end
 
 # What Chat holds of message `id`: the parts it holds of each text, or `:absent`.
 holds = fn id, live -> for({said, ^id} <- said.(), Map.has_key?(live, said), do: said) end
@@ -183,7 +179,7 @@ end
 
 # What's wrong with Chat beside Board, or nil: each part at most once; what's still to do in the outbox with its timer
 # and an alarm; and, once that timer has run with Google answering, Chat holding what Board says.
-always = fn run ->
+always = fn _run ->
   twice = Chat.live() |> Enum.frequencies_by(& &1.text) |> Enum.find(fn {_text, n} -> n > 1 end)
   due = with [%{"at" => at}] <- rows.("select min(next_attempt_at) as at from outbox where status = 'pending'", []), do: at
   timed = with [%{"at" => at}] <- rows.("select at from database_timers where job = 'retry_outbox {}'", []), do: at
@@ -200,16 +196,17 @@ always = fn run ->
       "the timer is at #{timed} and the alarms are at #{inspect(alarms)}: nothing fires it"
 
     true ->
-      # The timer, an hour on, with Google answering: by then it's done whatever's left.
+      # One Core's timer and the bridge's, an hour on, with Google answering: by then they've done whatever's left.
       Explore.jump(:timer.hours(2))
+      for {{:untold, _by}, hooks} <- :ets.tab2list(Explore.Database), {hook, about} <- hooks, do: BoardGoogleChat.hook(hook, about, call)
       BoardGoogleChat.call("retry_outbox", %{}, clock)
       live = Map.new(Chat.live(), &{&1.text, &1})
 
       Enum.find_value(:ets.tab2list(Explore.Database), fn
         {{:board, id}, states} ->
           holds = holds.(id, live)
-          allowed = allowed.(states, run.results)
-          if not Enum.any?(allowed, &matches?.(holds, &1)), do: "Chat holds #{inspect(holds)} of #{id}, where Board's is #{inspect(allowed)}"
+          {board, _by} = List.last(states)
+          if not matches?.(holds, board), do: "Chat holds #{inspect(holds)} of #{id}, where Board's is #{inspect(board)}"
 
         _other ->
           nil

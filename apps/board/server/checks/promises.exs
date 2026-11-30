@@ -23,9 +23,9 @@
     id: "events-emit",
     says:
       "An event emitted is kept in the app's own database and each webhook's delivery kept in an outbox by the " <>
-        "transaction that keeps it, tried until answered (at least once); each app that hooks into it is told it once, " <>
-        "in the order it happened, from memory.",
-    doc: "core/server/lib/one_core/events.ex (`OneCore.Events`), core/server/lib/one_core/hooks/observer.ex",
+        "transaction that keeps it, and so is each app's that hooks into it, each tried until answered (at least once), " <>
+        "in no promised order between servers.",
+    doc: "core/server/lib/one_core/events.ex (`OneCore.Events`)",
     rules_out: "nothing about an event the app meant to emit after its own transaction: a server stopping between them loses it"
   },
   %{

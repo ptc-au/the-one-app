@@ -180,10 +180,22 @@ defmodule OneCore.Hooks do
   def nothing(:validate), do: :ok
   def nothing(:collect), do: nil
 
-  @doc "Tells each app that observes `hook` what it's about, for `asked`."
+  @doc """
+  Tells each app that observes `hook` what it's about, for `asked`, in the background, from this server's memory: so
+  one is told it once, or not at all where this server stops first. An app's events are told as `observe/4`, from its
+  database (`OneCore.Events`).
+  """
   def observe(hook, about, {_actor, subject} = principal) do
     for {at, name} <- hooking(hook, subject), do: __MODULE__.Observer.notify(at, name, hook, about, principal)
     :ok
+  end
+
+  @doc """
+  Tells the app `name`, installed for `at`, that observes `hook`, what it's about, for `asked`, and waits for it: `:ok`
+  once it answered, or `{:error, why}` where it raised, couldn't be reached or took longer than ten seconds.
+  """
+  def observe({_at, _name} = installed, hook, about, principal) do
+    with {:ok, _answer} <- call_hook(installed, :observe, hook, about, principal), do: :ok
   end
 
   @doc """

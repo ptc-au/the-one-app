@@ -1,10 +1,11 @@
-# An event's webhook deliveries, in every order: `elixir core/server/checks/events.exs`.
+# An event's webhook deliveries and the apps hooking into it, in every order: `elixir core/server/checks/events.exs`.
 #
-# An app emits an event that a webhook is subscribed to (`OneCore.Events.emit/3`), beside the database's timer trying
-# again a delivery that's due (`redeliver/1`), over the explorer's bucket and its SQLite stand-in for the app's
-# database, with the database's own timers (`Database.Timers`), and with a server stopping at any step and the
-# internet losing a send or its answer. After each order, every event kept was received, or is still in the outbox
-# with the database's timer set no later than it and an alarm no later than that, so it's sent again.
+# An app emits an event that a webhook is subscribed to and two apps hook into (`OneCore.Events.emit/3`, `emit/4`),
+# beside the database's timer trying again what's due (`redeliver/1`), over the explorer's bucket and its SQLite
+# stand-in for the app's database, with the database's own timers (`Database.Timers`), and with a server stopping at
+# any step, the internet losing a send or its answer, and a hook raising. After each order, every event kept was
+# received and told to each app hooking into it, or is still to be, with the database's timer set no later than a
+# minute after it's due and an alarm no later than that, so it's done again.
 root = Path.expand("../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}])
 
@@ -18,9 +19,29 @@ defmodule OneCore.Apps do
   def running(_subject), do: %{"board" => %{events: [%{name: "message_posted", inputs: %{}, outputs: %{}}]}}
 end
 
-# The apps hooking into it: what they were told, by the event's data.
+# The apps hooking into it: what each was told, by the event's data. Telling one is a step, at which its hook may
+# raise (`:dropped`), or be told and its answer lost (`:lost`), as a server stopping or a timeout does.
 defmodule OneCore.Hooks do
-  def observe(_name, data, _principal), do: :ets.insert(Explore.Database, {{:told, data["body"]}})
+  @apps [{"users/alice", "bridge"}, {"users/alice", "notifications"}]
+  def apps, do: @apps
+  def hooking("board.message_posted", "users/alice"), do: @apps
+
+  def observe({_at, app}, _name, data, _principal) do
+    case Explore.step("tell #{app} #{data["body"]}", {:write, {:hook, app}}, true) do
+      :dropped ->
+        {:error, "#{app} raised"}
+
+      move ->
+        :ets.insert(Explore.Database, {{:told, app, data["body"]}})
+        if move == :lost, do: {:error, "#{app} didn't answer within 10 seconds"}, else: :ok
+    end
+  end
+
+  # As main told them before `observe/4`: each app in turn, from memory, what one raised raised.
+  def observe(name, data, {_actor, subject} = principal) do
+    for installed <- hooking(name, subject), do: :ok = observe(installed, name, data, principal)
+    :ok
+  end
 end
 
 # The receiver: a send is one step, which the internet may lose on the way (`:dropped`) or lose the answer of
@@ -83,6 +104,8 @@ world = fn pending ->
       Database.query(db, "create table events_subscriptions (id text primary key, actor text, name text not null, url text not null, secret text not null, previous_secret text, previous_until integer, arguments text not null, expires_at integer, cursor integer not null, active integer not null, last_delivery_at integer, last_error text, failed_since integer)")
       Database.query(db, Database.Timers.table())
       Database.query(db, "create table events_outbox (id text primary key, subscription text not null, body text not null, tries integer not null, at integer not null)")
+      Database.query(db, "create table events_hooks (seq integer not null, installed text not null, app text not null, name text not null, data text not null, actor text, subject text not null, tries integer not null, at integer not null, primary key (seq, installed, app))")
+      # Main's, where an event was kept for the apps hooking into it before `events_hooks`.
       Database.query(db, "create table events_untold (seq integer primary key, name text not null, data text not null, actor text, subject text not null)")
       Database.query(db, "create table posts (body text)")
       columns = Map.keys(subscription)
@@ -103,23 +126,30 @@ lost = fn _run ->
   kept = for %{"seq" => seq} <- rows.("select seq from events_log", []), do: "ev_#{seq}"
   outbox = rows.("select o.at, l.seq from events_outbox o, events_log l where o.body like '%\"ev_' || l.seq || '\"%'", [])
   pending = for %{"seq" => seq} <- outbox, do: "ev_#{seq}"
-  first = with [%{"at" => at}] <- rows.("select min(at) as at from events_outbox", []), do: at
+  first = with [%{"at" => at}] <- rows.("select min(at) as at from (select at from events_outbox union all select at from events_hooks)", []), do: at
   timer = with [%{"at" => at}] <- rows.("select at from database_timers where job = 'events/deliver {}'", []), do: at
 
   alarms =
     for key <- Explore.Bucket.list_all(Database.alarms()),
         do: key |> String.replace_prefix(Database.alarms(), "") |> Integer.parse() |> elem(0)
 
-  # What the app kept with its event, which the apps hooking into it must hear of (`emit/4`).
-  posted = for %{"body" => body} <- rows.("select body from posts", []), do: body
-  told = for [body] <- :ets.match(Explore.Database, {{:told, :"$1"}}), do: body
-  untold = for %{"data" => data} <- rows.("select data from events_untold", []), do: JSON.decode!(data)["body"]
+  # What each app hooking into an event kept must hear of: told, or still to be. The explorer's clock stands still, so
+  # whatever's due is due a minute after now at the latest.
+  happened = for %{"occurrence" => kept} <- rows.("select occurrence from events_log", []), body = JSON.decode!(kept)["data"]["body"], body != nil, do: body
+  told = for [app, body] <- :ets.match(Explore.Database, {{:told, :"$1", :"$2"}}), do: {app, body}
+  hooks = for %{"app" => app, "data" => data} <- rows.("select app, data from events_hooks", []), do: {app, JSON.decode!(data)["body"]}
+  untold = for %{"data" => data} <- rows.("select data from events_untold", []), {_at, app} <- OneCore.Hooks.apps(), do: {app, JSON.decode!(data)["body"]}
+  now = div(System.system_time(:millisecond), 1000)
 
   cond do
-    missing = Enum.find(posted, &(&1 not in told and &1 not in untold)) -> "the app kept #{missing}, and no app hooking into it was told, nor will be"
-    untold != [] and (timer == nil or timer > 1_767_225_660) -> "#{inspect(untold)} are yet to be told, and the timer is at #{inspect(timer)}"
+    missing = Enum.find(for(body <- happened, {_at, app} <- OneCore.Hooks.apps(), do: {app, body}), &(&1 not in told and &1 not in hooks and &1 not in untold)) ->
+      "#{elem(missing, 1)} was kept, and #{elem(missing, 0)}, which hooks into it, wasn't told it, nor will be"
+
+    (hooks != [] or untold != []) and (timer == nil or timer > max(first || now, now) + 60) ->
+      "#{inspect(hooks ++ untold)} are yet to be told, and the timer is at #{inspect(timer)}"
+
     missing = Enum.find(kept, &(&1 not in received and &1 not in pending)) -> "#{missing} was kept, never received, and isn't in the outbox"
-    first && (timer == nil or timer > first) -> "the outbox's first delivery is at #{first} and its timer at #{inspect(timer)}"
+    first && (timer == nil or timer > max(first, now + 60)) -> "the first delivery or hook is at #{first} and the timer at #{inspect(timer)}"
     first && not Enum.any?(alarms, &(&1 <= timer)) -> "the timer is at #{timer} and the alarms at #{inspect(alarms)}: nothing fires it"
     true -> nil
   end
@@ -136,6 +166,8 @@ change = fn _world ->
 
   OneCore.Events.redeliver(call)
 end
+
+Logger.configure(level: :critical)
 
 Explore.main([
   %{

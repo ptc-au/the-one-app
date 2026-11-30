@@ -3,9 +3,9 @@
 # Pub/Sub pushes one event twice, as it may (`pubsub-at-least-once`, `apps/board-google-chat/server/checks/promises.exs`),
 # to two servers at once, which run the real `GoogleChatApp.webhook/2` and `OneCore.Events` over the explorer's SQLite
 # stand-in for the app's database, with its own timers, and a server may stop at any step. A push answered 200 is
-# never sent again; any other is (`pubsub-push-ack`). After each order, the app hooking into the event (Board Google
-# Chat Sync) was told it at most once, and either was told it, or will be (the timer set), or its push wasn't answered
-# 200, so Pub/Sub sends it again.
+# never sent again; any other is (`pubsub-push-ack`). After each order, it was kept as one event at most, and the app
+# hooking into it (Board Google Chat Sync) was told it, or will be (the timer set), or its push wasn't answered 200, so
+# Pub/Sub sends it again.
 root = Path.expand("../../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}])
 
@@ -24,7 +24,12 @@ end
 
 # The app hooking into it: each time it's told, by the message.
 defmodule OneCore.Hooks do
-  def observe(_name, data, _principal), do: :ets.update_counter(Explore.Database, {:told, data["message"]}, 1, {{:told, data["message"]}, 0})
+  def hooking(_name, _subject), do: [{"network", "board-google-chat"}]
+
+  def observe(_installed, _name, data, _principal) do
+    :ets.update_counter(Explore.Database, {:told, data["message"]}, 1, {{:told, data["message"]}, 0})
+    :ok
+  end
 end
 
 defmodule Database do
@@ -83,12 +88,15 @@ pushed = fn _world -> GoogleChatApp.webhook(call, push) end
 always = fn run ->
   told = Enum.find_value(:ets.lookup(Explore.Database, {:told, message}), 0, &elem(&1, 1))
   # Kept by `OneCore.Events`, which makes its tables as it first keeps one.
-  untold = if rows.("select 1 from sqlite_master where name = 'events_untold'", []) != [], do: rows.("select seq from events_untold", []), else: []
+  untold = if rows.("select 1 from sqlite_master where name = 'events_hooks'", []) != [], do: rows.("select seq from events_hooks", []), else: []
+  # What's told is told at least once, so twice where a server stops between telling it and its answer (`events-hooks`):
+  # what mustn't be twice is the event.
+  kept = if rows.("select 1 from sqlite_master where name = 'events_log'", []) != [], do: length(rows.("select seq from events_log", [])), else: 0
   timer = Enum.find_value(rows.("select at from database_timers where job = 'events/deliver {}'", []), & &1["at"])
   answered = for {_who, {:ok, {:ok, %{status: 200}}}} <- run.results, do: true
 
   cond do
-    told > 1 -> "Board Google Chat Sync was told it #{told} times"
+    kept > 1 -> "it was kept as #{kept} events"
     untold != [] and timer == nil -> "it's still to be told, and no timer is set"
     told == 0 and untold == [] and answered != [] -> "a push of it was answered 200, and nobody was or will be told it"
     true -> nil

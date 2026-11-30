@@ -404,8 +404,9 @@ defmodule OneCore.App do
     `board.message_posted`. Its `inputs` are what a subscriber filters by, which `emit` matches against what
     happened, and its `outputs` are what happened, as a tool's are.
   - Another app follows it as an observe hook: it names the event in its `hooks/0`, and its `hook/3` is called with
-    what happened. An app offers only the hooks that ask something of whoever hooks in (`offers/0`); what only says
-    something happened is an event.
+    what happened, until it answers: at least once, so now and then twice, and in no promised order between servers,
+    so it takes one it already took by what it's about. An app offers only the hooks that ask something of whoever
+    hooks in (`offers/0`); what only says something happened is an event.
   - What's emitted is kept in the app's database for whoever the call runs for, for seven days and the last 1,000 of
     them, so an app with events requires `database`, and an agent follows it as MCP's Events: `events/list` lists what the apps installed for it say, `events/poll` says what
     happened since a cursor, and `events/subscribe` has each one sent to an address, as a Standard Webhooks webhook.

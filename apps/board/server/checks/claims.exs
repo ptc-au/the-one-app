@@ -28,9 +28,14 @@ defmodule OneCore.Apps do
   def running(_subject), do: %{"board" => %{events: for(name <- @events, do: %{name: name})}}
 end
 
-# The apps hooking into Board's events: what each was told, by the event and the id it's about.
+# An app hooking into Board's events: what it was told, by the event and the id it's about.
 defmodule OneCore.Hooks do
-  def observe(name, data, _principal), do: :ets.insert(Explore.Database, {{:told, name, data["id"]}})
+  def hooking(_name, _subject), do: [{"users/alice", "notifications"}]
+
+  def observe(_installed, name, data, _principal) do
+    :ets.insert(Explore.Database, {{:told, name, data["id"]}})
+    :ok
+  end
 end
 
 defmodule Notifications do
@@ -109,7 +114,7 @@ kept = fn ->
   told = at.("events/deliver {}")
   alarms = for key <- Explore.Bucket.list_all(Database.alarms()), do: key |> String.replace_prefix(Database.alarms(), "") |> Integer.parse() |> elem(0)
   log = for %{"occurrence" => o} <- rows.("select occurrence from events_log", []), do: (o = JSON.decode!(o); {o["name"], o["data"]["id"]})
-  untold = for %{"name" => name, "data" => data} <- rows.("select name, data from events_untold", []), do: {name, JSON.decode!(data)["id"]}
+  untold = for %{"name" => name, "data" => data} <- rows.("select name, data from events_hooks", []), do: {name, JSON.decode!(data)["id"]}
   heard = for [name, id] <- :ets.match(Explore.Database, {{:told, :"$1", :"$2"}}), do: {name, id}
   messages = for %{"id" => id} <- rows.("select id from messages", []), do: {"board.message_posted", id}
   completed = for %{"root_id" => id} <- rows.("select root_id from tasks where state = 'completed'", []), do: {"board.task_completed", id}
