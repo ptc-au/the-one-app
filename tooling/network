@@ -246,6 +246,7 @@ if [[ -n $standby_from ]]; then
   (
     [[ -e $standby_from/target ]] || step "copies the build into the standby's checkout" "$standby_from" "$root/tooling/copy-build"
     step "fetches the standby's dependencies" "$standby_from/core/server" mix deps.get
+    step "compiles the standby's checkout" "$standby_from/core/server" mix compile
   ) &
   installing+=($!)
 fi
@@ -385,7 +386,8 @@ start() {
   if [[ $1 == standby && -n $standby_from ]]; then
     from=$standby_from program=$standby_from/target/debug/one reloading=()
   fi
-  (cd "$from/core/server" && ONE_PROGRAM=$program ONE_OUTSIDE=$folder/outside.json exec elixir --sname "$(node_name "$1")" --cookie "$(cat "$folder/cookie")" -S \
+  # What the code reloader has compiled, and the standby's checkout was as it was set up, is what it runs (`core/server/mix.exs`).
+  (cd "$from/core/server" && ONE_PROGRAM=$program ONE_OUTSIDE=$folder/outside.json ONE_NO_COMPILE=1 exec elixir --sname "$(node_name "$1")" --cookie "$(cat "$folder/cookie")" -S \
     mix network "$folder" "$1" --name "$1" "${reloading[@]}" "${as[@]}" "${at_address[@]}") \
     >"$folder/$1.log" 2>&1 &
   started+=($!) names+=("$1")

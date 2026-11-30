@@ -26,7 +26,9 @@ defmodule OneCore.MixProject do
         {:tz, "~> 0.28"},
         {:yaml_elixir, "~> 2.12"}
       ],
-      aliases: if(Mix.env() == :prod, do: [], else: [compile: [&nifs/1, "compile", &cycles/1]]),
+      # A server `tooling/network` starts runs what its code reloader has built, as `ONE_NO_COMPILE` says, and builds
+      # nothing as it starts: the NIFs and the cycles are checked again by every task that compiles, 2 s.
+      aliases: if(Mix.env() == :prod or System.get_env("ONE_NO_COMPILE"), do: [], else: [compile: [&nifs/1, "compile", &cycles/1]]),
       # A server installed on a machine (`one serve on`) is this, as `tooling/release` builds it for each kind of machine:
       # the VM it runs on, ERTS, is the one `ONE_ERTS` names when it's built for another kind of machine than this.
       # It runs with no distribution (`rel/env.sh.eex`, `rel/env.bat.eex`): nothing reaches it as an Erlang node, so no cookie guards
@@ -98,10 +100,15 @@ defmodule OneCore.MixProject do
           do: {crate, "#{crate}/#{os}-#{arch}.so"}
 
     builds =
-      for {crate, _put} <- built ++ bundled do
-        {hash, 0} = System.cmd("#{root}/tooling/input-hash", [crate, host])
-        {"NIF_BUILD_" <> String.upcase(Path.basename(crate)), String.trim(hash)}
-      end
+      (built ++ bundled)
+      |> Task.async_stream(
+        fn {crate, _put} ->
+          {hash, 0} = System.cmd("#{root}/tooling/input-hash", [crate, host])
+          {"NIF_BUILD_" <> String.upcase(Path.basename(crate)), String.trim(hash)}
+        end,
+        timeout: :infinity
+      )
+      |> Enum.map(fn {:ok, build} -> build end)
 
     with {_, status} when status != 0 <- System.cmd("cargo", ["build"], cd: root, env: builds),
          do: Mix.raise("cargo build failed (#{status}), saying why above")
