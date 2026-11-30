@@ -457,7 +457,7 @@ defmodule OneCore.Mcp do
 
       run = fn ->
         inputs = Map.get(params, "arguments", %{})
-        sessioned(unkept(aged(paged(rendered(name, call(name, inputs, principal, forwarded, caller, request), principal), name, found, principal), found), found))
+        ran(sessioned(unkept(aged(paged(rendered(name, call(name, inputs, principal, forwarded, caller, request), principal), name, found, principal), found), found)))
       end
 
       # A write asked again isn't run again, and what it answered is kept for when it is (`OneCore.Writes`).
@@ -1019,6 +1019,12 @@ defmodule OneCore.Mcp do
   end
 
   defp sessioned(outcome), do: outcome
+
+  # What a call answered says which server ran it (`_meta.server`, its key), as another's answer passed on says that
+  # one already, so the edge passes whoever asked their next call of the app straight to it (`core/edge/relay/route.ts`).
+  defp ran({:ok, %{"_meta" => %{"server" => _}} = result}), do: {:ok, result}
+  defp ran({:ok, %{} = result}), do: {:ok, with_meta(result, %{server: Server.key()})}
+  defp ran(outcome), do: outcome
 
   # `result` with `more` in its `_meta`, beside what's there: another server's answer, decoded, says it as "_meta", and
   # a write's that was done already keeps there what only its device opens (`OneCore.Writes`).
