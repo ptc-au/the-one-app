@@ -378,6 +378,8 @@ export declare function Row(props: {
   meta?: Element
   start?: Element
   end?: Element
+  /** A button under `end` on a computer, shown while the pointer's on the row. */
+  hover?: Element
   /** Pressed, with where it's drawn; Return in a listbox opens it with none. As React Native's `onPress`. */
   onPress?: (event?: Located) => void
   current?: boolean

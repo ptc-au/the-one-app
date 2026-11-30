@@ -101,6 +101,9 @@ const look = styles({
   meta: { font: tokens.type.caption, color: tokens.colour.secondaryLabel, lineClamp: 1, paddingTop: tokens.grid[0.5] },
   start: { flexShrink: 0 },
   end: { flexShrink: 0, maxWidth: "50%", color: tokens.colour.secondaryLabel, textAlign: "end" },
+  // A row's hover button, at the end under what it ends with, and until the pointer's on the row, unseen: its place kept, so nothing moves as it shows.
+  hover: { alignItems: "flex-end" },
+  unseen: { opacity: 0 },
   control: { flexShrink: 0, minWidth: tokens.length.control, justifyContent: "center", alignItems: "center", paddingStart: tokens.grid[1] },
   action: { flexShrink: 0, flexDirection: "row", alignItems: "center", marginStart: "auto", paddingEnd: tokens.grid[3] },
   // In a narrow room it may wrap under the words, where the row has room under it as under any line.
@@ -338,6 +341,8 @@ type RowProps = {
   meta?: JSX.Element
   start?: JSX.Element
   end?: JSX.Element
+  /** A button under `end` on a computer, shown while the pointer's on the row. */
+  hover?: JSX.Element
   /** What pressing it does, as React Native's `onPress`. */
   onPress?: (event?: Located) => void
   current?: boolean
@@ -352,6 +357,8 @@ type RowProps = {
 /// `<Row heading="sam/notes" badge={<Badge variant="outline">Private</Badge>} text="Packing lists" meta="Pushed 2m ago" />`: a row
 /// as GitHub's and iOS's are, a stack of lines: its heading with a `badge` after it on the same line (under it where the
 /// heading leaves no room), its `text`, then a `meta` line of one small grey line, which `end` and `action` never squeeze.
+/// `<Row heading="Bunnings" end={<Text>$42.50</Text>} hover={<Button variant="ghost" size="icon" aria-label="Remove" onPress={remove}><Icon name="trash" /></Button>} />`:
+/// a computer's row shows its `hover` button under its `end` while the pointer's on it; a phone's has none, its swipe is the way.
 /// `<Row heading="Coffee with Sam" text="Meals · 12 Nov" />`: one thing in a list: its `heading`, up to two grey lines
 /// of `text`, what it starts with (`start`, an icon) and what it ends with (`end`: an amount, a switch). With
 /// `onPress` the whole row is pressed and opens in place. `current` marks the one that's open beside the list, in a
@@ -422,7 +429,14 @@ export function Row(props: RowProps): JSX.Element {
         <Show when={props.text}>{(text) => <Text style={[look.text, beside() && look.flatText, style !== "plain" && !touch() && look.groupedText]}>{text()}</Text>}</Show>
         <Show when={props.meta}>{(meta) => <Text style={look.meta}>{meta()}</Text>}</Show>
       </View>
-      <Show when={props.end}>{(end) => <View style={look.end}>{end()}</View>}</Show>
+      <Show when={props.end || (props.hover && !touch())}>
+        <View style={look.end}>
+          {props.end}
+          <Show when={props.hover && !touch()}>
+            <View style={[look.hover, !hovered() && look.unseen]}>{props.hover}</View>
+          </Show>
+        </View>
+      </Show>
       <Show when={opens()}>
         <View style={look.chevron}>
           <Icon name="caret-right" />

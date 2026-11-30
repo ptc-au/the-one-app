@@ -304,6 +304,24 @@ export default {
     ),
     taps: [{ role: "button", name: "More" }],
   },
+  "Lists/A row's hover button under the pointer": {
+    touch: false,
+    render: () => {
+      const [removed, setRemoved] = createSignal("Nothing removed")
+      return (
+        <View>
+          <List>
+            <Row heading="Coles" end={<Text>$8.20</Text>} hover={<Button variant="ghost" size="icon" aria-label="Remove Coles" onPress={() => setRemoved("Removed Coles")}><Icon name="trash" /></Button>} text="Tue, 13 Oct" onPress={() => {}} />
+            <Row heading="Pearl Energy" end={<Text>$30.76</Text>} hover={<Button variant="ghost" size="icon" aria-label="Remove Pearl Energy" onPress={() => setRemoved("Removed Pearl Energy")}><Icon name="trash" /></Button>} text="Mon, 28 Sept" onPress={() => {}} />
+          </List>
+          <Text>{removed()}</Text>
+        </View>
+      )
+    },
+    checks: {
+      "A row's button removes that row's receipt": [{ hover: { text: "Mon, 28 Sept" } }, { press: { role: "button", name: "Remove Pearl Energy" } }, { expect: { text: "Removed Pearl Energy" } }],
+    },
+  },
   "Lists/Rows coming and going": () => <Rows />,
   "Lists/A row added": { render: () => <Rows />, taps: ["Add Row"] },
   "Lists/Ticked by an action": {
