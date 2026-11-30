@@ -40,15 +40,28 @@ defmodule Vault.Versions do
   @doc """
   Brings version `id` back into its item, which is given as it is now and gives what it's to be. A field there now by
   that name is kept in its place, so a restore is undone by one. Gives the item's name and the field's.
+
+  The item and the versions are in two places, the bucket and the database, which no one write changes both of, so
+  the item says which versions it took back (`restored`, its newest `@most`), in the write that takes one back: asked
+  again, as a call told it's taking longer or passed on again is, a restore that was done changes nothing, and lets go
+  of the version it left, rather than put it back over what was set since.
   """
   def restore!(call, db, id, by) do
     version = Store.transaction(call, db, &Store.query(&1, "select item, field, value, secret from versions where id = ? and at > ?", [id, Store.now() - @kept])) |> List.first()
     item = version && Store.record(db, version["item"])
     if item == nil, do: raise("That version isn't kept any more, or its item isn't in the Vault.")
 
-    now = Enum.find(item["fields"], &(&1["name"] == version["field"]))
-    if now, do: keep(call, db, item, now, "replaced", by)
-    Store.change!(db, item, &Items.put_field(&1, version["field"], version["value"], version["secret"] == 1))
+    if id not in Map.get(item, "restored", []) do
+      now = Enum.find(item["fields"], &(&1["name"] == version["field"]))
+      if now, do: keep(call, db, item, now, "replaced", by)
+
+      Store.change!(db, item, fn record ->
+        if id in Map.get(record, "restored", []),
+          do: record,
+          else: record |> Items.put_field(version["field"], version["value"], version["secret"] == 1) |> Map.put("restored", Enum.take([id | Map.get(record, "restored", [])], @most))
+      end)
+    end
+
     Store.transaction(call, db, &Store.query(&1, "delete from versions where id = ?", [id]))
     %{item: item["name"], field: version["field"]}
   end
