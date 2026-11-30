@@ -222,7 +222,8 @@ export default {
     layout: "fullscreen",
     size: [750, 475],
     render: () => <View style={look.narrow}><Devices /></View>,
-    taps: [{ role: "button", name: "More" }],
+    // Its ⋯ shows once the pointer's on the row, as Raycast's actions do, so it's pressed where it is.
+    taps: [{ x: 679, y: 140 }],
   },
   // A narrow list pane on a computer (Claims' beside its detail), with a screen's floating actions in a row at its foot:
   // the leading ones at its start, the main one at its end.
