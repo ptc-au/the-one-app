@@ -450,7 +450,7 @@ defmodule Database.Lease do
 
   # One run while holding has the connection that only reads keep the copy as it was before it, in case it writes.
   defp transacted(event, state, data, work, at_least) do
-    case {Rules.answers(data.number, at_least), state} do
+    case {answers(data, at_least), state} do
       {:look, :writing} ->
         {:keep_state, data, :postpone}
 
@@ -738,7 +738,9 @@ defmodule Database.Lease do
 
     last = List.last(entries) || Log.entry(data.artifact, snapshot)
 
-    case Rules.found(last, data.server, takes(data) == true and not failed?(data)) do
+    takes = takes(data) == true and not failed?(data)
+
+    case said(data, :found, [last && entry(last, data.number), data.server, takes], Rules.found(last, data.server, takes)) do
       # The entry it wrote is the log's newest, so what it read and that entry are the database: it isn't read again.
       :take ->
         case take(data, if(last, do: "handed_on", else: "free")) do
@@ -770,7 +772,10 @@ defmodule Database.Lease do
     data = %{data | number: data.number + length(entries)}
     kept = {{:following, server}, data}
 
-    case Rules.taken(entries, server, why, data.server, takes(data), failed?(data), data.lost_to) do
+    {takes, failed} = {takes(data), failed?(data)}
+    given = [Enum.with_index(entries, &entry(&1, data.number - length(entries) + &2 + 1)), server, why, data.server, takes, failed, data.lost_to]
+
+    case said(data, :taken, given, Rules.taken(entries, server, why, data.server, takes, failed, data.lost_to)) do
       :take when entries == [] and not is_nil(server) ->
         Logger.info("#{data.artifact.prefix}: #{server}, which holds its lease, didn't run a call passed to it")
         take(data, "unanswered")
@@ -836,7 +841,12 @@ defmodule Database.Lease do
     key = key || data.server
     whose = OneCore.User.owner(OneCore.Artifact.name(data.artifact))
     me = said(key, whose)
-    if me.rank != {false, false, 0}, do: Rules.leaves_to(me, for(other <- OneCore.Apps.servers(whose) -- [key], do: said(other, whose)))
+    if me.rank != {false, false, 0} do
+      others = for other <- OneCore.Apps.servers(whose) -- [key], do: said(other, whose)
+      leaves_to = Rules.leaves_to(me, others)
+      # Said as what it's given or decides changes, as it's asked on every call a follower passes on.
+      if Process.put({:leaves_to, key}, {me, others, leaves_to}) != {me, others, leaves_to}, do: said(data, :leaves_to, [me, others], leaves_to), else: leaves_to
+    end
   end
 
   # What `Rules.leaves_to/2` is given of the server whose key is `key`: how it ranks to hold whose database's lease,
@@ -984,6 +994,47 @@ defmodule Database.Lease do
 
   # Says how often a transaction looked at the log before it ran, and what it found (Telemetry's
   # `one.database.looks`): `latest` where it asked for the latest, `behind` where its caller had seen a newer entry.
+  # Whether a transaction is answered from the copy at once (`Rules.answers/2`), said where it looks first.
+  defp answers(data, at_least) do
+    with :look <- Rules.answers(data.number, at_least), do: said(data, :answers, [data.number, at_least], :look)
+  end
+
+  # What a look in the background found (`Rules.renewed/4`), said where another took the lease, or the bucket wasn't
+  # reached: free, stale or its own write is every look while it's in use.
+  defp renewed_by_rule({number, entry} = renewal, data) do
+    given = [{number, entry && entry(entry, number + 1)}, data.number, data.server, data.writing != nil]
+
+    case Rules.renewed(renewal, data.number, data.server, data.writing != nil) do
+      :lost -> said(data, :renewed, given, :lost)
+      {:unreached, _why} = unreached -> said(data, :renewed, given, unreached)
+      found -> found
+    end
+  end
+
+  # A log entry as it's said: whom it names, and its number, never what it holds, which a rule doesn't read either
+  # (`Rules`); `{:unreached, why}` with no why, which can name the bucket's objects.
+  defp entry({:unreached, _why}, _number), do: {:unreached, "unreached"}
+  defp entry(entry, number), do: %{server: entry[:server], number: number}
+
+  # Says what a rule of `Rules` was given and decided, as the event `database lease <rule>` of a span `database
+  # lease`, so `apps/database/server/checks/lease.exs replay` runs it again through the same rules: the database as a
+  # hash of where it's kept, and entries by whom they name and their number (`entry/2`), never what they hold. Gives
+  # what it decided.
+  defp said(data, rule, given, decided) do
+    attributes = %{
+      "one.app" => app(data.artifact),
+      "one.database" => :crypto.hash(:sha256, data.artifact.prefix) |> binary_part(0, 6) |> Base.encode16(case: :lower),
+      "one.lease.given" => given |> :erlang.term_to_binary() |> Base.encode64(),
+      "one.lease.decided" => inspect(with({:unreached, _why} <- decided, do: {:unreached, "unreached"}))
+    }
+
+    :otel_tracer.with_span(:opentelemetry.get_application_tracer(__MODULE__), "database lease", %{attributes: Map.take(attributes, ["one.app"])}, fn span ->
+      :otel_span.add_event(span, "database lease #{rule}", attributes)
+    end)
+
+    decided
+  end
+
   defp looked(data, found, at_least) do
     outcome = with {:unreached, _why} <- found, do: :unreached
     why = if at_least == :latest, do: "latest", else: "behind"
@@ -1006,7 +1057,7 @@ defmodule Database.Lease do
       end)
 
     case Task.yield(task, @renew_within) || Task.shutdown(task, :brutal_kill) do
-      {:ok, entry} -> Rules.caught_up(entry)
+      {:ok, entry} -> said(%{artifact: artifact, number: number}, :caught_up, [entry && entry(entry, number + 1)], Rules.caught_up(entry))
       {:exit, why} -> {:unreached, Exception.format_exit(why)}
       nil -> {:unreached, "the bucket hasn't answered for #{@renew_within} ms"}
     end
@@ -1033,7 +1084,7 @@ defmodule Database.Lease do
   # What a look in the background found (`Rules.renewed/4`): the entry after the last this server read written by
   # another server, which took the lease.
   defp renewed(renewal, data) do
-    case Rules.renewed(renewal, data.number, data.server, data.writing != nil) do
+    case renewed_by_rule(renewal, data) do
       {:unreached, why} -> {:ok, %{data | unreached: why}}
       :lost -> {:lost, %{data | unreached: nil}}
       _free_stale_or_writing -> {:ok, %{data | unreached: nil}}

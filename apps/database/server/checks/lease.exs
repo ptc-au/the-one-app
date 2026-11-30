@@ -32,6 +32,88 @@ Explore.require(
 
 alias Database.{Log, Lease.Rules}
 
+# `elixir apps/database/server/checks/lease.exs replay [hours] [command]` runs what live servers said each rule was
+# given and decided instead (`database lease <rule>`, `Database.Lease`'s `said/4`), read from Telemetry with that
+# network's command (`one` if left out, `ptc` for PTC's), through the same `Rules`, and says, with each trace's id:
+# each rule that decided otherwise here; each log entry two servers read as naming different servers, which the
+# bucket's conditional writes rule out (`conditional-writes` in `core/server/checks/promises.exs`), as only they keep
+# two servers from both holding the lease; and each value the scenarios here never give a rule, where they stand in
+# for the world too narrowly.
+replay = fn hours, command ->
+  {out, 0} = System.cmd(command, ["telemetry", "spans", "--name", "database lease", "--hours", hours])
+  plain = fn
+    %{server: _} = entry -> Map.delete(entry, :number)
+    {number, %{server: _} = entry} -> {number, Map.delete(entry, :number)}
+    other -> other
+  end
+  unreached = fn decided -> with({:unreached, _why} <- decided, do: {:unreached, "unreached"}) end
+
+  said =
+    for span <- JSON.decode!(out)["spans"], %{"name" => "database lease " <> rule, "attributes" => a} = event <- span["events"] do
+      given = a["one.lease.given"] |> Base.decode64!() |> :erlang.binary_to_term([:safe])
+      %{rule: String.to_existing_atom(rule), given: given, decided: a["one.lease.decided"], database: a["one.database"], app: a["one.app"], server: span["server"], trace: span["trace"], at: event["at"]}
+    end
+
+  # What the scenarios give each rule.
+  checked = %{why: [:unanswered, :unrun], takes: [true, :not_up, :restarting], status: ["starting", "running", "stopping", "stopped"]}
+
+  found =
+    Enum.flat_map(said, fn %{rule: rule, given: given, decided: decided} = e ->
+      args = Enum.map(given, fn list when is_list(list) -> Enum.map(list, plain) ; one -> plain.(one) end)
+      did = inspect(unreached.(apply(Rules, rule, args)))
+      at = "#{DateTime.from_unix!(e.at, :millisecond)} #{e.server} #{e.app} trace #{e.trace}"
+
+      wide =
+        case {rule, given} do
+          {:taken, [_entries, _holder, why, _server, takes | _]} ->
+            for {name, value} <- [why: why, takes: takes], value not in checked[name], do: "#{name} #{inspect(value)}"
+
+          {:leaves_to, [_me, others]} ->
+            for %{status: status} <- others, status not in checked.status, do: "a server saying #{inspect(status)}"
+
+          _ ->
+            []
+        end
+
+      if(did != decided, do: ["#{at}: #{rule} decided #{decided} live, #{did} here: #{inspect(given)}"], else: []) ++
+        Enum.map(wide, &"#{at}: #{rule} was given #{&1}, which no scenario gives it")
+    end)
+
+  # Whom each database's log entry names, by every server that read it.
+  named =
+    said
+    |> Enum.flat_map(fn %{rule: rule, given: given} = e ->
+      entries =
+        case {rule, given} do
+          {:found, [last | _]} -> [last]
+          {:taken, [entries | _]} -> entries
+          {:caught_up, [entry]} -> [entry]
+          {:renewed, [{_number, entry} | _]} -> [entry]
+          _ -> []
+        end
+
+      for %{server: server, number: number} <- entries, do: {{e.database, number}, {server, e}}
+    end)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Enum.filter(fn {_entry, read} -> read |> Enum.map(&elem(&1, 0)) |> Enum.uniq() |> length() > 1 end)
+    |> Enum.map(fn {{database, number}, read} ->
+      "database #{database}'s entry #{number} was read as naming #{read |> Enum.map(fn {server, e} -> "#{inspect(server)} (by #{e.server}, trace #{e.trace})" end) |> Enum.uniq() |> Enum.join(" and ")}: conditional-writes"
+    end)
+
+  counts = said |> Enum.frequencies_by(& &1.rule) |> Enum.map_join(", ", fn {rule, n} -> "#{rule} #{n}" end)
+  IO.puts("#{length(said)} decisions of #{said |> Enum.map(& &1.database) |> Enum.uniq() |> length()} databases, by #{said |> Enum.map(& &1.server) |> Enum.uniq() |> length()} servers, in the last #{hours} hour(s): #{counts}")
+  IO.puts("#{if found == [], do: "ok    ", else: "BROKEN"} each rule decides here as it did live, given what the scenarios give it: #{length(found)} not")
+  for line <- Enum.take(found, 30), do: IO.puts("  " <> line)
+  IO.puts("#{if named == [], do: "ok    ", else: "BROKEN"} every entry read names one server: #{length(named)} not")
+  for line <- Enum.take(named, 30), do: IO.puts("  " <> line)
+  System.halt(if found == [] and named == [], do: 0, else: 1)
+end
+
+case System.argv() do
+  ["replay" | rest] -> replay.(Enum.at(rest, 0, "1"), Enum.at(rest, 1, "one"))
+  _ -> :check
+end
+
 artifact = struct(OneCore.Artifact, prefix: "users/alice/made/notes/db/")
 entry = fn number -> with(data when is_binary(data) <- Explore.Bucket.get(artifact.prefix <> "log/" <> String.pad_leading("#{number}", 16, "0")), do: :erlang.binary_to_term(data)) end
 commit = %{server: "h1", size: 1, pages: [{1, "a page"}]}

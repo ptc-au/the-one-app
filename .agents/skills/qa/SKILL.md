@@ -71,6 +71,18 @@ The checks, each with how long it took with six running at once:
   then a server overloaded or not, or the network's beside its person's own, handing it on as each reads the other's
   load, right, stale or changing, and one that follows it looking at the log before it passes a call to one that would
   have handed it on.
+  What ran live is checked against them: `elixir apps/database/server/checks/lease.exs replay 24` reads a day of
+  each server's lease decisions (`database lease <rule>`) from Telemetry and runs each through `Rules` again, saying
+  each decided otherwise, each log entry two servers read as naming different servers (which conditional writes rule
+  out), and each value no scenario gives a rule.
+- The network's update (`core/edge/updater/rules.ts`): `bun tooling/explore/states.ts core/edge/checks/update.ts`,
+  several minutes; and what a server does as it's told (`OneCore.Release.decide/5`): `elixir
+  core/server/checks/release.exs`, a few seconds. What ran live is checked against both: `bun
+  core/edge/checks/replay.ts 24` runs a day of the updater's steps (`network update update` and `expire`) through
+  `rules.ts` and `update.ts`'s rules and promises, and `elixir core/server/checks/release.exs replay 24` each server's
+  decisions (`server update decide`) through `decide/5`, each saying what decided otherwise, broke a rule, or was given
+  what the check's stand-ins never give. Each takes the network's command last (`ptc` for PTC's; `one` if left out),
+  as does the lease's.
 - An app's timers set, moved and taken away as a schedule's call removes the alarms that fired, so none is left with
   nothing to fire it: `elixir apps/database/server/checks/timers.exs`, about 5 minutes.
 - Permissions' transfer, cut short and asked again: `elixir apps/permissions/server/checks/transfer.exs`, about a minute and a half.
