@@ -551,6 +551,10 @@ function subscribe() {
 /// (`clients/app/src/session.rs`).
 /** @type {[string, number] | undefined} */
 let lastHeard
+/// The subjects whose files the page lists again because a listing it was answered from before changed (`apps`),
+/// answered from what was kept.
+/** @type {Set<string>} */
+let relisting = new Set()
 const AGAIN = 2000
 /** @param {Changed} changed */
 function heard(changed) {
@@ -559,7 +563,7 @@ function heard(changed) {
     if (lastHeard?.[0] === said && performance.now() - lastHeard[1] < AGAIN) return
     lastHeard = [said, performance.now()]
   }
-  if (typeof changed.app !== "string" && !Array.isArray(changed.tools)) emit("changed", "client")
+  if (typeof changed.app !== "string" && !Array.isArray(changed.tools)) (relisting.clear(), emit("changed", "client"))
   for (const view of views.keys()) {
     if (shows(view)) refresh(view, changed)
     else missed.add(view)
@@ -760,10 +764,14 @@ const commands = {
   },
   /// The files a server lists for `subject`, and the open apps that are out of date.
   /// Those kept from before are answered at once, and listed again: an open app whose app has a new version since is
-  /// told it's stale, and the page lists them again where anything changed, as a server says it.
+  /// told it's stale, and the page lists them again where anything changed, as a server says it. What the page lists
+  /// again for that is what was just kept, not asked again: while a network updates, its servers on two builds list
+  /// different versions, and each answer, from whichever server took it, differed from the last, so a page listed
+  /// again and again, up to 17 times a second (PTC, 30 Nov).
   async apps({ subject }) {
     const at = subject ?? ""
     const before = kept.lists[at]
+    if (before && relisting.delete(at)) return { ...before, outdated: outdated(subject, before.resources) }
     const listing = mcp("resources/list", subject ? { _meta: { subject } } : {}).then((listed) => {
       kept.lists[at] = listed
       keep()
@@ -776,7 +784,9 @@ const commands = {
     listing.then((listed) => {
       const stale = outdated(subject, listed.resources)
       if (stale.length) emit("stale", stale)
-      if (JSON.stringify(listed) !== JSON.stringify(before)) emit("changed", "client")
+      if (JSON.stringify(listed) === JSON.stringify(before)) return
+      relisting = new Set(Object.keys(kept.lists))
+      emit("changed", "client")
     }, () => {})
     return { ...before, outdated: outdated(subject, before.resources) }
   },
