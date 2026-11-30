@@ -24,7 +24,9 @@ defmodule Explore do
 
   A scenario is a map: `name`; `world`, a function that sets up a fresh world; `requests`, names to functions that
   run at once; `crashes` and `loses`, how many of each the world may do in a run; `switches`, if bounded; and
-  `always`, given the run (`trace`, `results`), giving nil or a sentence saying what broke.
+  `always`, given the run (`trace`, `results`), giving nil or a sentence saying what broke; and `waits`, modules whose
+  `receive` waits only for the request's own tasks, as `Task.yield/2` does (a hedge's, say), so a request waiting
+  there is blocked till the explorer lets a task go.
 
   A check installs it as any Mix package, from this repo's folder `tooling/explore` (a check of another repo pins a
   commit of it), with exqlite beside it for `Explore.Database`:
@@ -188,6 +190,7 @@ defmodule Explore do
     run =
       loop(%{
         requests: Map.keys(requests),
+        waits: [Task, Task.Supervised | Map.get(scenario, :waits, [])],
         waiting: [],
         prefix: prefix,
         choices: [],
@@ -226,8 +229,8 @@ defmodule Explore do
         cond do
           # Processes run on other schedulers, and a message or an exit may be on its way to one that looks blocked:
           # the explorer looks again a moment later, and goes on only if nothing moved.
-          not settled?(run.requests) -> loop(run, 1)
-          not still?(run.requests) -> loop(run)
+          not settled?(run) -> loop(run, 1)
+          not still?(run) -> loop(run)
           # Settled, but a message may have come since the mailbox was last looked at.
           match?({:messages, [_ | _]}, Process.info(self(), :messages)) -> loop(run)
           true -> next_step(run)
@@ -240,28 +243,28 @@ defmodule Explore do
   # process other than theirs that sleeps moves once its time is up; and a request waiting on another process (the
   # file server writing a backup's file, the code server loading a module) moves once that answers. Taken as blocked,
   # either made a run's next steps whichever had come by then, so a replay on a busier machine chose among others.
-  defp settled?(requests) do
+  defp settled?(%{requests: requests, waits: waits}) do
     Enum.all?(Process.list() -- [self()], fn pid ->
       case Process.info(pid, [:status, :message_queue_len, :current_function, :dictionary]) do
         nil -> true
         [status: :waiting, message_queue_len: 0, current_function: {Explore, :sleep, 1}, dictionary: _] -> false
-        [status: :waiting, message_queue_len: 0, current_function: at, dictionary: dictionary] -> not ours?(pid, dictionary, requests) or blocked?(at)
+        [status: :waiting, message_queue_len: 0, current_function: at, dictionary: dictionary] -> not ours?(pid, dictionary, requests) or blocked?(at, waits)
         _ -> false
       end
     end)
   end
 
-  defp still?(requests) do
+  defp still?(run) do
     Process.sleep(1)
-    settled?(requests)
+    settled?(run)
   end
 
   # A request's own process, or a task it started (`Task` names its callers in `$callers`).
   defp ours?(pid, dictionary, requests), do: pid in requests or Enum.any?(Keyword.get(dictionary, :"$callers", []), &(&1 in requests))
 
   # Where a request or its task is blocked till the explorer lets it go: at a step, or waiting for its own tasks.
-  defp blocked?({Explore, function, _}) when function in [:step, :ask], do: true
-  defp blocked?({module, _, _}), do: module in [Task, Task.Supervised]
+  defp blocked?({Explore, function, _}, _waits) when function in [:step, :ask], do: true
+  defp blocked?({module, _, _}, waits), do: module in waits
 
   # A run ends once every request has: one still running is waiting for something on its way.
   defp next_step(%{waiting: []} = run), do: if(Enum.any?(run.requests, &Process.alive?/1), do: loop(run), else: run)
@@ -328,7 +331,7 @@ defmodule Explore do
       {:done, who, result} -> drained(%{run | results: Map.put(run.results, who, result)})
       {:DOWN, _ref, :process, pid, reason} -> drained(%{run | ended: Map.put(run.ended, pid, reason)})
     after
-      0 -> if settled?(run.requests), do: run, else: :erlang.yield() && drained(run)
+      0 -> if settled?(run), do: run, else: :erlang.yield() && drained(run)
     end
   end
 
