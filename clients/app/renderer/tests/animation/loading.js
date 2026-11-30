@@ -67,6 +67,10 @@ const GOOD_CLS = 0.1
 const MIN_SHOWN_MS = 200
 /// The UI library's spinner's delay (`Spinner`), past which a screen with nothing in sight is blank.
 const SPINNER_DELAY_MS = 500
+/// The rule a failed answer that changed what's shown, with no problem saying so, breaks. A failure of an answer the page
+/// shows nothing of (an avatar's picture, which is its initials where it's not had; what a step before the Home Screen
+/// needn't) loses no word, and isn't a problem to show.
+const SILENT = "a failed answer showed no problem"
 /// A tool's failure as a server says it.
 const FAILING = "isn't answering right now"
 /// Roles a press is taken by.
@@ -251,6 +255,9 @@ const px = (n) => `${Math.round(n)}`
 /// Whether `node` is inside `box`.
 const inside = (node, box) => node.rect.x >= box.rect.x - 0.5 && node.rect.y >= box.rect.y - 0.5 && node.rect.x + node.rect.width <= box.rect.x + box.rect.width + 0.5 && node.rect.y + node.rect.height <= box.rect.y + box.rect.height + 0.5
 
+/// The words a person reads in `nodes`.
+const wordsOf = (nodes) => [...new Set(nodes.filter(content).map((node) => node.name).filter(Boolean))]
+
 /// The rules a run broke, from what it read, each `[rule, what happened]`.
 function judge(read, run, scene) {
   const broken = []
@@ -282,11 +289,12 @@ function judge(read, run, scene) {
     // The failure is shown as a problem, with the one action that fixes it (Try Again, as the tool isn't answering).
     // Where another answer's problem is shown already (a device that's nobody's), that one's is what's said.
     const problem = all.find((node) => node.role === "alert" && all.some((text) => text.name?.includes(FAILING) && inside(text, node)))
-    const actions = problem && all.filter((node) => PRESSABLE.has(node.role) && inside(node, problem) && node.name !== messages.showDetails && node.name !== messages.hideDetails)
-    if (!all.some((node) => node.role === "alert")) broken.push(["a failed answer showed no problem", `${run.failing} failed and nothing says so`])
+    // Those that follow it in the tree, which are in it: a screen behind a sheet it's in comes before.
+    const actions = problem && all.slice(all.indexOf(problem) + 1).filter((node) => PRESSABLE.has(node.role) && inside(node, problem) && node.name !== messages.showDetails && node.name !== messages.hideDetails)
+    if (!all.some((node) => node.role === "alert")) broken.push([SILENT, `${run.failing} failed and nothing says so`])
     else if (problem && actions.length !== 1) broken.push(["a problem without the one action that fixes it", `${actions.length} actions: ${actions.map(named).join(", ")}`])
   }
-  return { broken, score, shift: first }
+  return { broken, score, shift: first, words: wordsOf(all), ever: wordsOf(read.flatMap((frame) => [...frame.nodes.values()])) }
 }
 
 /// A run's name, as the report says it: each tool and when it answered, or that it failed.
@@ -363,6 +371,15 @@ async function explore(built, scene, folder) {
       })
     : []
   results.push(...(await Promise.all(presses.map(async (one, n) => ({ run: one, ...(await loaded(at, join(folder, `press-${n}`), scene, one)) })))))
+  // A failure that left every word the page says with all its answers, at some time, is no silent one.
+  const whole = results.find(({ run, failed, words }) => !failed && words && !run.failing && !run.press && !run.pending)?.words
+  if (whole)
+    for (const result of results) {
+      if (!result.broken?.some(([rule]) => rule === SILENT)) continue
+      // Said at any time, as a screen that cycles (Welcome's slides) says each in its turn.
+      const shown = new Set(result.ever)
+      if (whole.every((word) => shown.has(word))) result.broken = result.broken.filter(([rule]) => rule !== SILENT)
+    }
   const worst = results.filter((result) => !result.failed).sort((a, b) => b.score - a.score || (b.shift ? 1 : 0) - (a.shift ? 1 : 0))[0]
   // The frames either side of the worst move, drawn again with pictures.
   if (worst?.shift) {
