@@ -65,10 +65,12 @@ The checks, each with how long it took with six running at once:
 - The bucket's conditional writes, as a write sent again after it may have landed: `elixir
   core/server/checks/bucket.exs`, about 30 s.
 - A database's lease and log (`apps/database/server/database/lease/rules.ex`, `log.ex`): `elixir
-  apps/database/server/checks/lease.exs`, about 8 minutes: two servers writing the log's next entry in every order, then a
+  apps/database/server/checks/lease.exs`, about 7 minutes: two servers writing the log's next entry in every order, then a
   caller asking the server that lost the lease after the other wrote, with what it has seen (`_meta.session`) and
   without, which must break, or the check couldn't tell, then two servers opening a database whose lease was handed on,
-  then a server overloaded or not handing it on as each reads the other's load, right, stale or changing.
+  then a server overloaded or not, or the network's beside its person's own, handing it on as each reads the other's
+  load, right, stale or changing, and one that follows it looking at the log before it passes a call to one that would
+  have handed it on.
 - An app's timers set, moved and taken away as a schedule's call removes the alarms that fired, so none is left with
   nothing to fire it: `elixir apps/database/server/checks/timers.exs`, about 5 minutes.
 - Permissions' transfer, cut short and asked again: `elixir apps/permissions/server/checks/transfer.exs`, about a minute and a half.

@@ -9,7 +9,7 @@ defmodule Database do
   def icon, do: "icon.svg"
 
   @impl true
-  def requires, do: %{"core" => ">= 0.37.295"}
+  def requires, do: %{"core" => ">= 0.37.298"}
 
   require Logger
   alias Database.{Lease, Timers}
@@ -173,11 +173,11 @@ defmodule Database do
           unreachable(call)
 
         # This server is stopping, or not one of its network's yet, or it leaves the lease to another that's ready, as
-        # one whose machine sleeps does to one that doesn't, and one that's overloaded to one that isn't
-        # (`Database.Lease.Rules.leaves_to/2`), so it takes no lease that others would then come to it for: the call
-        # goes to one of the servers that are, which takes it.
+        # one whose machine sleeps does to one that doesn't, one that's overloaded to one that isn't, and the network's
+        # server to its person's own (`Database.Lease.Rules.leaves_to/2`), so it takes no lease that others would then
+        # come to it for: the call goes to one of the servers that are, the first to hold it first, which takes it.
         :not_up ->
-          Call.forward(call, OneCore.Apps.servers(whose))
+          Call.forward(call, ranked(whose))
 
           # None of them ran it. A server that's stopping answers what it took already
           # (`OneCore.Application.prep_stop/1`), and it handed its lease on as it began, for the servers that run what
@@ -195,13 +195,13 @@ defmodule Database do
         # It leaves the lease to one that ranks above it, which is restarting for an update
         # (`Database.Lease.Rules.leaves_to/2`): that one runs the call once it's back, and takes the lease.
         :restarting ->
-          Call.run_elsewhere(call, OneCore.Apps.servers(whose))
+          Call.run_elsewhere(call, ranked(whose))
 
         # This server's own copy failed just now, and it handed the lease on: a call asked here is passed to another of
         # the servers acting for whoever the database is, which takes the lease and runs it, and one passed on here is
         # answered as one this server would pass on again, so the server that passed it takes the lease (`Call.forward/2`).
         :failed ->
-          Call.forward(call, OneCore.Apps.servers(whose))
+          Call.forward(call, ranked(whose))
           Logger.warning("#{app}'s database: this server's copy failed just now, so it handed its lease on, and no other server took it")
           unreachable(call)
       end
@@ -209,6 +209,10 @@ defmodule Database do
       if relay, do: Task.shutdown(relay, :brutal_kill)
     end
   end
+
+  # The servers that may hold whose database's lease, the first to hold it first (`OneCore.Apps.rank/2`), as a call
+  # passed to the first runs there with no further hop.
+  defp ranked(whose), do: Enum.sort_by(OneCore.Apps.servers(whose), &OneCore.Apps.rank(&1, whose))
 
   # What whoever asked is told of a call whose database couldn't be reached, by the name they know its app by.
   defp unreachable(call) do

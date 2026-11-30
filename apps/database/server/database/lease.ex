@@ -47,7 +47,9 @@ defmodule Database.Lease do
     for `@renew_within`; then it's `:unreached`, and a transaction is refused at once while it reads the log again
     every `@renew_every`. So a database started again while the bucket is away doesn't hold up whoever asked for it.
   - `{:following, server}`: `server` holds the lease. A transaction is answered with who holds it, to be passed on
-    to them. One they didn't run has this server read what
+    to them, unless by what they say they'd have handed it on, as one that ranks below another that's ready does:
+    then this server reads what was logged after the last entry it read first, once each time a server says what it
+    is (`handed_on?/2`). One they didn't run has this server read what
     was logged after the last entry it read, and take the lease if they handed it on, or if that's nothing and it's not the one out of reach (`Database.transaction/3`),
     looking at the log meanwhile; one that another server took meanwhile is followed there. `nil` is nobody: the log is empty or handed on, and this server isn't up
     to take it.
@@ -64,7 +66,8 @@ defmodule Database.Lease do
   key, or a server that's stopping, would have everyone pass their calls to it and wait. It still holds the lease
   the log gave it before it started, which everyone passes their calls to already. Nor does one whose machine sleeps,
   as a laptop does, while one that doesn't is ready to, or is restarting, nor one that's overloaded while one that
-  isn't is ready to (`Rules.leaves_to/2`, `OneCore.Load`), and one holding it hands it on once one is ready.
+  isn't is ready to (`OneCore.Load`), nor the network's server while its person's own is, each ranked as calls are
+  (`Rules.leaves_to/2`, `OneCore.Apps.rank/2`), and one holding it hands it on once one that ranks above it is ready.
 
   A server whose own work on the database fails, as one out of files does, hands its lease on as well, and takes
   none for a while: an app's own error is its caller's, but one opening its copy or reading SQLite's log is this
@@ -130,7 +133,9 @@ defmodule Database.Lease do
   # whether it's `marked` as run yet; `lost_to` the server that last took the lease from this one; `renewing` the look
   # at the log under way in the background, `unreached` why the last look couldn't read the bucket, `used` when by its
   # monotonic clock it last ran a transaction, and `ticking` whether it looks again every `@renew_every`; `reader` the
-  # copy's second connection, which only reads, `writing` the write being logged (`write/4`), `looking` the
+  # copy's second connection, which only reads, `checked` the server it follows that it read the log for, as that one
+  # would have handed the lease on (`handed_on?/2`), since a server last said what it is, `writing` the write being
+  # logged (`write/4`), `looking` the
   # process reading the log (`looking/3`), and `taking` the take-over waiting on it, to be answered. A field's default is what's safe for a database that was open under a
   # version of this module without it (`code_change/4`).
   defstruct [
@@ -147,6 +152,7 @@ defmodule Database.Lease do
     :renewing,
     :unreached,
     :used,
+    :checked,
     ticking: false,
     number: 0,
     logged: 0,
@@ -246,9 +252,13 @@ defmodule Database.Lease do
   def handle_event({:call, from}, {codec, _ask}, _state, %{artifact: %{codec: was}}) when codec != was,
     do: {:stop_and_reply, :normal, {:reply, from, :codec_changed}}
 
-  def handle_event({:call, from}, {_codec, ask}, {:following, server}, data)
-      when elem(ask, 0) in [:transaction, :schedule],
-      do: {:keep_state_and_data, {:reply, from, {:held_by, server}}}
+  # One it follows that would have handed the lease on, by what it says, is asked nothing until the log says it still
+  # holds it: the call goes to whoever does, or is run here, with no wait for one that would answer that it can't.
+  def handle_event({:call, from}, {_codec, ask}, {:following, server}, data) when elem(ask, 0) in [:transaction, :schedule] do
+    if server != nil and data.checked != server and handed_on?(data, server),
+      do: looking(%{data | checked: server}, [:postpone], fn reached -> {:ok, since(data, server, reached)} end),
+      else: {:keep_state, %{data | checked: server}, {:reply, from, {:held_by, server}}}
+  end
 
   def handle_event({:call, _from}, {_codec, ask}, :looking, _data) when elem(ask, 0) in [:transaction, :schedule],
     do: {:keep_state_and_data, :postpone}
@@ -358,6 +368,10 @@ defmodule Database.Lease do
       do: {:next_state, {:following, nil}, hand_on(close(data))},
       else: :keep_state_and_data
   end
+
+  # And the one it follows may have handed it on since: the next call has the log read first, where by what that one
+  # says it would have (`handed_on?/2`).
+  def handle_event(:info, :seen, {:following, _server}, data), do: {:keep_state, %{data | checked: nil}}
 
   def handle_event(:info, _message, _state, _data), do: :keep_state_and_data
 
@@ -778,6 +792,15 @@ defmodule Database.Lease do
     end
   end
 
+  # Reads what was logged after the last entry it read, before a call is passed to the server it follows, `server`,
+  # which would have handed the lease on by what it says: where nothing was, that one still holds it, and otherwise the
+  # log is read for who does, this server taking it where it's free and it may. Gives `{state, looked}`.
+  defp since(data, server, reached) do
+    entries = Log.since(data.artifact, data.number)
+    reached.()
+    if entries == [], do: {{:following, server}, data}, else: look(data)
+  end
+
   # Whether this server takes the lease, `true`, or why not: `:not_up` where it isn't up (`OneCore.Server.up?/0`) or
   # leaves it to another that's ready, and `:restarting` where it leaves it to one restarting for an update
   # (`Rules.leaves_to/2`), whose call waits for it.
@@ -796,28 +819,40 @@ defmodule Database.Lease do
   # Whether this server hands the lease it holds on: another that may hold it, which ranks above it, is ready.
   defp yields?(data), do: leaves_to(data) == :ready
 
-  # Which other server this one leaves the lease to (`Rules.leaves_to/2`), as one whose machine sleeps (a laptop, a
-  # tablet) does to one that doesn't (`OneCore.Builds.sleeps?/0`), and one that's overloaded to one that isn't
-  # (`OneCore.Load`): a laptop asleep holding it had the next call wait for it to be taken over from, 2 to 4 s, and on
-  # a slow bucket past the 10 s a hook has (Permissions on PTC's Surface, 27 Nov). Where every server that may sleeps,
-  # or is overloaded, one of them holds it, as before. One that neither sleeps nor is overloaded leaves it to none, and
-  # reads nothing of the others.
-  defp leaves_to(data) do
-    me = %{sleeps: OneCore.Builds.sleeps?(), overloaded: OneCore.Load.overloaded?()}
+  # Whether the server whose key is `holder`, which holds the lease as this one last read the log, would have handed it
+  # on by what it and the others say (`yields?/1`, as it would find): it had a call passed to it wait for it to answer
+  # that it can't run it, which it does only once it has run the call's app up to its transaction, seconds on a machine
+  # that's overloaded, and up to 4 s just after a flip (30 Nov).
+  defp handed_on?(data, holder), do: leaves_to(data, holder) == :ready
 
-    if me.sleeps or me.overloaded do
-      whose = OneCore.User.owner(OneCore.Artifact.name(data.artifact))
+  # Which other server `key`, this one or another, leaves the lease to (`Rules.leaves_to/2`), each ranked as calls are
+  # (`OneCore.Apps.rank/2`): one whose machine sleeps (a laptop, a tablet) leaves it to one that doesn't, one that's
+  # overloaded to one that isn't (`OneCore.Load`), and the network's server to its person's own. A laptop asleep
+  # holding it had the next call wait for it to be taken over from, 2 to 4 s, and on a slow bucket past the 10 s a hook
+  # has (Permissions on PTC's Surface, 27 Nov). Where every server that may sleeps, or is overloaded, one of them holds
+  # it, as before. One that ranks first of any, its person's own, neither sleeping nor overloaded, leaves it to none,
+  # and reads nothing of the others.
+  defp leaves_to(data, key \\ nil) do
+    key = key || data.server
+    whose = OneCore.User.owner(OneCore.Artifact.name(data.artifact))
+    me = said(key, whose)
+    if me.rank != {false, false, 0}, do: Rules.leaves_to(me, for(other <- OneCore.Apps.servers(whose) -- [key], do: said(other, whose)))
+  end
 
-      others =
-        for key <- OneCore.Apps.servers(whose) -- [data.server], presence = OneCore.Servers.presence(key) || %{} do
-          {status, sleeps} = {presence["server_daemon_status"], OneCore.Servers.sleeps?(key)}
-          # Only one that may be restarting is asked whether it's updating, which reads the bucket.
-          updating = not sleeps and status in ["starting", "stopping"] and OneCore.Servers.updating?(key)
-          overloaded = presence["server_overloaded"] == true
-          %{ready: presence["server_ready"] == true, status: status, updating: updating, sleeps: sleeps, overloaded: overloaded}
-        end
+  # What `Rules.leaves_to/2` is given of the server whose key is `key`: how it ranks to hold whose database's lease,
+  # whether it's ready, what it says it's doing, whether its machine sleeps, and whether it's restarting to take an
+  # update. This one says as it knows, and another as the relay has it.
+  defp said(key, whose) do
+    rank = OneCore.Apps.rank(key, whose)
 
-      Rules.leaves_to(me, others)
+    if key == OneCore.Server.key() do
+      %{rank: rank, ready: OneCore.Server.up?(), status: OneCore.Release.status()["server_daemon_status"], updating: false, sleeps: OneCore.Builds.sleeps?()}
+    else
+      presence = OneCore.Servers.presence(key) || %{}
+      {status, sleeps} = {presence["server_daemon_status"], OneCore.Servers.sleeps?(key)}
+      # Only one that may be restarting is asked whether it's updating, which reads the bucket.
+      updating = not sleeps and status in ["starting", "stopping"] and OneCore.Servers.updating?(key)
+      %{rank: rank, ready: presence["server_ready"] == true, status: status, updating: updating, sleeps: sleeps}
     end
   end
 

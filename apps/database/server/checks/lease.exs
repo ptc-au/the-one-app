@@ -18,6 +18,9 @@
 #    for an update or stops for good, in every order: it takes the lease only from one that stopped, and otherwise
 #    leaves it to that server (`Rules.leaves_to/2`), whose call it waits for, so the lease doesn't go to the laptop
 #    and back at every update (PTC's Surface, 30 Nov).
+# 6. Two servers, the network's or the person's own, each reading the other's load right, stale or changing: the
+#    lease ends on the one that ranks first, and a server that follows one that has handed it on, as it ranks below
+#    the other, looks at the log before it passes that one a call.
 root = Path.expand("../../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}])
 
@@ -199,7 +202,7 @@ opening =
 # takes the lease or leaves it to p (`Rules.leaves_to/2`, `Rules.taken/7`), as `Database.Lease` does.
 restart = fn stays ->
   # p says it's updating from when it's told to restart for an update until it's back, where it restarts at all.
-  says = fn status, ready -> :ets.insert(:presence, {"p", %{ready: ready, status: status, updating: not stays and not ready, sleeps: false}}) end
+  says = fn status, ready -> :ets.insert(:presence, {"p", %{ready: ready, status: status, updating: not stays and not ready, sleeps: false, overloaded: false, rank: {false, false, 0}}}) end
   touches = {:write, {:presence, "p"}}
 
   p = fn _world ->
@@ -227,7 +230,7 @@ restart = fn stays ->
     entries = Enum.reject([Log.entry(artifact, 2), Log.entry(artifact, 3)], &is_nil/1)
 
     takes =
-      case Rules.leaves_to(%{sleeps: true, overloaded: false}, [Map.put(said, :overloaded, false)]) do
+      case Rules.leaves_to(%{sleeps: true, overloaded: false, rank: {true, false, 0}}, [said]) do
         nil -> true
         :ready -> :not_up
         :restarting -> :restarting
@@ -249,7 +252,7 @@ restart = fn stays ->
       Explore.Bucket.put(artifact.prefix <> "log/" <> String.pad_leading("1", 16, "0"), :erlang.term_to_binary(%{server: "p"}))
       if :ets.whereis(:presence) != :undefined, do: :ets.delete(:presence)
       :ets.new(:presence, [:named_table, :public])
-      :ets.insert(:presence, {"p", %{ready: true, status: "running", updating: false, sleeps: false}})
+      :ets.insert(:presence, {"p", %{ready: true, status: "running", updating: false, sleeps: false, overloaded: false, rank: {false, false, 0}}})
     end,
     requests: %{p: p, s: s},
     always: fn run ->
@@ -274,27 +277,31 @@ restart = fn stays ->
 end
 
 
-# Part 6. p holds the lease at entry 1, and q may hold it too; neither sleeps. Each knows whether it's overloaded
-# itself, and reads what the other last said, which may be stale: every one of the 16 ways (`view`), and each with one
-# of them changing at any step, as what's said flaps. p, hearing what
-# the other said, hands the lease on where it leaves it to q (`Rules.leaves_to/2`, `Database.Lease`'s `yields?/1`),
-# then gets a call; q gets a call. A server with a call reads the log: holding the lease, it runs it; following the
-# other, it passes it there; where it's free, it takes it, unless it leaves it to the other, where it passes it there
-# too. One passed a call runs it where it holds the lease or takes it, and otherwise says it can't, and the one that
-# passed it takes it anyway (`:unrun`, `Database.transaction/3`). Nothing is lost or cut short here: what the log
-# keeps of two servers writing at once is parts 1 to 4's, and this is only who decides to take it.
-loaded = fn leaves_to ->
-  fn {{p_busy, q_busy, p_reads_q, q_reads_p} = from, to} ->
-    # What each server knows of itself and reads of the other, as it is at this step.
-    leaves = fn server ->
+# Part 6. p holds the lease at entry 1, and q may hold it too; neither sleeps. Each is the network's or the person's own
+# server (`scopes`, 0 for their own, 2 for the network's), knows whether it's overloaded itself, and reads what the
+# other last said, which may be stale: every one of the 16 ways (`view`), and each with one of them changing at any
+# step, as what's said flaps. p, hearing what the other said, hands the lease on where it leaves it to q
+# (`Rules.leaves_to/2`, `Database.Lease`'s `yields?/1`), then gets a call. q, which read the log while p held it, gets a
+# call too: where it `looks` and p would have handed the lease on, by what q reads of p, it looks at the log first
+# (`Database.Lease`'s `handed_on?/2`), and otherwise passes the call to p. A server with a call reads the log: holding
+# the lease, it runs it; following the other, it passes it there; where it's free, it takes it, unless it leaves it to
+# the other, where it passes it there too. One passed a call runs it where it holds the lease or takes it, and
+# otherwise says it can't, and the one that passed it takes it anyway (`:unrun`, `Database.transaction/3`). Nothing
+# is lost or cut short here: what the log keeps of two servers writing at once is parts 1 to 4's, and this is only who
+# decides to take it.
+loaded = fn leaves_to, looks ->
+  fn {{p_busy, q_busy, p_reads_q, q_reads_p} = from, to}, {p_scope, q_scope} ->
+    scope = %{"p" => p_scope, "q" => q_scope}
+    facts = fn server, overloaded -> %{ready: true, status: "running", updating: false, sleeps: false, overloaded: overloaded, rank: {false, overloaded, scope[server]}} end
+
+    # What `server` knows of itself and reads of the other, as it is at this step: `{me, other}`.
+    view = fn server ->
       Explore.step("#{server} reads the loads", {:read, {:views}})
       [{:view, {p_busy, q_busy, p_reads_q, q_reads_p}}] = :ets.lookup(:views, :view)
-      ready = %{ready: true, status: "running", updating: false, sleeps: false}
-      me = %{"p" => %{sleeps: false, overloaded: p_busy}, "q" => %{sleeps: false, overloaded: q_busy}}
-      reads = %{"p" => Map.put(ready, :overloaded, p_reads_q), "q" => Map.put(ready, :overloaded, q_reads_p)}
-      leaves_to.(me[server], [reads[server]])
+      if server == "p", do: {facts.("p", p_busy), facts.("q", p_reads_q)}, else: {facts.("q", q_busy), facts.("p", q_reads_p)}
     end
 
+    leaves = fn server -> with {me, other} <- view.(server), do: leaves_to.(me, [other]) end
     other = %{"p" => "q", "q" => "p"}
     takes = fn server -> if leaves.(server) == nil, do: true, else: :not_up end
 
@@ -348,10 +355,25 @@ loaded = fn leaves_to ->
 
     p = fn _world ->
       handed = if leaves.("p") == :ready, do: Log.write(artifact, 2, %{server: nil})
+      if handed == :ok, do: Explore.step("p has handed it on", {:write, {:handed}}) && :ets.insert(:views, {:handed, true})
       {handed, run.(run, "p", false, 2)}
     end
 
-    q = fn _world -> run.(run, "q", false, 2) end
+    # q follows p, as it read the log at entry 1: it looks at the log again before it passes p its call where p would
+    # have handed the lease on, as q reads p, and otherwise passes it to p, which runs it from its copy where it still
+    # holds it, and otherwise answers that it can't, as it knows.
+    q = fn _world ->
+      {me, p_said} = view.("q")
+      looked = looks and leaves_to.(p_said, [me]) == :ready
+
+      passed =
+        if not looked do
+          Explore.step("q passes its call to p", {:read, {:handed}})
+          if :ets.lookup_element(:views, :handed, 2), do: :ets.insert(:views, {:blind, true}) && :cannot_run, else: {:ran, "p", 1}
+        end
+
+      with ran when ran in [nil, :cannot_run] <- passed, do: run.(run, "q", false, 2)
+    end
 
     says = fn _world ->
       Explore.step("what's said changes", {:write, {:views}})
@@ -365,7 +387,7 @@ loaded = fn leaves_to ->
         Explore.Bucket.put(artifact.prefix <> "log/" <> String.pad_leading("1", 16, "0"), :erlang.term_to_binary(%{server: "p"}))
         if :ets.whereis(:views) != :undefined, do: :ets.delete(:views)
         :ets.new(:views, [:named_table, :public])
-        :ets.insert(:views, {:view, from})
+        :ets.insert(:views, [{:view, from}, {:handed, false}, {:blind, false}])
       end,
       requests: if(from == to, do: %{p: p, q: q}, else: %{p: p, q: q, says: says}),
       always: fn run ->
@@ -373,6 +395,7 @@ loaded = fn leaves_to ->
         last = elem(newest.(), 1)
         # Rules of where it ends only where what's said is true and doesn't change.
         true_ = from == to and p_reads_q == q_busy and q_reads_p == p_busy
+        {p_rank, q_rank} = {{false, p_busy, p_scope}, {false, q_busy, q_scope}}
 
         cond do
           bad = Enum.find(results, &(not match?({:ok, {:ran, _, _}}, &1))) ->
@@ -381,11 +404,14 @@ loaded = fn leaves_to ->
           bad = Enum.find(results, fn {:ok, {:ran, server, number}} -> entry.(number) != %{server: server} end) ->
             "#{inspect(bad)} ran where the log's entry doesn't name it: #{inspect(entry.(elem(elem(bad, 1), 2)))}"
 
-          true_ and p_busy and not q_busy and last == %{server: "p"} ->
-            "p, overloaded, still holds the lease, where q isn't and both say so"
+          true_ and q_rank < p_rank and last == %{server: "p"} ->
+            "p still holds the lease, where q ranks above it and both say so"
 
-          true_ and p_busy == q_busy and match?({:ok, {:ok, _}}, run.results[:p]) ->
-            "p handed the lease on, where p and q are alike and both say so"
+          true_ and q_rank >= p_rank and match?({:ok, {:ok, _}}, run.results[:p]) ->
+            "p handed the lease on, where q doesn't rank above it and both say so"
+
+          true_ and :ets.lookup_element(:views, :blind, 2) ->
+            "q passed its call to p after p had handed the lease on, without looking at the log"
 
           true ->
             nil
@@ -424,20 +450,30 @@ restarts =
     broken
   end
 
+# Where p is the network's server and q the person's own, what each says of its load as it is, or q's load changing.
+scoped = for from <- every, to <- [from, flip.(from, 1)], do: {from, to}
+# What each says of its load, true.
+told = for {p_busy, q_busy, p_reads_q, q_reads_p} = view <- every, p_reads_q == q_busy and q_reads_p == p_busy, do: view
+
 loads =
-  for view <- views do
-    {orders, broken} = loaded.(&Rules.leaves_to/2).(view)
-    for {rule, run} <- broken, do: IO.puts("BROKEN #{inspect(view)}: #{rule}\n  order:\n    #{Enum.join(run.trace, "\n    ")}\n  answers: #{inspect(run.results)}\n")
+  for {scopes, views} <- [{{0, 0}, views}, {{2, 0}, scoped}], view <- views do
+    {orders, broken} = loaded.(&Rules.leaves_to/2, true).(view, scopes)
+    for {rule, run} <- broken, do: IO.puts("BROKEN #{inspect(scopes)} #{inspect(view)}: #{rule}\n  order:\n    #{Enum.join(run.trace, "\n    ")}\n  answers: #{inspect(run.results)}\n")
     {orders, broken}
   end
 
 {orders, loads} = {Enum.sum(for {orders, _} <- loads, do: orders), for({_, broken} <- loads, do: broken)}
-IO.puts("#{if Enum.all?(loads, &(&1 == %{})), do: "ok    ", else: "BROKEN"} p and q, each reading the other's load (p busy, q busy, p reads q, q reads p), in each of 16 ways, and each with one of them changing: #{orders} orders")
+IO.puts("#{if Enum.all?(loads, &(&1 == %{})), do: "ok    ", else: "BROKEN"} p and q, each reading the other's load (p busy, q busy, p reads q, q reads p), in each of 16 ways, and each with one of them changing, both the network's, or p the network's and q the person's own, q's changing: #{orders} orders")
 
 # Before load counted, only a laptop left the lease to another: an overloaded server kept it, which the check must find.
 before = fn me, others -> if me.sleeps, do: Rules.leaves_to(me, others) end
-kept = Enum.flat_map(every, &Map.keys(elem(loaded.(before).({&1, &1}), 1)))
+kept = Enum.flat_map(told, &Map.keys(elem(loaded.(before, true).({&1, &1}, {0, 0}), 1)))
 found_kept = Enum.any?(kept, &(&1 =~ "still holds"))
 IO.puts("#{if found_kept, do: "ok    ", else: "WEAK  "} where only a laptop leaves the lease, the check finds an overloaded server keeping it")
 
-System.halt(if broken != %{} or read_broken != %{} or open_broken != %{} or not found or not found_kept or Enum.any?(restarts ++ loads, &(&1 != %{})), do: 1, else: 0)
+# A server that passed its call to the one it follows without looking at the log waited for one that had handed it on.
+blind = Enum.flat_map(told, fn view -> Map.keys(elem(loaded.(&Rules.leaves_to/2, false).({view, view}, {0, 0}), 1)) end)
+found_blind = Enum.any?(blind, &(&1 =~ "without looking"))
+IO.puts("#{if found_blind, do: "ok    ", else: "WEAK  "} where q never looks first, the check finds it passing its call to p after p handed the lease on")
+
+System.halt(if broken != %{} or read_broken != %{} or open_broken != %{} or not found or not found_kept or not found_blind or Enum.any?(restarts ++ loads, &(&1 != %{})), do: 1, else: 0)
