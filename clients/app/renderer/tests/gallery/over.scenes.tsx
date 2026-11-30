@@ -221,7 +221,7 @@ export default {
     render: () => <Button onPress={() => toast("Note deleted", { action: { label: "Undo", run: () => {} } })}>Delete Note</Button>,
   },
   // Hovered, as a pointer does: a computer's, in a narrow window.
-  "Over the page/Toast, by itself": { render: () => <Toasts />, touch: false, checks: toastChecks },
+  "Over the page/Toast, by itself": { render: () => <Toasts />, touch: false, checks: toastChecks, repeats: ["Delete Note", { wait: 300 }, undo, { wait: 600 }] },
   "Over the page/A tool's error as a toast": {
     alone: true,
     taps: ["Sync"],
@@ -264,6 +264,7 @@ export default {
   // names).
   // Its glass is a computer's: under a finger an alert is drawn plain.
   "Over the page/An alert asked": {
+    repeats: ["Use Key", { wait: 400 }, { key: "Escape" }, { wait: 400 }],
     render: () => <Asking />,
     touch: false,
     checks: {
@@ -275,6 +276,7 @@ export default {
     },
   },
   "Over the page/A sheet opened": {
+    repeats: ["Add Note", { wait: 400 }, { key: "Escape" }, { wait: 400 }],
     render: () => <Adding />,
     motions: { "Open it with less motion": { from: { role: "button", name: "Add Note" }, gesture: { moves: [{ ms: 90 }] }, reducedMotion: true, follow: { role: "dialog", name: "New Note" } } },
     checks: {
@@ -298,6 +300,7 @@ export default {
   // Android's OnBackPressedDispatcher and the web's top layer: what's drawn over the screen closes before it, however the
   // two registered.
   "Over the page/A sheet over a pushed screen": {
+    repeats: ["Add Item", { wait: 400 }, { back: true }, { wait: 400 }, { back: true }, { wait: 400 }, "Vault", { wait: 400 }],
     render: () => <Pushed />,
     checks: {
       "Back closes only the sheet": ["Add Item", { wait: 400 }, { back: true }, { expect: { gone: { role: "dialog" } } }, { expect: { shown: "Add Item" } }],
@@ -309,6 +312,7 @@ export default {
   // and Escape is the innermost thing's that uses it, so a picked-up row is put back by one and only the next,
   // which nothing inside uses, closes the sheet, as the web's event propagation has it.
   "Over the page/A sheet's keys over a page's": {
+    repeats: [{ key: "Escape" }, { wait: 1000 }, { role: "button", name: "Edit Order…" }, { wait: 400 }],
     render: () => <Ordering />,
     // Opened, so the gallery shows the sheet over the page that pages.
     taps: [{ role: "button", name: "Edit Order…" }],
@@ -345,7 +349,7 @@ export default {
     render: () => <OwnMenu />,
     checks: { "Its button's mark is an icon's size, in a colour that shows": [{ expect: { inked: { of: trigger, width: 14, contrast: 3 } } }] },
   },
-  "Over the page/Menu, open": { render: () => <OwnMenu />, taps: ["Open Menu"] },
+  "Over the page/Menu, open": { render: () => <OwnMenu />, taps: ["Open Menu"], repeats: [{ key: "Escape" }, { wait: 300 }, "Open Menu", { wait: 300 }] },
   // Hovered, as a pointer does: a computer's, in a narrow window.
   "Over the page/Menu, what's chosen": { render: () => <Chosen />, touch: false, checks: menuChecks },
   "Over the page/Menu, its items asked for again": {

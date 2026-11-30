@@ -132,6 +132,22 @@ impl Screen {
                 })
             }
             "tree" => self.inspected_tree(),
+            "counts" => json!({
+                "nodes": self.tree.nodes.len(),
+                "scrolled": self.scrolled.len(),
+                "coasts": self.coasts.len(),
+                "laid_out": self.laid_out.len(),
+                "intersecting": self.intersecting.len(),
+                "layers": self.layers.len(),
+                "rects": self.rects.len(),
+                "placed": self.placed.len(),
+                "fields": self.editing.fields.len(),
+                "surfaces": self.surfaces.drawn.len(),
+                "kept": self.layout.kept.len(),
+                "lists": self.layout.lists.len(),
+                "transitions": self.transitions.len(),
+                "fetched": self.fetched.len(),
+            }),
             "query" => {
                 let mut found = Vec::new();
                 self.queried_in(request, (0.0, 0.0), &[], &mut found);

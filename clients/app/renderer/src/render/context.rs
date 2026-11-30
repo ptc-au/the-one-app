@@ -154,7 +154,10 @@ impl Context {
     /// texture alone, all the device holds for this process (`MTLDevice.currentAllocatedSize`), which a Mac and an
     /// iPhone count as the app's; how many command encoders it holds (`encoders`): wgpu keeps every one it's needed
     /// at once, and a driver keeps what each recorded at most (Intel's Direct3D 12, 0.3 to 0.6 MB a render pass); and
-    /// how many buffers, textures, pipelines and shaders it holds.
+    /// how many buffers, pipelines and shaders it holds. Not how many textures: wgpu-hal's Vulkan counts one only as
+    /// it's destroyed (`add_raw_texture` is its only `textures.add`, which wgpu-core calls for a texture made from
+    /// a raw one), so it only falls, to -2, -4, -6 as frames drop their own; what the renderer holds of them is
+    /// `Renderer::memory`'s.
     pub fn memory(&self) -> serde_json::Value {
         let counters = self.device.get_internal_counters().hal;
         #[cfg(target_vendor = "apple")]
@@ -173,7 +176,6 @@ impl Context {
             "allocated": allocated,
             "encoders": counters.command_encoders.read(),
             "buffers": counters.buffers.read(),
-            "textures": counters.textures.read(),
             "pipelines": counters.render_pipelines.read() + counters.compute_pipelines.read(),
             "shaders": counters.shader_modules.read(),
         })

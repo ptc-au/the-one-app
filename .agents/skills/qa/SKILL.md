@@ -197,6 +197,8 @@ and what judges it, so a pass over what already passed, as on main, takes 3 s, a
     bun animation.js --generated 4 --release
     bun animation.js --generated 4 --release --dark
 
+A scene that opens and shuts a sheet, menu, dialog or screen has `repeats` (a check's steps): `--checks` plays it 100 times and fails if the screen's tables (`counts`), the GPU's or the JS heap grew, as `bun animation.js --checks --scene "A sheet opened"` plays one alone.
+
 A change to an app's client, or to the UI library, also loads its previews in every order their answers may come
 (about half a second a screen, a few seconds an app, and seconds again from the cache), and what it shows meanwhile must
 not move, flash, wait for ever or take a press somewhere else (animation/loading.js says each rule and where it's from):

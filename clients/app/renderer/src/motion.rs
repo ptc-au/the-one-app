@@ -4,7 +4,6 @@
 
 use web_time::Instant;
 
-use crate::geometry::{Point, point};
 
 /// A spring with a mass of 1, as SwiftUI's `.spring(duration:bounce:)` gives one: how stiff it is and how damped.
 #[derive(Clone, Copy, Debug, PartialEq)]

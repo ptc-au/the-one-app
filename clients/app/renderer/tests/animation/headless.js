@@ -223,10 +223,10 @@ export async function scenesOf(target, built, folder, all = false) {
     const whole = (scene) => (scene.like ? { ...whole(scenes[scene.like]), taps: undefined, ...scene, answers: { ...whole(scenes[scene.like]).answers, ...scene.answers } } : scene)
     return Object.entries(scenes)
       .map(([name, scene]) => ({ name, ...whole(scene) }))
-      .filter((scene) => all || (checking ? scene.checks : scene.motions))
-      .map(({ name, page, component, uses = [], opens, answers = {}, taps = [], size = [390, 844], touch, timeZone = "UTC", safeArea, errors, latency, motions, checks, seeds }) => {
+      .filter((scene) => all || (checking ? scene.checks || scene.repeats : scene.motions))
+      .map(({ name, page, component, uses = [], opens, answers = {}, taps = [], size = [390, 844], touch, timeZone = "UTC", safeArea, errors, latency, motions, checks, repeats, seeds }) => {
         const [at, link] = (page ?? (component ? `${COMPONENTS}/${component}.html` : "client/index.html")).split("#")
-        return phone({ name, page: at, link, uses: [...uses, ...Object.values(opens ?? {})], opens, answers, taps, size, touch, timeZone, safeArea, errors, latency, motions, checks, seeds })
+        return phone({ name, page: at, link, uses: [...uses, ...Object.values(opens ?? {})], opens, answers, taps, size, touch, timeZone, safeArea, errors, latency, motions, checks, repeats, seeds })
       })
   }
   // The gallery lists its own, drawn at `#scenes`.
@@ -237,6 +237,6 @@ export async function scenesOf(target, built, folder, all = false) {
   const text = JSON.stringify(JSON.parse(readFileSync(join(folder, "end.json"), "utf8"))).match(/"name":"(\[.*?\])"/)?.[1]
   if (!text) throw new Error(`The gallery listed no scenes: ${listed.said}`)
   return JSON.parse(JSON.parse(`"${text}"`))
-    .filter((scene) => all || (checking ? scene.checks : scene.motions))
-    .map(({ name, taps = [], size = [390, 844], touch, os, safeArea, titleRow, launching, errors, motions, checks, seeds }) => phone({ name, page: "index.html", link: name, answers: {}, taps, size, touch, os, safeArea, titleRow, launching, errors, motions, checks, seeds }))
+    .filter((scene) => all || (checking ? scene.checks || scene.repeats : scene.motions))
+    .map(({ name, taps = [], size = [390, 844], touch, os, safeArea, titleRow, launching, errors, motions, checks, repeats, seeds }) => phone({ name, page: "index.html", link: name, answers: {}, taps, size, touch, os, safeArea, titleRow, launching, errors, motions, checks, repeats, seeds }))
 }

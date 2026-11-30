@@ -633,6 +633,10 @@ impl Screen {
         // Whether each node that listens for `intersection` is near the window, as it's first laid out and whenever
         // that changes.
         self.intersecting.retain(|id, _| self.tree.nodes.contains_key(id));
+        // How far what scrolled had scrolled goes with it: a sheet opened and shut left its entry each time.
+        if !crate::mutants::mutant("scrolled-kept") {
+            self.scrolled.retain(|id, _| self.tree.nodes.contains_key(id));
+        }
         for (id, near) in intersections {
             if self.intersecting.insert(id, near) != Some(near) {
                 self.tell(id, "intersection", json!({"isIntersecting": near}));

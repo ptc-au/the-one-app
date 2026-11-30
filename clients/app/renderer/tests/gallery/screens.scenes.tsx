@@ -211,6 +211,7 @@ export default {
     render: () => <View style={look.narrow}><Devices /></View>,
   },
   "Screens/A list's bar menu open": {
+    repeats: [{ key: "Escape" }, { wait: 300 }, { role: "button", name: "More Actions" }, { wait: 300 }],
     alone: true,
     layout: "fullscreen",
     size: [750, 475],
@@ -218,6 +219,7 @@ export default {
     taps: [{ role: "button", name: "More Actions" }],
   },
   "Screens/A row's menu open": {
+    repeats: [{ key: "Escape" }, { wait: 300 }, { x: 679, y: 140 }, { wait: 300 }],
     alone: true,
     layout: "fullscreen",
     size: [750, 475],

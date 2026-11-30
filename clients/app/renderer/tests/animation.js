@@ -53,6 +53,7 @@
 // picture, each within a few hundred ms of its page asking for it as the slowest device of its kind decodes it
 // (devices.json's CPU scores, the headless renderer's `--slower`), any menu, list or dialog open at its end is drawn whole in
 // the window, and its last frame, drawn on what the window kept from frames before, is the one drawn afresh. Every
+// scene that opens and shuts something (`repeats`, steps as a check's) does it 100 times and fails where what it holds grew each time: what the screen keeps by node (the inspector's `counts`), the GPU's counts (`memory`) and its JS heap. Every
 // scene is drawn the same too, the frame it keeps against one afresh, at rest, back from the background, with the
 // system's appearance switched and on a computer its window made smaller; and every scene on a computer (not `touch`)
 // is walked round by Tab, and what the keyboard comes to must draw otherwise than it does without it. It says, check

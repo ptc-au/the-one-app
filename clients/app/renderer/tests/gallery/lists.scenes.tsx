@@ -270,6 +270,7 @@ export default {
   // page behind the menu is inert, and its rows are judged by what's drawn there all the same, the flag's button, not
   // its icon, next to the words (a run read only what a screen reader reads, and said they had room, 24 Nov).
   "Lists/A row's menu open under a finger": {
+    repeats: [{ key: "Escape" }, { wait: 300 }, { role: "button", name: "More" }, { wait: 300 }],
     touch: true,
     render: () => (
       <List>

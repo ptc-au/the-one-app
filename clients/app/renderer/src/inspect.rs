@@ -24,6 +24,9 @@
 //!   decode or come), the longest a picture took from being asked for to its window having it to draw, and the bytes
 //!   its JS holds, and its frames' pages', collected first, as a browser's heap snapshot is.
 //! - `tree` → `{tree}`: the semantic tree (`Tree::semantics`), as a screen reader reads it, each node with its `rect`.
+//! - `counts` → how many entries each of the screen's tables holds, which are kept by node and so grow where a node's going
+//!   leaves one behind (`nodes`, `scrolled`, `coasts`, `laid_out`, `intersecting`, `layers`, `rects`, `placed`, `fields`, `surfaces`,
+//!   `kept`, `lists`, `transitions`, `fetched`), as `memory` can't see them.
 //! - `query` (a selector, and `descendants`: true for everything inside each match too, and `frames`: true for the nodes in each frame's page too, each `in` the frames it's in, outermost first, its ids its page's own and its `rect` where it's drawn in the window, and `layout`: true for only what each is and where, its `node`, `kind`, `role`, `name`, `rect`, `opacity` and `seen`, as a test that reads every frame of a page loading takes them) → `{nodes}`: each node that matches, with its `node`, `kind`, `role`, `name`, `rect`, the
 //!   `style` and `class` it was given, its colours and lengths `resolved` from the design tokens, `source`, the
 //!   `file:line` of the JSX that made it, where its build says, an input's `editing` state as the host has it, what a

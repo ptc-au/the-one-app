@@ -66,6 +66,7 @@ const MUTANTS = {
   "notch-jumps": { bug: "a mouse wheel's notch moving what it scrolls all at once, where Windows' apps and Chrome ease it", plays: [animation("apps/settings", "Settings, narrow, scrolled"), animation("apps/settings", "Accounts, a long Vault")] },
   "tile-squeezed": { bug: "a tile shown in part drawn from all of it, squeezed", plays: [checks("clients/app/renderer/tests/gallery", "Motion/Long list")] },
   "hit-layer": { bug: "what a moving layer draws taking a press where it rests, not where it's drawn", plays: [checks("clients/app/renderer/tests/gallery", "Styling/Hit areas")] },
+  "scrolled-kept": { bug: "what a node had scrolled kept after the node went, a sheet opened and shut leaving an entry each time (found by the repeat check, 30 Nov)", plays: [checks("clients/app/renderer/tests/gallery", "Over the page/A sheet opened")] },
   "leaving-loop": { bug: "what's closed with a spinner in it never gone, its see-through scrim taking every press (Vault on Andre's Mac and ptcau.app in Chrome, 23 Nov)", plays: [checks("clients/app/renderer/tests/gallery", "Over the page/A sheet closed as something's under way")] },
   "leaving-pointer": { bug: "what's in a layer drawn going taking a press where its style says it takes the pointer, as a sheet's scrim did", plays: [checks("clients/app/renderer/tests/gallery", "Over the page/A sheet closed as something's under way")] },
   "hit-scroll": { bug: "what's in a scroll taking a press where it'd be unscrolled", plays: [checks("clients/app/renderer/tests/gallery", "Styling/Hit areas")] },

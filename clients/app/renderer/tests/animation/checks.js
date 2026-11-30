@@ -46,6 +46,54 @@ async function check(built, scene, folder) {
   )
 }
 
+/// How many times a scene that opens and shuts something (`repeats`) does, and the two earlier counts what it holds
+/// is read at (`held`): after the first few, which fill what's kept once (the atlas, the pipelines, the encoders the GPU
+/// keeps at most at once), and halfway.
+const OPENED = 100
+const WARM = 3
+const HALF = Math.floor((OPENED + WARM) / 2)
+/// How much of what's held (`held`) each time may leave behind, at most: nothing of what's kept by node, as `counts` says; a
+/// buffer or an encoder in twenty, which the GPU's staging and command encoders reach late and by when a frame's done; and,
+/// of its JS heap, a kilobyte, as it grows about 200 bytes each time a dialog, a menu or a sheet is opened and shut (not a
+/// node: `counts.nodes` stays), so only a leak the size of a node's is one.
+const allowed = (name) => (name === "js bytes" ? 1024 : name.startsWith("gpu.") ? 0.05 : 0)
+
+/// What a window holds that a thing opened and shut again can leave behind, as `counts`, `memory` and `window` answer: every
+/// number of theirs that isn't the GPU's allocator's (which pads) or the device's own count of textures.
+const held = (counts, memory, window) => ({
+  ...Object.fromEntries(Object.entries(counts?.result ?? {}).map(([name, count]) => [`counts.${name}`, count])),
+  ...Object.fromEntries(["encoders", "buffers", "pipelines", "shaders"].map((name) => [`gpu.${name}`, memory?.result?.gpu?.[name]])),
+  "atlas bytes": memory?.result?.atlas,
+  ...Object.fromEntries((memory?.result?.windows ?? []).flatMap((win) => win.renderers.flatMap((renderer, n) => Object.entries(renderer).map(([name, bytes]) => [`renderer ${n}.${name}`, bytes])))),
+  "js bytes": window?.result?.js_bytes,
+})
+
+/// A scene that opens and shuts something (`repeats`, the steps of a check) does it OPENED times, and fails if anything it
+/// holds (`held`) grew from WARM times to HALF and again to OPENED: a node's going leaves what's kept by its id (`Screen`'s
+/// tables) behind, or memory goes on growing. Growth in one half only is a high-water mark reached late, not a leak.
+/// → why it failed, or nothing.
+async function repeated(built, scene, folder) {
+  mkdirSync(folder, { recursive: true })
+  const at = pageFolder(built, scene.page, folder, scene.uses)
+  const taps = scene.taps.flatMap((tap) => [pressed(tap), { op: "clock", step: 1000 }])
+  const once = requests(scene.repeats, scene.from, scene.answers).map(({ request }) => request)
+  // What's let go as its shutting ends is, with the clock paused, let go as it's stepped.
+  const look = [{ op: "clock", step: 2000 }, { op: "counts" }, { op: "memory" }, { op: "window" }]
+  const times = (n) => Array.from({ length: n }, () => once).flat()
+  const asked = [{ op: "clock", step: 1000 }, ...taps, ...times(WARM), ...look, ...times(HALF - WARM), ...look, ...times(OPENED - HALF), ...look, crash]
+  const judging = (done) => {
+    if (done.failed) return `the headless renderer failed: ${done.said.split("\n").at(-1)}`
+    const answers = done.answers.slice(1 + taps.length)
+    if (crashed(answers.at(-1))) return crashed(answers.at(-1))
+    const second = WARM * once.length + look.length + (HALF - WARM) * once.length
+    const at = [WARM * once.length, second, second + look.length + (OPENED - HALF) * once.length]
+    const [warm, half, last] = at.map((from) => held(...answers.slice(from + 1, from + 4)))
+    const grew = Object.entries(last).filter(([name, now]) => half[name] > warm[name] && now > half[name] && now - warm[name] > allowed(name) * (OPENED - WARM))
+    return grew.length ? `opened and shut ${OPENED} times, it holds more each time: ${grew.map(([name, now]) => `${name} ${warm[name]}, ${half[name]}, ${now}`).join("; ")}` : undefined
+  }
+  return judgedRun(at, folder, scene, asked, 0, ["repeats", sceneBy(scene), scene.repeats], judging, (why) => !why)
+}
+
 /// How many times a scene's keyboard is moved on by Tab, at most, as `walk` goes round it.
 const STOPS = 40
 
@@ -184,9 +232,10 @@ export async function checks(targets) {
           // A trace a check plays is beside its scenes: the gallery's, or an app's client.
           scene.from = target.endsWith("renderer/tests/gallery") ? target : join(target, "client")
           const own = join(out, name, scene.name.replace(/[^\w.-]+/g, "-"))
-          const [results, tab, { fresh, moved }] = await Promise.all([scene.checks ? check(built, scene, own) : [], scene.touch ? undefined : walk(built, scene, join(own, "tab")), agrees(built, scene, join(own, "fresh"))])
+          const [results, tab, { fresh, moved }, repeats] = await Promise.all([scene.checks ? check(built, scene, own) : [], scene.touch ? undefined : walk(built, scene, join(own, "tab")), agrees(built, scene, join(own, "fresh")), scene.repeats ? repeated(built, scene, join(own, "repeats")) : undefined])
           if (!scene.touch) results.push({ name: "Tab shows where the keyboard is", seed: 0, failed: tab })
           results.push({ name: "Drawn the same however it came to be", seed: 0, failed: fresh }, { name: "Drawn the same moved by whole device pixels", seed: 0, failed: moved })
+          if (scene.repeats) results.push({ name: `Opened and shut ${OPENED} times, it holds no more`, seed: 0, failed: repeats })
           const said = []
           let [failed, passed] = [0, 0]
           for (const [check, runs] of Object.entries(Object.groupBy(results, (result) => result.name))) {
