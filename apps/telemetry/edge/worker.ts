@@ -99,10 +99,22 @@ function span(item: TraceItem): Reach | undefined {
   const path = request ? route(new URL(request.url).pathname) : null;
   const status = event && "response" in event ? event.response?.status : undefined;
   const record: LogLine = {};
+  // A line with a `name` and ids of its own under another span is a span within what the Worker did, as each step of
+  // a call the edge passes on is (`core/edge/relay/relay.ts`).
+  const within: LogLine[] = [];
   // `wrangler dev` says which Worker it was before what was logged.
   for (const text of item.logs.flatMap(({ message }) => message).filter((text) => typeof text === "string" && text.startsWith('{"telemetry"'))) {
     const line: LogLine = JSON.parse(text).telemetry;
-    Object.assign(record, line, { attributes: { ...record.attributes, ...line.attributes } });
+    if (line.name && line.traceparent && line.parent) within.push(line);
+    else Object.assign(record, line, { attributes: { ...record.attributes, ...line.attributes } });
+  }
+  for (const line of within) {
+    const own = trace.getSpanContext(under(line.traceparent));
+    Object.assign(next, { trace: own?.traceId, span: own?.spanId });
+    const step = tracer.startSpan(line.name!, { kind: SpanKind.INTERNAL, startTime: line.start, attributes: line.attributes }, under(line.parent));
+    delete next.trace, delete next.span;
+    if (line.error) step.setStatus({ code: SpanStatusCode.ERROR, message: line.error.slice(0, 1000) });
+    step.end(line.end);
   }
   const upgraded = request?.headers.upgrade?.toLowerCase() === "websocket";
   // Cloudflare ends a WebSocket a Worker holds when it sheds load from a machine (`loadShed`, thrown in the Worker as

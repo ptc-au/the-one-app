@@ -107,6 +107,29 @@ export default {
  */
 export type Forwarded = { server: string; answer: string } | { server?: string; why: string };
 
+/**
+ * Says a span of what the edge did for the call whose span is `parent`, a `traceparent`, called `name`, from `start`
+ * to now, which Telemetry's Tail Worker keeps under it (`apps/telemetry/edge/worker.ts`). With no parent, nothing.
+ */
+export function step(parent: string | undefined, name: string, start: number, attributes: Record<string, string | number | boolean> = {}, error?: string) {
+  const trace = TRACE.exec(parent ?? "")?.[1];
+  if (!trace) return;
+  const traceparent = `00-${trace}-${hex.encode(crypto.getRandomValues(new Uint8Array(8)))}-01`;
+  console.log(JSON.stringify({ telemetry: { name, traceparent, parent, start, end: Date.now(), attributes, ...(error && { error }) } }));
+}
+
+/** Gives what `promise` gives, saying how long it took as a span of `name` under `parent` (`step`). */
+function timed<T>(parent: string | undefined, name: string, promise: Promise<T>, attributes?: Record<string, string | number | boolean>) {
+  const start = Date.now();
+  return promise.then(
+    (value) => (step(parent, name, start, attributes), value),
+    (error: Error) => {
+      step(parent, name, start, attributes, error.message);
+      throw error;
+    },
+  );
+}
+
 /** `message` as the edge passes it to a server: saying the edge's protocol and build. */
 function stamped(env: Env, message: string) {
   const call = JSON.parse(message);
@@ -123,11 +146,12 @@ function stamped(env: Env, message: string) {
 export async function forward(env: Env, servers: string[], message: string, hold = HOLD): Promise<Forwarded> {
   const until = Date.now() + hold;
   message = stamped(env, message);
+  const parent: string | undefined = JSON.parse(message).params?._meta?.traceparent;
   const said = (attributes: Record<string, string | number>, error?: string) => console.log(JSON.stringify({ telemetry: { attributes, error } }));
 
   if (!servers.length) return { why: "None of this network's servers is on yet. Turn one on, then try again." };
   // Only a server that talks with the edge is asked, and only one that's ready, or isn't known not to be.
-  const protocols = await relay(env, (relay) => relay.protocols(servers));
+  const protocols = await timed(parent, "relay protocols", relay(env, (relay) => relay.protocols(servers)));
   const talking = servers.filter((server) => talk(protocols[server]));
   if (!talking.length) {
     said({ "one.servers": servers.length }, `None of its ${servers.length} servers speaks a protocol the edge's ${named(SPEAKS)} does: ${servers.map((server) => `${server.slice(0, 8)} ${named(protocols[server])}`).join(", ")}`);
@@ -137,16 +161,20 @@ export async function forward(env: Env, servers: string[], message: string, hold
   // Whether a server that was ready didn't answer, as one whose connection is being made again doesn't.
   let missed = false;
   for (;;) {
-    const here = await presence(env, talking);
+    const here = await timed(parent, "relay presence", presence(env, talking));
     const ready = talking.filter((server) => here[server]?.server_ready !== false);
-    const tries = ready.map((server) => reach(relay(env, (relay) => relay.fetch(`https://relay/call?to=${server}`, { headers: { upgrade: "websocket" } })), server, Math.max(Math.min(REACH, until - Date.now()), 0)));
+    const tries = ready.map((server) =>
+      timed(parent, "relay ping", reach(relay(env, (relay) => relay.fetch(`https://relay/call?to=${server}`, { headers: { upgrade: "websocket" } })), server, Math.max(Math.min(REACH, until - Date.now()), 0)), { "one.server": server.slice(0, 8) }),
+    );
     // With none reached, `error` below says why each try failed.
     const reached = await Promise.any(tries).catch(() => null);
     for (const tried of tries) tried.then((other) => other !== reached && other.close(), () => {});
     if (reached) {
+      const server = reached.server;
+      const asked = Date.now();
       const answer = await reached.ask(message);
       reached.close();
-      const server = reached.server;
+      step(parent, "relay ask", asked, { "one.server": server.slice(0, 8), "one.bytes": answer?.length ?? 0 });
       said({ "one.servers": ready.length, "one.server": server.slice(0, 8) }, answer === null ? `${server.slice(0, 8)} left before it answered` : undefined);
       return answer === null ? { server, why: NONE } : { server, answer };
     }
@@ -157,7 +185,7 @@ export async function forward(env: Env, servers: string[], message: string, hold
     // wait for one to come back ends `REACH` before the hold does, and each ready one is pinged again with time to
     // answer, where the last round had none left and every server failed it "within 0 s".
     if (left > 0 && (back || missed)) {
-      await relay(env, (relay) => relay.next(Math.max(left - REACH, 0)));
+      await timed(parent, "relay hold", relay(env, (relay) => relay.next(Math.max(left - REACH, 0))));
       continue;
     }
     // With none reached, every try has failed, and each says why.
