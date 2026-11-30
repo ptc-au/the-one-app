@@ -218,15 +218,23 @@ defmodule Chrome.Browser do
 
   @doc """
   Streams the browser's page as WebRTC video, to the app whose SDP offer `request` has, as JSON, with the ICE servers to
-  use and WebRTC's sender for each kind of machine (`webrtc`'s `sender`): this machine's, run here beside the service,
-  reaching Chrome by its DevTools address as Playwright's MCP server does, answers it and carries on by itself until the
+  use, WebRTC's sender for each kind of machine (`webrtc`'s `sender`) and the tab whose page it shows (`tab`, the first
+  where it says none), brought to the front as choosing it would: the sender for this machine, run here beside the
+  service, reaching Chrome by its DevTools address as Playwright's MCP server does, answers it and carries on by itself until the
   app goes or the browser stops. Gives the SDP answer.
   """
   def stream(service, session, request) do
     %{cdp: cdp, folder: folder} = GenServer.call(service, {:use, session}) || raise "#{session} isn't running"
     request = JSON.decode!(request)
     sender = sender(service, request["sender"])
-    config = Map.merge(Map.take(request, ["offer", "iceServers"]), %{"log" => Path.join(folder, "stream.log"), "watching" => Path.join(folder, "watching"), "source" => %{"kind" => "cdp", "port" => cdp}})
+    tab = request["tab"]
+
+    # DevTools' own endpoint (https://chromedevtools.github.io/devtools-protocol/#endpoints), as choosing its tab does.
+    if tab && Req.get!("http://127.0.0.1:#{cdp}/json/activate/#{URI.encode_www_form(tab)}", retry: false).status != 200,
+      do: raise("That tab is closed")
+
+    source = %{"kind" => "cdp", "port" => cdp, "target" => tab}
+    config = Map.merge(Map.take(request, ["offer", "iceServers"]), %{"log" => Path.join(folder, "stream.log"), "watching" => Path.join(folder, "watching"), "source" => source})
     file = Path.join(folder, "stream-#{System.unique_integer([:positive])}.json")
     File.write!(file, JSON.encode!(config))
 
