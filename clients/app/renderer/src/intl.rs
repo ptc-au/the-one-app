@@ -7,6 +7,7 @@ use std::fmt;
 use std::sync::OnceLock;
 
 use fixed_decimal::{Decimal, FloatPrecision, SignDisplay, SignedRoundingMode, UnsignedRoundingMode};
+use icu::calendar::week::WeekInformation;
 use icu::collator::options::{AlternateHandling, CaseLevel, CollatorOptions, Strength};
 use icu::collator::{Collator, CollatorBorrowed};
 use icu::datetime::fieldsets::builder::{DateFields, FieldSetBuilder, ZoneStyle};
@@ -49,6 +50,12 @@ pub fn init(ctx: &Ctx, time_zone: &str) -> Result<()> {
         let mut locale = locale(&ctx, &tag)?;
         LocaleExpander::new_common().minimize(&mut locale.id);
         Ok::<_, rquickjs::Error>(locale.to_string())
+    }))?;
+    // `Intl.Locale.prototype.getWeekInfo()`'s first day (1 Monday to 7 Sunday), then its weekend's days, from the locale's region.
+    intl.set("week", rquickjs::prelude::Func::from(|ctx: Ctx, tag: String| {
+        let locale = locale(&ctx, &tag)?;
+        let week = WeekInformation::try_new((&locale).into()).map_err(|error| range(&ctx, error))?;
+        Ok::<_, rquickjs::Error>(std::iter::once(week.first_weekday as u32).chain(week.weekend().map(|day| day as u32)).collect::<Vec<_>>())
     }))?;
     intl.set("timeZone", rquickjs::prelude::Func::from(|ctx: Ctx, name: String| zone(&ctx, &name).map(|zone| zone_name(&zone))))?;
     intl.set("hostTimeZone", jiff::tz::TimeZone::get(time_zone).map_or_else(|_| "UTC".into(), |zone| zone_name(&zone)))?;

@@ -477,6 +477,11 @@
     get caseFirst() { return this.#key("kf") }
     get numeric() { return this.#key("kn") === "true" }
     get numberingSystem() { return this.#key("nu") }
+    // As ECMA-402's `getWeekInfo()`, but for the first day and the weekend (CLDR has no `minimalDays` for it to say).
+    getWeekInfo() {
+      const [firstDay, ...weekend] = native.week(this.#tag)
+      return { firstDay, weekend }
+    }
     maximize() { return new Locale(native.maximize(this.#tag)) }
     minimize() { return new Locale(native.minimize(this.#tag)) }
     toString() { return this.#tag }
