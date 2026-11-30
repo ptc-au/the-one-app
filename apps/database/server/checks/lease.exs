@@ -9,17 +9,19 @@
 #    then asks the first, saying what it has seen (`_meta.session`), in every order, with a server stopping partway. The first answers by `Rules.answers/2` and `Rules.caught_up/1`, so never
 #    older than its caller has seen, and only what the log had. The same without the marker must break, or this check
 #    can't tell. A step's order stands for any time: whatever the servers' clocks do, it's one of these orders.
-# 3. That no clock is read where it's decided (`Database.Lease.Rules`): a clock decides only how often a server looks
-#    at the log and how long it waits for another, so none, at any rate, jump or sleep, makes it answer wrong.
+# 3. That no clock is read where it's decided (`Database.Lease.Rules`, which is pure: `Explore.require/2`): a clock
+#    decides only how often a server looks at the log and how long it waits for another, so none, at any rate, jump or
+#    sleep, makes it answer wrong.
 Mix.install([{:fuse, "~> 2.5"}])
 root = Path.expand("../../../..", __DIR__)
 
-Code.with_diagnostics([log: false], fn ->
-  for file <-
-        ~w(core/server/lib/one_core/edge/unreachable.ex core/server/lib/one_core/bucket.ex core/server/lib/one_core/artifact.ex
-           tooling/explore/explore.ex apps/database/server/database/log.ex apps/database/server/database/lease/rules.ex),
-      do: Code.require_file(file, root)
-end)
+Code.with_diagnostics([log: false], fn -> Code.require_file("tooling/explore/explore.ex", root) end)
+
+Explore.require(
+  root,
+  ~w(core/server/lib/one_core/edge/unreachable.ex core/server/lib/one_core/bucket.ex core/server/lib/one_core/artifact.ex
+     apps/database/server/database/log.ex apps/database/server/database/lease/rules.ex)
+)
 
 alias Database.{Log, Lease.Rules}
 
@@ -156,9 +158,4 @@ for {rule, run} <- read_broken, do: IO.puts("  #{rule}\n  order:\n    #{Enum.joi
 found = Map.keys(blind_broken) |> Enum.any?(&(&1 =~ "own write was missing"))
 IO.puts("#{if found, do: "ok    ", else: "WEAK  "} without the marker the check finds a caller's own write missing (#{blind_orders} orders)#{if found, do: ": " <> hd(Map.keys(blind_broken))}")
 
-# Part 3.
-rules = File.read!(Path.join(root, "apps/database/server/database/lease/rules.ex"))
-clocked = Regex.scan(~r/\b(monotonic_time|os_time|system_time|DateTime|NaiveDateTime|:os\.timestamp|:erlang\.now)\b/, rules)
-IO.puts("#{if clocked == [], do: "ok    ", else: "CLOCK "} Database.Lease.Rules reads no clock#{if clocked != [], do: ": " <> inspect(clocked)}")
-
-System.halt(if broken != %{} or read_broken != %{} or not found or clocked != [], do: 1, else: 0)
+System.halt(if broken != %{} or read_broken != %{} or not found, do: 1, else: 0)

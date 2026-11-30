@@ -7,8 +7,11 @@
 //
 //   bun tooling/explore/explore.ts apps/sign-in/edge/checks/qr.ts [more checks…]
 //
-// Each checks file exports `scenarios`. It exits 1 if any rule broke, printing the order that broke it.
+// Each checks file exports `scenarios`. It exits 1 if any rule broke, printing the order that broke it, or if a pure
+// module of the area the checks are in (`impure`) reaches the world.
 import { AsyncLocalStorage } from "node:async_hooks";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 
 /** Which request a step belongs to: each runs in its own async context. */
 export const actor = new AsyncLocalStorage<string>();
@@ -161,8 +164,39 @@ export async function explore<W>(scenario: Scenario<W>) {
   return { orders, broken };
 }
 
+/** Whether `file` is a pure module: one that starts with a `// @pure` line. */
+const pure = (file: string) => existsSync(file) && /^(\/\/.*\n)*\/\/ @pure\n/.test(readFileSync(file, "utf8"));
+
+/** What reaches the world from JavaScript, by name: timers, the network, storage, the page, a clock and randomness. */
+const WORLD =
+  /(?<![.\w$])(fetch|setTimeout|setInterval|setImmediate|queueMicrotask|performance|crypto|console|process|Bun|Deno|globalThis|self|window|document|navigator|location|localStorage|sessionStorage|indexedDB|caches|WebSocket|XMLHttpRequest|EventSource|BroadcastChannel|Worker|require)\b|\bDate\.now\b|\bnew Date\b(?!\s*\(\s*[^)\s])|\bMath\.random\b|\bimport\(|\bawait\b/g;
+
+/**
+ * Each way the pure module `file` reaches the world itself. A pure module holds an area's decisions as step
+ * functions: it's handed what happened (an event, with the time and any random values it needs) and returns what to
+ * do, so the explorer can give it every order of events. So it imports only other pure modules (and types), and names
+ * nothing above.
+ */
+export function impure(file: string) {
+  const text = readFileSync(file, "utf8");
+  const transpiler = new Bun.Transpiler({ loader: file.endsWith("x") ? "tsx" : "ts" });
+  const imports = transpiler.scanImports(text).filter(({ path }) => !pure(resolve(dirname(file), path)));
+  // What runs, without types, comments or strings, which name what doesn't.
+  const code = transpiler.transformSync(text).replace(/(["'`])(?:\\.|(?!\1).)*\1/gs, '""');
+  return [...imports.map(({ path }) => `imports ${path}, which isn't pure`), ...new Set([...code.matchAll(WORLD)].map(([name]) => `uses ${name}`))];
+}
+
 if (import.meta.main) {
   let failed = false;
+  // The area of each checks file is the folder its `checks/` is in.
+  for (const area of new Set(process.argv.slice(2).map((file) => dirname(dirname(resolve(file)))))) {
+    for (const path of new Bun.Glob("**/*.{ts,tsx}").scanSync(area)) {
+      if (path.includes("node_modules") || !pure(join(area, path))) continue;
+      const found = impure(join(area, path));
+      failed ||= found.length > 0;
+      console.log(found.length ? `IMPURE ${relative(process.cwd(), join(area, path))}:\n  ${found.join("\n  ")}` : `ok     ${relative(process.cwd(), join(area, path))} does no I/O`);
+    }
+  }
   for (const file of process.argv.slice(2)) {
     const { scenarios } = (await import(Bun.pathToFileURL(file).href)) as { scenarios: Scenario[] };
     for (const scenario of scenarios) {

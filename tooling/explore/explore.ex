@@ -220,7 +220,10 @@ defmodule Explore do
   # Ends a run that goes no further once its requests have.
   defp drained(run) do
     receive do
-      {:waiting, pid, _step} -> send(pid, :cut) && drained(run)
+      {:waiting, pid, _step} ->
+        send(pid, :cut)
+        drained(run)
+
       {:done, who, result} -> drained(%{run | results: Map.put(run.results, who, result)})
       {:DOWN, _ref, :process, pid, reason} -> drained(%{run | ended: Map.put(run.ended, pid, reason)})
     after
@@ -241,6 +244,70 @@ defmodule Explore do
 
   defp on?(key, {:list, prefix}), do: is_binary(key) and String.starts_with?(key, prefix)
   defp on?(key, {_, other}), do: key == other
+
+  @doc """
+  Loads `files`, paths from `root`, as a check does the code it runs, and halts with 1 if a module among them that
+  says it's pure (`@moduledoc pure: true`) does any I/O itself. A pure module holds an area's decisions as step
+  functions: it's handed what happened (an event, with the time and any random values it needs) and returns what to
+  do, so the explorer can give it every order of events. So it calls only Elixir's and Erlang's functions of plain
+  data, exceptions, and other pure modules: never another process (`send`, `receive`, `GenServer`, `Task`), shared
+  state (ETS, `:persistent_term`, the process dictionary, app env), files, sockets, ports, a clock or randomness.
+  What it calls is the module's BEAM imports table, the calls Erlang's own `xref` reads
+  (https://www.erlang.org/doc/apps/tools/xref_chapter.html); apps aren't built by Mix, so `mix xref` doesn't see them.
+  """
+  def require(root, files) do
+    {modules, _diagnostics} = Code.with_diagnostics([log: false], fn -> Enum.flat_map(files, &(Code.require_file(&1, root) || [])) end)
+    pure = for {module, bytecode} <- modules, pure?(bytecode), into: %{}, do: {module, bytecode}
+
+    found = for {module, bytecode} <- Enum.sort(pure), do: {module, impure(module, bytecode, Map.keys(pure))}
+
+    for {module, whys} <- found,
+        do: IO.puts(if(whys == [], do: "ok     #{inspect(module)} does no I/O", else: "IMPURE #{inspect(module)}:\n  #{Enum.join(whys, "\n  ")}"))
+
+    if Enum.any?(found, &(elem(&1, 1) != [])), do: System.halt(1)
+    Map.keys(pure)
+  end
+
+  defp pure?(bytecode) do
+    match?({:ok, {_, [documentation: {:docs_v1, _, _, _, _, %{pure: true}, _}]}}, :beam_lib.chunks(bytecode, [:documentation]))
+  end
+
+  # What a pure module may call: functions of plain data, less the few in those modules that reach the world.
+  @data ~w(Enum Map MapSet List Keyword String String.Chars Inspect Inspect.Algebra Integer Float Tuple Access Kernel
+           Range Stream Regex Base URI Bitwise JSON Enumerable Collectable List.Chars Exception Version Date Time
+           DateTime NaiveDateTime Calendar Calendar.ISO)a
+        |> Enum.map(&Module.concat([&1]))
+        |> Kernel.++([:lists, :maps, :binary, :math, :unicode, :string, :proplists, :queue, :sets, :gb_trees, :gb_sets, :orddict, :ordsets, :crypto, :erlang] ++
+          # How `value.name()` tells a map's field from a call of a module handed in.
+          [:elixir_erl_pass])
+  @world %{
+    :erlang => ~w(send ! spawn spawn_link spawn_monitor spawn_opt self put get erase get_keys now monotonic_time system_time
+                  time_offset timestamp unique_integer make_ref process_flag register unregister whereis link unlink monitor
+                  demonitor exit apply node nodes open_port port_command port_control port_call port_close statistics
+                  processes process_info send_after start_timer cancel_timer read_timer date time localtime universaltime
+                  halt display group_leader yield hibernate garbage_collect)a,
+    :crypto => ~w(strong_rand_bytes rand_bytes rand_seed rand_uniform)a,
+    Date => [:utc_today],
+    Time => [:utc_now],
+    DateTime => [:utc_now, :now, :now!],
+    NaiveDateTime => [:utc_now, :local_now]
+  }
+
+  defp impure(module, bytecode, pure) do
+    {:ok, {_, [imports: imports]}} = :beam_lib.chunks(bytecode, [:imports])
+    {:beam_file, _, _, _, _, code} = :beam_disasm.file(bytecode)
+
+    called =
+      for {to, function, arity} <- imports, function not in [:module_info, :get_module_info], to != module, to not in pure,
+          to not in @data or function in Map.get(@world, to, []),
+          not exception?(to),
+          do: "calls #{inspect(to)}.#{function}/#{arity}"
+
+    received = for {:function, name, arity, _, code} <- code, Enum.any?(code, &match?({:loop_rec, _, _}, &1)), do: "receives a message in #{name}/#{arity}"
+    called ++ received
+  end
+
+  defp exception?(module), do: Code.ensure_loaded?(module) and function_exported?(module, :exception, 1)
 
   defp cut_report(%{msg: {:report, %{label: {Task.Supervisor, :terminating}, report: %{reason: {:cut, _stack}}}}}, _), do: :stop
   defp cut_report(_event, _), do: :ignore

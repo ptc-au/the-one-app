@@ -430,3 +430,13 @@ fn main_before_30_nov() {
     }
     assert_eq!(broken, 7, "main breaks every rule");
 }
+
+#[path = "../../../../tooling/explore/pure.rs"]
+mod pure;
+
+/// Its step functions (`// @pure`) do no I/O themselves.
+#[test]
+fn pure() {
+    let found = pure::impure(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"));
+    assert!(found.is_empty(), "a pure module reaches the world:\n{}", found.join("\n"));
+}

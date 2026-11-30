@@ -1,4 +1,5 @@
 defmodule Database.Lease.Rules do
+  @moduledoc pure: true
   @moduledoc """
   What `Database.Lease` decides, as plain functions of what it read, so they're checked alone
   (`apps/database/server/checks/lease.exs`): whose the lease is from the log, and whether a transaction is answered

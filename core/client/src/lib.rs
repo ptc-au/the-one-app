@@ -12,6 +12,7 @@
 
 mod auth;
 mod cache;
+mod poll;
 mod resolve;
 mod rpc;
 pub mod scanned;
@@ -40,7 +41,8 @@ use tokio::time::timeout;
 pub use resolve::{InputResolver, Input};
 pub use cache::{Changed, Subscription};
 pub use state::{State, Connection};
-pub use auth::{Network, DeviceAuthorization, NotApproved, Heard, heard};
+pub use auth::{Network, DeviceAuthorization, NotApproved};
+pub use poll::{Heard, heard};
 pub use transport::{ALPN, LIMIT, CONNECT, THERE, REFUSED, STOPPED, endpoint, address, relay, RequestError, Reached, Unreached, notify};
 pub use rpc::{RpcError, progress_token, request_id, progress, progress_message};
 use auth::{NetworkConfig, sessions};

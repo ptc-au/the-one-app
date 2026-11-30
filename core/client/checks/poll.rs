@@ -224,3 +224,13 @@ fn placed_after_approval() {
     let path = checked.discovery("a device its person approved never shows a new code").expect("the edge's promise matters");
     println!("{:?}", path.into_actions());
 }
+
+#[path = "../../../tooling/explore/pure.rs"]
+mod pure;
+
+/// Its step functions (`// @pure`) do no I/O themselves.
+#[test]
+fn pure() {
+    let found = pure::impure(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"));
+    assert!(found.is_empty(), "a pure module reaches the world:\n{}", found.join("\n"));
+}
