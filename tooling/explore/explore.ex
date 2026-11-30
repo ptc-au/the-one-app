@@ -6,9 +6,12 @@ defmodule Explore do
   (`Task` names their caller in `$callers`), until every one of them is at a step or waiting for another; the
   explorer picks which waiting step goes next, depth first, replaying the scenario from scratch for each sequence of
   choices. A scenario may let the world cut a request short at a step (`crashes`), as a server stops, so the step and
-  everything after it never run, nor anything else of that request's; and lose a request to the bucket (`loses`),
-  either before it lands (`:dropped`) or its answer after (`:lost`), as the internet does, which the request hears as
-  not reaching it.
+  everything after it never run, nor anything else of that request's: what it kept in memory is gone, and what it
+  stored stays. And it may let the network misbehave with an ask of another process or service (`ask/3`, as each
+  bucket write is), `loses` times in a run: the ask never arrives (`:dropped`), or its answer is lost after it was
+  done (`:lost`), or it's held up past its caller's timeout and done at any later step (`:late`), each heard by the
+  caller as a timeout; or it's done twice, the copy at any later step (`:twice`). An answer that's merely slow is any
+  order in which other steps go first, which every run tries.
 
   Two steps that touch different blobs, or only read one, end the same in either order, so only one of their orders
   is run: each choice puts to sleep the steps tried before it that it doesn't touch, until a step that does runs
@@ -39,6 +42,38 @@ defmodule Explore do
         receive do
           :cut -> exit(:cut)
           move -> move
+        end
+    end
+  end
+
+  @doc """
+  An ask of another process or service, `answer` being what it does there, as one step (`step/3`): `{:ok, answer}`,
+  or `:timeout` where the network lost it, lost its answer or held it up past the caller's timeout (`loses`). One held
+  up, or sent twice, is done by the explorer at a later step of its choosing, the caller and its server gone or not.
+  An ask that only reads, `touches` being `{:read, _}` or `{:list, _}`, changes nothing there, so it's only ever
+  answered or not.
+  """
+  def ask(label, touches, answer) do
+    case explored() do
+      nil ->
+        {:ok, answer.()}
+
+      {explorer, who} ->
+        send(explorer, {:waiting, self(), {who, label, touches, {:ask, answer}}})
+
+        receive do
+          :cut ->
+            exit(:cut)
+
+          move when move in [:go, :twice] ->
+            {:ok, answer.()}
+
+          :lost ->
+            answer.()
+            :timeout
+
+          move when move in [:dropped, :late] ->
+            :timeout
         end
     end
   end
@@ -196,11 +231,12 @@ defmodule Explore do
   defp next_step(run) do
     waiting = Enum.sort_by(run.waiting, fn {_pid, {who, label, _, _}} -> {who, label} end)
 
-    # Every step may go next; then, where the world may, each may be cut, and each losable one lost.
+    # Every step may go next; then, where the world may, each may be cut, each losable one lost, and each ask that
+    # changes something held up or sent twice. Asks held up or sent twice wait among the steps, with no process.
     moves =
-      for move <- [:go, :cut, :dropped, :lost],
-          {_pid, {_who, _label, _touches, losable}} = one <- waiting,
-          move == :go or (move == :cut and run.crashes > 0) or (move in [:dropped, :lost] and losable and run.loses > 0),
+      for move <- [:go, :cut, :dropped, :lost, :late, :twice],
+          {pid, {_who, _label, touches, losable}} = one <- waiting,
+          move == :go or (pid != nil and run.crashes > 0 and move == :cut) or (pid != nil and run.loses > 0 and network?(move, touches, losable)),
           do: {move, one}
 
     # A step of another request where the last one to go could go on switches away from it.
@@ -212,28 +248,37 @@ defmodule Explore do
 
     if pick == :asleep do
       # Every step that's next was tried before, in an order that ends the same: this run goes no further.
-      for {pid, _} <- waiting, do: send(pid, :cut)
+      for {pid, _} <- waiting, pid, do: send(pid, :cut)
       drained(%{run | asleep: true})
     else
-      {move, {pid, {who, label, _, _} = step} = picked} = Enum.at(moves, pick)
-      send(pid, move)
+      {move, {pid, {who, label, touches, losable} = step} = picked} = Enum.at(moves, pick)
+      if pid, do: send(pid, move), else: elem(losable, 1).()
+      # The copy of an ask held up or sent twice, which the network does at a step to come.
+      later = if move in [:late, :twice], do: [{nil, {who, "#{label}, #{if move == :late, do: "lands late", else: "lands again"}", touches, losable}}], else: []
       tried = for {{:go, {_pid, step}}, at} <- Enum.with_index(moves), at < pick, at not in asleep, do: step
       # What's cut or lost changes more than its step touches, so nothing stays asleep past it.
       sleep = if move == :go, do: Enum.filter(run.sleep ++ tried, &(not touch?(&1, step))), else: []
 
       loop(%{
         run
-        | waiting: List.delete(waiting, picked),
+        | waiting: List.delete(waiting, picked) ++ later,
           choices: [{pick, length(moves), asleep} | run.choices],
           trace: [if(move == :go, do: "#{who} #{label}", else: "#{who} #{label}, #{move}") | run.trace],
           crashes: if(move == :cut, do: run.crashes - 1, else: run.crashes),
-          loses: if(move in [:dropped, :lost], do: run.loses - 1, else: run.loses),
+          loses: if(move in [:dropped, :lost, :late, :twice], do: run.loses - 1, else: run.loses),
           switches: if(switch?.({move, picked}) and run.switches != :infinity, do: run.switches - 1, else: run.switches),
           last: who,
           sleep: sleep
       })
     end
   end
+
+  # Whether the network may do `move` to a step: lose what's sent across it, and hold up or copy an ask that changes
+  # something.
+  defp network?(move, _touches, true), do: move in [:dropped, :lost]
+  defp network?(move, {kind, _}, {:ask, _}) when kind in [:read, :list], do: move == :dropped
+  defp network?(move, _touches, {:ask, _}), do: move in [:dropped, :lost, :late, :twice]
+  defp network?(_move, _touches, _losable), do: false
 
   # Ends a run that goes no further once its requests have.
   defp drained(run) do
@@ -356,7 +401,8 @@ defmodule Explore.Bucket do
   A bucket for the explorer, in memory, where each call is one step. It keeps the promises written in
   `OneCore.Bucket`'s callbacks and no more: a conditional write lands whole or not at all, and a read sees every write
   that landed before it (https://developers.cloudflare.com/r2/reference/consistency/). A write may be lost on the way,
-  or its answer after it landed (`Explore.step/3`), which the server hears as `OneCore.Edge.Unreachable`.
+  or its answer after it landed, or held up past the server's timeout and land later, or land twice (`Explore.ask/3`);
+  the server hears each it isn't answered as `OneCore.Edge.Unreachable`.
   """
   @behaviour OneCore.Bucket
 
@@ -384,18 +430,17 @@ defmodule Explore.Bucket do
 
   defp tag, do: :ets.update_counter(__MODULE__, :tag, 1)
 
-  defp step(label, key, losable \\ false) do
-    touches = %{"read" => :read, "list" => :list}[label] || :write
-    Explore.step("#{label} #{key |> String.split("/") |> Enum.take(-2) |> Enum.join("/") |> String.replace(~r/([0-9a-f]{8})[0-9a-f]{56}/, "\\1…")}", {touches, key}, losable)
-  end
+  defp step(label, key), do: Explore.step(called(label, key), {touches(label), key})
 
-  # A conditional write, which the world may lose before it lands or lose its answer after.
+  defp called(label, key), do: "#{label} #{key |> String.split("/") |> Enum.take(-2) |> Enum.join("/") |> String.replace(~r/([0-9a-f]{8})[0-9a-f]{56}/, "\\1…")}"
+  defp touches(label), do: %{"read" => :read, "list" => :list}[label] || :write
+
+  # A change sent across the internet, which may be lost, held up or sent twice on the way.
   defp sent(label, key, made) do
-    move = step(label, key, true)
-    if move == :dropped, do: raise(OneCore.Edge.Unreachable, "the write was lost before it reached the bucket")
-    answer = made.()
-    if move == :lost, do: raise(OneCore.Edge.Unreachable, "the bucket's answer was lost")
-    answer
+    case Explore.ask(called(label, key), {touches(label), key}, made) do
+      {:ok, answer} -> answer
+      :timeout -> raise(OneCore.Edge.Unreachable, "the bucket didn't answer in time")
+    end
   end
 
   @impl true
@@ -437,11 +482,7 @@ defmodule Explore.Bucket do
   end
 
   @impl true
-  def remove(_, key) do
-    step("remove", key)
-    :ets.delete(__MODULE__, {:blob, key})
-    :ok
-  end
+  def remove(_, key), do: sent("remove", key, fn -> :ets.delete(__MODULE__, {:blob, key}) && :ok end)
 
   @impl true
   def list(_, prefix) do

@@ -3,11 +3,13 @@
 // (https://www.sqlite.org/lang_transaction.html, https://developers.cloudflare.com/d1/best-practices/read-replication/).
 // A batch is one step too, as D1 runs it as one transaction (https://developers.cloudflare.com/d1/worker-api/d1-database/#batch).
 // A statement's answer is what D1's says: its rows, and in `meta.changes` how many rows it changed
-// (https://developers.cloudflare.com/d1/worker-api/return-object/).
+// (https://developers.cloudflare.com/d1/worker-api/return-object/). A statement is sent to D1 across the network, so
+// the explorer's network may lose it, lose its answer, hold it up or send it twice (`ask`), which the Worker hears as
+// D1's error.
 import { Database } from "bun:sqlite";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { actor, alive, step } from "./explore.ts";
+import { actor, alive, ask, Unanswered } from "./explore.ts";
 
 const table = (sql: string) => /\b(?:from|into|update)\s+"?(\w+)"?/i.exec(sql)?.[1] ?? "?";
 const verb = (sql: string) => sql.trim().split(/\s+/)[0].toLowerCase();
@@ -19,6 +21,15 @@ export const label = (sql: string) => `${verb(sql)} ${table(sql)}`;
  * rest run without one, as statements on tables no other request writes give the same answers in any order.
  * `log` is every statement run, by request.
  */
+/** An ask of D1, failing as D1's binding does where the network lost it or its answer. */
+async function sent<T>(label: string, answer: () => T, reads: boolean) {
+  try {
+    return await ask(label, answer, reads);
+  } catch (error) {
+    throw error instanceof Unanswered ? new Error("D1_ERROR: Network connection lost.") : error;
+  }
+}
+
 export function d1(migrations: string, contended: Iterable<string>) {
   const sqlite = new Database(":memory:");
   for (const name of readdirSync(migrations).filter((name) => name.endsWith(".sql")).sort()) sqlite.exec(readFileSync(join(migrations, name), "utf8"));
@@ -36,10 +47,7 @@ export function d1(migrations: string, contended: Iterable<string>) {
     return { results, success: true, meta: { changes, last_row_id: 0, duration: 0, rows_read: 0, rows_written: changes } };
   };
   const statement = (sql: string, params: unknown[] = []) => {
-    const ran = async () => {
-      if (steps.has(table(sql))) await step(label(sql));
-      return execute(sql, params);
-    };
+    const ran = async () => (steps.has(table(sql)) ? sent(label(sql), () => execute(sql, params), verb(sql) === "select") : execute(sql, params));
     return {
       sql,
       params,
@@ -60,8 +68,9 @@ export function d1(migrations: string, contended: Iterable<string>) {
     query: (sql: string) => sqlite.query(sql).all() as Record<string, any>[],
     prepare: (sql: string) => statement(sql),
     batch: async (statements: Statement[]) => {
-      if (statements.some((s) => steps.has(table(s.sql)))) await step(`batch ${statements.map((s) => label(s.sql)).join(", ")}`);
-      return sqlite.transaction(() => statements.map((s) => execute(s.sql, s.params)))();
+      const run = () => sqlite.transaction(() => statements.map((s) => execute(s.sql, s.params)))();
+      if (!statements.some((s) => steps.has(table(s.sql)))) return run();
+      return sent(`batch ${statements.map((s) => label(s.sql)).join(", ")}`, run, statements.every((s) => verb(s.sql) === "select"));
     },
     exec: async (sql: string) => (sqlite.exec(sql), { count: 1, duration: 0 }),
   };

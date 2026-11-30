@@ -3,7 +3,12 @@
 // whatever else a check marks with `step`. Each request of a scenario runs until it reaches a step; the explorer picks
 // which waiting step goes next, depth first, replaying the scenario from scratch for each sequence of choices, as
 // Concuerror and Shuttle do. A scenario may also let the world cut a request short at a step (`crashes`), as a Worker
-// stops when its client goes, so the step and everything after it never run.
+// stops when its client goes, so the step and everything after it never run: what it held in memory is gone, and what
+// it stored stays. And it may let the network misbehave with an ask of another service (`ask`, as each D1 statement
+// is), `loses` times in a run: the ask never arrives (`dropped`), or its answer is lost after it was done (`lost`), or
+// it's held up past its caller's timeout and done at any later step (`late`), each heard by the caller as an error; or
+// it's done twice, the copy at any later step (`twice`). An answer that's merely slow is any order in which other
+// steps go first, which every run tries.
 //
 //   bun tooling/explore/explore.ts apps/sign-in/edge/checks/qr.ts [more checks…]
 //
@@ -19,7 +24,15 @@ export const actor = new AsyncLocalStorage<string>();
 /** A request the world cut short at a step. */
 export class Cut extends Error {}
 
-type Waiting = { who: string; label: string; go: () => void; cut: () => void };
+/** An ask the network didn't answer (`ask`). */
+export class Unanswered extends Error {}
+
+type Move = "go" | "cut" | "dropped" | "lost" | "late" | "twice";
+/**
+ * A step waiting to go, and how it's told what the world did: an ask (`answer`, `reads`), or the copy of one the
+ * network holds up or sent twice, which `move` does, with no request waiting on it (`network`).
+ */
+type Waiting = { who: string; label: string; move: (move: Move) => void; cut: () => void; answer?: () => unknown; reads?: boolean; network?: true };
 let waiting: Waiting[] = [];
 let exploring = false;
 /**
@@ -39,7 +52,24 @@ export function step(label: string): Promise<void> {
   const who = actor.getStore();
   if (!exploring || !who) return Promise.resolve();
   if (who in cut) return Promise.reject(new Cut(label));
-  return new Promise((go, fail) => waiting.push({ who, label, go: () => go(), cut: () => fail(new Cut(label)) }));
+  return new Promise((go, fail) => waiting.push({ who, label, move: () => go(), cut: () => fail(new Cut(label)) }));
+}
+
+/**
+ * An ask of another service, `answer` being what it does there, as one step (`step`): what it answers, or `Unanswered`
+ * where the network lost it, lost its answer or held it up past the caller's timeout (`loses`). One held up, or sent
+ * twice, is done by the explorer at a later step of its choosing, the request that asked cut short or not. One that
+ * only `reads` changes nothing there, so it's only ever answered or not.
+ */
+export function ask<T>(label: string, answer: () => T, reads = false): Promise<Awaited<T>> {
+  const who = actor.getStore();
+  if (!exploring || !who) return Promise.resolve().then(answer) as Promise<Awaited<T>>;
+  if (who in cut) return Promise.reject(new Cut(label));
+  return new Promise<Move>((move, fail) => waiting.push({ who, label, move, cut: () => fail(new Cut(label)), answer, reads })).then(async (move) => {
+    if (move === "go" || move === "twice") return await answer();
+    if (move === "lost") await answer();
+    throw new Unanswered(`${label}: the network lost it, or its answer, or held it up past the timeout`);
+  });
 }
 
 /**
@@ -85,6 +115,8 @@ export type Scenario<World = any> = {
   after?: (world: World, results: Record<string, any>) => Promise<void>;
   /** How many requests the world may cut short in one run. */
   crashes?: number;
+  /** How many asks the network may lose, hold up or send twice in one run. */
+  loses?: number;
   /** What must hold after every order: a sentence saying what broke, or null. */
   always: (run: Run) => string | null;
 };
@@ -128,24 +160,36 @@ async function run<W>(scenario: Scenario<W>, prefix: number[]): Promise<Run & { 
   const trace: string[] = [];
   const choices: Choice[] = [];
   let crashes = scenario.crashes ?? 0;
+  let loses = scenario.loses ?? 0;
   for (;;) {
     await settle();
     if (!waiting.length) break;
     waiting.sort((a, b) => (a.who < b.who ? -1 : a.who > b.who ? 1 : 0));
-    // Each waiting step runs next, or, while the world may still crash one, is cut short there.
-    const n = waiting.length;
+    // Each waiting step runs next; or, while the world may, is cut short there, or, an ask, misbehaved with by the network.
+    const moves = (["go", "cut", "dropped", "lost", "late", "twice"] as const).flatMap((move) =>
+      waiting
+        .filter((w) => move === "go" || (!w.network && (move === "cut" ? crashes > 0 : loses > 0 && !!w.answer && (move === "dropped" || !w.reads))))
+        .map((w) => [move, w] as const),
+    );
     const pick = prefix[choices.length] ?? 0;
-    choices.push({ pick, of: crashes > 0 ? 2 * n : n });
-    const [next] = waiting.splice(pick % n, 1);
-    if (pick >= n) {
+    choices.push({ pick, of: moves.length });
+    const [move, next] = moves[pick];
+    waiting.splice(waiting.indexOf(next), 1);
+    trace.push(move === "go" ? `${next.who} ${next.label}` : move === "cut" ? `${next.who} cut at ${next.label}` : `${next.who} ${next.label}, ${move}`);
+    if (move === "cut") {
       crashes--;
-      trace.push(`${next.who} cut at ${next.label}`);
       cut[next.who] = next.label;
       next.cut();
-    } else {
-      trace.push(`${next.who} ${next.label}`);
-      next.go();
+      continue;
     }
+    if (move !== "go") loses--;
+    if (move === "late" || move === "twice") {
+      const { answer } = next;
+      // Done whatever it does, its request gone or not, and heard by nobody.
+      const land = () => Promise.resolve().then(answer).catch(() => {});
+      waiting.push({ who: next.who, label: `${next.label}, lands ${move === "late" ? "late" : "again"}`, move: () => void land(), cut: () => {}, network: true });
+    }
+    next.move(move);
   }
   await all;
   exploring = false;
