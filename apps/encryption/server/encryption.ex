@@ -349,7 +349,7 @@ defmodule Encryption do
 
       true ->
         with {:refuse, why} <-
-               Hooks.validate(
+               OneCore.Hooks.validate(
                  "reach",
                  %{"who" => actor, "relation" => "owner", "artifact" => subject},
                  {actor, subject}
