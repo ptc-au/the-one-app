@@ -5,8 +5,8 @@
 # database, with the database's own timers (`Database.Timers`), and with a server stopping at any step and the
 # internet losing a send or its answer. After each order, every event kept was received, or is still in the outbox
 # with the database's timer set no later than it and an alarm no later than that, so it's sent again.
-Mix.install([{:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}])
 root = Path.expand("../../..", __DIR__)
+Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}])
 
 # What `OneCore.Events` asks of the rest of One Core, as a network with one app that has the event answers it.
 defmodule OneCore.Call do
@@ -47,7 +47,7 @@ defmodule Database do
 end
 
 Code.with_diagnostics([log: false], fn ->
-  for file <- ~w(tooling/explore/explore.ex core/server/lib/one_core/edge/unreachable.ex core/server/lib/one_core/bucket.ex
+  for file <- ~w(core/server/lib/one_core/edge/unreachable.ex core/server/lib/one_core/bucket.ex core/server/checks/explore/bucket.ex
                  core/server/lib/one_core/json.ex apps/database/server/database/timers.ex core/server/lib/one_core/events.ex),
       do: Code.require_file(file, root)
 end)

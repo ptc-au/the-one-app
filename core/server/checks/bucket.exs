@@ -1,11 +1,11 @@
 # The bucket's conditional writes, checked in every order its calls could take, with the internet losing a write on
 # its way or its answer after it landed: `elixir core/server/checks/bucket.exs`. It runs One Core's own `Bucket` over
-# the explorer's bucket (`tooling/explore/explore.ex`), which keeps the promises in `promises.exs` and no more.
-Mix.install([{:fuse, "~> 2.5"}])
+# the explorer's bucket (`core/server/checks/explore/bucket.ex`), which keeps the promises in `promises.exs` and no more.
 root = Path.expand("../../..", __DIR__)
+Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}])
 
 Code.with_diagnostics([log: false], fn ->
-  for file <- ~w(core/server/lib/one_core/edge/unreachable.ex core/server/lib/one_core/bucket.ex tooling/explore/explore.ex),
+  for file <- ~w(core/server/lib/one_core/edge/unreachable.ex core/server/lib/one_core/bucket.ex core/server/checks/explore/bucket.ex),
       do: Code.require_file(file, root)
 end)
 

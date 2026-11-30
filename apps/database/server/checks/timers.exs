@@ -2,10 +2,10 @@
 #
 # Transactions that set, move and take away timers run beside a schedule's call removing the alarms that are due
 # (`Database.Timers.reconcile/2`), over the explorer's bucket and its SQLite stand-in for the database
-# (`tooling/explore/explore.ex`), with a server stopping partway and the bucket losing a call. After each order, while
+# (`tooling/explore`), with a server stopping partway and the bucket losing a call. After each order, while
 # the database has a timer, an alarm must be there no later than the first one, or nothing would ever fire it.
-Mix.install([{:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}])
 root = Path.expand("../../../..", __DIR__)
+Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}])
 
 # What `Database.Timers` asks of its database, as the explorer's stand-in answers it.
 defmodule Database do
@@ -13,7 +13,7 @@ defmodule Database do
 end
 
 Code.with_diagnostics([log: false], fn ->
-  for file <- ~w(tooling/explore/explore.ex core/server/lib/one_core/edge/unreachable.ex core/server/lib/one_core/bucket.ex
+  for file <- ~w(core/server/lib/one_core/edge/unreachable.ex core/server/lib/one_core/bucket.ex core/server/checks/explore/bucket.ex
                  apps/database/server/database/timers.ex),
       do: Code.require_file(file, root)
 end)

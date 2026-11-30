@@ -2,11 +2,11 @@
 #
 # Two agents claim one task and complete it, while a server's clock passes the first one's lease, as a clock running
 # fast does: no doc bounds how far one runs from another, so a lease may lapse at any step. It runs the real `Board`
-# over the explorer's SQLite stand-in for its database (`tooling/explore/explore.ex`). After each order, at most one
+# over the explorer's SQLite stand-in for its database (`tooling/explore`). After each order, at most one
 # agent completed it, and an agent's completion was refused only where another had claimed it since: the claim's
 # number (`epoch`) decides, as a fencing token does, never a clock.
-Mix.install([{:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}, {:ex_json_schema, "~> 0.11"}])
 root = Path.expand("../../../..", __DIR__)
+Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}, {:ex_json_schema, "~> 0.11"}])
 
 # What Board asks of One Core, as a network of one person with Board answers it.
 defmodule OneCore.Call do
@@ -31,7 +31,7 @@ defmodule OneCore.Events do
 end
 
 Code.with_diagnostics([log: false], fn ->
-  for file <- ~w(tooling/explore/explore.ex apps/board/server/board/store.ex apps/board/server/board.ex),
+  for file <- ~w(apps/board/server/board/store.ex apps/board/server/board.ex),
       do: Code.require_file(file, root)
 end)
 

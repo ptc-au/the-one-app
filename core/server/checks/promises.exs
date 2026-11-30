@@ -1,5 +1,5 @@
 # What One Core's bucket relies on from outside its own code, each with the doc that promises it. The explorer's
-# bucket keeps to these and nothing more (`tooling/explore/explore.ex`, the scenarios in `bucket.exs`); anything not
+# bucket keeps to these and nothing more (`tooling/explore`, the scenarios in `bucket.exs`); anything not
 # here is the outside world's free move, and the code has to be right without it.
 [
   %{

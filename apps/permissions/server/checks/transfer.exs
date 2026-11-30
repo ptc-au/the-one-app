@@ -1,8 +1,8 @@
 # A transfer cut short, finished by asking again: `elixir apps/permissions/server/checks/transfer.exs`. It runs the
-# real `Permissions` over the explorer's bucket and database (`tooling/explore/explore.ex`), with the server stopping
+# real `Permissions` over the explorer's bucket and database (`tooling/explore`), with the server stopping
 # at any step of the move, then asks again with nothing stopping, and checks the artifact ends up moved whole.
-Mix.install([{:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}])
 root = Path.expand("../../../..", __DIR__)
+Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}])
 
 # What `Permissions` asks of One Core beyond the bucket, as a network of one app that hooks the move answers it.
 defmodule OneCore.Call do
@@ -26,8 +26,8 @@ end
 
 Code.with_diagnostics([log: false], fn ->
   for file <-
-        ~w(core/server/lib/one_core/edge/unreachable.ex core/server/lib/one_core/bucket.ex core/server/lib/one_core/user.ex
-           tooling/explore/explore.ex apps/permissions/server/permissions.ex),
+        ~w(core/server/lib/one_core/edge/unreachable.ex core/server/lib/one_core/bucket.ex core/server/checks/explore/bucket.ex core/server/lib/one_core/user.ex
+           apps/permissions/server/permissions.ex),
       do: Code.require_file(file, root)
 end)
 

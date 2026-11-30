@@ -48,8 +48,9 @@ cron jobs from Telemetry (each says its statements, `one.statements`) and says w
 alike: add a scenario for each that matters. The client's poll for its code's
 answer (`core/client/src/poll.rs`): `nice -n 10 cargo test -p client --test poll -j 4`, with Stateright.
 Encryption's slots for a person's key and which servers open what's encrypted: `elixir
-apps/encryption/server/checks/keys.exs`, about 5 s, which loads only the files it runs, over the Elixir explorer's
-bucket (`tooling/explore/explore.ex`); where a step calls another part (another app), that part comes in as a
+apps/encryption/server/checks/keys.exs`, about 5 s, which installs the Elixir explorer as a Mix package
+(`Mix.install([{:explore, path: …"tooling/explore"}])`; another repo's check installs it from git, as `Explore`'s doc
+says) and loads only the files it runs, over the explorer's bucket (`core/server/checks/explore/bucket.ex`); where a step calls another part (another app), that part comes in as a
 function the check stands in for. The bucket's conditional writes, as a write
 sent again after it may have landed: `elixir core/server/checks/bucket.exs`, about 10 s. A database's lease and log
 (`apps/database/server/database/lease/rules.ex`, `log.ex`): `elixir apps/database/server/checks/lease.exs`, about

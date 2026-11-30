@@ -1,9 +1,9 @@
 # A restore never brings back part of something that was being erased: `elixir apps/backups/server/checks/restore.exs`.
 # It runs the real `Backups.Run` backing up to a folder while the real `SoftDelete` purges an item, in every order
-# the bucket could take their calls (`tooling/explore/explore.ex`), then restores what the backup holds of it, and
+# the bucket could take their calls (`tooling/explore`), then restores what the backup holds of it, and
 # checks each artifact of the item came back whole or not at all.
-Mix.install([{:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}])
 root = Path.expand("../../../..", __DIR__)
+Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}])
 
 # What these two apps ask of One Core beyond the bucket, as a network where each is installed answers it.
 defmodule Db do
@@ -38,8 +38,8 @@ end
 
 Code.with_diagnostics([log: false], fn ->
   for file <-
-        ~w(core/server/lib/one_core/edge/unreachable.ex core/server/lib/one_core/bucket.ex core/server/lib/one_core/artifact.ex
-           core/server/lib/one_core/user.ex tooling/explore/explore.ex apps/soft-delete/server/soft_delete.ex
+        ~w(core/server/lib/one_core/edge/unreachable.ex core/server/lib/one_core/bucket.ex core/server/checks/explore/bucket.ex core/server/lib/one_core/artifact.ex
+           core/server/lib/one_core/user.ex apps/soft-delete/server/soft_delete.ex
            apps/backups/server/backups.ex apps/backups/server/backups/destination.ex apps/backups/server/backups/disk.ex
            apps/backups/server/backups/run.ex),
       do: Code.require_file(file, root)

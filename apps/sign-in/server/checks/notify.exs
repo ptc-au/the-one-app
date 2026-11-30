@@ -1,10 +1,10 @@
 # A scheduled job run by two servers at once tells nobody twice: `elixir apps/sign-in/server/checks/notify.exs`.
 # A database's lease holder makes its app's scheduled calls, and a server that took the lease from one it couldn't
 # reach makes a call again that the first hadn't marked as made, while the first may still be making it. So two
-# servers run Sign-in's `notify` at once, in every order the bucket could take their calls (`tooling/explore/explore.ex`),
+# servers run Sign-in's `notify` at once, in every order the bucket could take their calls (`tooling/explore`),
 # and each owner must hear of a waiting device once.
-Mix.install([{:fuse, "~> 2.5"}])
 root = Path.expand("../../../..", __DIR__)
+Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}])
 
 # What Sign-in asks of One Core beyond the bucket: its edge says which devices wait, the network's owner is alice,
 # and each notice sent is one step, as it's sent across the network.
@@ -29,8 +29,8 @@ end
 
 Code.with_diagnostics([log: false], fn ->
   for file <-
-        ~w(core/server/lib/one_core/edge/unreachable.ex core/server/lib/one_core/bucket.ex core/server/lib/one_core/artifact.ex
-           tooling/explore/explore.ex apps/sign-in/server/sign_in.ex),
+        ~w(core/server/lib/one_core/edge/unreachable.ex core/server/lib/one_core/bucket.ex core/server/checks/explore/bucket.ex core/server/lib/one_core/artifact.ex
+           apps/sign-in/server/sign_in.ex),
       do: Code.require_file(file, root)
 end)
 

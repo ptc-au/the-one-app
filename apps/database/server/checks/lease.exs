@@ -4,7 +4,7 @@
 #    transaction and one that couldn't reach it taking the lease over, in every order the bucket could take their
 #    calls, with the internet losing one and a server stopping partway. It runs `Database.Log` and
 #    `Database.Lease.Rules` on One Core's own `Artifact` and `Bucket`, over the explorer's bucket
-#    (`tooling/explore/explore.ex`).
+#    (`tooling/explore`).
 # 2. What a copy answers: the holder writes as another server takes the lease and writes, which answers a caller, who
 #    then asks the first, saying what it has seen (`_meta.session`), in every order, with a server stopping partway. The first answers by `Rules.answers/2` and `Rules.caught_up/1`, so never
 #    older than its caller has seen, and only what the log had. The same without the marker must break, or this check
@@ -12,14 +12,12 @@
 # 3. That no clock is read where it's decided (`Database.Lease.Rules`, which is pure: `Explore.require/2`): a clock
 #    decides only how often a server looks at the log and how long it waits for another, so none, at any rate, jump or
 #    sleep, makes it answer wrong.
-Mix.install([{:fuse, "~> 2.5"}])
 root = Path.expand("../../../..", __DIR__)
-
-Code.with_diagnostics([log: false], fn -> Code.require_file("tooling/explore/explore.ex", root) end)
+Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}])
 
 Explore.require(
   root,
-  ~w(core/server/lib/one_core/edge/unreachable.ex core/server/lib/one_core/bucket.ex core/server/lib/one_core/artifact.ex
+  ~w(core/server/lib/one_core/edge/unreachable.ex core/server/lib/one_core/bucket.ex core/server/checks/explore/bucket.ex core/server/lib/one_core/artifact.ex
      apps/database/server/database/log.ex apps/database/server/database/lease/rules.ex)
 )
 

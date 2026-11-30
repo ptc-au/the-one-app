@@ -1,14 +1,15 @@
 # A person's key, kept encrypted to each device that holds it, and which servers open what's encrypted for them,
 # checked in every order the bucket could take its calls in, with a server that may stop partway:
 # `elixir apps/encryption/server/checks/keys.exs`. It runs Encryption's own code on One Core's own `Artifact` and
-# `Bucket`, over the explorer's bucket (`tooling/explore/explore.ex`), which keeps the bucket's promises and no more.
-Mix.install([{:fuse, "~> 2.5"}])
-Logger.configure(level: :error)
+# `Bucket`, over the explorer's bucket (`core/server/checks/explore/bucket.ex`), which keeps the bucket's promises and no more.
 root = Path.expand("../../../..", __DIR__)
+Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}])
+Logger.configure(level: :error)
 
 # Encryption names the rest of One Core, which isn't loaded: only what these calls run is.
 Code.with_diagnostics([log: false], fn ->
-  for file <- ~w(core/server/lib/one_core/bucket.ex core/server/lib/one_core/artifact.ex tooling/explore/explore.ex apps/encryption/server/encryption.ex),
+  for file <- ~w(core/server/lib/one_core/edge/unreachable.ex core/server/lib/one_core/bucket.ex core/server/checks/explore/bucket.ex
+                 core/server/lib/one_core/artifact.ex apps/encryption/server/encryption.ex),
       do: Code.require_file(file, root)
 end)
 
