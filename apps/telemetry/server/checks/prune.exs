@@ -153,9 +153,9 @@ Explore.main([
     requests: %{a: prune, b: prune},
     crashes: 1,
     loses: 1,
-    # With a stop and a lost call, two prunes of some 15 steps each, switching even once, is more than half an hour:
-    # their interleavings are the last scenario's, with a stop.
-    switches: 0,
+    # With a stop and a lost call, two prunes of some 15 steps each switching once is about 17600 orders, two
+    # minutes; every interleaving is more than twenty.
+    switches: 1,
     always: once.(1)
   },
   %{
@@ -164,6 +164,8 @@ Explore.main([
     requests: %{prune: prune, late: late},
     crashes: 1,
     loses: 1,
+    # Switching once (23786 orders, about four minutes), the late export's first write, held up past its timeout and
+    # sent again, lands after the prune folded it and let it go, and is folded again: a read over hours counts it twice.
     switches: 0,
     always: once.(3)
   },
@@ -172,7 +174,8 @@ Explore.main([
     world: world.([{1, 20}, {2, 40}]),
     requests: %{a: prune, b: prune, late: late},
     crashes: 1,
-    # Every interleaving of the three, with a stop, is more than a quarter of an hour.
+    # Every interleaving of the three, with a stop, is more than a quarter of an hour; switching once with a lost call
+    # too, more than half an hour.
     switches: 1,
     always: once.(3)
   }

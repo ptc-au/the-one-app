@@ -125,7 +125,6 @@ Explore.main([
     requests: %{alerts: looks, server: fn _world -> keep.(1, 6 * 60_000) && keep.(2, 0) end},
     crashes: 1,
     loses: 1,
-    switches: 1,
     always: once.(0, [{"-t1-", 1}, {"-t2-", 2}])
   }
 ])
