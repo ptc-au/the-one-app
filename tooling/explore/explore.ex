@@ -48,7 +48,10 @@ defmodule Explore do
   defp explored do
     Process.get(:explore) ||
       Enum.find_value(Process.get(:"$callers", []), fn caller ->
-        with [{_, explored}] <- :ets.lookup(__MODULE__, caller), do: explored
+        case :ets.lookup(__MODULE__, caller) do
+          [{_, explored}] -> explored
+          [] -> nil
+        end
       end)
   end
 
