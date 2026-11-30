@@ -270,7 +270,7 @@ export type ChoiceProps = ToggleProps
 /// where there's room, it's a form's row as a `Field`'s, at the controls' start: a switch with its label beside and its
 /// hint under it, a checkbox with its words after its box and the label's column empty, as macOS's two-column
 /// preferences draw a control.
-function Choice(props: ChoiceProps & { role: "checkbox" | "switch"; mark: (on: boolean, wrong: boolean) => JSX.Element }) {
+function Choice(props: ChoiceProps & { role: "checkbox" | "switch"; mark: (on: boolean, wrong: boolean, mixed: boolean) => JSX.Element }) {
   const toggle = createToggle(props, props.role)
   const room = useContext(Room)
   // In a `Field`, it's that field's control, which has its label beside it already: not a second row of its own.
@@ -294,7 +294,7 @@ function Choice(props: ChoiceProps & { role: "checkbox" | "switch"; mark: (on: b
     <>
       <Pressable {...toggle.control()} style={[look.choice, props.disabled && look.off]}>
         <Show when={switched() && !beside()}>{words()}</Show>
-        {props.mark(toggle.checked(), !!props.error)}
+        {props.mark(toggle.checked(), !!props.error, toggle.indeterminate())}
         <Show when={props.role === "checkbox"}>{words()}</Show>
       </Pressable>
       <Show when={switched() && beside() && props.hint}>
@@ -317,19 +317,21 @@ function Choice(props: ChoiceProps & { role: "checkbox" | "switch"; mark: (on: b
   )
 }
 
-/** Phosphor's check, as the checkbox's mark draws it, bold. */
+/** Phosphor's minus and check, as the checkbox's mark draws them, bold. */
+const dash = "M228,128a12,12,0,0,1-12,12H40a12,12,0,0,1,0-24H216A12,12,0,0,1,228,128Z"
 const check = "M232.49,80.49l-128,128a12,12,0,0,1-17,0l-56-56a12,12,0,1,1,17-17L96,183,215.51,63.51a12,12,0,0,1,17,17Z"
 
 /// `<Checkbox label="I have the receipt" value={has()} onValueChange={setHas} />`:
 /// one thing that's so or not, ticked, with what it says beside it and a grey `hint` under that. It's its own field.
+/// `indeterminate` (HTML's) shows a dash while some of what it stands for are ticked, as a "Tick all" above rows is; pressed, it's ticked.
 export function Checkbox(props: ChoiceProps) {
   return (
     <Choice
       {...props}
       role="checkbox"
-      mark={(on, wrong) => (
-        <View style={[look.tick, on && look.ticked, wrong && !on && look.tickWrong]}>
-          <Svg viewBox="0 0 256 256" aria-hidden="true" style={[look.mark, on && look.shown]}><Path d={check} /></Svg>
+      mark={(on, wrong, mixed) => (
+        <View style={[look.tick, (on || mixed) && look.ticked, wrong && !on && look.tickWrong]}>
+          <Svg viewBox="0 0 256 256" aria-hidden="true" style={[look.mark, (on || mixed) && look.shown]}><Path d={mixed ? dash : check} /></Svg>
         </View>
       )}
     />

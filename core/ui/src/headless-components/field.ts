@@ -69,6 +69,8 @@ export interface ToggleProps {
   hint?: JSX.Element
   error?: string
   value?: boolean
+  /** HTML's `indeterminate`: some of what it stands for are ticked. It's `aria-checked="mixed"`, and pressed it's ticked. */
+  indeterminate?: boolean
   disabled?: boolean
   "aria-label"?: string
   onValueChange?: (value: boolean) => void
@@ -79,10 +81,11 @@ export function createToggle(props: ToggleProps, role: "checkbox" | "switch") {
   const [checked, setChecked] = createControllableSignal<boolean>({ value: () => props.value, defaultValue: () => false, onChange: (value) => props.onValueChange?.(value) })
   return {
     checked: () => !!checked(),
+    indeterminate: () => !!props.indeterminate && !checked(),
     control: () => ({
       role,
       get "aria-checked"() {
-        return checked() ? ("true" as const) : ("false" as const)
+        return props.indeterminate && !checked() ? ("mixed" as const) : checked() ? ("true" as const) : ("false" as const)
       },
       get "aria-disabled"() {
         return props.disabled ? ("true" as const) : undefined

@@ -42,6 +42,7 @@ const Fields = () => {
       <Switch label="Off" />
       <Checkbox label="Remember me" />
       <Checkbox label="Ticked" value />
+      <Checkbox label="Some ticked" indeterminate />
       <Checkbox label="Must be ticked" error="Tick this to go on." />
       <Field label="How often">
         <RadioGroup value="a" options={[{ value: "a", label: "Daily" }, { value: "b", label: "Weekly" }, { value: "c", label: "Never", disabled: true }]} />

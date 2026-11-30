@@ -487,6 +487,7 @@ export type ChoiceProps = {
   hint?: Element
   error?: string
   value?: boolean
+  indeterminate?: boolean
   disabled?: boolean
   "aria-label"?: string
   onValueChange?: (value: boolean) => void
