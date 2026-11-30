@@ -1,6 +1,7 @@
 defmodule Chrome do
   @moduledoc """
-  Chrome: Google Chrome behind the wall of the Sandbox app, headless, on a Linux machine, a Mac or a Windows PC that runs its
+  Chrome: Google Chrome behind the wall of the Sandbox app, headless (or headed, Chrome's own window on a screen of its
+  own, for a person to use live, on a Linux machine with Xvfb), on a Linux machine, a Mac or a Windows PC that runs its
   service (`Chrome.Browser`), driven by Microsoft's Playwright MCP server, which runs beside it, outside, and reaches it
   over its DevTools Protocol. Its tools are that server's, named as it names them without `browser_`, and each takes the
   browser's `session`.
@@ -688,7 +689,7 @@ defmodule Chrome do
 
   defp machine(call, nil, headed) do
     servers = Service.servers(call, Chrome.Browser)
-    on = Enum.filter([call.server | servers -- [call.server]], &(&1 in servers and not is_integer(Service.seen(&1))))
+    on = Enum.filter([call.server | servers -- [call.server]], &(&1 in servers and (&1 == call.server or not is_integer(Service.seen(&1)))))
     can = if headed, do: Enum.filter(on, &Service.call(call, Chrome.Browser, :headed?, [], &1)), else: on
 
     case can do
