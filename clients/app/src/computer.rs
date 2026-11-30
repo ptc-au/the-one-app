@@ -311,12 +311,17 @@ impl crate::Shell for Computer {
 /// until it's quit.
 pub fn run() {
     let started = std::time::Instant::now();
-    // The windows' thread stuck in the GPU's driver (`renderer::render::watchdog`) draws nothing again: Telemetry
-    // hears why, and the app starts again.
-    renderer::render::watchdog::when_stuck(|said| {
-        eprintln!("{said}");
+    // The windows' thread stuck in the GPU's driver, or ended by a panic (`renderer::render::watchdog`), draws nothing
+    // again: Telemetry hears why, and the app starts again, its windows with it.
+    renderer::render::watchdog::when_stopped(|stopped| {
+        use renderer::render::watchdog::Stopped;
+        let record = match stopped {
+            Stopped::Gpu(said) => json!({"name": "one.client.native.gpu.hang", "error": said, "attributes": {}}),
+            Stopped::Panicked(said) => json!({"name": "one.client.native.crash", "error": said, "attributes": {"one.exit.source": "panic"}}),
+        };
+        eprintln!("{}", record["error"].as_str().unwrap_or_default());
         if let Ok(views) = crate::views() {
-            views.client.report(json!({"name": "one.client.native.gpu.hang", "error": said, "attributes": {}}));
+            views.client.report(record);
         }
         let _ = restart(false);
     });

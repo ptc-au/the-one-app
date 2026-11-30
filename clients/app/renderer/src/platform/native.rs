@@ -1,9 +1,16 @@
 use super::*;
 
 impl Native {
-    /// The windows' thread, started the first time it's asked for.
+    /// The windows' thread, started the first time it's asked for; one that panics is told (`watchdog::stop`).
     pub fn get() -> anyhow::Result<Native> {
-        STARTED.get_or_init(|| start().map_err(|error| format!("{error:#}"))).clone().map_err(|error| anyhow::anyhow!(error))
+        STARTED
+            .get_or_init(|| {
+                #[cfg(not(target_arch = "wasm32"))]
+                crate::render::watchdog::watch_panics();
+                start().map_err(|error| format!("{error:#}"))
+            })
+            .clone()
+            .map_err(|error| anyhow::anyhow!(error))
     }
 
     /// The windows' thread, if it's been started.
