@@ -1,6 +1,6 @@
 // An empty screen, what's coming, a problem, something under way and something starting: written once on the
 // drawing primitives (#primitives), the same on every host.
-import { createEffect, createMemo, createRenderEffect, createSignal, Errored as Failing, Loading as Boundary, onCleanup, Show, useContext } from "solid-js"
+import { createEffect, createMemo, createRenderEffect, createSignal, Errored as Failing, Loading as Boundary, onCleanup, Show, untrack, useContext } from "solid-js"
 import type { JSX } from "@solidjs/web"
 import { Pressable, ScrollView, Text, View } from "#primitives"
 import { call, client, copy, open as opening } from "#bridge"
@@ -221,22 +221,40 @@ export function Loading(props: { fallback?: JSX.Element; children?: JSX.Element 
     onCleanup(() => setWaiting(false))
     return <SpinnerShown value={setShown}>{props.fallback}</SpinnerShown>
   }
-  const held = createMemo(() => {
+  // How much longer its spinner stays, once in sight, as the spinner's been in sight less than SHOWN_MS.
+  const left = () => {
     const at = shown()
-    const left = at === undefined ? 0 : at + SHOWN_MS - Date.now()
-    return left > 0 ? new Promise<true>((done) => setTimeout(() => done(true), left)) : true
+    return at === undefined ? 0 : at + SHOWN_MS - Date.now()
+  }
+  const held = createMemo(() => {
+    const more = left()
+    return more > 0 ? new Promise<true>((done) => setTimeout(() => done(true), more)) : true
   })
   return (
     <Boundary fallback={<Fallback />}>
-      <Waiting value={waiting}>
-        {(() => {
-          // Read where the boundary hears it, beside what it waits for, but drawing nothing of its own.
-          createRenderEffect(held, () => {})
-          return props.children
-        })()}
-      </Waiting>
+      <Failing fallback={(error) => <Passed error={error} left={left} />}>
+        <Waiting value={waiting}>
+          {(() => {
+            // Read where the boundary hears it, beside what it waits for, but drawing nothing of its own.
+            createRenderEffect(held, () => {})
+            return props.children
+          })()}
+        </Waiting>
+      </Failing>
     </Boundary>
   )
+}
+
+/// An error under a `Loading`, passed on to the `Errored` above it once the spinner's been in sight SHOWN_MS, as what it
+/// waited for is: until then it's waiting, and the spinner stays.
+function Passed(props: { error: () => unknown; left: () => number }) {
+  // How long it's to wait is what's left as the error comes: the spinner shows no more once it has.
+  const more = untrack(props.left)
+  const held = createMemo(() => (more > 0 ? new Promise<true>((done) => setTimeout(() => done(true), more)) : true))
+  return createMemo(() => {
+    held()
+    throw props.error()
+  }) as unknown as JSX.Element
 }
 
 /// What follows the first paragraph of a tool's error, which is for an agent, and Copy, which takes all of it to
