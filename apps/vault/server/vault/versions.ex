@@ -94,10 +94,8 @@ defmodule Vault.Versions do
   end
 
   @doc "When a version next goes, in seconds since 1970, or `nil` with none."
-  def next(call, db) do
-    Store.transaction(call, db, fn d ->
-      with [%{"next" => next}] <- Store.query(d, "select min(at) + ? as next from versions", [@kept]), do: next
-    end)
+  def next(d) do
+    with [%{"next" => next}] <- Store.query(d, "select min(at) + ? as next from versions", [@kept]), do: next
   end
 
   @doc "Lets go of what's a month old."

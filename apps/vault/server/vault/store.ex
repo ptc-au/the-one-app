@@ -76,11 +76,35 @@ defmodule Vault.Store do
 
   def encryption(call), do: Call.app(call, "encryption")
 
-  @doc "A transaction on someone's Vault's database. It's theirs, so this server's copy of it is kept by its name."
+  @doc """
+  A transaction on someone's Vault's database. It's theirs, so this server's copy of it is kept by its name. One that
+  writes sets the Vault's timer in it too (`armed/1`), so whatever it left to expire has the timer set with it, never
+  in a transaction after it that a server stopping between them doesn't make.
+  """
   def transaction(call, artifact, fun, options \\ []) do
     database = Call.app(call, "database")
     call = %{call | own: artifact, folder: Path.join(Server.home(), Artifact.name(artifact))}
-    database.transaction(call, @schema, &fun.({database, &1}), options)
+
+    database.transaction(
+      call,
+      @schema,
+      fn d ->
+        before = changes({database, d})
+        result = fun.({database, d})
+        if changes({database, d}) != before, do: armed({database, d})
+        result
+      end,
+      options
+    )
+  end
+
+  defp changes(d), do: d |> query("select total_changes() as n") |> hd() |> Map.fetch!("n")
+
+  # Has the Vault's timer go off when a request next waits a week or ended a month ago, a handle's time is over or
+  # it's a month old, or a version of an item is (`Database.timer/5`), where One Core's clock finds it.
+  defp armed({database, db} = d) do
+    next = Enum.reject([Vault.Requests.next(d), Vault.Handles.next(d), Vault.Versions.next(d)], &is_nil/1)
+    database.timer(db, "expire", %{}, Enum.min(next, fn -> nil end))
   end
 
   def query({database, db}, sql, values \\ []), do: database.query(db, sql, values)

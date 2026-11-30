@@ -112,11 +112,9 @@ defmodule Vault.Handles do
   defp state(%{"expires" => expires}), do: if(expires > Store.now(), do: "made", else: "expired")
 
   @doc "When a handle's value next goes, or one is let go of, in seconds since 1970, or `nil` with none."
-  def next(call, db) do
-    Store.transaction(call, db, fn d ->
-      next = "select min(case when value is not null then expires else at + ? end) as next from handles"
-      with [%{"next" => next}] <- Store.query(d, next, [@kept]), do: next
-    end)
+  def next(d) do
+    next = "select min(case when value is not null then expires else at + ? end) as next from handles"
+    with [%{"next" => next}] <- Store.query(d, next, [@kept]), do: next
   end
 
   @doc "What a browser sent is let go of once its handle's time is over, and a handle a month old is let go."

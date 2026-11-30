@@ -107,7 +107,6 @@ defmodule Vault do
       Store.quietly("Forgetting versions of a purged item", fn ->
         db = Store.own(call)
         Versions.forget_item(call, db, id)
-        timed(call, db)
       end)
     end
 
@@ -981,7 +980,6 @@ defmodule Vault do
   defp replaced!(call, db, item, field, kind) do
     agent = not Access.screen?(call) and not Access.cli?(call)
     Versions.keep(call, db, item, field, kind, if(agent, do: "agent", else: "person"))
-    timed(call, db)
 
     if agent do
       what = if kind == "removed", do: "removed", else: "replaced"
@@ -1154,14 +1152,12 @@ defmodule Vault do
 
         %{"item" => name, "field" => field} ->
           handle = Handles.create(call, db, {:item, name, field}, inputs["by"])
-          timed(call, db)
           %{handle: handle, expires: Store.now() + Handles.lasts()}
 
         %{"session" => session} ->
           taken = Map.take(inputs, ~w(target json))
           %{"site" => site, "values" => %{"value" => value}} = from_browser(call, db, session, %{"value" => taken}, inputs["download"])
           handle = Handles.create(call, db, {:site, site, value}, inputs["by"])
-          timed(call, db)
           %{handle: handle, expires: Store.now() + Handles.lasts(), site: site, length: String.length(value), sha256: sha256(value)}
 
         _ ->
@@ -1213,7 +1209,6 @@ defmodule Vault do
     Access.person!(call, "Restoring an earlier version")
     db = Store.own(call)
     restored = Store.quietly("Restoring the version", fn -> Versions.restore!(call, db, id, "person") end)
-    timed(call, db)
     Call.changed(call)
     restored
   end
@@ -1242,7 +1237,6 @@ defmodule Vault do
         end
       end)
 
-    timed(call, db)
     Call.changed(call)
     %{forgotten: forgotten}
   end
@@ -1276,7 +1270,6 @@ defmodule Vault do
     db = Store.own(call)
     by = with %{agent: agent} <- SignIns.began(call), do: agent, else: (_ -> nil)
     id = Requests.create(call, db, title, fields, Map.get(inputs, "hosts", []), app, by, inputs["why"])
-    timed(call, db)
     Call.changed(call)
     asked = Requests.asker(call, app, by)
     Store.notify(call, "#{asked} asks for #{title}", inputs["why"] || "Open Vault to allow it or not.", "accounts#request=#{id}&owner=#{URI.encode_www_form(call.subject)}")
@@ -1297,7 +1290,6 @@ defmodule Vault do
         Requests.answer(call, db, id, Map.put(inputs, "values", values))
       end)
 
-    timed(call, db)
     answered
   end
 
@@ -1306,7 +1298,6 @@ defmodule Vault do
     Handles.expire(call, db)
     Versions.expire(call, db)
     expired = Requests.expire(call, db)
-    timed(call, db)
     if expired != [], do: Call.changed(call)
 
     for request <- expired do
@@ -1427,12 +1418,5 @@ defmodule Vault do
       ^artifact -> nil
       id -> if not String.contains?(id, "/"), do: id
     end
-  end
-
-  # Has the Vault's timer go off when a request next waits a week or ended a month ago, a handle's time is over or
-  # it's a month old, or a version of an item is (`Database.timer/5`), kept in its own database, where One Core's clock finds it.
-  defp timed(call, db) do
-    next = Enum.reject([Requests.next(call, db), Handles.next(call, db), Versions.next(call, db)], &is_nil/1)
-    Call.app(call, "database").timer(call, "expire", %{}, Enum.min(next, fn -> nil end))
   end
 end

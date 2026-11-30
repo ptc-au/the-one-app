@@ -147,11 +147,9 @@ defmodule Vault.Requests do
   When a request next waits a week, or ended a month ago, in seconds since 1970, which the Vault's timer is set for,
   or `nil` with none.
   """
-  def next(call, db) do
-    Store.transaction(call, db, fn d ->
-      waits = "select min(case when state = 'waiting' then at + ? else at + ? end) as next from requests"
-      with [%{"next" => next}] <- Store.query(d, waits, [@waits, @kept]), do: next
-    end)
+  def next(d) do
+    waits = "select min(case when state = 'waiting' then at + ? else at + ? end) as next from requests"
+    with [%{"next" => next}] <- Store.query(d, waits, [@waits, @kept]), do: next
   end
 
   @doc "What waited a week is `expired`, and what ended a month ago is let go. Gives what expired."
