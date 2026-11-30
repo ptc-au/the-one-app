@@ -551,9 +551,8 @@ defmodule OneCore.Apps.Calls do
   end
 
   # What a function of an app is called with: who asked, who it runs for, and what was asked, to pass on. It runs on
-  # the narrowest server that's up of those that allow the app's code and act for whose data it keeps, of those that
-  # aren't overloaded where any is (`Apps.runs?/3`, `Apps.takers/3`): this one, or one that it's passed on to, which
-  # runs it if it may, and passes it on no further.
+  # the first by rank that's up of those that allow the app's code and act for whose data it keeps (`Apps.runs?/3`,
+  # `Apps.takers/3`): this one, or one that it's passed on to, which runs it if it may, and passes it on no further.
   # Up is what the relay last said, which may be from before a narrower one froze or began to restart: where none of
   # those answers, this one runs it, as it may. One whose app waits here for this server's update, only described
   # (`OneCore.Apps.Store.loaded/2`), runs where it's loaded: passed on to this one, it says it would pass it on, so
