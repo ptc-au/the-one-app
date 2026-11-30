@@ -440,4 +440,18 @@ export const scenarios: Scenario<World>[] = [
       return null;
     },
   },
+  {
+    // A server asks whose Alice's phone is, as each does of a device that calls it, while the ten minutes' jobs delete
+    // what ended.
+    name: "a server asks whose a phone is during the ten minutes' jobs",
+    world: network(["user", "device", "session", "deviceCode"]),
+    requests: {
+      cron: () => scheduled(),
+      whose: (w) => ask(w, { ask: "whose", device: "d-alice" }),
+    },
+    always: (r) => {
+      if (r.results.cron?.threw) return `the ten minutes' jobs failed: ${r.results.cron.threw}`;
+      return r.results.whose?.who === "users/alice" ? null : `Alice's phone was said to be ${JSON.stringify(r.results.whose)}`;
+    },
+  },
 ];
