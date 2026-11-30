@@ -176,7 +176,8 @@ defmodule GoogleChatApp do
           properties: %{
             space: space,
             text: string.("What it says, as plain text"),
-            thread: string.("The thread to reply in, like spaces/AAAA/threads/BBBB, from google-chat-app_messages or an event. A new thread if left out")
+            thread: string.("The thread to reply in, like spaces/AAAA/threads/BBBB, from google-chat-app_messages or an event. A new thread if left out"),
+            request_id: string.("Makes the send idempotent: a send again with the same request_id posts nothing and gives the message it made. Say one where the send may be tried again")
           },
           required: ["space", "text"]
         },
@@ -284,7 +285,7 @@ defmodule GoogleChatApp do
   end
 
   defp run("send", %{"space" => space, "text" => text} = inputs, call) do
-    Api.send_message(call, configured!(call), space!(space), text!(text), thread(inputs["thread"]))
+    Api.send_message(call, configured!(call), space!(space), text!(text), thread(inputs["thread"]), inputs["request_id"])
   end
 
   defp run("edit", %{"message" => message, "text" => text}, call) do

@@ -46,16 +46,16 @@ defmodule GoogleChatApp.Api do
   # Where a reply goes when its thread is gone: a thread of its own.
   @fallback "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD"
 
-  @doc "Posts `text` in `space` as the Chat app, in `thread` if it's given, and says what Google made of it."
-  def send_message(call, config, space, text, thread) do
+  @doc """
+  Posts `text` in `space` as the Chat app, in `thread` if it's given, and says what Google made of it. With
+  `request_id`, Google makes one message for every send that says it, and answers each with that one.
+  """
+  def send_message(call, config, space, text, thread, request_id) do
     # A reply option only where there's a thread to reply in: with none, Google refuses it ("does not specify which
     # message to reply to") in a space whose messages are threaded.
-    {body, path} =
-      if thread,
-        do: {%{"text" => text, "thread" => %{"name" => thread}}, "/messages?messageReplyOption=" <> @fallback},
-        else: {%{"text" => text}, "/messages"}
-
-    message = chat(call, config, @bot, "POST", space <> path, JSON.encode!(body))
+    {body, reply} = if thread, do: {%{"text" => text, "thread" => %{"name" => thread}}, @fallback}, else: {%{"text" => text}, nil}
+    path = Enum.join([space <> "/messages", query(messageReplyOption: reply, requestId: request_id)], "?") |> String.trim_trailing("?")
+    message = chat(call, config, @bot, "POST", path, JSON.encode!(body))
 
     %{name: message["name"], thread: get_in(message, ["thread", "name"]) || thread, text: message["text"], create_time: message["createTime"]}
   end

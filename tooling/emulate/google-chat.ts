@@ -30,6 +30,8 @@ export default defineEmulator({
   state: () => ({
     spaces: [{ name: "spaces/AAAAteam", displayName: "Team", type: "SPACE" }] as { name: string; displayName: string; type: string }[],
     messages: [] as Message[],
+    // What each create's `requestId` made: a create saying it again makes nothing, and is answered with that message.
+    requests: {} as Record<string, Message>,
     reactions: [] as { name: string; emoji: { unicode: string }; user: { name: string; type: string } }[],
     subscriptions: [] as Subscription[],
     push: {} as Record<string, string>,
@@ -78,7 +80,11 @@ export default defineEmulator({
       const body = await c.req.json();
       if (typeof body.text !== "string" || body.text === "") return c.json(error(400, "INVALID_ARGUMENT", "Message cannot be empty."), 400);
       if (body.text.length > LIMIT) return c.json(error(400, "INVALID_ARGUMENT", `Message text is too long: the limit is ${LIMIT} characters.`), 400);
-      return c.json(await write(space, body.text, bot, body.thread?.name), 200);
+      const request = c.req.query("requestId");
+      if (request && state.requests[request]) return c.json(state.requests[request], 200);
+      const message = await write(space, body.text, bot, body.thread?.name);
+      if (request) state.requests[request] = message;
+      return c.json(message, 200);
     });
     app.patch("/v1/spaces/:space/messages/:message", async (c) => {
       const name = `spaces/${c.req.param("space")}/messages/${c.req.param("message")}`;
