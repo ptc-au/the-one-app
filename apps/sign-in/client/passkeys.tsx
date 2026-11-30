@@ -109,9 +109,9 @@ const waitingForAnswer = createProjection(async () => {
   // A key's `owner` is who it was made for, by the username they had then: the groups they own say who they are now.
   const who: string = JSON.parse(people).people[0].who
   const scopes = ["network", ...groups.filter((group) => group.owners.includes(who)).map((group) => group.group)]
-  const theirs = await Promise.all(scopes.map((subject) => call("encryption_key", {}, { subject }).then((text): Held => JSON.parse(text), () => null)))
+  const theirs = await Promise.all(scopes.map((subject) => call("encryption_key", {}, { subject }).then((text): Held => JSON.parse(text))))
   return {
-    waiting: [me, ...theirs.filter((held): held is Held => !!held?.wrapped)]
+    waiting: [me, ...theirs.filter((held) => !!held.wrapped)]
       .map((held) => ({ scope: held.owner === me.owner ? undefined : held.owner, servers: [...new Set((held.access ?? []).flatMap((artifact) => artifact.missing.map((server) => server.name ?? server.key.slice(0, 8))))] }))
       .filter((waiting) => waiting.servers.length),
   }

@@ -36,7 +36,7 @@ export default function ShowCode(props: { open?: boolean; scanner?: string; to?:
   const [code, setCode] = createSignal<{ link: string; ends: number }>()
   const [now, setNow] = createSignal(Date.now())
   // The browsers already signed in by this device's codes, so only a new one says it was just signed in.
-  const mine = createProjection(() => json<{ devices: Browser[] }>("sign-in_devices").catch(() => ({ devices: [] as Browser[] })))
+  const mine = createProjection(() => json<{ devices: Browser[] }>("sign-in_devices"))
   onCleanup(changed(() => refresh(mine)))
   let before: Set<string> | undefined
   const ticking = setInterval(() => setNow(Date.now()), 1000)

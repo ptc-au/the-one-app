@@ -90,8 +90,8 @@ const market = createProjection(() => json<{ categories: string[]; apps: Listed[
 
 const owners = createMemo(async () => {
   const [groups, people] = await Promise.all([
-    json<{ groups: { group: string; called: string }[] }>("permissions_groups").then(({ groups }) => groups, (): { group: string; called: string }[] => []),
-    json<{ people: { who: string; called?: string }[] }>("sign-in_everyone").then(({ people }) => people, (): { who: string; called?: string }[] => []),
+    json<{ groups: { group: string; called: string }[] }>("permissions_groups").then(({ groups }) => groups),
+    json<{ people: { who: string; called?: string }[] }>("sign-in_everyone").then(({ people }) => people),
   ])
   const called = (who: string) => people.find((person) => person.who === who)?.called ?? who.replace(/^users\//, "").replace(/^./, (first) => first.toUpperCase())
   const whose: { subject?: string; name: string }[] = [{ name: "You" }, { subject: "network", name: "Everyone" }, ...groups.map(({ group, called }) => ({ subject: group, name: called }))]
@@ -99,7 +99,7 @@ const owners = createMemo(async () => {
     whose.map(async (owner): Promise<Owner> => {
       const listed = await json<{ for: string; apps: Install[] }>("apps", {}, owner.subject)
       // Anyone installs for themselves; for a group or everyone, whoever may.
-      const installers = owner.subject ? await json<{ users: string[] }>("permissions_users", { artifact: owner.subject, relation: "installer" }).then(({ users }) => users, (): string[] => []) : [listed.for]
+      const installers = owner.subject ? await json<{ users: string[] }>("permissions_users", { artifact: owner.subject, relation: "installer" }).then(({ users }) => users) : [listed.for]
       return { ...owner, who: listed.for, installs: listed.apps.filter((install) => install.for === listed.for), installers }
     }),
   )

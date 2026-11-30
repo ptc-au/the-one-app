@@ -626,6 +626,20 @@
         "device": "Laptop",
         "build": "0.26.0",
         "theme": null
+      },
+      "sign-in_people": {
+        "people": [
+          {
+            "who": "users/alex",
+            "name": "Alex"
+          }
+        ]
+      },
+      "permissions_groups": {
+        "groups": []
+      },
+      "permissions_check": {
+        "may": false
       }
     },
     "component": "accounts",

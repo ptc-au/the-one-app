@@ -76,7 +76,7 @@ const apps = createProjection(async () => {
   return { apps: listed.map((app) => ({ ...installed.find((one) => one.name === app.name && one.for === app.for), ...app })) }
 })
 /// Whoever's looking, as they named themselves, or nothing where Sign-In can't say.
-const me = createProjection(() => json<{ people: { who: string; called: string | null }[] }>("sign-in_people").catch((): { people: { who: string; called: string | null }[] } => ({ people: [] })))
+const me = createProjection(() => json<{ people: { who: string; called: string | null }[] }>("sign-in_people"))
 changed(() => [added, apps, me].forEach(refresh))
 
 /// Where a client reads an icon a tool gave as `ui://<app>/<code>/<path>`: beside this page's own files.
@@ -391,7 +391,7 @@ const serving = createProjection(() =>
   ),
 )
 changed(() => refresh(serving))
-const notifying = createProjection(() => json<{ apps: { app: string; allowed: boolean }[] }>("notifications_apps").catch((): { apps: { app: string; allowed: boolean }[] } => ({ apps: [] })))
+const notifying = createProjection(() => json<{ apps: { app: string; allowed: boolean }[] }>("notifications_apps"))
 
 /// An app's page: who it's for, whether it's trusted, its notifications, its update, what it adds here, and Remove App.
 function AppPage(props: { identity: string }) {

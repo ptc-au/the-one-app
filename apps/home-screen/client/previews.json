@@ -5320,7 +5320,13 @@
     "taps": [
       "Tips",
       "Show Onboarding Again"
-    ]
+    ],
+    "answers": {
+      "sign-in_network": {
+        "name": null,
+        "mark": null
+      }
+    }
   },
   "Launcher, Onboarding again, at its Vault": {
     "like": "Launcher, Onboarding again",

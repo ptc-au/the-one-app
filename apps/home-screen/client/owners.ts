@@ -50,13 +50,20 @@ export const answered = createMemo(async function* (was?: Owner[]) {
       ...who,
       key: who.subject ?? "you",
     }))
-  // Whose picture is yours, beside their pages, which don't wait on it: a picture it can't be had for is their initials.
-  const picture = json<{ people: { who: string }[] }>("sign-in_people").then(({ people }) => people[0]?.who ?? "", () => "")
+  // Whose picture is yours, beside their pages, which don't wait on it.
+  const picture = json<{ people: { who: string }[] }>("sign-in_people").then(({ people }) => people[0]?.who ?? "")
   // Asked now, beside the groups, and answered below: a refusal before then is theirs to read, not unhandled.
   const asked = <T,>(promise: Promise<T>) => (promise.catch(() => undefined), promise)
   const you = asked(Promise.all([picture, pages({ name: "You", avatar: "" })]).then(([avatar, yours]) => ({ ...yours, avatar })))
   const everyone = asked(pages({ subject: "network", name: "Everyone", avatar: "network" }))
-  const groups = await json<{ groups: { group: string; called: string }[] }>("permissions_groups").then(({ groups }) => groups, (): { group: string; called: string }[] => [])
+  const groups = await json<{ groups: { group: string; called: string }[] }>("permissions_groups").then(({ groups }) => groups, (error) => {
+    if (!was) throw error
+    return undefined
+  })
+  if (!groups) {
+    yield was!
+    return
+  }
   const listed = JSON.stringify(groups)
   if (listed !== refused.list) Object.assign(refused, { list: listed, groups: new Set() })
   const theirs = groups.filter(({ group }) => !refused.groups.has(group)).map(({ group, called }) => ({ subject: group, name: called, avatar: group }))

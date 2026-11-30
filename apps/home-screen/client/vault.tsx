@@ -262,11 +262,8 @@ export function VaultStep(props: { kind: VaultStepKind; width: number; height: n
     () => {},
   )
   // How they signed in: with Google, which is the only sign-in that proves an email, or else with a passkey.
-  const [google, setGoogle] = createSignal(false)
-  call("sign-in_people").then(
-    (answer) => setGoogle(!!(JSON.parse(answer) as { people: { email: string | null }[] }).people[0]?.email),
-    () => {},
-  )
+  const people = createProjection(() => json<{ people: { email: string | null }[] }>("sign-in_people"))
+  const google = () => !!people.people[0]?.email
   // What the server sees changes as it's looked at, as the mockup's does, until it's done.
   const [cipher, setCipher] = createSignal(scrambled())
   const ticking = setInterval(() => !done() && setCipher(scrambled()), 900)

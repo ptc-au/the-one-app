@@ -38,7 +38,7 @@ interface Held {
 }
 
 /** Whether this device holds its person's key, so it can hand it over: a browser never does. */
-const holdsKey = () => json<Held>("encryption_key").then((held) => !!held.slot, () => false)
+const holdsKey = () => json<Held>("encryption_key").then((held) => !!held.slot)
 
 /** Hands this device's person's key to the device `key`, encrypted to it here (`device-key`). */
 const handOver = (key: string, name: string) => call("encryption_hand_over", { device: key, name })

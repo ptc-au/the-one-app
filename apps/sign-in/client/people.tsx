@@ -42,11 +42,10 @@ const json = <T,>(tool: string, inputs?: object, subject?: string): Promise<T> =
 
 const all = createMemo(async () => {
   const [{ people: everyone, invitations }, [me], owners] = await Promise.all([
-    // A network being built has nobody signing in, so nobody to list.
-    json<{ people: Person[]; invitations: Invitation[] }>("sign-in_everyone").catch(() => ({ people: [] as Person[], invitations: [] as Invitation[] })),
+    json<{ people: Person[]; invitations: Invitation[] }>("sign-in_everyone"),
     json<{ people: Person[] }>("sign-in_people").then(({ people }) => people),
     // The network's owners invite and take out, and are said to be its owners.
-    json<{ tuples: { relation: string; who: string }[] }>("permissions_shared", { artifact: "network" }).then(({ tuples }): string[] => tuples.filter(({ relation }) => relation === "owner").map(({ who }) => who), (): string[] => []),
+    json<{ tuples: { relation: string; who: string }[] }>("permissions_shared", { artifact: "network" }).then(({ tuples }): string[] => tuples.filter(({ relation }) => relation === "owner").map(({ who }) => who)),
   ])
   const groups = await json<{ groups: Group[] }>("permissions_groups", {}, me.who).then(({ groups }) => groups)
   const named = (who: string) => everyone.find((person) => person.who === who)?.called ?? who.replace("users/", "")

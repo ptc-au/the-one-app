@@ -90,13 +90,10 @@ const look = styles({
 const ask = () =>
   runWithOwner(null, () =>
     createProjection(() =>
-      call("sign-in_network").then(
-        (answer): { name: string; light: string; dark: string } => {
-          const { name, mark } = JSON.parse(answer) as { name?: string | null; mark?: { light?: string; dark?: string } | null }
-          return { name: name ?? "the One App", light: mark?.light ?? "one-app.png", dark: mark?.dark ?? "one-app.png" }
-        },
-        () => ({ name: "the One App", light: "one-app.png", dark: "one-app.png" }),
-      ),
+      call("sign-in_network").then((answer): { name: string; light: string; dark: string } => {
+        const { name, mark } = JSON.parse(answer) as { name?: string | null; mark?: { light?: string; dark?: string } | null }
+        return { name: name ?? "the One App", light: mark?.light ?? "one-app.png", dark: mark?.dark ?? "one-app.png" }
+      }),
     ),
   )
 let answer: ReturnType<typeof ask> | undefined

@@ -281,7 +281,7 @@ function Restore(props: { destination: Destination; from?: string; blobs?: strin
   const [file, setFile] = createSignal(() => named(props.blobs).file)
   const [missing, setMissing] = createSignal(false)
   const choicesAnswer = createProjection(async (): Promise<{ owners: { value: string; label: string }[]; apps: { value: string; label: string }[] }> => {
-    const listed = <T,>(tool: string, key: string) => call(tool).then((text): T[] => JSON.parse(text)[key], (): T[] => [])
+    const listed = <T,>(tool: string, key: string) => call(tool).then((text): T[] => JSON.parse(text)[key])
     const [people, groups, marketplace] = await Promise.all([
       listed<{ who: string; called?: string; joined?: boolean }>("sign-in_everyone", "people"),
       listed<{ group: string; called: string }>("permissions_groups", "groups"),
