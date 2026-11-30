@@ -24,7 +24,7 @@ defmodule OneCore.Skills do
   another's.
   """
   alias OneCore.{Entrypoint, App, Apps, Builds, Cache}
-  alias OneCore.Apps.{Store, Version}
+  alias OneCore.Apps.{LoadedVersion, Store, Version}
 
   @installing """
   ---
@@ -266,11 +266,22 @@ defmodule OneCore.Skills do
   end
 
   # Each skill by its path, with where its files are: One Core's own, then the apps' by the names they're installed
-  # by. They're found once for each set of versions running and this build of the server.
+  # by. They're found once for each set of versions running and this build of the server, each held loaded while
+  # they're found, as the version of it running now (`OneCore.Apps.hold/1`), as `resources/list` holds them
+  # (`OneCore.Mcp`): one an update replaced after `reached` found it is unloaded, with its skills (`Version.skills/1`).
   defp found(who) do
-    running = Apps.reached(who)
-    versions = for {name, version} <- Enum.sort(running), do: {name, version.artifact, version.code}
-    Cache.fetch(__MODULE__, {:found, Builds.build(), versions}, fn -> {:commit, found_in(running)} end)
+    reached = Apps.reached(who)
+    versions = for {name, version} <- Enum.sort(reached), do: {name, version.artifact, version.code}
+
+    Cache.fetch(__MODULE__, {:found, Builds.build(), versions}, fn ->
+      running = for {name, version} <- reached, {:ok, held} <- [Apps.hold(version.artifact)], into: %{}, do: {name, held}
+
+      try do
+        {:commit, found_in(running)}
+      after
+        LoadedVersion.release(Map.values(running))
+      end
+    end)
   end
 
   defp found_in(running) do
