@@ -227,18 +227,34 @@ step() {
 # E0460 is traced to it).
 [[ ! -e $root/target/copied-from ]] || cat "$root/target/copied-from" >>"$folder/setup.log"
 [[ -e $one ]] || step "copies the build of a worktree beside this one" "$root" "$root/tooling/copy-build"
-step "builds the code mode's bundle" "$root/core/codemode" bash -c 'bun install --frozen-lockfile && bun run build'
+# What's installed or built here depends on none of the rest, so it's all done at once, and the network goes on once
+# every step has.
+installing=()
+parallel() {
+  step "$@" &
+  installing+=($!)
+}
+parallel "builds the code mode's bundle" "$root/core/codemode" bash -c 'bun install --frozen-lockfile && bun run build'
 # The UI library's packages, which its code reloader builds it with (`bun build.js`).
-step "installs the UI library's packages" "$root/core/ui" bun install --frozen-lockfile
+parallel "installs the UI library's packages" "$root/core/ui" bun install --frozen-lockfile
 # Each server compiles what changed as it starts (`mix network`), the Rust workspace too: `one`, and the NIFs
 # (`core/server/mix.exs`).
-step "fetches the server's dependencies" "$root/core/server" mix deps.get
+parallel "fetches the server's dependencies" "$root/core/server" mix deps.get
 
 # The other checkout's build and dependencies, as this one's are made.
 if [[ -n $standby_from ]]; then
-  [[ -e $standby_from/target ]] || step "copies the build into the standby's checkout" "$standby_from" "$root/tooling/copy-build"
-  step "fetches the standby's dependencies" "$standby_from/core/server" mix deps.get
+  (
+    [[ -e $standby_from/target ]] || step "copies the build into the standby's checkout" "$standby_from" "$root/tooling/copy-build"
+    step "fetches the standby's dependencies" "$standby_from/core/server" mix deps.get
+  ) &
+  installing+=($!)
 fi
+parallel "installs the edge's packages" "$root/core/edge" bun install --frozen-lockfile
+parallel "installs the emulators' packages" "$root/tooling/emulate" bun install --frozen-lockfile
+# Each app's edge function's packages too, in its own folder, which `bun edge.js dev` copies with them: the ones
+# `tooling/copy-build` copied from a worktree beside this one may be another commit's.
+for edge in "$root"/apps/*/edge/; do parallel "installs the packages of ${edge#"$root/"}" "$edge" bun install --frozen-lockfile; done
+for job in "${installing[@]}"; do wait "$job" || exit 1; done
 
 # Waits for a line in a log that the job just started is still writing. Fails if the job ends without it.
 # GNU's tail follows a file for as long as a process runs, which on a Mac is Homebrew's coreutils' `gtail`.
@@ -247,11 +263,6 @@ wait_for() { grep -q -m1 -E "$1" <("$tail" -F --pid="${started[-1]}" -n +1 "$2")
 free_port() { bun -e 'const server = Bun.serve({ port: 0, fetch: () => new Response() }); console.log(server.port); server.stop()'; }
 random() { od -An -tx1 -N"$1" /dev/urandom | tr -d ' \n'; }
 
-step "installs the edge's packages" "$root/core/edge" bun install --frozen-lockfile
-step "installs the emulators' packages" "$root/tooling/emulate" bun install --frozen-lockfile
-# Each app's edge function's packages too, in its own folder, which `bun edge.js dev` copies with them: the ones
-# `tooling/copy-build` copied from a worktree beside this one may be another commit's.
-for edge in "$root"/apps/*/edge/; do step "installs the packages of ${edge#"$root/"}" "$edge" bun install --frozen-lockfile; done
 # Waits until `$2` answers, however long the process `$1` that serves it takes to start on a busy machine, and stops
 # if that process exits first, saying where its log `$3` is.
 answers() {
@@ -355,7 +366,13 @@ started+=($!) names+=(reloader)
 # The edge starts while it compiles, and the first server, which needs both, once each is up.
 wait_for "The code reloader is running" "$folder/reloader.log" || { cat "$folder/reloader.log" >&2 && exit 1; }
 say "the code reloader is running"
-answers "$edge" "http://localhost:$gateway/ping" "$folder/edge.log"
+# Wrangler says so when its Workers answer, and the gateway when it's listening: each waited for in its log, as
+# the processes that write them are.
+for ready in "$edge edge.log Ready on" "$(cat "$folder/gateway.pid") gateway.log READY"; do
+  read -r pid log pattern <<<"$ready"
+  grep -q -m1 "$pattern" <("$tail" -F --pid="$pid" -n +1 "$folder/$log") ||
+    { echo "FAILED: it stopped as it started; the end of $folder/$log:" >&2 && tail -n 30 "$folder/$log" >&2 && exit 1; }
+done
 say "the edge answers"
 grep -q -m1 "^READY " <("$tail" -F --pid="$emulate" -n +1 "$folder/emulate.log") || { cat "$folder/emulate.log" >&2 && exit 1; }
 say "the emulators are running"
@@ -421,11 +438,14 @@ ready() {
 say "sets up its people's encryption"
 if [[ -z $owner ]]; then
   users=(owner alice bob)
-  for user in "${users[@]}"; do ready "$user" & readying+=($!); done
-  for job in "${readying[@]}"; do wait "$job"; done
-  # A browser signed in as its first owner, with no passkey (`one sign-in browser`): Playwright's storage state, which a
-  # test browser loads to open the network's address signed in.
-  [[ -s $folder/browser.json ]] || ONE_AS=owner ONE_HOME=$folder/client "$one" sign-in browser >"$folder/browser.json"
+  # Their browser, made last, says it was done: a network started again in its folder has it all.
+  if [[ ! -s $folder/browser.json ]]; then
+    for user in "${users[@]}"; do ready "$user" & readying+=($!); done
+    for job in "${readying[@]}"; do wait "$job"; done
+    # A browser signed in as its first owner, with no passkey (`one sign-in browser`): Playwright's storage state, which a
+    # test browser loads to open the network's address signed in.
+    ONE_AS=owner ONE_HOME=$folder/client "$one" sign-in browser >"$folder/browser.json"
+  fi
 fi
 
 [[ -z $standby_from ]] || start standby
