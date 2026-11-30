@@ -1,4 +1,4 @@
-# A database's lease, checked three ways: `elixir apps/database/server/checks/lease.exs`.
+# A database's lease, checked four ways: `elixir apps/database/server/checks/lease.exs`.
 #
 # 1. Two servers that each think they may write the log's next entry, the one holding the lease committing a
 #    transaction and one that couldn't reach it taking the lease over, in every order the bucket could take their
@@ -12,6 +12,8 @@
 # 3. That no clock is read where it's decided (`Database.Lease.Rules`, which is pure: `Explore.require/2`): a clock
 #    decides only how often a server looks at the log and how long it waits for another, so none, at any rate, jump or
 #    sleep, makes it answer wrong.
+# 4. Two servers opening a database whose lease was handed on, as one stopping hands it on, each holding it from what
+#    it read once its write of the log's next entry is `:ok`, without reading the log again: never both.
 root = Path.expand("../../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}])
 
@@ -143,6 +145,48 @@ reads = fn marked ->
   })
 end
 
+# Part 3. The log's holder handed it on at entry 1, as a server stopping does, and two servers open the database at
+# once, each as `Database.Lease`'s `look` does: it reads the log, takes the lease where it's free by writing entry 2,
+# and holds it where that write is `:ok`, from what it read and the entry it wrote, without reading the log again.
+# Where the write isn't, it reads entry 2 and does what the log says.
+opening =
+  Explore.explore(%{
+    name: "two servers open a database whose lease was handed on",
+    world: fn ->
+      world.()
+      Explore.Bucket.put(artifact.prefix <> "log/" <> String.pad_leading("1", 16, "0"), :erlang.term_to_binary(%{server: nil}))
+    end,
+    requests:
+      Map.new(~w(h1 h2)a, fn server ->
+        {server,
+         fn _world ->
+           name = Atom.to_string(server)
+
+           case Rules.found(List.last([Log.entry(artifact, 1) | List.wrap(Log.entry(artifact, 2))]), name, true) do
+             :take ->
+               case Log.write(artifact, 2, %{server: name}) do
+                 :ok -> :hold
+                 _taken -> Rules.found(Log.entry(artifact, 2), name, true)
+               end
+
+             other ->
+               other
+           end
+         end}
+      end),
+    crashes: 1,
+    loses: 1,
+    always: fn run ->
+      holding = for {server, {:ok, :hold}} <- run.results, do: Atom.to_string(server)
+
+      cond do
+        length(holding) > 1 -> "both servers hold the lease"
+        holding != [] and entry.(2) != %{server: hd(holding)} -> "#{hd(holding)} holds the lease the log doesn't give it: #{inspect(entry.(2))}"
+        true -> nil
+      end
+    end
+  })
+
 {orders, broken} = results
 IO.puts("#{if broken == %{}, do: "ok    ", else: "BROKEN"} the holder logs a write as another server takes the lease: #{orders} orders")
 for {rule, run} <- broken, do: IO.puts("  #{rule}\n  order:\n    #{Enum.join(run.trace, "\n    ")}\n  answers: #{inspect(run.results)}\n")
@@ -156,4 +200,8 @@ for {rule, run} <- read_broken, do: IO.puts("  #{rule}\n  order:\n    #{Enum.joi
 found = Map.keys(blind_broken) |> Enum.any?(&(&1 =~ "own write was missing"))
 IO.puts("#{if found, do: "ok    ", else: "WEAK  "} without the marker the check finds a caller's own write missing (#{blind_orders} orders)#{if found, do: ": " <> hd(Map.keys(blind_broken))}")
 
-System.halt(if broken != %{} or read_broken != %{} or not found, do: 1, else: 0)
+{open_orders, open_broken} = opening
+IO.puts("#{if open_broken == %{}, do: "ok    ", else: "BROKEN"} two servers open a database whose lease was handed on: #{open_orders} orders")
+for {rule, run} <- open_broken, do: IO.puts("  #{rule}\n  order:\n    #{Enum.join(run.trace, "\n    ")}\n  answers: #{inspect(run.results)}\n")
+
+System.halt(if broken != %{} or read_broken != %{} or open_broken != %{} or not found, do: 1, else: 0)

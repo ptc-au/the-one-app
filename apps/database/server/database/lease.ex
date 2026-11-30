@@ -722,12 +722,15 @@ defmodule Database.Lease do
     last = List.last(entries) || Log.entry(data.artifact, snapshot)
 
     case Rules.found(last, data.server, takes?(data) and not failed?(data)) do
+      # The entry it wrote is the log's newest, so what it read and that entry are the database: it isn't read again.
       :take ->
-        take(data, if(last, do: "handed_on", else: "free"))
+        case take(data, if(last, do: "handed_on", else: "free")) do
+          :ok -> hold(%{data | number: data.number + 1}, snapshot, entries ++ [%{server: data.server}])
+          _taken -> look(data)
+        end
 
       :hold ->
-        Logger.info("#{data.artifact.prefix}: holds its lease, from snapshot #{snapshot} and the log to #{data.number}")
-        open(data, snapshot, entries)
+        hold(data, snapshot, entries)
 
       {:follow, server} ->
         if server, do: Logger.info("#{data.artifact.prefix}: its lease is held by #{server}")
@@ -752,10 +755,12 @@ defmodule Database.Lease do
     case Rules.taken(entries, server, why, data.server, takes?(data), failed?(data), data.lost_to) do
       :take when entries == [] and not is_nil(server) ->
         Logger.info("#{data.artifact.prefix}: #{server}, which holds its lease, didn't run a call passed to it")
-        {:ok, take(data, "unanswered")}
+        take(data, "unanswered")
+        {:ok, look(data)}
 
       :take ->
-        {:ok, take(data, if(List.last(entries), do: "handed_on", else: "free"))}
+        take(data, if(List.last(entries), do: "handed_on", else: "free"))
+        {:ok, look(data)}
 
       {:follow, holder} ->
         Logger.info("#{data.artifact.prefix}: its lease is held by #{holder}")
@@ -786,12 +791,18 @@ defmodule Database.Lease do
   # Writing the log's next entry is taking the lease. If another server wrote it first, the lease is theirs. A lease
   # this server took is said as a number of its app's, with why: `free`, as nobody held it, `handed_on`, as its holder
   # stopped and said so, or `unanswered`, as its holder didn't run a call passed to it (Telemetry's
-  # `one.database.lease.moves`).
+  # `one.database.lease.moves`). Gives what the write did: `:ok` where it took it.
   defp take(data, why) do
     wrote = Log.write(data.artifact, data.number + 1, %{server: data.server})
     Logger.info("#{data.artifact.prefix}: taking its lease at #{data.number + 1}: #{wrote}")
     if wrote == :ok, do: Counter.add(:"one.database.lease.moves", 1, %{"one.app" => app(data.artifact), "one.reason" => why})
-    look(data)
+    wrote
+  end
+
+  # Opens the database this server holds the lease of: the snapshot `snapshot` and the log's `entries` after it.
+  defp hold(data, snapshot, entries) do
+    Logger.info("#{data.artifact.prefix}: holds its lease, from snapshot #{snapshot} and the log to #{data.number}")
+    open(data, snapshot, entries)
   end
 
   @doc """

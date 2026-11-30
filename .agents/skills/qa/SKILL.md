@@ -54,9 +54,10 @@ says) and loads only the files it runs, over the explorer's bucket (`core/server
 function the check stands in for. The bucket's conditional writes, as a write
 sent again after it may have landed: `elixir core/server/checks/bucket.exs`, about 10 s. A database's lease and log
 (`apps/database/server/database/lease/rules.ex`, `log.ex`): `elixir apps/database/server/checks/lease.exs`, about
-35 s: two servers writing the log's next entry
+75 s: two servers writing the log's next entry
 in every order, then a caller asking the server that lost the lease after the other wrote, with what it has seen
-(`_meta.session`) and without, which must break, or the check couldn't tell. A sleep (`Bucket`'s backoff) is a step
+(`_meta.session`) and without, which must break, or the check couldn't tell, then two servers opening a database whose
+lease was handed on. A sleep (`Bucket`'s backoff) is a step
 on the explorer's clock, which goes whenever the explorer chooses, so no check waits for real. Permissions'
 transfer, cut short and asked again: `elixir apps/permissions/server/checks/transfer.exs`, a few seconds, over the
 explorer's bucket and its SQLite stand-in for an app's database (`Explore.Database`). A backup made while
