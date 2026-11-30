@@ -43,16 +43,20 @@ defmodule Explore do
     end
   end
 
-  # The explorer and the request, for a request's own process or a task it started.
+  # The explorer and the request, for a request's own process or a task it started, which may go on after the request
+  # ended, as `Task.start` does.
   defp explored do
     Process.get(:explore) ||
       Enum.find_value(Process.get(:"$callers", []), fn caller ->
-        with {:dictionary, dictionary} <- Process.info(caller, :dictionary), do: dictionary[:explore]
+        with [{_, explored}] <- :ets.lookup(__MODULE__, caller), do: explored
       end)
   end
 
   @doc "Every order of `scenario`'s steps: how many there were, and each rule that broke, once, with an order that broke it."
-  def explore(scenario), do: explore(scenario, [], 0, %{})
+  def explore(scenario) do
+    if :ets.whereis(__MODULE__) == :undefined, do: :ets.new(__MODULE__, [:named_table, :public])
+    explore(scenario, [], 0, %{})
+  end
 
   defp explore(scenario, prefix, orders, broken) do
     run = run(scenario, prefix)
@@ -87,6 +91,7 @@ defmodule Explore do
         pid =
           spawn(fn ->
             Process.put(:explore, {explorer, name})
+            :ets.insert(__MODULE__, {self(), {explorer, name}})
 
             result =
               try do
@@ -127,6 +132,7 @@ defmodule Explore do
     results =
       Map.new(requests, fn {pid, name} ->
         reason = Map.get_lazy(run.ended, pid, fn -> receive(do: ({:DOWN, _ref, :process, ^pid, reason} -> reason)) end)
+        :ets.delete(__MODULE__, pid)
         {name, Map.get(run.results, name) || ended(reason)}
       end)
 
