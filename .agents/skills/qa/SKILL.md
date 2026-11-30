@@ -71,7 +71,9 @@ and comes back, with a task the tool started beside them, on the real `OneCore.C
 core/server/checks/hooks.exs`, a few seconds. Board's task claims as a clock passes a lease: `elixir apps/board/server/checks/claims.exs`, about 20 s. Which backup is the one under way at a destination, as another server, whose clock runs at any
 rate, takes it over: `elixir apps/backups/server/checks/claim.exs`, a few seconds. Whether a database's next log
 entry is surely absent, as a write of it signed lands whenever the bucket's clock takes it: `bun
-tooling/explore/explore.ts core/edge/checks/absent.ts`, a few seconds. A scenario is requests that run at
+tooling/explore/explore.ts core/edge/checks/absent.ts`, a few seconds. Which server a call the edge passes on pings
+first (`core/edge/relay/route.ts`), as servers go off, to sleep or slow: `bun tooling/explore/states.ts
+core/edge/checks/route.ts`, a second. A scenario is requests that run at
 once, what the world may do (`crashes`, a server stopping between any two steps; `loses`, an ask of another service,
 a bucket write or a D1 statement, lost, its answer lost, held up past its caller's timeout and done later, or done
 twice; a `clock` request), and a rule that must hold after every order (`tooling/explore/explore.ts` says how).

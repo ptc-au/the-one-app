@@ -1,0 +1,59 @@
+// @pure
+// Which server a call the edge passes on goes to first (`forward` in `relay.ts`). A call runs on the narrowest server
+// that's up and runs its app for whoever's data it keeps (`OneCore.Apps.first?/3`): for most of a person's apps, their
+// own server. The edge pinged every ready server and passed a call to whichever answered first, which, where that
+// wasn't the one that runs it, passed it on in a second hop (PTC, 30 Nov: 0.25 to 0.9 s, about half of Andre's calls).
+// Now a server's answer says which server ran it (`_meta.server`), the relay keeps that for whoever asked and the app,
+// and their next call of it pings that server first, alone, and the rest only where it hasn't answered within `HEAD`.
+
+/**
+ * How long a call waits for the server that last ran its app to answer its ping before every other ready server is
+ * pinged too, in milliseconds. On PTC a server's ping took 0.2 to 0.6 s mostly, 3 s at worst under load (30 Nov), and a
+ * second hop 0.25 to 0.9 s: within this, waiting for the server that runs the call is quicker than a hop.
+ */
+export const HEAD = 1_000;
+
+/** A JSON-RPC call, as much of it as says what it is. */
+type Call = { method?: unknown; params?: { name?: unknown } };
+
+/**
+ * What a call is, to keep where it ran: whoever it's for, as the lists of servers name them (`users/<name>/`), whose
+ * data it's asked for (`subject`), and its tool's app, which is its name up to the first `_`. None for anything but a
+ * tool's call: what One Core lists, any server answers alike.
+ */
+export function routeOf(of: string, subject: unknown, call: Call): string | undefined {
+  if (call.method !== "tools/call" || typeof call.params?.name !== "string") return undefined;
+  return `${of} ${typeof subject === "string" ? subject : ""} ${call.params.name.split("_")[0]}`;
+}
+
+/**
+ * Where a route's calls last ran (`server`), and whether that server was `slow`: pinged first, alone, it didn't
+ * answer within `HEAD`, as one asleep, restarting or busy doesn't, so every ready server is pinged at once again.
+ */
+export type Kept = { server: string; slow?: boolean };
+
+/** The server a call pings first, alone: the one that last ran its app, while it's ready and wasn't slow. */
+export const first = (ready: string[], kept: Kept | undefined) => (kept && !kept.slow && ready.includes(kept.server) ? kept.server : undefined);
+
+/** The server an `answer`, a JSON-RPC response, says ran it (`_meta.server`), if it says. */
+export function ranOn(answer: string | null): string | undefined {
+  try {
+    const server = JSON.parse(answer ?? "null")?.result?._meta?.server;
+    return typeof server === "string" && /^[0-9a-f]{64}$/.test(server) ? server : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * What the relay keeps for a route after a call, from what it `kept`, whether the server pinged first, alone, missed
+ * `HEAD` (`late`), the server that took the call (`reached`, none where none answered) and the one its answer says
+ * ran it (`said`): `undefined` for no change. One that was late is slow, and stays slow, its calls pinging every
+ * server, until it's the first of them to answer again; one that ran the call where it's another is kept instead.
+ */
+export function learned(kept: Kept | undefined, late: boolean, reached: string | undefined, said: string | undefined): Kept | undefined {
+  if (late) return { server: kept!.server, slow: true };
+  if (said !== undefined && said !== kept?.server) return { server: said };
+  if (kept?.slow && reached === kept.server) return { server: kept.server };
+  return undefined;
+}

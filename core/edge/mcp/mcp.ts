@@ -12,6 +12,7 @@ import { randomBytes } from "@noble/hashes/utils.js";
 import { reader, servers as acting } from "../presigner/presigner.ts";
 import { forward as relayed, keep, listen as listened, notify, step, type Forwarded } from "../relay/relay.ts";
 import { newest } from "./seen.ts";
+import { routeOf } from "../relay/route.ts";
 import rules from "../../server/priv/rules.md";
 
 /** Who a request is from, as the app that signs people in says. */
@@ -464,7 +465,7 @@ async function forward(
   const looked = Date.now();
   const servers = [...new Set((await Promise.all(of.map((of) => acting(lists, of)))).flat())];
   step(traceparent, "servers acting", looked, { "one.servers": servers.length });
-  const forwarded = relayed(env, servers, message, client?.hold);
+  const forwarded = relayed(env, servers, message, client?.hold, routeOf(of[0], subject, call));
   // A client that goes away before its answer is said to have, by the request's id: what a call does then is its own
   // (`OneCore.Call.State.gone/1`). MCP's Streamable HTTP has a client cancel with `notifications/cancelled`, which is
   // passed on as any message is.

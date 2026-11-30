@@ -38,6 +38,7 @@ import type { Input, Reported } from "../updater/rules.ts";
 import type { NetworkUpdater } from "../updater/updater.ts";
 import type { Network } from "../presigner/presigner.ts";
 import { relay, spoken, talk, type Presence, type Protocol, type ServerReadyReason, type ServerStatus } from "./common.ts";
+import type { Kept } from "./route.ts";
 
 /** Its bindings to the edge's Worker, typed (`worker-configuration.d.ts` has them untyped). */
 declare global {
@@ -333,6 +334,20 @@ export class Relay extends DurableObject<RelayEnv> {
   }
 
   /** The protocols each of `keys` that's a server speaks (`spoken`), by its key, leaving out one that never said what it is. */
+  /**
+   * What the edge needs to pass a call to one of `keys`, in one call: the protocols each speaks, whether each is here,
+   * and the server that last ran a call of `route` (`route.ts`), if one did.
+   */
+  async route(keys: string[], route?: string) {
+    const [protocols, presence, ran] = await Promise.all([this.protocols(keys), this.presence(keys), route ? this.ctx.storage.get<Kept>(`route ${route}`) : undefined]);
+    return { protocols, presence, ran };
+  }
+
+  /** Keeps where a call of `route` ran, and whether that server was slow (`route.ts`). */
+  async ran(route: string, kept: Kept) {
+    await this.ctx.storage.put(`route ${route}`, kept);
+  }
+
   async protocols(keys: string[]): Promise<Record<string, Protocol | undefined>> {
     const [versions, said] = await Promise.all([this.versions(keys), this.ctx.storage.get<Protocol | null>(keys.map((key) => `protocol ${key}`))]);
     return Object.fromEntries(Object.keys(versions).map((key) => [key, spoken(said.get(`protocol ${key}`))]));

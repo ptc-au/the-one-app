@@ -18,6 +18,7 @@ import { followCore } from "../updater/core.ts";
 import type { Input, Reported } from "../updater/rules.ts";
 import { relay as relayed, spoken, talk, SPEAKS, type Presence, type Protocol, type ServerDaemonStatus, type ServerMembership } from "./common.ts";
 import type { Relay } from "./worker.ts";
+import { first, learned, ranOn, HEAD } from "./route.ts";
 
 /**
  * How long a server has to answer a ping before a call goes to another: a server that's registered here may be a
@@ -143,7 +144,7 @@ function stamped(env: Env, message: string) {
  * nothing is billed for it, and it's as long as the call takes. It's under the span of the request that asked, whose
  * `traceparent` the message carries, and says in that span which server answered, or why none did.
  */
-export async function forward(env: Env, servers: string[], message: string, hold = HOLD): Promise<Forwarded> {
+export async function forward(env: Env, servers: string[], message: string, hold = HOLD, route?: string): Promise<Forwarded> {
   const until = Date.now() + hold;
   message = stamped(env, message);
   const parent: string | undefined = JSON.parse(message).params?._meta?.traceparent;
@@ -151,31 +152,45 @@ export async function forward(env: Env, servers: string[], message: string, hold
 
   if (!servers.length) return { why: "None of this network's servers is on yet. Turn one on, then try again." };
   // Only a server that talks with the edge is asked, and only one that's ready, or isn't known not to be.
-  const protocols = await timed(parent, "relay protocols", relay(env, (relay) => relay.protocols(servers)));
+  const routed = await timed(parent, "relay route", relay(env, (relay) => relay.route(servers, route)));
+  const { protocols, ran } = routed;
   const talking = servers.filter((server) => talk(protocols[server]));
   if (!talking.length) {
     said({ "one.servers": servers.length }, `None of its ${servers.length} servers speaks a protocol the edge's ${named(SPEAKS)} does: ${servers.map((server) => `${server.slice(0, 8)} ${named(protocols[server])}`).join(", ")}`);
     const theirs = [...new Set(servers.map((server) => named(protocols[server])))].join(" and ");
     return { why: `The edge and this network's servers don't speak a protocol version in common: the edge speaks ${named(SPEAKS)}, the servers ${theirs}. Update whichever is older, then try again.` };
   }
+  const ping = (server: string) =>
+    timed(parent, "relay ping", reach(relay(env, (relay) => relay.fetch(`https://relay/call?to=${server}`, { headers: { upgrade: "websocket" } })), server, Math.max(Math.min(REACH, until - Date.now()), 0)), { "one.server": server.slice(0, 8) });
   // Whether a server that was ready didn't answer, as one whose connection is being made again doesn't.
   let missed = false;
-  for (;;) {
-    const here = await timed(parent, "relay presence", presence(env, talking));
+  // Whether the server that last ran the call's app, pinged first, didn't answer within `HEAD` (`route.ts`).
+  let late = false;
+  let here = routed.presence;
+  for (let round = 0; ; round++) {
+    if (round) here = await timed(parent, "relay presence", presence(env, talking));
     const ready = talking.filter((server) => here[server]?.server_ready !== false);
-    const tries = ready.map((server) =>
-      timed(parent, "relay ping", reach(relay(env, (relay) => relay.fetch(`https://relay/call?to=${server}`, { headers: { upgrade: "websocket" } })), server, Math.max(Math.min(REACH, until - Date.now()), 0)), { "one.server": server.slice(0, 8) }),
-    );
+    // The server that last ran its app is pinged first, alone, and the rest too only where it doesn't answer in time.
+    const head = round ? undefined : first(ready, ran);
+    const pinged = head ? [head] : ready;
+    const tries = pinged.map(ping);
+    let reached = head ? await Promise.race([tries[0], scheduler.wait(HEAD).then(() => null)]).catch(() => null) : null;
+    if (head && !reached) {
+      late = true;
+      for (const server of ready) if (server !== head) (pinged.push(server), tries.push(ping(server)));
+    }
     // With none reached, `error` below says why each try failed.
-    const reached = await Promise.any(tries).catch(() => null);
+    reached ??= await Promise.any(tries).catch(() => null);
     for (const tried of tries) tried.then((other) => other !== reached && other.close(), () => {});
     if (reached) {
       const server = reached.server;
       const asked = Date.now();
       const answer = await reached.ask(message);
       reached.close();
-      step(parent, "relay ask", asked, { "one.server": server.slice(0, 8), "one.bytes": answer?.length ?? 0 });
+      step(parent, "relay ask", asked, { "one.server": server.slice(0, 8), "one.bytes": answer?.length ?? 0, ...(head && { "one.first": head === server }) });
       said({ "one.servers": ready.length, "one.server": server.slice(0, 8) }, answer === null ? `${server.slice(0, 8)} left before it answered` : undefined);
+      const keep = route === undefined ? undefined : learned(ran, late, server, ranOn(answer));
+      if (keep) await relay(env, (relay) => relay.ran(route!, keep)).catch(() => {});
       return answer === null ? { server, why: NONE } : { server, answer };
     }
     missed ||= ready.some((server) => here[server]?.server_ready);
@@ -188,8 +203,10 @@ export async function forward(env: Env, servers: string[], message: string, hold
       await timed(parent, "relay hold", relay(env, (relay) => relay.next(Math.max(left - REACH, 0))));
       continue;
     }
+    const keep = route === undefined ? undefined : learned(ran, late, undefined, undefined);
+    if (keep) await relay(env, (relay) => relay.ran(route!, keep)).catch(() => {});
     // With none reached, every try has failed, and each says why.
-    const why = (tried: Promise<unknown>, at: number) => tried.then(() => "", (error: Error) => `${ready[at].slice(0, 8)} ${error.message}`);
+    const why = (tried: Promise<unknown>, at: number) => tried.then(() => "", (error: Error) => `${pinged[at].slice(0, 8)} ${error.message}`);
     said(
       { "one.servers": talking.length },
       ready.length
