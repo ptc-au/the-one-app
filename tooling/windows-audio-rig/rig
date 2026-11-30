@@ -1,0 +1,158 @@
+#!/bin/bash
+# The Windows audio rig's one machine: a Windows 11 virtual machine under QEMU/KVM with virtual microphones, driven from
+# this Linux machine. Its skill (.agents/skills/windows-audio-rig) says how to use it.
+#
+#   rig install           first time only: install Windows from the ISO, unattended (about 20 minutes)
+#   rig start             start it (PulseAudio and the TPM first), returning once it answers over SSH
+#   rig stop              shut it down
+#   rig snapshot [name]   save its disk, UEFI variables and TPM as a state (it must be stopped): `clean` is Windows alone, `ready`
+#                         is the One App in it, signed in as alice
+#   rig reset [name]      put them back to that state, `clean` by default (it must be stopped)
+#   rig ssh [command...]  run a command in it, as the built-in administrator (PowerShell)
+#   rig shot <file.png>   a picture of its screen
+#   rig type <text>       type text into the screen as keys, `\n` for Enter; `rig key meta_l-r` presses a combination
+#   rig click <x> <y>     click at a pixel of its 1280x800 screen
+#   rig qmp <command> [json arguments]   QEMU's monitor, e.g. `rig qmp device_add '{"driver":"usb-audio",...}'`
+#
+# Everything is in $RIG (default ~/vm-windows-audio-rig): win11.iso, unattend.iso, disk.qcow2 and what it keeps while it
+# runs. Windows is 4 CPUs and 6 GB while it's on.
+set -euo pipefail
+RIG=${RIG:-$HOME/vm-windows-audio-rig}
+here=$(cd "$(dirname "$0")" && pwd)
+export PULSE_RUNTIME_PATH=$RIG/pulse PULSE_STATE_PATH=$RIG/pulse PULSE_CONFIG_PATH=$RIG/pulse
+export PULSE_SERVER=unix:$RIG/pulse/sock
+SSH_PORT=${SSH_PORT:-2222}
+ssh_rig() { ssh -i "$RIG/rig_key" -p "$SSH_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 Administrator@127.0.0.1 "$@"; }
+qmp() {
+  local args=${2:-\{\}}
+  { printf '{"execute":"qmp_capabilities"}\n{"execute":"%s","arguments":%s}\n' "$1" "$args"; sleep 0.5; } |
+    socat - "UNIX-CONNECT:$RIG/qmp.sock" | tail -n +3 | head -1
+}
+running() { [ -f "$RIG/qemu.pid" ] && kill -0 "$(cat "$RIG/qemu.pid")" 2>/dev/null; }
+
+audio() {
+  # PulseAudio null sinks stand for the host's sound: tone files are played into mic1, mic2 or mic3 (the one plugged in while it runs) and the VM's
+  # microphones listen to their monitors; what the VM plays goes to `speakers`.
+  pulseaudio --check 2>/dev/null && return
+  mkdir -p "$RIG/pulse"
+  pulseaudio -n --daemonize=yes --exit-idle-time=-1 --disable-shm=yes --log-target="file:$RIG/pulse/log" \
+    -L "module-native-protocol-unix socket=$RIG/pulse/sock auth-anonymous=1" \
+    -L "module-null-sink sink_name=mic1 sink_properties=device.description=Mic1" \
+    -L "module-null-sink sink_name=mic2 sink_properties=device.description=Mic2" \
+    -L "module-null-sink sink_name=mic3 sink_properties=device.description=Mic3" \
+    -L "module-null-sink sink_name=speakers sink_properties=device.description=Speakers"
+}
+
+tpm() {
+  mkdir -p "$RIG/tpm"
+  [ -f "$RIG/tpm/pid" ] && kill -0 "$(cat "$RIG/tpm/pid")" 2>/dev/null && return
+  swtpm socket --tpm2 --daemon --tpmstate "dir=$RIG/tpm" --ctrl "type=unixio,path=$RIG/tpm/sock" --pid "file=$RIG/tpm/pid"
+}
+
+boot() {
+  running && { echo "already running"; return; }
+  audio; tpm
+  [ -f "$RIG/OVMF_VARS.fd" ] || cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd "$RIG/OVMF_VARS.fd"
+  local discs=()
+  if [ "${1:-}" = install ]; then
+    discs=(-drive "file=$RIG/win11.iso,if=none,id=win,media=cdrom,readonly=on" -device ide-cd,drive=win,bus=ahci.0,bootindex=0
+           -drive "file=$RIG/unattend.iso,if=none,id=unattend,media=cdrom,readonly=on" -device ide-cd,drive=unattend,bus=ahci.1)
+  fi
+  # Two HD Audio controllers, each a speaker and a microphone (hda-micro), each with its own PulseAudio stream. The
+  # three root ports are for plugging more in while it runs.
+  nice -n 10 qemu-system-x86_64 -name rig -accel kvm -machine q35,smm=on -global driver=cfi.pflash01,property=secure,value=on \
+    -rtc base=2024-10-20T00:00:00,clock=vm -cpu host,hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time -smp 4 -m 6G \
+    -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd \
+    -drive if=pflash,format=raw,file="$RIG/OVMF_VARS.fd" \
+    -chardev "socket,id=tpmsock,path=$RIG/tpm/sock" -tpmdev emulator,id=tpm0,chardev=tpmsock -device tpm-tis,tpmdev=tpm0 \
+    -drive "file=$RIG/disk.qcow2,if=none,id=disk,format=qcow2,discard=unmap" -device nvme,drive=disk,serial=rig,bootindex=1 \
+    -device ich9-ahci,id=ahci "${discs[@]}" \
+    -nic "user,model=e1000e,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22" \
+    -device VGA -device qemu-xhci -device usb-kbd -device usb-tablet \
+    -audiodev "pa,id=mic1,server=unix:$RIG/pulse/sock,in.name=mic1.monitor,out.name=speakers" \
+    -audiodev "pa,id=mic2,server=unix:$RIG/pulse/sock,in.name=mic2.monitor,out.name=speakers" \
+    -audiodev "pa,id=mic3,server=unix:$RIG/pulse/sock,in.name=mic3.monitor,out.name=speakers" \
+    -device intel-hda,id=hda1,addr=0x6 -device hda-micro,bus=hda1.0,audiodev=mic1 \
+    -device intel-hda,id=hda2,addr=0x7 -device hda-micro,bus=hda2.0,audiodev=mic2 \
+    -device pcie-root-port,id=rp1,slot=1,chassis=11 -device pcie-root-port,id=rp2,slot=2,chassis=12 -device pcie-root-port,id=rp3,slot=3,chassis=13 \
+    -display none -qmp "unix:$RIG/qmp.sock,server=on,wait=off" -pidfile "$RIG/qemu.pid" -daemonize
+}
+
+case "${1:-}" in
+  install)
+    [ -f "$RIG/disk.qcow2" ] || qemu-img create -q -f qcow2 "$RIG/disk.qcow2" 64G
+    "$here/make-disc.sh" "$RIG"
+    boot install
+    # The disc's "Press any key to boot from CD" lasts a few seconds from when the firmware starts.
+    for _ in $(seq 40); do qmp send-key '{"keys":[{"type":"qcode","data":"ret"}]}' >/dev/null; sleep 1; done
+    echo "installing; run \`$0 ssh hostname\` until it answers (about 20 minutes), then \`$0 stop\`" ;;
+  start)
+    boot
+    until ssh_rig 'exit 0' 2>/dev/null; do sleep 3; done
+    echo "up" ;;
+  stop)
+    running || { echo "not running"; exit 0; }
+    pid=$(cat "$RIG/qemu.pid")
+    qmp system_powerdown >/dev/null
+    for _ in $(seq 60); do kill -0 "$pid" 2>/dev/null || break; sleep 2; done
+    kill -0 "$pid" 2>/dev/null && qmp quit >/dev/null
+    [ -f "$RIG/tpm/pid" ] && kill "$(cat "$RIG/tpm/pid")" 2>/dev/null || true ;;
+  snapshot)
+    running && { echo "stop it first" >&2; exit 1; }
+    name=${2:-clean}
+    qemu-img snapshot -d "$name" "$RIG/disk.qcow2" 2>/dev/null || true
+    qemu-img snapshot -c "$name" "$RIG/disk.qcow2"
+    cp "$RIG/OVMF_VARS.fd" "$RIG/OVMF_VARS.$name.fd"
+    rm -rf "$RIG/tpm.$name"; cp -r "$RIG/tpm" "$RIG/tpm.$name"; rm -f "$RIG/tpm.$name/sock" "$RIG/tpm.$name/pid" ;;
+  reset)
+    running && { echo "stop it first" >&2; exit 1; }
+    name=${2:-clean}
+    qemu-img snapshot -a "$name" "$RIG/disk.qcow2"
+    cp "$RIG/OVMF_VARS.$name.fd" "$RIG/OVMF_VARS.fd"
+    rm -rf "$RIG/tpm"; cp -r "$RIG/tpm.$name" "$RIG/tpm" ;;
+  ssh) shift; ssh_rig "$@" ;;
+  shot)
+    qmp screendump "{\"filename\":\"$RIG/shot.ppm\",\"format\":\"ppm\"}" >/dev/null
+    sleep 0.5; ffmpeg -loglevel error -y -i "$RIG/shot.ppm" "${2:?"usage: rig shot <file.png>"}" ;;
+  type)
+    # Only to start from nothing: with SSH up, run commands there. QEMU's `sendkey` takes a key's name, with its modifiers.
+    python3 - "$2" "$RIG/qmp.sock" <<'PY'
+import json, socket, sys
+text, path = sys.argv[1].replace("\\n", "\n"), sys.argv[2]
+shifted = dict(zip('~!@#$%^&*()_+{}|:"<>?', '`1234567890-=[]\\;\',./'))
+named = {' ': 'spc', '\n': 'ret', '\t': 'tab', '-': 'minus', '=': 'equal', '[': 'bracket_left', ']': 'bracket_right', '\\': 'backslash',
+         ';': 'semicolon', "'": 'apostrophe', ',': 'comma', '.': 'dot', '/': 'slash', '`': 'grave_accent'}
+sock = socket.socket(socket.AF_UNIX); sock.connect(path); f = sock.makefile('rw')
+f.readline(); f.write('{"execute":"qmp_capabilities"}\n'); f.flush(); f.readline()
+for c in text:
+    shift = c.isupper() or c in shifted
+    base = shifted.get(c, c.lower())
+    key = named.get(base, base)
+    f.write(json.dumps({"execute": "human-monitor-command", "arguments": {"command-line": "sendkey " + ("shift-" if shift else "") + key}}) + "\n"); f.flush(); f.readline()
+PY
+    ;;
+  key)
+    python3 - "$2" "$RIG/qmp.sock" <<'PY'
+import json, socket, sys
+sock = socket.socket(socket.AF_UNIX); sock.connect(sys.argv[2]); f = sock.makefile('rw')
+f.readline(); f.write('{"execute":"qmp_capabilities"}\n'); f.flush(); f.readline()
+f.write(json.dumps({"execute": "human-monitor-command", "arguments": {"command-line": "sendkey " + sys.argv[1]}}) + "\n"); f.flush(); f.readline()
+PY
+    ;;
+  click)
+    python3 - "$2" "$3" "$RIG/qmp.sock" <<'PY'
+import json, socket, sys
+x, y = int(int(sys.argv[1]) / 1280 * 32767), int(int(sys.argv[2]) / 800 * 32767)
+sock = socket.socket(socket.AF_UNIX); sock.connect(sys.argv[3]); f = sock.makefile('rw')
+def send(command, **arguments):
+    f.write(json.dumps({"execute": command, "arguments": arguments}) + "\n"); f.flush(); f.readline()
+f.readline(); send("qmp_capabilities")
+move = [{"type": "abs", "data": {"axis": "x", "value": x}}, {"type": "abs", "data": {"axis": "y", "value": y}}]
+send("input-send-event", events=move)
+for down in (True, False):
+    send("input-send-event", events=[{"type": "btn", "data": {"button": "left", "down": down}}])
+PY
+    ;;
+  qmp) shift; qmp "$@" ;;
+  *) sed -n '2,15p' "$0"; exit 1 ;;
+esac

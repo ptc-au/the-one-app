@@ -1,0 +1,79 @@
+#!/bin/bash
+# The cases of how a call's microphone follows Windows' audio devices, each checked end to end: it sets Windows' devices
+# in the rig's VM, has alice's One App there (Virtual Office, in the Meeting Room) join, changes a device partway
+# through, and says which tone bob, listening in the room, heard, and when, from 0 at the change.
+#
+#     cases [a b c d e]      (all, by default)
+#
+#   a  Default Device and Default Communication Device are the built-in mic (440 Hz)
+#   b  the built-in mic is the Default Device; the headset (880 Hz) is only the Default Communication Device
+#   e  the reverse of b: the headset is only the Default Device, the built-in the Default Communication Device
+#   c  as a, then the headset becomes the default for both roles in the middle of the call
+#   d  the headset is the default for both roles and the call's mic; it's unplugged in the middle of the call and plugged
+#      in again 8 s later
+#
+# Needs the rig running with the One App open in Virtual Office as alice (`SKILL.md`), and ONE: the local network's `one`.
+# What it clicks is today's menu, as `rig shot` shows it: Default, the built-in, the headset (`pick`). Prints one line per
+# case: the tones, as `440 Hz -6.0..2.1 s`, in seconds from the change (0), or `silent`.
+set -euo pipefail
+RIG=${RIG:-$HOME/vm-windows-audio-rig}
+here=$(cd "$(dirname "$0")" && pwd)
+export ONE=${ONE:?"ONE=<the local network's one, e.g. target/debug/one>"}
+export PULSE_SERVER=unix:$RIG/pulse/sock ONE_HOME=$RIG/net/client
+rig() { "$here/rig" "$@"; }
+as() { local user=$1; shift; ONE_AS=$user "$ONE" "$@"; }
+vm() { rig ssh '$env:ONE_HOME="C:\rig\home"; & C:\rig\one.exe '"$*"; }
+# The two microphones, by the endpoint ids they have in the rig's VM (they're the same at every start; `Get-AudioDevice -List`
+# lists them, and doesn't list one that's unplugged): the built-in is the first HD Audio controller (440 Hz), the headset
+# the second (880 Hz).
+BUILTIN=${BUILTIN:-"{0.0.1.00000000}.{28399116-eed8-40a5-8823-80f3d5199796}"} HEADSET=${HEADSET:-"{0.0.1.00000000}.{f64b4a5d-7f2e-4047-aaff-750997f11f05}"}
+devices='$builtin = @{ ID = "'"$BUILTIN"'" }; $headset = @{ ID = "'"$HEADSET"'" }; function svv($verb, $id) { schtasks /create /tn svv /tr "C:\rig\SoundVolumeView.exe /$verb $id" /sc once /st 00:00 /it /f /rl highest 2>&1 | Out-Null; schtasks /run /tn svv | Out-Null; Start-Sleep 3 }; function plug($d) { svv Enable $d.ID }; function unplug($d) { svv Disable $d.ID };'
+win() { rig ssh "$devices $*; exit 0"; }
+office() { as "$1" virtual-office building | jq -r --arg who "users/$1" '.rooms[] | select(.owner_user == $who) | .id'; }
+# A pick in the call's mic menu: the chevron by the mic, then the line (screen pixels of the window as it opens).
+pick() { rig click 950 730; sleep 1; rig click "$1" "$2"; sleep 1; }
+PICK_DEFAULT=(808 452)
+
+for tone in 440 880; do
+  [ -f "$RIG/tone$tone.wav" ] || sox -n -r 48000 -c 1 -b 16 "$RIG/tone$tone.wav" synth 2 sine "$tone" vol 0.5
+done
+players=()
+(while true; do paplay -d mic1 "$RIG/tone440.wav"; done) >/dev/null 2>&1 & players+=($!)
+(while true; do paplay -d mic2 "$RIG/tone880.wav"; done) >/dev/null 2>&1 & players+=($!)
+trap 'kill "${players[@]}" 2>/dev/null || true' EXIT
+
+run() {
+  local name=$1
+  # Everyone out of the room, then Windows set as the case says, then alice in.
+  as bob virtual-office enter --room_id "$(office bob)" >/dev/null
+  case $name in
+    *) pick "${PICK_DEFAULT[@]}" ;;
+  esac
+  vm virtual-office enter --room_id "$(office alice)" >/dev/null
+  case $name in
+    b) win 'plug $builtin; plug $headset; Set-AudioDevice -ID $builtin.ID -DefaultOnly | Out-Null; Set-AudioDevice -ID $headset.ID -CommunicationOnly | Out-Null' ;;
+    d) win 'plug $builtin; plug $headset; Set-AudioDevice -ID $headset.ID | Out-Null' ;;
+    e) win 'plug $builtin; plug $headset; Set-AudioDevice -ID $headset.ID -DefaultOnly | Out-Null; Set-AudioDevice -ID $builtin.ID -CommunicationOnly | Out-Null' ;;
+    *) win 'plug $builtin; plug $headset; Set-AudioDevice -ID $builtin.ID | Out-Null' ;;
+  esac
+  vm virtual-office enter --room_id 1 >/dev/null
+  # bob joins once alice has had time to connect, and the change is 6 s after he has: by then he's hearing her.
+  coproc LISTEN { HOST=alice bun "$here/listen.ts" "$RIG/net" bob 1 32; }
+  local line tones
+  read -r line <&"${LISTEN[0]}"
+  sleep 6
+  change=$(date +%s.%N)
+  case $name in
+    c) win 'Set-AudioDevice -ID $headset.ID | Out-Null' ;;
+    d) win 'unplug $headset'; sleep 8; win 'plug $headset' ;;
+  esac
+  read -r tones <&"${LISTEN[0]}"
+  wait "$LISTEN_PID"
+  printf '%s  ' "$name"
+  jq -r --argjson change "$change" '.tones | map("\(.freq) Hz \((.from - $change) * 10 | round / 10)..\((.to - $change) * 10 | round / 10) s") | if . == [] then "silent" else join(", ") end' <<<"$tones"
+}
+[ $# -gt 0 ] || set -- a b c d e
+for name in "$@"; do run "$name"; done
+# Put Windows and the menu back.
+win 'plug $builtin; plug $headset; Set-AudioDevice -ID $builtin.ID | Out-Null'
+pick "${PICK_DEFAULT[@]}"
