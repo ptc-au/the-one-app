@@ -61,8 +61,6 @@ scenarios = [
     requests: %{claim: set.("lease", 150), schedule: set.("tick", 40), fired: reconcile},
     crashes: 1,
     loses: 1,
-    # Every order, with a stop and a lost call, is about five minutes; two switches, a minute and a half.
-    switches: 1,
     always: stranded
   },
   %{
@@ -80,8 +78,6 @@ scenarios = [
     requests: %{one: reconcile, other: reconcile, set: set.("tick", 30)},
     crashes: 1,
     loses: 1,
-    # Every order, with a stop and a lost call, is about an hour; two switches, seven minutes.
-    switches: 1,
     always: stranded
   },
   %{

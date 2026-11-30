@@ -83,8 +83,6 @@ Explore.main([
     name: "a backup is made while alice's deleted note is purged, then restored",
     world: world,
     requests: requests,
-    # Every order is millions: a backup reading the item before its erase and after needs two switches.
-    switches: 3,
     always: fn run ->
       restored = with {:ok, %{}} <- run.results.backup, do: Backups.Run.restore(backups, disk, nil, "users/alice/")
 

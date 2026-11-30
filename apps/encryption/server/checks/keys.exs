@@ -128,7 +128,6 @@ Explore.main([
     crashes: 1,
     loses: 1,
     # Every order, with a stop and a lost call, is more than an hour's.
-    switches: 1,
     always: fn run ->
       cond do
         raised.(run) -> raised.(run)

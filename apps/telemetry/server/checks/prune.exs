@@ -156,8 +156,8 @@ Explore.main([
     requests: %{a: prune, b: prune},
     crashes: 1,
     loses: 1,
-    # With a stop and a lost call, two prunes of some 15 steps each switching once is about 17600 orders, two
-    # minutes; every interleaving is more than twenty.
+    # With a stop and a lost call, every order of two prunes of some 15 steps each is more than 25 minutes on four
+    # cores; switching once, half a minute.
     switches: 1,
     always: once.(1)
   },
@@ -167,17 +167,14 @@ Explore.main([
     requests: %{prune: prune, late: late},
     crashes: 1,
     loses: 1,
-    # Switching once is 23786 orders, about four minutes.
-    switches: 1,
     always: once.(3)
   },
   %{
-    name: "two prunes at once, in every interleaving, as an export lands late and Alerts reads it",
+    name: "two prunes at once, as an export lands late and Alerts reads it",
     world: world.([{1, 20}, {2, 40}]),
     requests: %{a: prune, b: prune, late: late},
     crashes: 1,
-    # Every interleaving of the three, with a stop, is more than ten minutes on four cores; switching once with a lost
-    # call too is 786862 orders, all ok, in half an hour on four.
+    # Every order of the three, with a stop, is more than 40 minutes on four cores; switching once, a minute.
     switches: 1,
     always: once.(3)
   }

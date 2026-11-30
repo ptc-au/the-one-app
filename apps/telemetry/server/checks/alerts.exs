@@ -114,12 +114,26 @@ end
 
 Explore.main([
   %{
-    # Its first look reads what's kept from rollups, an export not rolled up yet too, in one transaction. Run as a
-    # request, its 15 days' listings at once are more than 25 minutes on four cores, switching once.
+    # Its first look reads what's kept from rollups, an export not rolled up yet too, in one transaction, its 15 days'
+    # listings at once. With a server stopping too, each set of listings that ran before the stop is an interleaving
+    # of its own: more than 30 minutes on four cores, so the first look is in the world here, and a request below.
     name: "Telemetry's next look after its first, as an export is kept",
     world: world.(fn -> keep.(1, 60_000) && Telemetry.Alerts.evaluate(call) end),
     requests: %{alerts: fn _world -> Telemetry.Alerts.evaluate(call) end, server: fn _world -> keep.(2, 0) end},
     crashes: 1,
+    loses: 1,
+    always: once.(1, [{"-t2-", 2}])
+  },
+  %{
+    name: "Telemetry's first look and its next, as an export is kept and the bucket loses a call",
+    world: world.(fn -> keep.(1, 60_000) end),
+    requests: %{
+      alerts: fn _world ->
+        Telemetry.Alerts.evaluate(call)
+        Telemetry.Alerts.evaluate(call)
+      end,
+      server: fn _world -> keep.(2, 0) end
+    },
     loses: 1,
     always: once.(1, [{"-t2-", 2}])
   },
