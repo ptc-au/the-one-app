@@ -221,11 +221,13 @@ function MoveRepo() {
   }
   return (
     <Sheet heading={`Move ${short(moving())}`} open={!!moving()} onClose={() => setMoving()}>
-      <Loading>
+      <Errored heading="Can't show where it can move">
         <Field label="Move to" hint="Its history, who else reads it and its old address go with it. Whoever it's moved to accepts it first, unless you own the network.">
-          <Select.Root items={choices.options} value={to()} onValueChange={setPicked} />
+          <Loading fallback={<Spinner delay />}>
+            <Select.Root items={choices.options} value={to()} onValueChange={setPicked} />
+          </Loading>
         </Field>
-      </Loading>
+      </Errored>
       <Button onPress={send}>Move</Button>
     </Sheet>
   )

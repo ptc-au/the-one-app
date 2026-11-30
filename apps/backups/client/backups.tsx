@@ -323,18 +323,22 @@ function Restore(props: { destination: Destination; from?: string; blobs?: strin
       <Field label="What">
         <RadioGroup value={what()} onValueChange={setWhat} options={[{ value: "whose", label: "Someone's Data" }, { value: "app", label: "One App's Data" }, { value: "file", label: "One File" }]} />
       </Field>
-      <Loading fallback={<Spinner delay />}>
+      <Errored heading="Can't show what can be restored">
         <Show when={what() !== "file"}>
           <Field label="Owner">
-            <Select.Root items={choices().owners} value={whose() ?? choices().owners[0]?.value} onValueChange={setWhose} />
+            <Loading fallback={<Spinner delay />}>
+              <Select.Root items={choices().owners} value={whose() ?? choices().owners[0]?.value} onValueChange={setWhose} />
+            </Loading>
           </Field>
         </Show>
         <Show when={what() === "app"}>
           <Field label="App">
-            <Select.Root items={choices().apps} value={app() ?? choices().apps[0]?.value} onValueChange={setApp} />
+            <Loading fallback={<Spinner delay />}>
+              <Select.Root items={choices().apps} value={app() ?? choices().apps[0]?.value} onValueChange={setApp} />
+            </Loading>
           </Field>
         </Show>
-      </Loading>
+      </Errored>
       <Show when={what() === "file"}>
         <Field label="File" hint="Its whole name in the network, as users/alice/made/notes/7/photo.jpg." error={missing() && !file().trim() ? "Fill in this field." : undefined}>
           <Input autoCapitalize="none" autoCorrect={false} spellCheck={false} value={file()} onChangeText={setFile} onSubmitEditing={restore} required />
