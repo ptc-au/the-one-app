@@ -23,7 +23,9 @@ defmodule OneCore.Call do
 
   A call is passed between servers at most twice, so none goes round. A server that can't run it has one that can
   run it instead (`forward/2`): `forwarded` is then `:to`. That one may still hand it to the one server that holds
-  what it needs (`forward_to/2`): `forwarded` is then `true`, and it goes no further.
+  what it needs (`forward_to/2`): `forwarded` is then `true`, and it goes no further. Only the process the call runs
+  in, `pid`, passes it on, as only it ends with that server's answer: a process the app started for the call, as one
+  that goes on after the call answered, has nobody to end, and it runs here.
   """
   alias OneCore.{Artifact, Bucket, Hooks, Apps, Server, Servers, Tasks, User, Writes}
   alias OneCore.Call.State
@@ -33,7 +35,10 @@ defmodule OneCore.Call do
   # agent.
   @no_access "You don't have access to this."
 
-  @enforce_keys [:own, :installed, :folder, :server, :subject, :actor, :app, :app_artifact, :request, :loaded, :forwarded]
+  # What a process other than the call's own is told where it would have another server run the call (`pid`).
+  @not_own "Another server runs this, and only the call's own process can have it run there: not one the app started for it."
+
+  @enforce_keys [:own, :installed, :folder, :server, :subject, :actor, :app, :app_artifact, :request, :loaded, :forwarded, :pid]
   defstruct [
     :own,
     :installed,
@@ -47,6 +52,7 @@ defmodule OneCore.Call do
     :request,
     :loaded,
     :forwarded,
+    :pid,
     :state
   ]
 
@@ -416,6 +422,8 @@ defmodule OneCore.Call do
   With servers' keys in `owner`'s place, it's one of those that runs it, for an app that knows which can: the
   ones that hold a key, say. `:no_response` then means none of them ran it.
   """
+  def forward(%__MODULE__{pid: pid}, _servers) when pid != self(), do: raise(@not_own)
+
   def forward(%__MODULE__{forwarded: false} = call, servers) when is_list(servers),
     do: ask_each(call.request, {call.actor, call.subject}, servers -- [Server.key()], "to")
 
@@ -427,6 +435,8 @@ defmodule OneCore.Call do
   (`OneCore.Apps.runs?/3`). It ends here with that server's answer, or raises saying whose servers run it and that
   none is on.
   """
+  def run_elsewhere(%__MODULE__{pid: pid}, _servers) when pid != self(), do: raise(@not_own)
+
   def run_elsewhere(%__MODULE__{} = call, servers),
     do: run_elsewhere(call.request, {call.actor, call.subject}, call.forwarded, {call.installed, servers}, call.app)
 
@@ -477,7 +487,8 @@ defmodule OneCore.Call do
 
   If it didn't run there, `:no_response` means that server couldn't be reached just now, or went away after it was
   asked something that's safe to ask again; and `:forwarding_loop` that it answered, saying it would pass it on in
-  turn. A server that stops answering after it was asked anything else raises, since it may have run.
+  turn, or that it can't be asked from here, a process other than the call's own (`pid`), so it's never asked. A
+  server that stops answering after it was asked anything else raises, since it may have run.
 
   With `within`, in milliseconds, a server that hasn't answered within that long what's safe to ask again is taken
   as gone too: one that's there but stuck keeps the call open however long, saying it's still running it. What
@@ -492,6 +503,7 @@ defmodule OneCore.Call do
   means none did.
   """
   def forward_to(call, server, within \\ :infinity, gone \\ nil)
+  def forward_to(%__MODULE__{pid: pid}, _server, _within, _gone) when pid != self(), do: :forwarding_loop
   def forward_to(%__MODULE__{forwarded: true}, _server, _within, _gone), do: throw({__MODULE__, :forwarding_loop})
 
   def forward_to(%__MODULE__{request: ask, subject: subject, actor: actor}, servers, :infinity, _gone) when is_list(servers),

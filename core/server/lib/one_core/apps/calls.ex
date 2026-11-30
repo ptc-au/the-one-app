@@ -616,7 +616,8 @@ defmodule OneCore.Apps.Calls do
       request: ask,
       loaded:
         for({other, version} <- versions, other != name, into: %{}, do: {other, {version.artifact, version.app}}),
-      forwarded: forwarded
+      forwarded: forwarded,
+      pid: self()
     }
   end
 

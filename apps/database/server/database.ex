@@ -132,7 +132,8 @@ defmodule Database do
       again = if server && not passed && System.monotonic_time(:millisecond) - began < @waited, do: Call.forward_to(call, server, @reach)
       waited = System.monotonic_time(:millisecond) - began
       whose = OneCore.User.owner(OneCore.Artifact.name(call.own))
-      # One that answered it would pass the call on in turn is there, and can't run it: the others aren't asked.
+      # One that answered it would pass the call on in turn is there, and can't run it: the others aren't asked. Nor
+      # are they from a process the app started for its call, which passes nothing on (`Call.forward_to/4`).
       cannot_run = :forwarding_loop in [first, again]
       relayed = relay && Task.await(relay, :infinity)
       others = if relay && not cannot_run && relayed != false, do: OneCore.Apps.servers(whose) -- [server, OneCore.Server.key()], else: []

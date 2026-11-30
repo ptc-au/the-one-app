@@ -212,7 +212,8 @@ defmodule OneCore.Sandbox do
       app_artifact: version.artifact,
       request: nil,
       loaded: %{},
-      forwarded: false
+      forwarded: false,
+      pid: self()
     }
 
     call(versions, name, {:debug, request}, call)
