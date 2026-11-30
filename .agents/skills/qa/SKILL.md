@@ -46,7 +46,7 @@ run its checks, and add a scenario for what your change makes possible. Sign-in'
 `bun apps/sign-in/edge/checks/replay.ts 24` reads a day of the sign-in edge's requests, calls from other Workers and
 cron jobs from Telemetry (each says its statements, `one.statements`) and says which requests, and which two that ran at once on a table, the checks never ran
 alike: add a scenario for each that matters. The client's poll for its code's
-answer (`core/client/src/auth.rs`'s `heard`): `nice -n 10 cargo test -p client --test poll -j 4`, with Stateright.
+answer (`core/client/src/poll.rs`): `nice -n 10 cargo test -p client --test poll -j 4`, with Stateright.
 Encryption's slots for a person's key and which servers open what's encrypted: `elixir
 apps/encryption/server/checks/keys.exs`, about 5 s, which loads only the files it runs, over the Elixir explorer's
 bucket (`tooling/explore/explore.ex`); where a step calls another part (another app), that part comes in as a
@@ -55,15 +55,24 @@ sent again after it may have landed: `elixir core/server/checks/bucket.exs`, abo
 wait between tries. A database's lease and log (`apps/database/server/database/lease/rules.ex`, `log.ex`):
 `elixir apps/database/server/checks/lease.exs`, about a minute and a half: two servers writing the log's next entry
 in every order, then a caller asking the server that lost the lease after the other wrote, with what it has seen
-(`_meta.session`) and without, which must break, or the check couldn't tell; and that `Rules` reads no clock. A step
+(`_meta.session`) and without, which must break, or the check couldn't tell. A step
 that sleeps (`Bucket`'s backoff) is waited out for real, so a scenario with `loses` takes longer. Permissions'
 transfer, cut short and asked again: `elixir apps/permissions/server/checks/transfer.exs`, a few seconds, over the
 explorer's bucket and its SQLite stand-in for an app's database (`Explore.Database`). A backup made while
 Recently Deleted purges, then restored: `elixir apps/backups/server/checks/restore.exs`, about 4 minutes, with at
 most 3 switches between its two requests (`switches`). Two servers making one scheduled call at once, as one that
 took a database's lease does: `elixir apps/sign-in/server/checks/notify.exs`. A scenario is requests that run at
-once, what the world may do (`crashes`, `loses`, a `clock` request), and a rule that must hold after every order
-(`tooling/explore/explore.ts` says how). The world keeps only the promises in its `checks/promises.ts` or `promises.exs`: one you add needs
+once, what the world may do (`crashes`, a server stopping between any two steps; `loses`, an ask of another service,
+a bucket write or a D1 statement, lost, its answer lost, held up past its caller's timeout and done later, or done
+twice; a `clock` request), and a rule that must hold after every order (`tooling/explore/explore.ts` says how).
+
+A module that holds an area's decisions as step functions says it's pure: `@moduledoc pure: true` in Elixir, a
+`// @pure` line atop the file in TypeScript and Rust. It does no I/O itself (no other process, shared state, file,
+socket, clock or randomness): it returns what to do, and is handed what came back. Its area's checks refuse one that
+reaches the world. An Elixir check loads what it runs with `Explore.require/2`, which reads each pure module's calls
+from its BEAM imports table, as Erlang's `xref` does (apps aren't built by Mix, so `mix xref` doesn't see them);
+`explore.ts` reads the imports and globals of each pure file in the area of the checks it runs; a Rust crate's checks
+run `tooling/explore/pure.rs` over its `src/` (the `pure` test). The world keeps only the promises in its `checks/promises.ts` or `promises.exs`: one you add needs
 the link to the doc that makes it.
 
 ## Screens
