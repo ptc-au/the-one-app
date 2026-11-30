@@ -90,23 +90,23 @@ export default {
       <Spinner />
     </View>
   ),
-  // A tag that names a kind of thing, in an accent's tint, in a row's heading as the old Claims' receipts have them: on a
+  // A tag that names a kind of thing, small words in a thin outline, in a row's heading as Claims' receipts have them: on a
   // row, the open row's grey and a card, each tone's words at 4.5:1.
-  "Buttons/Coloured tags": { size: [800, 600], touch: false, titleRow: true, render: () => (
+  "Buttons/Tags": { size: [800, 600], touch: false, titleRow: true, render: () => (
     <View style={look.tags}>
       <View style={look.row}>
-        <Badge tone="blue">MFB/MMR</Badge>
-        <Badge tone="green">Strategy</Badge>
+        <Badge tone="neutral">MFB/MMR</Badge>
+        <Badge tone="purple">Strategy</Badge>
         <Badge tone="orange">Review</Badge>
       </View>
       <List>
-        <Row heading="Bunnings" badge={<Badge tone="blue">MFB/MMR</Badge>} text="Wed, 14 Oct" end={<Text>$42.50</Text>} />
-        <Row heading="Qantas" badge={<><Badge tone="blue">MFB/MMR</Badge><Badge tone="green">Strategy</Badge></>} text="Sat, 10 Oct" end={<Text>$211.00</Text>} />
-        <Row heading="Coles" badge={<><Badge tone="blue">MFB/MMR</Badge><Badge tone="green">Strategy</Badge><Badge tone="orange">Review</Badge></>} text="Open" current onPress={() => {}} />
+        <Row heading="Bunnings" badge={<Badge tone="neutral">MFB/MMR</Badge>} text="Wed, 14 Oct" end={<Text>$42.50</Text>} />
+        <Row heading="Qantas" badge={<><Badge tone="neutral">MFB/MMR</Badge><Badge tone="purple">Strategy</Badge></>} text="Sat, 10 Oct" end={<Text>$211.00</Text>} />
+        <Row heading="Coles" badge={<><Badge tone="neutral">MFB/MMR</Badge><Badge tone="purple">Strategy</Badge><Badge tone="orange">Review</Badge></>} text="Open" current onPress={() => {}} />
       </List>
       <ListStyle value="insetGrouped">
         <List>
-          <Row heading="On a card" badge={<><Badge tone="blue">MFB/MMR</Badge><Badge tone="green">Strategy</Badge><Badge tone="orange">Review</Badge></>} />
+          <Row heading="On a card" badge={<><Badge tone="neutral">MFB/MMR</Badge><Badge tone="purple">Strategy</Badge><Badge tone="orange">Review</Badge></>} />
         </List>
       </ListStyle>
     </View>

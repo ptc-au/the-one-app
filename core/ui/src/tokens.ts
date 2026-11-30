@@ -81,8 +81,8 @@ const red = { 510: "oklch(0.51 0.204 25.56)", 745: "oklch(0.745 0.191 23.4)" } a
 const orange = { 460: "oklch(0.46 0.13 57.12)", 600: "oklch(0.60 0.164 57.12)", 782: "oklch(0.782 0.171 67.22)", 820: "#ffb340" } as const
 const yellow = { 865: "#ffcc00", 885: "#ffd60a" } as const
 const green = { 440: "oklch(0.44 0.13 149)", 600: "oklch(0.6 0.17 149)", 756: "#30d158" } as const
-const blue = { 450: "oklch(0.45 0.199 261.84)", 510: "oklch(0.51 0.199 261.84)", 714: "oklch(0.714 0.139 249.06)" } as const
-const purple = { 615: "#af52de", 656: "#bf5af2" } as const
+const blue = { 510: "oklch(0.51 0.199 261.84)", 714: "oklch(0.714 0.139 249.06)" } as const
+const purple = { 470: "oklch(0.47 0.2 310)", 780: "oklch(0.78 0.14 310)", 615: "#af52de", 656: "#bf5af2" } as const
 const pink = { 650: "#ff2d55", 658: "#ff375f" } as const
 /** One of the palette's OKLCH colours at a part of its opacity. */
 const opacity = (colour: `oklch(${string})`, percent: number) => colour.replace(/\)$/, ` / ${percent}%)`)
@@ -274,12 +274,12 @@ const roles = {
   choiceHover: colour(opacity(black, 3), opacity(white, 5)),
   /** A page dot not shown: at 3:1 against the page, as a control's mark must be. */
   pageDot: colour(opacity(black, 50), opacity(white, 50)),
-  /** Words that warn, that say it worked, and that name a kind of thing in blue (a tag's): orange's, green's and blue's,
-   * deep enough in light to read at WCAG AA's 4.5:1 on their own tint over a page's grey, a card and the open row's
-   * grey on a Mac (4.8:1 or more), which the accents' aren't (blue's 3.9:1 there, 26 Nov). */
+  /** Words that warn, that say it worked, and that name a kind of thing in purple (a tag's): orange's, green's and
+   * purple's, deep enough in light to read at WCAG AA's 4.5:1 on a page's grey, a card and the open row's grey on a
+   * Mac, which the accents' aren't. */
   warningLabel: colour(orange[460], orange[820]),
   successLabel: colour(green[440], green[756]),
-  infoLabel: colour(blue[450], blue[714]),
+  purpleLabel: colour(purple[470], purple[780]),
   ...accents,
   redTint: alpha(accents.red, 12),
   orangeTint: alpha(accents.orange, 12),

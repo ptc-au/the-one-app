@@ -240,10 +240,12 @@ const look = styles({
   badgeSecondary: { backgroundColor: tokens.colour.quinaryLabel, color: tokens.colour.label },
   badgeDestructive: { backgroundColor: tokens.colour.red, color: tokens.colour.onAccent },
   badgeOutline: { backgroundColor: tokens.colour.field, color: tokens.colour.label, boxShadow: tokens.shadow.edge },
-  // A tag that names a kind of thing: the accent's own tint behind words in its deeper shade, as Apple's tags are.
-  toneBlue: { backgroundColor: tokens.colour.blueTint, color: tokens.colour.infoLabel },
-  toneGreen: { backgroundColor: tokens.colour.greenTint, color: tokens.colour.successLabel },
-  toneOrange: { backgroundColor: tokens.colour.orangeTint, color: tokens.colour.warningLabel },
+  // A tag that names a kind of thing, quiet beside the words it's after: small words in a thin outline, grey, or in an
+  // accent's deeper shade with the accent's own outline.
+  tag: { backgroundColor: "transparent", borderRadius: tokens.radius.small, borderWidth: tokens.length.hairline, fontWeight: tokens.weight.regular },
+  toneNeutral: { borderColor: tokens.colour.tertiaryLabel, color: tokens.colour.secondaryLabel },
+  tonePurple: { borderColor: tokens.colour.purple, color: tokens.colour.purpleLabel },
+  toneOrange: { borderColor: tokens.colour.orange, color: tokens.colour.warningLabel },
 })
 
 /// `<Icon name="plus" />`: one of the UI library's icons, by Phosphor's name for it, an icon's size (`large`: a symbol's,
@@ -369,21 +371,21 @@ export function Button(props: ButtonProps) {
 /** A `Badge`'s props. */
 export interface BadgeProps {
   variant?: "default" | "secondary" | "destructive" | "outline"
-  tone?: "blue" | "green" | "orange"
+  tone?: "neutral" | "purple" | "orange"
   "aria-label"?: string
   children?: JSX.Element
 }
 
 const badges = { default: undefined, secondary: look.badgeSecondary, destructive: look.badgeDestructive, outline: look.badgeOutline }
-const tones = { blue: look.toneBlue, green: look.toneGreen, orange: look.toneOrange }
+const tones = { neutral: look.toneNeutral, purple: look.tonePurple, orange: look.toneOrange }
 
 /// `<Badge variant="destructive" aria-label="3 waiting">3</Badge>`: a short count or word beside what it's about, as
 /// shadcn's Badge. `destructive` is the red count of what waits for someone, as on an iPhone's icons; `default`,
-/// `secondary` and `outline` are for a word that only says what something is. `tone="blue"` (or `green`, `orange`) is a tag that names a kind of thing, a receipt's `<Badge tone="green">Strategy</Badge>` beside its title,
-/// in the accent's tint, and takes the place of `variant`.
+/// `secondary` and `outline` are for a word that only says what something is. `tone="neutral"` (or `purple`, `orange`) is a tag that names a kind of thing, a receipt's `<Badge tone="purple">Strategy</Badge>` beside its title,
+/// small words in a thin outline, and takes the place of `variant`.
 export function Badge(props: BadgeProps) {
   return (
-    <View aria-label={props["aria-label"]} style={[look.badge, props.tone ? tones[props.tone] : badges[props.variant ?? "default"]]}>
+    <View aria-label={props["aria-label"]} style={[look.badge, props.tone ? [look.tag, tones[props.tone]] : badges[props.variant ?? "default"]]}>
       <Text>{props.children}</Text>
     </View>
   )
