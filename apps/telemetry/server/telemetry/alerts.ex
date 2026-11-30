@@ -190,10 +190,13 @@ defmodule Telemetry.Alerts do
   Claims for a new fold, named `at` (`Telemetry.Store.prune/1`), or after the last fold where that's no later, those of
   an hour's `exports` it has read, or all of them where the hour is `late`, past what it reads, that no fold has claimed
   (`Telemetry.Blobs.claim/5`): each fold's exports by the fold, any that stopped partway among them, each with every
-  export it claimed.
+  export it claimed. A claim stays as long as the hour's blobs are kept, so an export that lands again after its fold let
+  it go (the bucket writes a blob only where there's none, and its first write may be held up past a retry that landed)
+  is its fold's again, and is let go, not folded twice. Claims older than what's kept are forgotten.
   """
   def claim(call, exports, at, late) do
     transaction(call, fn db ->
+      query(db, "delete from folds where fold < ?", [(System.os_time(:millisecond) - Store.days() * @day) * 1_000_000])
       fold = max(at, Enum.max([0 | for(%{"last" => last} <- query(db, "select last from fold", []), do: last + 1)]))
       query(db, "insert or replace into fold (id, last) values (1, ?)", [fold])
       names = JSON.encode!(exports)
@@ -204,14 +207,6 @@ defmodule Telemetry.Alerts do
       {taken, folds} = Telemetry.Blobs.claim(exports, read, claimed, fold, late)
       for name <- taken, do: query(db, "insert into folds (name, fold) values (?, ?)", [name, fold])
       folds
-    end)
-  end
-
-  @doc "Forgets the claims on `exports`, which their fold has let go, and any claim older than what's kept."
-  def folded(call, exports) do
-    transaction(call, fn db ->
-      query(db, "delete from folds where name in (select value from json_each(?))", [JSON.encode!(exports)])
-      query(db, "delete from folds where fold < ?", [(System.os_time(:millisecond) - Store.days() * @day) * 1_000_000])
     end)
   end
 

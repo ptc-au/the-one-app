@@ -164,9 +164,8 @@ Explore.main([
     requests: %{prune: prune, late: late},
     crashes: 1,
     loses: 1,
-    # Switching once (23786 orders, about four minutes), the late export's first write, held up past its timeout and
-    # sent again, lands after the prune folded it and let it go, and is folded again: a read over hours counts it twice.
-    switches: 0,
+    # Switching once is 23786 orders, about four minutes.
+    switches: 1,
     always: once.(3)
   },
   %{

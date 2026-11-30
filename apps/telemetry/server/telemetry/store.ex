@@ -338,7 +338,6 @@ defmodule Telemetry.Store do
     end
 
     remove(call.own, exports)
-    Alerts.folded(call, exports)
   end
 
   # A day's hours, once the day is older than a couple of days, put into one rollup, an hour a data point. Whether it was.
