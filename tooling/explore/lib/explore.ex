@@ -278,106 +278,55 @@ defmodule Explore do
     %{run | trace: Enum.reverse(run.trace), choices: Enum.reverse(run.choices), results: results} |> Map.put(:world, world)
   end
 
-  # While a request runs, the explorer waits for what it sends, or a millisecond, rather than look again and again,
-  # which took the request's scheduler from it.
-  defp loop(run, wait \\ 0, still \\ false) do
+  # While a request runs, the explorer waits for what it sends; with nothing sent, it looks whether everything is
+  # blocked (`quiet?/0`), letting others run between looks (`:erlang.yield/0`), and after a hundred looks waits a
+  # millisecond for each, rather than take a core from what runs. Then it receives once more: a message sent before its
+  # sender blocked is in its mailbox by then.
+  defp loop(run, wait \\ 0, looks \\ 0) do
     receive do
       {:waiting, pid, step} -> loop(%{run | waiting: [{pid, step} | run.waiting]})
       {:done, who, result} -> loop(%{run | results: Map.put(run.results, who, result)})
-      {:DOWN, _ref, :process, pid, reason} -> loop(%{run | ended: Map.put(run.ended, pid, reason)} |> owed(pid))
+      {:DOWN, _ref, :process, pid, reason} -> loop(%{run | ended: Map.put(run.ended, pid, reason)})
     after
       wait ->
-        # Processes run on other schedulers, so one looked at as blocked may be sent a message by one looked at after
-        # it, which then blocks too: the explorer looks again, and goes on only if no process ran in between, by
-        # the work each has done (its reductions). Then it receives once more: a message sent before its sender
-        # blocked reaches its mailbox only as it receives (`Process.info/2` doesn't see one that hasn't).
-        looked = if !still, do: looked(run)
-
         cond do
-          still -> next_step(run)
-          looked == nil -> loop(run, 1)
-          looked(run) != looked -> loop(run)
-          true -> loop(run, 0, true)
+          looks == :quiet -> next_step(run)
+          quiet?() and blocked?(run) -> loop(run, 0, :quiet)
+          looks < 100 -> :erlang.yield() && loop(run, 0, looks + 1)
+          true -> loop(run, 1, looks)
         end
     end
   end
 
-  # Whether every other process is blocked, so none moves until the explorer lets one go: the requests and their
-  # tasks are at a step, waiting for their own tasks, or ended, and every other process waits with nothing to do. A
-  # process other than theirs that sleeps moves once its time is up; and a request waiting on another process (the
-  # file server writing a backup's file, the code server loading a module) moves once that answers. Taken as blocked,
-  # either made a run's next steps whichever had come by then, so a replay on a busier machine chose among others.
-  # Each is given with the work it's done (where it's a request's, where it waits), or it's nil where one isn't
-  # blocked. A process that's asked where it waits, or what it holds, runs to answer: so only a request's is asked.
-  #
-  # A task that ended sent what watched it word, which may not be in its mailbox yet, as Erlang orders signals only
-  # between one sender and one receiver (https://www.erlang.org/doc/system/ref_man_processes.html): one that watched it
-  # isn't blocked till it has run since the explorer last saw the task (`owed/2`).
-  defp looked(%{requests: requests, waits: waits}) do
-    Enum.reduce_while(Process.list() -- [self()], %{}, fn pid, looked ->
-      case Process.info(pid, [:status, :message_queue_len, :reductions]) do
-        nil ->
-          {:cont, looked}
+  # Whether every process but the explorer is blocked, so none moves until the explorer lets one go: none is running
+  # or ready to run, on any scheduler, dirty ones too, nor is any port (`total_active_tasks_all`, which counts the
+  # explorer itself), and none ran as the explorer looked, as each scheduler's queue is read in turn, so one that sent
+  # a message and then blocked could be missed both times (`context_switches`). A process that sends another a signal
+  # (a message, a monitor's `DOWN` as a task ends) makes it ready to run as it sends it
+  # (https://www.erlang.org/doc/system/ref_man_processes.html#signals), so one waiting for a task's answer isn't blocked
+  # till it has had it. A process that sleeps for real moves once its time is up, so it isn't blocked.
+  defp quiet? do
+    switches = :erlang.statistics(:context_switches)
 
-        [status: :waiting, message_queue_len: 0, reductions: done] ->
-          cond do
-            Process.get({:owed, pid}) == done -> {:halt, nil}
-            not ours?(pid, requests) -> if :ets.member(__MODULE__, {:asleep, pid}), do: {:halt, nil}, else: {:cont, Map.put(looked, pid, done)}
-            blocked?(at = Process.info(pid, :current_function), waits) -> {:cont, Map.put(looked, pid, watched(pid, requests, at))}
-            true -> {:halt, nil}
-          end
+    :erlang.statistics(:total_active_tasks_all) == 1 and :erlang.statistics(:context_switches) == switches and
+      :ets.match(__MODULE__, {{:asleep, :_}}, 1) == :"$end_of_table"
+  end
 
-        _ ->
-          {:halt, nil}
-      end
+  # Whether each request that's still on, with no step waiting, waits only for its own tasks, which are at their steps:
+  # one waiting for anything else (a timer, a process that won't answer) isn't blocked, as it may move without the
+  # explorer. Only a request's is asked where it waits, as a process asked runs to answer.
+  defp blocked?(run) do
+    at = MapSet.new(run.waiting, &elem(&1, 0))
+
+    Enum.all?(run.requests, fn pid ->
+      pid in at or Map.has_key?(run.ended, pid) or
+        case Process.info(pid, :current_function) do
+          {:current_function, {Explore, function, _}} when function in [:step, :ask] -> true
+          {:current_function, {module, _, _}} -> module in run.waits
+          nil -> true
+        end
     end)
   end
-
-  # A request's own process, or a task it started (`Task` names its callers in `$callers`), which is asked once, and
-  # watched till it ends (`owed/2`).
-  defp ours?(pid, requests) do
-    pid in requests or
-      case Process.get({__MODULE__, pid}) do
-        nil ->
-          callers = with({:dictionary, dictionary} <- Process.info(pid, :dictionary), do: Keyword.get(dictionary, :"$callers", []), else: (_ -> []))
-          ours = Enum.any?(callers, &(&1 in requests))
-          Process.put({__MODULE__, pid}, ours)
-          if ours and pid not in requests, do: Process.monitor(pid)
-          ours
-
-        ours ->
-          ours
-      end
-  end
-
-  # What watches a task of a request, as the explorer saw it: each process that monitors it, or traps exits and is
-  # linked to it, by the work it had done. Each of them is told as the task ends, so runs after.
-  # Gives `at`, where it's blocked.
-  defp watched(pid, requests, at) do
-    with false <- pid in requests,
-         [monitored_by: monitors, links: links] <- Process.info(pid, [:monitored_by, :links]) do
-      trapping = for link <- links, is_pid(link), Process.info(link, :trap_exit) == {:trap_exit, true}, do: link
-
-      watching =
-        for watcher <- Enum.uniq(monitors ++ trapping), is_pid(watcher), watcher != self(), {:reductions, done} <- [Process.info(watcher, :reductions)],
-            do: {watcher, done}
-
-      Process.put({:watching, pid}, watching)
-    end
-
-    at
-  end
-
-  # A task that ended: what watched it is owed word of it till it has run since the explorer last saw the task.
-  defp owed(run, pid) do
-    for {watcher, done} <- Process.delete({:watching, pid}) || [], do: Process.put({:owed, watcher}, done)
-    run
-  end
-
-  # Where a request or its task is blocked till the explorer lets it go: at a step, or waiting for its own tasks.
-  defp blocked?({:current_function, {Explore, function, _}}, _waits) when function in [:step, :ask], do: true
-  defp blocked?({:current_function, {module, _, _}}, waits), do: module in waits
-  defp blocked?(_gone, _waits), do: false
 
   # A run ends once every request has: one still running is waiting for something on its way.
   defp next_step(%{waiting: []} = run), do: if(Enum.any?(run.requests, &Process.alive?/1), do: loop(run), else: run)
@@ -462,7 +411,7 @@ defmodule Explore do
       {:done, who, result} -> drained(%{run | results: Map.put(run.results, who, result)})
       {:DOWN, _ref, :process, pid, reason} -> drained(%{run | ended: Map.put(run.ended, pid, reason)})
     after
-      0 -> if looked(run), do: run, else: :erlang.yield() && drained(run)
+      0 -> if quiet?(), do: run, else: :erlang.yield() && drained(run)
     end
   end
 
