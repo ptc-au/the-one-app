@@ -31,9 +31,10 @@ export function rail() {
   const lined = homed && here() !== null && !showing(here())?.layer
   line.toggleAttribute("data-away", !lined)
   // On a wider screen in a browser, its Home button too, at the top of the app's frame (chrome.js's `homes`), whose
-  // top bar starts after it, as every app is told as it opens and as the window's width changes (`titleRow`).
+  // top bar starts after it, as every app is told as it opens and as the window's width changes (`titleRow`). It stays
+  // while a menu or sheet is open, which a finger's line doesn't.
   const view = showing(here())
-  const button = lined && !!view && homes(view)
+  const button = homed && here() !== null && !!view && homes(view)
   home.toggleAttribute("data-away", !button)
   if (view && button) home.style.top = `${view.frame.offsetTop}px`
   if (homed) ask()
