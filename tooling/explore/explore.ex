@@ -152,8 +152,8 @@ defmodule Explore do
         cond do
           # Processes run on other schedulers, and a message or an exit may be on its way to one that looks blocked:
           # the explorer looks again a moment later, and goes on only if nothing moved.
-          not settled?() -> :erlang.yield() && loop(run)
-          not still?() -> loop(run)
+          not settled?(run.requests) -> :erlang.yield() && loop(run)
+          not still?(run.requests) -> loop(run)
           # Settled, but a message may have come since the mailbox was last looked at.
           match?({:messages, [_ | _]}, Process.info(self(), :messages)) -> loop(run)
           true -> next_step(run)
@@ -162,24 +162,33 @@ defmodule Explore do
   end
 
   # Whether every other process is blocked, so none moves until the explorer lets one go: the requests and their
-  # tasks are at a step, waiting for one another, or ended. One sleeping, as `OneCore.Bucket` does before it sends a
-  # write again, moves once its time is up, so it isn't: taken as blocked, a run's next steps were whichever had
-  # come by then, and its replay chose among others.
-  defp settled? do
+  # tasks are at a step, waiting for their own tasks, or ended, and every other process waits with nothing to do. A
+  # process that sleeps, as `OneCore.Bucket` does before it sends a write again, moves once its time is up; and a
+  # request waiting on another process (the file server writing a backup's file, the code server loading a module)
+  # moves once that answers. Taken as blocked, either made a run's next steps whichever had come by then, so a
+  # replay on a busier machine chose among others.
+  defp settled?(requests) do
     Enum.all?(Process.list() -- [self()], fn pid ->
-      case Process.info(pid, [:status, :message_queue_len, :current_function]) do
+      case Process.info(pid, [:status, :message_queue_len, :current_function, :dictionary]) do
         nil -> true
-        [status: :waiting, message_queue_len: 0, current_function: {Process, :sleep, 1}] -> false
-        [status: :waiting, message_queue_len: 0, current_function: _] -> true
+        [status: :waiting, message_queue_len: 0, current_function: {Process, :sleep, 1}, dictionary: _] -> false
+        [status: :waiting, message_queue_len: 0, current_function: at, dictionary: dictionary] -> not ours?(pid, dictionary, requests) or blocked?(at)
         _ -> false
       end
     end)
   end
 
-  defp still? do
+  defp still?(requests) do
     Process.sleep(1)
-    settled?()
+    settled?(requests)
   end
+
+  # A request's own process, or a task it started (`Task` names its callers in `$callers`).
+  defp ours?(pid, dictionary, requests), do: pid in requests or Enum.any?(Keyword.get(dictionary, :"$callers", []), &(&1 in requests))
+
+  # Where a request or its task is blocked till the explorer lets it go: at a step, or waiting for its own tasks.
+  defp blocked?({Explore, function, _}) when function in [:step, :ask], do: true
+  defp blocked?({module, _, _}), do: module in [Task, Task.Supervised]
 
   # A run ends once every request has: one still running is waiting for something on its way.
   defp next_step(%{waiting: []} = run), do: if(Enum.any?(run.requests, &Process.alive?/1), do: loop(run), else: run)
@@ -236,7 +245,7 @@ defmodule Explore do
       {:done, who, result} -> drained(%{run | results: Map.put(run.results, who, result)})
       {:DOWN, _ref, :process, pid, reason} -> drained(%{run | ended: Map.put(run.ended, pid, reason)})
     after
-      0 -> if settled?(), do: run, else: :erlang.yield() && drained(run)
+      0 -> if settled?(run.requests), do: run, else: :erlang.yield() && drained(run)
     end
   end
 
