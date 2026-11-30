@@ -42,7 +42,7 @@ export type Dragged = Laid & {
   velocity: { x: number; y: number }
   canceled: boolean
 }
-/** Where a node is drawn, as it's laid out. */
+/** Where a node is drawn, as it's laid out: its size is as laid out, not as a transform (a popover opening) scales it. */
 export type Laid = {
   currentTarget: { getBoundingClientRect(): Rect }
 }

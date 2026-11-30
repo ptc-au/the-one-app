@@ -627,7 +627,9 @@ impl Screen {
             .collect();
         for (id, rect, place) in listening {
             self.laid_out.insert(id, place);
-            self.tell(id, "layout", json!({"rect": {"x": rect.x, "y": rect.y, "width": rect.width, "height": rect.height}}));
+            // Its size is as it's laid out, as a ResizeObserver's `contentRect` and React Native's `onLayout` have it, never as
+            // a transform scales it: a popover opening at 97% told its tips' deck its width at 97%, and the deck slid by that.
+            self.tell(id, "layout", json!({"rect": {"x": rect.x, "y": rect.y, "width": place[2], "height": place[3]}}));
             self.again = true;
         }
         // Whether each node that listens for `intersection` is near the window, as it's first laid out and whenever
