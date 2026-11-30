@@ -808,8 +808,9 @@ impl Audio {
         let stopped = {
             let (commands, id) = (commands.clone(), id.to_owned());
             move |why: cpal::Error| {
-                // A stream from the default device that cpal moved to the new one goes on, as cpal says.
-                if why.kind() != cpal::ErrorKind::DeviceChanged {
+                // A glitch (an underrun or overrun), or a stream from the default device that cpal moved to the new
+                // one, goes on, as cpal says of each.
+                if !matches!(why.kind(), cpal::ErrorKind::Xrun | cpal::ErrorKind::DeviceChanged) {
                     let _ = commands.send(Command::Stopped(way, id.clone(), why.to_string()));
                 }
             }
