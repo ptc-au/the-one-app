@@ -335,7 +335,7 @@ defmodule OneCore.Hooks do
         end
       else
         {:unanswered, why} ->
-          case Cache.fetch(cache, {:said, device}, fn -> {:ignore, nil} end) do
+          case Cache.get(cache, {:said, device}) do
             nil -> {:ignore, {:error, why}}
             who -> {:commit, who, expire: @blip}
           end

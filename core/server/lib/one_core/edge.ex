@@ -134,7 +134,7 @@ defmodule OneCore.Edge do
   def signed(path, body) do
     at = Integer.to_string(now())
     signature = sign("one/ask/1\n#{path}\n#{at}\n#{body}")
-    tokens = for {:token, _who} = kept <- Cache.keys(__MODULE__), token = Cache.fetch(__MODULE__, kept, fn -> {:ignore, nil} end), do: token
+    tokens = for {:token, _who} = kept <- Cache.keys(__MODULE__), token = Cache.get(__MODULE__, kept), do: token
     [{"one-key", key()}, {"one-at", at}, {"one-signature", signature}, {"one-token", token()}, {"one-tokens", Enum.join(Enum.reject(tokens, &is_nil/1), " ")}]
   end
 

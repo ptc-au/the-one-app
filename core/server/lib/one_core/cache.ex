@@ -11,7 +11,11 @@ defmodule OneCore.Cache do
   A key that isn't kept is fetched once however many ask for it at once, as Go's `singleflight` does: the first to ask
   fetches it, and the others wait for that and are given what it gave, or raise what it raised. One that asks after an
   invalidate fetches anew, as what's in flight may be from before it. If the process fetching ends without saying, as
-  a hook stopped for taking too long does (`OneCore.Hooks.within/3`), the first waiting fetches it instead.
+  a hook stopped for taking too long does (`OneCore.Hooks.within/3`), the first waiting fetches it instead. A fetch
+  that would wait for one that waits for it, however many fetches between, fetches it itself instead, as a database
+  breaks a deadlock: on PTC's systems server (30 Nov) a token's fetch forwarded a call that waited for a server's
+  presence, whose fetch signed its request with the kept tokens and waited for that token's, and every process that
+  then signed a request waited behind them, for hours, answering nothing.
 
   The table is made once, as the server starts (`table/0`), and a cache is only a name in it.
   """
@@ -26,11 +30,27 @@ defmodule OneCore.Cache do
   """
   def fetch(cache, key, fetch) do
     generations = generations(cache, key)
+
+    case kept(cache, key, generations) do
+      {:ok, value} -> value
+      :error -> flight(cache, key, generations, fetch)
+    end
+  end
+
+  @doc "The value kept for `key` in `cache`, or `nil`: it never fetches, or waits for a fetch under way."
+  def get(cache, key) do
+    case kept(cache, key, generations(cache, key)) do
+      {:ok, value} -> value
+      :error -> nil
+    end
+  end
+
+  defp kept(cache, key, generations) do
     now = :erlang.monotonic_time(:millisecond)
 
     case :ets.lookup(__MODULE__, {:value, cache, key}) do
-      [{_, value, ^generations, until}] when until == nil or until > now -> value
-      _ -> flight(cache, key, generations, fetch)
+      [{_, value, ^generations, until}] when until == nil or until > now -> {:ok, value}
+      _ -> :error
     end
   end
 
@@ -58,40 +78,69 @@ defmodule OneCore.Cache do
   end
 
   defp waited(cache, key, fetch, flight) do
-    with [{^flight, fetching, ref}] when fetching != self() <- :ets.lookup(__MODULE__, flight) do
-      # A reply is to an alias that's let go of when it stops waiting, as a GenServer call's is (Process.alias/1), so
-      # one that's told as it stops is dropped by the VM, not left in the mailbox of a process that never waits for it
-      # again, as `OneCore.Servers.Aside`'s.
-      waiter = Process.alias()
-      {:ok, _} = Registry.register(OneCore.Waiting, {__MODULE__, ref}, waiter)
-      monitor = Process.monitor(fetching)
+    case :ets.lookup(__MODULE__, flight) do
+      [] ->
+        fetch(cache, key, fetch)
 
-      went =
-        if :ets.lookup(__MODULE__, flight) == [{flight, fetching, ref}] do
-          receive do
-            {__MODULE__, ^ref, went} -> went
-            {:DOWN, ^monitor, :process, _, _} -> :ets.delete_object(__MODULE__, {flight, fetching, ref}) && :again
-          end
-        else
-          :again
+      # A fetch that asks for its own key again fetches it again, rather than wait for itself.
+      [{^flight, fetching, _ref}] when fetching == self() ->
+        store(cache, key, elem(flight, 3), fetch.())
+
+      [{^flight, fetching, ref}] ->
+        # It says whom it waits for before it looks whether that one waits for it, so of two that would wait for each
+        # other at once, at least the second sees the first. A registration goes with its process, however it ends.
+        {:ok, _} = Registry.register(OneCore.Waiting, {__MODULE__, :waits, fetching}, nil)
+        went = if waits_for?(fetching, self(), []), do: :cycle, else: wait(flight, fetching, ref)
+        Registry.unregister(OneCore.Waiting, {__MODULE__, :waits, fetching})
+
+        case went do
+          :again -> fetch(cache, key, fetch)
+          # One whose wait would come back to it fetches it itself, as one that asks for its own key again does.
+          :cycle -> store(cache, key, elem(flight, 3), fetch.())
+          went -> fetched(went)
         end
+    end
+  end
 
-      Process.demonitor(monitor, [:flush])
-      Process.unalias(waiter)
+  # Waits for `fetching` to say how its fetch went, or `:again` where it ended without saying.
+  defp wait(flight, fetching, ref) do
+    # A reply is to an alias that's let go of when it stops waiting, as a GenServer call's is (Process.alias/1), so
+    # one that's told as it stops is dropped by the VM, not left in the mailbox of a process that never waits for it
+    # again, as `OneCore.Servers.Aside`'s.
+    waiter = Process.alias()
+    {:ok, _} = Registry.register(OneCore.Waiting, {__MODULE__, ref}, waiter)
+    monitor = Process.monitor(fetching)
 
-      receive do
-        {__MODULE__, ^ref, _} -> :ok
-      after
-        0 -> :ok
+    went =
+      if :ets.lookup(__MODULE__, flight) == [{flight, fetching, ref}] do
+        receive do
+          {__MODULE__, ^ref, went} -> went
+          {:DOWN, ^monitor, :process, _, _} -> :ets.delete_object(__MODULE__, {flight, fetching, ref}) && :again
+        end
+      else
+        :again
       end
 
-      Registry.unregister(OneCore.Waiting, {__MODULE__, ref})
-      if went == :again, do: fetch(cache, key, fetch), else: fetched(went)
-    else
-      [] -> fetch(cache, key, fetch)
-      # A fetch that asks for its own key again fetches it again, rather than wait for itself.
-      [_itself] -> store(cache, key, elem(flight, 3), fetch.())
+    Process.demonitor(monitor, [:flush])
+    Process.unalias(waiter)
+
+    receive do
+      {__MODULE__, ^ref, _} -> :ok
+    after
+      0 -> :ok
     end
+
+    Registry.unregister(OneCore.Waiting, {__MODULE__, ref})
+    went
+  end
+
+  # Whether `process` waits, through the processes it waits for, for `waiter`.
+  defp waits_for?(process, waiter, seen) do
+    Enum.any?(Registry.keys(OneCore.Waiting, process), fn
+      {__MODULE__, :waits, ^waiter} -> true
+      {__MODULE__, :waits, next} -> next not in seen and waits_for?(next, waiter, [process | seen])
+      _other -> false
+    end)
   end
 
   defp fetched({:ok, value}), do: value
