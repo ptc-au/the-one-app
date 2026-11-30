@@ -283,7 +283,7 @@ function judge(read, run, scene) {
     const [down, up] = [read.find((frame) => frame.planned === run.press.at), read.find((frame) => frame.planned === run.press.at + HOLD_MS)]
     const [pressed, lifted] = [down && under(down.nodes, run.press.x, run.press.y), up && under(up.nodes, run.press.x, run.press.y)]
     if (pressed && (!lifted || same(lifted, down.nodes, up.nodes) !== pressed)) broken.push(["a press came up on something else", `${named(pressed)} at ${px(run.press.x)},${px(run.press.y)} came up on ${named(lifted)} as an answer came`])
-    return { broken, score, shift: first }
+    return { broken, score, shift: first && { planned: first.planned } }
   }
   const all = [...read.at(-1).nodes.values()]
   if (!run.pending && all.some(spinner)) broken.push(["a spinner never ended", `${SETTLE_MS} ms after every answer came`])
@@ -296,7 +296,7 @@ function judge(read, run, scene) {
     if (!all.some((node) => node.role === "alert")) broken.push([SILENT, `${run.failing} failed and nothing says so`])
     else if (problem && actions.length !== 1) broken.push(["a problem without the one action that fixes it", `${actions.length} actions: ${actions.map(named).join(", ")}`])
   }
-  return { broken, score, shift: first, words: wordsOf(all), ever: wordsOf(read.flatMap((frame) => [...frame.nodes.values()])) }
+  return { broken, score, shift: first && { planned: first.planned }, words: wordsOf(all), ever: wordsOf(read.flatMap((frame) => [...frame.nodes.values()])) }
 }
 
 /// A run's name, as the report says it: each tool and when it answered, or that it failed.
@@ -322,6 +322,16 @@ function runs(tools) {
   return all
 }
 
+/// Where a press goes as each answer of `run` comes: PRESS_LEAD_MS before it, on what takes a press and is in sight then,
+/// the lowest, as what's above it loads.
+const presses = (read, run, scene) =>
+  Object.values(run.delays).flatMap((arrival) => {
+    const time = arrival - PRESS_LEAD_MS
+    const frame = read.filter((one) => one.time <= time).at(-1)
+    const target = [...(frame?.nodes.values() ?? [])].filter((node) => PRESSABLE.has(node.role) && node.rect.y >= 0 && node.rect.y + node.rect.height <= scene.size[1]).sort((a, b) => b.rect.y - a.rect.y)[0]
+    return target ? [{ at: time, x: Math.round(target.rect.x + target.rect.width / 2), y: Math.round(target.rect.y + target.rect.height / 2) }] : []
+  })
+
 /// One run of `scene` loading as `run` has it, its reads judged. With `snaps`, its pictures at those times too.
 async function loaded(at, folder, scene, run, snaps = []) {
   mkdirSync(folder, { recursive: true })
@@ -332,12 +342,13 @@ async function loaded(at, folder, scene, run, snaps = []) {
   // a rule of its own; a run that failed otherwise says why.
   if (done.failed) return done.said.includes("the page threw") ? { broken: [["the page threw as its answers came", done.said.split("\n").at(-1).replace(/^Error: the page threw: /, "")]], score: 0 } : { failed: `the headless renderer failed: ${done.said.split("\n").at(-1)}` }
   const read = frames(done.answers, reads)
-  // What it read, to look at: each time, and each node in sight then, its id, what it says and where it is.
-  writeFileSync(join(folder, "timeline.json"), JSON.stringify(read.map(({ time, nodes }) => ({ time, nodes: [...nodes.values()].map((node) => [node.node, said(node), Math.round(node.rect.x), Math.round(node.rect.y), Math.round(node.rect.width), Math.round(node.rect.height), Number((node.opacity ?? 1).toFixed(2))]) }))))
+  const judged = judge(read, run, scene)
+  // What it read of a run that broke a rule, to look at: each time, and each node in sight then, its id, what it says and where it is.
+  if (judged.broken.length) writeFileSync(join(folder, "timeline.json"), JSON.stringify(read.map(({ time, nodes }) => ({ time, nodes: [...nodes.values()].map((node) => [node.node, said(node), Math.round(node.rect.x), Math.round(node.rect.y), Math.round(node.rect.width), Math.round(node.rect.height), Number((node.opacity ?? 1).toFixed(2))]) }))))
   const pictures = Object.fromEntries(snaps.map((time) => [time, done.answers[reads.find((one) => one.planned === time).at]?.result?.png]))
   // What it read is let go once judged, as a pass over every app reads thousands of runs, but for the run whose reads
-  // say what to press (`kept`).
-  return { read: run.kept ? read : undefined, ...judge(read, run, scene), pictures }
+  // say what to press (`kept`), which keeps only where.
+  return { presses: run.kept ? presses(read, run, scene) : undefined, ...judged, pictures }
 }
 
 /// The tools `scene`'s page asks as it opens, each by its name, but those whose answer never comes (`$pending`).
@@ -364,15 +375,8 @@ async function explore(built, scene, folder) {
   // A press as each answer comes, in the first slow order, on what takes a press and is in sight then, the lowest, as
   // what's above it loads.
   const slow = results.find(({ run }) => run.kept)
-  const presses = slow?.read
-    ? Object.values(slow.run.delays).flatMap((arrival) => {
-        const time = arrival - PRESS_LEAD_MS
-        const frame = slow.read.filter((one) => one.time <= time).at(-1)
-        const target = [...(frame?.nodes.values() ?? [])].filter((node) => PRESSABLE.has(node.role) && node.rect.y >= 0 && node.rect.y + node.rect.height <= scene.size[1]).sort((a, b) => b.rect.y - a.rect.y)[0]
-        return target ? [{ ...slow.run, slow: false, kept: false, press: { at: time, x: Math.round(target.rect.x + target.rect.width / 2), y: Math.round(target.rect.y + target.rect.height / 2) } }] : []
-      })
-    : []
-  results.push(...(await Promise.all(presses.map(async (one, n) => ({ run: one, ...(await loaded(at, join(folder, `press-${n}`), scene, one)) })))))
+  const pressed = (slow?.presses ?? []).map((press) => ({ ...slow.run, slow: false, kept: false, press }))
+  results.push(...(await Promise.all(pressed.map(async (one, n) => ({ run: one, ...(await loaded(at, join(folder, `press-${n}`), scene, one)) })))))
   // A failure that left every word the page says with all its answers, at some time, is no silent one.
   const whole = results.find(({ run, failed, words }) => !failed && words && !run.failing && !run.press && !run.pending)?.words
   if (whole)

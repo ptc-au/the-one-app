@@ -64,19 +64,20 @@ function started(headless, env) {
     answers.shift()?.({ exitCode: response.exitCode, stdout: response.stdout, stderr: response.output })
   })
   let requestId = 0
+  // How a run that ends it is told: its answer is its exit's, once. A reaction to the child's exit made for each run would
+  // keep each run's answer in memory as long as the worker lives, as a promise that's waiting keeps what its reactions hold.
+  let timedOut = false
+  child.exited.then((status) => answers.splice(0).forEach((answer) => answer({ exitCode: timedOut ? 124 : status, stdout: "", stderr: said.join("\n") })))
   return {
     alive: () => child.exitCode === null && !child.killed,
     ask(args) {
       let timer
-      return Promise.race([
-        new Promise((answer) => {
-          answers.push(answer)
-          child.stdin.write(JSON.stringify({ arguments: args, requestId: ++requestId }) + "\n")
-          child.stdin.flush()
-        }),
-        child.exited.then((status) => ({ exitCode: status, stdout: "", stderr: said.join("\n") })),
-        new Promise((answer) => (timer = setTimeout(() => (child.kill(), answer({ exitCode: 124, stdout: "", stderr: "" })), MINUTES * 60_000))),
-      ]).finally(() => clearTimeout(timer))
+      return new Promise((answer) => {
+        answers.push(answer)
+        timer = setTimeout(() => ((timedOut = true), child.kill()), MINUTES * 60_000)
+        child.stdin.write(JSON.stringify({ arguments: args, requestId: ++requestId }) + "\n")
+        child.stdin.flush()
+      }).finally(() => clearTimeout(timer))
     },
   }
 }
