@@ -1,8 +1,8 @@
 // The forms Backups' write tools open: each tool, with its arguments, is Backups' section of Settings with that form
 // open and filled in from them, which is never sent until its person sends it. Under a call that has run, the section
 // is shown as it is now. Where it goes from there is Backups, in Settings.
-import { createMemo, Loading, Show } from "solid-js"
-import { component, ListStyle, open, render, Spinner, toolInput, toolResult } from "ui"
+import { createMemo, Show } from "solid-js"
+import { component, ListStyle, Loading, open, render, Spinner, toolInput, toolResult } from "ui"
 
 const asked = createMemo(() => toolInput("backups_add"))
 const given = () => asked().arguments as Record<string, string | undefined>

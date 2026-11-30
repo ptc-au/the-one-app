@@ -1,7 +1,7 @@
 // Holds Your Key, on a device's page in Settings: whether that device holds its person's key, which it's given only
 // by their passkey, with Unlock with Passkey there. One that holds it is switched off here, as `revoke` does.
-import { createProjection, Loading, refresh, Show } from "solid-js"
-import { call, changed, Errored, List, Row, Spinner, Switch, toast } from "ui"
+import { createProjection, refresh, Show } from "solid-js"
+import { call, changed, Errored, List, Loading, Row, Spinner, Switch, toast } from "ui"
 
 /** A device, as `encryption_key` names it. */
 interface Named {

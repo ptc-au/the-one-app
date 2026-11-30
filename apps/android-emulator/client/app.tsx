@@ -1,6 +1,6 @@
 // Android Emulator: your emulators on every machine, and one of them live, to use as a phone, start, stop or remove.
-import { createProjection, createSignal, Loading, Match, refresh, Show, Switch } from "solid-js"
-import { Button, call, changed, confirm, Empty, Errored, List, LiveScreen, Menu, navigate, Problem, render, Row, Screen, since, Spinner, Split, Status, Steps, toast, toolInput } from "ui"
+import { createProjection, createSignal, Match, refresh, Show, Switch } from "solid-js"
+import { Button, call, changed, confirm, Empty, Errored, List, LiveScreen, Loading, Menu, navigate, Problem, render, Row, Screen, since, Spinner, Split, Status, Steps, toast, toolInput } from "ui"
 
 /** An emulator, as `android-emulator_list` answers it. */
 interface Emulator {

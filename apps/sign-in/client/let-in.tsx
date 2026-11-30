@@ -5,8 +5,8 @@
 // its person's key, holds it too where Unlock my Vault there too is on: it's encrypted to that key here
 // (`encryption_hand_over`), so nothing between them reads it. Unlock does that alone, for a device of theirs that's in
 // and asked for the key (Unlock with a QR code, `unlock`).
-import { createProjection, createSignal, Loading, Show } from "solid-js"
-import { Button, call, Errored, Icon, List, Row, since, Spinner, styles, Switch, Text, toast, tokens, View } from "ui"
+import { createProjection, createSignal, Show } from "solid-js"
+import { Button, call, Errored, Icon, List, Loading, Row, since, Spinner, styles, Switch, Text, toast, tokens, View } from "ui"
 
 const look = styles({
   sheet: { gap: tokens.grid[4], alignItems: "stretch" },

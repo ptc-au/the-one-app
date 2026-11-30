@@ -1,6 +1,6 @@
 // AI: one short prompt that points an assistant at the network's llms.txt, which says how it comes in.
-import { createMemo, Loading, Show } from "solid-js"
-import { Button, client, Empty, Errored, Screen, share, Spinner, styles, Text, Textarea, toast, tokens, View } from "ui"
+import { createMemo, Show } from "solid-js"
+import { Button, client, Empty, Errored, Loading, Screen, share, Spinner, styles, Text, Textarea, toast, tokens, View } from "ui"
 
 const look = styles({ readable: { gap: tokens.length.gutter, maxWidth: tokens.length.readable }, button: { flexDirection: "row" } })
 

@@ -1,8 +1,8 @@
 // The forms Sign In's write tools open: each tool, with its arguments, is its section of Settings with that form open
 // and filled in from them, which is never sent until its person sends it. Under a call that has run, its section is
 // shown as it is now. Where it goes from there is that section, in Settings.
-import { createMemo, Loading, Show } from "solid-js"
-import { component, ListStyle, open, render, Spinner, toolInput, toolResult } from "ui"
+import { createMemo, Show } from "solid-js"
+import { component, ListStyle, Loading, open, render, Spinner, toolInput, toolResult } from "ui"
 
 const asked = createMemo(() => toolInput("sign-in_invite"))
 const given = () => asked().arguments as Record<string, string | undefined>

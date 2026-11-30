@@ -1,8 +1,8 @@
 // The form `set` opens: the Vault, as Settings draws it, with the field's form over it, filled in from what it was
 // given, which is never saved until its person saves it. Under a call that has run, the item is shown as it is now.
 // Where it goes from there is the Vault, in Settings.
-import { createMemo, Loading, Show } from "solid-js"
-import { component, ListStyle, open, render, Spinner, toolInput, toolResult } from "ui"
+import { createMemo, Show } from "solid-js"
+import { component, ListStyle, Loading, open, render, Spinner, toolInput, toolResult } from "ui"
 
 const asked = createMemo(() => toolInput("vault_set"))
 const given = () => asked().arguments as { item?: string; field?: string; value?: string; secret?: boolean; hosts?: string[] }

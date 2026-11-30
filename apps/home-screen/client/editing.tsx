@@ -1,7 +1,7 @@
 // What editing a Home Screen opens over it: the widget gallery, the sheets that ask to install or say no, and + and
 // Done.
-import { createMemo, createSignal, For, Loading, refresh, Show, untrack } from "solid-js"
-import { Button, ScrollView, call, Empty, Errored, Icon, Image, List, Pressable, type Rect, Row, Sheet, Text, toast, View } from "ui"
+import { createMemo, createSignal, For, refresh, Show, untrack } from "solid-js"
+import { Button, call, Empty, Errored, Icon, Image, List, Loading, Pressable, Row, ScrollView, Sheet, Text, toast, type Rect, View } from "ui"
 import { PILLS, TOP_ROW } from "./layout.ts"
 import { type Held } from "./machine.ts"
 import { type Entrypoint, type Size, type Widget as WidgetItem, src } from "./types.ts"

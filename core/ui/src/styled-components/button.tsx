@@ -257,6 +257,10 @@ export function Icon(props: { name: IconName; along?: boolean; large?: boolean; 
   return <Svg viewBox="0 0 256 256" aria-hidden="true" style={[look.icon, props.large && look.symbol, props.glyph && look.glyph]}><Path d={d()} /></Svg>
 }
 
+/// When a `Loading`'s spinner came into sight, which its `Spinner` tells it, so what it waited for doesn't take the
+/// spinner's place as soon as it came.
+export const SpinnerShown = createContext<(at: number) => void>(() => {})
+
 /// `<Spinner />`: something's under way, an icon's size. `<Loading fallback={<Spinner delay />}>`: what's loading,
 /// in the place it'll take, as Apple's own apps show it: nothing for the first half second, as most answers come
 /// sooner (the client answers at once with what it kept), then a grey spinner in the middle of that place. A screen
@@ -265,10 +269,11 @@ export function Icon(props: { name: IconName; along?: boolean; large?: boolean; 
 export function Spinner(props: { delay?: boolean }) {
   const middle = useContext(Middle)
   const alone = useContext(Alone)
+  const told = useContext(SpinnerShown)
   const [late, setLate] = createSignal(false)
   if (props.delay) {
     let shown = 0
-    const timer = setTimeout(() => (setLate(true), (shown = Date.now())), 500)
+    const timer = setTimeout(() => (setLate(true), (shown = Date.now()), told(shown)), 500)
     onCleanup(() => {
       clearTimeout(timer)
       if (shown) (globalThis as { host?: Host }).host?.post({ jsonrpc: "2.0", method: "notifications/one/waited", params: { ms: Date.now() - shown } })

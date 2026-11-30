@@ -3,8 +3,8 @@
 // have, A to Z. What's chosen opens beside it on a computer and is pushed over it on a phone. A section is its app's
 // component (`settings/0`), drawn here if the app is trusted and by its page in a frame if it isn't, as the
 // Vault draws an item type's. Updates and an app's page are Settings' own.
-import { createMemo, createProjection, createSignal, For, Loading, refresh, Show } from "solid-js"
-import { Avatar, Badge, Button, call, changed, client, component, confirm, Empty, Errored, Frame, History, Image, List, ListStyle, navigate, render, Row, Screen, Search, Section, Spinner, Split, styles, Switch, Text, toast, tokens, toolInput, View, viewport } from "ui"
+import { createMemo, createProjection, createSignal, For, refresh, Show } from "solid-js"
+import { Avatar, Badge, Button, call, changed, client, component, confirm, Empty, Errored, Frame, History, Image, List, ListStyle, Loading, navigate, render, Row, Screen, Search, Section, Spinner, Split, styles, Switch, Text, toast, tokens, toolInput, View, viewport } from "ui"
 
 /** What an app adds to Settings, as `settings_sections` answers it. */
 interface Added {

@@ -2,8 +2,8 @@
 // a phone, or press the clear button on a computer, to clear one; Older loads past the first page. A phone or
 // a browser that isn't woken by them says so first, and why, and a browser turns them on here. Which apps may notify you
 // is in Settings (settings.tsx). Its one screen is `notifications_inbox` (`toolInput`).
-import { createProjection, createSignal, Loading, refresh, Show } from "solid-js"
-import { Button, call, changed, client, confirm, Empty, Errored, Icon, List, ListStyle, Menu, open, render, Row, Screen, Section, since, Spinner, styles, Text, toast, tokens, toolInput, touch, View } from "ui"
+import { createProjection, createSignal, refresh, Show } from "solid-js"
+import { Button, call, changed, client, confirm, Empty, Errored, Icon, List, ListStyle, Loading, Menu, open, render, Row, Screen, Section, since, Spinner, styles, Text, toast, tokens, toolInput, touch, View } from "ui"
 import { type Push, PushState } from "./push.tsx"
 
 /** What hasn't been read has a blue dot before it, as Mail's rows do, and a heavier weight. */

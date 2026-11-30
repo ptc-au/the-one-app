@@ -1,11 +1,11 @@
 // An empty screen, what's coming, a problem, something under way and something starting: written once on the
 // drawing primitives (#primitives), the same on every host.
-import { createEffect, createSignal, Errored as Boundary, Show, useContext } from "solid-js"
+import { createEffect, createMemo, createRenderEffect, createSignal, Errored as Failing, Loading as Boundary, onCleanup, Show, useContext } from "solid-js"
 import type { JSX } from "@solidjs/web"
 import { Pressable, ScrollView, Text, View } from "#primitives"
 import { call, client, copy, open as opening } from "#bridge"
-import { Button, Icon, InProblem, Spinner } from "./button.tsx"
-import { Alone, Blank, Middle, Screen } from "./screen.tsx"
+import { Button, Icon, InProblem, Spinner, SpinnerShown } from "./button.tsx"
+import { Alone, Blank, Middle, Screen, Waiting } from "./screen.tsx"
 import { kind, messages, readable, whole } from "../words.ts"
 import { styles } from "../styles.ts"
 import { tokens } from "../tokens.ts"
@@ -164,7 +164,7 @@ const setUp = async () => opening(JSON.parse(await call("sign-in_unlock_with_pas
 /// widget's problem in the widget.
 export function Errored(props: { heading?: JSX.Element; screen?: { heading?: JSX.Element; back?: boolean; action?: JSX.Element }; fallback?: (error: () => unknown, reset: () => void) => JSX.Element; children?: JSX.Element }) {
   return (
-    <Boundary
+    <Failing
       fallback={(error, reset) => {
         if (props.fallback) return props.fallback(error, reset)
         // Made where it's drawn, in the screen, whose middle it's in as all there is of it.
@@ -200,6 +200,41 @@ export function Errored(props: { heading?: JSX.Element; screen?: { heading?: JSX
       }}
     >
       {props.children}
+    </Failing>
+  )
+}
+
+/// How long a spinner stays once it's in sight, at least: spin-delay's `minDuration` (github.com/smeijer/spin-delay), whose
+/// `delay` is `Spinner`'s.
+const SHOWN_MS = 200
+
+/// `<Loading fallback={<Spinner delay />}>`: Solid's `Loading`, but what it waited for, coming just as its spinner came
+/// into sight, waits until the spinner's been in sight SHOWN_MS, as spin-delay holds one: a spinner gone as soon as it came
+/// is a flash. Something under it that's still on its way (`held`) keeps it waiting, as anything a page reads that isn't
+/// there yet does.
+export function Loading(props: { fallback?: JSX.Element; children?: JSX.Element }) {
+  const [shown, setShown] = createSignal<number>()
+  // Whether its fallback is what's in sight, which what's under it, made meanwhile, is told (`Waiting`).
+  const [waiting, setWaiting] = createSignal(false)
+  const Fallback = () => {
+    setWaiting(true)
+    onCleanup(() => setWaiting(false))
+    return <SpinnerShown value={setShown}>{props.fallback}</SpinnerShown>
+  }
+  const held = createMemo(() => {
+    const at = shown()
+    const left = at === undefined ? 0 : at + SHOWN_MS - Date.now()
+    return left > 0 ? new Promise<true>((done) => setTimeout(() => done(true), left)) : true
+  })
+  return (
+    <Boundary fallback={<Fallback />}>
+      <Waiting value={waiting}>
+        {(() => {
+          // Read where the boundary hears it, beside what it waits for, but drawing nothing of its own.
+          createRenderEffect(held, () => {})
+          return props.children
+        })()}
+      </Waiting>
     </Boundary>
   )
 }

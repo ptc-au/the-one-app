@@ -2,8 +2,8 @@
 // its app's icon and what it is) and how long until it's deleted for good, as iOS's Photos and Files show theirs. A
 // press shows an item beside the list (pushed over it on a phone), where Restore and Delete Now are rows of their own;
 // the same two are in its row's menu, and Delete All is for everything.
-import { createProjection, Loading, refresh, Show } from "solid-js"
-import { call, changed, confirm, Empty, Errored, Image, List, Menu, Row, Screen, Spinner, Split, styles, Text, toast, tokens, View } from "ui"
+import { createProjection, refresh, Show } from "solid-js"
+import { call, changed, confirm, Empty, Errored, Image, List, Loading, Menu, Row, Screen, Spinner, Split, styles, Text, toast, tokens, View } from "ui"
 
 const look = styles({
   note: { color: tokens.colour.secondaryLabel, maxWidth: tokens.length.readable },

@@ -1,6 +1,6 @@
 // GitHub Sync's group in its page in Settings: which GitHub repos sync with the network, and when each last did.
-import { createProjection, For, Loading, refresh, Show } from "solid-js"
-import { call, changed, Errored, List, Row, since, Spinner } from "ui"
+import { createProjection, For, refresh, Show } from "solid-js"
+import { call, changed, Errored, List, Loading, Row, since, Spinner } from "ui"
 
 /** What `github-sync_repos` answers. */
 interface Synced {

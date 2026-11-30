@@ -2,8 +2,8 @@
 // metrics viewer is, cut down. The alerts first, then calls over time, what's failing,
 // what's slowest and what AI cost, over the range picked above them, and last what's kept. An alert opens beside the list, saying when it fired and cleared; a failure opens its trace, as a
 // waterfall; a slow tool opens how long it took over time. What's fine is silent: with nothing failing, there's no Failing.
-import { createProjection, createSignal, For, Loading, refresh, Show } from "solid-js"
-import { call, changed, Empty, Errored, Icon, List, navigate, plural, render, Row, Screen, Section, since, size, Spinner, Split, styles, Tabs, Text, tokens, toolInput, View } from "ui"
+import { createProjection, createSignal, For, refresh, Show } from "solid-js"
+import { call, changed, Empty, Errored, Icon, List, Loading, navigate, plural, render, Row, Screen, Section, since, size, Spinner, Split, styles, Tabs, Text, tokens, toolInput, View } from "ui"
 import { sizes } from "./sizes.ts"
 
 const look = styles({

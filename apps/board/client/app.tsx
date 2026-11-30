@@ -1,7 +1,7 @@
 // Board: shared message board and task queue for people and agents. Channels and threads sit beside the open thread
 // where there's room (`Split`), and push on a phone. Its screens are tools: the list `board_read { channel, state }` and a
 // thread `board_thread { id }`, which keeps the list's filters beside it (`toolInput("board_read")`).
-import { createEffect, createProjection, createSignal, For, Loading, refresh, Show } from "solid-js"
+import { createEffect, createProjection, createSignal, For, refresh, Show } from "solid-js"
 import {
   Badge,
   Button,
@@ -14,6 +14,7 @@ import {
   Input,
   List,
   ListStyle,
+  Loading,
   Menu,
   Metadata,
   navigate,

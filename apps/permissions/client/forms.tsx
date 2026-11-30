@@ -1,8 +1,8 @@
 // The form `group` opens: People & Groups, as Settings draws it (Sign In's), with New Group over it, filled in from
 // what it was given, which is never made until its person makes it. Under a call that has run, the group is shown.
 // Where it goes from there is People & Groups, in Settings.
-import { createMemo, Show, Loading } from "solid-js"
-import { component, ListStyle, open, render, Spinner, toolInput, toolResult } from "ui"
+import { createMemo, Show } from "solid-js"
+import { component, ListStyle, Loading, open, render, Spinner, toolInput, toolResult } from "ui"
 
 const asked = createMemo(() => toolInput("permissions_group"))
 const made = () => (toolResult()?.structuredContent as { group?: string } | undefined)?.group

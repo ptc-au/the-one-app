@@ -1,6 +1,6 @@
 // iPhone Simulator: your simulators on every Mac, and one of them live, to use as an iPhone, start, stop or remove.
-import { createProjection, createSignal, Loading, Match, refresh, Show, Switch } from "solid-js"
-import { Button, call, changed, confirm, Empty, Errored, List, LiveScreen, Menu, navigate, Problem, render, Row, Screen, since, Spinner, Split, Status, Steps, toast, toolInput } from "ui"
+import { createProjection, createSignal, Match, refresh, Show, Switch } from "solid-js"
+import { Button, call, changed, confirm, Empty, Errored, List, LiveScreen, Loading, Menu, navigate, Problem, render, Row, Screen, since, Spinner, Split, Status, Steps, toast, toolInput } from "ui"
 
 /** A simulator, as `iphone-simulator_list` answers it. */
 interface Simulator {

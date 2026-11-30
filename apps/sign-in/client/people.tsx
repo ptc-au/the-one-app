@@ -4,8 +4,8 @@
 // their own row. Anyone makes a group, which has a Home Screen of its own that its members see, and its owners add
 // someone in the network to it, take members out, and make them owners too. Groups are each person's own, so they're
 // asked for as the person, wherever the app was opened.
-import { createMemo, createSignal, Loading, refresh, Show } from "solid-js"
-import { Avatar, Button, call, changed, confirm, Empty, Errored, Field, Icon, Input, List, Menu, Row, Screen, Section, share, Sheet, Spinner, Split, styles, toast, tokens, View } from "ui"
+import { createMemo, createSignal, refresh, Show } from "solid-js"
+import { Avatar, Button, call, changed, confirm, Empty, Errored, Field, Icon, Input, List, Loading, Menu, Row, Screen, Section, share, Sheet, Spinner, Split, styles, toast, tokens, View } from "ui"
 import { Username } from "./username.tsx"
 
 const look = styles({

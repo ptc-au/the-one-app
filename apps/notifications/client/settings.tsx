@@ -1,7 +1,7 @@
 // Notifications, as Settings draws it: whether this phone or browser is woken by them, and each app that has told you
 // something, which you hear from or not.
-import { createProjection, Loading, refresh, Show } from "solid-js"
-import { call, changed, client, Empty, Errored, List, Row, Screen, Section, Spinner, Switch, toast } from "ui"
+import { createProjection, refresh, Show } from "solid-js"
+import { call, changed, client, Empty, Errored, List, Loading, Row, Screen, Section, Spinner, Switch, toast } from "ui"
 import { type Push, PushState } from "./push.tsx"
 
 /** An app that has told its person something, as `notifications_apps` answers it. */

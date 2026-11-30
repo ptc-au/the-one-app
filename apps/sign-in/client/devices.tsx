@@ -7,8 +7,8 @@
 // taken out, or this one signs out. Each server says whether it's ready, active and running, or why not, and an
 // update it's taking as it moves on (`OneCore.Release`). This device becoming a server, or stopping being one, says
 // each stage.
-import { createMemo, createSignal, For, Loading, refresh, Show } from "solid-js"
-import { Badge, Button, call, changed, client, CodeTabs, type CodeProblem, confirm, date, type Element, Empty, Errored, Icon, List, open as visit, Problem, Row, Screen, Section, seen, Sheet, since, Spinner, Split, Steps, styles, Switch, Text, toast, tokens, View } from "ui"
+import { createMemo, createSignal, For, refresh, Show } from "solid-js"
+import { Badge, Button, call, changed, client, CodeTabs, confirm, date, Empty, Errored, Icon, List, Loading, open as visit, Problem, Row, Screen, Section, seen, Sheet, since, Spinner, Split, Steps, styles, Switch, Text, toast, tokens, type CodeProblem, type Element, View } from "ui"
 import { LetIn, Unlock } from "./let-in.tsx"
 import ShowCode from "./show-code.tsx"
 

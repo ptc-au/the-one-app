@@ -6,8 +6,8 @@
 // soft delete's. Security is everything about the key that keeps it. What's missing before the Vault works shows as
 // one box atop the list, with the one thing that fixes it. A request is an alert, as a system's permission prompt is.
 // It's written as the UI library's skill says, so it runs on a native host as it does on the DOM.
-import { createEffect, createMemo, createProjection, createSignal, For, Loading, Match, refresh, Show, Switch as Choose } from "solid-js"
-import { Alert, Button, call, changed, Checkbox, client, component, confirm, Empty, Errored, Field, Frame, illustration, Image, inChat, Input, List, open as opening, OwnDevice, Problem, Row, Screen, Section, Select, Sheet, showRecoveryKey, Spinner, Split, styles, Switch, Text, toast, tokens, useRecoveryKey, View } from "ui"
+import { createEffect, createMemo, createProjection, createSignal, For, Match, refresh, Show, Switch as Choose } from "solid-js"
+import { Alert, Button, call, changed, Checkbox, client, component, confirm, Empty, Errored, Field, Frame, illustration, Image, inChat, Input, List, Loading, open as opening, OwnDevice, Problem, Row, Screen, Section, Select, Sheet, showRecoveryKey, Spinner, Split, styles, Switch, Text, toast, tokens, useRecoveryKey, View } from "ui"
 
 const look = styles({
   fill: { flexGrow: 1, alignSelf: "stretch" },

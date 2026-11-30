@@ -431,6 +431,8 @@ export declare function DropZone(props: { onDrop: (files: File[]) => void; accep
 export declare function Errored(props: { heading?: Element; screen?: { heading?: Element; back?: boolean; action?: Element }; fallback?: (error: () => unknown, reset: () => void) => Element; children?: Element }): Element
 export declare function Problem(props: { heading: Element; text?: Element | Error; action?: Element; warn?: boolean }): Element
 export declare function Status(props: { heading: Element; text?: Element; over?: boolean }): Element
+/** `<Loading fallback={<Spinner delay />}>`: Solid's `Loading`, whose spinner, once in sight, stays 200 ms before what it waited for takes its place, so it never flashes. */
+export declare function Loading(props: { fallback?: Element; children?: Element }): Element
 export declare function Steps(props: { steps: Element[]; at: number; text?: Element }): Element
 export declare function Stepper(props: { steps: Element[]; at: number; dots?: boolean }): Element
 /** The one screen someone signs in on: whose it is, a heading, what they compare or are warned of, and one button. */

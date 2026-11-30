@@ -6,8 +6,8 @@
 // that shows its code to be let in (the phone's installed app starting) is asked about here: Let It In, as Devices'
 // does. On a phone, the same step is its own download (TestFlight or the APK) and where to open the computer's.
 // Continue in the Browser goes on, which is the step's only way past it.
-import { createMemo, createProjection, createSignal, For, Loading, onCleanup, refresh, Show } from "solid-js"
-import { Button, call, changed, client, component, defineVars, type Element, Icon, Image, open, Pressable, safeArea, ScrollView, styles, Text, toast, tokens, View, visible } from "ui"
+import { createMemo, createProjection, createSignal, For, onCleanup, refresh, Show } from "solid-js"
+import { Button, call, changed, client, component, defineVars, Icon, Image, Loading, open, Pressable, safeArea, ScrollView, styles, Text, toast, tokens, type Element, View, visible } from "ui"
 import { json } from "./owners.ts"
 import { network as named } from "./welcome.tsx"
 

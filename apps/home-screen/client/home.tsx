@@ -12,8 +12,8 @@
 // Home Screen, or hold it a while longer, or touch and hold a page's empty space. An app held in the App Library is
 // carried onto any owner's pages. Where it is, what's open over it and the editing are one state machine (machine.ts),
 // whose snapshot is one signal here. It's written on the UI library's primitives, so a native host draws it as the DOM does.
-import { createEffect, createMemo, createProjection, createSignal, Loading, onCleanup, refresh, Show } from "solid-js"
-import { Button, call, client, connection, covers, type Element, Errored, haptic, keydown, PresentationContext, Problem, render, Screen, Status, Stepper, styles, toast, tokens, View, viewport } from "ui"
+import { createEffect, createMemo, createProjection, createSignal, onCleanup, refresh, Show } from "solid-js"
+import { Button, call, client, connection, covers, Errored, haptic, keydown, Loading, PresentationContext, Problem, render, Screen, Status, Stepper, styles, toast, tokens, type Element, View, viewport } from "ui"
 import { looks } from "./looks.ts"
 import { home, state, at, editing, launcher, windowWidth, device } from "./store.ts"
 import { answered, json, type Owner, owners } from "./owners.ts"
