@@ -33,7 +33,7 @@ export class NetworkUpdater extends DurableObject<Env> {
     const expired = expire(state, await this.reported(), Date.now());
     if (expired.changed) await this.ctx.storage.put("state", expired.state);
     say(expired.said);
-    await relay(this.env.RELAY, (relay) => relay.updated(expired.due ? { now: true } : { status: true }));
+    await relay(this.env.RELAY, (relay) => relay.updated(expired.due ? { now: true } : expired.changed ? { expired: true } : { status: true }));
   }
 
   async reported(): Promise<Record<string, Reported>> {

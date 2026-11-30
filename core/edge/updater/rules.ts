@@ -6,11 +6,12 @@
 //     up to date ──a newer build published: the server's, or a `one` that runs servers──► preparing
 //       every awake server not on its latest pair (the server build, and the `one` that runs it) downloads it and
 //       checks it starts
-//     preparing ──all checked──► restarting
-//       one server at a time restarts on it, and only where everyone it acts for has another server acting for them,
-//       or for the network, that's ready meanwhile (`covered`), as the edge sends their calls only to those
-//       (`mcp/mcp.ts`): a server that's the last for anyone waits for a quiet moment (no calls for a while), or Update
-//       Now
+//     preparing ──one checked──► restarting
+//       one server at a time restarts on it as each has checked it, and only where everyone it acts for has another
+//       server acting for them, or for the network, that's ready meanwhile (`covered`), as the edge sends their calls
+//       only to those (`mcp/mcp.ts`): a server that's the last for anyone waits for a quiet moment (no calls for a
+//       while), or Update Now, once none is still preparing, so those with cover go first. One still preparing, slow
+//       or never finishing (PTC's systems server, 30 Nov), holds none that has checked it
 //     restarting ──► up to date
 //
 //     any state ──a newer build──► preparing, for the newer one
@@ -20,6 +21,7 @@
 //       10 min to prepare count from when it first fell behind, not from each newer build, or one that can't would hold
 //       the rest for as long as builds come faster than that (PTC's Mac, 25 Nov)
 //     up to date ──a server that missed one is back──► preparing, for it alone
+//     preparing or restarting ──a server that missed it is back──► it joins it, with its own time to prepare
 //
 // One restarting is one restarting whatever build it's taking (`restarting`): a newer build published while it's
 // under way takes the next server only once it's back, or its time is up.
@@ -86,7 +88,9 @@ export type Input =
   | { now: true }
   | { reported: { key: string } & Reported }
   | { seen: string }
-  | { status: true };
+  | { status: true }
+  /** What didn't finish in time was taken as behind (`expire`), which every server is told, as what changed then. */
+  | { expired: true };
 
 /**
  * Whom each server acts for, by its key, as the edge sends calls by (`Changes.actsFor` in the presigner): a user's or
@@ -104,6 +108,8 @@ interface Taking {
   ready?: number;
   /** Whether it has begun since it was told to, so a `went_back` it says is this update's. */
   begun?: boolean;
+  /** When it was told to prepare, where it joined the update under way, in ms since 1970: else the update's `told`. */
+  told?: number;
 }
 
 export interface State {
@@ -143,8 +149,6 @@ export interface State {
   went_back?: { server: string; name?: string; why: string; retry_at?: number }[];
   /** How many times each server went back from this build, which its next try waits longer for (`RETRIES`). */
   tries?: Record<string, number>;
-  /** When what's under way is taken as not finishing, in ms since 1970. */
-  until?: number | null;
   /** The edge's own update, while the edge is older than the servers' build: which server deploys it, and how it went. */
   edge_update?: EdgeUpdate | null;
   /** When each step of the whole was reached, in ms after the build was published. */
@@ -270,7 +274,7 @@ export function update(
   if (changed) heard.said.push(said(state, status, now));
   // Every server is told again what to do once anything changed, and as one that has something to do says what it
   // is, so one that missed being told, as one reconnecting does, hears it.
-  const broadcast = changed || concerned ? JSON.stringify({ jsonrpc: "2.0", method: MESSAGE, params: status }) : undefined;
+  const broadcast = changed || concerned || "expired" in input ? JSON.stringify({ jsonrpc: "2.0", method: MESSAGE, params: status }) : undefined;
   return { state, reported, keep: [...keep], forget, said: heard.said, status, broadcast, alarm: alarmAt(state) };
 }
 
@@ -287,21 +291,22 @@ export function expire(was: State, reported: Record<string, Reported>, now: numb
     Object.assign(edge, { status: "failed", why: `it wasn't deployed within ${DEPLOYING_EDGE / 60_000} min`, until: undefined });
     out.push(edgeSaid(edge, now));
   }
-  // One restarting that isn't back in time is no longer waited for: it's behind, as `late` below has it.
-  if (state.restarting?.until != null && state.restarting.until <= now) state.restarting = null;
-  if (state.until && state.until <= now) {
-    const preparing = state.network_update_status === "preparing";
-    // Preparing, each has its time from when it first fell behind (`begin`), so only those whose time is up are late.
-    const unprepared = state.servers.filter((server) => server.ready === undefined && server.prepared === undefined);
-    const due = (key: string) => (state.behind?.[key] ?? state.told!) + PREPARING;
-    const late = preparing
-      ? unprepared.filter((server) => due(server.key) <= now)
-      : state.servers.filter((server) => server.ready === undefined && server.went !== undefined);
-    const why = preparing ? `didn't finish preparing within ${PREPARING / 60_000} min` : `didn't take it within ${RESTARTING / 60_000} min`;
-    for (const server of late) wentBack(state, server.key, reported[server.key]?.name, why, now);
-    const rest = preparing ? unprepared.filter((server) => !late.includes(server)).map((server) => due(server.key)) : [];
-    state.until = rest.length ? Math.min(...rest) : null;
-    out.push(said(state, statusOf(state, reported), now));
+  // One restarting that isn't back in time is no longer waited for: it's behind, and the next may go.
+  const slot = state.restarting;
+  const notBack = slot?.until != null && slot.until <= now ? slot.key : undefined;
+  if (notBack !== undefined) state.restarting = null;
+  if (state.network_update_status !== "up_to_date") {
+    // Each has its time to prepare from when it first fell behind (`begin`), so only those whose time is up are late.
+    const late: [string, string][] = [
+      ...state.servers
+        .filter((server) => preparing(server) && dueAt(state, server.key) <= now)
+        .map((server): [string, string] => [server.key, `didn't finish preparing within ${PREPARING / 60_000} min`]),
+      ...state.servers
+        .filter((server) => server.key === notBack && server.ready === undefined && server.went !== undefined)
+        .map((server): [string, string] => [server.key, `didn't take it within ${RESTARTING / 60_000} min`]),
+    ];
+    for (const [key, why] of late) wentBack(state, key, reported[key]?.name, why, now);
+    if (late.length) out.push(said(state, statusOf(state, reported), now));
   }
   // Only one behind due to try again is asked as Update Now: a deadline under way isn't, or a server that's the last
   // for someone would restart as if a person asked it to (`now`).
@@ -317,17 +322,16 @@ function begin(state: State, build: string, { presence, reported, now, said }: H
   const known = Object.keys(reported).filter((key) => takes(key, presence, reported));
   const behind = known.filter((key) => !on(state, reported[key]));
   const away = (key: string) => !presence[key]?.server_ready;
-  // One already preparing this pair has begun.
-  const begun = (key: string) =>
-    reported[key].server_update_status !== "up_to_date" && on(state, { ...reported[key], version: reported[key].next_build ?? undefined, program: reported[key].next_program });
   const taking = behind.filter((key) => !away(key));
   const since: Record<string, number> = Object.fromEntries(taking.map((key) => [key, state.behind?.[key] ?? now]));
-  const due = taking.map((key) => since[key] + PREPARING);
+  // Where every one taking part has had its time already, as one behind trying again alone, none holds another, so
+  // they have it all again.
+  if (taking.every((key) => since[key] + PREPARING <= now)) for (const key of taking) since[key] = now;
   Object.assign(state, {
     network_update_status: "preparing",
     build,
     published,
-    servers: taking.map((key) => ({ key, ...(begun(key) && { begun: true }) })),
+    servers: taking.map((key) => ({ key, ...(begun(state, reported[key]) && { begun: true }) })),
     told: now,
     behind: since,
     skipped: behind.filter(away),
@@ -335,13 +339,21 @@ function begin(state: State, build: string, { presence, reported, now, said }: H
     now: false,
     went_back: [],
     tries,
-    // Where every one taking part has had its time already, as one behind trying again alone, none holds another, so
-    // they have it all again.
-    until: due.every((at) => at <= now) ? now + PREPARING : Math.min(...due),
     timings: {},
   } satisfies State);
   if (!state.servers.length) finish(state, { presence, reported, actsFor: undefined, now, said });
 }
+
+/** Whether a server that said `said` is already preparing the update's pair: one that has, begun. */
+function begun(state: State, said: Reported) {
+  return said.server_update_status !== "up_to_date" && on(state, { ...said, version: said.next_build ?? undefined, program: said.next_program });
+}
+
+/** Whether a server taking part is still preparing: it hasn't checked the build, or come back on it. */
+const preparing = (server: Taking) => server.prepared === undefined && server.ready === undefined;
+
+/** When a server's time to prepare is up: from when it first fell behind (`begin`), or was told. */
+const dueAt = (state: State, key: string) => (state.behind?.[key] ?? state.told!) + PREPARING;
 
 /**
  * Whether the server whose key is `key` takes builds: one installed with `one serve on` (one a developer runs from
@@ -374,11 +386,19 @@ function step(state: State, heard: Heard) {
   if (slot) {
     const here = presence[slot.key];
     if (reported[slot.key]?.server_update_status === "verifying" || !here?.connected || !here.server_ready) {
-      slot.went ||= reported[slot.key]?.server_update_status === "verifying" || !here?.connected;
-      slot.until ??= slot.went ? now + RESTARTING : null;
-    } else if (slot.went) state.restarting = null;
+      // Its time runs from when it was seen to go, not from when it was told: one that's slow to begin takes no less
+      // time to be back.
+      if (!slot.went && (reported[slot.key]?.server_update_status === "verifying" || !here?.connected)) Object.assign(slot, { went: true, until: now + RESTARTING });
+    } else if (slot.went) {
+      state.restarting = null;
+      // Back, but not on the build it was told to go on, saying nothing of why, as one stopped by its machine as it
+      // went: it's behind, and the next may go.
+      const told = state.servers.find((server) => server.key === slot.key && server.went !== undefined && server.ready === undefined);
+      if (told && !on(state, reported[slot.key] ?? {})) wentBack(state, slot.key, reported[slot.key]?.name, "it came back without it", now);
+    }
   }
   if (state.network_update_status === "up_to_date") return catchUp(state, heard);
+  catchUp(state, heard);
   const at = now - state.published!;
   for (const server of state.servers) {
     const said = reported[server.key] ?? {};
@@ -393,18 +413,18 @@ function step(state: State, heard: Heard) {
     // Back on the pair it was on, saying why: it went back, or couldn't prepare. It's behind, and the rest go on.
     if (server.begun && server.ready === undefined && said.server_update_status === "up_to_date" && !on(state, said) && said.went_back)
       wentBack(state, server.key, said.name, said.went_back, now);
+    // Checked, then started again before it was told to go, as a machine restarted: what it checked is gone, so it
+    // prepares again, in what's left of its time.
+    else if (server.prepared !== undefined && server.went === undefined && said.server_update_status === "up_to_date" && !on(state, said)) delete server.prepared;
   }
   // One that's gone, but for one restarting to take it, is caught up once it's back. One that's here and hasn't said
   // it began is behind, and tries again, not left out until it says something, which it never does.
-  const silent = (server: Taking) => !server.begun && server.prepared === undefined && !!state.told && now >= state.told + ANSWER;
+  const silent = (server: Taking) => !server.begun && server.prepared === undefined && now >= (server.told ?? state.told!) + ANSWER;
   // The one that may restart, saying it's verifying, went in a quiet moment. One that left is skipped, as any gone is,
   // and still waited for (`restarting`).
   const verifying = state.restarting && reported[state.restarting.key];
   if (state.restarting?.went && verifying?.server_update_status === "verifying" && on(state, { ...verifying, version: verifying.next_build ?? undefined, program: verifying.next_program }))
-    for (const server of state.servers.filter((server) => server.key === state.restarting!.key && server.went === undefined)) {
-      server.went = at;
-      state.until = state.restarting.until;
-    }
+    for (const server of state.servers.filter((server) => server.key === state.restarting!.key && server.went === undefined)) server.went = at;
   const waiting = state.servers.filter((server) => server.ready === undefined && server.went === undefined);
   const gone = waiting.filter((server) => !presence[server.key]?.connected);
   state.skipped.push(...gone.map((server) => server.key));
@@ -412,13 +432,14 @@ function step(state: State, heard: Heard) {
   for (const server of waiting.filter((server) => !gone.includes(server) && silent(server)))
     wentBack(state, server.key, reported[server.key]?.name, `didn't say it began within ${ANSWER / 60_000} min of being told`, now);
 
+  // Restarting begins once one has checked it: one still preparing holds none that's ready to go. It goes in its turn
+  // once it has checked it too, or is behind once its time is up (`expire`).
   if (state.network_update_status === "preparing") {
-    if (state.servers.some((server) => server.prepared === undefined && server.ready === undefined)) return;
-    state.timings.prepared = at;
+    if (state.servers.length && state.servers.every(preparing)) return;
     state.network_update_status = "restarting";
-    state.until = now + RESTARTING;
   }
   if (state.network_update_status === "restarting") {
+    if (state.timings.prepared === undefined && !state.servers.some(preparing)) state.timings.prepared = at;
     const restarting = state.servers.filter((server) => server.ready === undefined);
     // Done, and one that came back meanwhile is caught up at once: nothing else may be heard for a long while.
     if (!restarting.length) return finish(state, heard), catchUp(state, heard);
@@ -426,7 +447,6 @@ function step(state: State, heard: Heard) {
       server.went = at;
       state.timings.go ??= at;
       state.waiting_for = null;
-      state.until = now + RESTARTING;
       state.restarting = { key: server.key, until: now + RESTARTING };
     };
     // One at a time: the one that may restart is waited for, but one waiting for a quiet moment goes at once if it's
@@ -437,13 +457,15 @@ function step(state: State, heard: Heard) {
       return;
     }
     if (restarting.some((server) => server.went !== undefined)) return;
-    // Never the last for anyone: the first that has cover goes, unless it's asked to now.
-    const next = restarting.find((server) => covered(server.key, presence, actsFor)) ?? (state.now ? restarting[0] : undefined);
+    // Never the last for anyone: the first that checked it and has cover goes, unless it's asked to now.
+    const checked = restarting.filter((server) => server.prepared !== undefined);
+    const next = checked.find((server) => covered(server.key, presence, actsFor)) ?? (state.now ? checked[0] : undefined);
     if (next) return go(next);
-    // The first waits for a quiet moment, and goes by itself once it has one, saying so as it begins.
+    // Once none is still preparing, so that one with cover goes first, the first waits for a quiet moment, and goes by
+    // itself once it has one, saying so as it begins.
+    if (!checked.length || state.servers.some(preparing)) return;
     state.waiting_for = "quiet";
-    state.until = null;
-    state.restarting = { key: restarting[0].key, until: null };
+    state.restarting = { key: checked[0].key, until: null };
   }
 }
 
@@ -459,21 +481,35 @@ function bound(state: State, now: number) {
 }
 
 /**
- * Up to date, one that missed an update and is back takes it. One behind tries again once its wait is over
+ * One that missed an update and is back takes it: up to date, as an update of its own, and under way, as one more in
+ * it, with its own time to prepare, so it waits for no other to end. One behind tries again once its wait is over
  * (`expire`), not each time it says what it is, which would fail as it did.
  */
 function catchUp(state: State, heard: Heard) {
-  const { presence, reported } = heard;
-  const wentBack = new Set((state.went_back ?? []).map(({ server }) => server));
-  const missed =
-    state.build && Object.keys(reported).some((key) => takes(key, presence, reported) && !wentBack.has(key) && !on(state, reported[key]) && presence[key]?.server_ready);
-  if (missed) begin(state, state.build!, heard);
+  const { presence, reported, now } = heard;
+  // One that went back waits for its time to try again, then joins as one that missed it does.
+  const wentBack = new Set((state.went_back ?? []).filter(({ retry_at }) => !retry_at || retry_at > now).map(({ server }) => server));
+  const missed = Object.keys(reported).filter(
+    (key) =>
+      takes(key, presence, reported) &&
+      !wentBack.has(key) &&
+      !on(state, reported[key]) &&
+      presence[key]?.server_ready &&
+      !state.servers.some((server) => server.key === key),
+  );
+  if (!state.build || !missed.length) return;
+  if (state.network_update_status === "up_to_date") return begin(state, state.build, heard);
+  for (const key of missed) {
+    state.went_back = state.went_back?.filter(({ server }) => server !== key);
+    state.servers.push({ key, told: now, ...(begun(state, reported[key]) && { begun: true }) });
+    state.behind = { ...state.behind, [key]: state.behind?.[key] ?? now };
+    state.skipped = state.skipped.filter((skipped) => skipped !== key);
+  }
 }
 
 function finish(state: State, { now }: Heard) {
   state.network_update_status = "up_to_date";
   state.waiting_for = null;
-  state.until = null;
   if (state.published) state.timings.ready = now - state.published;
 }
 
@@ -533,7 +569,7 @@ export function instructions(state: State, reported: Record<string, Reported>): 
   const quiet = state.restarting?.until === null ? state.restarting.key : undefined;
   for (const server of state.servers) {
     if (server.ready !== undefined) continue;
-    if (state.network_update_status === "preparing" && server.prepared === undefined) told[server.key] = "prepare";
+    if (server.prepared === undefined) told[server.key] = "prepare";
     else if (server.went !== undefined && reported[server.key]?.server_update_status === "checked") told[server.key] = "go";
     else if (server.went !== undefined && reported[server.key]?.server_update_status !== "checked") continue;
     else if (state.network_update_status === "restarting" && server.key === quiet) told[server.key] = "go_when_quiet";
@@ -572,17 +608,18 @@ export function statusOf(state: State, reported: Record<string, Reported>) {
 }
 
 /**
- * When the alarm is due: what's under way taken as not finishing (`until`), the server restarting taken as not
- * back, or, once nothing is, the first server behind trying again.
+ * When the alarm is due: a server taken as not finishing preparing, or not saying it began, the server restarting
+ * taken as not back, or, once nothing is under way, the first server behind trying again.
  */
 export function alarmAt(state: State): number | null {
-  const retries = state.network_update_status === "up_to_date" ? (state.went_back ?? []).flatMap(({ retry_at }) => (retry_at ? [retry_at] : [])) : [];
-  const unsaid = state.network_update_status === "preparing" && state.servers.some((server) => !server.begun && server.prepared === undefined);
+  const under = state.network_update_status !== "up_to_date";
+  const retries = (state.went_back ?? []).flatMap(({ retry_at }) => (retry_at ? [retry_at] : []));
+  const unprepared = under ? state.servers.filter(preparing) : [];
   const at = Math.min(
-    state.until ?? Infinity,
+    ...unprepared.map((server) => dueAt(state, server.key)),
+    ...unprepared.filter((server) => !server.begun).map((server) => (server.told ?? state.told!) + ANSWER),
     state.restarting?.until ?? Infinity,
     state.edge_update?.until ?? Infinity,
-    unsaid && state.told ? state.told + ANSWER : Infinity,
     ...retries,
   );
   return at === Infinity ? null : at;
