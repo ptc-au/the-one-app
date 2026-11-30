@@ -45,7 +45,7 @@ defmodule GoogleChatApp do
   @impl true
   def requires do
     %{
-      "core" => ">= 0.37.317",
+      "core" => ">= 0.37.320",
       "database" => "to keep what it's set up with, the spaces it watches and the events it has handled",
       "vault" => "to read your Chat app's service account key"
     }
