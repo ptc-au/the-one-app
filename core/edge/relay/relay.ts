@@ -18,7 +18,7 @@ import { followCore } from "../updater/core.ts";
 import type { Input, Reported } from "../updater/rules.ts";
 import { relay as relayed, spoken, talk, SPEAKS, type Presence, type Protocol, type ServerDaemonStatus, type ServerMembership } from "./common.ts";
 import type { Relay } from "./worker.ts";
-import { first, learned, ranOn, HEAD } from "./route.ts";
+import { order, learned, ranOn, HEAD } from "./route.ts";
 
 /**
  * How long a server has to answer a ping before a call goes to another: a server that's registered here may be a
@@ -170,14 +170,19 @@ export async function forward(env: Env, servers: string[], message: string, hold
   for (let round = 0; ; round++) {
     if (round) here = await timed(parent, "relay presence", presence(env, talking));
     const ready = talking.filter((server) => here[server]?.server_ready !== false);
-    // The server that last ran its app is pinged first, alone, and the rest too only where it doesn't answer in time.
-    const head = round ? undefined : first(ready, ran);
-    const pinged = head ? [head] : ready;
-    const tries = pinged.map(ping);
-    let reached = head ? await Promise.race([tries[0], scheduler.wait(HEAD).then(() => null)]).catch(() => null) : null;
-    if (head && !reached) {
-      late = true;
-      for (const server of ready) if (server !== head) (pinged.push(server), tries.push(ping(server)));
+    // The server that last ran its app is pinged first, alone, then those that aren't overloaded, then the rest, each
+    // group only where none pinged before it answered within `HEAD`.
+    const groups = round ? [ready] : order(ready, ran, (server) => here[server]?.server_overloaded === true);
+    const pinged: string[] = [];
+    const tries: ReturnType<typeof ping>[] = [];
+    let reached: Awaited<ReturnType<typeof ping>> | null = null;
+    for (const [at, group] of groups.entries()) {
+      for (const server of group) (pinged.push(server), tries.push(ping(server)));
+      if (at === groups.length - 1) break;
+      reached = await Promise.race([Promise.any(tries), scheduler.wait(HEAD).then(() => null)]).catch(() => null);
+      if (reached) break;
+      // Only the server that last ran its app, pinged alone, is slow for missing it.
+      if (at === 0 && group.length === 1 && group[0] === ran?.server) late = true;
     }
     // With none reached, `error` below says why each try failed.
     reached ??= await Promise.any(tries).catch(() => null);
@@ -187,7 +192,7 @@ export async function forward(env: Env, servers: string[], message: string, hold
       const asked = Date.now();
       const answer = await reached.ask(message);
       reached.close();
-      step(parent, "relay ask", asked, { "one.server": server.slice(0, 8), "one.bytes": answer?.length ?? 0, ...(head && { "one.first": head === server }) });
+      step(parent, "relay ask", asked, { "one.server": server.slice(0, 8), "one.bytes": answer?.length ?? 0, ...(ran && { "one.first": groups[0].includes(server) }) });
       said({ "one.servers": ready.length, "one.server": server.slice(0, 8) }, answer === null ? `${server.slice(0, 8)} left before it answered` : undefined);
       const keep = route === undefined ? undefined : learned(ran, late, server, ranOn(answer));
       if (keep) await relay(env, (relay) => relay.ran(route!, keep)).catch(() => {});
@@ -279,8 +284,8 @@ export class RelayEntrypoint extends WorkerEntrypoint<Env> {
 /**
  * A server or a device of the network's asks who's here, of the keys it names: `?keys=<key>,<key>`, and is told
  * `{"presence": {<key>: <Presence>}, "protocol": <the edge's>}` and the edge's build as `one-version`. A server says
- * what it is with a POST of `{"server_membership": <it>, "server_daemon_status": <it>, "version": <its build>,
- * "protocol": <its>}`, as that changes.
+ * what it is with a POST of `{"server_membership": <it>, "server_daemon_status": <it>, "server_overloaded": <whether
+ * it is>, "version": <its build>, "protocol": <its>}`, as that changes.
  */
 async function handleSeen(env: Env, request: Request, url: URL) {
   const admitted = await admit(env, request, request.method === "POST" ? await request.text() : "");
@@ -288,11 +293,11 @@ async function handleSeen(env: Env, request: Request, url: URL) {
   const { key } = admitted;
   if (request.method === "POST") {
     if (admitted.admitted.until !== undefined) return refuse(403, "Only a server says what it is");
-    const said = admitted.said as { server_membership?: ServerMembership; server_daemon_status?: ServerDaemonStatus; version?: unknown; protocol?: unknown } & Reported;
+    const said = admitted.said as { server_membership?: ServerMembership; server_daemon_status?: ServerDaemonStatus; server_overloaded?: unknown; version?: unknown; protocol?: unknown } & Reported;
     const version = typeof said.version === "string" ? said.version : undefined;
     const protocol = spoken(said.protocol);
     const status = MEMBERSHIPS.includes(said.server_membership!) && SAID.includes(said.server_daemon_status!)
-      ? { server_membership: said.server_membership!, server_daemon_status: said.server_daemon_status!, at: Date.now() }
+      ? { server_membership: said.server_membership!, server_daemon_status: said.server_daemon_status!, server_overloaded: said.server_overloaded === true, at: Date.now() }
       : undefined;
     const update: Reported = {
       version,

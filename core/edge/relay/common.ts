@@ -32,6 +32,8 @@ export type ServerReadyReason = "joining" | "starting" | "draining" | "stopped";
 export interface ServerStatus {
   server_membership: ServerMembership;
   server_daemon_status: ServerDaemonStatus;
+  /** Whether its machine is too busy to be given new work (`OneCore.Load`): a hint, never relied on. */
+  server_overloaded?: boolean;
   at: number;
 }
 
@@ -47,6 +49,8 @@ export interface Presence {
   server_daemon_status?: ServerDaemonStatus;
   server_ready?: boolean;
   server_ready_reason?: ServerReadyReason;
+  /** Whether a server said its machine is too busy to be given new work, as it last said (`ServerStatus`). */
+  server_overloaded?: boolean;
   /** Whether it answered a ping within `REACH`, where `/relay/seen` was asked to ping it. */
   answered?: boolean;
 }

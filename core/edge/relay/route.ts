@@ -5,6 +5,9 @@
 // wasn't the one that runs it, passed it on in a second hop (PTC, 30 Nov: 0.25 to 0.9 s, about half of Andre's calls).
 // Now a server's answer says which server ran it (`_meta.server`), the relay keeps that for whoever asked and the app,
 // and their next call of it pings that server first, alone, and the rest only where it hasn't answered within `HEAD`.
+// A server that says it's overloaded (`server_overloaded`, `OneCore.Load`) is asked nothing first while another that's
+// ready isn't: what it says is a hint, which may be stale or wrong, so it's still pinged once those miss `HEAD`, and
+// where every ready one says so, they're all pinged at once, the least busy answering first.
 
 /**
  * How long a call waits for the server that last ran its app to answer its ping before every other ready server is
@@ -32,8 +35,20 @@ export function routeOf(of: string, subject: unknown, call: Call): string | unde
  */
 export type Kept = { server: string; slow?: boolean };
 
-/** The server a call pings first, alone: the one that last ran its app, while it's ready and wasn't slow. */
-export const first = (ready: string[], kept: Kept | undefined) => (kept && !kept.slow && ready.includes(kept.server) ? kept.server : undefined);
+/**
+ * The ready servers a call pings, in groups, each `HEAD` after the one before where none answered yet: the one that
+ * last ran its app, alone, while it's ready, wasn't slow, and isn't `overloaded` where another ready one isn't; then
+ * those that aren't overloaded; then the rest. A slow one is raced with the others, never pinged alone, and a group of
+ * every ready one pings them all at once, as it does where all of them are overloaded, the least busy answering first.
+ */
+export function order(ready: string[], kept: Kept | undefined, overloaded: (server: string) => boolean): string[][] {
+  const free = ready.filter((server) => !overloaded(server));
+  const head = kept && !kept.slow && ready.includes(kept.server) && (free.includes(kept.server) || !free.length) ? [kept.server] : [];
+  const others = free.filter((server) => !head.includes(server));
+  const next = others.length === 1 && kept?.slow && others[0] === kept.server ? [] : others;
+  const rest = ready.filter((server) => !head.includes(server) && !next.includes(server));
+  return [head, next, rest].filter((group) => group.length);
+}
 
 /** The server an `answer`, a JSON-RPC response, says ran it (`_meta.server`), if it says. */
 export function ranOn(answer: string | null): string | undefined {
