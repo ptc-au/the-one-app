@@ -1,24 +1,14 @@
 defmodule Database.Lease.Rules do
   @moduledoc """
-  What `Database.Lease` decides, as plain functions of what it read and its clocks, so they're checked alone
-  (`apps/database/server/checks/lease.exs`): whose the lease is from the log, how long a server that opened the
-  database waits before it writes, and whether it may still answer from its copy.
+  What `Database.Lease` decides, as plain functions of what it read, so they're checked alone
+  (`apps/database/server/checks/lease.exs`): whose the lease is from the log, and whether a transaction is answered
+  from the copy at once or after a look at the log's next entry.
 
-  Writing the log's next entry only if absent is what keeps two servers from both writing (`Database.Log`), whatever
-  their clocks. Answering from a copy without reading the log first is what the clocks are for: a server answers for
-  `@lease_ttl` after it last saw the log's next entry free, and one that took the lease writes nothing for
-  `@writes_after`, both by their own monotonic clocks. So a copy answers only what's still the database while those
-  clocks run within a quarter of each other's speed over that time, which no doc promises (`checks/promises.ex`).
+  Writing the log's next entry only if absent is what keeps two servers from both writing (`Database.Log`). A copy
+  answers what's in it at once, as the database as the log had it at the entry it's at, unless its caller has seen a
+  newer entry or asked for the latest. No clock is read here: a lease's clocks are only how often it looks and how
+  long it waits for others, so a clock that jumps, sleeps or runs at any rate makes it slower, never wrong.
   """
-
-  # How long, in milliseconds, a server answers from its copy after it last saw the log's next entry free, and how
-  # long one that has just opened the database waits before it writes to it, from when it began reading the log
-  # that names it.
-  @lease_ttl 4_000
-  @writes_after 5_000
-
-  def lease_ttl, do: @lease_ttl
-  def writes_after, do: @writes_after
 
   @doc """
   Whose the lease is, by the log's last entry, `last` (`nil` for none), as read by `server`: `:take` it where it's
@@ -62,38 +52,34 @@ defmodule Database.Lease.Rules do
   end
 
   @doc """
-  How long, in milliseconds, `server`, which the log's `entries` since snapshot `snapshot` name as holding the lease,
-  waits before it writes, from when it began reading them: by then one that held it before and doesn't know it lost
-  it has stopped answering from its copy (`proved?/2`), since it last saw the entry naming this server free before
-  that was written. A new database, whose log is only this server taking its lease, has nothing anyone could answer
-  from, so it writes at once, as does one whose last holder handed it on, which it did once it answered nothing more.
+  Whether a server holding the lease, whose copy is the database as the log's entry `number` left it, answers a
+  transaction at once (`:now`) or looks at the log's next entry first (`:look`, `caught_up/1`): it looks where the
+  caller has seen a newer entry than `number`, `at_least`, or asked for the latest, `:latest`.
   """
-  def wait(entries, snapshot, server) do
-    case Enum.take(entries, -2) do
-      [%{server: nil}, %{server: ^server}] -> 0
-      [%{server: ^server}] when snapshot == 0 -> 0
-      _held -> @writes_after
-    end
-  end
+  def answers(_number, nil), do: :now
+  def answers(_number, :latest), do: :look
+  def answers(number, at_least) when is_integer(at_least) and at_least <= number, do: :now
+  def answers(_number, _at_least), do: :look
 
   @doc """
-  Whether a server may answer from its copy at `now`, both its clocks (`{monotonic, system}` ms), having last seen the
-  log's next entry free at `proved`: within `@lease_ttl` of it by both, the monotonic one, which never goes back, and
-  the system's, which goes on while the machine sleeps.
+  What a look at the log's next entry, begun after the transaction that asked for it, found, by a server holding the
+  lease and not writing it: `:current` where it's free, so the copy is the database as of when the look began, and
+  `:lost` where another server wrote it, which took the lease. A log whose next entry is free is as new as there
+  is, so a caller that has seen a newer number saw it of a log that's gone since, as one deleted and made anew.
   """
-  def proved?(nil, _now), do: false
-
-  def proved?({monotonic, system}, {now_monotonic, now_system}),
-    do: now_monotonic < monotonic + @lease_ttl and now_system >= system and now_system < system + @lease_ttl
+  def caught_up(nil), do: :current
+  def caught_up({:unreached, why}), do: {:unreached, why}
+  def caught_up(_entry), do: :lost
 
   @doc """
-  What a look at the log's next entry found, `{began, number, entry}`, for a server that has read up to `now` and is
-  `writing` an entry or not: `{:unreached, why}`, `:stale` (begun before this server read further), `{:proved, began}`
-  where it was free, `:writing` where it's this server's own write being logged, or `:lost` where another took it.
+  What a look at the log's next entry in the background found, `{number, entry}`, the number being the last entry
+  the server had read as it began, for a server that has read up to `now` and is `writing` an entry or not:
+  `{:unreached, why}`, `:stale` (begun before this server read further), `:free`, `:writing` where it's this
+  server's own write being logged, or `:lost` where another took it.
   """
-  def renewed({_began, _number, {:unreached, why}}, _now, _server, _writing), do: {:unreached, why}
-  def renewed({_began, number, _entry}, now, _server, _writing) when number != now, do: :stale
-  def renewed({began, _number, nil}, _now, _server, _writing), do: {:proved, began}
-  def renewed({_began, _number, %{server: server}}, _now, server, true), do: :writing
+  def renewed({_number, {:unreached, why}}, _now, _server, _writing), do: {:unreached, why}
+  def renewed({number, _entry}, now, _server, _writing) when number != now, do: :stale
+  def renewed({_number, nil}, _now, _server, _writing), do: :free
+  def renewed({_number, %{server: server}}, _now, server, true), do: :writing
   def renewed(_renewal, _now, _server, _writing), do: :lost
 end

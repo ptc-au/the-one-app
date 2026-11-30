@@ -54,8 +54,9 @@ function the check stands in for. The bucket's conditional writes, as a write
 sent again after it may have landed: `elixir core/server/checks/bucket.exs`, about a minute, most of it `Bucket`'s own
 wait between tries. A database's lease and log (`apps/database/server/database/lease/rules.ex`, `log.ex`):
 `elixir apps/database/server/checks/lease.exs`, about a minute and a half: two servers writing the log's next entry
-in every order, then `Rules.proved?/2` and `Rules.wait/3` over a grid of times and clock speeds, saying which clocks
-give a copy that answers what's no longer the database (`STALE`); only clocks no doc promises may. Permissions'
+in every order, then a caller asking the server that lost the lease after the other wrote, with what it has seen
+(`_meta.session`) and without, which must break, or the check couldn't tell; and that `Rules` reads no clock. A step
+that sleeps (`Bucket`'s backoff) is waited out for real, so a scenario with `loses` takes longer. Permissions'
 transfer, cut short and asked again: `elixir apps/permissions/server/checks/transfer.exs`, a few seconds, over the
 explorer's bucket and its SQLite stand-in for an app's database (`Explore.Database`). A backup made while
 Recently Deleted purges, then restored: `elixir apps/backups/server/checks/restore.exs`, about 4 minutes, with at

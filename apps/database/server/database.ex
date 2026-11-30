@@ -9,7 +9,7 @@ defmodule Database do
   def icon, do: "icon.svg"
 
   @impl true
-  def requires, do: %{"core" => ">= 0.37.164"}
+  def requires, do: %{"core" => ">= 0.37.244"}
 
   require Logger
   alias Database.Lease
@@ -18,21 +18,31 @@ defmodule Database do
   @doc """
   Runs `fun` in a transaction on the calling app's database, after the `schema` statements it hasn't run yet,
   and gives what `fun` returns once what it wrote is in the bucket.
+
+  One that writes commits only where nobody wrote since what it read. One that only reads is answered from a copy
+  of the database as it really was, no older than what the caller has seen of it, but maybe not the newest another
+  caller wrote. Where its answer decides something outside the database, as whether a name is free before acting on
+  it, or whether a request is still waiting before granting it, `latest: true` has it answered only from the
+  database as it was after the transaction was asked, as etcd's linearizable read is, which costs a look at the bucket.
   """
-  def transaction(%Call{} = call, schema \\ [], fun) when is_list(schema) and is_function(fun, 1) do
+  def transaction(%Call{} = call, schema \\ [], fun, options \\ []) when is_list(schema) and is_function(fun, 1) do
     lease = Lease.of(call)
     if lease == self(), do: raise("A transaction is already running here: use `query` inside it")
 
     job = Lease.job(lease)
+    # What the caller has seen of this database (`OneCore.Call.session/2`): it's answered no older.
+    key = call.own.prefix
+    at_least = if options[:latest], do: :latest, else: Call.session(call, key)
 
-    case ask(lease, {call.own.codec, {:transaction, schema, fun, job}}, :codec_changed) do
-      {:ok, result} ->
+    case ask(lease, {call.own.codec, {:transaction, schema, fun, job, at_least}}, :codec_changed) do
+      {:ok, result, number} ->
         if job, do: Lease.marked()
+        Call.seen(call, key, number)
         result
 
       :codec_changed ->
         opened_again(lease)
-        transaction(call, schema, fun)
+        transaction(call, schema, fun, options)
 
       # Its lease ran out and the bucket didn't answer, which this server's log says more of.
       :unreached ->
@@ -46,9 +56,9 @@ defmodule Database do
         :erlang.raise(kind, reason, stacktrace)
 
       # The call ends here if the server holding the lease runs it, and otherwise goes on with who holds it now.
-      {:held_by, server, settling} ->
-        taken_over(call, lease, server, settling)
-        transaction(call, schema, fun)
+      {:held_by, server} ->
+        taken_over(call, lease, server)
+        transaction(call, schema, fun, options)
     end
   end
 
@@ -73,8 +83,8 @@ defmodule Database do
   # either ends the wait (`Call.forward_to/4`), where it waited out `@reach`: a holder frozen with its relay connection
   # open is taken over from in about this, not 4 s. One that is only slow, and didn't answer the relay in this time, is
   # taken over from too: that costs it its lease, not data, since a server writes only by the conditional write of the
-  # log's next entry, so of two that think they hold it one writes, and the one that took it writes nothing until the
-  # one before has stopped answering from its copy (`Database.Lease`).
+  # log's next entry, so of two that think they hold it one writes, and what the other answers from its copy is the
+  # database as it was, no older than its caller has seen (`Database.Lease`).
   @ping 1_500
 
   # The server holding the lease didn't run a call passed on to it: it's gone, or it can't run this call, as one
@@ -106,7 +116,7 @@ defmodule Database do
   # `not_answered` where it kept it `@waited` or more without running it, as one that's stuck does, which is warned
   # of, `gone` where it said at once that it wouldn't, and `connected` where the relay still reached it after it
   # took the lease from this one, and nothing else could be asked.
-  defp taken_over(call, lease, server, settling) do
+  defp taken_over(call, lease, server) do
     began = System.monotonic_time(:millisecond)
     # A call another server passed here to run, as one whose own copy failed passes its own (`:failed`), or as one
     # that couldn't reach the holder does, is asked of the holder once, for `@witness`, and passed on no further.
@@ -114,8 +124,7 @@ defmodule Database do
     relay = if server && not passed, do: Task.async(fn -> OneCore.Servers.answers?(server, @ping) end)
 
     try do
-      # A holder that may still be settling has a write wait that out (`Database.Lease`), and is given that too.
-      within = settling + if(passed, do: @witness, else: @reach)
+      within = if(passed, do: @witness, else: @reach)
       first = if server, do: Call.forward_to(call, server, within, relay && {relay, @ping})
       again = if server && not passed && System.monotonic_time(:millisecond) - began < @waited, do: Call.forward_to(call, server, @reach)
       waited = System.monotonic_time(:millisecond) - began
@@ -227,8 +236,8 @@ defmodule Database do
       :ambiguous ->
         raise OneCore.Writes.taking_longer()
 
-      {:held_by, server, settling} ->
-        taken_over(call, lease, server, settling)
+      {:held_by, server} ->
+        taken_over(call, lease, server)
         schedule(call, jobs, fire)
     end
   end

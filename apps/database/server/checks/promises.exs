@@ -24,13 +24,7 @@
         "may stop while the machine is suspended; the system clock may be set back or ahead without limit.",
     doc: "https://www.erlang.org/doc/apps/erts/time_correction.html",
     rules_out:
-      "nothing about speed: how far two servers' clocks run apart is promised by no doc, so a copy answers only what's " <>
-        "still the database while they run within a quarter of each other (`Database.Lease.Rules`, `lease.exs`)"
-  },
-  %{
-    id: "linux-monotonic-suspend",
-    says: "CLOCK_MONOTONIC doesn't count time the system is suspended, and NTP only slews it.",
-    doc: "https://man7.org/linux/man-pages/man3/clock_gettime.3.html",
-    rules_out: "nothing: a server that slept finds its lease run out by its system clock"
+      "nothing: no doc bounds how far two servers' clocks run apart, so none decides what a copy answers or who " <>
+        "writes (`Database.Lease.Rules` reads no clock, `lease.exs`); a clock only paces looks at the log and waits"
   }
 ]

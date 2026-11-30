@@ -153,12 +153,15 @@ defmodule Explore do
   end
 
   # Whether every other process is blocked, so none moves until the explorer lets one go: the requests and their
-  # tasks are at a step, waiting for one another, or ended.
+  # tasks are at a step, waiting for one another, or ended. One sleeping, as `OneCore.Bucket` does before it sends a
+  # write again, moves once its time is up, so it isn't: taken as blocked, a run's next steps were whichever had
+  # come by then, and its replay chose among others.
   defp settled? do
     Enum.all?(Process.list() -- [self()], fn pid ->
-      case Process.info(pid, [:status, :message_queue_len]) do
+      case Process.info(pid, [:status, :message_queue_len, :current_function]) do
         nil -> true
-        [status: :waiting, message_queue_len: 0] -> true
+        [status: :waiting, message_queue_len: 0, current_function: {Process, :sleep, 1}] -> false
+        [status: :waiting, message_queue_len: 0, current_function: _] -> true
         _ -> false
       end
     end)
@@ -395,6 +398,9 @@ defmodule Explore.Database do
   def transaction(_call, schema, fun) do
     Explore.step("transaction", {:write, {__MODULE__}})
     [{:db, db}] = :ets.lookup(__MODULE__, :db)
+    # A transaction whose process was stopped partway, through a link to one cut short, never ended: it's rolled back,
+    # as SQLite does one whose connection closed.
+    if Exqlite.Sqlite3.transaction_status(db) == {:ok, :transaction}, do: query(db, "rollback")
     [%{"user_version" => ran}] = query(db, "pragma user_version")
     for statement <- Enum.drop(schema, ran), do: query(db, statement)
     query(db, "pragma user_version = #{length(schema)}")
