@@ -91,33 +91,55 @@ async function signIn(user: string, call: Awaited<ReturnType<typeof screen>>) {
   throw new Error(`${user}'s Google sign-in didn't come back to the network`);
 }
 
-// Installs an app of this repo, unless it's installed already: for everyone in the network, or for a user.
-async function install(app: string, as = "owner", subject?: string) {
-  const { apps } = await one(["apps"], as, subject);
-  const whose = subject === "network" ? "network" : `users/${as}`;
-  if (!apps.some((it: any) => it.name === app && it.for === whose)) await one(["install", "--app", `network/apps/${app}`], as, subject);
+// What's installed and kept in each Vault already, which a network started again has: asked once, side by side.
+const users = ["owner", "alice", "bob"];
+const [network, owner, ...vaults] = await Promise.all([
+  one(["apps"], "owner", "network"),
+  one(["apps"]),
+  ...users.map((user) => one(["vault", "list"], user)),
+]);
+const kept = (user: string, item: string, fields: string[]) =>
+  vaults[users.indexOf(user)].items.some((it: any) => it.name === item && fields.every((field) => it.fields.some((f: any) => f.name === field)));
+
+// Installs the apps of this repo that aren't installed yet, side by side: for everyone in the network, or for owner.
+async function install(apps: string[], subject?: string) {
+  const { apps: installed } = subject ? network : owner;
+  const whose = subject ? "network" : "users/owner";
+  const missing = apps.filter((app) => !installed.some((it: any) => it.name === app && it.for === whose));
+  await Promise.all(missing.map((app) => one(["install", "--app", `network/apps/${app}`], "owner", subject)));
 }
 
-// The Google apps, for everyone in the network, and for owner the ones that need their own Chat app.
-for (const app of ["google-account", "gmail", "google-calendar", "google-drive", "google-docs", "google-sheets", "google-slides", "google-chat"]) await install(app, "owner", "network");
-for (const app of ["google-chat-app", "board", "board-google-chat"]) await install(app);
+// The Google apps, for everyone in the network, and for owner the ones that need their own Chat app, each after the
+// apps it requires (`requires`).
+await Promise.all([install(["google-account"], "network"), install(["board"])]);
+await Promise.all([
+  install(["gmail", "google-calendar", "google-drive", "google-docs", "google-sheets", "google-slides", "google-chat"], "network"),
+  install(["google-chat-app"]),
+]);
+await install(["board-google-chat"]);
 
-// The network's Google client is the emulator's, each user keeping it in their Vault.
-for (const user of ["owner", "alice", "bob"]) {
-  await one(["vault", "set", "--item", "Google client", "--field", "client_id", "--value", "emulated.apps.googleusercontent.com", "--secret", "false", "--hosts", "oauth2.googleapis.com"], user);
-  await one(["vault", "set", "--item", "Google client", "--field", "client_secret", "--value", "GOCSPX-emulated"], user);
+// The network's Google client is the emulator's, each user keeping it in their Vault, and the Chat app's service
+// account, a key that only has to be one (any signature is let in), is owner's.
+const signedIn = users.map(async (user) => {
+  if (!kept(user, "Google client", ["client_id", "client_secret"])) {
+    await one(["vault", "set", "--item", "Google client", "--field", "client_id", "--value", "emulated.apps.googleusercontent.com", "--secret", "false", "--hosts", "oauth2.googleapis.com"], user);
+    await one(["vault", "set", "--item", "Google client", "--field", "client_secret", "--value", "GOCSPX-emulated"], user);
+  }
   await signIn(user, await screen(user));
   console.log(`${user}@example.com is signed in to Google`);
-}
-
-// The Chat app's service account: a key that only has to be one (any signature is let in).
-const key = await new Response(Bun.spawn(["openssl", "genrsa", "2048"], { stderr: "ignore" }).stdout).text();
-const account = JSON.stringify({ type: "service_account", client_email: "chat-app@emulated.iam.gserviceaccount.com", private_key: key });
-await one(["vault", "set", "--item", "Google Chat App", "--field", "service_account_json", "--value", account, "--hosts", "googleapis.com"]);
-await (await screen("owner"))("vault_access", { item: "Google Chat App", who: "google-chat-app" });
-const topic = "projects/emulated/topics/chat";
-const { webhook_path } = await one(["google-chat-app", "configure", "--pubsub_topic", topic, "--display_name", "Network Chat"]);
-await fetch(`${emulators["google-chat"]}/_chat/push`, { method: "POST", body: JSON.stringify({ topic, url: address + webhook_path }) });
-console.log(`the Chat app is set up: Board Google Chat Sync maps a channel to spaces/AAAAteam`);
+});
+const chat = (async () => {
+  if (!kept("owner", "Google Chat App", ["service_account_json"])) {
+    const key = await new Response(Bun.spawn(["openssl", "genrsa", "2048"], { stderr: "ignore" }).stdout).text();
+    const account = JSON.stringify({ type: "service_account", client_email: "chat-app@emulated.iam.gserviceaccount.com", private_key: key });
+    await one(["vault", "set", "--item", "Google Chat App", "--field", "service_account_json", "--value", account, "--hosts", "googleapis.com"]);
+  }
+  await (await screen("owner"))("vault_access", { item: "Google Chat App", who: "google-chat-app" });
+  const topic = "projects/emulated/topics/chat";
+  const { webhook_path } = await one(["google-chat-app", "configure", "--pubsub_topic", topic, "--display_name", "Network Chat"]);
+  await fetch(`${emulators["google-chat"]}/_chat/push`, { method: "POST", body: JSON.stringify({ topic, url: address + webhook_path }) });
+  console.log(`the Chat app is set up: Board Google Chat Sync maps a channel to spaces/AAAAteam`);
+})();
+await Promise.all([...signedIn, chat]);
 // A start of this network sets Google up again (`tooling/network`): the emulators begin empty, with new ports.
 await Bun.write(`${folder}/google`, "");
