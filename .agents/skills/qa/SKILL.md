@@ -47,7 +47,9 @@ Every scenario lets the world do all it may (`crashes: 1`, `loses: 1`): a server
 another service (a bucket write, a D1 statement) lost, its answer lost, held up past its caller's timeout and done
 later, or done twice. Its rule says what a request that stopped, or wasn't answered, may show, as it's unsure what it
 did: never a half of what it does. Where every order is more than a few minutes, the scenario bounds how often a run
-switches between its requests (`switches`), saying how long every order would take.
+switches between its requests (`switches`), saying how long every order would take. Bound only then: within a
+preemption bound the explorer can't leave out as many interleavings that end the same, so a bounded scenario often
+takes as long as every interleaving does.
 
 Each explorer (`explore.ts`, `states.ts` and the Elixir `Explore`) searches on every core unless `EXPLORE_THREADS`
 says how many: on the shared machine, four, under `systemd-run --user --scope -p MemoryMax=4G -p CPUQuota=400%`.
@@ -86,10 +88,10 @@ The checks, each with how long it took alone on four:
   what the check's stand-ins never give. Each takes the network's command last (`ptc` for PTC's; `one` if left out),
   as does the lease's.
 - An app's timers set, moved and taken away as a schedule's call removes the alarms that fired, so none is left with
-  nothing to fire it: `elixir apps/database/server/checks/timers.exs`, a few seconds.
+  nothing to fire it: `elixir apps/database/server/checks/timers.exs`, about a minute.
 - Permissions' transfer, cut short and asked again: `elixir apps/permissions/server/checks/transfer.exs`, a few seconds.
 - A backup made while Recently Deleted purges, then restored: `elixir apps/backups/server/checks/restore.exs`,
-  a few seconds.
+  about half a minute.
 - Two servers making one scheduled call at once, as one that took a database's lease does: `elixir
   apps/sign-in/server/checks/notify.exs`, a few seconds.
 - An event's webhook deliveries and the apps hooking into it, with a server stopping anywhere, a hook raising and a
@@ -111,7 +113,7 @@ The checks, each with how long it took alone on four:
 - One Core's pure modules: `elixir core/server/checks/pure.exs`, a second.
 - Telemetry's pipeline, each export kept, counted and read once however late it lands or how often a write is tried:
   `elixir apps/telemetry/server/checks/buffer.exs` (a server's buffer, a second), `alerts.exs` (what Alerts reads, a
-  few seconds), `prune.exs` (two prunes folding an hour as an export lands late, about a minute), and the
+  few seconds), `prune.exs` (two prunes folding an hour as an export lands late, about five minutes), and the
   edge's minute, `bun tooling/explore/explore.ts apps/telemetry/edge/checks/alarm.ts` after `bun install` in
   `apps/telemetry/edge`, a few seconds.
 
