@@ -35,6 +35,8 @@ import { run as play, scenesOf } from "./headless.js"
 
 /// The most tools of a page whose answers are put in every order; the rest come FAST_MS after they're asked.
 const MAX_TOOLS = 3
+/// The most rounds of asking a page's answers are waited for, which a page asking again on a timer must not stretch.
+const MAX_ROUNDS = 3
 /// How far apart answers come fast: all before the UI library's spinner shows (`Spinner`'s delay, 500 ms).
 const FAST_MS = 40
 /// When the first slow answer comes, and how far apart the rest: each just past the spinner's delay, as an answer that
@@ -46,6 +48,8 @@ const SETTLE_MS = 1500
 /// How often its layout is read, and around each answer a frame apart.
 const SAMPLE_MS = 50
 const FRAME_MS = 16
+/// How often it's read while it waits on a second round of asking.
+const LATE_SAMPLE_MS = 500
 /// How long before an answer the read before it is: a page asks as it starts, two frames before its clock's 0.
 const BEFORE_MS = 40
 /// How long before an answer a press goes down, and how long it's held: a click's (the headless renderer's CLICK_MS).
@@ -128,11 +132,14 @@ function plan(times, press, snaps = []) {
 
 /// When its layout is read, for answers that come at `arrivals`: every SAMPLE_MS, and just before and after each answer,
 /// until SETTLE_MS after the last. Two reads take two frames, so none is nearer the one before than that.
-function times(arrivals) {
+function times(arrivals, rounds = 1) {
   const end = Math.max(0, ...arrivals) + SETTLE_MS
   const all = new Set()
   for (let at = 0; at <= end; at += SAMPLE_MS) all.add(at)
   for (const at of arrivals) for (const near of [at - BEFORE_MS, at + FRAME_MS]) if (near > 0) all.add(near)
+  // A page that asks a tool again once the first answers are in (it needs them to know whom to ask) is waited on for as
+  // long again as the slowest answer took, and nothing's read as often there.
+  for (let at = end + LATE_SAMPLE_MS; at <= Math.max(0, ...arrivals) * rounds + SETTLE_MS; at += LATE_SAMPLE_MS) all.add(at)
   return [...all].sort((a, b) => a - b).filter((time, at, sorted) => at === 0 || time - sorted[at - 1] >= 2 * FRAME_MS || arrivals.some((arrival) => time === arrival - BEFORE_MS))
 }
 
@@ -147,14 +154,25 @@ const frames = (answers, reads) =>
     return { time: Math.round(answers[clock]?.result?.time ?? planned), planned, nodes: new Map(nodes.filter((node) => !turning(node)).map((node) => [node.node, node])) }
   })
 
-/// The node of `before` that `node` of the frame after is: the one with its id, or else, where its page made it again,
-/// the one alone that says what it says, as a person sees the same words.
+/// The node of `before` that `node` of the frame after is: the one with its id (and what it says, as an id is made again
+/// for another node), or else, where its page made it again,
+/// the one that says what it says in its place, as a person sees the same words: of those that go and those that come
+/// with the same words (a title in the bar and again large, a Back), as many as the other, the first to the first, top
+/// to bottom and left to right.
 function same(node, before, after) {
-  if (before.has(node.node)) return before.get(node.node)
+  const kept = (one, frame) => {
+    const there = frame.get(one.node)
+    return there?.kind === one.kind && there.role === one.role && there.name === one.name ? there : undefined
+  }
+  if (kept(node, before)) return kept(node, before)
   if (!content(node) || !node.name) return undefined
-  const alike = [...before.values()].filter((was) => !after.has(was.node) && was.kind === node.kind && was.name === node.name)
-  const twins = [...after.values()].filter((now) => !before.has(now.node) && now.kind === node.kind && now.name === node.name)
-  return alike.length === 1 && twins.length === 1 ? alike[0] : undefined
+  const [alike, twins] = [
+    [...before.values()].filter((was) => !kept(was, after) && was.kind === node.kind && was.name === node.name),
+    [...after.values()].filter((now) => !kept(now, before) && now.kind === node.kind && now.name === node.name),
+  ]
+  if (!alike.length || alike.length !== twins.length) return undefined
+  const place = (a, b) => a.rect.y - b.rect.y || a.rect.x - b.rect.x
+  return alike.sort(place)[twins.sort(place).indexOf(node)]
 }
 
 /// The layout shifts between each two reads: what was in sight in both and moved at least SHIFT_PX, but within INPUT_MS
@@ -291,7 +309,7 @@ function runs(tools) {
 async function loaded(at, folder, scene, run, snaps = []) {
   mkdirSync(folder, { recursive: true })
   const answers = run.failing ? { ...scene.answers, [run.failing]: { $error: `${run.failing} ${FAILING}.` } } : scene.answers
-  const { requests, reads } = plan(times(Object.values(run.delays)), run.press, snaps)
+  const { requests, reads } = plan(times(Object.values(run.delays), scene.rounds), run.press, snaps)
   const done = await play(at, folder, { ...scene, answers, delays: run.delays, errors: [...(scene.errors ?? []), FAILING] }, requests)
   // A page that threw as its answers came in this order (it reads one before it's there, outside its `Loading`) broke
   // a rule of its own; a run that failed otherwise says why.
@@ -310,16 +328,20 @@ async function asked(at, folder, scene) {
   mkdirSync(folder, { recursive: true })
   const done = await play(at, folder, scene, [{ op: "clock", step: 1000 }, { op: "asks" }])
   if (done.failed) return { failed: `the headless renderer failed: ${done.said.split("\n").at(-1)}` }
-  const tools = [...new Set((done.answers[1]?.result?.asks ?? []).map((ask) => ask.split(" for ")[0]))]
-  return { tools: tools.filter((tool) => !scene.answers[tool]?.$pending), pending: tools.some((tool) => scene.answers[tool]?.$pending) }
+  const asks = (done.answers[1]?.result?.asks ?? []).map((ask) => ask.split(" for ")[0])
+  const tools = [...new Set(asks)]
+  // The most times one tool is asked: a page asking it again once it has an answer (for each group, say) takes a round more.
+  const rounds = Math.min(MAX_ROUNDS, Math.max(1, ...tools.map((tool) => asks.filter((ask) => ask === tool).length)))
+  return { tools: tools.filter((tool) => !scene.answers[tool]?.$pending), pending: tools.some((tool) => scene.answers[tool]?.$pending), rounds }
 }
 
 /// A scene loaded in every order: each run's verdict, the worst, and the pictures either side of its worst move.
 async function explore(built, scene, folder) {
   const at = pageFolder(built, scene.page, folder, scene.uses)
-  const { tools, pending, failed } = await asked(at, join(folder, "asks"), scene)
+  const { tools, pending, rounds, failed } = await asked(at, join(folder, "asks"), scene)
   if (failed) return { failed }
   if (!tools.length) return { tools, results: [] }
+  scene = { ...scene, rounds }
   const all = runs(tools).map((one) => ({ ...one, pending }))
   const results = await Promise.all(all.map(async (one, n) => ({ run: one, ...(await loaded(at, join(folder, String(n)), scene, one)) })))
   // A press as each answer comes, in the first slow order, on what takes a press and is in sight then, the lowest, as
