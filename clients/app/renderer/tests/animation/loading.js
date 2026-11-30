@@ -33,7 +33,8 @@ import { only, out } from "./options.js"
 import { build, pageFolder } from "./pages.js"
 import { run as play, scenesOf } from "./headless.js"
 
-/// The most tools of a page whose answers are put in every order; the rest come FAST_MS after they're asked.
+/// The most tools of a page whose answers are put in every order; the rest come FAST_MS after they're asked, and once
+/// slow, all of them at once.
 const MAX_TOOLS = 3
 /// The most rounds of asking a page's answers are waited for, which a page asking again on a timer must not stretch.
 const MAX_ROUNDS = 3
@@ -302,6 +303,12 @@ function runs(tools) {
     all.push({ order, delays: delaysOf(order, SLOW_FIRST_MS, SLOW_MS), slow: true, kept: !all.some((one) => one.slow) })
   }
   for (const tool of explored) all.push({ order: explored, delays: delaysOf(explored, SLOW_FIRST_MS, SLOW_MS), failing: tool })
+  // What comes after the first MAX_TOOLS: slow, all at once, once those are in, and its last one failing.
+  if (rest.length) {
+    const late = { ...Object.fromEntries(explored.map((tool) => [tool, FAST_MS])), ...Object.fromEntries(rest.map((tool) => [tool, SLOW_FIRST_MS])) }
+    all.push({ order: [...explored, ...rest], delays: late, slow: true })
+    all.push({ order: [...explored, ...rest], delays: late, slow: true, failing: rest.at(-1) })
+  }
   return all
 }
 
