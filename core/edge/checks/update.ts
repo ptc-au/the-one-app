@@ -41,6 +41,30 @@ import {
 /** The times the update and the servers keep, in ms since 1970. */
 const SINCE = new Set(["published", "told", "until", "retry_at", "since", "hung"]);
 
+/** What a record keeps only to report (why a run ended, when, and the pair before), which decides nothing that follows. */
+const REPORTED = new Set(["ended", "unasked", "update_began", "previous", "subject"]);
+
+/** When a server reached each step of an update, which decides nothing that follows. */
+const REACHED = new Set(["prepared", "went", "started", "ready"]);
+
+/**
+ * `value` as a world's key has it: each time in it (each of its own numbers, where they're all `times`) as how far it
+ * is from `now`, as the decisions read the time only against now, what decides nothing left out, and its fields in one
+ * order, whatever order they were set in.
+ */
+function relative(value: unknown, now: number, times = false): unknown {
+  if (typeof value !== "object" || value === null) return value;
+  if (Array.isArray(value)) return value.map((each) => relative(each, now));
+  const record = "server_update_status" in value;
+  const out: Record<string, unknown> = {};
+  for (const name of Object.keys(value).sort()) {
+    const each = (value as Record<string, unknown>)[name];
+    if (each === undefined || (record && REPORTED.has(name))) continue;
+    out[name] = typeof each !== "number" ? relative(each, now) : REACHED.has(name) ? 0 : times || SINCE.has(name) ? each - now : each;
+  }
+  return out;
+}
+
 /**
  * How long a server that hung is still connected and ready at the relay, at most: it last answered the heartbeat as
  * it hung, the relay takes one that hasn't for `SILENT` (45 s) as gone, and looks every `SILENT / 3` (`worker.ts`).
@@ -96,7 +120,7 @@ function serve(record: Record, now: number, step: { step: string; [arg: string]:
   const [from, length] = [Number(where >> 32n), Number(where & 0xffffffffn)];
   const answer: Answer = JSON.parse(new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, from, length)));
   wasm.free(from, length);
-  if (answers.size > 1_000_000) answers.clear();
+  if (answers.size > 10_000) answers.clear();
   answers.set(request, answer);
   return answer;
 }
@@ -360,14 +384,8 @@ function machine(setup: Setup): Machine<World> {
     moves,
     // The decisions read the time only against now, so two worlds a time apart are one: each time is kept as how far
     // it is from now. When each step was reached changes nothing that follows.
-    key: (world) =>
-      JSON.stringify({ ...world, now: undefined, updater: { ...world.updater, timings: undefined } }, function (name, value) {
-        // What a record keeps only to report (why a run ended, when, and the pair before) decides nothing that follows.
-        if (["ended", "unasked", "update_began", "previous", "subject"].includes(name) && this.server_update_status) return undefined;
-        if (typeof value !== "number") return value;
-        if (["prepared", "went", "started", "ready"].includes(name)) return 0;
-        return SINCE.has(name) || this === world.updater.behind ? value - world.now : value;
-      }),
+    key: ({ now, updater: { timings, behind, ...updater }, reported, servers, ...counts }) =>
+      JSON.stringify([counts, relative(updater, now), relative(behind, now, true), relative(reported, now), relative(servers, now)]),
     always: (before, label, after) => {
       const restarting = keys.filter((key) => after.servers[key].up === "going" || after.servers[key].up === "restarting");
       if (restarting.length > 1) return `${restarting.join(" and ")} restart at once`;
