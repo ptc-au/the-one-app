@@ -30,6 +30,7 @@ import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { messages } from "../../../../../core/ui/src/words.ts"
 import { only, out } from "./options.js"
+import { pressed as tap } from "./gesture.js"
 import { build, pageFolder } from "./pages.js"
 import { run as play, scenesOf } from "./headless.js"
 
@@ -106,20 +107,26 @@ function unionArea(rects) {
   return area
 }
 
-/// A run's requests: its layout read at each of `times` (its clock moved on there first), or with a press at `press`
+/// A run's requests (after the scene's taps but its last, which is made at `tapped.at`): its layout read at each of `times` (its clock moved on there first), or with a press at `press`
 /// (`{ at, x, y }`), until it's held HOLD_MS, read as it would come up; and, at `snaps`, its picture too. Each request draws a
 /// frame first, which moves the clock on a frame too, so each read is at the time its clock said. → the requests, and for
 /// each read, which answer it is and which answer says its time.
-function plan(times, press, snaps = []) {
-  const requests = [{ op: "clock", step: 0 }]
+function plan(times, press, snaps = [], tapped) {
+  const requests = [{ op: "clock", step: 0 }, ...(tapped?.before ?? [])]
   const reads = []
+  let tapping = Boolean(tapped)
   const read = (time) => {
     reads.push({ at: requests.length, clock: requests.length - 1, planned: time })
     // A picture in place of a read, as either draws a frame first, which moves the clock on.
     // What's inert is drawn all the same, as a list a screen is pushed over.
-    requests.push(snaps.includes(time) ? { op: "snap" } : { op: "query", includeInert: true, layout: true })
+    requests.push(snaps.includes(time) ? { op: "snap" } : { op: "query", includeInert: true, layout: true, frames: true })
   }
   for (const time of times) {
+    // The last of its scene's taps, at its own time, once what's before it has been read.
+    if (tapping && time >= tapped.at) {
+      requests.push({ op: "clock", seek: tapped.at }, ...tapped.ops)
+      tapping = false
+    }
     // Held down, and read as it would come up, but never let go: what letting go does (a screen opened, a Back with
     // nowhere to go) is that screen's, not its loading's.
     if (press && time >= press.at) {
@@ -153,7 +160,8 @@ function times(arrivals, rounds = 1) {
 /// What's inside a spinner turns as it spins, so it's left out.
 const frames = (answers, reads) =>
   reads.map(({ at, clock, planned }) => {
-    const nodes = (answers[at]?.result?.nodes ?? []).filter((node) => !node.in && shown(node))
+    // A page in a frame is read where it's drawn in the window, its ids its own: by the frames it's in as well.
+    const nodes = (answers[at]?.result?.nodes ?? []).filter(shown).map((node) => (node.in?.length ? { ...node, node: `${node.in.join(".")}/${node.node}` } : node))
     const spinners = nodes.filter(spinner).map((node) => node.rect)
     const turning = (node) => !spinner(node) && spinners.some((rect) => node.rect.x >= rect.x - 4 && node.rect.y >= rect.y - 4 && node.rect.x + node.rect.width <= rect.x + rect.width + 4 && node.rect.y + node.rect.height <= rect.y + rect.height + 4)
     return { time: Math.round(answers[clock]?.result?.time ?? planned), planned, nodes: new Map(nodes.filter((node) => !turning(node)).map((node) => [node.node, node])) }
@@ -265,7 +273,7 @@ const wordsOf = (nodes) => [...new Set(nodes.filter(content).map((node) => node.
 /// The rules a run broke, from what it read, each `[rule, what happened]`.
 function judge(read, run, scene) {
   const broken = []
-  const found = shifts(read, scene.size, run.press?.at)
+  const found = shifts(read, scene.size, run.press?.at ?? run.tapped)
   const score = cls(found)
   const first = found[0]
   if (first) {
@@ -278,7 +286,7 @@ function judge(read, run, scene) {
   if (score > GOOD_CLS) broken.push(["Cumulative Layout Shift over Google's good 0.1", score.toFixed(3)])
   const flashed = flashes(read, run.press?.at)
   if (flashed.length) broken.push(["it flashed", `${flashed.slice(0, 2).map(({ node, from, to }) => `${named(node)} for ${to - from} ms, from ${from}`).join(", ")}${flashed.length > 2 ? `, and ${flashed.length - 2} more` : ""}`])
-  const blank = read.filter(({ time, nodes }) => time >= SPINNER_DELAY_MS && ![...nodes.values()].some(content))
+  const blank = read.filter(({ time, nodes }) => time >= (run.tapped ?? 0) + SPINNER_DELAY_MS && ![...nodes.values()].some(content))
   if (blank.length) broken.push(["it was blank", `from ${blank[0].time} ms, past the spinner's delay${blank.at(-1) === read.at(-1) ? `, and still ${SETTLE_MS} ms after every answer came` : ""}`])
   if (run.press) {
     // What was pressed is under the finger as it comes up: the same node, or its page's making of it again.
@@ -334,11 +342,15 @@ const presses = (read, run, scene) =>
     return target ? [{ at: time, x: Math.round(target.rect.x + target.rect.width / 2), y: Math.round(target.rect.y + target.rect.height / 2) }] : []
   })
 
+/// When a run is read that taps at `at`: twice before, long enough that what's there already isn't taken for new, then as
+/// answers that come `delays` after the tap are.
+const afterTap = (at, delays) => [at - 250, at - 50, ...times(delays.map((delay) => delay + FRAME_MS * 2)).map((time) => at + time)]
+
 /// One run of `scene` loading as `run` has it, its reads judged. With `snaps`, its pictures at those times too.
 async function loaded(at, folder, scene, run, snaps = []) {
   mkdirSync(folder, { recursive: true })
   const answers = run.failing ? { ...scene.answers, [run.failing]: { $error: `${run.failing} ${FAILING}.` } } : scene.answers
-  const { requests, reads } = plan(times(Object.values(run.delays), scene.rounds), run.press, snaps)
+  const { requests, reads } = plan(run.tapped === undefined ? times(Object.values(run.delays), scene.rounds) : afterTap(run.tapped, Object.values(run.delays)), run.press, snaps, run.tapped === undefined ? undefined : scene.tapped)
   const done = await play(at, folder, { ...scene, answers, delays: run.delays, errors: [...(scene.errors ?? []), FAILING] }, requests)
   // A page that threw as its answers came in this order (it reads one before it's there, outside its `Loading`) broke
   // a rule of its own; a run that failed otherwise says why.
@@ -365,14 +377,28 @@ async function asked(at, folder, scene) {
   return { tools: tools.filter((tool) => !scene.answers[tool]?.$pending), pending: tools.some((tool) => scene.answers[tool]?.$pending), rounds }
 }
 
+/// The tools `scene`'s page asks only once its last tap is made, which are put in every order as a page's others are.
+async function askedAfter(at, folder, scene) {
+  mkdirSync(folder, { recursive: true })
+  const { before, ops } = scene.tapped
+  const done = await play(at, folder, scene, [{ op: "clock", step: 0 }, ...before, { op: "asks" }, ...ops, { op: "clock", step: 1000 }, { op: "asks" }])
+  if (done.failed) return { failed: `the headless renderer failed: ${done.said.split("\n").at(-1)}` }
+  const [first, last] = [before.length + 1, before.length + 1 + ops.length + 1 + 1]
+  const asks = (answers) => (answers?.result?.asks ?? []).map((ask) => ask.split(" for ")[0])
+  const earlier = new Set(asks(done.answers[first]))
+  const tools = [...new Set(asks(done.answers[last]))].filter((tool) => !earlier.has(tool))
+  return { tools: tools.filter((tool) => !scene.answers[tool]?.$pending), pending: tools.some((tool) => scene.answers[tool]?.$pending), rounds: 1 }
+}
+
 /// A scene loaded in every order: each run's verdict, the worst, and the pictures either side of its worst move.
 async function explore(built, scene, folder) {
   const at = pageFolder(built, scene.page, folder, scene.uses)
-  const { tools, pending, rounds, failed } = await asked(at, join(folder, "asks"), scene)
+  const { tools, pending, rounds, failed } = await (scene.tapped ? askedAfter : asked)(at, join(folder, "asks"), scene)
   if (failed) return { failed }
   if (!tools.length) return { tools, results: [] }
   scene = { ...scene, rounds }
-  const all = runs(tools).map((one) => ({ ...one, pending }))
+  // After a tap only what's slow is waited for: what comes within the first half second of one is the person's own.
+  const all = runs(tools).filter((one) => !scene.tapped || one.slow || one.failing).map((one) => (scene.tapped ? { ...one, pending, kept: false, tapped: scene.tapped.at } : { ...one, pending }))
   const results = await Promise.all(all.map(async (one, n) => ({ run: one, ...(await loaded(at, join(folder, String(n)), scene, one)) })))
   // A press as each answer comes, in the first slow order, on what takes a press and is in sight then, the lowest, as
   // what's above it loads.
@@ -416,13 +442,24 @@ export async function loadings(targets) {
         if (!alike.has(key)) alike.set(key, { ...scene, taps: [], alike: [] })
         alike.get(key).alike.push(scene.name)
       }
+      // What a scene's last tap loads is waited for too: its scene opened with every answer at once, its taps made, and the
+      // last one's page loading in every order (scenes alike but for their names are taken once).
+      const tapped = new Map()
+      for (const scene of scenes) {
+        if (!scene.taps.length) continue
+        const { name: _, checks, motions, seeds, ...loads } = scene
+        const key = JSON.stringify(loads)
+        if (tapped.has(key)) continue
+        const earlier = scene.taps.slice(0, -1)
+        tapped.set(key, { ...scene, name: `${scene.name}, after its taps`, taps: [], alike: [scene.name], tapped: { before: [{ op: "clock", seek: 1000 }, ...earlier.flatMap((one) => [tap(one), { op: "clock", step: 1000 }])], ops: [tap(scene.taps.at(-1))], at: 1400 + 1000 * earlier.length } })
+      }
       return Promise.all(
-        [...alike.values()].map(async (scene) => {
+        [...alike.values(), ...tapped.values()].map(async (scene) => {
           const folder = join(out, "loading", name, scene.name.replace(/[^\w.-]+/g, "-"))
           const explored = await explore(built, scene, folder)
           const label = `${name} · ${scene.name}`
           if (explored.failed) return { said: [`✗ ${label} · loading: ${explored.failed}`], failed: 1 }
-          if (!explored.tools.length) return { said: [`· ${label} · loading: asks nothing as it opens`], failed: 0 }
+          if (!explored.tools.length) return { said: [`· ${label} · loading: asks nothing ${scene.tapped ? "more after its taps" : "as it opens"}`], failed: 0 }
           const bad = explored.results.filter((result) => result.failed || result.broken.length)
           const worst = explored.worst
           report.push({ app: name, scene: scene.name, alike: scene.alike, tools: explored.tools, runs: explored.results.length, cls: worst?.score ?? 0, worst: worst && ordered(worst.run), broken: bad.map((result) => ({ run: ordered(result.run), failed: result.failed, broken: Object.fromEntries(result.broken ?? []) })), pictures: worst?.shift ? folder : undefined })
