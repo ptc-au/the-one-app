@@ -15,7 +15,7 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import { verifiedKey, hex } from "../ask.ts";
 import { admits, reader } from "../presigner/presigner.ts";
 import { followCore } from "../updater/core.ts";
-import type { Input, Reported } from "../updater/updater.ts";
+import type { Input, Reported } from "../updater/rules.ts";
 import { relay as relayed, spoken, talk, SPEAKS, type Presence, type Protocol, type ServerDaemonStatus, type ServerMembership } from "./common.ts";
 import type { Relay } from "./worker.ts";
 

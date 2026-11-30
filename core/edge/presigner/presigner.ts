@@ -581,6 +581,17 @@ export class Changes extends DurableObject<Env> {
     return kept.members;
   }
 
+  /**
+   * Whom each of the servers `keys` acts for, both ways, as One Core has it (`OneCore.Servers.acts_for/1`) and calls
+   * are sent by (`servers`): each it chose whose list has it, without the list's slash, as `network`.
+   */
+  async actsFor(keys: string[]): Promise<Record<string, string[]>> {
+    const chose = await Promise.all(keys.map((key) => this.#chose(key)));
+    const whom = [...new Set(chose.flat())];
+    const listed = await this.lists(whom.map((who) => `${who}/`));
+    return Object.fromEntries(keys.map((key, at) => [key, chose[at].filter((who) => listed[whom.indexOf(who)].acting.includes(key))]));
+  }
+
   /** When lists read at or before it aren't believed, in milliseconds: any, and the ones that weren't there. */
   async until(): Promise<{ any: number; absent: number }> {
     const held = await this.ctx.storage.get<number>(["any", "absent"]);
@@ -593,7 +604,7 @@ export class Changes extends DurableObject<Env> {
   }
 }
 
-const changes = (env: Env) => env.CHANGES.getByName("lists");
+export const changes = (env: Env) => env.CHANGES.getByName("lists");
 
 /** A log entry's key, as its log's prefix and its number. */
 const numbered = (key: string): [string, number] => [key.slice(0, -16), Number(key.slice(-16))];

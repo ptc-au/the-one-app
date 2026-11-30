@@ -34,7 +34,8 @@
 import { DurableObject } from "cloudflare:workers";
 import { blake3 } from "@noble/hashes/blake3.js";
 import { verifiedKey, hex, signedBy } from "../ask.ts";
-import type { Input, NetworkUpdater, Reported } from "../updater/updater.ts";
+import type { Input, Reported } from "../updater/rules.ts";
+import type { NetworkUpdater } from "../updater/updater.ts";
 import type { Network } from "../presigner/presigner.ts";
 import { relay, spoken, talk, type Presence, type Protocol, type ServerReadyReason, type ServerStatus } from "./common.ts";
 

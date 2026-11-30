@@ -1,0 +1,647 @@
+// @pure
+// The network update's decisions (`updater.ts` keeps them and does what they say): each is handed what happened, the
+// time, who's here and who each server acts for, and gives the update as it is then, what every server is to do,
+// and what to say. So `checks/update.ts` runs these, unchanged, through every order of what servers and the world do.
+//
+//     up to date ──a newer build published: the server's, or a `one` that runs servers──► preparing
+//       every awake server not on its latest pair (the server build, and the `one` that runs it) downloads it and
+//       checks it starts
+//     preparing ──all checked──► restarting
+//       one server at a time restarts on it, and only where everyone it acts for has another server acting for them,
+//       or for the network, that's ready meanwhile (`covered`), as the edge sends their calls only to those
+//       (`mcp/mcp.ts`): a server that's the last for anyone waits for a quiet moment (no calls for a while), or Update
+//       Now
+//     restarting ──► up to date
+//
+//     any state ──a newer build──► preparing, for the newer one
+//     preparing or restarting ──a server goes back, or doesn't finish──► it's behind (which, why), and the rest go
+//       on: a machine can be off or broken, and one mustn't keep every other from a build. It tries again by itself
+//       1, 5 and then every 15 min after it went back (`RETRIES`), or at once with Update Now or a newer build. Its
+//       10 min to prepare count from when it first fell behind, not from each newer build, or one that can't would hold
+//       the rest for as long as builds come faster than that (PTC's Mac, 25 Nov)
+//     up to date ──a server that missed one is back──► preparing, for it alone
+//
+// One restarting is one restarting whatever build it's taking (`restarting`): a newer build published while it's
+// under way takes the next server only once it's back, or its time is up.
+//
+// The edge has an update of its own beside it (`edge_update`), which never holds the servers': once they're all up to
+// date on a build the edge is older than, one of them with an app that deploys the edge (`deploys_edge`) is told to
+// deploy its build's (`deploy_edge`, `core/edge/deploy.js`, which rolls the edge back if it doesn't answer as that
+// build). It's tried once for each build, and Update Now tries again:
+//
+//     (none) ──the servers are up to date on a build the edge is older than──► deploying
+//     deploying ──the edge runs the build──► (none)
+//     deploying ──the app can't, as it has no token, or the Vault doesn't open there──► needs_setup, said once
+//     deploying ──the deploy went back, or 10 min passed──► failed, said once
+//     any ──a newer build──► (none), and servers first
+//
+// A server that's asleep or gone as an update begins, or goes while it's under way, is skipped (but one that stopped
+// on purpose, saying so, as the fallback does until it's needed), and caught up under the same rules once it's back:
+// here again and ready, which the next thing the updater hears finds. One that's here but doesn't say it began within
+// a minute of being told (`ANSWER`), as one that can't take a build, or whose list of builds is older than the
+// network's, is behind, and tries again as any does (`RETRIES`): a server that's here says so at once, and one that
+// has gone but is held by the relay never does. Each server prepares and goes as it's told
+// (`clients/cli/src/serving.rs`): this decides only when.
+
+type NetworkUpdateStatus = "up_to_date" | "preparing" | "restarting";
+type ServerUpdateStatus = "up_to_date" | "downloading" | "checked" | "verifying";
+/**
+ * What a server is told to do: prepare the build, take it now, take it once it has had no calls for a while, or
+ * deploy its build's edge.
+ */
+export type Instruction = "prepare" | "go" | "go_when_quiet" | "deploy_edge";
+
+/** What a server last said of itself, as it says it at the relay (`OneCore.Servers.say/0`). */
+export interface Reported {
+  version?: string;
+  name?: string;
+  /** Whether it's installed with `one serve on`, which takes builds: one a developer runs from source never does. */
+  installed?: boolean;
+  server_update_status?: ServerUpdateStatus;
+  next_build?: string | null;
+  /** The builds' name of the `one` that runs it (`one-cli/linux-x86_64`), and its build, now and being taken. */
+  program_name?: string | null;
+  program?: string | null;
+  next_program?: string | null;
+  went_back?: string | null;
+  /** Whether an app on it deploys the network's edge (One Core's hook `edge`), which the edge's own update needs. */
+  deploys_edge?: boolean;
+  /** Why it didn't deploy the edge of `build`, and whether that's as it isn't set up to (`setup`), until one deploys. */
+  edge_went_back?: { build: string; why: string; setup?: boolean } | null;
+}
+
+/** Who's here, as the relay says of each server it knows (`relay.ts`'s `Presence`), with the build it last said. */
+export interface Presence {
+  connected: boolean;
+  server_membership?: string;
+  server_ready?: boolean;
+  version?: string;
+  /** Whether its program is starting, running or stopping, as it last said: one that's gone saying `stopping` stopped on purpose. */
+  said_daemon_status?: string;
+}
+
+/** What it's told. */
+export type Input =
+  | { published: string; latest: Record<string, string>; serving: Record<string, string> }
+  | { now: true }
+  | { reported: { key: string } & Reported }
+  | { seen: string }
+  | { status: true };
+
+/**
+ * Whom each server acts for, by its key, as the edge sends calls by (`Changes.actsFor` in the presigner): a user's or
+ * group's prefix without its slash, or `network`. Not known, as where the bucket didn't answer, no server is covered.
+ */
+export type ActsFor = Record<string, string[]> | undefined;
+
+/** A server taking part in an update, and when each step of it was reached, in ms after the build was published. */
+interface Taking {
+  key: string;
+  prepared?: number;
+  went?: number;
+  /** When it first said it's on the build: started, and not yet running. */
+  started?: number;
+  ready?: number;
+  /** Whether it has begun since it was told to, so a `went_back` it says is this update's. */
+  begun?: boolean;
+}
+
+export interface State {
+  network_update_status: NetworkUpdateStatus;
+  /** The build the network takes: the newest published, of a server or a `one` that runs one. */
+  build?: string;
+  /** The newest build of each name, `server-code` and each `one`, as `OneCore.Builds` names them. */
+  latest?: Record<string, string>;
+  /** What a server takes of each: the server build, and of each `one` the build that first ran a server as it runs it. */
+  serving?: Record<string, string>;
+  /** When it was published, in ms since 1970. */
+  published?: number;
+  servers: Taking[];
+  /** When they were told to prepare it, in ms since 1970. */
+  told?: number;
+  /**
+   * When each server taking part fell behind, in ms since 1970, which its time to prepare counts from: from the first
+   * build it didn't prepare, not each newer one, so one that can't never holds the rest while builds are published.
+   */
+  behind?: Record<string, number>;
+  /**
+   * Asleep, gone or silent as it began, or since: each is left out of every update until it's heard from again, and
+   * then caught up.
+   */
+  skipped: string[];
+  waiting_for?: "quiet" | null;
+  /** Update Now was asked, so a server that's the last for someone restarts without waiting for a quiet moment. */
+  now?: boolean;
+  /**
+   * The one server that may restart: told to go, or to go in a quiet moment (`until` null while it waits for one), and
+   * whether it was seen to go, saying it's verifying or leaving. No other is told to go, whatever build each takes,
+   * until it was seen to go and is back, or its time is up: a server may act on what it was told before a newer build
+   * took its place, and what it says may be lost on the way (`relay/worker.ts`'s `updated`).
+   */
+  restarting?: { key: string; until: number | null; went?: boolean } | null;
+  /** The servers that went back from this build, or didn't take it in time, why, and when each tries again. */
+  went_back?: { server: string; name?: string; why: string; retry_at?: number }[];
+  /** How many times each server went back from this build, which its next try waits longer for (`RETRIES`). */
+  tries?: Record<string, number>;
+  /** When what's under way is taken as not finishing, in ms since 1970. */
+  until?: number | null;
+  /** The edge's own update, while the edge is older than the servers' build: which server deploys it, and how it went. */
+  edge_update?: EdgeUpdate | null;
+  /** When each step of the whole was reached, in ms after the build was published. */
+  timings: Record<string, number>;
+  /**
+   * The edge's build, which serves the app's window page (`clients/app/src/page.rs`): every server is told again
+   * once it's deployed, as it first hears from the relay, and tells the apps watching it, which take a newer page.
+   */
+  edge?: string;
+}
+
+/** The edge's update, for one build: a server `deploying` it, or why it didn't (`needs_setup`, `failed`). */
+interface EdgeUpdate {
+  build: string;
+  status: "deploying" | "needs_setup" | "failed";
+  server: string;
+  why?: string;
+  /** While it's deploying, when it's taken as failed, in ms since 1970. */
+  until?: number;
+}
+
+/** How long every server has to prepare, and a server that restarts to be back, as `serving.rs`'s `START`, and more. */
+export const PREPARING = 10 * 60_000;
+export const RESTARTING = 5 * 60_000;
+/** How long a server told to prepare has to say it began, as one that's here does at once. */
+export const ANSWER = 60_000;
+/** How long a server has to deploy the edge, as `deploy.js` takes a few minutes, with its check and a rollback. */
+const DEPLOYING_EDGE = 10 * 60_000;
+/** How long a server that went back waits before it tries again, after its first time, its second, and every time after. */
+const RETRIES = [1, 5, 15].map((minutes) => minutes * 60_000);
+/** Who a server of the network acts for: everyone. */
+const NETWORK = "network";
+
+const MESSAGE = "notifications/one/update";
+
+/** A line Telemetry's Tail Worker keeps as a span (`apps/telemetry/edge/worker.ts`). */
+export type Said = { telemetry: { name: string; start: number; end: number; attributes: Record<string, unknown>; error?: string } };
+
+/** Everything a decision is handed besides the state: who's here, what each said, whom each acts for, the time. */
+interface Heard {
+  presence: Record<string, Presence | null>;
+  reported: Record<string, Reported>;
+  actsFor: ActsFor;
+  now: number;
+  said: Said[];
+}
+
+export function initial(): State {
+  return { network_update_status: "up_to_date", servers: [], skipped: [], timings: {} };
+}
+
+/**
+ * What the update is once it's told `input`, with who's here (`presence`), what each server said before
+ * (`reported`), whom each acts for, the edge's build and the time: the new state and reports, which reports to keep and
+ * forget, what to say to Telemetry, its status, and what to broadcast to every server.
+ */
+export function update(
+  was: State,
+  wasReported: Record<string, Reported>,
+  input: Input,
+  presence: Record<string, Presence | null>,
+  actsFor: ActsFor,
+  edgeVersion: string | undefined,
+  now: number,
+) {
+  const state: State = copy(was);
+  const reported: Record<string, Reported> = copy(wasReported);
+  const heard: Heard = { presence, reported, actsFor, now, said: [] };
+  const keep = new Set<string>();
+  // Kept by the edge before its update was its own (0.34.294), which held the servers' as `updating_edge`.
+  if ((state.network_update_status as string) === "updating_edge") finish(state, heard);
+  // A server the relay no longer knows, which it forgot as it was gone too long, is forgotten here too.
+  const forget = Object.keys(reported).filter((key) => !(key in presence));
+  for (const key of forget) delete reported[key];
+  state.skipped = state.skipped.filter((key) => !forget.includes(key));
+  state.went_back = state.went_back?.filter((server) => !forget.includes(server.server));
+  // A server the relay knows that hasn't said more of itself here, as every one hasn't when this is first deployed,
+  // is on the build the relay says, with no update under way.
+  for (const [key, here] of Object.entries(presence)) reported[key] ??= { version: here?.version, server_update_status: "up_to_date" };
+  const before = JSON.stringify([state, instructions(state, reported)]);
+  let concerned = false;
+  state.edge = edgeVersion || state.edge;
+
+  if ("published" in input) {
+    // Only a newer build moves it: one published again, as a release run again publishes, changes nothing. A newer
+    // `one` that changed nothing a server runs (`serving`) moves `latest` alone, which every client is told.
+    const newest = (kept: Record<string, string> | undefined, now: Record<string, string>) =>
+      Object.entries(now).filter(([name, build]) => !kept?.[name] || newer(build, kept[name]));
+    state.latest = { ...state.latest, ...Object.fromEntries(newest(state.latest, input.latest)) };
+    const moved = newest(state.serving, input.serving);
+    if (moved.length || !state.build) {
+      state.serving = { ...state.serving, ...Object.fromEntries(moved) };
+      begin(state, state.build && !newer(input.published, state.build) ? state.build : input.published, heard);
+    }
+  } else if ("now" in input) {
+    // Update Now takes everyone not on the build to it, those behind too, and one under way on without waiting.
+    if (state.network_update_status !== "preparing" && state.network_update_status !== "restarting") {
+      if (state.build) begin(state, state.build, heard);
+    } else state.now = true;
+    // And the edge's, which tried once for this build, tries again.
+    if (state.edge_update?.status !== "deploying") state.edge_update = null;
+  } else if ("seen" in input) {
+    if (presence[input.seen]?.connected) state.skipped = state.skipped.filter((key) => key !== input.seen);
+  } else if ("reported" in input) {
+    const { key, ...said } = input.reported;
+    state.skipped = state.skipped.filter((skipped) => skipped !== key);
+    reported[key] = { ...reported[key], ...said };
+    keep.add(key);
+    const taking = state.servers.find((server) => server.key === key);
+    if (taking && said.server_update_status && said.server_update_status !== "up_to_date") taking.begun = true;
+    concerned = !!instructions(state, reported)[key];
+  }
+  // A server coming or going, or saying what it is, moves it on as anything does, and then the edge's.
+  step(state, heard);
+  // One that's gone saying it was stopping, as the fallback stops until it's needed, missed nothing to say: it takes
+  // the build as it starts again, as any that's back does (`step`).
+  state.skipped = state.skipped.filter((key) => presence[key]?.connected || presence[key]?.said_daemon_status !== "stopping");
+  for (const key of updateEdge(state, heard)) keep.add(key);
+  bound(state, now);
+
+  const status = statusOf(state, reported);
+  const changed = JSON.stringify([state, instructions(state, reported)]) !== before;
+  if (changed) heard.said.push(said(state, status, now));
+  // Every server is told again what to do once anything changed, and as one that has something to do says what it
+  // is, so one that missed being told, as one reconnecting does, hears it.
+  const broadcast = changed || concerned ? JSON.stringify({ jsonrpc: "2.0", method: MESSAGE, params: status }) : undefined;
+  return { state, reported, keep: [...keep], forget, said: heard.said, status, broadcast, alarm: alarmAt(state) };
+}
+
+/**
+ * What didn't finish in time, as the alarm finds at `now`: each server late is behind, and the update goes on without
+ * them, as the relay asks it again with who's here, which tells every server what's next. And once one behind is due
+ * to try again, the relay asks it as Update Now does (`due`), which takes each not on the build to it.
+ */
+export function expire(was: State, reported: Record<string, Reported>, now: number) {
+  const state: State = copy(was);
+  const out: Said[] = [];
+  const edge = state.edge_update;
+  if (edge?.status === "deploying" && edge.until! <= now) {
+    Object.assign(edge, { status: "failed", why: `it wasn't deployed within ${DEPLOYING_EDGE / 60_000} min`, until: undefined });
+    out.push(edgeSaid(edge, now));
+  }
+  // One restarting that isn't back in time is no longer waited for: it's behind, as `late` below has it.
+  if (state.restarting?.until != null && state.restarting.until <= now) state.restarting = null;
+  if (state.until && state.until <= now) {
+    const preparing = state.network_update_status === "preparing";
+    // Preparing, each has its time from when it first fell behind (`begin`), so only those whose time is up are late.
+    const unprepared = state.servers.filter((server) => server.ready === undefined && server.prepared === undefined);
+    const due = (key: string) => (state.behind?.[key] ?? state.told!) + PREPARING;
+    const late = preparing
+      ? unprepared.filter((server) => due(server.key) <= now)
+      : state.servers.filter((server) => server.ready === undefined && server.went !== undefined);
+    const why = preparing ? `didn't finish preparing within ${PREPARING / 60_000} min` : `didn't take it within ${RESTARTING / 60_000} min`;
+    for (const server of late) wentBack(state, server.key, reported[server.key]?.name, why, now);
+    const rest = preparing ? unprepared.filter((server) => !late.includes(server)).map((server) => due(server.key)) : [];
+    state.until = rest.length ? Math.min(...rest) : null;
+    out.push(said(state, statusOf(state, reported), now));
+  }
+  // Only one behind due to try again is asked as Update Now: a deadline under way isn't, or a server that's the last
+  // for someone would restart as if a person asked it to (`now`).
+  const due = state.network_update_status === "up_to_date" && (alarmAt(state) ?? Infinity) <= now;
+  return { state, said: out, due, changed: JSON.stringify(state) !== JSON.stringify(was) };
+}
+
+/** Begins taking `build`: every server that's ready and not on its pair prepares it, and the rest are skipped. */
+function begin(state: State, build: string, { presence, reported, now, said }: Heard) {
+  const published = state.build === build && state.published ? state.published : now;
+  const tries = state.build === build ? (state.tries ?? {}) : {};
+  state.build = build;
+  const known = Object.keys(reported).filter((key) => takes(key, presence, reported));
+  const behind = known.filter((key) => !on(state, reported[key]));
+  const away = (key: string) => !presence[key]?.server_ready;
+  // One already preparing this pair has begun.
+  const begun = (key: string) =>
+    reported[key].server_update_status !== "up_to_date" && on(state, { ...reported[key], version: reported[key].next_build ?? undefined, program: reported[key].next_program });
+  const taking = behind.filter((key) => !away(key));
+  const since: Record<string, number> = Object.fromEntries(taking.map((key) => [key, state.behind?.[key] ?? now]));
+  const due = taking.map((key) => since[key] + PREPARING);
+  Object.assign(state, {
+    network_update_status: "preparing",
+    build,
+    published,
+    servers: taking.map((key) => ({ key, ...(begun(key) && { begun: true }) })),
+    told: now,
+    behind: since,
+    skipped: behind.filter(away),
+    waiting_for: null,
+    now: false,
+    went_back: [],
+    tries,
+    // Where every one taking part has had its time already, as one behind trying again alone, none holds another, so
+    // they have it all again.
+    until: due.every((at) => at <= now) ? now + PREPARING : Math.min(...due),
+    timings: {},
+  } satisfies State);
+  if (!state.servers.length) finish(state, { presence, reported, actsFor: undefined, now, said });
+}
+
+/**
+ * Whether the server whose key is `key` takes builds: one installed with `one serve on` (one a developer runs from
+ * source never does) that's one of the network's servers, or was when it was last seen, not one that left.
+ */
+function takes(key: string, presence: Record<string, Presence | null>, reported: Record<string, Reported>) {
+  return reported[key].installed !== false && !["leaving", "inactive"].includes(presence[key]?.server_membership ?? "");
+}
+
+/**
+ * Whether everyone the server whose key is `key` acts for has another server that's ready and acts for them, or for
+ * the network, as the edge sends their calls only to those (`mcp/mcp.ts`'s `forward`): so it may restart without
+ * leaving anyone with none. A server of the network acts for everyone, so its cover is another of the network's.
+ */
+export function covered(key: string, presence: Record<string, Presence | null>, actsFor: ActsFor) {
+  if (!actsFor) return false;
+  return (actsFor[key] ?? []).every((whom) =>
+    Object.keys(presence).some(
+      (other) => other !== key && presence[other]?.server_ready && (actsFor[other] ?? []).some((theirs) => theirs === whom || theirs === NETWORK),
+    ),
+  );
+}
+
+/** Moves the update on as far as what's known of every server lets it. */
+function step(state: State, heard: Heard) {
+  const { presence, reported, actsFor, now } = heard;
+  // The server that may restart was seen to go, as it says it's verifying, or leaves: its time to be back runs. Once
+  // it's back, on any build, another may go.
+  const slot = state.restarting;
+  if (slot) {
+    const here = presence[slot.key];
+    if (reported[slot.key]?.server_update_status === "verifying" || !here?.connected || !here.server_ready) {
+      slot.went ||= reported[slot.key]?.server_update_status === "verifying" || !here?.connected;
+      slot.until ??= slot.went ? now + RESTARTING : null;
+    } else if (slot.went) state.restarting = null;
+  }
+  if (state.network_update_status === "up_to_date") return catchUp(state, heard);
+  const at = now - state.published!;
+  for (const server of state.servers) {
+    const said = reported[server.key] ?? {};
+    const next = { ...said, version: said.next_build ?? undefined, program: said.next_program };
+    if (server.prepared === undefined && said.server_update_status === "checked" && on(state, next)) {
+      server.prepared = at;
+      // It kept up, so its time to prepare a newer build counts from that one.
+      delete state.behind?.[server.key];
+    }
+    if (server.started === undefined && on(state, said)) server.started = at;
+    if (server.ready === undefined && on(state, said) && said.server_update_status === "up_to_date" && presence[server.key]?.server_ready) server.ready = at;
+    // Back on the pair it was on, saying why: it went back, or couldn't prepare. It's behind, and the rest go on.
+    if (server.begun && server.ready === undefined && said.server_update_status === "up_to_date" && !on(state, said) && said.went_back)
+      wentBack(state, server.key, said.name, said.went_back, now);
+  }
+  // One that's gone, but for one restarting to take it, is caught up once it's back. One that's here and hasn't said
+  // it began is behind, and tries again, not left out until it says something, which it never does.
+  const silent = (server: Taking) => !server.begun && server.prepared === undefined && !!state.told && now >= state.told + ANSWER;
+  // The one that may restart, saying it's verifying, went in a quiet moment. One that left is skipped, as any gone is,
+  // and still waited for (`restarting`).
+  const verifying = state.restarting && reported[state.restarting.key];
+  if (state.restarting?.went && verifying?.server_update_status === "verifying" && on(state, { ...verifying, version: verifying.next_build ?? undefined, program: verifying.next_program }))
+    for (const server of state.servers.filter((server) => server.key === state.restarting!.key && server.went === undefined)) {
+      server.went = at;
+      state.until = state.restarting.until;
+    }
+  const waiting = state.servers.filter((server) => server.ready === undefined && server.went === undefined);
+  const gone = waiting.filter((server) => !presence[server.key]?.connected);
+  state.skipped.push(...gone.map((server) => server.key));
+  state.servers = state.servers.filter((server) => !gone.includes(server));
+  for (const server of waiting.filter((server) => !gone.includes(server) && silent(server)))
+    wentBack(state, server.key, reported[server.key]?.name, `didn't say it began within ${ANSWER / 60_000} min of being told`, now);
+
+  if (state.network_update_status === "preparing") {
+    if (state.servers.some((server) => server.prepared === undefined && server.ready === undefined)) return;
+    state.timings.prepared = at;
+    state.network_update_status = "restarting";
+    state.until = now + RESTARTING;
+  }
+  if (state.network_update_status === "restarting") {
+    const restarting = state.servers.filter((server) => server.ready === undefined);
+    // Done, and one that came back meanwhile is caught up at once: nothing else may be heard for a long while.
+    if (!restarting.length) return finish(state, heard), catchUp(state, heard);
+    const go = (server: Taking) => {
+      server.went = at;
+      state.timings.go ??= at;
+      state.waiting_for = null;
+      state.until = now + RESTARTING;
+      state.restarting = { key: server.key, until: now + RESTARTING };
+    };
+    // One at a time: the one that may restart is waited for, but one waiting for a quiet moment goes at once if it's
+    // asked to now, or it's no longer the last for anyone.
+    if (state.restarting) {
+      const waits = restarting.find((server) => server.key === state.restarting!.key && server.went === undefined && state.restarting!.until === null);
+      if (waits && (state.now || covered(waits.key, presence, actsFor))) go(waits);
+      return;
+    }
+    if (restarting.some((server) => server.went !== undefined)) return;
+    // Never the last for anyone: the first that has cover goes, unless it's asked to now.
+    const next = restarting.find((server) => covered(server.key, presence, actsFor)) ?? (state.now ? restarting[0] : undefined);
+    if (next) return go(next);
+    // The first waits for a quiet moment, and goes by itself once it has one, saying so as it begins.
+    state.waiting_for = "quiet";
+    state.until = null;
+    state.restarting = { key: restarting[0].key, until: null };
+  }
+}
+
+/**
+ * One told to go in a quiet moment that's no longer told so, as a newer build took its place or it went back, may
+ * still go on what it was told: it's waited for, but only for as long as one restarting is.
+ */
+function bound(state: State, now: number) {
+  const slot = state.restarting;
+  if (!slot || slot.until !== null) return;
+  const waits = state.network_update_status === "restarting" && state.servers.some((server) => server.key === slot.key && server.ready === undefined && server.went === undefined);
+  if (!waits) slot.until = now + RESTARTING;
+}
+
+/**
+ * Up to date, one that missed an update and is back takes it. One behind tries again once its wait is over
+ * (`expire`), not each time it says what it is, which would fail as it did.
+ */
+function catchUp(state: State, heard: Heard) {
+  const { presence, reported } = heard;
+  const wentBack = new Set((state.went_back ?? []).map(({ server }) => server));
+  const missed =
+    state.build && Object.keys(reported).some((key) => takes(key, presence, reported) && !wentBack.has(key) && !on(state, reported[key]) && presence[key]?.server_ready);
+  if (missed) begin(state, state.build!, heard);
+}
+
+function finish(state: State, { now }: Heard) {
+  state.network_update_status = "up_to_date";
+  state.waiting_for = null;
+  state.until = null;
+  if (state.published) state.timings.ready = now - state.published;
+}
+
+/**
+ * Moves the edge's own update on (`edge_update`), which never holds the servers': only once they're all up to date
+ * on a build the edge is older than, one that's ready, on that build, and has an app that deploys the edge
+ * (`deploys_edge`) deploys it, once for that build. What it says of how it went is kept, and said once. Gives the
+ * servers whose report it changed.
+ */
+function updateEdge(state: State, { presence, reported, now, said }: Heard): string[] {
+  const build = state.latest?.["server-code"] ?? state.build;
+  if (!build || !state.edge || !newer(build, state.edge)) {
+    if (state.edge_update?.status === "deploying") state.timings.edge = now - (state.published ?? now);
+    state.edge_update = null;
+    return [];
+  }
+  // A newer build starts it afresh, once the servers are on it.
+  if (state.edge_update && state.edge_update.build !== build) state.edge_update = null;
+  const edge = state.edge_update;
+  if (edge?.status === "deploying") {
+    // Said by whichever server ran the app that deploys it, which runs where the network's apps do, not always on
+    // the server told; one that goes, or never says, is failed by the deadline (`expire`).
+    const went = Object.values(reported).find((one) => one.edge_went_back?.build === build)?.edge_went_back;
+    if (went) {
+      Object.assign(edge, { status: went.setup ? "needs_setup" : "failed", why: went.why, until: undefined });
+      said.push(edgeSaid(edge, now));
+    }
+    return [];
+  }
+  if (edge || state.network_update_status !== "up_to_date") return [];
+  const [server] = Object.keys(reported)
+    .filter((key) => presence[key]?.server_ready && reported[key].deploys_edge && reported[key].version === build)
+    .sort();
+  if (!server) return [];
+  state.edge_update = { build, status: "deploying", server, until: now + DEPLOYING_EDGE };
+  // What an earlier try said of this build is forgotten, so this one's is heard: the keys changed, to keep.
+  const earlier = Object.keys(reported).filter((key) => reported[key].edge_went_back?.build === build);
+  for (const key of earlier) reported[key] = { ...reported[key], edge_went_back: null };
+  return earlier;
+}
+
+/** Takes `server` out of the update, saying why, as behind: the rest go on without it, and it tries again (`RETRIES`). */
+function wentBack(state: State, server: string, name: string | undefined, why: string, now: number) {
+  const tries = (state.tries?.[server] ?? 0) + 1;
+  state.tries = { ...state.tries, [server]: tries };
+  const retry_at = now + RETRIES[Math.min(tries, RETRIES.length) - 1];
+  state.servers = state.servers.filter((taking) => taking.key !== server);
+  state.went_back = [...(state.went_back ?? []).filter((back) => back.server !== server), { server, ...(name && { name }), why, retry_at }];
+}
+
+/** What every server taking part is to do now, by its key. */
+export function instructions(state: State, reported: Record<string, Reported>): Record<string, Instruction> {
+  const told: Record<string, Instruction> = {};
+  // The edge is deployed only while the servers are up to date: they never wait on it.
+  if (state.network_update_status === "up_to_date") return state.edge_update?.status === "deploying" ? { [state.edge_update.server]: "deploy_edge" } : told;
+  // Only the one that may restart waits for a quiet moment (`step`).
+  const quiet = state.restarting?.until === null ? state.restarting.key : undefined;
+  for (const server of state.servers) {
+    if (server.ready !== undefined) continue;
+    if (state.network_update_status === "preparing" && server.prepared === undefined) told[server.key] = "prepare";
+    else if (server.went !== undefined && reported[server.key]?.server_update_status === "checked") told[server.key] = "go";
+    else if (server.went !== undefined && reported[server.key]?.server_update_status !== "checked") continue;
+    else if (state.network_update_status === "restarting" && server.key === quiet) told[server.key] = "go_when_quiet";
+    // A server that went back to the build before, or never prepared it, as one whose prepare was missed, prepares it.
+    if (reported[server.key]?.server_update_status === "up_to_date" && !on(state, reported[server.key])) told[server.key] ??= "prepare";
+  }
+  return told;
+}
+
+/** What it is, as servers and people are told: `network_update_status`, the build, how far it is and what it's waiting on. */
+export function statusOf(state: State, reported: Record<string, Reported>) {
+  // A machine's name, and its key's start where two are called the same.
+  const names = Object.values(reported).map((one) => one.name);
+  const name = (key: string) => {
+    const called = reported[key]?.name;
+    return called && names.indexOf(called) === names.lastIndexOf(called) ? called : `${called ?? "server"} ${key.slice(0, 8)}`;
+  };
+  return {
+    network_update_status: state.network_update_status,
+    build: state.build ?? null,
+    latest: state.latest ?? null,
+    serving: state.serving ? serving(state) : null,
+    done: state.servers.filter((server) => server.ready !== undefined).length,
+    of: state.servers.length,
+    waiting_for: state.waiting_for ?? null,
+    went_back: (state.went_back ?? []).map(({ server, why, retry_at }) => ({ server, name: name(server), why, retry_at: retry_at ?? null })),
+    skipped: state.skipped.map(name),
+    edge: state.edge ?? null,
+    edge_update: state.edge_update ? { status: state.edge_update.status, build: state.edge_update.build, why: state.edge_update.why ?? null } : null,
+    servers: instructions(state, reported),
+    timings: {
+      ...state.timings,
+      ...Object.fromEntries(state.servers.map(({ key, prepared, went, started, ready }) => [name(key), { prepared, went, started, ready }])),
+    },
+  };
+}
+
+/**
+ * When the alarm is due: what's under way taken as not finishing (`until`), the server restarting taken as not
+ * back, or, once nothing is, the first server behind trying again.
+ */
+export function alarmAt(state: State): number | null {
+  const retries = state.network_update_status === "up_to_date" ? (state.went_back ?? []).flatMap(({ retry_at }) => (retry_at ? [retry_at] : [])) : [];
+  const unsaid = state.network_update_status === "preparing" && state.servers.some((server) => !server.begun && server.prepared === undefined);
+  const at = Math.min(
+    state.until ?? Infinity,
+    state.restarting?.until ?? Infinity,
+    state.edge_update?.until ?? Infinity,
+    unsaid && state.told ? state.told + ANSWER : Infinity,
+    ...retries,
+  );
+  return at === Infinity ? null : at;
+}
+
+/**
+ * What the update is now, as it changes, in the line Telemetry's Tail Worker keeps as a span: `network update`, from
+ * when its build was published to now, with its status, build and how far it is, and as an error, which servers are
+ * behind and why. Telemetry's `update` alert reads the status itself (`OneCore.Servers.network/0`).
+ */
+function said(state: State, status: ReturnType<typeof statusOf>, now: number): Said {
+  const wentBack = status.went_back.length ? status.went_back.map(({ name, why }) => `${name}: ${why}`).join("; ") : null;
+  const attributes = {
+    "one.update.status": status.network_update_status,
+    ...(status.build && { "one.update.build": status.build }),
+    "one.update.done": status.done,
+    "one.update.of": status.of,
+    "one.update.skipped": status.skipped.length,
+    ...(status.waiting_for && { "one.update.waiting_for": status.waiting_for }),
+    ...(status.went_back.length && { "one.update.went_back": status.went_back.map(({ name }) => name).join(", ") }),
+  };
+  return { telemetry: { name: "network update", start: state.published ?? now, end: now, attributes, ...(wentBack && { error: wentBack }) } };
+}
+
+/**
+ * Whether a server that says `said` is on the pair the network takes it to (`OneCore.Release.target/2`): the latest
+ * server build and the `one` that runs it, any `one` where it, or what's published, doesn't say. That `one` is the
+ * build that first ran a server as it's run now (`OneCore.Builds`), so one as new or newer is on it: a `one` that
+ * changed only the app around `one serve run` restarts no server.
+ */
+export function on(state: State, said: Reported) {
+  const program = said.program_name ? serving(state)[said.program_name] : undefined;
+  return said.version === (state.serving?.["server-code"] ?? state.build) && (!program || !said.program || !newer(program, said.program));
+}
+
+/**
+ * What a server takes of each name: the platform's (`state.serving`), but of a `one` the network's own app is, never
+ * newer than that app (`latest`, its installer's build, `core.ts`), as a server run by a network's own app takes only
+ * its network's build of it (`networks_own` in clients/cli). Where its installer is behind the platform's, its servers
+ * take the server build with the app they have, rather than wait for one that isn't published (PTC's Mac, 25 Nov).
+ */
+function serving(state: State): Record<string, string> {
+  const latest = state.latest ?? {};
+  return Object.fromEntries(Object.entries(state.serving ?? {}).map(([name, build]) => [name, latest[name] && newer(build, latest[name]) ? latest[name] : build]));
+}
+
+/** Whether the build `a` is newer than `b`: `<version>+<count>.<commit>`, by its commit's count. */
+export function newer(a: string, b: string) {
+  const count = (build: string) => Number(/\+(\d+)\./.exec(build)?.[1] ?? 0);
+  return count(a) > count(b);
+}
+
+/**
+ * Says once, as Telemetry keeps it, that the edge didn't take its servers' build and why: `needs_setup` where the app
+ * that deploys it can't (no token, or the Vault doesn't open on its server), and `failed` where the deploy went back.
+ */
+function edgeSaid(edge: EdgeUpdate, now: number): Said {
+  const error = edge.status === "needs_setup" ? `The edge needs setting up to update itself: ${edge.why}` : `The edge didn't update to ${edge.build}: ${edge.why}`;
+  return { telemetry: { name: "edge update", start: now, end: now, attributes: { "one.update.status": edge.status, "one.update.build": edge.build }, error } };
+}
+
+const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value));
