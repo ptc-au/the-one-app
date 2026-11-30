@@ -196,8 +196,6 @@ export const scenarios: Scenario<World>[] = [
     after: async (w, results) => void (results.browser = await poll(w)),
     crashes: 1,
     loses: 1,
-    // Every order, with a stop and a lost call, is many minutes; two switches, two.
-    switches: 1,
     always: (r) => {
       // Alice's scan is refused where Mallory's came first.
       if (r.results.waiting?.mine?.length && r.results.alice?.scanned) return "Alice was asked to answer a code Mallory scanned";
@@ -214,8 +212,6 @@ export const scenarios: Scenario<World>[] = [
     requests: { poll: poll, again: poll },
     crashes: 1,
     loses: 1,
-    // Every order, with a stop and a lost call, is minutes.
-    switches: 2,
     always: (r) => {
       const made = query(r, "select * from session");
       if (made.length > 1) return `one approval made ${made.length} sessions`;
@@ -309,8 +305,6 @@ export const scenarios: Scenario<World>[] = [
     ),
     crashes: 1,
     loses: 1,
-    // Every order, with a stop and a lost call, is minutes.
-    switches: 2,
     always: (r) => {
       const joined = query(r, "select * from user where id like 'new-%'");
       return joined.length > 1 ? `one invitation made ${joined.length} people` : null;
@@ -354,8 +348,6 @@ export const scenarios: Scenario<World>[] = [
     },
     crashes: 1,
     loses: 1,
-    // Every order, with a stop and a lost call, is many minutes; two switches, two.
-    switches: 1,
     always: (r) => {
       // Told an answer and not in, the laptop shows a new code: it has to stay out.
       const placed = query(r, "select id from device where id = 'laptop-key'").length > 0;
@@ -472,8 +464,6 @@ export const scenarios: Scenario<World>[] = [
     },
     crashes: 1,
     loses: 1,
-    // Every order, with a stop and a lost call, is many minutes; two switches, two.
-    switches: 1,
     always: (r) => {
       const { cron, again } = r.results;
       if (cron?.threw && !unsure(r, "cron")) return `the ten minutes' jobs failed: ${cron.threw}`;

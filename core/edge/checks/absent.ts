@@ -80,8 +80,6 @@ export const scenarios: Scenario<World>[] = [
     },
     crashes: 1,
     loses: 1,
-    // Every order, with a stop and a lost call, is about four minutes.
-    switches: 2,
     always: ({ world }) => {
       const wrong = world.looks.find((looked: { answer: string; there: boolean }) => looked.answer === "absent" && looked.there);
       return wrong ? "a look was answered absent from what Changes knew while the entry was in the bucket" : null;
