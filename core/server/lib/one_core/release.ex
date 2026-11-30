@@ -230,31 +230,14 @@ defmodule OneCore.Release do
     if first, do: :deploy_edge, else: :ok
   end
 
-  # What this server is to do of the network's update, `update`, said to the program keeping it running.
+  # What this server is to do of the network's update, `update`, said to the program keeping it running (`decide/5`).
   defp act(update) do
     status = status()
-    {build, program} = target(update, status)
-    at = status["server_update_status"]
-    next = %{"build" => status["next_build"], "program" => status["next_program"]}
-    checked = at == "checked" and on?({build, program}, next)
-    on = Map.put(status, "build", Builds.build())
+    target = target(update, status)
+    told = Application.get_env(:one_core, :installed, false) && update["servers"][Server.key()]
 
-    # One that checked a pair older than the network's is asked again, as the list it read was older than the edge's;
-    # one that checked a newer pair isn't, as it would check the same again, over and over (20 Nov, once a second for
-    # an hour), and waits for the edge to read the newer list, as it does when a release says it has published, and every
-    # five minutes.
-    from =
-      cond do
-        at == "up_to_date" and not on?({build, program}, on) -> on
-        at == "checked" and not checked and older?(next, {build, program}) -> next
-        true -> nil
-      end
-
-    # Said once until the program says it began, though the updater says it again to every server as each moves on.
-    asked = :persistent_term.get({__MODULE__, :asked}, nil) == {build, program}
-
-    case Application.get_env(:one_core, :installed, false) && update["servers"][Server.key()] do
-      "prepare" when from != nil and not asked ->
+    case decide(told, target, status, Builds.build(), :persistent_term.get({__MODULE__, :asked}, nil)) do
+      {:prepare, from} ->
         # Only once the core's list of builds for its kind of machine, read as it is now, has a pair it isn't on or
         # checked, and looked at again a minute on, with the list read no sooner: each kind's list is published apart,
         # the Mac's last, and one told to prepare before its list had the network's build found nothing newer and was
@@ -265,21 +248,54 @@ defmodule OneCore.Release do
             :ok
 
           listed?(status, from) ->
-            :persistent_term.put({__MODULE__, :asked}, {build, program})
+            :persistent_term.put({__MODULE__, :asked}, target)
             say("prepare")
 
           true ->
             look_again()
         end
 
-      "go" when checked ->
+      :go ->
         say("go")
 
-      "go_when_quiet" when checked ->
+      :go_when_quiet ->
         quiet()
 
-      _ ->
+      :nothing ->
         :ok
+    end
+  end
+
+  @doc """
+  What a server does as the network's update tells it `told` (`instructed/2`), with no I/O: given the pair it's taken
+  to, `target` (`target/2`), what it is (`status/0`), the build it runs, `running`, and the pair it said `prepare` for
+  already, `asked`. `{:prepare, from}`: say `prepare`, where the core's list has a pair other than `from` (`listed?/2`);
+  `:go`, or `:go_when_quiet`, on the pair it checked; or `:nothing`. What it promises the updater, which
+  `core/edge/checks/update.ts` relies on, is checked in `core/server/checks/release.exs`.
+  """
+  def decide(told, target, status, running, asked) do
+    at = status["server_update_status"]
+    next = %{"build" => status["next_build"], "program" => status["next_program"]}
+    checked = at == "checked" and on?(target, next)
+    on = Map.put(status, "build", running)
+
+    # One that checked a pair older than the network's is asked again, as the list it read was older than the edge's;
+    # one that checked a newer pair isn't, as it would check the same again, over and over (20 Nov, once a second for
+    # an hour), and waits for the edge to read the newer list, as it does when a release says it has published, and every
+    # five minutes.
+    from =
+      cond do
+        at == "up_to_date" and not on?(target, on) -> on
+        at == "checked" and not checked and older?(next, target) -> next
+        true -> nil
+      end
+
+    # Said once until the program says it began, though the updater says it again to every server as each moves on.
+    case told do
+      "prepare" when from != nil and asked != target -> {:prepare, from}
+      "go" when checked -> :go
+      "go_when_quiet" when checked -> :go_when_quiet
+      _ -> :nothing
     end
   end
 
