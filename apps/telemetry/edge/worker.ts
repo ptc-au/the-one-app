@@ -47,6 +47,8 @@ interface LogLine {
   end?: number;
   /** What the span is called, where it's of something else than the request: such a span is never routine. */
   name?: string;
+  /** What happened within it, each at its time in milliseconds since 1970, as a decision's inputs (OpenTelemetry's span events). */
+  events?: { name: string; time: number; attributes?: Record<string, string | number | boolean> }[];
 }
 
 /**
@@ -105,13 +107,14 @@ function span(item: TraceItem): Reach | undefined {
   for (const text of item.logs.flatMap(({ message }) => message).filter((text) => typeof text === "string" && text.startsWith('{"telemetry"'))) {
     const line: LogLine = JSON.parse(text).telemetry;
     if (line.name && line.traceparent && line.parent) within.push(line);
-    else Object.assign(record, line, { attributes: { ...record.attributes, ...line.attributes } });
+    else Object.assign(record, line, { attributes: { ...record.attributes, ...line.attributes }, events: [...(record.events ?? []), ...(line.events ?? [])] });
   }
   for (const line of within) {
     const own = trace.getSpanContext(under(line.traceparent));
     Object.assign(next, { trace: own?.traceId, span: own?.spanId });
     const step = tracer.startSpan(line.name!, { kind: SpanKind.INTERNAL, startTime: line.start, attributes: line.attributes }, under(line.parent));
     delete next.trace, delete next.span;
+    for (const event of line.events ?? []) step.addEvent(event.name, event.attributes, event.time);
     if (line.error) step.setStatus({ code: SpanStatusCode.ERROR, message: line.error.slice(0, 1000) });
     step.end(line.end);
   }
@@ -173,6 +176,7 @@ function span(item: TraceItem): Reach | undefined {
     own && parent?.traceId === own.traceId ? under(record.parent) : ROOT_CONTEXT,
   );
   delete next.trace, delete next.span;
+  for (const event of record.events ?? []) span.addEvent(event.name, event.attributes, event.time);
   if (error) span.setStatus({ code: SpanStatusCode.ERROR, message: error.slice(0, 1000) });
   span.end(end);
   return reach;

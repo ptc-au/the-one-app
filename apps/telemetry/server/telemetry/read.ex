@@ -511,7 +511,10 @@ defmodule Telemetry.Read do
 
   ## Spans
 
-  @doc "Spans by when each started, each with its trace, its start in milliseconds since 1970 and what it says (`trace/3`)."
+  @doc """
+  Spans by when each started, each with its trace, its start in milliseconds since 1970, what it says (`trace/3`) and
+  its events, each at its time in milliseconds since 1970.
+  """
   def spans(spans, shown) do
     for span <- Enum.sort_by(Enum.uniq(spans), & &1["start"]) do
       %{
@@ -522,7 +525,8 @@ defmodule Telemetry.Read do
         took: took(span),
         outcome: if(failed?(span), do: "error", else: "ok"),
         message: span["status"]["message"],
-        attributes: Map.delete(span["attributes"], if(shown.(span["attributes"]["one.for"]), do: nil, else: "one.for"))
+        attributes: Map.delete(span["attributes"], if(shown.(span["attributes"]["one.for"]), do: nil, else: "one.for")),
+        events: Enum.map(span["events"], &%{name: &1["name"], at: ms(&1["time"]), attributes: &1["attributes"]})
       }
     end
   end

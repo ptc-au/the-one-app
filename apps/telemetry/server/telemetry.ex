@@ -254,7 +254,7 @@ defmodule Telemetry do
         name: "spans",
         read_only: true,
         description:
-          "Every span of the last hours whose name starts with `name` (`POST /sign-in/` for the sign-in requests the edge handled), each with its attributes: for an agent that reads what a part said of each request, as a check replays (`apps/sign-in/edge/checks/replay.ts`)",
+          "Every span of the last hours whose name starts with `name` (`POST /sign-in/` for the sign-in requests the edge handled), each with its attributes and events: for an agent that reads what a part said of each request or decision, as a check replays (`apps/sign-in/edge/checks/replay.ts`, `core/edge/checks/replay.ts`)",
         inputs: %{
           type: "object",
           properties: %{
@@ -279,9 +279,18 @@ defmodule Telemetry do
                   took: number.("In milliseconds"),
                   outcome: %{type: "string", enum: ~w(ok error)},
                   message: %{type: ["string", "null"]},
-                  attributes: %{type: "object"}
+                  attributes: %{type: "object"},
+                  events: %{
+                    type: "array",
+                    description: "What happened within it, as a decision and what it was given",
+                    items: %{
+                      type: "object",
+                      properties: %{name: %{type: "string"}, at: ms.("When it happened"), attributes: %{type: "object"}},
+                      required: ~w(name at attributes)
+                    }
+                  }
                 },
-                required: ~w(name trace server start took outcome message attributes)
+                required: ~w(name trace server start took outcome message attributes events)
               }
             }
           },
