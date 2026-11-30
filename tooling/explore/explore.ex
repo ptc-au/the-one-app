@@ -1,17 +1,18 @@
 defmodule Explore do
   @moduledoc """
-  Runs real code through every order of its steps that the outside world's promises allow, and checks what must
-  always hold after each order, as `explore.ts` does for TypeScript. A step is one bucket call (`Explore.Bucket`), or
-  whatever else calls `step/3`. Each request of a scenario runs in a process of its own, with the tasks it starts
-  (`Task` names their caller in `$callers`), until every one of them is at a step or waiting for another; the
-  explorer picks which waiting step goes next, depth first, replaying the scenario from scratch for each sequence of
-  choices. A scenario may let the world cut a request short at a step (`crashes`), as a server stops, so the step and
-  everything after it never run, nor anything else of that request's: what it kept in memory is gone, and what it
-  stored stays. And it may let the network misbehave with an ask of another process or service (`ask/3`, as each
-  bucket write is), `loses` times in a run: the ask never arrives (`:dropped`), or its answer is lost after it was
-  done (`:lost`), or it's held up past its caller's timeout and done at any later step (`:late`), each heard by the
-  caller as a timeout; or it's done twice, the copy at any later step (`:twice`). An answer that's merely slow is any
-  order in which other steps go first, which every run tries.
+  Runs real code through every order of its steps that the outside world's promises allow, and checks what must always
+  hold after each order, as `explore.ts` does for TypeScript. A step is one bucket call (`Explore.Bucket`), a sleep
+  (`sleep/1`: time is the explorer's, so a check never waits for real), or whatever else calls `step/3`. Each request
+  of a scenario runs in a process of its own, with the tasks it starts (`Task` names their caller in `$callers`),
+  until every one of them is at a step or waiting for another; the explorer picks which waiting step goes next, depth
+  first, replaying the scenario from scratch for each sequence of choices. A scenario may let the world cut a request
+  short at a step (`crashes`), as a server stops, so the step and everything after it never run, nor anything else of
+  that request's: what it kept in memory is gone, and what it stored stays. And it may let the network misbehave with
+  an ask of another process or service (`ask/3`, as each bucket write is), `loses` times in a run: the ask never
+  arrives (`:dropped`), or its answer is lost after it was done (`:lost`), or it's held up past its caller's timeout
+  and done at any later step (`:late`), each heard by the caller as a timeout; or it's done twice, the copy at any
+  later step (`:twice`). An answer that's merely slow is any order in which other steps go first, which every run
+  tries.
 
   Two steps that touch different blobs, or only read one, end the same in either order, so only one of their orders
   is run: each choice puts to sleep the steps tried before it that it doesn't touch, until a step that does runs
@@ -78,6 +79,30 @@ defmodule Explore do
     end
   end
 
+  @doc """
+  `Process.sleep/1` while the explorer runs (`explore/1` has it call this). In a request, it's a step that touches
+  nothing: the explorer lets it go whenever it chooses, as the world's time may pass faster or slower than anything
+  else, so a check never waits for real. Anywhere else, it waits for real.
+  """
+  def sleep(timeout) do
+    case explored() do
+      nil -> receive(after: (timeout -> :ok))
+      _explored -> step("sleeps", {:read, {__MODULE__, :clock}}) && :ok
+    end
+  end
+
+  # Has `Process.sleep/1` call `sleep/1`: Elixir's `Process` again, from its own debug info, with that one function
+  # changed, as `:meck` replaces a module's functions.
+  defp clock do
+    {:ok, {_, [abstract_code: {:raw_abstract_v1, forms}]}} = :beam_lib.chunks(:code.which(Process), [:abstract_code])
+    at = :erl_anno.new(0)
+    timeout = {:var, at, :Timeout}
+    sleep = {:function, at, :sleep, 1, [{:clause, at, [timeout], [], [{:call, at, {:remote, at, {:atom, at, __MODULE__}, {:atom, at, :sleep}}, [timeout]}]}]}
+    forms = Enum.map(forms, &if(match?({:function, _, :sleep, 1, _}, &1), do: sleep, else: &1))
+    {:ok, Process, binary} = :compile.forms(forms, [:binary])
+    {:module, Process} = :code.load_binary(Process, ~c"explore", binary)
+  end
+
   # The explorer and the request, for a request's own process or a task it started, which may go on after the request
   # ended, as `Task.start` does.
   defp explored do
@@ -92,7 +117,11 @@ defmodule Explore do
 
   @doc "Every order of `scenario`'s steps: how many there were, and each rule that broke, once, with an order that broke it."
   def explore(scenario) do
-    if :ets.whereis(__MODULE__) == :undefined, do: :ets.new(__MODULE__, [:named_table, :public])
+    if :ets.whereis(__MODULE__) == :undefined do
+      :ets.new(__MODULE__, [:named_table, :public])
+      clock()
+    end
+
     explore(scenario, [], 0, %{})
   end
 
@@ -198,15 +227,14 @@ defmodule Explore do
 
   # Whether every other process is blocked, so none moves until the explorer lets one go: the requests and their
   # tasks are at a step, waiting for their own tasks, or ended, and every other process waits with nothing to do. A
-  # process that sleeps, as `OneCore.Bucket` does before it sends a write again, moves once its time is up; and a
-  # request waiting on another process (the file server writing a backup's file, the code server loading a module)
-  # moves once that answers. Taken as blocked, either made a run's next steps whichever had come by then, so a
-  # replay on a busier machine chose among others.
+  # process other than theirs that sleeps moves once its time is up; and a request waiting on another process (the
+  # file server writing a backup's file, the code server loading a module) moves once that answers. Taken as blocked,
+  # either made a run's next steps whichever had come by then, so a replay on a busier machine chose among others.
   defp settled?(requests) do
     Enum.all?(Process.list() -- [self()], fn pid ->
       case Process.info(pid, [:status, :message_queue_len, :current_function, :dictionary]) do
         nil -> true
-        [status: :waiting, message_queue_len: 0, current_function: {Process, :sleep, 1}, dictionary: _] -> false
+        [status: :waiting, message_queue_len: 0, current_function: {Explore, :sleep, 1}, dictionary: _] -> false
         [status: :waiting, message_queue_len: 0, current_function: at, dictionary: dictionary] -> not ours?(pid, dictionary, requests) or blocked?(at)
         _ -> false
       end
