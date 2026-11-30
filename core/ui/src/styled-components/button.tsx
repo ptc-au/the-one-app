@@ -1,10 +1,10 @@
 // Something to press, a count or word beside something, an icon and a spinner: written once on the drawing
 // primitives (#primitives), the same on every host.
-import { children, createContext, createSignal, onCleanup, Show, useContext } from "solid-js"
+import { children, createContext, createEffect, createSignal, onCleanup, Show, useContext } from "solid-js"
 import type { JSX } from "@solidjs/web"
 import { Path, Pressable, Svg, Text, View } from "#primitives"
 import { messages } from "../words.ts"
-import { Alone, Middle } from "./screen.tsx"
+import { Alone, Middle, Waiting } from "./screen.tsx"
 import { createButton } from "../headless-components/button.ts"
 import { negative, styles, type Styles } from "../styles.ts"
 import { tokens } from "../tokens.ts"
@@ -277,12 +277,17 @@ export function Spinner(props: { delay?: boolean; label?: string }) {
   const middle = useContext(Middle)
   const alone = useContext(Alone)
   const told = useContext(SpinnerShown)
+  const waiting = useContext(Waiting)
   const [late, setLate] = createSignal(false)
   if (props.delay) {
     let shown = 0
-    const timer = setTimeout(() => (setLate(true), (shown = Date.now()), told(shown)), 500)
+    // Its half second runs while it's in sight: one made under a `Loading` that's still showing its own spinner is not.
+    createEffect(() => !waiting(), (here) => {
+      if (!here) return
+      const timer = setTimeout(() => (setLate(true), (shown = Date.now()), told(shown)), 500)
+      return () => clearTimeout(timer)
+    })
     onCleanup(() => {
-      clearTimeout(timer)
       if (shown) (globalThis as { host?: Host }).host?.post({ jsonrpc: "2.0", method: "notifications/one/waited", params: { ms: Date.now() - shown } })
     })
   }
