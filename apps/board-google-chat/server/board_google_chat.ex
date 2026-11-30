@@ -11,11 +11,10 @@ defmodule BoardGoogleChat do
   @behaviour OneCore.App
   require Logger
   alias OneCore.Call
-  alias BoardGoogleChat.Store
+  alias BoardGoogleChat.{Outbox, Store}
 
   @space ~r{\Aspaces/[A-Za-z0-9_-]+\z}
   @channel ~r{\A[a-z0-9_-]+(?:/[a-z0-9_-]+)*\z}
-  @chat_limit 4096
   # Bounded retry backoff in seconds after the initial attempt fails transiently (5 retries over ~48 minutes).
   @backoff [15, 60, 300, 900, 1800]
 
@@ -212,40 +211,24 @@ defmodule BoardGoogleChat do
   end
 
   defp dispatch("retry_outbox", inputs, call) do
-    force = inputs["force"] == true
-    now = Store.now_sec()
-
-    rows =
+    if inputs["force"] == true do
       Store.transaction(call, fn db ->
-        if force do
-          Store.query(
-            db,
-            "select board_message_id, board_root_id, space_name, channel, text, attempts from outbox order by created_at asc"
-          )
-        else
-          Store.query(
-            db,
-            "select board_message_id, board_root_id, space_name, channel, text, attempts from outbox where status = 'pending' and (next_attempt_at is null or next_attempt_at <= ?) order by created_at asc",
-            [now]
-          )
-        end
+        Store.query(db, "update outbox set status = 'pending', attempts = 0, next_attempt_at = ? where status = 'failed'", [Store.now_sec()])
+        timed(db)
+      end)
+    end
+
+    sent = deliver(call)
+
+    [counts] =
+      Store.transaction(call, fn db ->
+        Store.query(db, "select coalesce(sum(status = 'pending'), 0) as pending, coalesce(sum(status = 'failed'), 0) as failed from outbox")
       end)
 
-    counts =
-      Enum.reduce(rows, %{sent: 0, pending: 0, failed: 0}, fn row, acc ->
-        case deliver_one(call, row, force) do
-          :sent -> %{acc | sent: acc.sent + 1}
-          :pending -> %{acc | pending: acc.pending + 1}
-          :failed -> %{acc | failed: acc.failed + 1}
-        end
-      end)
-
-    schedule_outbox(call)
-    counts
+    %{sent: sent, pending: counts["pending"], failed: counts["failed"]}
   end
 
   defp unwrap({:ok, %{space: space} = answer}, call) do
-    schedule_outbox(call)
     Call.tool(call, "google-chat-app", "unwatch_space", %{"space" => space})
     answer
   end
@@ -295,6 +278,7 @@ defmodule BoardGoogleChat do
     for table <- ["outbox", "message_links", "thread_links", "mappings"],
         do: Store.query(db, "delete from #{table} where space_name = ?", [space])
 
+    timed(db)
     {:ok, %{space: space, channel: channel, unmapped: true}}
   end
 
@@ -497,68 +481,48 @@ defmodule BoardGoogleChat do
 
   # --- The board to Google Chat ---
 
-  def hook("board.message_posted", %{"no_sync" => true}, _call), do: :ok
-
+  # A message's hooks may come in any order, from two servers: each change is kept by its revision, and a deletion
+  # stays as a tombstone (`deleted` status), so nothing told late brings back what came after it.
   def hook("board.message_posted", about, call) do
-    id = about["id"]
-    root_id = about["root_id"] || id
-    is_reply = root_id != id
-
-    case enqueue_outbound(call, about["channel"], id, root_id, is_reply, chat_text(about["profile"], about["display_author"], about["body"])) do
-      {:ok, row} ->
-        deliver_one(call, row, false)
-        schedule_outbox(call)
-        :ok
-
-      :skip ->
-        :ok
-    end
+    told(call, about, 1)
+    :ok
   end
 
+  # An edit with nothing kept of its message yet came first: it's posted as it now is. One that doesn't say whether
+  # its message is to be mirrored isn't.
   def hook("board.message_edited", about, call) do
-    text = chat_text(about["profile"], about["display_author"], about["body"])
-
-    case board_message_link(call, about["id"]) do
-      %{origin: "board"} = link ->
-        first = hd(split_text(text, @chat_limit))
-        Call.tool(call, "google-chat-app", "edit", %{"message" => link.chat_message_name, "text" => first})
-        :ok
-
-      nil ->
-        Store.transaction(call, fn db ->
-          Store.query(db, "update outbox set text = ?, updated_at = ? where board_message_id = ?", [text, Store.now_iso(), about["id"]])
-        end)
-
-        :ok
-
-      _ ->
-        :ok
-    end
+    told(call, about, about["revision"])
+    :ok
   end
 
   def hook("board.message_deleted", about, call) do
-    case board_message_link(call, about["id"]) do
-      %{origin: "board"} = link ->
-        forget(call, about["id"])
+    id = about["id"]
 
-        for msg_name <- [link.chat_message_name | link.extra_chat_messages] do
-          Call.tool(call, "google-chat-app", "delete", %{"message" => msg_name})
-        end
+    Store.transaction(call, fn db ->
+      case {link_of(db, id), Store.query(db, "select status from outbox where board_message_id = ?", [id])} do
+        # A message from Chat stays there: only its link goes.
+        {%{origin: "chat"}, _} ->
+          Store.query(db, "delete from message_links where board_message_id = ?", [id])
 
-        :ok
+        {nil, []} ->
+          with [%{"space_name" => space}] <- Store.query(db, "select space_name from mappings where channel = ?", [about["channel"]]),
+               do: queue(db, %{id: id, root: about["root_id"] || id, space: space, channel: about["channel"], text: "", revision: 0, status: "deleted", deleted: true})
 
-      %{origin: _} ->
-        forget(call, about["id"])
-        :ok
+        # Google refused it, so nothing of it is in Chat.
+        {nil, [%{"status" => "failed"}]} ->
+          Store.query(db, "update outbox set deleted = 1, status = 'deleted', next_attempt_at = null where board_message_id = ?", [id])
 
-      nil ->
-        Store.transaction(call, fn db ->
-          Store.query(db, "delete from outbox where board_message_id = ?", [about["id"]])
-        end)
+        {link, []} ->
+          queue(db, %{id: id, root: link.root, space: link.space, channel: about["channel"], text: "", revision: link.revision, deleted: true})
 
-        schedule_outbox(call)
-        :ok
-    end
+        {_link, [_]} ->
+          due(db, id, "deleted = 1, status = case when status = 'deleted' then status else 'pending' end", [])
+      end
+
+      timed(db)
+    end)
+
+    deliver(call)
   end
 
   # A hook this app names but isn't told, as a newer version of it offers: nothing to do.
@@ -624,158 +588,279 @@ defmodule BoardGoogleChat do
     end
   end
 
-  # Writes the outbound message to `outbox` before calling Google Chat so a failure, timeout or crash never loses it.
-  # A reply whose root isn't mirrored (and isn't pending in the outbox) is skipped so it never lands as a lone top-level
-  # message in Google Chat.
-  defp enqueue_outbound(call, channel, id, root_id, is_reply, text) do
-    now_iso = Store.now_iso()
-    now_sec = Store.now_sec()
+  # What Board says of a message posted or edited at `revision`, kept where it's newer than what's kept.
+  defp told(call, %{"id" => id} = about, revision) do
+    root = about["root_id"] || id
+    text = chat_text(about["profile"], about["display_author"], about["body"])
+    mirrored = if revision == 1, do: about["no_sync"] != true, else: about["no_sync"] == false
 
     Store.transaction(call, fn db ->
-      with [%{"space_name" => space}] <- Store.query(db, "select space_name from mappings where channel = ?", [channel]),
-           [] <- Store.query(db, "select 1 from message_links where board_message_id = ?", [id]),
-           [] <- Store.query(db, "select 1 from outbox where board_message_id = ?", [id]),
-           true <- not is_reply or root_mirrored_or_pending?(db, root_id, space) do
-        Store.query(
-          db,
-          """
-          insert into outbox (board_message_id, board_root_id, space_name, channel, text, status, attempts, next_attempt_at, created_at, updated_at)
-          values (?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?)
-          """,
-          [id, root_id, space, channel, text, now_sec, now_iso, now_iso]
-        )
+      case {link_of(db, id), Store.query(db, "select revision from outbox where board_message_id = ?", [id])} do
+        {%{origin: "chat"}, _} ->
+          :ok
 
-        {:ok, %{"board_message_id" => id, "board_root_id" => root_id, "space_name" => space, "channel" => channel, "text" => text, "attempts" => 0}}
-      else
-        _ -> :skip
+        {_link, [%{"revision" => kept}]} ->
+          if revision > kept, do: due(db, id, "text = ?, revision = ?", [text, revision])
+
+        {nil, []} ->
+          # A reply whose thread isn't in Chat, nor on its way there, is left out, so it never lands there on its own.
+          with true <- mirrored,
+               [%{"space_name" => space}] <- Store.query(db, "select space_name from mappings where channel = ?", [about["channel"]]),
+               true <- root == id or root_state(db, root, space) != :failed,
+               do: queue(db, %{id: id, root: root, space: space, channel: about["channel"], text: text, revision: revision, deleted: false})
+
+        {link, []} ->
+          if revision > link.revision,
+            do: queue(db, %{id: id, root: link.root, space: link.space, channel: about["channel"], text: text, revision: revision, deleted: false})
       end
     end)
+
+    deliver(call)
   end
 
-  defp root_mirrored_or_pending?(db, root_id, space) do
-    Store.query(db, "select 1 from thread_links where board_root_id = ? and space_name = ?", [root_id, space]) != [] or
-      Store.query(db, "select 1 from outbox where board_message_id = ? and status = 'pending'", [root_id]) != []
+  # A message for Chat to hold, due now, in the transaction that decides it, with the timer that sends it again.
+  # One that's linked already was sent: what Chat holds of it is unknown here (`sent` nil).
+  defp queue(db, row) do
+    now = Store.now_iso()
+    status = Map.get(row, :status, "pending")
+
+    Store.query(
+      db,
+      """
+      insert into outbox (board_message_id, board_root_id, space_name, channel, text, revision, deleted, tried, status, attempts, next_attempt_at, created_at, updated_at)
+      values (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?)
+      """,
+      [row.id, row.root, row.space, row.channel || "", row.text, row.revision, if(row.deleted, do: 1, else: 0), status, if(status == "pending", do: Store.now_sec()), now, now]
+    )
+
+    timed(db)
   end
 
-  defp deliver_one(call, %{"board_message_id" => id, "board_root_id" => root_id, "space_name" => space, "text" => text, "attempts" => attempts}, force) do
-    is_reply = root_id != id
+  # What Board now says of a row, due now where it's pending.
+  defp due(db, id, set, values) do
+    Store.query(
+      db,
+      "update outbox set #{set}, next_attempt_at = case when status = 'pending' then ? else next_attempt_at end, updated_at = ? where board_message_id = ?",
+      values ++ [Store.now_sec(), Store.now_iso(), id]
+    )
 
-    thread_state =
-      if is_reply do
-        Store.transaction(call, fn db ->
-          case Store.query(db, "select chat_thread_name from thread_links where board_root_id = ? and space_name = ?", [root_id, space]) do
-            [%{"chat_thread_name" => thread}] ->
-              {:ok, thread}
+    timed(db)
+  end
 
-            [] ->
-              case Store.query(db, "select status, next_attempt_at from outbox where board_message_id = ?", [root_id]) do
-                [%{"status" => "pending", "next_attempt_at" => at}] -> {:wait, at}
-                _ -> :root_failed
-              end
-          end
-        end)
-      else
-        {:ok, nil}
-      end
+  # How long a claimed row waits before another delivery takes it, as its server may have stopped mid-send, in seconds.
+  @claimed 60
 
-    case thread_state do
-      {:wait, at} ->
-        Store.transaction(call, fn db ->
-          Store.query(db, "update outbox set next_attempt_at = ?, updated_at = ? where board_message_id = ?", [at || Store.now_sec() + 15, Store.now_iso(), id])
-        end)
+  # Brings Chat closer to the outbox, a row at a time, until none is due, and says how many steps Chat took. Each row
+  # is claimed by moving it on a minute in the transaction that reads it, so another delivery passes it by, and one
+  # that stops mid-send leaves it to the timer. A send of it twice still makes one message (`BoardGoogleChat.Outbox`).
+  defp deliver(call, done \\ 0) do
+    case Store.transaction(call, &claim(&1, Store.now_sec())) do
+      nil ->
+        done
 
-        :pending
+      :again ->
+        deliver(call, done)
 
-      :root_failed ->
-        mark_failed(call, id, root_id, "The thread's first message couldn't be sent to Google Chat.")
-        :failed
+      {row, step} ->
+        answer = act(call, row, step)
+        Store.transaction(call, &answered(&1, row, step, answer, Store.now_sec()))
+        deliver(call, done + if(match?({:ok, _}, answer), do: 1, else: 0))
+    end
+  end
 
-      {:ok, thread} ->
-        try do
-          [first | rest] = split_text(text, @chat_limit)
-          sent1 = send_message(call, space, first, thread)
-          reply_thread = thread || sent1["thread"]
-          extras = for chunk <- rest, do: send_message(call, space, chunk, reply_thread)["name"]
+  defp claim(db, now) do
+    case Store.query(db, "select * from outbox where status = 'pending' and next_attempt_at <= ? order by created_at, rowid limit 1", [now]) do
+      [] ->
+        nil
 
-          Store.transaction(call, fn db ->
-            if not is_reply and is_binary(sent1["thread"]) do
-              Store.query(
-                db,
-                "insert or ignore into thread_links (board_root_id, space_name, chat_thread_name) values (?, ?, ?)",
-                [root_id, space, sent1["thread"]]
-              )
-            end
+      [found] ->
+        row = row(found)
+        root = if row.root != row.id, do: root_state(db, row.root, row.space)
 
-            extra_json = if extras == [], do: nil, else: JSON.encode!(extras)
+        case Outbox.next(row, link_of(db, row.id), root) do
+          {:wait, at} ->
+            Store.query(db, "update outbox set next_attempt_at = ? where board_message_id = ?", [max(at || 0, now + 1), row.id])
+            timed(db)
+            :again
 
-            Store.query(
-              db,
-              "insert or ignore into message_links (board_message_id, chat_message_name, board_root_id, space_name, origin, extra_chat_messages) values (?, ?, ?, ?, 'board', ?)",
-              [id, sent1["name"], root_id, space, extra_json]
-            )
+          {:fail, why} ->
+            failed(db, row, why)
+            timed(db)
+            :again
 
-            Store.query(db, "delete from outbox where board_message_id = ?", [id])
-          end)
+          :done ->
+            Store.query(db, "update message_links set revision = ? where board_message_id = ?", [row.revision, row.id])
+            Store.query(db, "delete from outbox where board_message_id = ?", [row.id])
+            timed(db)
+            :again
 
-          :sent
-        rescue
-          error ->
-            msg = Exception.message(error)
-            err = short_error(msg)
-            permanent? = match?(%Call.Refused{}, error) or permanent_error?(msg)
-            next_attempts = if(force, do: 1, else: attempts + 1)
+          :drop ->
+            tombstone(db, row.id)
+            timed(db)
+            :again
 
-            if permanent? or next_attempts > length(@backoff) do
-              Logger.warning("board-google-chat: failed to send #{id} to #{space}: #{err}")
-              mark_failed(call, id, root_id, err)
-              :failed
-            else
-              delay = Enum.at(@backoff, next_attempts - 1)
-              next_at = Store.now_sec() + delay
-              Logger.warning("board-google-chat: send #{id} to #{space} failed (attempt #{next_attempts}), retrying in #{delay}s: #{err}")
-
-              Store.transaction(call, fn db ->
-                Store.query(
-                  db,
-                  "update outbox set status = 'pending', attempts = ?, next_attempt_at = ?, last_error = ?, updated_at = ? where board_message_id = ?",
-                  [next_attempts, next_at, err, Store.now_iso(), id]
-                )
-              end)
-
-              :pending
-            end
+          step ->
+            Store.query(db, "update outbox set tried = 1, next_attempt_at = ? where board_message_id = ?", [now + @claimed, row.id])
+            timed(db)
+            {row, step}
         end
     end
   end
 
-  defp mark_failed(call, id, root_id, err) do
-    now = Store.now_iso()
-
-    Store.transaction(call, fn db ->
-      Store.query(
-        db,
-        "update outbox set status = 'failed', next_attempt_at = null, last_error = ?, updated_at = ? where board_message_id = ?",
-        [err, now, id]
-      )
-
-      if id == root_id do
-        Store.query(
-          db,
-          "update outbox set status = 'failed', next_attempt_at = null, last_error = ?, updated_at = ? where board_root_id = ? and board_message_id != ? and status = 'pending'",
-          ["The thread's first message couldn't be sent to Google Chat.", now, root_id, id]
-        )
-      end
-    end)
+  defp act(call, row, step) do
+    {:ok, acted(call, row, step)}
+  rescue
+    error -> {:error, Exception.message(error), match?(%Call.Refused{}, error) or permanent_error?(Exception.message(error))}
   end
 
-  defp schedule_outbox(call) do
-    due =
-      Store.transaction(call, fn db ->
-        [%{"at" => at}] = Store.query(db, "select min(next_attempt_at) as at from outbox where status = 'pending' and next_attempt_at is not null")
-        at
-      end)
+  defp acted(call, row, {:create, [first | rest], thread}) do
+    made = send_message(call, row.space, first, thread, Outbox.request_id(row.id, 0))
+    thread = thread || made["thread"]
+    extras = for {part, n} <- Enum.with_index(rest, 1), do: send_message(call, row.space, part, thread, Outbox.request_id(row.id, n))["name"]
+    # Sent once only, Chat holds what this send said; sent before, it may hold what an earlier one said.
+    %{name: made["name"], thread: made["thread"], extras: extras, sent: if(row.tried, do: made["text"], else: first)}
+  end
 
-    Call.app(call, "database").timer(call, "retry_outbox", %{}, due)
+  defp acted(call, _row, {:edit, name, text}) do
+    Call.tool(call, "google-chat-app", "edit", %{"message" => name, "text" => text})
+    text
+  end
+
+  # A message already gone from Chat (404) is as good as deleted.
+  defp acted(call, _row, {:delete, names}) do
+    for name <- names do
+      try do
+        Call.tool(call, "google-chat-app", "delete", %{"message" => name})
+      rescue
+        error -> unless Exception.message(error) =~ ~r/with 404:/, do: reraise(error, __STACKTRACE__)
+      end
+    end
+
+    nil
+  end
+
+  defp answered(db, row, step, answer, now) do
+    # Unmapped meanwhile: what was sent stays in Chat, as everything mirrored before does.
+    if Store.query(db, "select 1 from outbox where board_message_id = ?", [row.id]) != [] do
+      recorded(db, row, step, answer, now)
+      timed(db)
+    end
+  end
+
+  defp recorded(db, row, {:create, _parts, _thread}, {:ok, made}, now) do
+    if row.id == row.root,
+      do: Store.query(db, "insert or ignore into thread_links (board_root_id, space_name, chat_thread_name) values (?, ?, ?)", [row.id, row.space, made.thread])
+
+    Store.query(
+      db,
+      "insert or ignore into message_links (board_message_id, chat_message_name, board_root_id, space_name, origin, extra_chat_messages, revision) values (?, ?, ?, ?, 'board', ?, ?)",
+      [row.id, made.name, row.root, row.space, if(made.extras != [], do: JSON.encode!(made.extras)), row.revision]
+    )
+
+    sent(db, row.id, made.sent, now)
+    # Its thread's replies waiting for it go now.
+    Store.query(db, "update outbox set next_attempt_at = ? where board_root_id = ? and board_message_id != ? and status = 'pending'", [now, row.id, row.id])
+  end
+
+  defp recorded(db, row, {:edit, _name, _text}, {:ok, text}, now), do: sent(db, row.id, text, now)
+
+  defp recorded(db, row, {:delete, _names}, {:ok, nil}, _now) do
+    Store.query(db, "delete from message_links where board_message_id = ?", [row.id])
+    tombstone(db, row.id)
+  end
+
+  defp recorded(db, row, _step, {:error, why, permanent}, now) do
+    attempts = row.attempts + 1
+
+    if permanent or attempts > length(@backoff) do
+      Logger.warning("board-google-chat: couldn't send #{row.id} to #{row.space}: #{short_error(why)}")
+      failed(db, row, short_error(why))
+    else
+      Store.query(
+        db,
+        "update outbox set attempts = ?, next_attempt_at = ?, last_error = ?, updated_at = ? where board_message_id = ?",
+        [attempts, now + Enum.at(@backoff, attempts - 1), short_error(why), Store.now_iso(), row.id]
+      )
+    end
+  end
+
+  # What Chat now holds of a row's first part; it's looked at again at once, and goes once Chat holds what Board says.
+  defp sent(db, id, text, now) do
+    Store.query(
+      db,
+      "update outbox set sent = ?, attempts = 0, last_error = null, next_attempt_at = ?, updated_at = ? where board_message_id = ?",
+      [text, now, Store.now_iso(), id]
+    )
+  end
+
+  # What Board deleted stays, done, so a hook told late, of its post or an edit, brings nothing back.
+  defp tombstone(db, id),
+    do: Store.query(db, "update outbox set status = 'deleted', next_attempt_at = null, last_error = null, updated_at = ? where board_message_id = ?", [Store.now_iso(), id])
+
+  # A row Google refused, and the replies in its thread that were waiting for it.
+  defp failed(db, row, why) do
+    now = Store.now_iso()
+    Store.query(db, "update outbox set status = 'failed', next_attempt_at = null, last_error = ?, updated_at = ? where board_message_id = ?", [why, now, row.id])
+
+    if row.id == row.root do
+      Store.query(
+        db,
+        "update outbox set status = 'failed', next_attempt_at = null, last_error = ?, updated_at = ? where board_root_id = ? and board_message_id != ? and status = 'pending' and board_message_id not in (select board_message_id from message_links)",
+        ["The thread's first message couldn't be sent to Google Chat.", now, row.id, row.id]
+      )
+    end
+  end
+
+  # Sets the database's timer, in the transaction, for the outbox's first row due, or takes it away where none is.
+  defp timed({database, db} = transaction) do
+    [%{"at" => at}] = Store.query(transaction, "select min(next_attempt_at) as at from outbox where status = 'pending'")
+    database.timer(db, "retry_outbox", %{}, at)
+  end
+
+  defp row(found) do
+    %{
+      id: found["board_message_id"],
+      root: found["board_root_id"],
+      space: found["space_name"],
+      channel: found["channel"],
+      text: found["text"],
+      revision: found["revision"],
+      sent: found["sent"],
+      deleted: found["deleted"] == 1,
+      tried: found["tried"] == 1,
+      attempts: found["attempts"]
+    }
+  end
+
+  # Where a reply's thread is in Chat: there, on its way, or nowhere it'll be.
+  defp root_state(db, root, space) do
+    case Store.query(db, "select chat_thread_name from thread_links where board_root_id = ? and space_name = ?", [root, space]) do
+      [%{"chat_thread_name" => thread}] ->
+        {:thread, thread}
+
+      [] ->
+        case Store.query(db, "select status, next_attempt_at from outbox where board_message_id = ?", [root]) do
+          [%{"status" => "pending", "next_attempt_at" => at}] -> {:wait, at}
+          _ -> :failed
+        end
+    end
+  end
+
+  defp link_of(db, id) do
+    case Store.query(db, "select * from message_links where board_message_id = ?", [id]) do
+      [link] ->
+        %{
+          name: link["chat_message_name"],
+          root: link["board_root_id"],
+          space: link["space_name"],
+          origin: link["origin"],
+          revision: link["revision"],
+          extras: if(link["extra_chat_messages"] in [nil, ""], do: [], else: JSON.decode!(link["extra_chat_messages"]))
+        }
+
+      [] ->
+        nil
+    end
   end
 
   defp permanent_error?(msg) when is_binary(msg), do: msg =~ ~r/with (400|403|404):/
@@ -785,48 +870,8 @@ defmodule BoardGoogleChat do
     msg |> String.split("\n", parts: 2) |> hd() |> String.trim() |> String.slice(0, 240)
   end
 
-  # Splits a message over Google Chat's 4,096-character limit on a newline or space where possible.
-  defp split_text(text, max) do
-    if String.length(text) <= max do
-      [text]
-    else
-      head = String.slice(text, 0, max)
-      min_break = div(max, 2)
-
-      cut =
-        case last_index(head, "\n") do
-          idx when is_integer(idx) and idx >= min_break -> idx
-          _ ->
-            case last_index(head, " ") do
-              idx when is_integer(idx) and idx >= min_break -> idx
-              _ -> max
-            end
-        end
-
-      chunk = String.slice(text, 0, cut) |> String.trim_trailing()
-      rest = String.slice(text, cut..-1//1) |> String.trim_leading()
-
-      if rest == "" do
-        [chunk]
-      else
-        [chunk | split_text(rest, max)]
-      end
-    end
-  end
-
-  defp last_index(str, needle) do
-    case :binary.matches(str, needle) do
-      [] ->
-        nil
-
-      matches ->
-        {byte_pos, _len} = List.last(matches)
-        str |> binary_part(0, byte_pos) |> String.length()
-    end
-  end
-
-  defp send_message(call, space, text, thread \\ nil) do
-    inputs = %{"space" => space, "text" => text}
+  defp send_message(call, space, text, thread, request_id) do
+    inputs = %{"space" => space, "text" => text, "request_id" => request_id}
     inputs = if thread, do: Map.put(inputs, "thread", thread), else: inputs
     Call.tool(call, "google-chat-app", "send", inputs)
   end
@@ -866,25 +911,6 @@ defmodule BoardGoogleChat do
          end) do
       [%{"board_message_id" => id, "chat_message_name" => name}] ->
         %{board_message_id: id, chat_message_name: name}
-
-      [] ->
-        nil
-    end
-  end
-
-  defp board_message_link(call, id) do
-    case Store.transaction(call, fn db ->
-           Store.query(db, "select board_message_id, chat_message_name, origin, extra_chat_messages from message_links where board_message_id = ?", [
-             id
-           ])
-         end) do
-      [%{"board_message_id" => id, "chat_message_name" => name, "origin" => origin, "extra_chat_messages" => extras}] ->
-        %{
-          board_message_id: id,
-          chat_message_name: name,
-          origin: origin,
-          extra_chat_messages: if(is_binary(extras) and extras != "", do: JSON.decode!(extras), else: [])
-        }
 
       [] ->
         nil

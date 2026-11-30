@@ -48,7 +48,12 @@ defmodule BoardGoogleChat.Store do
     """,
     "alter table mappings add column watch_state text not null default 'watching'",
     "alter table mappings add column watch_error text",
-    "alter table message_links add column extra_chat_messages text"
+    "alter table message_links add column extra_chat_messages text",
+    "alter table outbox add column deleted integer not null default 0",
+    "alter table outbox add column tried integer not null default 0",
+    "alter table outbox add column sent text",
+    "alter table outbox add column revision integer not null default 1",
+    "alter table message_links add column revision integer not null default 1"
   ]
 
   def schema, do: @schema
