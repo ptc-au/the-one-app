@@ -14,16 +14,21 @@
   "rules": [{ "type": "Text", "globs": ["**/*.md"] }],
   // The network's updater (`updater/updater.ts`) and when a list of servers last changed (`Changes` in
   // `presigner/presigner.ts`), which take a deploy's code once they're idle, or after 5 seconds where they're busy; and
-  // the relay's Durable Object, in the relay's own Worker (`relay/worker.ts`).
+  // what each assistant let in over HTTP has seen (`Seen` in `mcp/seen.ts`); and the relay's Durable Object, in the
+  // relay's own Worker (`relay/worker.ts`).
   "durable_objects": {
     "bindings": [
       { "name": "UPDATER", "class_name": "NetworkUpdater" },
       { "name": "CHANGES", "class_name": "Changes" },
+      { "name": "SEEN", "class_name": "Seen" },
       { "name": "RELAY", "class_name": "Relay", "script_name": "network-relay" }
     ],
     "code_update_strategy": { "mode": "deferred", "max_delay": 5 }
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["NetworkUpdater", "Changes"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["NetworkUpdater", "Changes"] },
+    { "tag": "v2", "new_sqlite_classes": ["Seen"] }
+  ],
   // The relay's Worker, which the edge passes the relay's paths to (`relay/relay.ts`).
   "services": [{ "binding": "RELAY_WORKER", "service": "network-relay" }],
   // Its secrets, which only it holds: BUCKET is the bucket's S3 address with the bucket's name as its path, and

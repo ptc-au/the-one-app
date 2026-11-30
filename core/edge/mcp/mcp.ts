@@ -11,6 +11,7 @@ import { verifiedKey, unsigned, hex, NETWORK } from "../ask.ts";
 import { randomBytes } from "@noble/hashes/utils.js";
 import { reader, servers as acting } from "../presigner/presigner.ts";
 import { forward as relayed, keep, listen as listened, notify, type Forwarded } from "../relay/relay.ts";
+import { newest } from "./seen.ts";
 import rules from "../../server/priv/rules.md";
 
 /** Who a request is from, as the app that signs people in says. */
@@ -31,6 +32,8 @@ declare global {
   interface Env {
     /** The app that signs people in: who a request is from, or the answer for one from nobody signed in. */
     WHO?: { who(request: Request): Promise<Who | { refused: Response }>; device(origin: string, device: string): Promise<Who | null> };
+    /** What each assistant let in over HTTP has seen of each app's data (`mcp/seen.ts`). */
+    SEEN: DurableObjectNamespace<import("./seen.ts").Seen>;
   }
 }
 
@@ -166,7 +169,11 @@ async function mcp(request: Request, env: Env, ctx: ExecutionContext) {
   const body = await request.text();
   const asked = routes(body);
   if (asked && !who.session && who.apps) return withCookies(await router(env, asked, new URL(request.url).origin, who), who.cookies);
-  const answer = await forward(env, body, { device: who.device }, [`${who.who}/`, NETWORK], request.headers, mode(new URL(request.url)), { signal: request.signal, ctx });
+  // What an assistant has seen is kept here, as it says none itself; a browser's page keeps its own.
+  const seen = who.session ? undefined : env.SEEN.getByName(who.device);
+  const said = seen ? withSeen(body, await seen.seen()) : body;
+  const answer = await forward(env, said, { device: who.device }, [`${who.who}/`, NETWORK], request.headers, mode(new URL(request.url)), { signal: request.signal, ctx });
+  if (seen) await sawIn(seen, answer);
   if (!(await nobodys(answer))) return withCookies(answer, who.cookies);
   if (who.challenge) return new Response(null, { status: 401, headers: { "www-authenticate": who.challenge } });
   // A browser is told why, which it shows where it signs in again (`clients/web/host.js`), where signing in again
@@ -174,6 +181,28 @@ async function mcp(request: Request, env: Env, ctx: ExecutionContext) {
   const name = who.who.replace(/^users\//, "");
   const why = `This browser signed in as ${name}, but the network's servers didn't know it as theirs. Sign in again, and if this happens again, tell whoever runs the network.`;
   return Response.json({ jsonrpc: "2.0", id: null, error: { code: NOBODY, message: why } }, { status: 401 });
+}
+
+/** The request `body` saying it has seen `seen` too, besides what it says it has, or as it is where it isn't one. */
+function withSeen(body: string, seen: Record<string, number>) {
+  try {
+    const call = JSON.parse(body);
+    if (typeof call?.method !== "string") return body;
+    const meta = call.params?._meta ?? {};
+    return JSON.stringify({ ...call, params: { ...call.params, _meta: { ...meta, session: newest(seen, meta.session) } } });
+  } catch {
+    return body;
+  }
+}
+
+/** Keeps what the answer says was seen (`_meta.session`), before it's answered, so the next request says it. */
+async function sawIn(seen: DurableObjectStub<import("./seen.ts").Seen>, answer: Response) {
+  if (!answer.headers.get("content-type")?.startsWith("application/json")) return;
+  const said = await answer
+    .clone()
+    .json()
+    .then((json: any) => json?.result?._meta?.session, () => undefined);
+  if (typeof said === "object" && said !== null) await seen.saw(said);
 }
 
 /**

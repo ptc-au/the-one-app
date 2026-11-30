@@ -14,6 +14,7 @@ import { followCore } from "./updater/core.ts";
 export { Network, Own, Servers, Changes } from "./presigner/presigner.ts";
 export { RelayEntrypoint } from "./relay/relay.ts";
 export { NetworkUpdater } from "./updater/updater.ts";
+export { Seen } from "./mcp/seen.ts";
 
 /** What `edge.js` gives the edge beside what `wrangler.jsonc` says (`worker-configuration.d.ts`). */
 declare global {
