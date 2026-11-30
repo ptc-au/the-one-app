@@ -19,7 +19,7 @@ papers and docs. Every name here is read by someone who already knows the standa
 - **It costs every reader, again and again.** Each new agent or person has to learn our word, map it to theirs, and
   carry both. Then the two drift apart.
 - **It costs a rename later.** That's a change that reaches every file, skill and stored column, plus a migration for
-  anything saved. Renaming 17 model-checking words took a whole job.
+  anything saved. Renaming 17 model-checking words (30 Nov) is a whole job.
 
 ## Find the standard name first
 
