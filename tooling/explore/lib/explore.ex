@@ -52,9 +52,10 @@ defmodule Explore do
       {explorer, who} ->
         send(explorer, {:waiting, self(), {who, label, touches, losable}})
 
+        # Only the explorer's moves: a task's answer to the request it runs for waits for the request's own receive.
         receive do
           :cut -> exit(:cut)
-          move -> move
+          move when move in [:go, :dropped, :lost] -> move
         end
     end
   end
