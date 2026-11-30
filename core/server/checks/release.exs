@@ -1,4 +1,9 @@
 # What a server does as the network's update tells it, for every way it can be: `elixir core/server/checks/release.exs`.
+# `elixir core/server/checks/release.exs replay [hours] [command]` runs what live servers said they were given and
+# decided instead (`server update decide`, `OneCore.Release`'s `said_decision/2`), read from Telemetry with that
+# network's command (`one` if left out, `ptc` for PTC's), through the same `decide/5` and the same rules, and says
+# each it decided otherwise here, each that broke a rule, and each given what `one serve` promises it never says
+# (`promised?` below), which the check's cases leave out.
 #
 # `OneCore.Release.decide/5` is run, unchanged, for every instruction, update status, pair it checked, build it runs,
 # and pair it said `prepare` for already, with a few builds of the server and of its `one`. It must keep what the
@@ -24,19 +29,26 @@ told = [false, nil, "prepare", "go", "go_when_quiet", "deploy_edge"]
 statuses = ~w(up_to_date downloading checked verifying)
 targets = for program <- [nil, "0.1.0+50.q"], do: {"0.1.0+101.b", program}
 
+# What `one serve` promises of what it says, and the updater of what it tells: an instruction it gives, a status `one
+# serve` says, a pair being taken under way, newer than the build it runs, none up to date, and a `one` that says its
+# build says the one it takes with each pair, where one from before says neither.
+promised? = fn {told, target, status, running, _asked} ->
+  {at, program, next, next_program} = {status["server_update_status"], status["program"], status["next_build"], status["next_program"]}
+
+  told in [false, nil, "prepare", "go", "go_when_quiet", "deploy_edge"] and at in ~w(up_to_date downloading checked verifying) and
+    (at == "up_to_date") == (next == nil) and
+    (next == nil or OneCore.Builds.count(next) > OneCore.Builds.count(running)) and
+    (next_program == nil or program == nil or OneCore.Builds.count(next_program) >= OneCore.Builds.count(program)) and
+    ((next == nil) == (next_program == nil) or elem(target, 1) == nil) and
+    (program == nil) == (elem(target, 1) == nil)
+end
+
 cases =
   for told <- told, target <- targets, at <- statuses, running <- tl(builds), program <- programs, next <- builds,
       next_program <- programs, asked <- [nil, target, {"0.1.0+100.a", nil}],
-      # As `one serve` says it: a pair being taken under way, newer than the build it runs, none up to date.
-      (at == "up_to_date") == (next == nil),
-      next == nil or OneCore.Builds.count(next) > OneCore.Builds.count(running),
-      next_program == nil or program == nil or OneCore.Builds.count(next_program) >= OneCore.Builds.count(program),
-      # A `one` that says its build says the one it takes with each pair, and one from before that says neither.
-      (next == nil) == (next_program == nil) or elem(target, 1) == nil,
-      (program == nil) == (elem(target, 1) == nil) do
-    status = %{"server_update_status" => at, "program" => program, "next_build" => next, "next_program" => next_program}
-    {told, target, status, running, asked}
-  end
+      status = %{"server_update_status" => at, "program" => program, "next_build" => next, "next_program" => next_program},
+      promised?.({told, target, status, running, asked}),
+      do: {told, target, status, running, asked}
 
 newer? = fn a, b -> a != nil and b != nil and OneCore.Builds.count(a) > OneCore.Builds.count(b) end
 
@@ -59,6 +71,42 @@ why = fn {told, {build, program} = target, status, running, asked}, did ->
     told == "prepare" and at == "up_to_date" and not on and asked != target and not prepares -> "told to prepare a pair it isn't on, says nothing"
     true -> nil
   end
+end
+
+replay = fn hours, command ->
+  {out, 0} = System.cmd(command, ["telemetry", "spans", "--name", "server update", "--hours", hours])
+  pair = fn list -> with [build, program] <- list, do: {build, program} end
+
+  given =
+    for span <- JSON.decode!(out)["spans"], %{"name" => "server update decide", "attributes" => a} = event <- span["events"] do
+      said = Map.new(~w(told target status running asked decided), &{&1, JSON.decode!(a["one.update." <> &1])})
+      decided = with(["prepare", from] <- said["decided"], do: {:prepare, from}) |> then(&if(is_binary(&1), do: String.to_atom(&1), else: &1))
+      {span["server"], span["trace"], event["at"], {said["told"], pair.(said["target"]), said["status"], said["running"], pair.(said["asked"])}, decided}
+    end
+
+  IO.puts("#{length(given)} decisions said by #{given |> Enum.map(&elem(&1, 0)) |> Enum.uniq() |> length()} servers in the last #{hours} hour(s)")
+
+  found =
+    for {server, trace, at, c, decided} <- given,
+        did = apply(Release, :decide, Tuple.to_list(c)),
+        broke =
+          (cond do
+             not promised?.(c) -> "given what `one serve` promises it never says"
+             did != decided -> "decided #{inspect(decided)} live, #{inspect(did)} here"
+             broke = why.(c, did) -> broke
+             true -> nil
+           end),
+        broke != nil,
+        do: "#{DateTime.from_unix!(at, :millisecond)} #{server} trace #{trace}: #{broke}: #{inspect(c)}"
+
+  IO.puts("#{if found == [], do: "ok    ", else: "BROKEN"} #{length(found)} not as checked")
+  for line <- Enum.take(found, 30), do: IO.puts("  " <> line)
+  System.halt(if found == [], do: 0, else: 1)
+end
+
+case System.argv() do
+  ["replay" | rest] -> replay.(Enum.at(rest, 0, "1"), Enum.at(rest, 1, "one"))
+  _ -> :check
 end
 
 broken =

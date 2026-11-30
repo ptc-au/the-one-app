@@ -232,13 +232,17 @@ defmodule OneCore.Release do
     if first, do: :deploy_edge, else: :ok
   end
 
+  # What of what this server is `decide/5` reads.
+  @decides_by ~w(server_update_status program next_build next_program)
+
   # What this server is to do of the network's update, `update`, said to the program keeping it running (`decide/5`).
   defp act(update) do
     status = status()
     target = target(update, status)
     told = Application.get_env(:one_core, :installed, false) && update["servers"][Server.key()]
+    {decides_by, running, asked} = {Map.take(status, @decides_by), Builds.build(), :persistent_term.get({__MODULE__, :asked}, nil)}
 
-    case decide(told, target, status, Builds.build(), :persistent_term.get({__MODULE__, :asked}, nil)) do
+    case said_decision({told, target, decides_by, running, asked}, decide(told, target, decides_by, running, asked)) do
       {:prepare, from} ->
         # Only once the core's list of builds for its kind of machine, read as it is now, has a pair it isn't on or
         # checked, and looked at again a minute on, with the list read no sooner: each kind's list is published apart,
@@ -299,6 +303,33 @@ defmodule OneCore.Release do
       "go_when_quiet" when checked -> :go_when_quiet
       _ -> :nothing
     end
+  end
+
+  # Says what `decide/5` was given and decided, as the event `server update decide` of a span `server update`, where
+  # any of it changed since this server last said it, as every server is told every change of anyone's update: so
+  # `core/server/checks/release.exs replay` runs it again, with the same promises. It's builds and statuses, no one's
+  # data.
+  defp said_decision(given, decided) do
+    if :persistent_term.get({__MODULE__, :decided}, nil) != {given, decided} do
+      :persistent_term.put({__MODULE__, :decided}, {given, decided})
+      {told, {build, program}, status, running, asked} = given
+
+      attributes = %{
+        "one.update.told" => JSON.encode!(told),
+        "one.update.target" => JSON.encode!([build, program]),
+        "one.update.status" => JSON.encode!(status),
+        "one.update.running" => JSON.encode!(running),
+        "one.update.asked" => JSON.encode!(with({b, p} <- asked, do: [b, p])),
+        "one.update.decided" => JSON.encode!(with({:prepare, from} <- decided, do: ["prepare", from]))
+      }
+
+      # OpenTelemetry's own functions, not its `Tracer` macros, so `release.exs` loads this module with no OpenTelemetry.
+      :otel_tracer.with_span(:opentelemetry.get_application_tracer(__MODULE__), "server update", %{}, fn span ->
+        :otel_span.add_event(span, "server update decide", attributes)
+      end)
+    end
+
+    decided
   end
 
   # Looks at the network's update again a minute on: until then the updater's other changes read nothing of GitHub.
