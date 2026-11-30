@@ -14,6 +14,10 @@
 #    sleep, makes it answer wrong.
 # 4. Two servers opening a database whose lease was handed on, as one stopping hands it on, each holding it from what
 #    it read once its write of the log's next entry is `:ok`, without reading the log again: never both.
+# 5. A laptop, whose machine sleeps, getting a call while the server holding the lease, whose machine doesn't, restarts
+#    for an update or stops for good, in every order: it takes the lease only from one that stopped, and otherwise
+#    leaves it to that server (`Rules.leaves_to/2`), whose call it waits for, so the lease doesn't go to the laptop
+#    and back at every update (PTC's Surface, 30 Nov).
 root = Path.expand("../../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}])
 
@@ -188,6 +192,87 @@ opening =
     end
   })
 
+
+# Part 5. p holds the lease at entry 1, and doesn't sleep; s, a laptop, gets a call. p says it's stopping, hands the
+# lease on as entry 2, and either starts again and is back, taking the lease where it's free as it opens the database
+# for the calls that wait for it, or `stays` stopped. s reads what p says, then what was logged after entry 1, and
+# takes the lease or leaves it to p (`Rules.leaves_to/2`, `Rules.taken/7`), as `Database.Lease` does.
+restart = fn stays ->
+  # p says it's updating from when it's told to restart for an update until it's back, where it restarts at all.
+  says = fn status, ready -> :ets.insert(:presence, {"p", %{ready: ready, status: status, updating: not stays and not ready, sleeps: false}}) end
+  touches = {:write, {:presence, "p"}}
+
+  p = fn _world ->
+    Explore.step("p says it's stopping", touches) && says.("stopping", false)
+    Log.write(artifact, 2, %{server: nil})
+
+    if stays do
+      Explore.step("p has said nothing for a minute", touches) && says.("stopped", false)
+      :stopped
+    else
+      Explore.step("p starts again", touches) && says.("starting", false)
+      Explore.step("p is back", touches) && says.("running", true)
+      last = List.last([Log.entry(artifact, 2) | List.wrap(Log.entry(artifact, 3))])
+
+      case Rules.found(last, "p", true) do
+        :take -> with(:ok <- Log.write(artifact, 3, %{server: "p"}), do: :hold)
+        other -> other
+      end
+    end
+  end
+
+  s = fn _world ->
+    Explore.step("s gets a call", {:read, {:presence, "p"}})
+    [{"p", said}] = :ets.lookup(:presence, "p")
+    entries = Enum.reject([Log.entry(artifact, 2), Log.entry(artifact, 3)], &is_nil/1)
+
+    takes =
+      case Rules.leaves_to(true, [said]) do
+        nil -> true
+        :ready -> :not_up
+        :restarting -> :restarting
+      end
+
+    case Rules.taken(entries, "p", :unanswered, "s", takes, false, nil) do
+      :take -> with(:ok <- Log.write(artifact, length(entries) + 2, %{server: "s"}), do: {:took, said})
+      # Passed to p, which is ready, or, where p isn't, refused at once, as `Database.transaction/3` does.
+      :not_up -> {:passed, said}
+      :restarting -> {:waits, said}
+      other -> other
+    end
+  end
+
+  Explore.explore(%{
+    name: "a laptop gets a call as p #{if stays, do: "stops", else: "restarts"}",
+    world: fn ->
+      world.()
+      Explore.Bucket.put(artifact.prefix <> "log/" <> String.pad_leading("1", 16, "0"), :erlang.term_to_binary(%{server: "p"}))
+      if :ets.whereis(:presence) != :undefined, do: :ets.delete(:presence)
+      :ets.new(:presence, [:named_table, :public])
+      :ets.insert(:presence, {"p", %{ready: true, status: "running", updating: false, sleeps: false}})
+    end,
+    requests: %{p: p, s: s},
+    always: fn run ->
+      case run.results do
+        %{s: {:ok, {:took, %{updating: true} = said}}} ->
+          "s, a laptop, took the lease while p, whose machine doesn't sleep, was #{said.status} to take an update"
+
+        %{s: {:ok, {waits, %{status: "stopped"}}}} when waits in [:waits, :passed] ->
+          "s left the lease to p, which had stopped"
+
+        %{s: {:ok, {:waits, said}}} when stays ->
+          "s's call waited for p, which was #{said.status} and doesn't come back"
+
+        %{s: {:ok, {:waits, _said}}, p: {:ok, held}} when held != :hold ->
+          "s's call waited for p, which came back and didn't take the lease: #{inspect(held)}"
+
+        _ ->
+          nil
+      end
+    end
+  })
+end
+
 {orders, broken} = results
 IO.puts("#{if broken == %{}, do: "ok    ", else: "BROKEN"} the holder logs a write as another server takes the lease: #{orders} orders")
 for {rule, run} <- broken, do: IO.puts("  #{rule}\n  order:\n    #{Enum.join(run.trace, "\n    ")}\n  answers: #{inspect(run.results)}\n")
@@ -205,4 +290,12 @@ IO.puts("#{if found, do: "ok    ", else: "WEAK  "} without the marker the check 
 IO.puts("#{if open_broken == %{}, do: "ok    ", else: "BROKEN"} two servers open a database whose lease was handed on: #{open_orders} orders")
 for {rule, run} <- open_broken, do: IO.puts("  #{rule}\n  order:\n    #{Enum.join(run.trace, "\n    ")}\n  answers: #{inspect(run.results)}\n")
 
-System.halt(if broken != %{} or read_broken != %{} or open_broken != %{} or not found, do: 1, else: 0)
+restarts =
+  for stays <- [false, true] do
+    {name, {orders, broken}} = {"a laptop gets a call as the server holding the lease #{if stays, do: "stops for good", else: "restarts"}", restart.(stays)}
+    IO.puts("#{if broken == %{}, do: "ok    ", else: "BROKEN"} #{name}: #{orders} orders")
+    for {rule, run} <- broken, do: IO.puts("  #{rule}\n  order:\n    #{Enum.join(run.trace, "\n    ")}\n  answers: #{inspect(run.results)}\n")
+    broken
+  end
+
+System.halt(if broken != %{} or read_broken != %{} or open_broken != %{} or not found or Enum.any?(restarts, &(&1 != %{})), do: 1, else: 0)

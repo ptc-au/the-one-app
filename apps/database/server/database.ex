@@ -9,7 +9,7 @@ defmodule Database do
   def icon, do: "icon.svg"
 
   @impl true
-  def requires, do: %{"core" => ">= 0.37.257"}
+  def requires, do: %{"core" => ">= 0.37.288"}
 
   require Logger
   alias Database.{Lease, Timers}
@@ -112,8 +112,9 @@ defmodule Database do
   # database (`OneCore.Mcp.Principal`), until both gave up at 10 s and neither had taken the lease (26 Nov, the holder's
   # machine gone off with its power).
   # A server that isn't up takes no lease, so the call fails here, for whoever asked to ask another, as it does where
-  # this server is the one out of reach. Whoever asked is told only that the app couldn't be reached: which server
-  # holds what, and how long it waited, is for whoever reads this server's log.
+  # this server is the one out of reach. A laptop that leaves it to a server that doesn't sleep, restarting for an
+  # update, has that one run the call once it's back. Whoever asked is told only that the app couldn't be reached:
+  # which server holds what, and how long it waited, is for whoever reads this server's log.
   #
   # How long the holder kept it is said as a number of the app's (Telemetry's `one.database.lease.wait`):
   # `not_answered` where it kept it `@waited` or more without running it, as one that's stuck does, which is warned
@@ -188,6 +189,11 @@ defmodule Database do
             Logger.warning("#{app}'s database: this server is starting, so it doesn't take its lease over, #{held}, and no other server took it")
             unreachable(call)
           end
+
+        # Its machine sleeps, and leaves the lease to one that doesn't, which is restarting for an update
+        # (`Database.Lease.Rules.leaves_to/2`): that one runs the call once it's back, and takes the lease.
+        :restarting ->
+          Call.run_elsewhere(call, OneCore.Apps.servers(whose))
 
         # This server's own copy failed just now, and it handed the lease on: a call asked here is passed to another of
         # the servers acting for whoever the database is, which takes the lease and runs it, and one passed on here is

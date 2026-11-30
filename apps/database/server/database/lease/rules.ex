@@ -24,14 +24,15 @@ defmodule Database.Lease.Rules do
   @doc """
   What a server that follows `holder` does once that one didn't run a call passed to it, `why`, and it read what was
   logged after the last entry it read, `entries`: `:take` the lease, `{:follow, other}`, `:look` (the log names this
-  one), or say why it takes nothing (`:not_up`, `:failed`, `:connected`). `takes` and `failed` are `Database.Lease`'s
-  `takes?/1` and `failed?/1`, and `lost_to` the server that last took the lease from this one.
+  one), or say why it takes nothing (`:not_up`, `:restarting`, `:failed`, `:connected`). `takes` is `true`, or why it
+  doesn't (`Database.Lease`'s `takes/1`: `:not_up`, or `:restarting` where it leaves it to a server restarting for an
+  update, `leaves_to/2`), `failed` is its `failed?/1`, and `lost_to` the server that last took the lease from this one.
   """
   def taken(entries, holder, why, server, takes, failed, lost_to) do
     case List.last(entries) do
       _free when not is_nil(holder) and entries == [] ->
         cond do
-          not takes -> :not_up
+          takes != true -> takes
           failed -> :failed
           why == :relayed and lost_to == holder -> :connected
           true -> :take
@@ -39,7 +40,7 @@ defmodule Database.Lease.Rules do
 
       free when free in [nil, %{server: nil}] ->
         cond do
-          not takes and why != :stopping -> :not_up
+          takes != true and why != :stopping -> takes
           failed -> :failed
           true -> :take
         end
@@ -83,4 +84,31 @@ defmodule Database.Lease.Rules do
   def renewed({_number, nil}, _now, _server, _writing), do: :free
   def renewed({_number, %{server: server}}, _now, server, true), do: :writing
   def renewed(_renewal, _now, _server, _writing), do: :lost
+
+  @doc """
+  Which of the other servers that may hold the lease, `others`, a server leaves it to rather than take it, where its
+  machine `sleeps` (a laptop): `:ready` where one whose machine doesn't is ready, `:restarting` where one is stopping
+  or starting to take an update, which takes seconds, and `nil` where there's none, so it takes it. Each of `others`
+  says whether it's `ready`, what it says it's doing (`status`, as the relay has it), whether it's `updating`
+  (`OneCore.Servers.updating?/1`), and whether it `sleeps`.
+
+  A laptop that took every lease an always-on server handed on as it restarted, as PTC's Surface did on each of
+  ptc-network-server's updates (30 Nov), opened them all at once, didn't answer for 20 s, failed its reads of the log
+  past `@renew_within`, and moved them back as that server came back seconds later: calls failed with "isn't
+  answering right now" at each restart. Its calls wait for that server instead (`Database.transaction/3`). One that
+  stops otherwise, as its machine shuts down, or went without saying, is neither, so the laptop takes the lease from
+  it as before, where waiting would leave its calls unanswered until the relay says it stopped, a minute on.
+  """
+  def leaves_to(sleeps, others)
+  def leaves_to(false, _others), do: nil
+
+  def leaves_to(true, others) do
+    awake = Enum.reject(others, & &1.sleeps)
+
+    cond do
+      Enum.any?(awake, & &1.ready) -> :ready
+      Enum.any?(awake, &(&1.updating and &1.status in ["starting", "stopping"])) -> :restarting
+      true -> nil
+    end
+  end
 end

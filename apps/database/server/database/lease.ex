@@ -63,7 +63,8 @@ defmodule Database.Lease do
   Only a server that's up takes the lease (`OneCore.Server.up?/0`): a build being tried that can't be reached by its
   key, or a server that's stopping, would have everyone pass their calls to it and wait. It still holds the lease
   the log gave it before it started, which everyone passes their calls to already. Nor does one whose machine sleeps,
-  as a laptop does, while one that doesn't is ready to (`yields?/1`), and one holding it hands it on once one is.
+  as a laptop does, while one that doesn't is ready to, or is restarting (`Rules.leaves_to/2`), and one holding it
+  hands it on once one is ready.
 
   A server whose own work on the database fails, as one out of files does, hands its lease on as well, and takes
   none for a while: an app's own error is its caller's, but one opening its copy or reading SQLite's log is this
@@ -721,7 +722,7 @@ defmodule Database.Lease do
 
     last = List.last(entries) || Log.entry(data.artifact, snapshot)
 
-    case Rules.found(last, data.server, takes?(data) and not failed?(data)) do
+    case Rules.found(last, data.server, takes(data) == true and not failed?(data)) do
       # The entry it wrote is the log's newest, so what it read and that entry are the database: it isn't read again.
       :take ->
         case take(data, if(last, do: "handed_on", else: "free")) do
@@ -752,7 +753,7 @@ defmodule Database.Lease do
     data = %{data | number: data.number + length(entries)}
     kept = {{:following, server}, data}
 
-    case Rules.taken(entries, server, why, data.server, takes?(data), failed?(data), data.lost_to) do
+    case Rules.taken(entries, server, why, data.server, takes(data), failed?(data), data.lost_to) do
       :take when entries == [] and not is_nil(server) ->
         Logger.info("#{data.artifact.prefix}: #{server}, which holds its lease, didn't run a call passed to it")
         take(data, "unanswered")
@@ -774,18 +775,42 @@ defmodule Database.Lease do
     end
   end
 
-  # Whether this server takes the lease: it's up (`OneCore.Server.up?/0`), and doesn't leave it to another (`yields?/1`).
-  defp takes?(data), do: OneCore.Server.up?() and not yields?(data)
+  # Whether this server takes the lease, `true`, or why not: `:not_up` where it isn't up (`OneCore.Server.up?/0`) or
+  # leaves it to another that's ready, and `:restarting` where it leaves it to one restarting for an update
+  # (`Rules.leaves_to/2`), whose call waits for it.
+  defp takes(data) do
+    if OneCore.Server.up?() do
+      case leaves_to(data) do
+        nil -> true
+        :ready -> :not_up
+        :restarting -> :restarting
+      end
+    else
+      :not_up
+    end
+  end
 
-  # Whether this server leaves the lease to another that may hold it, as one whose machine sleeps (a laptop, a tablet)
-  # does while one that doesn't is ready (`OneCore.Builds.sleeps?/0`): a laptop asleep holding it had the next call
-  # wait for it to be taken over from, 2 to 4 s, and on a slow bucket past the 10 s a hook has (Permissions on PTC's
-  # Surface, 27 Nov). Where every server that may sleeps, one of them holds it, as before.
-  defp yields?(data) do
-    whose = OneCore.User.owner(OneCore.Artifact.name(data.artifact))
+  # Whether this server hands the lease it holds on: another that may hold it, whose machine doesn't sleep, is ready.
+  defp yields?(data), do: leaves_to(data) == :ready
 
-    OneCore.Builds.sleeps?() and
-      Enum.any?(OneCore.Apps.servers(whose) -- [data.server], &(OneCore.Servers.ready?(&1) == true and not OneCore.Servers.sleeps?(&1)))
+  # Which other server this one leaves the lease to, as one whose machine sleeps (a laptop, a tablet) does to one that
+  # doesn't (`OneCore.Builds.sleeps?/0`): a laptop asleep holding it had the next call wait for it to be taken over
+  # from, 2 to 4 s, and on a slow bucket past the 10 s a hook has (Permissions on PTC's Surface, 27 Nov). Where every
+  # server that may sleeps, one of them holds it, as before.
+  defp leaves_to(data) do
+    if OneCore.Builds.sleeps?() do
+      whose = OneCore.User.owner(OneCore.Artifact.name(data.artifact))
+
+      others =
+        for key <- OneCore.Apps.servers(whose) -- [data.server], presence = OneCore.Servers.presence(key) || %{} do
+          {status, sleeps} = {presence["server_daemon_status"], OneCore.Servers.sleeps?(key)}
+          # Only one that may be restarting is asked whether it's updating, which reads the bucket.
+          updating = not sleeps and status in ["starting", "stopping"] and OneCore.Servers.updating?(key)
+          %{ready: presence["server_ready"] == true, status: status, updating: updating, sleeps: sleeps}
+        end
+
+      Rules.leaves_to(true, others)
+    end
   end
 
   # Writing the log's next entry is taking the lease. If another server wrote it first, the lease is theirs. A lease
