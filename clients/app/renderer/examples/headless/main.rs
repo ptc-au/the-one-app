@@ -209,6 +209,7 @@ fn run(args: &[String], context: &Context, bytecode: Option<&std::path::Path>, o
     BETWEEN.set(None);
     let cached: Vec<String> = flag("--cached").map(|tools| tools.split(',').map(str::to_owned).collect()).unwrap_or_default();
     let delays: std::collections::HashMap<String, f64> = flag("--delays").map(|delays| delays.split(',').filter_map(|delay| delay.split_once('=')).filter_map(|(tool, ms)| Some((tool.to_owned(), ms.parse().ok()?))).collect()).unwrap_or_default();
+    let frame_delays = std::rc::Rc::new(delays.clone());
     // The answers on their way, each with when it comes on the page's clock (`--latency`).
     let coming: std::rc::Rc<std::cell::RefCell<Vec<(f64, Value)>>> = Default::default();
     let sent = coming.clone();
@@ -369,10 +370,29 @@ fn run(args: &[String], context: &Context, bytecode: Option<&std::path::Path>, o
     windows.answering(id, coming.clone());
     {
         let (folder, ui, clock, answers, bytecode) = (folder.clone(), ui.clone(), clock.clone(), answers.clone(), bytecode.clone());
+        // What a frame's page asks comes `--delays` after, as the main page's, into a queue of its frame's own, which
+        // is delivered to it as its time comes.
+        let (calls, delays) = (calls.clone(), frame_delays);
+        let waiting: std::rc::Rc<std::cell::RefCell<Vec<(renderer::tree::Id, std::rc::Rc<std::cell::RefCell<Vec<(f64, Value)>>>)>>> = Default::default();
         FRAMES.set(Some(Box::new(move |windows: &mut Windows| {
+            let now = renderer::platform::fake_time();
+            for (node, queue) in waiting.borrow().iter() {
+                let due: Vec<Value> = {
+                    let mut queue = queue.borrow_mut();
+                    let (due, later) = queue.drain(..).partition(|(at, _)| *at <= now);
+                    *queue = later;
+                    due.into_iter().map(|(_, answer)| answer).collect()
+                };
+                for answer in &due {
+                    windows.with(id, |parent| parent.frame_mut(*node).map(|screen| screen.message(answer)));
+                }
+            }
             for (node, src) in framing.borrow_mut().drain(..) {
                 let page = src.split_once('#').map_or(src.as_str(), |(page, _)| page);
-                let made = framed(&folder, page, ui.clone(), clock.clone(), touch, answers.clone(), bytecode.clone());
+                let queue: std::rc::Rc<std::cell::RefCell<Vec<(f64, Value)>>> = Default::default();
+                waiting.borrow_mut().push((node, queue.clone()));
+                let delays = delays.clone();
+                let made = framed(&folder, page, ui.clone(), clock.clone(), touch, answers.clone(), bytecode.clone(), calls.clone(), std::rc::Rc::new(move |tool: &str| delays.get(tool).copied().unwrap_or(0.0)), queue);
                 windows.with(id, |parent| match made {
                     Ok(screen) => parent.framed(node, &src, screen),
                     Err(error) => parent.failed = Some(format!("its frame's page, {src}, didn't start: {error:#}")),

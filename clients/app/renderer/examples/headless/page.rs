@@ -7,16 +7,27 @@ use std::path::PathBuf;
 use url::Url;
 
 /// The page `page` (`<app>/client/<page>.html`) of the app built beside the page in `folder`, started as a frame's
-/// page, its tools answered from `answers`, its modules' bytecode kept in `bytecode` where there's one.
-pub(crate) fn framed(folder: &std::path::Path, page: &str, ui: Option<PathBuf>, clock: Clock, touch: bool, answers: std::rc::Rc<std::cell::RefCell<Value>>, bytecode: Option<PathBuf>) -> anyhow::Result<Screen> {
+/// page, its tools answered from `answers` as the main page's are: each call is told to `calling` (for an `asks` request),
+/// and an answer `delay` says its tool takes comes after that many milliseconds, into `sent` (`--delays`), none at once.
+pub(crate) fn framed(folder: &std::path::Path, page: &str, ui: Option<PathBuf>, clock: Clock, touch: bool, answers: std::rc::Rc<std::cell::RefCell<Value>>, bytecode: Option<PathBuf>, calling: std::rc::Rc<std::cell::RefCell<Vec<String>>>, delay: std::rc::Rc<dyn Fn(&str) -> f64>, sent: std::rc::Rc<std::cell::RefCell<Vec<(f64, Value)>>>) -> anyhow::Result<Screen> {
     let at = folder.join(page);
     let (module, files, tokens_page) = built_page(folder, &at, ui)?;
     let js = Thread::start(&module, files, bytecode, clock, touch)?;
     let asked: renderer::Asked = Box::new(move |message, _| {
         let id = message.get("id")?.clone();
         let (method, params) = (message["method"].as_str().unwrap_or_default(), &message["params"]);
-        let answers = answers.borrow();
-        answered(&answers, id, method, params)
+        let answer = answered(&answers.borrow(), id, method, params);
+        let tool = params["name"].as_str().filter(|_| method == "tools/call");
+        if let Some(tool) = tool {
+            calling.borrow_mut().push(asked_of(params).unwrap_or_else(|| tool.to_owned()));
+        }
+        let answer = answer?;
+        let later = tool.map_or(0.0, |tool| delay(tool));
+        if later > 0.0 {
+            sent.borrow_mut().push((renderer::platform::fake_time() + later, answer));
+            return None;
+        }
+        Some(answer)
     });
     let mut screen = Screen::new(js, Some(asked));
     screen.page = tokens_page;
