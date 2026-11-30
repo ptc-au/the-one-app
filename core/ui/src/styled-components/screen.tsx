@@ -1,7 +1,7 @@
 // A whole view of an app, a part of one, and a list beside what it opens: written once on the drawing primitives
 // (#primitives), the same on every host, which each say what's theirs (#bridge): their history,
 // their device's back and how they move between screens.
-import { children, createContext, createEffect, createSignal, For, onSettled, Show, useContext } from "solid-js"
+import { children, createContext, createEffect, createSignal, For, onSettled, Show, untrack, useContext } from "solid-js"
 import type { JSX } from "@solidjs/web"
 import { Pressable, ScrollView, Text, View } from "#primitives"
 import { arrived, back as goBack, covers, keydown, reducedMotion, safeArea, step, titled, touch, viewport } from "#bridge"
@@ -167,6 +167,9 @@ const LARGE = 56
 /** How far what's in a screen with no large title scrolls under its bar while the bar takes its material, in CSS
  * pixels. */
 const UNDER = 16
+
+/** Whether a `Loading` what's here is under is showing its fallback, so what's here, made meanwhile, isn't in sight. */
+export const Waiting = createContext<() => boolean>(() => false)
 
 /** The bar's height and its large title's, as last laid out in this window, which are the window's more than a screen's: a
  * screen made again (as a `Loading`'s fallback gives way to what it waited for) starts with them, so its buttons, which
@@ -578,10 +581,21 @@ export function Split(props: { open?: boolean; onClose?: () => void; pick?: stri
   // first.
   onSettled(() => keydown((event) => event.key === "Escape" && props.open && open.at(-1) === close && close()))
 
-  // It starts as it's written, and beside its list it shows at once; pushed over it, it moves, once the page has
-  // first settled (`moved`): a page opened at what it opens doesn't slide it in.
+  // It starts as it's written, and beside its list it shows at once; pushed over it, it moves once it's in sight, its
+  // page settled and no `Loading` it's under waiting (`moved`): a page opened at what it opens, or made under a
+  // `Loading` as what it shows came, doesn't slide it in. What's open as it comes into sight is drawn where it is
+  // first, and only a frame later may move, as a transition on the web starts from a style already drawn.
+  const waiting = useContext(Waiting)
+  const [settled, setSettled] = createSignal(false)
+  onSettled(() => void setSettled(true))
   const [moved, setMoved] = createSignal(false)
-  onSettled(() => void setMoved(true))
+  let seen = false
+  createEffect(() => settled() && !waiting(), (now) => {
+    if (!now || seen) return
+    seen = true
+    if (untrack(() => props.open)) requestAnimationFrame(() => setMoved(true))
+    else setMoved(true)
+  })
   createEffect(() => !!props.open, (now, was) => {
     if (was === undefined || beside()) setShown(now)
     else setShown(now)
