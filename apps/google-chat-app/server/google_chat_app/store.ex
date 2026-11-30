@@ -15,6 +15,8 @@ defmodule GoogleChatApp.Store do
     "alter table subscriptions add column last_event_at text"
   ]
 
+  def schema, do: @schema
+
   # How long an event is remembered, and how many at most: Pub/Sub sends one twice now and then, and the table never
   # grows without end.
   @seen_for 7 * 24 * 60 * 60 * 1000
@@ -72,13 +74,10 @@ defmodule GoogleChatApp.Store do
     do: %{space: space, subscription: name, expire_time: expire, last_event_at: last_event_at}
 
   @doc "Records when `subscription` last delivered an event."
-  def touch_event(call, name) when is_binary(name) do
-    transaction(call, fn db ->
-      query(db, "update subscriptions set last_event_at = ? where name = ?", [DateTime.utc_now() |> DateTime.to_iso8601(), name])
-    end)
-  end
+  def touch_event(db, name) when is_binary(name),
+    do: query(db, "update subscriptions set last_event_at = ? where name = ?", [DateTime.utc_now() |> DateTime.to_iso8601(), name])
 
-  def touch_event(_call, _name), do: :ok
+  def touch_event(_db, _name), do: :ok
 
   @doc "Keeps a space's subscription, and when it expires."
   def save_subscription(call, %{space: space, subscription: name, expire_time: expire}) do
@@ -123,10 +122,11 @@ defmodule GoogleChatApp.Store do
   end
 
   @doc """
-  Whether the event `id` is one it hasn't handled: it's remembered now if it is, and the ones it needn't keep any
-  more are forgotten.
+  Handles the event `id` where it hasn't been, with `fun` given the transaction's database: it's remembered as handled
+  in that same transaction, so it's handled once, or, where its server stops first, not at all, and Pub/Sub sends it
+  again (`pubsub-push-ack`). The ones it needn't keep any more are forgotten. Says whether it handled it.
   """
-  def unseen?(call, id) do
+  def unseen(call, id, fun) do
     now = System.system_time(:millisecond)
 
     transaction(call, fn db ->
@@ -135,6 +135,7 @@ defmodule GoogleChatApp.Store do
           query(db, "insert into seen_events (id, seen_at) values (?, ?)", [id, now])
           query(db, "delete from seen_events where seen_at < ?", [now - @seen_for])
           query(db, "delete from seen_events where id in (select id from seen_events order by seen_at desc limit -1 offset ?)", [@seen_most])
+          fun.(db)
           true
 
         [_seen] ->

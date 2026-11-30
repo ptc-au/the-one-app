@@ -45,7 +45,7 @@ defmodule GoogleChatApp do
   @impl true
   def requires do
     %{
-      "core" => ">= 0.37.0",
+      "core" => ">= 0.37.317",
       "database" => "to keep what it's set up with, the spaces it watches and the events it has handled",
       "vault" => "to read your Chat app's service account key"
     }
@@ -403,12 +403,17 @@ defmodule GoogleChatApp do
           sub = subscription_of(attributes["ce-source"])
           watchers = Store.watchers(call, subscription: sub)
 
-          if watchers != [] and Store.unseen?(call, id) do
-            Store.touch_event(call, sub)
-            data = Api.payload(event)
+          data = Api.payload(event)
 
-            for whose <- watchers, do: OneCore.Events.emit(%{call | actor: nil, subject: whose}, name, data)
-          end
+          # Kept with its being seen, and told once that's committed (`OneCore.Events.emit/4`).
+          handled =
+            watchers != [] and
+              Store.unseen(call, id, fn {_database, db} = transaction ->
+                Store.touch_event(transaction, sub)
+                for whose <- watchers, do: OneCore.Events.emit(%{call | actor: nil, subject: whose}, name, data, db)
+              end)
+
+          if handled, do: OneCore.Events.redeliver(call)
 
           answer(200)
       end
@@ -426,7 +431,8 @@ defmodule GoogleChatApp do
   defp chat_event(call, %{"message" => message} = event) do
     message = if message["space"], do: message, else: Map.put(message, "space", event["space"])
     id = message["name"] || Base.encode16(:crypto.hash(:sha256, JSON.encode!(event)), case: :lower)
-    if Store.unseen?(call, "chat:" <> id), do: OneCore.Events.emit(call, "mentioned", Api.payload(%{"message" => message}))
+    if Store.unseen(call, "chat:" <> id, fn {_database, db} -> OneCore.Events.emit(call, "mentioned", Api.payload(%{"message" => message}), db) end),
+      do: OneCore.Events.redeliver(call)
     answer(200)
   end
 
