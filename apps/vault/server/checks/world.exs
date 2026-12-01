@@ -52,7 +52,12 @@ defmodule OneCore.Call do
     JSON.decode!(JSON.encode!(result))
   end
 
+  # The server asked believes who asked only of a server acting for them, and of one asking as nobody (`actor` nil)
+  # only where it acts for the call's subject itself (`OneCore.Mcp.Principal`).
   def forward(%{forwarded: false} = call, servers) when is_list(servers) do
+    acts_for = Servers.opens(OneCore.User.owner(call.actor || call.subject))
+    if acts_for != nil and call.server not in acts_for, do: raise("Only a server acting for #{call.actor || call.subject} says it asks for them")
+
     for server <- servers -- [call.server] do
       result = again(server, :to)
       if result != :forwarding_loop, do: throw({__MODULE__, {:forwarded, result}})

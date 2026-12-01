@@ -302,7 +302,10 @@ defmodule Vault.SignIns do
   defp network_client!(call, db, name),
     do: Items.find(call, db, name) || raise("There's no item named #{name} in your Vault or the network's.")
 
-  defp as_network(call), do: %{call | subject: "network", actor: nil}
+  # Asked for the network by its person, who's its member, whom a server acting for them is believed to ask for: one
+  # that doesn't act for the network isn't believed asking as the network itself (`OneCore.Mcp.Principal`). A job or a
+  # callback, asked by nobody, runs for its person.
+  defp as_network(call), do: %{call | subject: "network", actor: call.actor || call.subject}
 
   # A service as an app gave it, to ask of the network.
   defp given(service), do: Map.new(service, fn {key, value} -> {Atom.to_string(key), value} end)
