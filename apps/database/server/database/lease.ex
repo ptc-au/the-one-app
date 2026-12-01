@@ -820,10 +820,39 @@ defmodule Database.Lease do
   # Where the lease goes, of the servers that may hold it, where it's at `holder` (`OneCore.Placement.place/3`).
   # Said as what it's given or decides changes, as it's asked on every call a follower passes on.
   defp placed(data, holder) do
-    servers = OneCore.Apps.servers(OneCore.User.owner(OneCore.Artifact.name(data.artifact)))
+    servers = opening(data, OneCore.Apps.servers(OneCore.User.owner(OneCore.Artifact.name(data.artifact))))
     ready = OneCore.Apps.ready(servers)
     placed = OneCore.Placement.place(servers, ready, holder)
     if Process.put({:placed, holder}, {servers, ready, placed}) != {servers, ready, placed}, do: said(data, :place, [servers, ready, holder], placed), else: placed
+  end
+
+  # How long what's read of who holds an encrypted database's keys is kept, in milliseconds: as long as a server that
+  # holds none looks again at what it was handed (`Encryption.Keys`).
+  @keys_for 10_000
+
+  # Of `servers`, which may hold the lease, those that open the database. Where it's encrypted (it's open here under
+  # its keys' codec), only those its owner's passkey handed its keys, as `Encryption.chosen/1` reads them: another that
+  # acts for them, as the network's server does, can't open it, so it failed to, and handed the lease on, with errors.
+  defp opening(%{artifact: %{codec: nil}}, servers), do: servers
+
+  defp opening(%{artifact: artifact}, servers) do
+    now = System.monotonic_time(:millisecond)
+
+    held =
+      case Process.get({__MODULE__, :keys}) do
+        {at, held} when now - at < @keys_for ->
+          held
+
+        _ ->
+          held =
+            with {:ok, json, _tag} <- OneCore.Artifact.read(%{artifact | codec: nil}, "keys/chosen"),
+                 do: json |> JSON.decode!() |> Map.fetch!("slots") |> Map.keys()
+
+          Process.put({__MODULE__, :keys}, {now, held})
+          held
+      end
+
+    if is_list(held), do: Enum.filter(servers, &(&1 in held)), else: servers
   end
 
   # Writing the log's next entry is taking the lease. If another server wrote it first, the lease is theirs. A lease
