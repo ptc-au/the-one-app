@@ -115,6 +115,20 @@ defmodule OneCore.Status do
     new(canonical, message, reason: reason)
   end
 
+  @doc """
+  A JSON-RPC error object saying `why`, its `data` the status it is: the one what failed said (`put/2`, or `data` where it's
+  one), else what `code` says, with whatever `data` says already. A call's answer and a task's `error` say it alike.
+  """
+  def error(code, why, data \\ %{})
+
+  def error(code, why, %{"code" => _, "details" => _} = status),
+    do: %{code: number(code), message: why, data: taken(why) || status}
+
+  def error(code, why, data) do
+    status = with nil <- taken(why), do: jsonrpc(code, why)
+    %{code: number(code), message: why, data: Map.merge(status, data || %{})}
+  end
+
   @doc "The number a JSON-RPC error of `code` is answered with: its own, or `-32000` for what One Core names (`@reasons`)."
   def number(code) when is_integer(code), do: code
   def number(code) when is_atom(code), do: -32000

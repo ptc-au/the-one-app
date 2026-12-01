@@ -964,14 +964,7 @@ defmodule OneCore.Mcp do
 
   # A JSON-RPC error answering `id`, its `data` the status it is (`OneCore.Status`): the one what failed said
   # (`Status.put/2`, or `data` where it's one), else what its `code` says, with whatever `data` says already.
-  defp errored(id, code, why, data \\ %{})
-  defp errored(id, code, why, %{"code" => _, "details" => _} = status),
-    do: JSON.encode!(%{jsonrpc: "2.0", id: id, error: %{code: Status.number(code), message: why, data: Status.taken(why) || status}})
-
-  defp errored(id, code, why, data) do
-    status = with nil <- Status.taken(why), do: Status.jsonrpc(code, why)
-    JSON.encode!(%{jsonrpc: "2.0", id: id, error: %{code: Status.number(code), message: why, data: Map.merge(status, data || %{})}})
-  end
+  defp errored(id, code, why, data \\ %{}), do: JSON.encode!(%{jsonrpc: "2.0", id: id, error: Status.error(code, why, data)})
 
   # A tool's answer that's an error, saying `why`, and in `_meta.error` the status what failed said (`OneCore.Status`),
   # or `UNKNOWN`: it ran, and failed, so whether asking again helps is its own to say.

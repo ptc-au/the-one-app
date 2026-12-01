@@ -21,7 +21,7 @@ defmodule OneCore.Tasks do
   Its record names the task, and is moved by how the task ended (`over/1`), its server stopping included: so the one
   thing that says a run on a server was lost is here.
   """
-  alias OneCore.{Artifact, Call, Server, Servers, User, Writes}
+  alias OneCore.{Artifact, Call, Server, Servers, Status, User, Writes}
   alias OneCore.Call.State
 
   # The extension, as a client says it takes it and a server says it has it.
@@ -175,7 +175,11 @@ defmodule OneCore.Tasks do
     end
   end
 
-  defp result(text, error), do: %{"content" => [%{"type" => "text", "text" => text}], "isError" => error}
+  # What a tool answers, and in `_meta.error` the status of one that failed, as a call's answer says it (`OneCore.Mcp`).
+  defp result(text, false), do: %{"content" => [%{"type" => "text", "text" => text}], "isError" => false}
+
+  defp result(text, true),
+    do: %{"content" => [%{"type" => "text", "text" => text}], "isError" => true, "_meta" => %{"error" => Status.taken(text) || Status.new(:unknown, text)}}
 
   @doc """
   The task `id` as it was kept once it ended, from any server, or `nil` while it runs: one whose server stopped, or
@@ -357,7 +361,7 @@ defmodule OneCore.Tasks do
       {:cancelled, _outcome} -> :ok
       {_state, {:ok, result}} -> ended(subject, name, %{"status" => "completed", "result" => result})
       {_state, {:error, code, why}} -> ended(subject, name, failed(code, why))
-      {_state, {:error, code, why, _data}} -> ended(subject, name, failed(code, why))
+      {_state, {:error, code, why, data}} -> ended(subject, name, failed(code, why, data))
     end
   end
 
@@ -379,13 +383,14 @@ defmodule OneCore.Tasks do
     |> JSON.decode!()
   end
 
-  defp failed(code, why),
-    do: %{"status" => "failed", "statusMessage" => why, "error" => %{"code" => code, "message" => why}}
+  # The JSON-RPC error the call would have answered, with its status in `data`.
+  defp failed(code, why, data \\ %{}),
+    do: %{"status" => "failed", "statusMessage" => why, "error" => Status.error(code, why, data)}
 
   # A task whose server stopped while it ran it, or no longer has it, as one that started again doesn't, failed.
   defp gone(subject, name, server) do
     why = "#{Servers.name(server) || "Its server"} stopped while it ran this, so it may or may not have been done"
-    ended(subject, name, failed(-32603, why))
+    ended(subject, name, failed(-32603, why, Status.new(:unavailable, why, reason: "SERVER_STOPPED")))
   end
 
   # A running task as MCP has it: working, in any of working's states, or asking for input, with what it's doing.
