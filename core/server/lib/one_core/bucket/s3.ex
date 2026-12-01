@@ -5,13 +5,16 @@ defmodule OneCore.Bucket.S3 do
   the blob belongs to, and the server sends what was signed. A read or a list the presigner sends itself, and answers
   with what the bucket answered, so it's one trip across the internet rather than two. The address is `where`.
 
-  The presigner signs a write only with its condition, so the bucket itself refuses one that would overwrite. A blob's
+  A write or a replace the presigner sends itself too where the edge speaks protocol 7 (`OneCore.Protocol`), unless the
+  blob is too large for a Worker's request, so it's one trip as well. Otherwise it signs one, and the server sends it.
+
+  The presigner writes only with its condition, so the bucket itself refuses one that would overwrite. A blob's
   tag is its ETag. What the presigner won't sign for this server raises `OneCore.Bucket.Refused`, and a presigner or
   bucket that can't be reached `OneCore.Edge.Unreachable`.
   """
   @behaviour OneCore.Bucket
   import SweetXml, only: [sigil_x: 2, parse: 1, xpath: 2, xpath: 3]
-  alias OneCore.Edge
+  alias OneCore.{Cache, Edge}
 
   @impl true
   def read(address, key) do
@@ -50,7 +53,7 @@ defmodule OneCore.Bucket.S3 do
 
   @impl true
   def write(address, key, data, id) do
-    case request(address, %{write: key, id: id}, data) do
+    case put(address, %{write: key, id: id}, data) do
       %{status: 200} -> :ok
       %{status: 412} = refused -> if resent?(refused), do: :maybe, else: :exists
       refused -> raise refusal(refused)
@@ -59,7 +62,7 @@ defmodule OneCore.Bucket.S3 do
 
   @impl true
   def replace(address, key, data, tag, id) do
-    case request(address, %{replace: key, tag: tag, id: id}, data) do
+    case put(address, %{replace: key, tag: tag, id: id}, data) do
       %{status: 200} -> :ok
       %{status: status} = refused when status in [404, 412] -> if resent?(refused), do: :maybe, else: :changed
       refused -> raise refusal(refused)
@@ -70,7 +73,7 @@ defmodule OneCore.Bucket.S3 do
   # send was made.
   defp resent?(refused), do: Req.Response.get_private(refused, :resent) == true
 
-  # The presigner signs a write with its `id`, which the bucket keeps with the blob (`x-amz-meta-one-write`), and says
+  # The presigner writes (or signs a write) with its `id`, which the bucket keeps with the blob (`x-amz-meta-one-write`), and says
   # it with a read (`one-write`).
   @impl true
   def writer(address, key) do
@@ -203,6 +206,63 @@ defmodule OneCore.Bucket.S3 do
     )
   end
 
+  # The edge takes a request's body up to 100 MB (Cloudflare's limit on a Worker's requests, on Free and Pro), so a blob
+  # larger than this is sent to the bucket by what's signed, as before.
+  @through_edge 50_000_000
+
+  # How long the protocol the edge speaks is believed, in milliseconds: it changes when the edge is deployed.
+  @edge_speaks 60_000
+
+  # Has the presigner send a write or a replace, `ask`, with `data` as its body, and gives what the bucket answered, as
+  # `request/3` does. The ask is signed in a header (`one-ask`), as the body isn't text. An edge from before protocol 7
+  # answers a write as a 404, so it's asked only where it said it speaks 7.
+  defp put(address, ask, data) do
+    if byte_size(data) <= @through_edge and edge_speaks?(7) do
+      ask = Base.url_encode64(JSON.encode!(ask), padding: false)
+
+      response =
+        sent(
+          [
+            method: :put,
+            url: address <> "/presigner/write",
+            headers: [{"one-ask", ask}],
+            body: data,
+            decode_body: false,
+            compressed: false,
+            receive_timeout: @writes_within + div(byte_size(data), 1000)
+          ],
+          "/presigner/write",
+          ask
+        )
+
+      case Req.Response.get_header(response, "content-type") do
+        ["application/json" <> _] -> raise refused_by(address, response.status, JSON.decode!(response.body)["error"])
+        _ -> response
+      end
+    else
+      request(address, ask, data)
+    end
+  end
+
+  # Whether the network's edge speaks protocol `newest` or later (`OneCore.Servers.edge/1`), as last asked, which a server
+  # does before it has a `Cache` that waits for one asking (`OneCore.Application`): so two asking at once both ask. One
+  # that can't be reached isn't believed to, and that isn't kept.
+  defp edge_speaks?(newest) do
+    speaks =
+      with nil <- Cache.get(__MODULE__, :edge_speaks) do
+        case OneCore.Servers.edge() do
+          %{"protocol" => %{"newest" => speaks}} ->
+            Cache.put(__MODULE__, :edge_speaks, speaks, @edge_speaks)
+            speaks
+
+          _ ->
+            0
+        end
+      end
+
+    speaks >= newest
+  end
+
   # A sign changes nothing, so one the internet lost or held up is asked for again where `retry` says so, as Req asks a
   # read again. The presigner answers well within a second, so one that hasn't come in this many milliseconds is
   # taken as lost.
@@ -232,6 +292,9 @@ defmodule OneCore.Bucket.S3 do
   # An ask of the presigner at `path`, signed (`OneCore.Edge.ask!/2`). It's signed before it waits its turn, which
   # under heavy load is longer than a minute: the edge takes a signature that's 15 minutes old.
   defp sent(request, path), do: Edge.ask!(request ++ @pool, path)
+
+  # The same, signing `signing` where the request's body isn't text.
+  defp sent(request, path, signing), do: Edge.ask!(request ++ @pool, path, signing)
 
   defp tag(got), do: got |> Req.Response.get_header("etag") |> hd()
 

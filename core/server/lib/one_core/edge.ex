@@ -86,10 +86,11 @@ defmodule OneCore.Edge do
   Sends `request` to `path` at the network's edge, signed by this server (`signed/2`), as `send!/1` does. One the
   edge refuses for this server's clock (`RequestTimeTooSkewed`, as S3 says) is signed again by the edge's clock, its
   `Date`, and sent once more, as AWS's SDKs do: the server keeps how far its clock is from the edge's for every ask
-  after.
+  after. What it signs is the request's body, or `signing` where the body isn't text.
   """
-  def ask!(request, path) do
-    ask = fn -> send!(Keyword.put(request, :headers, signed(path, request[:body] || ""))) end
+  def ask!(request, path, signing \\ nil) do
+    signing = signing || request[:body] || ""
+    ask = fn -> send!(Keyword.update(request, :headers, signed(path, signing), &(&1 ++ signed(path, signing)))) end
     response = ask.()
     if skewed?(response), do: ask.(), else: response
   end
