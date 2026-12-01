@@ -200,6 +200,8 @@ export interface Commands {
   upload(file: ArrayBuffer, options: { headers: { app: string } }): { upload: string }
   /** A large file this client keeps, by the address a tool's answer gave an app for it (`/.file/<name>/<type>`): its kind, and the file in base64. */
   file(args: { address: string }): { kind: string; body: string }
+  /** Opens a file a tool answered with, a `data:` address or the address it was kept at, in what the device opens a file in: a browser's tab, or the app it has for its kind of file. Fails where a browser blocked the tab (`POPUP_BLOCKED`). */
+  open_file(args: { address: string }): void
   /** Asks the network again now, which didn't answer. */
   retry(): void
   /** Signs this device out, once it's removed from its person's devices. */

@@ -155,6 +155,12 @@ async function respond(view, method, params) {
   if (method === "one/file") return invoke("file", { address: String(params.address) })
   // A person's recovery key is shown and typed on this page, which is the client's own: no app's page is handed one.
   if (method === "one/recovery-key") return recoveryKey(params.typed === true, await whom(params.subject))
+  // A file a tool answered with, which a `data:` address is or where this client keeps it, opens in what this device
+  // opens a file in: a browser's tab, or the app it has for its kind of file.
+  if (method === "ui/open-link" && (params.url?.startsWith("data:") || params.url?.startsWith("/.file/"))) {
+    await invoke("open_file", { address: params.url })
+    return {}
+  }
   // Another app, shown over this one, as tapping its icon or a notification from it does: by its app's name,
   // and its page if it isn't the app's first app, for whoever this one is for unless it says. `behind` starts
   // it as a finger lands on its icon, and it shows as the finger lifts, out of the icon at `from` in its page.

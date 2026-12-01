@@ -880,6 +880,19 @@ const commands = {
     })
     return { kind, body: String(url).split(",")[1] }
   },
+  /// A file an app opened (`open` in core/ui): in a tab of its own, as a browser shows a link to one, from what the
+  /// answer gave, its `data:` address or where this browser keeps it (`file`). It's a blob of this page's, which a tab
+  /// opens, as one can't be sent to a `data:` address, and is let go of after a while.
+  async open_file({ address }) {
+    allowed()
+    const [, name, kind] = /^\/\.file\/([0-9a-f]+)\/(.+)$/.exec(address) ?? []
+    const [, type, base64] = /^data:([^,;]*)(?:;base64)?,(.*)$/s.exec(address) ?? []
+    const bytes = name ? await (await (await caches.open(FILES)).match(`/.file/${name}`))?.arrayBuffer() : base64 !== undefined && Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))
+    if (!bytes) throw new Error("this browser keeps no such file")
+    const url = URL.createObjectURL(new Blob([bytes], { type: kind ?? type }))
+    open(url, "_blank", "noopener")
+    setTimeout(() => URL.revokeObjectURL(url), 10 * 60 * 1000)
+  },
   retry: () => tryAgain(true),
   /// Its session is gone, and with it what the network kept of this browser (`sign-in.device_removed`): what its push
   /// service kept goes too.
@@ -943,9 +956,20 @@ export const pathOf = (link) => path.pathOf(link, kept.tools[""] ?? [])
 /// app in a browser offers its update.
 export const asksToReload = true
 
+/// What a browser lets a page open: a tab or a window only just after its person's tap or key (transient activation, which
+/// HTML's popup blocker goes by, about 5 s in Chrome), and one opened later is dropped with nothing said, and nothing
+/// returned that says so (`noopener` has `open` return `null` always). So it asks first, and where it wasn't, says so as
+/// `google.rpc.Status` has a precondition fail (`POPUP_BLOCKED`), which the page's `open` offers its person to tap again.
+function allowed() {
+  if (navigator.userActivation?.isActive !== false) return
+  const message = "Your browser blocked the new tab, which a tap opens."
+  const data = { code: 9, message, details: [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "POPUP_BLOCKED", domain: "core" }] }
+  throw Object.assign(new Error(message), { code: -32000, data })
+}
+
 /// A web address an app opens, in a tab of its own.
 /** @type {typeof import("../app/page/host.js").openLink} */
-export const openLink = (url) => void open(url, "_blank", "noopener")
+export const openLink = (url) => (allowed(), void open(url, "_blank", "noopener"))
 
 /// A haptic, as a short vibration where the browser has one and lets this page vibrate (Chrome on Android, after a
 /// tap), and nothing elsewhere: iOS's Safari and a computer's browsers have none.

@@ -6,7 +6,8 @@ import type { Host, Sandbox } from "./calls.ts"
 import type { Event, Events } from "./drawing-primitives/renderer.ts"
 import type * as Page from "./types/ui.d.ts"
 import { readable, whole } from "./words.ts"
-import { asStatus, type RpcStatus } from "./status.ts"
+import { asStatus, reason, type RpcStatus } from "./status.ts"
+import { toast } from "./styled-components/toast.tsx"
 import * as retryer from "./request.ts"
 
 const host = (globalThis as { host?: Host }).host
@@ -240,7 +241,7 @@ const greeted = ask<{ hostContext?: object }>("ui/initialize", { protocolVersion
 type Content = { type: string; text?: string; uri?: string; data?: string; mimeType?: string; resource?: { mimeType?: string; blob?: string } }
 
 /// `await call("notes_add", { text: "Milk" })`: calls a tool and gives its answer, which is text. A file a
-/// tool answers with is its address, which an `<Image>` takes as its `src`: a `data:` one, or for a large file, one
+/// tool answers with is its address, which an `<Image>` takes as its `src` and `open` opens: a `data:` one, or for a large file, one
 /// the client keeps the file at. A tool that refuses throws an `Error` whose `message` is what a person reads of
 /// what it said (`readable`), and whose `cause` is all of it, as an agent reads it. The client keeps the answer of a tool
 /// that only reads, and answers with it at once, but after a write waits for it asked again. A screen that shows what a
@@ -393,8 +394,21 @@ export const pinShortcut: typeof Page.pinShortcut = async (entrypoint) => (await
 /// an app. With `behind: true` the app only starts, as a finger lands on its icon, and shows when it's opened
 /// without. `from` is where its icon or widget is in this page, with its corners' `radius`, which the app grows out
 /// of as it shows and goes back into as it closes, as an iPhone's do. `open("https://...")`, a web address, opens it
-/// in the device's own browser, outside the app, as an outside service's sign-in page is opened.
-export const open: typeof Page.open = async (app, { subject, behind, from } = {}) => (await greeted, ask("ui/open-link", /^https?:/.test(app) ? { url: app } : { url: `one:${app}`, subject, behind, from }))
+/// in the device's own browser, outside the app, as an outside service's sign-in page is opened. `open(await call(...))`
+/// opens a file a tool answered with, in a tab of a browser or the app the device has for its kind of file.
+/// It never fails silently: where it can't, it says so in a toast and tells Telemetry, and where a browser blocked the
+/// new tab, as it does one that isn't opened by a tap just before (a file that took a few seconds to come), the toast
+/// has an Open button, whose tap a browser lets open it. It gives back nothing then, as it has no one to tell.
+export const open: typeof Page.open = async (app, { subject, behind, from } = {}) => {
+  await greeted
+  try {
+    return await ask("ui/open-link", /^(https?:|data:|\/\.file\/)/.test(app) ? { url: app } : { url: `one:${app}`, subject, behind, from })
+  } catch (error) {
+    logged((error as Error).message, undefined, undefined, (error as Error).stack)
+    const blocked = reason((error as { status?: RpcStatus }).status) === "POPUP_BLOCKED"
+    void toast(blocked ? "Your browser blocked it." : (error as Error), blocked ? { action: { label: "Open", run: () => void open(app, { subject, behind, from }) } } : {})
+  }
+}
 
 /// `changed(() => refresh(notes))`: runs what it's given whenever what this page was answered has changed, to ask
 /// again and draw it, but not while the page isn't shown: a change then is told once, as it's shown again, as a
