@@ -1380,11 +1380,11 @@ defmodule Vault do
       secret = for %{"name" => field, "secret" => true} <- item["fields"], do: field
       oauth = item["oauth"]
       renewed = fn had -> :global.trans({{SignIns, item["id"]}, self()}, fn -> SignIns.renewed(call, db, item, had) end, [node()]) end
-      ended? = oauth && oauth["expires"] <= Store.now() + 60
+      ended? = oauth != nil and oauth["expires"] <= Store.now() + 60
       fields = if ended?, do: renewed.(Items.fields(item)), else: Items.fields(item)
       response = Fetch.request(request, fields, secret, item["hosts"])
 
-      if oauth && response.status == 401 and not ended?,
+      if oauth != nil and response.status == 401 and not ended?,
         do: Fetch.request(request, renewed.(fields), secret, item["hosts"]),
         else: response
     end)
