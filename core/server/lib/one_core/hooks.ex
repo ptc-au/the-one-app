@@ -24,8 +24,10 @@ defmodule OneCore.Hooks do
   has no say in another's.
 
   An app that can't answer, because it raised, its server couldn't be reached or it took longer than ten seconds
-  (`within/3`), has refused: nothing is let through for want of an answer. So an app that breaks blocks what it
-  mutates or validates, for whoever it was installed for and nobody else, until it's removed or deployed again, and
+  (`within/3`), has said neither yes nor no: what it was asked about fails as what stopped it failed (UNAVAILABLE where
+  its servers weren't answering, which whoever asked may ask again), and is never taken as a refusal, so nothing is let
+  through for want of an answer and nothing is said not to be there. So an app that breaks blocks what it mutates or
+  validates, for whoever it was installed for and nobody else, until it's removed or deployed again, and
   it has no say in either: a call of a tool of One Core's that says `exempts_app` (`OneCore.Tools`) isn't the app
   it removes or deploys over's to mutate or validate.
   One that can't answer what it collects is left out, and only its own part is missing.
@@ -83,7 +85,10 @@ defmodule OneCore.Hooks do
       _ ->
         # Said as a number too, by its app, whose not answering is the symptom (Telemetry's `unanswered` alert).
         Counter.add(:"one.hook.timeouts", 1, %{"one.app" => to_string(app), "one.hook" => to_string(hook)})
-        raise "#{app} didn't answer #{hook} within #{div(@timeout, 1000)} seconds"
+        raise OneCore.Status.Error,
+          code: :unavailable,
+          reason: "HOOK_TIMEOUT",
+          message: "#{app} didn't answer #{hook} within #{div(@timeout, 1000)} seconds"
     end
   end
 
@@ -200,8 +205,8 @@ defmodule OneCore.Hooks do
 
   @doc """
   Asks each app that mutates `hook` what it changes of what it's about, for `asked`. Gives `{:ok, changes, by}`:
-  what's changed by name, and the app that changed each. `{:refuse, why}` if two don't agree, or one couldn't
-  say.
+  what's changed by name, and the app that changed each. `{:refuse, why}` if two don't agree, and raises where one
+  couldn't say.
   """
   def mutate(hook, about, {_actor, subject} = principal) do
     Enum.reduce_while(asked(hook, about, subject), {:ok, %{}, %{}}, fn {_at, app} = installed, {:ok, changes, by} ->
@@ -211,7 +216,7 @@ defmodule OneCore.Hooks do
         {:cont, {:ok, Map.merge(changes, changed), by}}
       else
         {:error, why} ->
-          {:halt, {:refuse, "#{app} couldn't say what it changes: #{why}"}}
+          unanswered!(why, "#{app} couldn't say what it changes: #{why}")
 
         {name, _to} ->
           {:halt, {:refuse, "#{by[name]} and #{app} each change #{name} to something else. One has to give way."}}
@@ -221,7 +226,7 @@ defmodule OneCore.Hooks do
 
   @doc """
   Asks each app that validates `hook` about it, for `asked`. Gives `:ok`, or `{:refuse, why}` from the first to
-  refuse. Where no app validates `reach` for them, a call or a reach is the network's first owner's alone.
+  refuse, and raises where one couldn't answer. Where no app validates `reach` for them, a call or a reach is the network's first owner's alone.
   """
   def validate(hook, about, {_actor, subject} = principal) do
     case @caches[hook] do
@@ -253,11 +258,15 @@ defmodule OneCore.Hooks do
             {:refuse, why}
 
           {:error, why} ->
-            {:refuse, "#{app} couldn't validate it: #{why}"}
+            unanswered!(why, "#{app} couldn't validate it: #{why}")
         end
       end)
     end
   end
+
+  # An app that couldn't answer said neither yes nor no, so what it was asked fails as what stopped it did:
+  # UNAVAILABLE where its servers weren't answering, which whoever asked may ask again.
+  defp unanswered!(why, message), do: OneCore.Status.raise!(OneCore.Status.taken(why), message)
 
   @doc """
   Asks each app that collects `hook` for its part, for `asked`, all at once (`OneCore.Asks.each/3`), each under its own

@@ -98,6 +98,18 @@ defmodule OneCore.Status do
     %{"code" => code(code), "message" => message, "details" => details}
   end
 
+  @doc """
+  Raises `Error` saying `message`, with the code and `ErrorInfo` of `status`, a status `new/3` made, as what failed
+  said it: `UNKNOWN` where it's `nil`.
+  """
+  def raise!(nil, message), do: raise(Error, message: message)
+
+  def raise!(%{"code" => number, "details" => details}, message) do
+    code = Enum.find_value(@codes, :unknown, fn {code, n} -> n == number && code end)
+    info = Enum.find(details, %{}, &(&1["@type"] == "type.googleapis.com/google.rpc.ErrorInfo"))
+    raise Error, message: message, code: code, reason: info["reason"], domain: info["domain"] || "core", metadata: info["metadata"] || %{}
+  end
+
   @doc "The status of what was raised, `Error`'s own; and of a call that took too long, `DEADLINE_EXCEEDED`. Else `nil`."
   def of(:error, %Error{} = error, message),
     do: new(error.code, message, reason: error.reason, domain: error.domain, metadata: error.metadata, retry_delay: error.retry_delay)
