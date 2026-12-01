@@ -65,28 +65,33 @@ defmodule OneCore.Apps.Installed do
   now, `nil` for none, or `{:error, why}` where the table hasn't that move. The app's artifact is told.
   """
   def change(owner, name, event) do
-    was = read(owner)[name]
-
-    changed =
-      Artifact.update(%Artifact{prefix: "#{owner}/"}, @blob, fn was ->
-        kept = if was, do: JSON.decode!(was), else: %{"apps" => read(owner)}
+    {was, changed} =
+      Artifact.get_and_update(%Artifact{prefix: "#{owner}/"}, @blob, fn blob ->
+        kept = if blob, do: JSON.decode!(blob), else: %{}
         records = kept["apps"] || %{}
 
         case move(records[name], event, {owner, name}) do
-          {:ok, nil} -> JSON.encode!(Map.put(kept, "apps", Map.delete(records, name)))
-          {:ok, record} -> JSON.encode!(Map.put(kept, "apps", Map.put(records, name, record)))
+          {:ok, nil} -> {records[name], JSON.encode!(Map.put(kept, "apps", Map.delete(records, name)))}
+          {:ok, record} -> {records[name], JSON.encode!(Map.put(kept, "apps", Map.put(records, name, record)))}
           {:error, why} -> throw({__MODULE__, why})
         end
       end)
 
     record = JSON.decode!(changed)["apps"][name]
-    if record, do: marked(owner, record)
+    # The app's artifact isn't told again what it says already, as it was at each stage of an install: each is a trip
+    # to the bucket, and installing the apps a network starts with is a chain of them.
+    if record && (mark(record) == nil or mark(record) != mark(was)), do: marked(owner, record)
     # A record that moved to another artifact isn't the one before's any more.
     if was && was["app"] != (record || %{})["app"], do: unmarked(was["app"], owner)
     record
   catch
     {__MODULE__, why} -> {:error, why}
   end
+
+  # What the app's artifact says of a record (`marked/2`): its app, and whether it's installed there or deleted.
+  defp mark(%{"app" => app, "state" => state}) when state in ~w(installing installed), do: {app, ""}
+  defp mark(%{"app" => app, "state" => "recently_deleted"}), do: {app, "deleted"}
+  defp mark(_record), do: nil
 
   # The app's artifact says it's installed for `owner`, and whether it's in their Recently Deleted.
   defp marked(owner, %{"app" => app, "state" => state}) when state in ~w(installing installed recently_deleted) do

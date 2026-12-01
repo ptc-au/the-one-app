@@ -78,12 +78,19 @@ defmodule OneCore.Artifact do
   change is lost: a bucket offers only writes on a condition (ETags, as S3 and R2 do), so that's how a change to
   what's there is made. One that gives what's there already writes nothing.
   """
-  def update(artifact, name, change) do
+  def update(artifact, name, change), do: elem(get_and_update(artifact, name, &{&1, change.(&1)}), 1)
+
+  @doc """
+  Changes a blob in one step as `update/3` does, where `change` gives `{get, now}`, as `Map.get_and_update/3`'s
+  function does: `now` is what's to be there, and `get` what's given back with what it wrote, `{get, now}`, from the
+  `change` whose write landed. So what was there is read once, not again before or after.
+  """
+  def get_and_update(artifact, name, change) do
     {was, tag} = with {:ok, was, tag} <- read(artifact, name), do: {was, tag}, else: (:absent -> {nil, nil})
 
     case change.(was) do
-      ^was -> was
-      now -> if write_or_replace(artifact, name, now, tag) == :ok, do: now, else: update(artifact, name, change)
+      {get, ^was} -> {get, was}
+      {get, now} -> if write_or_replace(artifact, name, now, tag) == :ok, do: {get, now}, else: get_and_update(artifact, name, change)
     end
   end
 
