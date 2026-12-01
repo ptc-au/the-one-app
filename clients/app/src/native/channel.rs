@@ -591,6 +591,8 @@ pub(super) fn channel(
                 Asked::Message(id) => {
                     let answer = match result {
                         Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+                        // A JSON-RPC error as the server, or the client, said it (`commands::request`).
+                        Err(error) if error.is_object() => json!({"jsonrpc": "2.0", "id": id, "error": error}),
                         Err(error) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": error.as_str().map_or_else(|| error.to_string(), str::to_owned)}}),
                     };
                     on(Box::new(move |screen| screen.message(&answer)));

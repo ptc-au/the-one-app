@@ -12,15 +12,32 @@ use std::time::Duration;
 
 use iroh::SecretKey;
 
-use crate::{Client, BUILD, PROTOCOL, telemetry, resolve, state::{State, Connection}, transport::{Reached, RequestError}};
+use crate::{Client, BUILD, PROTOCOL, telemetry, resolve, state::{State, Connection}, status::{Status, code}, transport::{Reached, RequestError}};
 
-/// An error a server returned in its JSON-RPC answer: the server already recorded its own span for it.
+/// An error a server returned in its JSON-RPC answer: what a person reads of it, and all of it (its `code`, `message`
+/// and `data`, the `google.rpc.Status` it is), which a page is answered as it is. The server already recorded its own
+/// span for it.
 #[derive(Debug)]
-pub struct RpcError(pub String);
+pub struct RpcError(pub String, pub Value);
 
 impl std::fmt::Display for RpcError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
+    }
+}
+
+impl RpcError {
+    /// The JSON-RPC error a page is answered for `error`: a server's as it said it, one this client said with its status
+    /// (`Status`) in its `data`, or any other as a message alone.
+    pub fn answer(error: &anyhow::Error) -> Value {
+        if let Some(RpcError(_, said)) = error.downcast_ref() {
+            return said.clone();
+        }
+        let message = format!("{error:#}");
+        match error.downcast_ref::<Status>() {
+            Some(status) => json!({"code": -32000, "message": message, "data": status}),
+            None => json!({"code": -32000, "message": message}),
+        }
     }
 }
 
@@ -286,10 +303,11 @@ impl Client {
                     ),
                 }
             }
-            match stopped {
-                true => bail!("The server went away before it answered, as one does while it restarts. Try again in a moment."),
-                false => bail!(UNANSWERED),
-            }
+            // Neither ran it, so it's asked again by what asked it (`UNAVAILABLE`), as a page's `call` does.
+            Err(anyhow::Error::from(match stopped {
+                true => Status::new(code::UNAVAILABLE, "SERVER_STOPPED", "The server went away before it answered, as one does while it restarts. Try again in a moment."),
+                false => Status::new(code::UNAVAILABLE, "NETWORK_UNREACHABLE", UNANSWERED),
+            }))
         };
         let response = match (request.await, &write) {
             (Ok(response), Some((key, _again))) => {
@@ -495,7 +513,7 @@ impl Client {
         let response = self.ask_notified(message.to_string().as_bytes(), notified).await?;
         let mut response: Value = serde_json::from_slice(&response).context("the server's answer isn't JSON")?;
         if let Some(error) = response.get("error") {
-            return Err(RpcError(error["message"].as_str().unwrap_or("the server refused").to_owned()).into());
+            return Err(RpcError(error["message"].as_str().unwrap_or("the server refused").to_owned(), error.clone()).into());
         }
         let mut result = response["result"].take();
         self.keep_files(&mut result).await?;

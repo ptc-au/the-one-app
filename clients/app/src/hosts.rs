@@ -312,7 +312,7 @@ pub(crate) async fn talk(stream: impl AsyncRead + AsyncWrite + Send + 'static) {
         let (to, label) = (to.clone(), label.clone());
         crate::spawn(async move {
             let answer = match message.get("file").and_then(Value::as_str) {
-                Some(address) => file(address).await,
+                Some(address) => file(address).await.map_err(Value::from),
                 None => command(&label, message["command"].as_str().unwrap_or_default(), message["args"].clone()).await,
             };
             let _ = to.send(match answer {
@@ -419,7 +419,21 @@ async fn change(args: &Value) -> Result<Value, String> {
 }
 
 /// What the launcher's page (`main`) or an app's window (`label`) asks, by the page's commands (`invoke`).
-pub(crate) async fn command(label: &str, command: &str, args: Value) -> Result<Value, String> {
+pub(crate) async fn command(label: &str, command: &str, args: Value) -> Result<Value, Value> {
+    match command {
+        // What a page asks the network, answered with the JSON-RPC error its server, or the client, said
+        // (`commands::request`), where every other command's error is a message.
+        "request" => {
+            let text = |name: &str| args[name].as_str().map(str::to_owned);
+            let view = text("view").unwrap_or_default();
+            crate::views().map_err(Value::from)?.asked(label, &view);
+            crate::request(view, text("method").unwrap_or_default(), args["params"].clone()).await
+        }
+        _ => answered(label, command, args).await.map_err(Value::from),
+    }
+}
+
+async fn answered(label: &str, command: &str, args: Value) -> Result<Value, String> {
     use crate::*;
     let text = |name: &str| args[name].as_str().map(str::to_owned);
     let launcher = label == "main";
@@ -468,11 +482,6 @@ pub(crate) async fn command(label: &str, command: &str, args: Value) -> Result<V
         }
         "retry" => retry().await.map(done),
         "apps" => apps(text("subject")).await,
-        "request" => {
-            let view = text("view").unwrap_or_default();
-            crate::views()?.asked(label, &view);
-            request(view, text("method").unwrap_or_default(), args["params"].clone()).await
-        }
         "refresh" => refresh(text("view").unwrap_or_default()).await.map(done),
         "client" => client(),
         "serve" => serve(args["on"].as_bool() == Some(true)).await.map(Value::from),

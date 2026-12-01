@@ -27,14 +27,16 @@ pub(crate) async fn apps(subject: Option<String>) -> Result<Value, String> {
 
 /// Answers what a view asks, in MCP's words: the result of `method`.
 #[cfg_attr(mobile, tauri::command)]
-pub(crate) async fn request(view: String, method: String, params: Value) -> Result<Value, String> {
+/// What it couldn't answer is the JSON-RPC error a server said, as it said it, with what kind of error it is
+/// (`client::RpcError::answer`).
+pub(crate) async fn request(view: String, method: String, params: Value) -> Result<Value, Value> {
     let subscription = views()?.subscription(&view);
     let Some(tool) = params["name"].as_str().filter(|_| method == "tools/call") else {
-        return subscription.request(&method, params).await.map_err(|error| format!("{error:#}"));
+        return subscription.request(&method, params).await.map_err(|error| ::client::RpcError::answer(&error));
     };
     // Each tool it calls is kept, as a spinner it shows is told with the one it waited on (`waited`).
     let asked = waited::asked(&view, tool);
-    let answer = subscription.request(&method, params).await.map_err(|error| format!("{error:#}"));
+    let answer = subscription.request(&method, params).await.map_err(|error| ::client::RpcError::answer(&error));
     waited::answered(&view, asked);
     answer
 }
