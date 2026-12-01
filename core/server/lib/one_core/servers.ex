@@ -509,16 +509,34 @@ defmodule OneCore.Servers do
   first.
   """
   def joined?(key, owner) do
-    # A server acts for whoever's list it's on that it chose, both ways, as the presigner has it too: it says whom it's
-    # for, its own blob, first, which the presigner lets it write whatever list it's on, and then reads that it's on
-    # theirs. One it chose before keeps them.
-    Bucket.write("servers/#{key}/members", JSON.encode!([owner]))
-    # A network with no list has no server yet, and whichever writes its list is its first. A server added to it since
-    # acts for the network by now, which the presigner wants before it signs that write, which then doesn't land.
-    if owner == @network, do: Bucket.write("#{@network}/servers", JSON.encode!([key]))
-    key in read("#{owner}/servers", [])
+    # One that chose them before and is on their list already, as one that starts again is, finds that out in one trip,
+    # where writing what's there already, which the bucket refuses, takes another each.
+    with :unknown <- chose_and_listed?(key, owner) do
+      # A server acts for whoever's list it's on that it chose, both ways, as the presigner has it too: it says whom it's
+      # for, its own blob, first, which the presigner lets it write whatever list it's on, and then reads that it's on
+      # theirs. One it chose before keeps them.
+      Bucket.write("servers/#{key}/members", JSON.encode!([owner]))
+      # A network with no list has no server yet, and whichever writes its list is its first. A server added to it since
+      # acts for the network by now, which the presigner wants before it signs that write, which then doesn't land.
+      if owner == @network, do: Bucket.write("#{@network}/servers", JSON.encode!([key]))
+      key in read("#{owner}/servers", [])
+    end
   rescue
     Bucket.Refused -> false
+  end
+
+  # Whether the server `key` is on `owner`'s list, where it chose someone before and the list is there; `:unknown` where
+  # it hasn't, or either couldn't be read. Not through the cache (`members/1`, `listed/1`), which starts with the server's
+  # processes, after this.
+  defp chose_and_listed?(key, owner) do
+    read = fn blob -> try(do: Bucket.read(blob), rescue: (_ -> :unknown)) end
+
+    with [{:ok, _chose, _}, {:ok, keys, _}] <-
+           ["servers/#{key}/members", "#{owner}/servers"]
+           |> Task.async_stream(read, timeout: :infinity)
+           |> Enum.map(fn {:ok, read} -> read end),
+         do: key in JSON.decode!(keys),
+         else: (_ -> :unknown)
   end
 
   @doc """
