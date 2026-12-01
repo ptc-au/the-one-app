@@ -24,10 +24,11 @@ defmodule OneCore.Jobs do
   @doc "The apps running changed: every app's jobs are looked at now. With no clock running, nothing is."
   def reload, do: GenServer.cast(__MODULE__, :reload)
 
-  # `at` is the second up to which what was due has been asked for, `timer` wakes this at the next, and `unreachable`
-  # is whether the last time couldn't say which apps run here.
+  # `at` is the second up to which what was due has been asked for, `alarms` the minute (`@alarms`) alarms were last
+  # looked at in, `timer` wakes this at the next, and `unreachable` is whether the last time couldn't say which apps
+  # run here.
   @impl true
-  def init(nil), do: {:ok, %{at: 0, timer: nil, unreachable: false}, {:continue, :reload}}
+  def init(nil), do: {:ok, %{at: 0, alarms: 0, timer: nil, unreachable: false}, {:continue, :reload}}
 
   @impl true
   def handle_continue(:reload, clock), do: {:noreply, schedule_next(%{clock | at: 0})}
@@ -73,10 +74,13 @@ defmodule OneCore.Jobs do
       Task.Supervisor.start_child(OneCore.Asks, fn -> Calls.schedule(owner, name, owner) end)
     end
 
-    if div(now, @alarms) > div(at, @alarms), do: alarmed(now)
+    # Once a minute, not again as the apps running change: each looks at everyone's alarms, a list for each person and
+    # app, and a new network's first apps changed them 11 times in its first seconds, beside the installs' own asks.
+    alarms = div(now, @alarms)
+    if alarms > clock.alarms, do: alarmed(now)
 
     if clock.unreachable, do: Logger.info("Scheduled jobs are asked for again: the bucket answers")
-    %{clock | at: now, unreachable: false}
+    %{clock | at: now, alarms: alarms, unreachable: false}
   rescue
     unreachable in Edge.Unreachable ->
       if not clock.unreachable,
