@@ -6,6 +6,7 @@ import { createSignal, Show } from "solid-js"
 import type { JSX } from "@solidjs/web"
 import { Text, View } from "#primitives"
 import { canScanCode, client, scanCode, touch } from "#bridge"
+import { reason, type RpcStatus } from "../status.ts"
 import { Button, Icon, type IconName } from "./button.tsx"
 import { Tabs } from "./tabs.tsx"
 import { styles } from "../styles.ts"
@@ -37,10 +38,6 @@ const look = styles({
 /** What a code that isn't wanted says: an icon, what's wrong, and why. */
 export type CodeProblem = { icon: IconName; heading: string; text: string }
 
-/** A host's errors, as `scanCode` throws them. */
-const REFUSED = -32001
-const NONE = -32002
-
 /// `<ScanCode onScan={(text) => text.startsWith(prefix) ? open(text) : { icon: "qr-code", heading: "This isn't a sign-in code", text: "…" }} auto />`:
 /// a tile that opens the device's code scanner (`scanCode`, as it's pressed, or as it's shown with `auto`) and tells
 /// `onScan` the text of the code it read. `onScan` answers a problem where it isn't a code its app wants, said in the
@@ -55,11 +52,11 @@ export function ScanCode(props: { onScan: (text: string) => CodeProblem | void |
       const text = await scanCode()
       if (text !== undefined) setProblem((await props.onScan(text)) || undefined)
     } catch (error) {
-      const code = (error as { code?: number }).code
+      const why = reason((error as { status?: RpcStatus }).status)
       setProblem(
-        code === REFUSED
+        why === "CAMERA_REFUSED"
           ? { icon: "camera-slash", heading: "Camera access is off", text: touch() ? "Allow the camera in Settings, then try again." : "Allow this page to use the camera, then try again.", settings: touch() }
-          : code === NONE
+          : why === "NO_CAMERA"
             ? { icon: "camera-slash", heading: "No camera", text: "This device has none. Use Show Code instead." }
             : { icon: "warning-circle", heading: "The camera didn't open", text: (error as Error).message },
       )

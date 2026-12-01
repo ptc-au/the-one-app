@@ -727,7 +727,7 @@ export declare function pickFiles(options?: { accept?: string[]; multiple?: bool
  * one takes a photo, or asks for image files as `pickFiles` does. */
 export declare function scanDocuments(): Promise<File[]>
 /** The device's own code scanner, from a press: it shows the camera and reads the first QR code it sees. → the code's text,
- * none where it was cancelled. It throws where the camera is refused (its `code` is `-32001`) or there is none (`-32002`). */
+ * none where it was cancelled. It throws where the camera is refused (its status's reason is `CAMERA_REFUSED`) or there is none (`NO_CAMERA`). */
 export declare function scanCode(): Promise<string | undefined>
 /** `changed(() => refresh(notes))`: runs `listener` whenever what this page was answered has changed, to ask again and
  * draw it, but not while the page isn't shown (`visible`): a change then is told once, as it's shown again, as a

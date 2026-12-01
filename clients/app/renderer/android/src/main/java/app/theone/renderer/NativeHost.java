@@ -285,7 +285,7 @@ public final class NativeHost {
                 .addOnCanceledListener(() -> nativeCodeRead(null, 0))
                 .addOnFailureListener(failure -> {
                     android.util.Log.w("NativeHost", "the code scanner didn't open: " + failure);
-                    nativeCodeRead(null, -32000);
+                    nativeCodeRead(null, 2);
                 });
     }
 

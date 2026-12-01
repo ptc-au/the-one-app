@@ -274,7 +274,7 @@ extern "C" bool device_scans_code(void) {
 }
 
 // The code scanner over `view`'s window, which tells `read` the text of the first QR code it sees: `error` is 0 and `text`
-// NULL where it was cancelled, -32001 where the camera is refused. → whether it showed or will tell.
+// NULL where it was cancelled, 7 (a canonical code, PERMISSION_DENIED) where the camera is refused. → whether it showed or will tell.
 extern "C" bool device_scan_code(UIView* view, void* context, DeviceCodeRead read) {
   AVCaptureDevice* camera = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
   UIViewController* over = view.window.rootViewController;
@@ -284,9 +284,9 @@ extern "C" bool device_scan_code(UIView* view, void* context, DeviceCodeRead rea
     AVCaptureSession* session = [[AVCaptureSession alloc] init];
     AVCaptureDeviceInput* input = [AVCaptureDeviceInput deviceInputWithDevice:camera error:nil];
     AVCaptureMetadataOutput* output = [[AVCaptureMetadataOutput alloc] init];
-    if (!input || ![session canAddInput:input]) return read(context, -32001, NULL);
+    if (!input || ![session canAddInput:input]) return read(context, 7, NULL);
     [session addInput:input];
-    if (![session canAddOutput:output]) return read(context, -32001, NULL);
+    if (![session canAddOutput:output]) return read(context, 7, NULL);
     [session addOutput:output];
     output.metadataObjectTypes = @[ AVMetadataObjectTypeQRCode ];
     OneCodeScanner* scanner = [[OneCodeScanner alloc] init];
@@ -311,12 +311,12 @@ extern "C" bool device_scan_code(UIView* view, void* context, DeviceCodeRead rea
         if (granted) {
           show();
         } else {
-          read(context, -32001, NULL);
+          read(context, 7, NULL);
         }
       });
     }];
   } else {
-    read(context, -32001, NULL);
+    read(context, 7, NULL);
   }
   return true;
 }

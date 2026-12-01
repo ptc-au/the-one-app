@@ -176,7 +176,7 @@ pub trait Device {
     }
     /// Shows the device's own code scanner, the camera reading QR codes (VisionKit's `DataScannerViewController`, ML Kit's code
     /// scanner), and tells `read` the text of the first code it reads, none where it was cancelled, or why it couldn't:
-    /// `-32001` where the camera is refused, `-32002` where there is none (`scanCode` in the UI library). → whether it has one.
+    /// a canonical code: 7 (`PERMISSION_DENIED`) where the camera is refused, 5 (`NOT_FOUND`) where there is none (`scanCode` in the UI library). → whether it has one.
     fn scan_code(&mut self, _read: Box<dyn FnOnce(Result<Option<String>, i64>) + Send>) -> bool {
         false
     }

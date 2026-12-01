@@ -714,7 +714,7 @@
     "answers": {
       "sign-in_devices": {
         "$error": "This device isn't signed in here. Sign in on it, or approve it from a device of yours.",
-        "$code": -32003
+        "$code": 16
       }
     },
     "errors": [

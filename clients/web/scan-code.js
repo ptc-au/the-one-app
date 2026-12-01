@@ -2,8 +2,8 @@
 // the first QR code it sees. The browser's own `BarcodeDetector` reads it where there is one (Chrome on Android and
 // macOS, Safari), and jsQR where there isn't (Firefox, Chrome on Windows and Linux). It runs in the client's own page
 // or in a page shown by itself, never in an app's frame, which has no origin of its own to ask for the camera from
-// (`host.js`'s `sandbox`). Its errors carry what `scanCode` in the UI library says: -32001 where the camera is refused,
-// -32002 where there is none.
+// (`host.js`'s `sandbox`). Its errors carry what `scanCode` in the UI library says: `CAMERA_REFUSED` where the camera is refused,
+// `NO_CAMERA` where there is none.
 
 /** How often a frame of the camera is read, in ms. */
 const EVERY = 150
@@ -14,8 +14,9 @@ export async function hasCamera() {
   return (await navigator.mediaDevices.enumerateDevices().catch(() => [])).some((device) => device.kind === "videoinput")
 }
 
-/** An error `scanCode` throws. @param {number} code @param {string} message */
-const failed = (code, message) => Object.assign(new Error(message), { code })
+/** An error `scanCode` throws, as `google.rpc.Status` says it, which `scanCode` in the UI library reads: `code` is a canonical code, `reason` what's wrong. @param {number} code @param {string} reason @param {string} message */
+const failed = (code, reason, message) =>
+  Object.assign(new Error(message), { code: -32000, data: { code, message, details: [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason, domain: "client", metadata: {} }] } })
 
 /** The camera's stream, or why not. */
 async function opened() {
@@ -23,8 +24,8 @@ async function opened() {
     return await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false })
   } catch (error) {
     const name = /** @type {Error} */ (error).name
-    if (name === "NotAllowedError" || name === "SecurityError") throw failed(-32001, "The camera is off for this page")
-    if (name === "NotFoundError" || name === "OverconstrainedError") throw failed(-32002, "This device has no camera")
+    if (name === "NotAllowedError" || name === "SecurityError") throw failed(7, "CAMERA_REFUSED", "The camera is off for this page")
+    if (name === "NotFoundError" || name === "OverconstrainedError") throw failed(5, "NO_CAMERA", "This device has no camera")
     throw error
   }
 }

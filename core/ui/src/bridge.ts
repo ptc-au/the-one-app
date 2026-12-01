@@ -529,7 +529,7 @@ export const scanDocuments: typeof Page.scanDocuments = async () => {
 }
 /// `const text = await scanCode()`: the device's own code scanner, from a press (iPhone's VisionKit, Android's ML Kit, a browser's
 /// camera), which shows the camera and reads the first QR code it sees. → the text of the code, none where it was
-/// cancelled. It throws where the camera is refused (its `code` is `-32001`) or the device has none (`-32002`).
+/// cancelled. It throws where the camera is refused (its status's reason is `CAMERA_REFUSED`) or the device has none (`NO_CAMERA`).
 export const scanCode: typeof Page.scanCode = async () => {
   await greeted
   return (await ask<{ text?: string }>("one/scan-code", {})).text

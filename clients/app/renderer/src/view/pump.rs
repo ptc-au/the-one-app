@@ -18,6 +18,12 @@ const OS: Option<&str> = if cfg!(target_os = "ios") {
     None
 };
 
+/// `google.rpc.Status` of a code scanner that didn't read: `code` is a canonical code (7 where the camera is refused, 5
+/// where there is none), as `core/ui/src/status.ts` has it.
+fn scan_status(code: i64, reason: &str, message: &str) -> Value {
+    json!({"code": code, "message": message, "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": reason, "domain": "client", "metadata": {}}]})
+}
+
 impl Screen {
     /// Tells the app what the person did to node `id`, and takes what it changed.
     pub fn event(&mut self, id: Id, name: &str, value: Option<String>) {
@@ -178,7 +184,14 @@ impl Screen {
         for (id, code) in read {
             let answer = match code {
                 Ok(text) => json!({"jsonrpc": "2.0", "id": id, "result": text.map_or_else(|| json!({}), |text| json!({"text": text}))}),
-                Err(code) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": match code { -32001 => "The camera is off for this app", -32002 => "This device has no camera", _ => "The scanner didn't open" }}}),
+                Err(code) => {
+                    let (reason, message) = match code {
+                        7 => ("CAMERA_REFUSED", "The camera is off for this app"),
+                        5 => ("NO_CAMERA", "This device has no camera"),
+                        _ => ("SCANNER_DIDNT_OPEN", "The scanner didn't open"),
+                    };
+                    json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": message, "data": scan_status(code, reason, message)}})
+                }
             };
             self.js.send("message", answer);
             came = true;
@@ -273,7 +286,7 @@ impl Screen {
                             }
                         });
                         if !self.device.scan_code(done) {
-                            self.js.send("message", json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32002, "message": "This device has no camera"}}));
+                            self.js.send("message", json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "This device has no camera", "data": scan_status(5, "NO_CAMERA", "This device has no camera")}}));
                         }
                         continue;
                     }

@@ -180,8 +180,7 @@ async function mcp(request: Request, env: Env, ctx: ExecutionContext) {
   // brings it back here if its servers still don't know it.
   const name = who.who.replace(/^users\//, "");
   const why = `This browser signed in as ${name}, but the network's servers didn't know it as theirs. Sign in again, and if this happens again, tell whoever runs the network.`;
-  // `-32003` is what clients before they read `data` look for.
-  return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32003, message: why, data: status(Code.UNAUTHENTICATED, "DEVICE_NOT_SIGNED_IN", why) } }, { status: 401 });
+  return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32000, message: why, data: status(Code.UNAUTHENTICATED, "DEVICE_NOT_SIGNED_IN", why) } }, { status: 401 });
 }
 
 /** The request `body` saying it has seen `seen` too, besides what it says it has, or as it is where it isn't one. */

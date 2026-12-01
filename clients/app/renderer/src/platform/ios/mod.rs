@@ -845,7 +845,7 @@ type ScannedTold = Box<dyn FnOnce(Vec<std::path::PathBuf>) + Send>;
 
 type CodeRead = Box<dyn FnOnce(Result<Option<String>, i64>) + Send>;
 
-/// The code scanner closed (`device_scan_code`): `error` is why it couldn't read (-32001: the camera is refused), and
+/// The code scanner closed (`device_scan_code`): `error` is why it couldn't read (7: the camera is refused), and
 /// `text` the code it read, null where it was cancelled.
 extern "C" fn code_read(context: *mut c_void, error: i64, text: *const c_char) {
     let read = unsafe { Box::from_raw(context as *mut CodeRead) };
