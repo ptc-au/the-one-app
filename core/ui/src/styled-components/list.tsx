@@ -100,9 +100,10 @@ const look = styles({
   badged: { flexShrink: 0 },
   meta: { font: tokens.type.caption, color: tokens.colour.secondaryLabel, lineClamp: 1, paddingTop: tokens.grid[0.5] },
   start: { flexShrink: 0 },
-  end: { flexShrink: 0, maxWidth: "50%", color: tokens.colour.secondaryLabel, textAlign: "end" },
-  // A row's hover button, at the end under what it ends with, and until the pointer's on the row, unseen: its place kept, so nothing moves as it shows.
-  hover: { alignItems: "flex-end" },
+  end: { position: "relative", flexShrink: 0, maxWidth: "50%", color: tokens.colour.secondaryLabel, textAlign: "end", justifyContent: "center" },
+  // A row's hover button, in place of what it ends with while the pointer's on the row, as Gmail's and Mail's rows show
+  // theirs over the date: nothing moves as it shows, and a row is as tall with one as without.
+  hover: { position: "absolute", top: 0, bottom: 0, end: 0, justifyContent: "center" },
   unseen: { opacity: 0 },
   control: { flexShrink: 0, minWidth: tokens.length.control, justifyContent: "center", alignItems: "center", paddingStart: tokens.grid[1] },
   action: { flexShrink: 0, flexDirection: "row", alignItems: "center", marginStart: "auto", paddingEnd: tokens.grid[3] },
@@ -360,7 +361,7 @@ type RowProps = {
 /// as GitHub's and iOS's are, a stack of lines: its heading with a `badge` after it on the same line (under it where the
 /// heading leaves no room), its `text`, then a `meta` line of one small grey line, which `end` and `action` never squeeze.
 /// `<Row heading="Bunnings" end={<Text>$42.50</Text>} hover={<Button variant="ghost" size="icon" aria-label="Remove" onPress={remove}><Icon name="trash" /></Button>} />`:
-/// a computer's row shows its `hover` button under its `end` while the pointer's on it; a phone's has none, its swipe is the way.
+/// a computer's row shows its `hover` button in place of its `end` while the pointer's on it, as Gmail's do; a phone's has none, its swipe is the way.
 /// `<Row heading="Coffee with Sam" text="Meals · 12 Nov" />`: one thing in a list: its `heading`, up to two grey lines
 /// of `text`, what it starts with (`start`, an icon) and what it ends with (`end`: an amount, a switch). With
 /// `onPress` the whole row is pressed and opens in place. `current` marks the one that's open beside the list, in a
@@ -435,7 +436,7 @@ export function Row(props: RowProps): JSX.Element {
       </View>
       <Show when={props.end || (props.hover && !touch())}>
         <View style={look.end}>
-          {props.end}
+          <View style={[!!props.hover && !touch() && hovered() && look.unseen]}>{props.end}</View>
           <Show when={props.hover && !touch()}>
             <View style={[look.hover, !hovered() && look.unseen]}>{props.hover}</View>
           </Show>
