@@ -26,7 +26,7 @@ interface ServerStatus {
   server_membership?: "inactive" | "joining" | "active" | "leaving"
   server_daemon_status?: "starting" | "running" | "stopping" | "stopped"
   server_ready?: boolean
-  server_ready_reason?: "joining" | "starting" | "draining" | "stopped"
+  server_ready_reason?: "joining" | "starting" | "draining" | "stopped" | "overloaded"
   server_update_status?: ServerUpdateStatus
   went_back?: string | null
 }
