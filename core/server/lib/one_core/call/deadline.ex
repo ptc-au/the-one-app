@@ -2,7 +2,7 @@ defmodule OneCore.Call.Deadline do
   @moduledoc pure: true
   @moduledoc """
   How long a server passed a call has to answer it, as a gRPC call has a deadline, and what its answer tells the
-  circuit breaker (`OneCore.Asks`): plain functions, checked in every order of what the servers do
+  circuit breaker (`OneCore.Asks`): plain functions, checked in every interleaving of what the servers do
   (`core/server/checks/passed.exs`).
 
   A server's endpoint says it's still running a call every second for as long as it hasn't answered, whether or not

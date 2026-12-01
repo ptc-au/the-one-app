@@ -2,7 +2,7 @@ defmodule OneCore.Placement do
   @moduledoc pure: true
   @moduledoc """
   Where something goes, as a scheduler's placement decides: a call (`OneCore.Apps.takers/3`) and a database's lease
-  (`Database.Lease`), by the one function `place/3`, checked in every order (`core/server/checks/placement.exs`,
+  (`Database.Lease`), by the one function `place/3`, checked in every interleaving (`core/server/checks/placement.exs`,
   `apps/database/server/checks/lease.exs`).
 
   There's no ranking. A server that's offline, overloaded (as the relay judges it, `core/edge/relay/detector.ts`),
