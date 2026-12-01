@@ -422,14 +422,13 @@ defmodule OneCore.Apps do
   @doc """
   How the server whose key is `key` ranks to run a call that keeps `whose` data, or to hold their database's lease,
   the lower the sooner: one whose machine doesn't sleep before one that does, a laptop that may be shut at any time
-  (`OneCore.Servers.sleeps?/1`); then one that doesn't say it's overloaded before one that does
-  (`OneCore.Servers.overloaded?/1`), a busy machine given no new work while another isn't; then whose data it is's
-  own server, then a group's they're in, then the network's.
+  (`OneCore.Servers.sleeps?/1`); then whose data it is's own server, then a group's they're in, then the network's.
+  One the relay judges overloaded isn't ready (`OneCore.Servers.presence/1`), so it takes nothing new.
   """
   def rank(key, whose) do
     sleeps = if key == Server.key(), do: OneCore.Builds.sleeps?(), else: Servers.sleeps?(key)
     scope = Enum.find_index([Servers.own(whose), grouped(whose)], &(key in &1)) || 2
-    {sleeps, Servers.overloaded?(key), scope}
+    {sleeps, scope}
   end
 
   @doc "Whether this server takes such a call (`takers/3`)."

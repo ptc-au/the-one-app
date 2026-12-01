@@ -122,9 +122,7 @@ defmodule OneCore.Release do
     "next_program" => nil,
     "went_back" => nil,
     "deploys_edge" => false,
-    "edge_went_back" => nil,
-    # Said by this server itself, not the program keeping it running (`OneCore.Load`).
-    "server_overloaded" => false
+    "edge_went_back" => nil
   }
 
   # What a line the program keeping it running said is, a `Told`.
@@ -135,7 +133,7 @@ defmodule OneCore.Release do
   @doc """
   What this server is, as the program keeping it running last said: `server_membership`, `server_daemon_status`,
   `server_update_status`, with its `server_update_stage` while it's verifying, and `went_back`, why the last update
-  didn't take, until one does; and as it says itself, whether it's `server_overloaded` (`OneCore.Load`).
+  didn't take, until one does.
   """
   def status do
     # As it was started, until the program says more.

@@ -134,7 +134,8 @@ defmodule OneCore.Servers do
   Whether the server whose key is `key` is ready, as the relay at the network's address says of every server and
   device: a map of whether it's `connected` there now, and if not when it was `last_seen`, in milliseconds since
   1970, and of a server its `server_membership` and `server_daemon_status`, as it says them (`report/0`), and from
-  those `server_ready` and, where it isn't, `server_ready_reason`: `joining`, `starting`, `draining` or `stopped`.
+  those `server_ready` and, where it isn't, `server_ready_reason`: `joining`, `starting`, `draining`, `stopped`, or
+  `overloaded`, as the relay judges by how long it takes to answer its heartbeat (`core/edge/relay/detector.ts`).
   `nil` where that isn't known: a network with no address, a relay that says none, or a key never seen. The relay
   tells servers when one comes or goes (`presence_again/2`), so one that isn't ready is asked nothing, and one that's
   starting or stopping is waited for only where it's the one to ask (`back/1`).
@@ -167,12 +168,6 @@ defmodule OneCore.Servers do
 
   @doc "Whether the server whose key is `key` is ready (`presence/1`): `nil` where that isn't known."
   def ready?(key), do: presence(key)["server_ready"]
-
-  @doc """
-  Whether the server whose key is `key` says its machine is overloaded (`OneCore.Load`): this one as it knows, another
-  as the relay last said, which is a hint and may be stale.
-  """
-  def overloaded?(key), do: if(key == Server.key(), do: OneCore.Load.overloaded?(), else: presence(key)["server_overloaded"] == true)
 
   @doc """
   Whether this server is behind: another of the network's servers that's ready runs a newer build, as each says

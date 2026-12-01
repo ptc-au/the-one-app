@@ -65,8 +65,8 @@ defmodule Database.Lease do
   Only a server that's up takes the lease (`OneCore.Server.up?/0`): a build being tried that can't be reached by its
   key, or a server that's stopping, would have everyone pass their calls to it and wait. It still holds the lease
   the log gave it before it started, which everyone passes their calls to already. Nor does one whose machine sleeps,
-  as a laptop does, while one that doesn't is ready to, or is restarting, nor one that's overloaded while one that
-  isn't is ready to (`OneCore.Load`), nor the network's server while its person's own is, each ranked as calls are
+  as a laptop does, while one that doesn't is ready to, or is restarting, nor the network's server while its person's
+  own is, each ranked as calls are
   (`Rules.leaves_to/2`, `OneCore.Apps.rank/2`), and one holding it hands it on once one that ranks above it is ready.
 
   A server whose own work on the database fails, as one out of files does, hands its lease on as well, and takes
@@ -348,7 +348,7 @@ defmodule Database.Lease do
     end
   end
 
-  # Its server says it's stopping, or overloaded where another that may hold it isn't (`yields?/1`): the lease is
+  # Its server says it's stopping, or another that may hold it, which ranks above it, is ready (`yields?/1`): the lease is
   # handed on now, once a write being logged is done.
   def handle_event(:info, :status, :writing, _data), do: {:keep_state_and_data, :postpone}
 
@@ -358,9 +358,8 @@ defmodule Database.Lease do
       else: :keep_state_and_data
   end
 
-  # Another server came or went, or said what it is: a lease on a machine that sleeps goes to one that doesn't, and
-  # one on a machine that's overloaded to one that isn't, once one is ready (`yields?/1`), once a write being logged is
-  # done.
+  # Another server came or went, or said what it is: a lease on a machine that sleeps goes to one that doesn't, once
+  # one is ready (`yields?/1`), once a write being logged is done.
   def handle_event(:info, :seen, :writing, _data), do: {:keep_state_and_data, :postpone}
 
   def handle_event(:info, :seen, :holding, data) do
@@ -831,17 +830,17 @@ defmodule Database.Lease do
   defp handed_on?(data, holder), do: leaves_to(data, holder) == :ready
 
   # Which other server `key`, this one or another, leaves the lease to (`Rules.leaves_to/2`), each ranked as calls are
-  # (`OneCore.Apps.rank/2`): one whose machine sleeps (a laptop, a tablet) leaves it to one that doesn't, one that's
-  # overloaded to one that isn't (`OneCore.Load`), and the network's server to its person's own. A laptop asleep
+  # (`OneCore.Apps.rank/2`): one whose machine sleeps (a laptop, a tablet) leaves it to one that doesn't, and the
+  # network's server to its person's own. A laptop asleep
   # holding it had the next call wait for it to be taken over from, 2 to 4 s, and on a slow bucket past the 10 s a hook
-  # has (Permissions on PTC's Surface, 27 Nov). Where every server that may sleeps, or is overloaded, one of them holds
-  # it, as before. One that ranks first of any, its person's own, neither sleeping nor overloaded, leaves it to none,
+  # has (Permissions on PTC's Surface, 27 Nov). Where every server that may sleeps, one of them holds it, as before.
+  # One that ranks first of any, its person's own and not sleeping, leaves it to none,
   # and reads nothing of the others.
   defp leaves_to(data, key \\ nil) do
     key = key || data.server
     whose = OneCore.User.owner(OneCore.Artifact.name(data.artifact))
     me = said(key, whose)
-    if me.rank != {false, false, 0} do
+    if me.rank != {false, 0} do
       others = for other <- OneCore.Apps.servers(whose) -- [key], do: said(other, whose)
       leaves_to = Rules.leaves_to(me, others)
       # Said as what it's given or decides changes, as it's asked on every call a follower passes on.
