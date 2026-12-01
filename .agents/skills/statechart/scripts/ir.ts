@@ -9,14 +9,14 @@ export type Value =
 
 export type Vars = { [name: string]: Value };
 
-export type Rule = { kind: "invariant" | "deadlock" | "property"; name: string };
+export type Property = { kind: "invariant" | "deadlock" | "property"; name: string };
 
-type StateBase = { vars: Vars; start: boolean; breaks: Rule[] };
+type StateBase = { vars: Vars; start: boolean; breaks: Property[] };
 
-export type PastState = StateBase & { ends: Rule[]; past: true; excluded: boolean };
+export type PastState = StateBase & { ends: Property[]; past: true; excluded: boolean };
 
 export type State =
-  | (StateBase & { ends?: Rule[]; past?: undefined; excluded?: undefined })
+  | (StateBase & { ends?: Property[]; past?: undefined; excluded?: undefined })
   | PastState;
 
 export type Step = { from: string; to: string; action: string };
@@ -36,7 +36,7 @@ export type Lasso = {
 
 export type Mark = { values: Value[]; broken: string[] };
 
-export type Past = Map<string, Set<Rule>>;
+export type Past = Map<string, Set<Property>>;
 
 export type TraceState = { action: string; vars: Vars };
 
@@ -48,7 +48,7 @@ export type Trace = {
 export type Find<Id> = (values: Value[]) => Id | undefined;
 
 export type Bug = {
-  rule: Rule;
+  property: Property;
   start: string;
   path: PathStep[];
   loop?: number;
@@ -112,12 +112,12 @@ export const LEVEL = { NONE: 0, ERROR: 1, TLCBUG: 2, WARNING: 3, STATE: 4 } as c
 export type Outcome = "broken" | "holds" | "not checked";
 
 export type Verdict = {
-  rule: Rule;
+  property: Property;
   outcome: Outcome;
   messages: Iterable<Part> | undefined;
 };
 
-export type Property = Verdict & { bug: Lasso | undefined; initialOnly: boolean };
+export type PropertyVerdict = Verdict & { bug: Lasso | undefined; initialOnly: boolean };
 
 export type Stop = { status: number | null; message: string };
 
@@ -125,8 +125,8 @@ export type CheckResult = {
   spec: Spec & { folder: string };
   graph: Graph;
   paths: Bug[] | undefined;
-  rules: Verdict[];
-  properties: Property[];
+  stateProperties: Verdict[];
+  properties: PropertyVerdict[];
   exit: 0 | 1 | 2;
   stop: Stop | undefined;
   drawing: { status: number | null } | undefined;
@@ -197,7 +197,7 @@ export type ChartState = {
   works: boolean;
   lead: boolean;
   repeats: boolean;
-  breaks: { rule: Rule; always: boolean }[];
+  breaks: { property: Property; always: boolean }[];
   group: unknown;
 };
 
@@ -375,10 +375,11 @@ export function holds(condition: Condition, others: string[]) {
   }
 }
 
-export const ruleKey = (rule: Rule) => tupleKey([rule.kind, rule.name]);
+export const propertyKey = (property: Property) => tupleKey([property.kind, property.name]);
 
-export const hasRule = (rules: Rule[], rule: Rule) => {
-  for (const r of rules) if (r.kind === rule.kind && r.name === rule.name) return true;
+export const hasProperty = (properties: Property[], property: Property) => {
+  for (const p of properties)
+    if (p.kind === property.kind && p.name === property.name) return true;
   return false;
 };
 
@@ -488,7 +489,7 @@ export const valuesOf = (vars: Vars, names: string[]) => {
 export const findTrace = <Id>(
   counterexample: TraceState[],
   names: string[],
-  rule: Rule,
+  property: Property,
   find: Find<Id>,
 ) => {
   const trace: (TraceState & { values: Value[]; id: Id | undefined })[] = [];
@@ -497,11 +498,11 @@ export const findTrace = <Id>(
     trace.push({ action, vars, values, id: find(values) });
   }
   const end = trace.length - 1;
-  if (end < 0) throw new Error(`TLC's trace for ${rule.name} has no states.`);
+  if (end < 0) throw new Error(`TLC's trace for ${property.name} has no states.`);
   for (let i = 0; i < end; i++)
     if (trace[i].id === undefined)
       throw new Error(
-        `TLC's trace for ${rule.name} has a state before its last that the dump does not list.`,
+        `TLC's trace for ${property.name} has a state before its last that the dump does not list.`,
       );
   return trace;
 };
@@ -516,17 +517,17 @@ export const findLoop = <Id>({ seq, loop }: Trace, names: string[], find: Find<I
 export const pastState = (
   vars: Vars,
   start: boolean,
-  marked: Iterable<Rule>,
+  marked: Iterable<Property>,
   excluded: boolean,
 ): PastState => {
-  const breaks: Rule[] = [];
-  for (const r of marked) if (!hasRule(breaks, r)) breaks.push(r);
+  const breaks: Property[] = [];
+  for (const p of marked) if (!hasProperty(breaks, p)) breaks.push(p);
   return { vars, start, breaks, ends: [], past: true, excluded };
 };
 
 export const CHECK_DEADLOCK = "CHECK_DEADLOCK";
 
-const deadlockRule = ({ invariants, properties }: Spec): Rule => ({
+const deadlockProperty = ({ invariants, properties }: Spec): Property => ({
   kind: "deadlock",
   name:
     invariants.includes("NoDeadlock") || properties.includes("NoDeadlock")
@@ -539,9 +540,9 @@ export const hasSection = ({ written }: Spec, ...keys: string[]) => {
   return false;
 };
 
-export const stateRules = (spec: Spec) => {
-  const rules: Rule[] = [];
-  for (const name of spec.invariants) rules.push({ kind: "invariant", name });
-  if (spec.deadlock) rules.push(deadlockRule(spec));
-  return rules;
+export const stateProperties = (spec: Spec) => {
+  const properties: Property[] = [];
+  for (const name of spec.invariants) properties.push({ kind: "invariant", name });
+  if (spec.deadlock) properties.push(deadlockProperty(spec));
+  return properties;
 };

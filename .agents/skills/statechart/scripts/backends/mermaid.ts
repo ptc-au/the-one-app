@@ -148,7 +148,7 @@ export function mermaidLines(chart: Chart) {
   let next = 0;
   const marks: string[] = [];
   const used = new Set<string>();
-  const rules = { breaks: new Set<string>(), mayBreak: new Set<string>() };
+  const properties = { breaks: new Set<string>(), mayBreak: new Set<string>() };
   const region = (r: Region) => {
     const out: string[] = [];
     const topIds = new Map<string, string>();
@@ -193,7 +193,7 @@ export function mermaidLines(chart: Chart) {
           let mark: "breaks" | "mayBreak" | undefined =
             leaf.breaks.length && !leaf.works ? "mayBreak" : undefined;
           if (mark) for (const b of leaf.breaks) if (b.always) mark = "breaks";
-          if (mark) for (const b of leaf.breaks) rules[mark].add(b.rule.name);
+          if (mark) for (const b of leaf.breaks) properties[mark].add(b.property.name);
           const trail = [leaf.lead && "bugPath", leaf.repeats && "repeats"];
           const color = leaf.group === undefined ? undefined : chart.colors[String(leaf.group)];
           for (const cls of [color, mark, ...trail])
@@ -222,8 +222,8 @@ export function mermaidLines(chart: Chart) {
   const legend: string[][] = [];
   for (const entry of [
     ...Object.entries(chart.colors),
-    [`Breaks ${or(rules.breaks)}`, "breaks"],
-    [`Breaks ${or(rules.mayBreak)} in some cases`, "mayBreak"],
+    [`Breaks ${or(properties.breaks)}`, "breaks"],
+    [`Breaks ${or(properties.mayBreak)} in some cases`, "mayBreak"],
     [`Path to the ${or(chart.paths)} bug`, "bugPath"],
     [`Repeats forever, so ${or(chart.loops)} breaks`, "repeats"],
   ])

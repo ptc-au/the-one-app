@@ -1,8 +1,8 @@
 // @pure
 //! Which microphone and which speakers a page's voice uses, as a plain step function: what its page picked, what the
 //! system says it has and whether a call is on go in; what to open, close and tell its page come out. The voice's
-//! thread (`super`) does what it says, and `checks/voice_devices.rs` runs it against Windows in every order Windows'
-//! promises allow (`checks/promises.rs`).
+//! thread (`super`) does what it says, and `checks/voice_devices.rs` runs it against Windows in every interleaving
+//! Windows' assumptions allow (`checks/assumptions.rs`).
 //!
 //! The list is each device once, by the name its system gives it, as Zoom's is. A page that wants what the system
 //! gives picks nothing (""): on Windows a call then uses the Communications device, the role Microsoft's docs give

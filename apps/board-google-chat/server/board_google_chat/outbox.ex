@@ -6,9 +6,9 @@ defmodule BoardGoogleChat.Outbox do
   A row stays in the outbox until Chat holds what Board says: its text (`text`, of which Chat holds the first part as
   `sent`), or nothing once Board deleted it (`deleted`). A send of one part says the same request ID every time it's
   tried (`request_id/2`), so Google makes it once however often it's sent (`chat-create-request-id`,
-  `checks/promises.exs`). A row a send was ever tried for (`tried`) may be in Chat though its answer never came.
+  `checks/assumptions.exs`). A row a send was ever tried for (`tried`) may be in Chat though its answer never came.
 
-  Checked in every order, with a server stopping and an answer lost: `apps/board-google-chat/server/checks/outbox.exs`.
+  Checked in every interleaving, with a server stopping and an answer lost: `apps/board-google-chat/server/checks/outbox.exs`.
   """
 
   # Google Chat's limit on a message's text, in characters.

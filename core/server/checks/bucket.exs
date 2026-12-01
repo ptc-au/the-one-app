@@ -1,6 +1,7 @@
-# The bucket's conditional writes, checked in every order its calls could take, with the internet losing a write on
+# The bucket's conditional writes, checked in every interleaving its calls could take, with the internet losing a write on
 # its way or its answer after it landed: `elixir core/server/checks/bucket.exs`. It runs One Core's own `Bucket` over
-# the explorer's bucket (`core/server/checks/explore/bucket.ex`), which keeps the promises in `promises.exs` and no more.
+# the model checker's bucket (`core/server/checks/explore/bucket.ex`), which keeps the assumptions in `assumptions.exs`
+# and no more.
 root = Path.expand("../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}])
 

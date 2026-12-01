@@ -1,7 +1,7 @@
-// Which server a call goes to first, in every order: `bun tooling/explore/states.ts core/edge/checks/route.ts`.
+// Which server a call goes to first, in every interleaving: `bun tooling/explore/states.ts core/edge/checks/route.ts`.
 //
 // It runs the real decisions (`relay/route.ts`) for one person's calls of one app, which four servers may run, while the
-// world turns any of them off or overloaded (not ready, as the relay judges it: `detector.ts`), puts one to sleep
+// environment turns any of them off or overloaded (not ready, as the relay judges it: `detector.ts`), puts one to sleep
 // (still ready, its connection not yet ended, never answering a ping), slows one down (answering a ping only after
 // `HEAD`) or brings it back, between any two calls. A call is passed as `forward` in `relay/relay.ts` passes it, and
 // runs where its database's lease is (`OneCore.Placement`): on the holder while it's up, and otherwise on the
@@ -24,7 +24,7 @@ type World = {
   holder: string;
   /** What the relay keeps for the route. */
   ran?: Kept;
-  /** The world's changes left, and the calls left. */
+  /** The environment's changes left, and the calls left. */
   changes: number;
   calls: number;
   /** What the last call did, since nothing changed: the server it waited `HEAD` for, and where it ran. */

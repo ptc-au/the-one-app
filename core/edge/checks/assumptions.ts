@@ -1,7 +1,7 @@
-// What the edge relies on from outside its own code, each with the doc that promises it; anything not here is
-// the world's free move, and the code has to be right without it.
+// What the edge relies on from outside its own code, each with the doc that states it. Anything not here is the
+// environment's nondeterministic choice, and the code has to be right without it.
 
-export const promises = [
+export const assumptions = [
   {
     id: "r2-cors",
     says: "A bucket's CORS rules decide which origins may fetch and send its objects from a browser: a response to a request from an origin a rule allows carries Access-Control-Allow-Origin, and one from any other doesn't.",

@@ -53,7 +53,7 @@ objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "
 jni = "0.21"
 ndk-context = "0.1"
 
-# The device's poll checked in every order a network that loses, copies and reorders could give it (`checks/poll.rs`):
+# The device's poll checked in every interleaving a network that loses, copies and reorders could give it (`checks/poll.rs`):
 # `cargo test -p client --test poll`.
 [dev-dependencies]
 stateright = "0.31"

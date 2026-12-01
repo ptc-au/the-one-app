@@ -4,10 +4,10 @@
 // after.
 //
 // The page is the one the app ships (tauri.conf.json's `frontendDist`), its modules and machines as they are, in
-// headless Chromium, as an Android phone's web view draws it. Only its host is a stand-in (`window.__TAURI__`): each
+// headless Chromium, as an Android phone's web view draws it. Only its host is a fake (`window.__TAURI__`): each
 // scene says what the client answers (`start`, `apps`, `open_launcher`, …) and what it tells the page after (`state`,
 // `launcher`), and what's pressed, as a person would, and it's drawn once it has come to rest. An app's page in a frame
-// is a stand-in too, which says it has drawn, as the UI library's `render` does. Each is drawn light and dark, at a
+// is a fake too, which says it has drawn, as the UI library's `render` does. Each is drawn light and dark, at a
 // phone's size or a computer's as it says, and a page that logs an error fails it, as does one that isn't at rest.
 import { chromium } from "playwright-core"
 import { PNG } from "pngjs"
@@ -77,7 +77,7 @@ const scenes = {
   "Signing in, in an app's own window": { start: { state: { seq: 0, session: { state: "signIn" }, connection: "online", link: "about:blank" }, windows: true, window: { entrypoint: "notes/client/index.html", name: "Notes" } }, size: COMPUTER },
 }
 
-/// The stand-in host, in the page before its modules run: `start` and the rest answered as `window.scene` says, and
+/// The fake host, in the page before its modules run: `start` and the rest answered as `window.scene` says, and
 /// what it tells the page handed to the listeners the page has by then.
 function host() {
   const scene = window.scene

@@ -1,5 +1,5 @@
 # A transfer cut short, finished by asking again: `elixir apps/permissions/server/checks/transfer.exs`. It runs the
-# real `Permissions` over the explorer's bucket and database (`tooling/explore`), with the server stopping
+# real `Permissions` over the model checker's bucket and database (`tooling/explore`), with the server stopping
 # at any step of the move, then asks again with nothing stopping, and checks the artifact ends up moved whole.
 root = Path.expand("../../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}])

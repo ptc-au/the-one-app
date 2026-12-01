@@ -1,15 +1,15 @@
-//! When the app asks again for what servers said changed (`one::settle`), checked with Stateright in every order of
-//! messages and times the outside world could give it (`promises.rs`): servers say anything changed whenever they
-//! like, and the loop is woken at or after the time it asked for, however late, with what was said in between handed
-//! to it first. What the loop does with each is its real code (`Settle`).
+//! When the app asks again for what servers said changed (`one::settle`), checked with Stateright in every interleaving
+//! of messages and times the environment could give it (`assumptions.rs`): servers say anything changed whenever they
+//! like, and the loop is woken at or after the time it asked for, however late, with what was said in between handed to
+//! it first. What the loop does with each is its real code (`Settle`).
 //!
 //! `Old` is the loop as it was before 30 Nov (it asks about everything it heard each time round), which breaks the bound on
 //! how often it asks.
 //!
 //! `cargo test -p app --test settle -- --nocapture`.
 
-#[path = "promises.rs"]
-mod promises;
+#[path = "assumptions.rs"]
+mod assumptions;
 
 #[path = "../src/settle.rs"]
 mod settle;
@@ -134,7 +134,7 @@ impl Model for Loop {
 /// The loop as it is: it asks once at the start of a burst and once at its end, never while it's busy.
 #[test]
 fn settled() {
-    assert!(!promises::PROMISES.is_empty());
+    assert!(!assumptions::ASSUMPTIONS.is_empty());
     let checked = Loop { old: false }.checker().spawn_bfs().join();
     println!("{} states", checked.unique_state_count());
     checked.assert_properties();

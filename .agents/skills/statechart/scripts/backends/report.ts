@@ -6,9 +6,9 @@ import {
   hasSection,
   list,
   must,
-  type Property,
+  type PropertyVerdict,
+  propertyKey,
   RERUN_STATES,
-  ruleKey,
   type Spec,
   type Stop,
   type Story,
@@ -43,7 +43,7 @@ export function report(
     spec,
     graph,
     paths,
-    rules,
+    stateProperties,
     properties,
     stop,
     drawing,
@@ -52,8 +52,8 @@ export function report(
     spec: Spec;
     graph: Graph;
     paths: Bug[] | undefined;
-    rules: Verdict[];
-    properties: Property[];
+    stateProperties: Verdict[];
+    properties: PropertyVerdict[];
     stop: Stop | undefined;
     drawing: { status: number | null } | undefined;
     states: { distinct: number; initial: number; complete: boolean; cut: boolean };
@@ -93,24 +93,24 @@ export function report(
     out.push(
       states.initial
         ? "Every initial state is outside the constraints, so TLC explores none of them."
-        : "TLC found no state that satisfies Init, so no state can break a rule.",
+        : "TLC found no state that satisfies Init, so no state can violate a property.",
     );
   if (past)
     out.push(
-      `${past === 1 ? "1 state outside the constraints ends" : `${past} states outside the constraints each end`} a rule's path${includes(past)}. TLC checks the rules in a state outside the constraints, but it does not explore past it.`,
+      `${past === 1 ? "1 state outside the constraints ends" : `${past} states outside the constraints each end`} a property's path${includes(past)}. TLC checks the properties in a state outside the constraints, but it does not explore past it.`,
     );
   if (excluded)
     out.push(
-      `${excluded === 1 ? "1 step that the constraints exclude ends" : `${excluded} steps that the constraints exclude each end`} a rule's path${includes(excluded)}. TLC checks the rules after such a step, but it does not take the step.`,
+      `${excluded === 1 ? "1 step that the constraints exclude ends" : `${excluded} steps that the constraints exclude each end`} a property's path${includes(excluded)}. TLC checks the properties after such a step, but it does not take the step.`,
     );
   if (chart?.inside)
     out.push(`The chart does not draw ${chart.inside} steps that stay in one chart state.`);
   if (chart?.quiet)
     out.push(`The view hides ${chart.quiet} steps, so the chart does not draw them.`);
-  for (const { rule, outcome } of rules)
+  for (const { property, outcome } of stateProperties)
     if (
       !paths &&
-      rule.kind === "deadlock" &&
+      property.kind === "deadlock" &&
       outcome === "broken" &&
       (drawing || hasSection(spec, "CONSTRAINT", "ACTION_CONSTRAINT"))
     )
@@ -129,10 +129,10 @@ export function report(
     );
   for (const bug of found) {
     const steps = `${bug.path.length} step${bug.path.length === 1 ? "" : "s"}`;
-    out.push("", `## ${bug.rule.name} breaks`);
+    out.push("", `## ${bug.property.name} is violated`);
     out.push(
-      bug.rule.kind === "property"
-        ? `TLC's counterexample is in tlc-${bug.rule.name}.out. It has ${steps}:`
+      bug.property.kind === "property"
+        ? `TLC's counterexample is in tlc-${bug.property.name}.out. It has ${steps}:`
         : `The shortest path has ${steps}:`,
     );
     const path = stepsOf(must(stories, bug));
@@ -140,30 +140,30 @@ export function report(
     if (bug.loop !== undefined) out.push(forever(path.slice(bug.loop), bug.stutters));
   }
   const drawn = new Set<string>();
-  for (const b of found) drawn.add(ruleKey(b.rule));
+  for (const b of found) drawn.add(propertyKey(b.property));
   const holds: string[] = [];
   const unchecked: string[] = [];
-  for (const { rule, outcome, messages } of [...rules, ...properties]) {
-    if (outcome === "holds") holds.push(rule.name);
-    else if (outcome === "not checked") unchecked.push(rule.name);
-    else if (messages && !drawn.has(ruleKey(rule)))
+  for (const { property, outcome, messages } of [...stateProperties, ...properties]) {
+    if (outcome === "holds") holds.push(property.name);
+    else if (outcome === "not checked") unchecked.push(property.name);
+    else if (messages && !drawn.has(propertyKey(property)))
       out.push(
         "",
-        `## ${rule.name} breaks`,
-        `TLC found a counterexample. It is in tlc-${rule.name}.out.`,
+        `## ${property.name} is violated`,
+        `TLC found a counterexample. It is in tlc-${property.name}.out.`,
       );
   }
-  if (holds.length) out.push("", "## Rules that hold", holds.join(", "));
-  if (unchecked.length) out.push("", "## Rules not checked", unchecked.join(", "));
+  if (holds.length) out.push("", "## Properties that hold", holds.join(", "));
+  if (unchecked.length) out.push("", "## Properties not checked", unchecked.join(", "));
   if (unchecked.length && states.cut)
     out.push(
-      `After the first break, each TLC run stops at ${RERUN_STATES.toLocaleString("en-US")} distinct states. A run reached that bound before it checked ${unchecked.length === 1 ? "this rule" : "these rules"} in every state.`,
+      `After the first violation, each TLC run stops at ${RERUN_STATES.toLocaleString("en-US")} distinct states. A run reached that bound before it checked ${unchecked.length === 1 ? "this property" : "these properties"} in every state.`,
     );
   if (stop)
     out.push(
       ...(unchecked.length
         ? [
-            `TLC stopped with exit ${stop.status} before it checked ${unchecked.length === 1 ? "this rule" : "these rules"}:`,
+            `TLC stopped with exit ${stop.status} before it checked ${unchecked.length === 1 ? "this property" : "these properties"}:`,
           ]
         : ["", "## TLC stopped", `TLC stopped with exit ${stop.status}:`]),
       fenced(stop.message),
@@ -171,7 +171,7 @@ export function report(
   for (const p of properties)
     if (p.outcome === "holds" && p.initialOnly)
       out.push(
-        `TLC checked ${p.rule.name} only in the initial states, because it has no [], <>, or ~>. List it as an INVARIANT to check every state.`,
+        `TLC checked ${p.property.name} only in the initial states, because it has no [], <>, or ~>. List it as an INVARIANT to check every state.`,
       );
   return out.join("\n");
 }

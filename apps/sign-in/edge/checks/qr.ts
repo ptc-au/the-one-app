@@ -1,6 +1,6 @@
-// Signing in, by a code, an invitation, a phone code or a passkey, checked in every order its D1 statements could run: `bun tooling/explore/explore.ts
+// Signing in, by a code, an invitation, a phone code or a passkey, checked in every interleaving its D1 statements could run: `bun tooling/explore/explore.ts
 // apps/sign-in/edge/checks/qr.ts`. Each scenario runs `auth.ts` as it is, on a D1 database made by `migrations/`,
-// with what the Worker's bindings do stood in for. What the world may and may not do is `promises.ts`.
+// with fakes for what the Worker's bindings do. What the environment may and may not do is `assumptions.ts`.
 import { betterAuth } from "better-auth";
 import { serializeSignedCookie } from "better-call";
 import { join } from "node:path";
@@ -148,7 +148,7 @@ const unsure = (r: Run, who: string) =>
 
 export const scenarios: Scenario<World>[] = [
   {
-    // What `promises.ts` pins of Better Auth (S4): its conditional change is one D1 statement, which changes a row only
+    // What `assumptions.ts` pins of Better Auth (S4): its conditional change is one D1 statement, which changes a row only
     // where the conditions still hold; using up a row is one statement, which gives it to one caller; and a delete says
     // how many rows it deleted, as D1 does. Its lock around using up a code is per isolate, so nothing else keeps two
     // Workers from using up one code twice.
@@ -334,7 +334,7 @@ export const scenarios: Scenario<World>[] = [
   },
   {
     // Alice lets in her new laptop by its code just as the code's time runs out, and the request that approves it stalls
-    // there: nothing promises it doesn't. The edge forgets codes that ended (`expire`), and the laptop asks again.
+    // there: no assumption says it doesn't. The edge forgets codes that ended (`expire`), and the laptop asks again.
     name: "an app approved as its code ends",
     world: network(["deviceCode", "device"], (w) => browserCode(w, { clientId: "laptop-key", scope: null, name: "Alice's laptop" })),
     requests: {

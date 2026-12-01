@@ -1,9 +1,10 @@
-# Which backup is the one under way at a destination, in every order: `elixir apps/backups/server/checks/claim.exs`.
+# Which backup is the one under way at a destination, in every interleaving:
+# `elixir apps/backups/server/checks/claim.exs`.
 #
 # A backup under way on one server says so (`Backups.Run.beaten/3`) as another server, whose clock runs at any rate,
 # tries twice to claim the destination (`claim/5`), the second time a minute on by its own clock: the minute stands
 # for any time, since no doc bounds how one server's clock runs from another's. It runs the real `Backups.Run` over
-# the explorer's SQLite stand-in for its database (`tooling/explore`). After each order, the second took
+# the model checker's SQLite fake for its database (`tooling/explore`). After each interleaving, the second took
 # over only from a backup that said nothing between its two looks, and a backup taken over says it's under way no more.
 root = Path.expand("../../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}])

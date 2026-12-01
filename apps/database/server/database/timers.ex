@@ -13,9 +13,9 @@ defmodule Database.Timers do
   - Alarms are removed only once they're due, by `reconcile/2`, as a schedule's call does: it lists them, reads when
     the first timer is, writes an alarm for that where none is, and removes those before it. Its transaction counts
     in `epoch` that it's removing them, so a transaction whose alarm was written before it is run again, writing
-    another (`R2's DeleteObject takes no condition`, `core/server/checks/promises.exs`).
+    another (`R2's DeleteObject takes no condition`, `core/server/checks/assumptions.exs`).
 
-  Checked in every order with a server stopping and the bucket losing a call: `apps/database/server/checks/timers.exs`.
+  Checked in every interleaving with a server stopping and the bucket losing a call: `apps/database/server/checks/timers.exs`.
   """
 
   @doc false

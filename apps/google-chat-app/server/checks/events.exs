@@ -1,11 +1,12 @@
-# A message posted in a watched space, as Pub/Sub pushes it, in every order: `elixir apps/google-chat-app/server/checks/events.exs`.
+# A message posted in a watched space, as Pub/Sub pushes it, in every interleaving:
+# `elixir apps/google-chat-app/server/checks/events.exs`.
 #
-# Pub/Sub pushes one event twice, as it may (`pubsub-at-least-once`, `apps/board-google-chat/server/checks/promises.exs`),
-# to two servers at once, which run the real `GoogleChatApp.webhook/2` and `OneCore.Events` over the explorer's SQLite
-# stand-in for the app's database, with its own timers, and a server may stop at any step. A push answered 200 is
-# never sent again; any other is (`pubsub-push-ack`). After each order, it was kept as one event at most, and the app
-# hooking into it (Board Google Chat Sync) was told it, or will be (the timer set), or its push wasn't answered 200, so
-# Pub/Sub sends it again.
+# Pub/Sub pushes one event twice, as it may (`pubsub-at-least-once`, `apps/board-google-chat/server/checks/assumptions.exs`),
+# to two servers at once, which run the real `GoogleChatApp.webhook/2` and `OneCore.Events` over the model checker's
+# SQLite fake for the app's database, with its own timers, and a server may stop at any step. A push answered 200 is
+# never sent again; any other is (`pubsub-push-ack`). After each interleaving, it was kept as one event at most, and
+# the app hooking into it (Board Google Chat Sync) was told it, or will be (the timer set), or its push wasn't
+# answered 200, so Pub/Sub sends it again.
 root = Path.expand("../../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}])
 
@@ -42,7 +43,8 @@ defmodule Database do
 end
 
 # What tells an app's events once its call answered is a process of its own (`OneCore.Events.Sender`), which
-# `core/server/checks/events.exs` checks; here it's the request itself, as the explorer's orders are the requests'.
+# `core/server/checks/events.exs` checks; here it's the request itself, as the model checker's interleavings are the
+# requests'.
 defmodule OneCore.Events.Sender do
   def wake(call), do: OneCore.Events.redeliver(call)
 end

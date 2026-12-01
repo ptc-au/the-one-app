@@ -1,8 +1,8 @@
 # Watching a space, in every interleaving: `elixir apps/google-chat-app/server/checks/watch.exs`.
 #
 # People watch and stop watching a space from two servers at once, beside the clock's `renew_subscriptions`, with the
-# real `GoogleChatApp` over the explorer's SQLite fake of its database, and a fake of Google Workspace Events,
-# Google Chat and Pub/Sub that keeps to `apps/board-google-chat/server/checks/promises.exs` and nothing more: a
+# real `GoogleChatApp` over the model checker's SQLite fake of its database, and a fake of Google Workspace Events,
+# Google Chat and Pub/Sub that keeps to `apps/board-google-chat/server/checks/assumptions.exs` and nothing more: a
 # subscription is made, renewed and deleted by one call each, which the network may lose, hold up or send twice; nothing
 # stops two subscriptions of one space; one lapses at its expire time and is gone; an event in a lapse is never sent; and
 # a list says what Google holds as it answers. A server may stop at any step.
@@ -49,7 +49,7 @@ defmodule Vault do
   end
 end
 
-# Google as `checks/promises.exs` has it. Each Workspace Events and Chat call is one ask the network may lose, hold up
+# Google as `checks/assumptions.exs` has it. Each Workspace Events and Chat call is one ask the network may lose, hold up
 # or send twice; a token is no step, as it changes nothing at Google.
 defmodule Google do
   @topic "projects/p/topics/t"
@@ -307,7 +307,7 @@ always = fn run ->
   end
 end
 
-# Each has a preemption bound of one (`switches`, CHESS's iterative context bounding, `Explore`), the smallest that
+# Each has a preemption bound of one (`preemptions`, CHESS's iterative context bounding, `Explore`), the smallest that
 # still finds each bug the check is for: every interleaving within it is run.
 Explore.main([
   %{
@@ -316,7 +316,7 @@ Explore.main([
     requests: %{alice: watch.("users/alice"), bob: watch.("users/bob")},
     crashes: 1,
     loses: 1,
-    switches: 1,
+    preemptions: 1,
     always: always
   },
   %{
@@ -325,7 +325,7 @@ Explore.main([
     requests: %{alice: unwatch.("users/alice"), bob: watch.("users/bob")},
     crashes: 1,
     loses: 1,
-    switches: 1,
+    preemptions: 1,
     always: always
   },
   %{
@@ -334,7 +334,7 @@ Explore.main([
     requests: %{stop: unwatch.("users/alice"), watch: watch.("users/alice")},
     crashes: 1,
     loses: 1,
-    switches: 1,
+    preemptions: 1,
     always: always
   },
   %{
@@ -343,7 +343,7 @@ Explore.main([
     requests: %{alice: unwatch.("users/alice"), clock: clock},
     crashes: 1,
     loses: 1,
-    switches: 1,
+    preemptions: 1,
     always: always
   },
   %{
@@ -352,7 +352,7 @@ Explore.main([
     requests: %{clock: clock, post: post},
     crashes: 1,
     loses: 1,
-    switches: 1,
+    preemptions: 1,
     always: always
   }
 ])

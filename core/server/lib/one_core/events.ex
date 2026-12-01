@@ -20,7 +20,7 @@ defmodule OneCore.Events do
   transactional outbox, as a webhook's delivery is below), and it goes once that app's hook answered: so a server that
   stops, or a hook that raises, loses none. It's told once that transaction is done, by the app's own sender
   (`OneCore.Events.Sender`) and not by the call that emitted it, so a hook that's slow or never answers holds up no
-  call. It's told at least once, so now and then twice, and in no promised order
+  call. It's told at least once, so now and then twice, and in no guaranteed order
   between servers: an app that hooks into one takes it once by what it's about (a message's id and revision, say). One
   whose hook raised is told again 1, 5 and 30 minutes on, and every 30 minutes after that while the event is kept, each
   time an error in Telemetry; one no longer installed, or no longer hooking into it, is let go.

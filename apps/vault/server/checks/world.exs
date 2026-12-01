@@ -1,13 +1,13 @@
-# What the Vault's checks share: the Vault's own code, run for real, over stand-ins for what it asks of One Core
-# (`Call`, the apps it calls, the encryption of its database), the explorer's bucket and SQLite database, and a fake
-# outside service whose token address answers as `promises.exs` says it may.
+# What the Vault's checks share: the Vault's own code, run for real, over fakes for what it asks of One Core
+# (`Call`, the apps it calls, the encryption of its database), the model checker's bucket and SQLite database, and a
+# fake outside service whose token address answers as `assumptions.exs` says it may.
 #
 #     Code.require_file("world.exs", __DIR__)
 #
-# A database transaction is as `Database.transaction/4` promises (`database-transaction`, `promises.exs`): its function
+# A database transaction is as `Database.transaction/4` says (`database-transaction`, `assumptions.exs`): its function
 # runs on a copy of the database as it was, and what it wrote is kept only if nobody wrote since, or else it runs again.
 # One that only reads is answered from the copy. That's more than a server holding the lease does (it runs one at a
-# time), and no more than the docs promise: of two servers that think they hold it, one writes.
+# time), and no more than the docs state: of two servers that think they hold it, one writes.
 root = Path.expand("../../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}])
 
@@ -17,7 +17,7 @@ Code.with_diagnostics([log: false], fn ->
       do: Code.require_file(file, root)
 end)
 
-# Where the world has servers (`Servers.start/1`), a call is run as `OneCore.Call` promises: one passed on to another
+# Where the environment has servers (`Servers.start/1`), a call is run as `OneCore.Call` guarantees: one passed on to another
 # server runs there whole, and one passed on already isn't passed on again, but answers that it would (a forwarding
 # loop). Each call is a function of the server it runs on and how it reached it, which `run/2` runs and `forward/2`
 # runs again elsewhere.
@@ -145,7 +145,7 @@ defmodule Encryption do
 end
 
 defmodule Notifications do
-  # Each notification, with who was told what, for a rule to look at.
+  # Each notification, with who was told what, for an invariant to look at.
   def send(_call, body), do: :ets.insert(Explore.Database, {{:notified, body["title"]}, Process.get(:explore) |> elem(1)}) && :ok
 end
 
@@ -187,7 +187,8 @@ defmodule OneCore.Hooks do
   def observe(_name, _about, _principal), do: :ok
 end
 
-# The database as the explorer has it (`Explore.Database`), with each transaction as above, and timers as `Database.Timers`.
+# The database as the model checker has it (`Explore.Database`), with each transaction as above, and timers as
+# `Database.Timers`.
 defmodule Database do
   def transaction(call, schema, fun, options \\ [])
 
@@ -245,9 +246,9 @@ end
 defmodule OneCore.Hooks.Told do
 end
 
-# The outside service's token address (`promises.exs`): a refresh token it gave is good once, and one sent again ends
-# the one that's good now (RFC 9700 4.14.2), and a code is good once (RFC 6749 4.1.2); what it says is the explorer's
-# ask, which the internet may lose.
+# The outside service's token address (`assumptions.exs`): a refresh token it gave is good once, and one sent again ends
+# the one that's good now (RFC 9700 4.14.2), and a code is good once (RFC 6749 4.1.2); what it says is the model
+# checker's ask, which the internet may lose.
 defmodule Req do
   def post(_url, options) do
     form = Map.new(options[:form], fn {key, value} -> {to_string(key), value} end)
@@ -351,7 +352,7 @@ defmodule World do
   def db(call), do: Vault.Store.own(call)
   def rows(sql, values \\ []), do: Explore.Database.query(nil, sql, values)
 
-  @doc "A fresh world: the explorer's bucket and database, and what `setup` makes in them, once."
+  @doc "A fresh environment: the model checker's bucket and database, and what `setup` makes in them, once."
   def start(setup) do
     fn ->
       :fuse.install(:bucket_fuse, {{:standard, 5, 10_000}, {:reset, 60_000}})
@@ -362,7 +363,7 @@ defmodule World do
   end
 
   # An item as `Vault.Store.create/4` makes it, with an id of ours: a random one would be a different step's name in each
-  # VM, where a check's workers must run the same orders.
+  # VM, where a check's workers must run the same interleavings.
   def create(call, id, name, record) do
     db = db(call)
     Vault.Store.transaction(call, db, &Vault.Store.query(&1, "insert into artifacts (id, name) values (?, ?)", [id, name]))

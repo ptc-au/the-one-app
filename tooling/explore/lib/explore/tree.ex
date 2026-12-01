@@ -1,28 +1,31 @@
 defmodule Explore.Tree do
   @moduledoc """
-  The orders a scenario's runs took and those still to run, as dynamic partial-order reduction with source sets keeps
-  them (Abdulla, Aronis, Jonsson and Sagonas, "Source Sets: A Foundation for Optimal Dynamic Partial Order Reduction",
-  JACM 2017, Algorithm 1, which Concuerror runs): a node for each choice a run made, with the moves it could take
-  there, those tried there, the steps whose moves must be tried there (its source set) and the moves asleep there.
+  The interleavings a scenario's runs took and those still to run, as dynamic partial-order reduction with source sets
+  keeps them (Abdulla, Aronis, Jonsson and Sagonas, "Source Sets: A Foundation for Optimal Dynamic Partial Order
+  Reduction", JACM 2017, Algorithm 1, which Concuerror runs): a node for each choice a run made, with the moves it
+  could take there, those tried there, the steps whose moves must be tried there (its source set) and the moves asleep
+  there.
 
   A run goes on with the first move that isn't asleep, and says its races (`Explore`): two steps that touch, where the
-  second could have gone first. For each, one of the steps that could begin an order with the second first joins the
-  source set at the first's choice, unless one is there already; so of each set of orders that differ only in steps
-  that don't touch, one is run, rather than every order of 15 reads at once. A step's moves (it goes, or the world
-  cuts it short, loses it, holds it up or sends it twice) are tried together. Each move tried at a choice sleeps in
-  the choices after it until a move that touches it goes, as its own tries cover the orders it would begin (Godefroid's
-  sleep sets); a step some of whose moves sleep and some don't has those that don't tried where it is.
+  second could have gone first. For each, one of the steps that could begin an interleaving with the second, first,
+  joins the source set at the first's choice, unless one is there already; so of each set of interleavings that differ
+  only in steps that don't touch, one is run, rather than every interleaving of 15 reads at once. A step's moves (it
+  goes, or the environment cuts it short, loses it, holds it up or sends it twice) are tried together. Each move tried
+  at a choice sleeps in the choices after it until a move that touches it goes, as its own tries cover the interleavings
+  it would begin (Godefroid's sleep sets); a step some of whose moves sleep and some don't has those that don't tried
+  where it is.
 
   Runs may be made at once, in any order (`Explore.Workers`): the deepest choice with a move to try goes first, as
   depth first does, and a move tried at a choice sleeps in those handed out after it.
 
-  A scenario that bounds its switches (`switches`) has no move sleep, since two orders that end the same may switch a
-  different number of times, and each race asks for its step where the bound may let it go too (`Explore`).
+  A scenario that bounds its preemptions (`preemptions`) has no move sleep, since two interleavings that end the same
+  may preempt a different number of times, and each race asks for its step where the bound may let it go too
+  (`Explore`).
   """
 
   defstruct bounded: false, started: false, nodes: %{}, open: :gb_sets.empty(), made: 0
 
-  @doc "A tree with nothing run yet; `bounded` where the scenario bounds its switches, so no move sleeps."
+  @doc "A tree with nothing run yet; `bounded` where the scenario bounds its preemptions, so no move sleeps."
   def new(bounded), do: %__MODULE__{bounded: bounded}
 
   @doc """

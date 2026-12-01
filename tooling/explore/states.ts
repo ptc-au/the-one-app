@@ -1,11 +1,11 @@
 // Runs a pure machine (state and what happened in, new state out) through every state it can reach, and checks what
-// must hold of each step and of each state where nothing more can happen. Where `explore.ts` replays requests from
-// scratch for each order of their steps, this keeps each state it has seen, as TLC and Stateright do: two orders that
-// end in the same state go on as one, so a machine whose steps are messages, many of which commute, stays small. It
-// keeps only a 64-bit hash of each state seen, so a check of millions of states fits in a few hundred MB (a collision,
-// about 1 in 10^5 at 20 million states, would leave one state's moves unexplored). A check gives the machine's first
-// states, what can happen in each (`moves`: its own messages and the world's, each a label and the state after), and
-// the rules.
+// must hold of each step and of each state where nothing more can happen: an explicit-state model checker. Where
+// `explore.ts` replays requests from scratch for each interleaving of their steps, this keeps each state it has seen,
+// as TLC and Stateright do: two interleavings that end in the same state go on as one, so a machine whose steps are
+// messages, many of which commute, stays small. It keeps only a 64-bit hash of each state seen, so a check of millions
+// of states fits in a few hundred MB (a collision, about 1 in 10^5 at 20 million states, would leave one state's moves
+// unexplored). A check gives the machine's first states, what can happen in each (`moves`: its own messages and the
+// environment's, each a label and the state after), and the invariants.
 //
 // It goes depth first on every core, as TLC's and Stateright's workers do: each worker thread goes depth first from
 // the states it was given, all of them sharing one table of the states seen (a lock-free hash set in shared memory),
@@ -15,8 +15,8 @@
 //
 //   bun tooling/explore/states.ts core/edge/checks/update.ts [more checks…]
 //
-// Each checks file exports `machines`. It exits 1 if any rule broke, printing the shortest steps it found that broke
-// it, or if a pure module of the area the checks are in reaches the world (`impure` in `explore.ts`).
+// Each checks file exports `machines`. It exits 1 if any invariant was violated, printing the shortest counterexample
+// it found, or if a pure module of the area the checks are in does I/O (`impure` in `explore.ts`).
 import { join, relative, dirname, resolve } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
@@ -30,15 +30,15 @@ export type Machine<S> = {
   moves: (state: S) => [string, S][];
   /** What of a state decides what can happen next, by which two states are one: all of it, where left out, whatever order its fields were set in. */
   key?: (state: S) => string;
-  /** What must hold of each step: a sentence saying what broke, or null. */
+  /** The invariant, which must hold of each step: a sentence saying how it was violated, or null. */
   always: (before: S, label: string, after: S) => string | null;
-  /** What must hold where nothing more can happen. */
+  /** The invariant that must hold where nothing more can happen. */
   end?: (state: S) => string | null;
   /** The most states to look at before it says it stopped short. */
   most?: number;
   /**
-   * That it must break a rule: a machine that leaves out a promise the code relies on, which shows the rules would
-   * see it broken, or the check couldn't tell.
+   * That it's a mutant, which must violate an invariant (be killed): a machine that leaves out an assumption the code
+   * relies on, or a fix undone, which shows the invariants would see it violated, or the check couldn't tell.
    */
   breaks?: boolean;
 };
@@ -54,7 +54,7 @@ const STOP = 2;
 const IDLE = 3;
 const idle = (worker: number) => 4 + worker;
 
-/** Every state the machine at `index` of `file` reaches: how many, whether it stopped short, and each rule that broke, once, with the shortest steps found that broke it. */
+/** Every state the machine at `index` of `file` reaches: how many, whether it stopped short, and each invariant violated, once, with the shortest counterexample found. */
 export async function search(file: string, index: number, threads = Number(process.env.EXPLORE_THREADS) || availableParallelism()) {
   const { machines } = (await import(Bun.pathToFileURL(file).href)) as { machines: Machine<unknown>[] };
   const most = machines[index].most ?? 20_000_000;
@@ -63,7 +63,7 @@ export async function search(file: string, index: number, threads = Number(proce
   const shared: Shared = { table: new SharedArrayBuffer(slots * 8), counts: new SharedArrayBuffer((4 + threads) * 4) };
   Atomics.store(new Int32Array(shared.counts), BUSY, threads);
   const workers = Array.from({ length: threads }, (_, worker) => new Worker(new URL(import.meta.url), { workerData: { file, index, worker, shared } }));
-  const broken = new Map<string, string[]>();
+  const violated = new Map<string, string[]>();
   let reported = 0;
   await new Promise<void>((done, fail) => {
     for (const worker of workers) {
@@ -71,8 +71,8 @@ export async function search(file: string, index: number, threads = Number(proce
       worker.on("message", (message) => {
         if (message.give) workers[message.to].postMessage({ give: message.give });
         else if (message.idle) for (const each of workers) each.postMessage({ report: true });
-        else if (message.broken) {
-          for (const [rule, trace] of message.broken as [string, string[]][]) if (!broken.has(rule) || broken.get(rule)!.length > trace.length) broken.set(rule, trace);
+        else if (message.violated) {
+          for (const [invariant, trace] of message.violated as [string, string[]][]) if (!violated.has(invariant) || violated.get(invariant)!.length > trace.length) violated.set(invariant, trace);
           if (++reported === threads) done();
         }
       });
@@ -80,7 +80,7 @@ export async function search(file: string, index: number, threads = Number(proce
   });
   await Promise.all(workers.map((worker) => worker.terminate()));
   const counts = new Int32Array(shared.counts);
-  return { states: Math.min(Atomics.load(counts, COUNT), most), short: Atomics.load(counts, STOP) === 1, broken };
+  return { states: Math.min(Atomics.load(counts, COUNT), most), short: Atomics.load(counts, STOP) === 1, violated };
 }
 
 /** A state as its key, all of it, whatever order its fields were set in. */
@@ -103,9 +103,9 @@ async function work<S>(machine: Machine<S>, worker: number, { table: buffer, cou
       if (there === hash) return false;
     }
   };
-  const broken = new Map<string, string[]>();
-  const breaks = (rule: string | null, trace: () => string[]) => {
-    if (rule && (!broken.has(rule) || broken.get(rule)!.length > trace().length)) broken.set(rule, trace());
+  const violated = new Map<string, string[]>();
+  const breaks = (invariant: string | null, trace: () => string[]) => {
+    if (invariant && (!violated.has(invariant) || violated.get(invariant)!.length > trace().length)) violated.set(invariant, trace());
   };
   // The path to where it is: the steps to the first state on it, and each state on it with its moves.
   let start: string[] = [];
@@ -119,7 +119,7 @@ async function work<S>(machine: Machine<S>, worker: number, { table: buffer, cou
   // Idle, it's given moves from another worker's path, or told to report once every worker is idle.
   let wake = () => {};
   parentPort!.on("message", (message) => {
-    if (message.report) parentPort!.postMessage({ broken: [...broken] });
+    if (message.report) parentPort!.postMessage({ violated: [...violated] });
     else if (message.give) {
       ({ start, frame: stack[0] } = message.give);
       wake();
@@ -184,13 +184,13 @@ if (!isMainThread) {
     const { machines } = (await import(Bun.pathToFileURL(file).href)) as { machines: Machine<unknown>[] };
     for (const [index, machine] of machines.entries()) {
       const started = performance.now();
-      const { states, short, broken } = await search(file, index);
+      const { states, short, violated } = await search(file, index);
       const took = Math.round((performance.now() - started) / 1000);
-      const wrong = short || (machine.breaks ? !broken.size : broken.size > 0);
+      const wrong = short || (machine.breaks ? !violated.size : violated.size > 0);
       failed ||= wrong;
-      const what = machine.breaks ? (broken.size ? ", broke as it must" : ", broke nothing, which it must") : broken.size ? `, ${broken.size} rule(s) broken` : "";
+      const what = machine.breaks ? (violated.size ? ", killed, as it must" : ", survived, where it must be killed") : violated.size ? `, ${violated.size} invariant(s) violated` : "";
       console.log(`${wrong ? "BROKEN" : "ok    "} ${machine.name}: ${states} states, ${took} s${short ? ", stopped short" : ""}${what}`);
-      for (const [rule, trace] of broken) console.log(`  ${rule}\n  steps:\n    ${trace.join("\n    ")}\n`);
+      for (const [invariant, trace] of violated) console.log(`  ${invariant}\n  counterexample:\n    ${trace.join("\n    ")}\n`);
     }
   }
   process.exit(failed ? 1 : 0);

@@ -1,7 +1,7 @@
 # A person's key, kept encrypted to each device that holds it, and which servers open what's encrypted for them,
-# checked in every order the bucket could take its calls in, with a server that may stop partway:
+# checked in every interleaving the bucket could take its calls in, with a server that may stop partway:
 # `elixir apps/encryption/server/checks/keys.exs`. It runs Encryption's own code on One Core's own `Artifact` and
-# `Bucket`, over the explorer's bucket (`core/server/checks/explore/bucket.ex`), which keeps the bucket's promises and no more.
+# `Bucket`, over the model checker's bucket (`core/server/checks/explore/bucket.ex`), which keeps what the bucket guarantees and no more.
 root = Path.expand("../../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}])
 Logger.configure(level: :error)
@@ -127,7 +127,7 @@ Explore.main([
     requests: %{laptop: hold.("from the laptop"), tablet: hold.("from the tablet")},
     crashes: 1,
     loses: 1,
-    # Every order, with a stop and a lost call, is more than an hour's.
+    # Every interleaving, with a stop and a lost call, is more than an hour's.
     always: fn run ->
       cond do
         raised.(run) -> raised.(run)

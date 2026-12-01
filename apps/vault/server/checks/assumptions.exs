@@ -1,7 +1,7 @@
 # What the Vault's items, requests, handles, versions and sign-ins rely on from outside their own code, each with the
-# doc that promises it, beside the database's (`apps/database/server/checks/promises.exs`) and the bucket's
-# (`core/server/checks/promises.exs`). Its checks keep to these and nothing more; anything not here is the outside
-# world's free move, and the code has to be right without it.
+# doc that states it, beside the database's (`apps/database/server/checks/assumptions.exs`) and the bucket's
+# (`core/server/checks/assumptions.exs`). Its checks keep to these and nothing more; anything not here is the
+# environment's nondeterministic choice, and the code has to be right without it.
 [
   %{
     id: "oauth-refresh-rotation",
@@ -66,13 +66,13 @@
   %{
     id: "conditional-writes",
     says: "An item's record is changed by a conditional write of the bucket, so of two changes from one version, one is kept and the other made again on it.",
-    doc: "core/server/checks/promises.exs (`conditional-writes`, `r2-conditional-put`)",
+    doc: "core/server/checks/assumptions.exs (`conditional-writes`, `r2-conditional-put`)",
     rules_out: "a change to an item lost under another's; not anything kept in the database beside it"
   },
   %{
     id: "clocks",
     says: "A server's clock may be set or slewed at any time, and two servers' clocks may differ by any amount.",
-    doc: "core/server/checks/promises.exs (`clocks`)",
+    doc: "core/server/checks/assumptions.exs (`clocks`)",
     rules_out: "nothing: a renewal's claim running out, or a request's week, only paces who may go on and when"
   }
 ]

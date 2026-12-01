@@ -7,14 +7,14 @@ import {
   type ChartState,
   type ChartStep,
   type Condition,
-  hasRule,
+  hasProperty,
   holds,
   type Labels,
   loopOf,
   must,
+  type Property,
+  propertyKey,
   type Region,
-  type Rule,
-  ruleKey,
   seqOf,
   tupleKey,
   unkey,
@@ -114,15 +114,15 @@ export function drawRegions(
         throw new Error(
           `The view's state() returned ${s.path.join(" / ")} both as a state and as a parent state${name ? ` in ${name}` : ""}. Give that state a child name of its own.`,
         );
-      const rules = new Map<string, Rule>();
-      for (const i of s.members) for (const rule of tla[i].breaks) rules.set(ruleKey(rule), rule);
+      const properties = new Map<string, Property>();
+      for (const i of s.members) for (const property of tla[i].breaks) properties.set(propertyKey(property), property);
       s.breaks = [];
-      for (const rule of [...rules.values()].sort(
+      for (const property of [...properties.values()].sort(
         (a, b) => byText(a.name, b.name) || byText(a.kind, b.kind),
       )) {
         let always = true;
-        for (const i of s.members) always &&= hasRule(tla[i].breaks, rule);
-        s.breaks.push({ rule, always });
+        for (const i of s.members) always &&= hasProperty(tla[i].breaks, property);
+        s.breaks.push({ property, always });
       }
       const groups = new Set<unknown>();
       for (const i of s.members) groups.add(group(i));
@@ -279,8 +279,8 @@ export function drawRegions(
   const paths: string[] = [];
   const loops: string[] = [];
   for (const b of found) {
-    if (b.loop !== 0) paths.push(b.rule.name);
-    if (b.loop !== undefined) loops.push(b.rule.name);
+    if (b.loop !== 0) paths.push(b.property.name);
+    if (b.loop !== undefined) loops.push(b.property.name);
   }
   return {
     title: view.title,

@@ -1,17 +1,17 @@
-// What signing in relies on from outside its own code, each with the doc that promises it. The explorer's world keeps
-// to these and nothing more (`tooling/explore/d1.ts`, `explore.ts`, the scenarios in `qr.ts`); anything not here is
-// the world's free move, and the code has to be right without it.
+// What signing in relies on from outside its own code, each with the doc that states it. The model checker's
+// environment keeps to these and nothing more (`tooling/explore/d1.ts`, `explore.ts`, the scenarios in `qr.ts`);
+// anything not here is the environment's nondeterministic choice, and the code has to be right without it.
 
-export type Kept = {
+export type Assumption = {
   id: string;
   /** What the doc says, in our words. */
   says: string;
   doc: string;
-  /** What the world may then not do. */
+  /** What the environment may then not do. */
   rulesOut: string;
 };
 
-export const promises: Kept[] = [
+export const assumptions: Assumption[] = [
   {
     id: "sqlite-statement",
     says: "A statement runs in a transaction of its own, committed when it finishes.",
@@ -52,7 +52,7 @@ export const promises: Kept[] = [
     id: "webauthn-prf",
     says: "A passkey's PRF results come only if any: outputs may not be available, as at registration.",
     doc: "https://w3c.github.io/webauthn/#prf-extension",
-    rulesOut: "nothing: it's a promise we don't have, so a passkey without PRF must still sign in",
+    rulesOut: "nothing: it's an assumption we can't make, so a passkey without PRF must still sign in",
   },
   {
     id: "better-auth-conditional",
@@ -65,7 +65,7 @@ export const promises: Kept[] = [
   },
 ];
 
-/** What the world may do that no promise rules out, which every scenario lets it. */
+/** What the environment may do that no assumption rules out, which every scenario lets it. */
 export const freeMoves = [
   // RFC 8628 has a device poll again and again, and says nothing of one poll waiting for the last, or of an answer that never arrives.
   { move: "a poll arriving twice at once, or its answer lost", doc: "https://www.rfc-editor.org/rfc/rfc8628#section-3.5" },

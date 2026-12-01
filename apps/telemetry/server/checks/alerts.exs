@@ -1,10 +1,10 @@
 # What AI used is counted once for each export, however late it's kept: `elixir apps/telemetry/server/checks/alerts.exs`.
 #
-# It runs the real `Telemetry.Alerts` and `Telemetry.Store` over the explorer's bucket and its SQLite stand-in for
+# It runs the real `Telemetry.Alerts` and `Telemetry.Store` over the model checker's bucket and its SQLite fake for
 # Telemetry's database (`tooling/explore`), while a server keeps exports, one of them named by a clock running behind,
 # as no doc bounds one server's clock from another's, or kept long after it was named, as a buffer whose bucket was
 # away keeps it. Each export says it used a different power of two tokens, so the sum tells which were counted. After
-# each order, and a look a minute on that nothing stops, each export was counted exactly once.
+# each interleaving, and a look a minute on that nothing stops, each export was counted exactly once.
 root = Path.expand("../../../..", __DIR__)
 
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}, {:opentelemetry_api, "~> 1.4"}])
@@ -68,8 +68,8 @@ Explore.require(root, ~w(core/server/lib/one_core/edge/unreachable.ex core/serve
 own = struct(OneCore.Artifact, prefix: "network/own/telemetry/")
 call = struct(OneCore.Call, own: own, server: "s1", app: "telemetry", subject: "network")
 
-# An export of `tokens` used by a model, named as a server whose clock reads `ago` ms before the explorer's keeps it,
-# and by its tokens, as its server, so a rule tells which write landed.
+# An export of `tokens` used by a model, named as a server whose clock reads `ago` ms before the model checker's keeps it,
+# and by its tokens, as its server, so an invariant tells which write landed.
 keep = fn tokens, ago ->
   to = System.os_time(:nanosecond) - ago * 1_000_000
   at = DateTime.from_unix!(div(to, 1_000_000_000))
@@ -99,7 +99,7 @@ looks = fn _world ->
   Telemetry.Alerts.evaluate(call)
 end
 
-# After each order a look a minute on that nothing stops, as the next minute's is: each export kept counted once, the
+# After each interleaving a look a minute on that nothing stops, as the next minute's is: each export kept counted once, the
 # server's where its write landed: done, though its answer may be lost, or late, or twice.
 once = fn kept, more ->
   fn run ->

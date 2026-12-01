@@ -1,16 +1,16 @@
-// The sign-in edge's live requests, as each said its statements (`one.statements`, `traced.ts`), run against what the
-// checks ran (`qr.ts`, in every order its scenarios allow):
+// Trace validation of the sign-in edge: its live requests, as each said its statements (`one.statements`, `traced.ts`),
+// run against what the checks ran (`qr.ts`, in every interleaving its scenarios allow):
 //
-//   bun apps/sign-in/edge/checks/replay.ts [hours, 1 if left out, up to 24]
+//   bun apps/sign-in/edge/checks/trace-validation.ts [hours, 1 if left out, up to 24]
 //
 // with `one` signed in to the network. It reads the spans with Telemetry's `spans` tool, then says:
 // - for each request, whether the checks ran a request that said the same statements, in the same order, changing rows
-//   where it did: one they never ran is a path no scenario covers, or code the checks' world doesn't run alike. One
-//   that only reads matters only beside one that changes what it reads, but it's covered the same way, so a pair of
+//   where it did: one they never ran is a path no scenario covers, or code the checks' environment doesn't run alike.
+//   One that only reads matters only beside one that changes what it reads, but it's covered the same way, so a pair of
 //   them can be. Only statements on tables the checks change are compared: the rest (what a Worker reads as it
-//   starts, the network's settings) no order of requests changes;
+//   starts, the network's settings) no interleaving of requests changes;
 // - for each two requests that ran at once and changed a table both used, whether the checks ran those two in the
-//   order D1 ran their statements on it: one they never ran is an order no rule was checked in.
+//   order D1 ran their statements on it: one they never ran is an interleaving no invariant was checked in.
 // A request whose statements D1 answered at overlapping times could have run either way, so either order covers it.
 import { label } from "../../../../tooling/explore/d1.ts";
 import { explore, type Run } from "../../../../tooling/explore/explore.ts";

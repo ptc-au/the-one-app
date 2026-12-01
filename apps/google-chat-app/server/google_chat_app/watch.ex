@@ -5,7 +5,7 @@ defmodule GoogleChatApp.Watch do
 
   While anyone watches a space, Google should hold one active subscription of it, sending to the app's Pub/Sub topic;
   once nobody does, none. Nothing at Google stops two being made at once (`workspace-events-create`,
-  `apps/board-google-chat/server/checks/promises.exs`), so which is kept is the same whoever decides: the first by name.
+  `apps/board-google-chat/server/checks/assumptions.exs`), so which is kept is the same whoever decides: the first by name.
 
   Checked in every interleaving, with servers racing, a server stopping and an answer lost:
   `apps/google-chat-app/server/checks/watch.exs`.

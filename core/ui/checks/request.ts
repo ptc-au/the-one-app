@@ -1,12 +1,12 @@
-// A page's calls in every order: `bun tooling/explore/states.ts core/ui/checks/request.ts`.
+// A page's calls in every interleaving: `bun tooling/explore/states.ts core/ui/checks/request.ts`.
 //
 // It runs the real request machine (`src/request.ts`) as `call` drives it (`src/bridge.ts`): each attempt says the
 // request's one idempotency key, each answer and error is a message, time passes only to the next timer that's due,
-// and the jitter is its least or its most. The world, keeping its promises (`promises.ts`), stops and restarts the
-// server, freezes it (the client's connection then errors, as `SILENT` in core/client's transport has it), loses a
-// request on its way or an answer after the server ran it, sends an answer twice, crashes the server as it runs a
-// write (its claim stays, as `OneCore.Writes`' does), and takes the device offline and back. The server keeps
-// writes by their keys as `OneCore.Writes` promises: one run per key, done ones answered again, a running one
+// and the jitter is its least or its most. The environment, keeping to its assumptions (`assumptions.ts`), stops and
+// restarts the server, freezes it (the client's connection then errors, as `SILENT` in core/client's transport has
+// it), loses a request on its way or an answer after the server ran it, sends an answer twice, crashes the server as it
+// runs a write (its claim stays, as `OneCore.Writes`' does), and takes the device offline and back. The server keeps
+// writes by their keys as `OneCore.Writes` guarantees: one run per key, done ones answered again, a running one
 // answered `ABORTED` (`WRITE_NOT_RUN`), and one that never began kept nowhere.
 // After each step:
 // - each key's write runs at most once;
@@ -50,13 +50,13 @@ type World = {
   claims: Record<string, "running" | "done">
   /** How many times each key's write ran. */
   ran: Record<string, number>
-  /** How many more faults the world may make. */
+  /** How many more faults the environment may make. */
   faults: number
   /** Whether the server refuses everything for who's asking (`PERMISSION_DENIED`). */
   denies: boolean
   /** When the server is back for good (a restart), or -1. */
   back: number
-  /** The rule a step broke, kept to report it. */
+  /** The invariant a step violated, kept to report it. */
   broke?: string
 }
 
@@ -70,7 +70,7 @@ type Options = {
   offline?: boolean
   /** Whether the server may crash as it runs a write, its claim kept. */
   crashes?: boolean
-  /** A change to how `call` drives the machine, which must break a rule. */
+  /** A change to how `call` drives the machine, which must be killed. */
   mutant?: "newKeyEachAttempt" | "noBudget" | "noDeadline" | "retriesEverything" | "pausedForever"
 }
 
@@ -184,7 +184,7 @@ function machine(name: string, options: Options, breaks = false): Machine<World>
       // Time passes to the next timer due, or to when the server's back, each jitter its least or its most.
       const dues = world.calls.map((call) => call.due).filter((due) => due >= 0)
       if (world.back >= 0 && world.server !== "up") dues.push(world.back)
-      // An attempt on its way is answered or errors within `SILENT` (`client-answers` in promises.ts).
+      // An attempt on its way is answered or errors within `SILENT` (`client-answers` in assumptions.ts).
       const silent = world.calls.filter((call) => call.flying > 0).map((call) => call.sent + SILENT)
       if (dues.length && !(Math.min(...silent) < Math.min(...dues))) {
         const now = Math.min(...dues)
@@ -225,7 +225,7 @@ export const machines: Machine<World>[] = [
   machine("a restart: the server back at 20 s, an answer lost once", { faults: 1, server: "down", back: 20_000, crashes: false, offline: false }),
   machine("a restart: the server back at 50 s, two answers lost", { faults: 2, server: "down", back: 50_000, crashes: false, offline: false }),
   machine("refused: permission", { faults: 2, denies: true }),
-  // Each must break a rule, which shows the rules would see it.
+  // Each must be killed, which shows the invariants would see it.
   machine("mutant: a new key each attempt", { faults: 2, mutant: "newKeyEachAttempt" }, true),
   machine("mutant: no budget", { calls: 2, faults: 0, server: "down", mutant: "noBudget" }, true),
   machine("mutant: no deadline", { faults: 1, server: "down", mutant: "noDeadline" }, true),

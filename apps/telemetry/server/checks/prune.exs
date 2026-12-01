@@ -1,10 +1,10 @@
 # An hour's exports are folded once, however late one lands or how many prunes run at once:
 # `elixir apps/telemetry/server/checks/prune.exs`.
 #
-# It runs the real `Telemetry.Store`, `Telemetry.Blobs` and `Telemetry.Alerts` over the explorer's bucket and its SQLite
-# stand-in for Telemetry's database (`tooling/explore`): two prunes at once, as the clock's job and the `prune` tool can
+# It runs the real `Telemetry.Store`, `Telemetry.Blobs` and `Telemetry.Alerts` over the model checker's bucket and its SQLite
+# fake for Telemetry's database (`tooling/explore`): two prunes at once, as the clock's job and the `prune` tool can
 # be, while an export of an hour that's over lands, as a buffer whose bucket was away keeps it, and Alerts reads it.
-# Each export says it used a different power of two tokens. After each order, and Alerts' and prune's next runs that
+# Each export says it used a different power of two tokens. After each interleaving, and Alerts' and prune's next runs that
 # nothing stops, then a prune once Alerts reads that hour no more: of each export kept (the late one where its write
 # landed), what AI used is counted once, a read over hours (`Telemetry.Store.read/3`) sees it once, a read of spans
 # takes it once, and none is left unfolded.
@@ -125,7 +125,7 @@ taken = fn ->
   |> Enum.sum()
 end
 
-# After each order, Alerts' and prune's next runs that nothing stops, then a prune once Alerts reads that hour no more:
+# After each interleaving, Alerts' and prune's next runs that nothing stops, then a prune once Alerts reads that hour no more:
 # the exports kept in the world used `kept` tokens.
 once = fn kept -> fn run ->
   Explore.jump(60_000)
@@ -156,9 +156,9 @@ Explore.main([
     requests: %{a: prune, b: prune},
     crashes: 1,
     loses: 1,
-    # With a stop and a lost call, every order of two prunes of some 15 steps each is more than 25 minutes on four
-    # cores; switching once, half a minute.
-    switches: 1,
+    # With a stop and a lost call, every interleaving of two prunes of some 15 steps each is more than 25 minutes on four
+    # cores; preempting once, half a minute.
+    preemptions: 1,
     always: once.(1)
   },
   %{
@@ -174,8 +174,8 @@ Explore.main([
     world: world.([{1, 20}, {2, 40}]),
     requests: %{a: prune, b: prune, late: late},
     crashes: 1,
-    # Every order of the three, with a stop, is more than 40 minutes on four cores; switching once, a minute.
-    switches: 1,
+    # Every interleaving of the three, with a stop, is more than 40 minutes on four cores; preempting once, a minute.
+    preemptions: 1,
     always: once.(3)
   }
 ])

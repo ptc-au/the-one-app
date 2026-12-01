@@ -1,8 +1,8 @@
-// Whether the relay judges a server overloaded, in every order: `bun tooling/explore/states.ts core/edge/checks/detector.ts`.
+// Whether the relay judges a server overloaded, in every interleaving: `bun tooling/explore/states.ts core/edge/checks/detector.ts`.
 //
 // It runs the real failure detector (`relay/detector.ts`) as the relay's alarm and a server's answers drive it
 // (`worker.ts`): every 15 s the alarm asks a heartbeat where the last was answered, and judges the server, as each
-// answer does too. The world makes the server prompt (it answers in 1 s), slow (in 8 s, past the SLO), or frozen
+// answer does too. The environment makes the server prompt (it answers in 1 s), slow (in 8 s, past the SLO), or frozen
 // (never, until it's prompt or slow again, when it answers what it was asked), and its machine busy or not, as a load
 // average says, which needn't match how it answers, at any step. After each step:
 // - it isn't ready after two late heartbeats in a row: two answered past the SLO, or one still unanswered when the
@@ -64,7 +64,7 @@ const machine = (name: string, detector: Detector, breaks?: true): Machine<World
   always(_before, label, after) {
     const judged = detector.overloaded(after.heartbeat, after.now, after);
     if (label === "answer" && after.heartbeat.took !== after.tooks[0]) return `an answer that took ${after.tooks[0]} ms was taken as ${after.heartbeat.took} ms`;
-    // What the spec says, from the world's own record: a miss is an answer past the SLO, or a heartbeat unanswered when the next would be asked, which is two.
+    // What the spec says, from the environment's own record: a miss is an answer past the SLO, or a heartbeat unanswered when the next would be asked, which is two.
     const misses = (took: number | undefined) => (took === undefined ? 0 : took >= EVERY ? 2 : took > SLO ? 1 : 0);
     const [last, before] = after.tooks.map(misses);
     const waited = Math.max(0, ...after.flying.map(({ asked }) => after.now - asked));

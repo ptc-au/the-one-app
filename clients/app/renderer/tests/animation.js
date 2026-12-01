@@ -62,7 +62,7 @@
 // moved by whole device pixels too, as nothing it draws may hang on where in the window it is (a dither, a tile's
 // grid, rounding to pixels).
 //
-// `--loading` loads each app's previews instead, its answers coming in every order the network may send them, fast, slow,
+// `--loading` loads each app's previews instead, its answers coming in every interleaving the network may send them, fast, slow,
 // failing, and pressed as each comes, and holds what it shows meanwhile to the rules a page that loads well keeps (animation/loading.js
 // says which): nothing shown moves (Core Web Vitals' Cumulative Layout Shift, from where each node is drawn), nothing
 // flashes, every wait ends, and a press lands where it went down. It says, scene by scene, the worst CLS and the order

@@ -1,5 +1,5 @@
 # A restore never brings back part of something that was being erased: `elixir apps/backups/server/checks/restore.exs`.
-# It runs the real `Backups.Run` backing up to a folder while the real `SoftDelete` purges an item, in every order
+# It runs the real `Backups.Run` backing up to a folder while the real `SoftDelete` purges an item, in every interleaving
 # the bucket could take their calls (`tooling/explore`), then restores what the backup holds of it, and
 # checks each artifact of the item came back whole or not at all.
 root = Path.expand("../../../..", __DIR__)
@@ -96,7 +96,7 @@ Explore.main([
   },
   %{
     # A backup alone, with its server stopping at any step and the bucket losing a call: with the purge at once too,
-    # every order is more than an hour's. One that stopped, or raised as the bucket didn't answer, made no backup.
+    # every interleaving is more than an hour's. One that stopped, or raised as the bucket didn't answer, made no backup.
     name: "a backup stops partway or loses a call, then restored",
     world: world,
     requests: Map.take(requests, [:backup]),

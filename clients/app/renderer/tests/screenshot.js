@@ -19,7 +19,7 @@
 //
 // Each scene is drawn on a native host by its headless renderer (clients/app/renderer's `headless` example): the check
 // every change runs (the `qa` skill). With `--web`, a tool for debugging the web client itself and never a routine check,
-// it's drawn by our renderer in headless Chromium too, in a frame a stand-in client answers (its web frame,
+// it's drawn by our renderer in headless Chromium too, in a frame a fake client answers (its web frame,
 // clients/web/renderer, on Chromium's WebGPU, on the machine's GPU through Vulkan; with `--webgl2` instead, on its WebGL2, its
 // WebGPU turned off, as a phone app's web view without WebGPU draws it), with `--ssh` on a device's GPU too, by its own build of the headless renderer (a Windows
 // one's Direct3D 12, as animation.js plays there: where each node is laid out there and here, and how much of the
@@ -120,20 +120,20 @@ async function scenesOf(target, built) {
 }
 
 /// The real window's page's files, at `/window/`, as the app's window and the web client have them in one folder
-/// (`frontendDist`): its stylesheets, which the stand-in client lays its frame out and paints it with.
+/// (`frontendDist`): its stylesheets, which the fake client lays its frame out and paints it with.
 const windowFiles = new Map(JSON.parse(readFileSync(join(root, "clients/app/tauri.conf.json"), "utf8")).build.frontendDist.map((file) => [basename(file), join(root, "clients/app", file)]))
 
 /// A window file as a deploy serves it (core/edge/edge.js): its stylesheets minified, by the same bundler (`.3s` for `300ms`).
 const windowFile = async (name) => {
   const file = windowFiles.get(name)
   if (!file.endsWith(".css")) return new Response(Bun.file(file))
-  // The font, a file of the window's too, stays a URL the stand-in client answers.
+  // The font, a file of the window's too, stays a URL the fake client answers.
   const external = { name: "font", setup: (build) => build.onResolve({ filter: /\.woff2$/ }, ({ path }) => ({ path, external: true })) }
   const [css] = (await Bun.build({ entrypoints: [file], minify: true, plugins: [external] })).outputs
   return new Response(css)
 }
 
-/// A stand-in client for a page in a frame, as the real window is (its stylesheets, client.css's `body` and `iframe`):
+/// A fake client for a page in a frame, as the real window is (its stylesheets, client.css's `body` and `iframe`):
 /// it answers what the page asks from `answers`, as a client would. The frame is the page's own, or `src`, the
 /// renderer's frame that draws it (`web`), which the test starts (`openApp`) once the window alone has been seen, as an
 /// app is opened from a window that shows its background: sliding in from the end, as a link opens one there
@@ -177,7 +177,7 @@ addEventListener("message", ({ data, source }) => {
 })
 </script>`
 
-/// Serves a built page, what its build leaves as it is (a picture) as a server serves an app's files, the UI library, and the stand-in client around it.
+/// Serves a built page, what its build leaves as it is (a picture) as a server serves an app's files, the UI library, and the fake client around it.
 function server(built, target, used) {
   const pages = new Map()
   const listener = Bun.serve({

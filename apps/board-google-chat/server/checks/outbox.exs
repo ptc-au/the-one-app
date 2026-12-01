@@ -1,15 +1,16 @@
-# Board messages mirrored in Google Chat, in every order: `elixir apps/board-google-chat/server/checks/outbox.exs`.
+# Board messages mirrored in Google Chat, in every interleaving:
+# `elixir apps/board-google-chat/server/checks/outbox.exs`.
 #
 # Board posts, edits and deletes a message in a mapped channel and tells the bridge (its hooks), beside the database's
-# timer retrying the outbox (`retry_outbox`), over the explorer's SQLite stand-in for the bridge's database with the
-# database's own timers (`Database.Timers`), and a stand-in for Google Chat that keeps to `checks/promises.exs`: a
+# timer retrying the outbox (`retry_outbox`), over the model checker's SQLite fake for the bridge's database with the
+# database's own timers (`Database.Timers`), and a fake for Google Chat that keeps to `checks/assumptions.exs`: a
 # create with a request ID it has seen gives the message it made. A server may stop at any step, and a send, an edit or
 # a delete may be lost, have its answer lost, be held up past its caller's timeout or be done twice.
 #
-# After each order, Chat holds each part of a message at most once; whatever's still to do is in the outbox with the
-# timer set no later than it; and once that timer has run, and One Core's has told again each hook a stop cut short,
-# with Google answering, Chat holds what Board says: each message once, with its latest text, and nothing of a deleted
-# one.
+# After each interleaving, Chat holds each part of a message at most once; whatever's still to do is in the outbox
+# with the timer set no later than it; and once that timer has run, and One Core's has told again each hook a stop
+# cut short, with Google answering, Chat holds what Board says: each message once, with its latest text, and nothing
+# of a deleted one.
 root = Path.expand("../../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}])
 
@@ -24,7 +25,7 @@ defmodule OneCore.Call.Refused do
   defexception [:message]
 end
 
-# Google Chat as `checks/promises.exs` has it: each call is one ask the network may lose, hold up or send twice. A
+# Google Chat as `checks/assumptions.exs` has it: each call is one ask the network may lose, hold up or send twice. A
 # create with a request ID it has seen makes nothing and gives what that one made.
 defmodule Chat do
   def call(tool, inputs) do
@@ -76,7 +77,7 @@ defmodule Chat do
   def live, do: for({{:chat, name}, %{deleted: false} = message} <- :ets.tab2list(Explore.Database), do: Map.put(message, :name, name))
 end
 
-# The bridge's database, as `Database` is: the explorer's stand-in, with its timers set as `Database.Timers` does.
+# The bridge's database, as `Database` is: the model checker's fake, with its timers set as `Database.Timers` does.
 defmodule Database do
   @alarms "users/alice/alarms/users/alice/board-google-chat/"
   def alarms, do: @alarms
@@ -132,7 +133,7 @@ about = fn id, root, body, revision ->
 end
 
 # The hooks Board kept with a change, by the request that tells them, until they all answered: One Core tells them
-# again till they do (`events-hooks`, `checks/promises.exs`), which the timer, an hour on, does below.
+# again till they do (`events-hooks`, `checks/assumptions.exs`), which the timer, an hour on, does below.
 untold = fn by, hooks -> :ets.insert(Explore.Database, {{:untold, by}, hooks}) end
 
 told = fn by, hooks ->

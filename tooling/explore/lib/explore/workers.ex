@@ -7,15 +7,15 @@ defmodule Explore.Workers do
   when the VM that started it does.
   """
 
-  @doc "The process that shares out the runs among `threads` workers, this VM's explorer among them."
+  @doc "The process that shares out the runs among `threads` workers, this VM's model checker among them."
   def start(threads) do
-    explorer = self()
-    spawn_link(fn -> coordinate(threads, explorer) end)
+    checker = self()
+    spawn_link(fn -> coordinate(threads, checker) end)
   end
 
   @doc """
-  The orders of scenario `i`, which bounds its switches or not (`bounded`), this explorer running `ran` (`Explore.ran/3`)
-  for each run it's handed.
+  The interleavings of scenario `i`, which bounds its preemptions or not (`bounded`), this model checker running `ran`
+  (`Explore.ran/3`) for each run it's handed.
   """
   def share(coordinator, i, bounded, ran) do
     send(coordinator, {:scenario, i, bounded})
@@ -28,8 +28,8 @@ defmodule Explore.Workers do
         send(coordinator, {:local, {:ran, ran.(job)}})
         shared(coordinator, i, ran)
 
-      {:explore, {:finished, orders, broken}} ->
-        {orders, broken}
+      {:explore, {:finished, interleavings, violated}} ->
+        {interleavings, violated}
     end
   end
 
@@ -52,7 +52,7 @@ defmodule Explore.Workers do
     end
   end
 
-  defp coordinate(threads, explorer) do
+  defp coordinate(threads, checker) do
     {:ok, listen} = :gen_tcp.listen(0, [:binary, packet: 4, active: false, ip: {127, 0, 0, 1}])
     {:ok, port} = :inet.port(listen)
     coordinator = self()
@@ -70,7 +70,7 @@ defmodule Explore.Workers do
       ])
     end
 
-    loop(%{explorer: explorer, workers: %{local: :idle}, scenario: nil, tree: nil, orders: 0, broken: %{}, said: %{}})
+    loop(%{checker: checker, workers: %{local: :idle}, scenario: nil, tree: nil, interleavings: 0, violated: %{}, said: %{}})
   end
 
   defp accept(listen, coordinator) do
@@ -83,7 +83,7 @@ defmodule Explore.Workers do
   defp loop(state) do
     state =
       receive do
-        {:scenario, i, bounded} -> %{state | scenario: i, tree: Explore.Tree.new(bounded), orders: 0, broken: %{}}
+        {:scenario, i, bounded} -> %{state | scenario: i, tree: Explore.Tree.new(bounded), interleavings: 0, violated: %{}}
         {:joined, socket} -> :inet.setopts(socket, active: true) && put_in(state.workers[socket], :idle)
         {:local, message} -> heard(state, :local, message)
         {:tcp, socket, data} -> heard(state, socket, :erlang.binary_to_term(data))
@@ -107,8 +107,8 @@ defmodule Explore.Workers do
     %{
       state
       | tree: Explore.Tree.put(state.tree, job, ran),
-        orders: state.orders + ran.orders,
-        broken: Explore.merge(state.broken, ran.broken),
+        interleavings: state.interleavings + ran.interleavings,
+        violated: Explore.merge(state.violated, ran.violated),
         workers: %{state.workers | worker => :idle}
     }
   end
@@ -126,19 +126,19 @@ defmodule Explore.Workers do
             {:halt, state}
 
           {tree, job} ->
-            tell(worker, {:job, state.scenario, job}, state.explorer)
+            tell(worker, {:job, state.scenario, job}, state.checker)
             {:cont, %{state | tree: tree, workers: %{state.workers | worker => {:running, job}}}}
         end
       end)
 
     if Enum.all?(state.workers, &(elem(&1, 1) == :idle)) do
-      send(state.explorer, {:explore, {:finished, state.orders, state.broken}})
+      send(state.checker, {:explore, {:finished, state.interleavings, state.violated}})
       %{state | scenario: nil, tree: nil}
     else
       state
     end
   end
 
-  defp tell(:local, message, explorer), do: send(explorer, {:explore, message})
-  defp tell(socket, message, _explorer), do: :ok = :gen_tcp.send(socket, :erlang.term_to_binary(message))
+  defp tell(:local, message, checker), do: send(checker, {:explore, message})
+  defp tell(socket, message, _checker), do: :ok = :gen_tcp.send(socket, :erlang.term_to_binary(message))
 end

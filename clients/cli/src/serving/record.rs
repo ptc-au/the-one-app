@@ -3,7 +3,7 @@
 //! update happens: step functions, each handed what happened and the time, which change the record and give what the
 //! program then does. The program does it (`daemon.rs`, `update.rs`), each change made under the record's lock
 //! (`Here::change`), so what another program changed meanwhile is kept. `core/edge/checks/update.ts` runs these, built
-//! for WebAssembly (`checks/record-wasm`), as each server in the network's update, in every order.
+//! for WebAssembly (`checks/record-wasm`), as each server in the network's update, in every interleaving.
 
 use std::time::Duration;
 

@@ -27,7 +27,7 @@ impl Here {
     /// of it read before. A change where the server's folder has gone, as leaving removes it, fails.
     ///
     /// It's written beside the record, synced to disk, renamed over it and the folder synced, so a power cut leaves the
-    /// record whole, as it was or as changed (`checks/promises.rs`): renamed unsynced, as it was, a file system may
+    /// record whole, as it was or as changed (`checks/assumptions.rs`): renamed unsynced, as it was, a file system may
     /// keep the rename and lose what was written, which leaves a record that doesn't read, and a server that won't start.
     pub(super) fn change(&self, change: impl FnOnce(&mut Record)) -> Result<Record> {
         let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(self.folder.join("state.lock"))?;

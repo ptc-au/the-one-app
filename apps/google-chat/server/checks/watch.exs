@@ -1,9 +1,9 @@
 # A person watching a space, in every interleaving: `elixir apps/google-chat/server/checks/watch.exs`.
 #
 # A person watches and stops watching a space from two servers at once, beside their timer's `renew_subscriptions`,
-# with the real `GoogleChat` over the explorer's SQLite, one database for each person and one for the network, and a
+# with the real `GoogleChat` over the model checker's SQLite, one database for each person and one for the network, and a
 # fake of Google Workspace Events, Google Chat and Pub/Sub that keeps to
-# `apps/board-google-chat/server/checks/promises.exs` and nothing more: a subscription is made, renewed and deleted as
+# `apps/board-google-chat/server/checks/assumptions.exs` and nothing more: a subscription is made, renewed and deleted as
 # its person by one call each, which the network may lose, hold up or send twice; nothing stops two subscriptions of
 # one space; one lapses at its expire time and is gone; an event in a lapse is never sent; and a list says what Google
 # holds of the person's as it answers. A server may stop at any step.
@@ -42,7 +42,7 @@ defmodule OneCore.Events.Sender do
   def wake(_call), do: :ok
 end
 
-# Google as `checks/promises.exs` has it, each person's subscriptions their own. Each Workspace Events and Chat call
+# Google as `checks/assumptions.exs` has it, each person's subscriptions their own. Each Workspace Events and Chat call
 # is one ask the network may lose, hold up or send twice.
 defmodule Google do
   @topic "projects/p/topics/t"
@@ -157,7 +157,7 @@ defmodule Google do
 end
 
 # Each subject's database, as `Database` has it: a transaction is one step, committed whole or not at all. Each is
-# kept as SQLite's bytes in an ETS table, which the explorer keeps and puts back as it does its own (`Explore.once/1`).
+# kept as SQLite's bytes in an ETS table, which the model checker keeps and puts back as it does its own (`Explore.once/1`).
 defmodule Database do
   def transaction(call, fun), do: transaction(call, [], fun)
 
@@ -198,7 +198,7 @@ defmodule Database do
 
   def timer(db, tool, inputs, at, every \\ nil), do: Database.Timers.set(db, tool, inputs, at, every)
 
-  # The rows `sql` gives in `subject`'s database, with no step, as a rule reads.
+  # The rows `sql` gives in `subject`'s database, with no step, as an invariant reads.
   def rows(subject, sql, values \\ []), do: opened(subject, &query(&1, sql, values))
   def subjects, do: for({subject, _data} <- :ets.tab2list(:databases), do: subject)
 end
@@ -325,7 +325,7 @@ always = fn run ->
   end
 end
 
-# Each has a preemption bound of one (`switches`, CHESS's iterative context bounding, `Explore`), the smallest that
+# Each has a preemption bound of one (`preemptions`, CHESS's iterative context bounding, `Explore`), the smallest that
 # still finds each bug the check is for: every interleaving within it is run.
 Explore.main([
   %{
@@ -334,7 +334,7 @@ Explore.main([
     requests: %{one: watch, two: watch},
     crashes: 1,
     loses: 1,
-    switches: 1,
+    preemptions: 1,
     always: always
   },
   %{
@@ -343,7 +343,7 @@ Explore.main([
     requests: %{unwatch: unwatch, watch: watch},
     crashes: 1,
     loses: 1,
-    switches: 1,
+    preemptions: 1,
     always: always
   },
   %{
@@ -352,7 +352,7 @@ Explore.main([
     requests: %{unwatch: unwatch, timer: timer},
     crashes: 1,
     loses: 1,
-    switches: 1,
+    preemptions: 1,
     always: always
   },
   %{
@@ -361,7 +361,7 @@ Explore.main([
     requests: %{timer: timer, post: post},
     crashes: 1,
     loses: 1,
-    switches: 1,
+    preemptions: 1,
     always: always
   },
   %{
@@ -370,7 +370,7 @@ Explore.main([
     requests: %{post: post},
     crashes: 1,
     loses: 1,
-    switches: 1,
+    preemptions: 1,
     always: always
   }
 ])

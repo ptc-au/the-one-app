@@ -1,6 +1,6 @@
 defmodule Explore.Database do
   @moduledoc """
-  An app's database for the explorer, as `d1.ts` is D1 for `explore.ts`: SQLite in memory (exqlite, which a check
+  An app's database for the model checker, as `d1.ts` is D1 for `explore.ts`: SQLite in memory (exqlite, which a check
   installs), answering as `Database` does, where a transaction is one step and is committed whole or, cut short, not at
   all (https://www.sqlite.org/lang_transaction.html). It's one database, so one transaction runs at a time, as one
   server holds a database's lease, and a transaction touches no blob.
@@ -53,7 +53,7 @@ defmodule Explore.Database do
     end
   end
 
-  @doc "The rows `sql` gives, each a map by column, with no step, as `Database.query/3`; a rule reads with `db` nil."
+  @doc "The rows `sql` gives, each a map by column, with no step, as `Database.query/3`; an invariant reads with `db` nil."
   def query(db, sql, values \\ []) do
     db = db || :ets.lookup_element(__MODULE__, :db, 2)
     {:ok, statement} = Exqlite.Sqlite3.prepare(db, sql)

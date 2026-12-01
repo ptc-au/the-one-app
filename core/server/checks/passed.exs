@@ -1,4 +1,4 @@
-# Calls passed from one server to another while that one is slow, stuck, or restarts, in every order:
+# Calls passed from one server to another while that one is slow, stuck, or restarts, in every interleaving:
 # `elixir core/server/checks/passed.exs`.
 #
 # h2 passes calls, one after another, to h1, the server holding what they need (its database's lease, as `Database`
@@ -16,7 +16,7 @@
 # - a read h1 didn't answer in time is answered by h3 (`next server`);
 # - a call answered as done was done (`honest`);
 # - h1 isn't asked within 15 s of missing a deadline (`breaker`).
-# The code before (a write passed on had no deadline) and each mutant must break one, or this check can't tell.
+# The code before (a write passed on had no deadline) and each mutant must be killed, or this check can't tell.
 root = Path.expand("../../..", __DIR__)
 Code.compiler_options(ignore_module_conflict: true)
 Code.require_file("core/server/lib/one_core/asks.ex", root)
@@ -143,7 +143,7 @@ runs = fn ->
 end
 
 failed =
-  for {name, rules, must_break} <- rules do
+  for {name, rules, must_be_killed} <- rules do
     {count, found} =
       Enum.reduce(runs.(), {0, nil}, fn {gap, plan}, {count, found} ->
         {calls, _missed, _now} =
@@ -157,11 +157,11 @@ failed =
         {count + 1, found || (broke = broken.(calls)) && {broke, gap, plan}}
       end)
 
-    case {found, must_break} do
+    case {found, must_be_killed} do
       {nil, false} -> IO.puts("ok     #{name}: #{count} runs") && false
-      {{rule, _, _}, true} -> IO.puts("ok     #{name}: broke as it must: #{rule}") && false
-      {nil, true} -> IO.puts("BROKEN #{name}: it must break, and didn't in #{count} runs") || true
-      {{rule, gap, plan}, false} -> IO.puts("BROKEN #{name}: #{rule}\n  calls #{gap} ms apart: #{inspect(plan)}") || true
+      {{why, _, _}, true} -> IO.puts("ok     #{name}: killed as it must: #{why}") && false
+      {nil, true} -> IO.puts("BROKEN #{name}: it must be killed, and wasn't in #{count} runs") || true
+      {{why, gap, plan}, false} -> IO.puts("BROKEN #{name}: #{why}\n  calls #{gap} ms apart: #{inspect(plan)}") || true
     end
   end
 

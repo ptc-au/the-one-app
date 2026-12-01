@@ -16,10 +16,10 @@ const markTexts = (chunk: string, top: number[], inner: number[]) => {
   cuts.push(close);
   const texts: string[] = [];
   for (let k = 1; k < cuts.length; k++) texts.push(chunk.slice(cuts[k - 1] + 1, cuts[k]));
-  return { values: texts, rules: chunk.slice(b + 1, end) };
+  return { values: texts, properties: chunk.slice(b + 1, end) };
 };
 
-const ruleNames = (v: Value) => {
+const propertyNames = (v: Value) => {
   if (typeof v !== "object" || v.kind !== "set") return undefined;
   const names: string[] = [];
   for (const m of v.members) {
@@ -65,7 +65,7 @@ export function* readMarks(messages: Iterable<Part>, tag: string): Generator<Mar
     const texts = markTexts(chunk, top, inner);
     const values: Value[] = [];
     if (texts) for (const v of texts.values) values.push(read(v));
-    const broken = texts && ruleNames(read(texts.rules));
+    const broken = texts && propertyNames(read(texts.properties));
     if (!broken)
       throw new Error(`TLC printed a mark that the command cannot read:\n${chunk.slice(0, 2000)}`);
     chunk = "";
@@ -73,7 +73,7 @@ export function* readMarks(messages: Iterable<Part>, tag: string): Generator<Mar
   }
   if (chunk)
     throw new Error(
-      `TLC's output ends inside a marked state, so the command cannot tell which rules it breaks:\n${chunk.slice(0, 2000)}`,
+      `TLC's output ends inside a marked state, so the command cannot tell which properties it violates:\n${chunk.slice(0, 2000)}`,
     );
 }
 

@@ -1,11 +1,11 @@
 import {
   type Bug,
   type Graph,
-  hasRule,
+  hasProperty,
   type Lasso,
   must,
   type PathStep,
-  type Rule,
+  type Property,
   stateKey,
   type Step,
   type Trace,
@@ -47,11 +47,11 @@ export function pathGraph(names: string[]) {
   };
   return {
     graph,
-    bug: (rule: Rule, trace: TraceState[]): Bug => {
-      if (!trace.length) throw new Error(`TLC's trace for ${rule.name} has no states.`);
-      const bug = { rule, ...route(trace) };
+    bug: (property: Property, trace: TraceState[]): Bug => {
+      if (!trace.length) throw new Error(`TLC's trace for ${property.name} has no states.`);
+      const bug = { property, ...route(trace) };
       const end = must(graph.states, bug.path.at(-1)?.state ?? bug.start);
-      if (!hasRule(end.breaks, rule)) end.breaks.push(rule);
+      if (!hasProperty(end.breaks, property)) end.breaks.push(property);
       return bug;
     },
     lasso: ({ seq, loop }: Trace): Lasso | undefined =>

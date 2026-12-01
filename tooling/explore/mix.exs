@@ -7,7 +7,7 @@ defmodule Explore.MixProject do
       version: "0.1.0",
       elixir: "~> 1.18",
       deps: deps(),
-      description: "Runs real code through every order of its steps that the outside world's promises allow.",
+      description: "A stateless model checker: runs real code through every interleaving of its steps that its environment's assumptions allow.",
       source_url: "https://github.com/ptc-au/the-one-app/tree/main/tooling/explore"
     ]
   end

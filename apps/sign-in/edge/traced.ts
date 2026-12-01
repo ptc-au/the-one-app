@@ -1,5 +1,5 @@
 // What a request said to sign-in's database, in its telemetry line, so a day of requests can be run again through the
-// checks' world in the order they ran (`checks/replay.ts`): each statement's SQL, never what was bound to it, so never a
+// checks' world in the order they ran (`checks/trace-validation.ts`): each statement's SQL, never what was bound to it, so never a
 // token or a code; how many rows it gave and changed; and when it was sent and answered. A Worker's clock moves only on
 // I/O (https://developers.cloudflare.com/workers/runtime-apis/performance/), so those are when D1 was asked and answered.
 // Which request a statement is of is the request's async context (`nodejs_als`).

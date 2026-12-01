@@ -1,11 +1,11 @@
 # A hook and a tool call passing their call on to the server holding their database's lease, as it restarts, in every
-# order: `elixir core/server/checks/hooks.exs`.
+# interleaving: `elixir core/server/checks/hooks.exs`.
 #
 # h2 runs a hook of an app, in the process `OneCore.Hooks.within/3` runs it in, and a tool call of it, and a task the
 # tool started that goes on after it, as Claims' Drive sync does. h1 holds the app's database's lease, and stops and
 # comes back at any step; h3 is up. Each asks h1 to run its call, as `Database.taken_over` does, and where h1 didn't,
 # passes it to the servers that are up, as one that takes no lease does (h2 is starting, or its Mac sleeps): the real
-# `OneCore.Call` and `OneCore.Hooks`, with the internet losing an ask. After each order, the hook and the tool were
+# `OneCore.Call` and `OneCore.Hooks`, with the internet losing an ask. After each interleaving, the hook and the tool were
 # answered by another server or by none; neither was refused for the process it ran in; and the task, which nobody
 # waits for, was refused nothing and never had another server run the call: it takes the lease and runs here.
 root = Path.expand("../../..", __DIR__)
@@ -83,7 +83,7 @@ answered = fn run ->
   end
 end
 
-{orders, broken} =
+{interleavings, violated} =
   Explore.explore(%{
     name: "a hook and a tool call pass their call on as the holder restarts",
     world: fn -> world.() end,
@@ -121,6 +121,11 @@ end
     end
   })
 
-IO.puts("#{if broken == %{}, do: "ok    ", else: "BROKEN"} a hook and a tool call pass their call on as the holder restarts: #{orders} orders")
-for {rule, run} <- broken, do: IO.puts("  #{rule}\n  order:\n    #{Enum.join(run.trace, "\n    ")}\n  answers: #{inspect(run.results)}\n")
-System.halt(if broken == %{}, do: 0, else: 1)
+IO.puts(
+  "#{if violated == %{}, do: "ok    ", else: "BROKEN"} a hook and a tool call pass their call on as the holder restarts: " <>
+    "#{interleavings} interleavings"
+)
+for {invariant, run} <- violated do
+  IO.puts("  #{invariant}\n  counterexample:\n    #{Enum.join(run.trace, "\n    ")}\n  answers: #{inspect(run.results)}\n")
+end
+System.halt(if violated == %{}, do: 0, else: 1)

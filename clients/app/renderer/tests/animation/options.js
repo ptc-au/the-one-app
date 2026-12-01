@@ -32,7 +32,7 @@ export const glass = option("--glass")
 /// pictures, as `played twice` shows. Unsaid, as a device with room has it.
 export const atlas = option("--atlas")
 export const checking = flag("--checks")
-/// Each scene's page loaded with its answers coming in every order the network may send them (`--loading`, loading.js).
+/// Each scene's page loaded with its answers coming in every interleaving the network may send them (`--loading`, loading.js).
 export const loading = flag("--loading")
 export const seeds = Number(option("--seeds") ?? 3)
 /// How many generated scenes to play (`--generated`), from which seed (`--from`).

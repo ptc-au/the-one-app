@@ -1,7 +1,7 @@
 // @pure
 // The network update's decisions (`updater.ts` keeps them and does what they say): each is handed what happened, the
 // time, who's here and who each server acts for, and gives the update as it is then, what every server is to do,
-// and what to say. So `checks/update.ts` runs these, unchanged, through every order of what servers and the world do.
+// and what to say. So `checks/update.ts` runs these, unchanged, through every interleaving of what servers and the environment do.
 //
 //     up to date ──a newer build published: the server's, or a `one` that runs servers──► preparing
 //       every awake server not on its latest pair (the server build, and the `one` that runs it) downloads it and
@@ -655,7 +655,7 @@ export function said(state: State, status: ReturnType<typeof statusOf>, now: num
 
 /**
  * `value` with every machine's name left out, as a step's event says what it was given (`updater.ts`), so
- * `checks/replay.ts` runs it again through these same functions: nothing decides by a name.
+ * `checks/trace-validation.ts` runs it again through these same functions: nothing decides by a name.
  */
 export function hidden<T>(value: T): T {
   return JSON.parse(JSON.stringify(value), (key, inner) => (key === "name" ? undefined : inner));

@@ -1006,7 +1006,7 @@ defmodule Database.Lease do
   defp entry(entry, number), do: %{server: entry[:server], number: number}
 
   # Says what a rule of `Rules` was given and decided, as the event `database lease <rule>` of a span `database
-  # lease`, so `apps/database/server/checks/lease.exs replay` runs it again through the same rules: the database as a
+  # lease`, so `apps/database/server/checks/lease.exs trace-validation` runs it again through the same rules: the database as a
   # hash of where it's kept, and entries by whom they name and their number (`entry/2`), never what they hold. Gives
   # what it decided.
   defp said(data, rule, given, decided) do

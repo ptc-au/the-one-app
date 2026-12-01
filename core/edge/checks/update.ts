@@ -1,12 +1,12 @@
-// The network update in every order: `bun tooling/explore/states.ts core/edge/checks/update.ts`.
+// The network update in every interleaving: `bun tooling/explore/states.ts core/edge/checks/update.ts`.
 //
 // It runs the real decisions (`updater/rules.ts`) with a few servers, each its real `one serve` record and the steps
 // that change it (`clients/cli/src/serving/record.rs`, built for WebAssembly by `clients/cli/checks/record-wasm`), told
-// what to do as `OneCore.Release.decide/5` tells it, while the world publishes newer builds before an update ends, as
+// what to do as `OneCore.Release.decide/5` tells it, while the environment publishes newer builds before an update ends, as
 // PTC's did every 4 to 5 minutes on 30 Nov, stops a server at any step, hangs any server (it answers nothing and does
 // nothing again, as PTC's systems server did for hours on 30 Nov), loses a server's report, fails a server's update, and
-// lets time pass to whenever the updater's alarm is due, each keeping its promises (`promises.ts`,
-// `clients/cli/checks/promises.rs`). A server that hung stays connected and ready at the relay until it hasn't answered
+// lets time pass to whenever the updater's alarm is due, each bound by its assumptions (`assumptions.ts`,
+// `clients/cli/checks/assumptions.rs`). A server that hung stays connected and ready at the relay until it hasn't answered
 // the relay's heartbeat for `SILENT`, which it answers only while its liveness check passes (`OneCore.Liveness`), and
 // then restarts itself.
 // After each step:
@@ -147,7 +147,7 @@ type Server = {
   up: "running" | "going" | "restarting" | "dropped" | "stopped";
   /** Whether its apps have started and it answers calls, which may come after it says it's running (`answersLate`). */
   answering: boolean;
-  /** When it began restarting, by which `one serve` ends a restart either way within `RESTARTING` (`promises.ts`). */
+  /** When it began restarting, by which `one serve` ends a restart either way within `RESTARTING` (`assumptions.ts`). */
   since?: number;
   /** What the updater last told every server, as this one heard it: its instruction, and the build it's to take. */
   told?: Instruction;
@@ -166,7 +166,7 @@ type World = {
   servers: Record<string, Server>;
   now: number;
   published: number;
-  /** What the world may still do: stop a server, hang one, lose a report, fail an update, let the alarm go. */
+  /** What the environment may still do: stop a server, hang one, lose a report, fail an update, let the alarm go. */
   crashes: number;
   hangs: number;
   loses: number;
@@ -183,14 +183,14 @@ type Setup = {
   hangs?: boolean;
   /**
    * Whether the relay keeps a server that hung connected and ready for good, as it did while a server answered its
-   * heartbeat whatever else it was stuck on: the update then has it as cover, and it must break.
+   * heartbeat whatever else it was stuck on: the update then has it as cover, and it must violate an invariant.
    */
   keepsHung?: boolean;
   loses: number;
   fails: number;
   alarms: number;
   answersLate?: boolean;
-  /** The most states to look at, where it's more than the explorer's own. */
+  /** The most states to look at, where it's more than the model checker's own. */
   most?: number;
 };
 
@@ -224,7 +224,10 @@ function machine(setup: Setup): Machine<World> {
     return { ...world, updater: decided.state, reported: decided.reported, servers };
   };
 
-  /** Server `key` becomes `server` and says what its record says (`OneCore.Servers.say/0`), unless the world loses it. */
+  /**
+   * Server `key` becomes `server` and says what its record says (`OneCore.Servers.say/0`), unless the environment
+   * loses it.
+   */
   const says = (world: World, key: string, server: Server, status: Status, lost: boolean): World => {
     const next = { ...world, servers: { ...world.servers, [key]: server } };
     if (lost) return { ...next, loses: next.loses - 1 };
@@ -323,7 +326,7 @@ function machine(setup: Setup): Machine<World> {
             return says({ ...world, fails: world.fails - 1 }, key, back(record), status, lost);
           });
       }
-      // The world stops a server, at any step, its machine with it, and it starts again later on the pair its record
+      // The environment stops a server, at any step, its machine with it, and it starts again later on the pair its record
       // says, as `one serve run` does.
       if (server.up !== "stopped" && !server.stopped && world.crashes > 0) {
         const stopped = { ...world, crashes: world.crashes - 1, servers: { ...world.servers, [key]: { ...server, up: "stopped" as const, answering: false, stopped: true, told: undefined, doing: undefined } } };
@@ -389,7 +392,7 @@ function machine(setup: Setup): Machine<World> {
     always: (before, label, after) => {
       const restarting = keys.filter((key) => after.servers[key].up === "going" || after.servers[key].up === "restarting");
       if (restarting.length > 1) return `${restarting.join(" and ")} restart at once`;
-      // Told to go as the updater decides it (a server it then loses is the world's move), but in a quiet moment,
+      // Told to go as the updater decides it (a server it then loses is the environment's move), but in a quiet moment,
       // when nobody's calling, which the server finds itself.
       const told = (world: World, key: string) => instructions(world.updater, world.reported)[key] === "go";
       const went = keys.find((key) => !told(before, key) && told(after, key));
@@ -429,7 +432,7 @@ function machine(setup: Setup): Machine<World> {
       return null;
     },
     end: (world) => {
-      // An end the world's own limits made, with the alarm still due, isn't the update's.
+      // An end the environment's own limits made, with the alarm still due, isn't the update's.
       if (world.alarms === 0 && alarmAt(world.updater) !== null) return null;
       if (world.updater.network_update_status !== "up_to_date") return `it ends ${world.updater.network_update_status}`;
       const behind = keys.filter((key) => world.servers[key].up !== "stopped" && world.servers[key].build !== BUILDS[world.published]);

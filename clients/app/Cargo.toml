@@ -55,7 +55,7 @@ window = [
   "cli/window",
 ]
 
-# When it asks again for what servers said changed, checked in every order of messages and times (`checks/settle.rs`):
+# When it asks again for what servers said changed, checked in every interleaving of messages and times (`checks/settle.rs`):
 # `cargo test -p app --test settle`.
 [dev-dependencies]
 stateright = "0.31"

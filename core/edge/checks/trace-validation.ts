@@ -1,22 +1,23 @@
-// The network update's live steps, each as the updater said what it was given and decided (`network update update`
-// and `network update expire`, events of its `network update` spans, `updater/updater.ts`), run again through the same
-// functions (`updater/rules.ts`) and held to what `update.ts` checks and `promises.ts` promises:
+// Trace validation of the network's update: its live steps, each as the updater said what it was given and decided
+// (`network update update` and `network update expire`, events of its `network update` spans, `updater/updater.ts`),
+// run again through the same functions (`updater/rules.ts`) and held to what `update.ts` checks and `assumptions.ts`
+// assumes:
 //
-//   bun core/edge/checks/replay.ts [hours, 1 if left out, up to 24] [the network's command, `one` if left out]
+//   bun core/edge/checks/trace-validation.ts [hours, 1 if left out, up to 24] [the network's command, `one` if left out]
 //
 // with that command (`one`, or `ptc` for PTC's network) signed in. It says, with each trace's id:
 // - each step that decided otherwise here: where `rules.ts` is the same at the build the edge ran as here, the code
 //   that ran isn't what the check runs;
-// - each step that broke what `update.ts` checks of every step: two servers restarting at once, one told to go while
+// - each step that violated what `update.ts` checks of every step: two servers restarting at once, one told to go while
 //   it was the last ready server for anyone it acts for (but by Update Now), an update that doesn't take the newest
 //   build published, and preparing or restarting with no end in time;
-// - each thing the world did that a promise rules out, or that `update.ts`'s servers never do, which makes the check's
-//   stand-in for them too narrow: a report reaching the relay from a server it had as gone (`websocket-order`), the
+// - each thing the environment did that an assumption rules out, or that `update.ts`'s servers never do, which makes the
+//   check's fake for them too narrow: a report reaching the relay from a server it had as gone (`websocket-order`), the
 //   alarm going before it was due (`do-alarm`, which also says how late it went, as no doc bounds that), and a report
 //   no server of the check says (the build it's taking said before it checked it, or not said once it has).
 // A step that moved nothing and told nobody anything isn't said, so a day holds only steps that did.
 import { alarmAt, covered, digest, expire, instructions, newer, update, PREPARING, RESTARTING, type ActsFor, type Input, type Presence, type Reported, type State } from "../updater/rules.ts";
-import { promises } from "./promises.ts";
+import { assumptions } from "./assumptions.ts";
 
 type Step = {
   trace: string;
@@ -57,11 +58,11 @@ const sameRules = (edge: string | null) => {
   return same.get(commit)!;
 };
 
-const promised = (id: string) => {
-  if (!promises.some((promise) => promise.id === id)) throw new Error(`No promise ${id} in promises.ts`);
+const assumed = (id: string) => {
+  if (!assumptions.some((assumption) => assumption.id === id)) throw new Error(`No assumption ${id} in assumptions.ts`);
   return id;
 };
-const found: { kind: "decided otherwise" | "rule" | "promise" | "stand-in"; trace: string; at: number; what: string }[] = [];
+const found: { kind: "decided otherwise" | "invariant" | "assumption" | "fake"; trace: string; at: number; what: string }[] = [];
 const say = (kind: (typeof found)[number]["kind"], step: Step, what: string) => found.push({ kind, trace: step.trace, at: step.now, what });
 const builds = new Map<string, number>();
 const older: Step[] = [];
@@ -73,7 +74,7 @@ for (const step of steps) {
   // The alarm goes at least once after the time it was last set for (`do-alarm`), which is when an `expire` is said:
   // never before. How late it went is said, as no doc bounds it.
   if (step.step === "expire") {
-    if (!alarm || step.now < alarm.at) say("promise", step, `${promised("do-alarm")}: the alarm went at ${new Date(step.now).toISOString()}, before it was due (${alarm ? new Date(alarm.at).toISOString() : "none set"})`);
+    if (!alarm || step.now < alarm.at) say("assumption", step, `${assumed("do-alarm")}: the alarm went at ${new Date(step.now).toISOString()}, before it was due (${alarm ? new Date(alarm.at).toISOString() : "none set"})`);
     else late.push(step.now - alarm.at);
   }
   let after: State;
@@ -92,32 +93,32 @@ for (const step of steps) {
 
   // What `update.ts` checks of every step, as far as the updater's own view shows it.
   const went = after.servers.filter((server) => server.went !== undefined && server.ready === undefined).map((server) => server.key);
-  if (went.length > 1) say("rule", step, `${went.join(" and ")} restart at once`);
+  if (went.length > 1) say("invariant", step, `${went.join(" and ")} restart at once`);
   if (step.step === "update" && step.presence) {
     const before = instructions(step.was, step.reported);
     const told = instructions(after, reported);
     for (const key of Object.keys(told).filter((key) => told[key] === "go" && before[key] !== "go"))
-      if (!after.now && !covered(key, step.presence, step.acts_for ?? undefined)) say("rule", step, `${key.slice(0, 8)} was told to go while it was the last ready server for someone it acts for`);
+      if (!after.now && !covered(key, step.presence, step.acts_for ?? undefined)) say("invariant", step, `${key.slice(0, 8)} was told to go while it was the last ready server for someone it acts for`);
     // A newer build of what a server runs (`serving`) is what the update then takes, or a newer one it took already.
     if ("published" in step.input!) {
       const { published, serving } = step.input;
       const moved = Object.entries(serving).some(([name, build]) => !step.was.serving?.[name] || newer(build, step.was.serving[name]));
-      if (moved && (!after.build || newer(published, after.build))) say("rule", step, `the update takes ${after.build}, not the newest, ${published}`);
+      if (moved && (!after.build || newer(published, after.build))) say("invariant", step, `the update takes ${after.build}, not the newest, ${published}`);
     }
-    // What the world did: a report comes over the server's own connection, before it closes.
+    // What the environment did: a report comes over the server's own connection, before it closes.
     if ("reported" in step.input! && !step.presence[step.input.reported.key]?.connected)
-      say("promise", step, `${promised("websocket-order")}: ${step.input.reported.key.slice(0, 8)}'s report came after the relay had it as gone`);
+      say("assumption", step, `${assumed("websocket-order")}: ${step.input.reported.key.slice(0, 8)}'s report came after the relay had it as gone`);
     // What `update.ts`'s servers say: the build they're taking once they've checked it, as they check it and verify it,
     // and none before.
     if ("reported" in step.input! && step.input.reported.server_update_status) {
       const { key, server_update_status: status, next_build } = step.input.reported;
-      if ((status === "checked" || status === "verifying") !== !!next_build) say("stand-in", step, `${key.slice(0, 8)} said ${status} with ${next_build ? `next_build ${next_build}` : "no next_build"}, which no server of update.ts says`);
+      if ((status === "checked" || status === "verifying") !== !!next_build) say("fake", step, `${key.slice(0, 8)} said ${status} with ${next_build ? `next_build ${next_build}` : "no next_build"}, which no server of update.ts says`);
     }
   }
   const preparing = after.servers.some((server) => server.prepared === undefined && server.ready === undefined);
   const due = alarmAt(after);
-  if (after.network_update_status !== "up_to_date" && preparing && (due === null || due > step.now + PREPARING)) say("rule", step, `preparing has no end within ${PREPARING / 60_000} min`);
-  if (after.network_update_status === "restarting" && after.waiting_for !== "quiet" && (due === null || due > step.now + Math.max(PREPARING, RESTARTING))) say("rule", step, `restarting has no end within ${RESTARTING / 60_000} min`);
+  if (after.network_update_status !== "up_to_date" && preparing && (due === null || due > step.now + PREPARING)) say("invariant", step, `preparing has no end within ${PREPARING / 60_000} min`);
+  if (after.network_update_status === "restarting" && after.waiting_for !== "quiet" && (due === null || due > step.now + Math.max(PREPARING, RESTARTING))) say("invariant", step, `restarting has no end within ${RESTARTING / 60_000} min`);
 }
 
 const first = steps[0]?.now;
@@ -129,7 +130,7 @@ for (const step of steps) if (step.input) inputs.set(Object.keys(step.input)[0],
 console.log(`what it was told: ${[...inputs].map(([kind, n]) => `${kind} ${n}`).join(", ") || "nothing"}`);
 if (late.length) console.log(`the alarm went ${late.length} times, at most ${Math.max(...late)} ms after it was due (median ${late.sort((a, b) => a - b)[late.length >> 1]} ms)`);
 if (older.length) console.log(`${older.length} steps decided otherwise on a build whose rules.ts isn't this one (not counted)`);
-for (const kind of ["decided otherwise", "rule", "promise", "stand-in"] as const) {
+for (const kind of ["decided otherwise", "invariant", "assumption", "fake"] as const) {
   const these = found.filter((f) => f.kind === kind);
   console.log(`${these.length ? "BROKEN" : "ok    "} ${kind}: ${these.length}`);
   for (const f of these.slice(0, 20)) console.log(`  ${new Date(f.at).toISOString()} trace ${f.trace}: ${f.what}`);

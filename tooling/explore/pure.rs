@@ -1,21 +1,21 @@
 //! That each pure module of a crate does no I/O itself, as a crate's checks run it (`#[path]` to this file). A pure
 //! module holds an area's decisions as step functions: it's handed what happened (an event, with the time and any
-//! random values it needs) and returns what to do, so a check can give it every order of events. It starts with a
-//! `// @pure` line, and uses nothing that reaches the world: files, sockets, processes, threads, locks, the
+//! random values it needs) and returns what to do, so a check can give it every interleaving of events. It starts with a
+//! `// @pure` line, and uses nothing that does I/O: files, sockets, processes, threads, locks, the
 //! environment, a clock, randomness, async, logging or printing. This reads each module's own text, so it doesn't see
 //! into the crate's other functions it calls: a pure module calls only those of other pure modules.
 use std::fs;
 use std::path::Path;
 
-/// What reaches the world, as code names it.
-const WORLD: &[&str] = &[
+/// What does I/O, as code names it.
+const IO: &[&str] = &[
     "std::fs", "std::io", "std::net", "std::process", "std::thread", "std::env", "std::sync", "std::os", "Instant",
     "SystemTime", "UNIX_EPOCH", "tokio::", "futures::", "futures_util::", "reqwest::", "rand::", "getrandom::", "iroh::",
     "quinn::", "hyper::", "windows::", "libc::", "nix::", "log::", "tracing::", "static mut", "thread_local!",
     "println!", "print!", "eprintln!", "eprint!", "dbg!", "async ", ".await",
 ];
 
-/// Each way a pure module under `src` reaches the world, as `<file>: <what>`.
+/// Each way a pure module under `src` does I/O, as `<file>: <what>`.
 pub fn impure(src: &Path) -> Vec<String> {
     let mut found = Vec::new();
     for entry in fs::read_dir(src).expect("a crate's src is a folder") {
@@ -29,7 +29,7 @@ pub fn impure(src: &Path) -> Vec<String> {
             continue;
         }
         let code = code(&text);
-        found.extend(WORLD.iter().filter(|w| named(&code, w)).map(|w| format!("{}: {w}", path.display())));
+        found.extend(IO.iter().filter(|w| named(&code, w)).map(|w| format!("{}: {w}", path.display())));
     }
     found
 }

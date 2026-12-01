@@ -6,8 +6,8 @@ import {
   type Graph,
   must,
   type PathStep,
-  type Rule,
-  ruleKey,
+  type Property,
+  propertyKey,
   sortBy,
   type State,
   type Walk,
@@ -112,24 +112,24 @@ export function drawOrder({ depth, nameRank }: Walk) {
 
 export function bugs(graph: Graph, { ids, from, via, reached }: Walk = walk(graph)) {
   const ends = new Map<string, string>();
-  for (const [id, s] of graph.states) for (const rule of s.ends ?? []) ends.set(ruleKey(rule), id);
-  const first = new Map<string, { rule: Rule; i: number }>();
+  for (const [id, s] of graph.states) for (const property of s.ends ?? []) ends.set(propertyKey(property), id);
+  const first = new Map<string, { property: Property; i: number }>();
   for (const i of reached) {
     const s = must(graph.states, ids[i]);
-    for (const rule of s.past ? s.ends : s.breaks) {
-      const k = ruleKey(rule);
-      if (!first.has(k) && (ends.get(k) ?? ids[i]) === ids[i]) first.set(k, { rule, i });
+    for (const property of s.past ? s.ends : s.breaks) {
+      const k = propertyKey(property);
+      if (!first.has(k) && (ends.get(k) ?? ids[i]) === ids[i]) first.set(k, { property, i });
     }
   }
   const found: Bug[] = [];
-  for (const { rule, i } of first.values()) {
+  for (const { property, i } of first.values()) {
     const path: PathStep[] = [];
     let start = i;
     for (let j: number; (j = via[start]) >= 0; start = from[j]) {
       const step = graph.steps[j];
       path.unshift({ action: step.action, state: step.to, step });
     }
-    found.push({ rule, start: ids[start], path });
+    found.push({ property, start: ids[start], path });
   }
   return found;
 }

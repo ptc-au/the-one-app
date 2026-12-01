@@ -1,7 +1,7 @@
-// What a page's calls rely on from outside the UI library's own code, each with the doc that promises it; anything
-// not here is the world's free move, and `request.ts` (the machine) has to be right without it.
+// What a page's calls rely on from outside the UI library's own code, each with the doc that states it; anything
+// not here is the environment's nondeterministic choice, and `request.ts` (the machine) has to be right without it.
 
-export const promises = [
+export const assumptions = [
   {
     id: "timer-fires",
     says: "A timer set with setTimeout runs its handler once, no sooner than the delay it was given.",

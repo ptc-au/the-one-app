@@ -1,10 +1,10 @@
-// A D1 database for the explorer, kept in SQLite in memory, as D1 keeps it in SQLite. Each statement is one step
+// A D1 database for the model checker, kept in SQLite in memory, as D1 keeps it in SQLite. Each statement is one step
 // (`explore.ts`): SQLite runs one atomically, and D1 sends every write to one primary, which runs them one at a time
 // (https://www.sqlite.org/lang_transaction.html, https://developers.cloudflare.com/d1/best-practices/read-replication/).
 // A batch is one step too, as D1 runs it as one transaction (https://developers.cloudflare.com/d1/worker-api/d1-database/#batch).
 // A statement's answer is what D1's says: its rows, and in `meta.changes` how many rows it changed
 // (https://developers.cloudflare.com/d1/worker-api/return-object/). A statement is sent to D1 across the network, so
-// the explorer's network may lose it, lose its answer, hold it up or send it twice (`ask`), which the Worker hears as
+// the model checker's network may lose it, lose its answer, hold it up or send it twice (`ask`), which the Worker hears as
 // D1's error.
 import { Database } from "bun:sqlite";
 import { readdirSync, readFileSync } from "node:fs";
@@ -80,7 +80,7 @@ export function d1(migrations: string, contended: Iterable<string>) {
   type Statement = ReturnType<typeof statement>;
   return {
     log,
-    /** Rows, read with no step: for a rule to look at what's there once the requests have ended. */
+    /** Rows, read with no step: for an invariant to look at what's there once the requests have ended. */
     query: (sql: string) => sqlite.query(sql).all() as Record<string, any>[],
     prepare: (sql: string) => statement(sql),
     batch: async (statements: Statement[]) => {

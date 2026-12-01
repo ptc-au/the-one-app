@@ -1,14 +1,15 @@
 # A database's lease, checked four ways: `elixir apps/database/server/checks/lease.exs`.
 #
 # 1. Two servers that each think they may write the log's next entry, the one holding the lease committing a
-#    transaction and one that couldn't reach it taking the lease over, in every order the bucket could take their
-#    calls, with the internet losing one and a server stopping partway. It runs `Database.Log` and
-#    `Database.Lease.Rules` on One Core's own `Artifact` and `Bucket`, over the explorer's bucket
+#    transaction and one that couldn't reach it taking the lease over, in every interleaving of the calls the bucket
+#    could take, with the internet losing one and a server stopping partway. It runs `Database.Log` and
+#    `Database.Lease.Rules` on One Core's own `Artifact` and `Bucket`, over the model checker's bucket
 #    (`tooling/explore`).
 # 2. What a copy answers: the holder writes as another server takes the lease and writes, which answers a caller, who
-#    then asks the first, saying what it has seen (`_meta.session`), in every order, with a server stopping partway. The first answers by `Rules.answers/2` and `Rules.caught_up/1`, so never
-#    older than its caller has seen, and only what the log had. The same without the marker must break, or this check
-#    can't tell. A step's order stands for any time: whatever the servers' clocks do, it's one of these orders.
+#    then asks the first, saying what it has seen (`_meta.session`), in every interleaving, with a server stopping
+#    partway. The first answers by `Rules.answers/2` and `Rules.caught_up/1`, so never older than its caller has seen,
+#    and only what the log had. The same without the marker must be killed, or this check can't tell. A step's place in
+#    the interleaving stands for any time: whatever the servers' clocks do, it's one of these interleavings.
 # 3. That no clock is read where it's decided (`Database.Lease.Rules`, which is pure: `Explore.require/2`): a clock
 #    decides only how often a server looks at the log and how long it waits for another, so none, at any rate, jump or
 #    sleep, makes it answer wrong.
@@ -16,7 +17,7 @@
 #    it read once its write of the log's next entry is `:ok`, without reading the log again: never both.
 # Where the lease goes, of the servers that may hold it, is `OneCore.Placement`'s, checked with calls in
 # `core/server/checks/placement.exs`: part 1 here is what makes taking it at once from a holder that isn't ready safe,
-# however wrongly it was judged, as the log's entry number is the fencing token its late writes are refused by.
+# however wrongly it was judged, as the log's entry number is the fencing token that refuses a stale owner's writes.
 root = Path.expand("../../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}])
 
@@ -28,14 +29,14 @@ Explore.require(
 
 alias Database.{Log, Lease.Rules}
 
-# `elixir apps/database/server/checks/lease.exs replay [hours] [command]` runs what live servers said each rule was
-# given and decided instead (`database lease <rule>`, `Database.Lease`'s `said/4`), read from Telemetry with that
-# network's command (`one` if left out, `ptc` for PTC's), through the same `Rules`, and says, with each trace's id:
-# each rule that decided otherwise here; each log entry two servers read as naming different servers, which the
-# bucket's conditional writes rule out (`conditional-writes` in `core/server/checks/promises.exs`), as only they keep
-# two servers from both holding the lease; and each value the scenarios here never give a rule, where they stand in
-# for the world too narrowly.
-replay = fn hours, command ->
+# `elixir apps/database/server/checks/lease.exs trace-validation [hours] [command]` is trace validation: it runs what
+# live servers said each rule was given and decided instead (`database lease <rule>`, `Database.Lease`'s `said/4`), read
+# from Telemetry with that network's command (`one` if left out, `ptc` for PTC's), through the same `Rules`, and says,
+# with each trace's id: each rule that decided otherwise here; each log entry two servers read as naming different
+# servers, which the bucket's conditional writes rule out (`conditional-writes` in
+# `core/server/checks/assumptions.exs`), as only they keep two servers from both holding the lease; and each value the
+# scenarios here never give a rule, where they model the environment too narrowly.
+trace_validation = fn hours, command ->
   {out, 0} = System.cmd(command, ["telemetry", "spans", "--name", "database lease", "--hours", hours])
   spans = JSON.decode!(out)["spans"]
   # A network whose Telemetry is older than its spans' events (0.37.306) says none.
@@ -107,7 +108,7 @@ replay = fn hours, command ->
 end
 
 case System.argv() do
-  ["replay" | rest] -> replay.(Enum.at(rest, 0, "1"), Enum.at(rest, 1, "one"))
+  ["trace-validation" | rest] -> trace_validation.(Enum.at(rest, 0, "1"), Enum.at(rest, 1, "one"))
   _ -> :check
 end
 
@@ -126,7 +127,7 @@ holder = fn _world -> Log.write(artifact, 2, commit) end
 
 # A server that couldn't reach the holder reads what it logged after entry 1, takes the lease if that's nothing, and
 # reads the log again: it holds the lease where the log names it. Only entry 2 is read (`Log.since/2` reads it
-# first, then 32 more at once, which are none here), so the explorer has one step for each.
+# first, then 32 more at once, which are none here), so the model checker has one step for each.
 taker = fn _world ->
   entries = List.wrap(Log.entry(artifact, 2))
 
@@ -274,21 +275,21 @@ opening =
 
 
 
-{orders, broken} = results
-IO.puts("#{if broken == %{}, do: "ok    ", else: "BROKEN"} the holder logs a write as another server takes the lease: #{orders} orders")
-for {rule, run} <- broken, do: IO.puts("  #{rule}\n  order:\n    #{Enum.join(run.trace, "\n    ")}\n  answers: #{inspect(run.results)}\n")
+{interleavings, broken} = results
+IO.puts("#{if broken == %{}, do: "ok    ", else: "BROKEN"} the holder logs a write as another server takes the lease: #{interleavings} interleavings")
+for {violation, run} <- broken, do: IO.puts("  #{violation}\n  counterexample:\n    #{Enum.join(run.trace, "\n    ")}\n  answers: #{inspect(run.results)}\n")
 
-{read_orders, read_broken} = reads.(true)
-IO.puts("#{if read_broken == %{}, do: "ok    ", else: "BROKEN"} a caller asks h1 after h2 took the lease and wrote, saying what it has seen: #{read_orders} orders")
-for {rule, run} <- read_broken, do: IO.puts("  #{rule}\n  order:\n    #{Enum.join(run.trace, "\n    ")}\n  answers: #{inspect(run.results)}\n")
+{read_interleavings, read_broken} = reads.(true)
+IO.puts("#{if read_broken == %{}, do: "ok    ", else: "BROKEN"} a caller asks h1 after h2 took the lease and wrote, saying what it has seen: #{read_interleavings} interleavings")
+for {violation, run} <- read_broken, do: IO.puts("  #{violation}\n  counterexample:\n    #{Enum.join(run.trace, "\n    ")}\n  answers: #{inspect(run.results)}\n")
 
 # Without the marker a caller can see its own write missing: the check must find that, or it couldn't find it above.
-{blind_orders, blind_broken} = reads.(false)
+{blind_interleavings, blind_broken} = reads.(false)
 found = Map.keys(blind_broken) |> Enum.any?(&(&1 =~ "own write was missing"))
-IO.puts("#{if found, do: "ok    ", else: "WEAK  "} without the marker the check finds a caller's own write missing (#{blind_orders} orders)#{if found, do: ": " <> hd(Map.keys(blind_broken))}")
+IO.puts("#{if found, do: "ok    ", else: "WEAK  "} without the marker the check finds a caller's own write missing (#{blind_interleavings} interleavings)#{if found, do: ": " <> hd(Map.keys(blind_broken))}")
 
-{open_orders, open_broken} = opening
-IO.puts("#{if open_broken == %{}, do: "ok    ", else: "BROKEN"} two servers open a database whose lease was handed on: #{open_orders} orders")
-for {rule, run} <- open_broken, do: IO.puts("  #{rule}\n  order:\n    #{Enum.join(run.trace, "\n    ")}\n  answers: #{inspect(run.results)}\n")
+{open_interleavings, open_broken} = opening
+IO.puts("#{if open_broken == %{}, do: "ok    ", else: "BROKEN"} two servers open a database whose lease was handed on: #{open_interleavings} interleavings")
+for {violation, run} <- open_broken, do: IO.puts("  #{violation}\n  counterexample:\n    #{Enum.join(run.trace, "\n    ")}\n  answers: #{inspect(run.results)}\n")
 
 System.halt(if broken != %{} or read_broken != %{} or open_broken != %{} or not found, do: 1, else: 0)

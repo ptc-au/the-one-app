@@ -9,18 +9,19 @@ import { killGroup, messageOf } from "./run.ts";
 const USAGE = `Usage: statechart SPEC.tla [--config FILE] [--view FILE] [--out DIR]
 
 Checks SPEC.tla with TLC and draws its state graph as Mermaid. Above 500 states, the chart
-draws only the paths to the rules that break, and with no rule broken there is no chart.mmd.
+draws only the paths to the properties that are violated, and when no property is violated
+there is no chart.mmd.
   --config FILE  TLC config. Default: SPEC.cfg beside the spec.
   --view FILE    A module that exports state(vars) and, if you want, step(action, from, to),
                  group(vars), colors, and title. state() returns a string for a flat chart, an
                  array for parent states, or an object for regions. Default: each state's values.
                  colors gives each group blue, orange, purple, yellow, teal, tan, or pink.
-  --out DIR      Where to write report.md, chart.mmd, tlc.out, and tlc-RULE.out for each
-                 property that breaks and each rule that breaks off the chart. The folder must
-                 be new or empty. Default: SPEC-chart.
-Exit code: TLC's own on the config as written: 0 when every rule holds, 1 when a rule breaks,
-and 2 when TLC stops with an error, a signal kills the check, or the command cannot run. 130 or
-143 when SIGINT or SIGTERM stops the check. Only exits 0 and 1 write output.`;
+  --out DIR      Where to write report.md, chart.mmd, tlc.out, and tlc-PROPERTY.out for each
+                 property that is violated off the chart. The folder must be new or empty.
+                 Default: SPEC-chart.
+Exit code: TLC's own on the config as written: 0 when every property holds, 1 when a property
+is violated, and 2 when TLC stops with an error, a signal kills the check, or the command
+cannot run. 130 or 143 when SIGINT or SIGTERM stops the check. Only exits 0 and 1 write output.`;
 
 let stop: NodeJS.Signals | undefined;
 const stopped = new Promise<void>((resolve) => {

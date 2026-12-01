@@ -78,8 +78,8 @@ export class NetworkUpdater extends DurableObject<Env> {
 
 /**
  * Says what a step of `rules.ts` (`update` or `expire`) was given and decided, as an event of its `network update` span
- * (the first line it says, or one saying the status where it says none), so `checks/replay.ts` runs it again through
- * the same functions and the check's rules. It holds nobody's data: a machine's name is left out (`hidden`), as nothing
+ * (the first line it says, or one saying the status where it says none), so `checks/trace-validation.ts` runs it again through
+ * the same functions and the check's invariants. It holds nobody's data: a machine's name is left out (`hidden`), as nothing
  * decides by it, and whom a server acts for is a stand-in, the same for the same (`pseudonymous`).
  */
 function step(lines: Said[], state: State, reported: Record<string, Reported>, now: number, name: "update" | "expire", given: Record<string, unknown>) {

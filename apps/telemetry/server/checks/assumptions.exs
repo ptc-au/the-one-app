@@ -1,7 +1,7 @@
-# What Telemetry's pipeline relies on from outside its own code, each with the doc that promises it, beside the
-# bucket's (`core/server/checks/promises.exs`) and a database's (`apps/database/server/checks/promises.exs`). Its checks
-# keep to these and nothing more; anything not here is the outside world's free move, and the code has to be right
-# without it.
+# What Telemetry's pipeline relies on from outside its own code, each with the doc that states it, beside the
+# bucket's (`core/server/checks/assumptions.exs`) and a database's (`apps/database/server/checks/assumptions.exs`). Its checks
+# keep to these and nothing more; anything not here is the environment's nondeterministic choice, and the code has
+# to be right without it.
 [
   %{
     id: "otlp-duplicates",

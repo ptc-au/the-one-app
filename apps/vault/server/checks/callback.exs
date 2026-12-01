@@ -1,9 +1,9 @@
-# A sign-in's browser coming back twice with one code, in every order: `elixir apps/vault/server/checks/callback.exs`.
+# A sign-in's browser coming back twice with one code, in every interleaving: `elixir apps/vault/server/checks/callback.exs`.
 #
 # The service sends its person's browser back to the Vault's callback (`Vault.SignIns.callback/2`, the real one, over
 # `world.exs`), signing an item in again, and it comes back twice with the same code, as a reload, a back button or a call passed on again to
 # another server does, with a server stopping at any step and the internet losing a request to the service's token
-# address, or its answer. The service gives tokens for a code once (RFC 6749 4.1.2, `promises.exs`). After each order:
+# address, or its answer. The service gives tokens for a code once (RFC 6749 4.1.2, `assumptions.exs`). After each interleaving:
 # the code was sent once, or again only after an answer that never came; and a sign-in that ended says how it did:
 # never `failed` where its item was signed in with the code's tokens, nor `ok` where it wasn't; and its page, asked
 # once the sign-in has waited too long, says `ok` wherever its item was signed in, though a server stopped between
@@ -69,7 +69,7 @@ Explore.main([
     requests: %{a: back, b: back},
     crashes: 1,
     loses: 1,
-    switches: 2,
+    preemptions: 2,
     always: always
   }
 ])

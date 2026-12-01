@@ -2,14 +2,14 @@ import {
   findLoop,
   findTrace,
   type Graph,
-  hasRule,
+  hasProperty,
   type Lasso,
   type Mark,
   must,
   type Past,
   pastState,
   type PathStep,
-  type Rule,
+  type Property,
   stateKey,
   type Step,
   type Trace,
@@ -36,40 +36,40 @@ export function mark(
   graph: Graph,
   marks: Iterable<Mark>,
   names: string[],
-  rules: Rule[],
+  properties: Property[],
   find = finder(graph, names),
 ) {
-  const byName = new Map<string, Rule>();
-  for (const rule of rules) byName.set(rule.name, rule);
+  const byName = new Map<string, Property>();
+  for (const property of properties) byName.set(property.name, property);
   const past: Past = new Map();
   for (const { values, broken } of marks) {
     const id = find(values);
     const state = id === undefined ? undefined : graph.states.get(id);
     for (const name of broken) {
-      const rule = must(byName, name);
-      if (state) state.breaks.push(rule);
-      else past.set(stateKey(values), (past.get(stateKey(values)) ?? new Set()).add(rule));
+      const property = must(byName, name);
+      if (state) state.breaks.push(property);
+      else past.set(stateKey(values), (past.get(stateKey(values)) ?? new Set()).add(property));
     }
   }
   return past;
 }
 
-export function deadEnds(graph: Graph, rule: Rule) {
+export function deadEnds(graph: Graph, property: Property) {
   const from = new Set<string>();
   for (const t of graph.steps) from.add(t.from);
-  for (const [id, s] of graph.states) if (!s.past && !from.has(id)) s.breaks.push(rule);
+  for (const [id, s] of graph.states) if (!s.past && !from.has(id)) s.breaks.push(property);
 }
 
 export function addPast(
   graph: Graph,
   counterexample: TraceState[],
   names: string[],
-  rule: Rule,
+  property: Property,
   past: Past,
   excludes: boolean,
   find = finder(graph, names),
 ) {
-  const trace = findTrace(counterexample, names, rule, find);
+  const trace = findTrace(counterexample, names, property, find);
   const end = trace.length - 1;
   const from = trace[end - 1]?.id;
   const action = trace[end].action;
@@ -90,8 +90,8 @@ export function addPast(
     graph.states.set(to, last);
     if (!excluded) find.add(to, trace[end].values);
   }
-  if (!hasRule(last.breaks, rule)) last.breaks.push(rule);
-  (last.ends ??= []).push(rule);
+  if (!hasProperty(last.breaks, property)) last.breaks.push(property);
+  (last.ends ??= []).push(property);
   if (from !== undefined && last.past && !taken(to)) graph.steps.push({ from, to, action });
 }
 

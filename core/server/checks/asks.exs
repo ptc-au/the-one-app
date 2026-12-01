@@ -1,4 +1,4 @@
-# How a server asks a target that missed its deadline, in every order: `elixir core/server/checks/asks.exs`.
+# How a server asks a target that missed its deadline, in every interleaving: `elixir core/server/checks/asks.exs`.
 #
 # `OneCore.Asks.within/3` and `next/3` are run, unchanged, for every run of up to 7 calls that each ask one target,
 # that many seconds apart, while it's down from the start, back after 30 s or 200 s, or never back: one that's down
@@ -7,14 +7,14 @@
 #   after the last, so one that hung costs calls a wait that often at most, not each of them;
 # - it isn't forgotten: it's left unasked only within 2 min of its last miss, so one that's back is asked again;
 # - once it answers, the next call gives it its full deadline.
-# The rule before this, a short deadline for a minute after a miss, breaks the first, as it must.
+# The mutant before this, a short deadline for a minute after a miss, violates the first, and must be killed.
 root = Path.expand("../../..", __DIR__)
 Code.compiler_options(ignore_module_conflict: true)
 Code.require_file("core/server/lib/one_core/asks.ex", root)
 
 deadline = 8_000
 
-# The rule before: 1 s for a minute after it missed its full deadline, then the full deadline again.
+# The mutant: 1 s for a minute after it missed its full deadline, then the full deadline again.
 before = %{
   within: fn
     nil, deadline, _now -> deadline
@@ -97,7 +97,7 @@ broken = fn calls ->
   Enum.find([backs_off, forgotten, full], &is_binary/1)
 end
 
-check = fn name, rules, must_break ->
+check = fn name, rules, must_be_killed ->
   found =
     Enum.find_value(runs.(), fn gaps ->
       Enum.find_value(backs, fn back -> if why = broken.(play.(rules, gaps, back)), do: {why, gaps, back} end)
@@ -105,15 +105,15 @@ check = fn name, rules, must_break ->
 
   count = length(runs.()) * length(backs)
 
-  case {found, must_break} do
+  case {found, must_be_killed} do
     {nil, false} ->
       IO.puts("ok     #{name}: #{count} runs")
 
     {{why, _, _}, true} ->
-      IO.puts("ok     #{name}: broke as it must: #{why}")
+      IO.puts("ok     #{name}: killed as it must: #{why}")
 
     {nil, true} ->
-      IO.puts("BROKEN #{name}: it must break, and didn't")
+      IO.puts("BROKEN #{name}: it must be killed, and wasn't")
       System.halt(1)
 
     {{why, gaps, back}, false} ->

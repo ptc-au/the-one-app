@@ -1,10 +1,10 @@
 # Each export a server's buffer is handed is kept exactly once: `elixir apps/telemetry/server/checks/buffer.exs`.
 #
 # It runs the real `Telemetry.Buffer`, its file on disk and `Telemetry.Held`, keeping through the real `OneCore.Bucket`
-# over the explorer's bucket (`tooling/explore`), which may lose a write or its answer, hold it up or land it twice,
-# while the server may stop at any step. After each order, the server starts again from its file and keeps what it
-# holds, as it does once it's back, and every export it was handed is in exactly one blob: one handed to it after it
-# stopped never arrived (`erlang-signal-order`, `promises.exs`).
+# over the model checker's bucket (`tooling/explore`), which may lose a write or its answer, hold it up or land it twice,
+# while the server may stop at any step. After each interleaving, the server starts again from its file and keeps
+# what it holds, as it does once it's back, and every export it was handed is in exactly one blob: one handed to it
+# after it stopped never arrived (`erlang-signal-order`, `assumptions.exs`).
 root = Path.expand("../../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}, {:opentelemetry_api, "~> 1.4"}])
 Logger.configure(level: :error)

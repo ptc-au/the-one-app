@@ -1,10 +1,10 @@
-// Quick clicks of an optimistic write in every order: `bun tooling/explore/states.ts core/ui/checks/mutation.ts`.
+// Quick clicks of an optimistic write in every interleaving: `bun tooling/explore/states.ts core/ui/checks/mutation.ts`.
 //
 // A person clicks a tick three times quickly (on, off, on), each click a write of what it showed (`mutation` in
 // `src/mutation.ts`): its scope's real queue (`queued`, `settled`) and each write's real request machine
-// (`src/request.ts`), with the server keeping writes by their keys (`OneCore.Writes`, `promises.ts`), while the world
-// loses answers, loses requests, and stops the server until it's back. Each click shows at once (the guess); the screen
-// shows the guesses until every write has settled, then what the server holds.
+// (`src/request.ts`), with the server keeping writes by their keys (`OneCore.Writes`, `assumptions.ts`), while the
+// environment loses answers, loses requests, and stops the server until it's back. Each click shows at once (the guess);
+// the screen shows the guesses until every write has settled, then what the server holds.
 // After each step:
 // - each click's write runs at most once, and the server takes them in the order they were clicked;
 // and once nothing more can happen, every write has ended, the screen shows what the server holds, and where the
@@ -123,6 +123,6 @@ function machine(name: string, options: { faults: number; back?: number; mutant?
 export const machines: Machine<World>[] = [
   machine("three quick clicks through lost answers and requests", { faults: 2 }),
   machine("three quick clicks while the server restarts, back at 10 s", { faults: 1, back: 10_000 }),
-  // Must break: clicks sent all at once, as with no scope, can be taken out of order.
+  // Must be killed: clicks sent all at once, as with no scope, can be taken out of order.
   machine("mutant: no scope, every click sent at once", { faults: 1, mutant: "allAtOnce" }, true),
 ]

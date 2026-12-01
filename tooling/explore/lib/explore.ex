@@ -1,37 +1,38 @@
 defmodule Explore do
   @moduledoc """
-  Runs real code through every order of its steps that the outside world's promises allow, and checks what must always
-  hold after each order, as `explore.ts` does for TypeScript. A step is one ask of another service (`ask/3`), a sleep
-  (`sleep/1`: time is the explorer's, so a check never waits for real), or whatever else calls `step/3`. Each request
-  of a scenario runs in a process of its own, with the tasks it starts (`Task` names their caller in `$callers`),
-  until every one of them is at a step or waiting for another; the explorer picks which waiting step goes next, depth
-  first, replaying the scenario from scratch for each sequence of choices. A scenario may let the world cut a request
-  short at a step (`crashes`), as a server stops, so the step and everything after it never run, nor anything else of
-  that request's: what it kept in memory is gone, and what it stored stays. And it may let the network misbehave with
-  an ask of another process or service (`ask/3`, as each bucket write is), `loses` times in a run: the ask never
-  arrives (`:dropped`), or its answer is lost after it was done (`:lost`), or it's held up past its caller's timeout
-  and done at any later step (`:late`), each heard by the caller as a timeout; or it's done twice, the copy at any
-  later step (`:twice`). An answer that's merely slow is any order in which other steps go first, which every run
-  tries. The time the code reads (`System.system_time`, `os_time` and `monotonic_time`, and `DateTime.utc_now`) is
-  the explorer's too, stopped until a scenario moves it (`jump/1`), and each request draws the same random values
-  (`:rand`) in every run, so a replay goes as its run did; one that doesn't says where it went otherwise.
+  A stateless model checker: runs real code through every interleaving of its steps that its environment's assumptions
+  allow, and checks the invariants that must hold after each, as `explore.ts` does for TypeScript. A step is one ask of
+  another service (`ask/3`), a sleep (`sleep/1`: time is the model checker's, so a check never waits for real), or
+  whatever else calls `step/3`. Each request of a scenario runs in a process of its own, with the tasks it starts
+  (`Task` names their caller in `$callers`), until every one of them is at a step or waiting for another; the model
+  checker picks which waiting step goes next, depth first, replaying the scenario from scratch for each sequence of
+  choices. A scenario may let the environment cut a request short at a step (`crashes`), as a server stops, so the step
+  and everything after it never run, nor anything else of that request's: what it kept in memory is gone, and what it
+  stored stays. And it may let the network misbehave with an ask of another process or service (`ask/3`, as each bucket
+  write is), `loses` times in a run: the ask never arrives (`:dropped`), or its answer is lost after it was done
+  (`:lost`), or it's held up past its caller's timeout and done at any later step (`:late`), each heard by the caller as
+  a timeout; or it's done twice, the copy at any later step (`:twice`). An answer that's merely slow is any interleaving
+  in which other steps go first, which every run tries. The time the code reads (`System.system_time`, `os_time` and
+  `monotonic_time`, and `DateTime.utc_now`) is the model checker's too, stopped until a scenario moves it (`jump/1`),
+  and each request draws the same random values (`:rand`) in every run, so a replay goes as its run did; one that
+  doesn't says where it went otherwise.
 
-  Two steps that touch different blobs, or only read one, end the same in either order, so of the orders that differ
-  only in the order of such steps, one is run, by dynamic partial-order reduction with source sets (`Explore.Tree`):
-  a run goes on with whichever step comes first, and where two of its steps touch and the second could have gone
-  first, the explorer tries next an order in which it does.
+  Two steps that touch different blobs, or only read one, end the same in either order, so of the interleavings that
+  differ only in the order of such steps, one is run, by dynamic partial-order reduction with source sets
+  (`Explore.Tree`): a run goes on with whichever step comes first, and where two of its steps touch and the second
+  could have gone first, the model checker tries next an interleaving in which it does.
 
-  A scenario too big to run every order of may bound how often a run switches away from a request that could go on
-  (`switches`), as CHESS's iterative context bounding does: most bugs need only two or three ("Iterative Context
-  Bounding for Systematic Testing of Multithreaded Programs", Musuvathi and Qadeer, 2007). Every order within the
-  bound is then run, or one that ends the same within it (bounded partial-order reduction), which takes longer than
-  the reduction does unbounded: two orders that end the same may switch a different number of times.
+  A scenario too big to run every interleaving of may bound how often a run preempts a request that could go on
+  (`preemptions`), as CHESS's iterative context bounding does: most bugs need only two or three ("Iterative Context
+  Bounding for Systematic Testing of Multithreaded Programs", Musuvathi and Qadeer, 2007). Every interleaving within
+  the bound is then run, or one that ends the same within it (bounded partial-order reduction), which takes longer than
+  the reduction does unbounded: two interleavings that end the same may preempt a different number of times.
 
-  A scenario is a map: `name`; `world`, a function that sets up a fresh world, the part of it that costs most done once (`once/1`); `requests`, names to functions that
-  run at once; `crashes` and `loses`, how many of each the world may do in a run; `switches`, if bounded; and
-  `always`, given the run (`trace`, `results`), giving nil or a sentence saying what broke; and `waits`, modules whose
-  `receive` waits only for the request's own tasks, as `Task.yield/2` does (a hedge's, say), so a request waiting
-  there is blocked till the explorer lets a task go.
+  A scenario is a map: `name`; `world`, a function that sets up a fresh world, the part of it that costs most done once
+  (`once/1`); `requests`, names to functions that run at once; `crashes` and `loses`, how many of each the environment
+  may do in a run; `preemptions`, if bounded; and `always`, given the run (`trace`, `results`), giving nil or a sentence
+  saying which invariant it violated; and `waits`, modules whose `receive` waits only for the request's own tasks, as
+  `Task.yield/2` does (a hedge's, say), so a request waiting there is blocked till the model checker lets a task go.
 
   A check installs it as any Mix package, from this repo's folder `tooling/explore` (a check of another repo pins a
   commit of it), with exqlite beside it for `Explore.Database`:
@@ -43,7 +44,7 @@ defmodule Explore do
   """
 
   @doc """
-  A point where the world may run another request's step first, or cut this request short; and where it's
+  A point where the environment may run another request's step first, or cut this request short; and where it's
   `losable`, a request sent across the internet, lose it: `:go`, `:dropped` or `:lost`. `touches` is what it reads
   or changes, `{:read, key}`, `{:write, key}` or `{:list, prefix}`, or nil for what may touch anything.
   """
@@ -52,10 +53,10 @@ defmodule Explore do
       nil ->
         :go
 
-      {explorer, who} ->
-        send(explorer, {:waiting, self(), {who, label, touches, losable}})
+      {checker, who} ->
+        send(checker, {:waiting, self(), {who, label, touches, losable}})
 
-        # Only the explorer's moves: a task's answer to the request it runs for waits for the request's own receive.
+        # Only the model checker's moves: a task's answer waits for its request's own receive.
         receive do
           :cut -> exit(:cut)
           move when move in [:go, :dropped, :lost] -> move
@@ -66,7 +67,7 @@ defmodule Explore do
   @doc """
   An ask of another process or service, `answer` being what it does there, as one step (`step/3`): `{:ok, answer}`,
   or `:timeout` where the network lost it, lost its answer or held it up past the caller's timeout (`loses`). One held
-  up, or sent twice, is done by the explorer at a later step of its choosing, the caller and its server gone or not.
+  up, or sent twice, is done by the model checker at a later step it chooses, the caller and its server gone or not.
   An ask that only reads, `touches` being `{:read, _}` or `{:list, _}`, changes nothing there, so it's only ever
   answered or not.
   """
@@ -75,8 +76,8 @@ defmodule Explore do
       nil ->
         {:ok, answer.()}
 
-      {explorer, who} ->
-        send(explorer, {:waiting, self(), {who, label, touches, {:ask, answer}}})
+      {checker, who} ->
+        send(checker, {:waiting, self(), {who, label, touches, {:ask, answer}}})
 
         receive do
           :cut ->
@@ -96,9 +97,9 @@ defmodule Explore do
   end
 
   @doc """
-  `Process.sleep/1` while the explorer runs (`explore/1` has it call this). In a request, it's a step that touches
-  nothing: the explorer lets it go whenever it chooses, as the world's time may pass faster or slower than anything
-  else, so a check never waits for real. Anywhere else, it waits for real.
+  `Process.sleep/1` while the model checker runs (`explore/1` has it call this). In a request, it's a step that touches
+  nothing: the model checker lets it go whenever it chooses, as the environment's time may pass faster or slower than
+  anything else, so a check never waits for real. Anywhere else, it waits for real.
   """
   def sleep(timeout) do
     case explored() do
@@ -107,7 +108,7 @@ defmodule Explore do
     end
   end
 
-  # A process that sleeps for real while the explorer runs says so in its table, as it moves once its time is up.
+  # A process that sleeps for real while the model checker runs says so in its table, as it moves once its time is up.
   defp asleep(timeout) do
     if :ets.whereis(__MODULE__) == :undefined do
       receive(after: (timeout -> :ok))
@@ -120,7 +121,7 @@ defmodule Explore do
   end
 
   @doc """
-  The time while the explorer runs, for `System.system_time`, `os_time` and `monotonic_time` (`explore/1` has them
+  The time while the model checker runs, for `System.system_time`, `os_time` and `monotonic_time` (`explore/1` has them
   call this): stopped at 2026-01-01, as each run starts, and moved only by a scenario (`jump/1`), so every run reads
   the same, as `explore.ts`'s clock does. A step's order stands for any time passing between steps.
   """
@@ -131,7 +132,7 @@ defmodule Explore do
   end
 
   @doc """
-  Sets the clock of the request that calls this `ms` milliseconds off the explorer's (`time/2`), as a server's whose
+  Sets the clock of the request that calls this `ms` milliseconds off the model checker's (`time/2`), as a server's whose
   clock runs ahead or behind: its system time only, as NTP steps a machine's wall clock and its monotonic time goes on.
   """
   def skew(ms) do
@@ -139,22 +140,22 @@ defmodule Explore do
     :ok
   end
 
-  @doc "`DateTime.utc_now/0,1,2` at the explorer's time (`time/2`), which doesn't read the clock through `System`."
+  @doc "`DateTime.utc_now/0,1,2` at the model checker's time (`time/2`), which doesn't read the clock through `System`."
   def utc_now(unit_or_calendar \\ :native)
   def utc_now(unit) when is_integer(unit) or unit in [:second, :millisecond, :microsecond, :nanosecond, :native],
     do: utc_now(unit, Calendar.ISO)
   def utc_now(calendar), do: utc_now(:native, calendar)
   def utc_now(unit, calendar), do: DateTime.from_unix!(time(:system, unit), unit, calendar)
 
-  @doc "Moves the explorer's clock (`time/2`) on by `ms` milliseconds."
+  @doc "Moves the model checker's clock (`time/2`) on by `ms` milliseconds."
   def jump(ms), do: :ets.update_counter(__MODULE__, :clock, System.convert_time_unit(ms, :millisecond, :native))
 
   @doc """
   Does `start`, the part of a scenario's world that's the same in every run and costs the most (calls of the code under
-  check that set it up), in the first run only, and gives what it gave. The explorer keeps what it left, the clock, the
-  explorer's own named ETS tables (`Explore.Bucket`'s, a check's) and `Explore.Database`, and puts that back in each
-  later run instead, as a model checker restores a state rather than take the steps that reached it again. So `start`
-  changes nothing else: no file, no process, nothing the world sets up again each run (a fuse).
+  check that set it up), in the first run only, and gives what it gave. The model checker keeps what it left, the clock,
+  its own named ETS tables (`Explore.Bucket`'s, a check's) and `Explore.Database`, and puts that back in each later run
+  instead, as a model checker restores a state rather than take the steps that reached it again. So `start` changes
+  nothing else: no file, no process, nothing the environment sets up again each run (a fuse).
   """
   def once(start) do
     case :ets.lookup(__MODULE__, :once) do
@@ -177,8 +178,8 @@ defmodule Explore do
     end
   end
 
-  # Elixir's functions the explorer stands in for while it runs, each with its own, given these arguments first.
-  @stood_in [
+  # Elixir's functions the model checker fakes while it runs, each with its own, given these arguments first.
+  @faked [
     {Process, :sleep, 1, :sleep, []},
     {System, :system_time, 0, :time, [:system]},
     {System, :system_time, 1, :time, [:system]},
@@ -191,18 +192,18 @@ defmodule Explore do
     {DateTime, :utc_now, 2, :utc_now, []}
   ]
 
-  # Loads each module again, from its own debug info, with those functions calling the explorer's, as `:meck`
+  # Loads each module again, from its own debug info, with those functions calling the model checker's, as `:meck`
   # replaces a module's functions.
-  defp stand_in do
+  defp fake do
     at = :erl_anno.new(0)
 
-    for {module, stood} <- Enum.group_by(@stood_in, &elem(&1, 0)) do
+    for {module, faked} <- Enum.group_by(@faked, &elem(&1, 0)) do
       {:ok, {_, [abstract_code: {:raw_abstract_v1, forms}]}} = :beam_lib.chunks(:code.which(module), [:abstract_code])
 
       forms =
         Enum.map(forms, fn
           {:function, _, name, arity, _} = function ->
-            case Enum.find(stood, &match?({_, ^name, ^arity, _, _}, &1)) do
+            case Enum.find(faked, &match?({_, ^name, ^arity, _, _}, &1)) do
               {_, _, _, ours, first} ->
                 arguments = for n <- 1..arity//1, do: {:var, at, :"A#{n}"}
                 call = {:call, at, {:remote, at, {:atom, at, __MODULE__}, {:atom, at, ours}}, Enum.map(first, &{:atom, at, &1}) ++ arguments}
@@ -221,49 +222,49 @@ defmodule Explore do
     end
   end
 
-  # The explorer and the request, for a request's own process or a task it started, which may go on after the request
-  # ended, as `Task.start` does.
+  # The model checker and the request, for a request's own process or a task it started, which may go on after the
+  # request ended, as `Task.start` does.
   defp explored do
     Process.get(:explore) ||
       Enum.find_value(Process.get(:"$callers", []), fn caller ->
         case :ets.lookup(__MODULE__, caller) do
-          [{_, explored}] -> explored
+          [{_, checker}] -> checker
           [] -> nil
         end
       end)
   end
 
-  @doc "Every order of `scenario`'s steps: how many there were, and each rule that broke, once, with an order that broke it."
+  @doc "Every interleaving of `scenario`'s steps: how many, and each invariant violated, once, with a counterexample."
   def explore(scenario) do
     key = make_ref()
-    explored(Explore.Tree.new(Map.has_key?(scenario, :switches)), &ran(scenario, key, &1), 0, %{})
+    explored(Explore.Tree.new(Map.has_key?(scenario, :preemptions)), &ran(scenario, key, &1), 0, %{})
   end
 
-  defp explored(tree, ran, orders, broken) do
+  defp explored(tree, ran, interleavings, violated) do
     case Explore.Tree.take(tree) do
       nil ->
-        {orders, broken}
+        {interleavings, violated}
 
       {tree, job} ->
         found = ran.(job)
-        explored(Explore.Tree.put(tree, job, found), ran, orders + found.orders, merge(broken, found.broken))
+        explored(Explore.Tree.put(tree, job, found), ran, interleavings + found.interleavings, merge(violated, found.violated))
     end
   end
 
-  @doc "The rules that broke in `broken` and in `more`, each with the shorter order that broke it."
-  def merge(broken, more), do: Map.merge(broken, more, fn _rule, one, other -> Enum.min_by([one, other], &length(&1.trace)) end)
+  @doc "The invariants violated in `violated` and in `more`, each with the shorter counterexample."
+  def merge(violated, more), do: Map.merge(violated, more, fn _invariant, one, other -> Enum.min_by([one, other], &length(&1.trace)) end)
 
   @doc """
   Runs `job` of `scenario`, which `key` names in this VM, as `Explore.Tree` handed it out: its prefix replayed, then on
-  from there with the steps it says are asleep. Gives whether it was an order (one whose every next step was asleep
-  ends as an order already run does), what rule it broke, and what the tree needs: the choices it made after the
-  prefix, and its races.
+  from there with the steps it says are asleep. Gives whether it was an interleaving (one whose every next step was
+  asleep ends as an interleaving already run does), what invariant it violated, and what the tree needs: the choices it
+  made after the prefix, and its races.
   """
   def ran(scenario, key, job) do
     if :ets.whereis(__MODULE__) == :undefined do
       :ets.new(__MODULE__, [:named_table, :public])
       :ets.insert(__MODULE__, {:clock, 0})
-      stand_in()
+      fake()
     end
 
     # A scenario's world is its own: what `once/1` kept of another's isn't.
@@ -273,22 +274,22 @@ defmodule Explore do
     end
 
     run = run(scenario, job.prefix, job.sleep)
-    rule = if !run.asleep, do: scenario.always.(run)
+    invariant = if !run.asleep, do: scenario.always.(run)
 
     %{
-      orders: if(run.asleep, do: 0, else: 1),
-      broken: if(rule, do: %{rule => Map.take(run, [:trace, :results])}, else: %{}),
+      interleavings: if(run.asleep, do: 0, else: 1),
+      violated: if(invariant, do: %{invariant => Map.take(run, [:trace, :results])}, else: %{}),
       states: run.states,
-      races: races(run.events, length(job.prefix) - 1, Map.has_key?(scenario, :switches))
+      races: races(run.events, length(job.prefix) - 1, Map.has_key?(scenario, :preemptions))
     }
   end
 
   # The races of a run's steps from the `from`th on with those before them, as source sets' Algorithm 1 finds them:
   # two steps of different processes that touch, the second not caused by the first (a step's process waits for the
-  # explorer, or was started, as one went: that one caused it), nor ordered after it by any step between. For each,
-  # the choice the first was made at, and the steps any of which, going first there, begin an order with the second
-  # before the first: of the steps between them not ordered after the first, and the second, those that nothing among
-  # them orders after another (`notdep(e, E).e'`'s initials). Each step's past is a bitmask of the steps before it.
+  # model checker, or was started, as one went: that one caused it), nor ordered after it by any step between. For each,
+  # the choice the first was made at, and the steps any of which, going first there, begin an interleaving with the
+  # second before the first: of the steps between them not ordered after the first, and the second, those that nothing
+  # among them orders after another (`notdep(e, E).e'`'s initials). A step's past is a bitmask of the steps before it.
   defp races(events, from, false) do
     events = events |> Enum.reverse() |> List.to_tuple()
     bit = &Bitwise.bsl(1, &1)
@@ -325,14 +326,15 @@ defmodule Explore do
     races ++ taken(events, pasts, from)
   end
 
-  # Where the scenario bounds its switches, the races as Flanagan and Godefroid's DPOR finds them ("Dynamic
+  # Where the scenario bounds its preemptions, the races as Flanagan and Godefroid's DPOR finds them ("Dynamic
   # Partial-Order Reduction for Model Checking Software", POPL 2005), each with the choices it asks a step to go at, as
   # bounded partial-order reduction does (Coons, Musuvathi and McKinley, "Bounded Partial-Order Reduction", OOPSLA
   # 2013): a step and each step before it that it touches, of another process, after its own process came to wait at
   # it, and the latest before then that didn't cause it. Its own step is asked to go at the earlier's choice, and again
-  # where the earlier's request began the steps it ran with no switch, as going first at the earlier's choice may take a
-  # switch more than the bound allows, and a switch was made there anyway; or every step, where its process wasn't
-  # waiting there. No step sleeps: two orders that end the same may switch a different number of times.
+  # where the earlier's request began the steps it ran with no preemption, as going first at the earlier's choice may
+  # take a preemption more than the bound allows, and a preemption was made there anyway; or every step, where its
+  # process wasn't waiting there. No step sleeps: two interleavings that end the same may preempt a different number of
+  # times.
   defp races(events, from, true) do
     events = events |> Enum.reverse() |> List.to_tuple()
     bit = &Bitwise.bsl(1, &1)
@@ -392,14 +394,14 @@ defmodule Explore do
   defp run(scenario, prefix, sleep) do
     :ets.insert(__MODULE__, {:clock, 0})
     world = scenario.world.()
-    explorer = self()
+    checker = self()
 
     requests =
       for {name, request} <- scenario.requests, into: %{} do
         pid =
           spawn(fn ->
-            Process.put(:explore, {explorer, name})
-            :ets.insert(__MODULE__, {self(), {explorer, name}})
+            Process.put(:explore, {checker, name})
+            :ets.insert(__MODULE__, {self(), {checker, name}})
             # The request draws the same random values (`:rand`) in every run, so a replay goes as its run did.
             :rand.seed(:exsss, :erlang.phash2(name))
 
@@ -412,7 +414,7 @@ defmodule Explore do
                 :exit, :cut -> :cut
               end
 
-            send(explorer, {:done, name, result})
+            send(checker, {:done, name, result})
           end)
 
         {pid, name}
@@ -432,7 +434,7 @@ defmodule Explore do
         ended: %{},
         crashes: Map.get(scenario, :crashes, 0),
         loses: Map.get(scenario, :loses, 0),
-        switches: Map.get(scenario, :switches, :infinity),
+        preemptions: Map.get(scenario, :preemptions, :infinity),
         last: nil,
         sleep: sleep,
         states: [],
@@ -452,7 +454,7 @@ defmodule Explore do
     %{run | trace: Enum.reverse(run.trace), states: Enum.reverse(run.states), results: results} |> Map.put(:world, world)
   end
 
-  # While a request runs, the explorer waits for what it sends; with nothing sent, it looks whether everything is
+  # While a request runs, the model checker waits for what it sends; with nothing sent, it looks whether everything is
   # blocked (`quiet?/0`), letting others run between looks (`:erlang.yield/0`), and after a hundred looks waits a
   # millisecond for each, rather than take a core from what runs. It looks again after asking where each request waits:
   # a process made ready to run as the run queues were read, one after another, can be missed by one look. Then it
@@ -474,11 +476,11 @@ defmodule Explore do
     end
   end
 
-  # Whether every process but the explorer is blocked, so none moves until the explorer lets one go: none is running
-  # or ready to run, on any scheduler, dirty ones too, nor is any port (`total_active_tasks_all`, which counts the
-  # explorer itself), and none ran as the explorer looked, as each scheduler's queue is read in turn, so one that sent
-  # a message and then blocked could be missed both times (`context_switches`). A process that sends another a signal
-  # (a message, a monitor's `DOWN` as a task ends) makes it ready to run as it sends it
+  # Whether every process but the model checker is blocked, so none moves until the model checker lets one go: none is
+  # running or ready to run, on any scheduler, dirty ones too, nor is any port (`total_active_tasks_all`, which counts
+  # the model checker itself), and none ran as the model checker looked, as each scheduler's queue is read in turn, so
+  # one that sent a message and then blocked could be missed both times (`context_switches`). A process that sends
+  # another a signal (a message, a monitor's `DOWN` as a task ends) makes it ready to run as it sends it
   # (https://www.erlang.org/doc/system/ref_man_processes.html#signals), so one waiting for a task's answer isn't blocked
   # till it has had it. A process that sleeps for real moves once its time is up, so it isn't blocked.
   defp quiet? do
@@ -490,7 +492,7 @@ defmodule Explore do
 
   # Whether each request that's still on, with no step waiting, waits only for its own tasks, which are at their steps:
   # one waiting for anything else (a timer, a process that won't answer) isn't blocked, as it may move without the
-  # explorer. Only a request's is asked where it waits, as a process asked runs to answer.
+  # model checker. Only a request's is asked where it waits, as a process asked runs to answer.
   defp blocked?(run) do
     at = MapSet.new(run.waiting, &elem(&1, 0))
 
@@ -521,17 +523,17 @@ defmodule Explore do
       [{who, label} | _] -> raise "Two of #{who}'s steps wait at once as #{inspect(label)}: a step's label says which it is, so a replay can take the same one."
     end
 
-    # Every step may go next; then, where the world may, each may be cut, each losable one lost, and each ask that
-    # changes something held up or sent twice. Asks held up or sent twice wait among the steps, with no process.
+    # Every step may go next; then, where the environment may, each may be cut, each losable one lost, and each ask
+    # that changes something held up or sent twice. Asks held up or sent twice wait among the steps, with no process.
     moves =
       for move <- [:go, :cut, :dropped, :lost, :late, :twice],
           {pid, {_who, _label, touches, losable}, _cause} = one <- waiting,
           move == :go or (pid != nil and run.crashes > 0 and move == :cut) or (pid != nil and run.loses > 0 and network?(move, touches, losable)),
           do: {move, one}
 
-    # A step of another request where the last one to go could go on switches away from it.
-    switch? = fn {_move, {_pid, {who, _, _, _}, _}} -> who != run.last and Enum.any?(waiting, &(elem(elem(&1, 1), 0) == run.last)) end
-    moves = if run.switches == 0, do: Enum.reject(moves, switch?), else: moves
+    # A step of another request, where the last request could go on, preempts it.
+    preempts? = fn {_move, {_pid, {who, _, _, _}, _}} -> who != run.last and Enum.any?(waiting, &(elem(elem(&1, 1), 0) == run.last)) end
+    moves = if run.preemptions == 0, do: Enum.reject(moves, preempts?), else: moves
     events = Enum.map(moves, &event/1)
     replaying = run.at < length(run.prefix)
 
@@ -540,14 +542,14 @@ defmodule Explore do
       if replaying do
         Enum.at(run.prefix, run.at)
       else
-        # Under a bound, the request that went last goes on where it can, as a run takes no switch it isn't asked to.
+        # Under a bound, the last request goes on where it can, as a run takes no preemption it isn't asked to.
         asleep = MapSet.new(run.sleep, & &1.traced)
-        on = if run.switches != :infinity, do: Enum.find_index(events, &(&1.who == run.last and &1.traced not in asleep))
+        on = if run.preemptions != :infinity, do: Enum.find_index(events, &(&1.who == run.last and &1.traced not in asleep))
         {on || Enum.find_index(events, &(&1.traced not in asleep)) || :asleep, nil}
       end
 
     if pick == :asleep do
-      # Every step that's next was tried before, in an order that ends the same: this run goes no further.
+      # Every step that's next was tried before, in an interleaving that ends the same: this run goes no further.
       for {pid, _, _} <- waiting, pid, do: send(pid, :cut)
       drained(%{run | asleep: true})
     else
@@ -564,7 +566,8 @@ defmodule Explore do
           trace: [event.traced | run.trace],
           crashes: if(move == :cut, do: run.crashes - 1, else: run.crashes),
           loses: if(move in [:dropped, :lost, :late, :twice], do: run.loses - 1, else: run.loses),
-          switches: if(switch?.({move, picked}) and run.switches != :infinity, do: run.switches - 1, else: run.switches),
+          preemptions:
+            if(preempts?.({move, picked}) and run.preemptions != :infinity, do: run.preemptions - 1, else: run.preemptions),
           last: who,
           # A step stays asleep past one it doesn't touch.
           sleep: if(replaying, do: run.sleep, else: Enum.filter(run.sleep, &independent?(&1, event))),
@@ -576,7 +579,7 @@ defmodule Explore do
     end
   end
 
-  # A step as all its moves are: touching what it touches, and the world's where any of its moves is.
+  # A step as all its moves are: touching what it touches, and the environment's where any of its moves is.
   defp whole(events, event) do
     moves = Enum.filter(events, &(&1.key == event.key))
     %{event | touches: hd(moves).touches, world: Enum.any?(moves, & &1.world)}
@@ -585,9 +588,9 @@ defmodule Explore do
   # The last step to go, with the steps it took away.
   defp gone([last | events], gone), do: [%{last | gone: last.gone ++ for({_pid, _step, cause} = one <- gone, do: %{event: event({:go, one}), cause: cause})} | events]
 
-  # A move of a step as `Explore.Tree` and its races see it: what it reads or changes, `:none` where the world cut it
-  # short, dropped it or held it up, so it changed nothing anyone reads then; and whether it's the world's, as each such
-  # move changes what its own request does next.
+  # A move of a step as `Explore.Tree` and its races see it: what it reads or changes, `:none` where the environment
+  # cut it short, dropped it or held it up, so it changed nothing anyone reads then; and whether it's the environment's,
+  # as each such move changes what its own request does next.
   defp event({move, {pid, {who, label, touches, _losable}, _cause}} = moved) do
     %{
       traced: traced(moved),
@@ -600,9 +603,9 @@ defmodule Explore do
 
   @doc """
   Whether two moves (as a run gives them to `Explore.Tree`) end the same in either order: they're moves of different
-  steps, neither changes what the other reads, and neither is the world's move on a step of the other's request where
-  the other changes something: a request the world cut short, or that heard a timeout, may stop, and what it only
-  read goes with it.
+  steps, neither changes what the other reads, and neither is the environment's move on a step of the other's request
+  where the other changes something: a request the environment cut short, or that heard a timeout, may stop, and what
+  it only read goes with it.
   """
   def independent?(a, b),
     do: a.key != b.key and not (a.world and a.who == b.who and changes?(b)) and not (b.world and b.who == a.who and changes?(a)) and not touch?(a.touches, b.touches)
@@ -669,10 +672,10 @@ defmodule Explore do
   Loads `files`, paths from `root`, as a check does the code it runs, and halts with 1 if a module among them that
   says it's pure (`@moduledoc pure: true`) does any I/O itself. A pure module holds an area's decisions as step
   functions: it's handed what happened (an event, with the time and any random values it needs) and returns what to
-  do, so the explorer can give it every order of events. So it calls only Elixir's and Erlang's functions of plain
-  data, exceptions, and other pure modules: never another process (`send`, `receive`, `GenServer`, `Task`), shared
-  state (ETS, `:persistent_term`, the process dictionary, app env), files, sockets, ports, a clock or randomness.
-  What it calls is the module's BEAM imports table, the calls Erlang's own `xref` reads
+  do, so the model checker can give it every interleaving of events. So it calls only Elixir's and Erlang's functions
+  of plain data, exceptions, and other pure modules: never another process (`send`, `receive`, `GenServer`, `Task`),
+  shared state (ETS, `:persistent_term`, the process dictionary, app env), files, sockets, ports, a clock or
+  randomness. What it calls is the module's BEAM imports table, the calls Erlang's own `xref` reads
   (https://www.erlang.org/doc/apps/tools/xref_chapter.html); apps aren't built by Mix, so `mix xref` doesn't see them.
   """
   def require(root, files) do
@@ -692,7 +695,7 @@ defmodule Explore do
     match?({:ok, {_, [documentation: {:docs_v1, _, _, _, _, %{pure: true}, _}]}}, :beam_lib.chunks(bytecode, [:documentation]))
   end
 
-  # What a pure module may call: functions of plain data, less the few in those modules that reach the world.
+  # What a pure module may call: functions of plain data, less the few in those modules that do I/O.
   @data ~w(Enum Map MapSet List Keyword String String.Chars Inspect Inspect.Algebra Integer Float Tuple Access Kernel
            Range Stream Regex Base URI Bitwise JSON Enumerable Collectable List.Chars Exception Version Date Time
            DateTime NaiveDateTime Calendar Calendar.ISO Path Kernel.Utils)a
@@ -703,7 +706,7 @@ defmodule Explore do
           [:re, :io_lib, :elixir_quote] ++
           # How `value.name()` tells a map's field from a call of a module handed in.
           [:elixir_erl_pass])
-  @world %{
+  @io %{
     :erlang => ~w(send ! spawn spawn_link spawn_monitor spawn_opt self put get erase get_keys now monotonic_time system_time
                   time_offset timestamp unique_integer make_ref process_flag register unregister whereis link unlink monitor
                   demonitor exit apply node nodes open_port port_command port_control port_call port_close statistics
@@ -723,7 +726,7 @@ defmodule Explore do
 
     called =
       for {to, function, arity} <- imports, function not in [:module_info, :get_module_info], to != module, to not in pure,
-          to not in @data or function in Map.get(@world, to, []),
+          to not in @data or function in Map.get(@io, to, []),
           not exception?(to),
           do: "calls #{inspect(to)}.#{function}/#{arity}"
 
@@ -737,11 +740,11 @@ defmodule Explore do
   defp cut_report(_event, _), do: :ignore
 
   @doc """
-  Explores each scenario and prints what broke. Halts with 1 if any rule did. It shares each scenario's runs among
-  as many workers as the machine has cores, or `EXPLORE_THREADS` (`Explore.Workers`).
+  Explores each scenario and prints the invariants it violated. Halts with 1 if any did. It shares each scenario's runs
+  among as many workers as the machine has cores, or `EXPLORE_THREADS` (`Explore.Workers`).
   """
   def main(scenarios) do
-    # A task cut short ends with `:cut`, which is the world's move, not an error to report.
+    # A task cut short ends with `:cut`, which is the environment's move, not an error to report.
     :logger.add_primary_filter(:explore_cut, {&cut_report/2, nil})
 
     case System.get_env("EXPLORE_COORDINATOR") do
@@ -757,14 +760,14 @@ defmodule Explore do
       scenarios
       |> Enum.with_index()
       |> Enum.reduce(false, fn {scenario, i}, failed ->
-        {took, {orders, broken}} = :timer.tc(fn -> Explore.Workers.share(workers, i, Map.has_key?(scenario, :switches), &ran(scenario, i, &1)) end)
-        IO.puts("#{if broken == %{}, do: "ok    ", else: "BROKEN"} #{scenario.name}: #{orders} orders, #{div(took, 1_000_000)} s")
+        {took, {interleavings, violated}} = :timer.tc(fn -> Explore.Workers.share(workers, i, Map.has_key?(scenario, :preemptions), &ran(scenario, i, &1)) end)
+        IO.puts("#{if violated == %{}, do: "ok    ", else: "BROKEN"} #{scenario.name}: #{interleavings} interleavings, #{div(took, 1_000_000)} s")
 
-        for {rule, run} <- broken do
-          IO.puts("  #{rule}\n  order:\n    #{Enum.join(run.trace, "\n    ")}\n  answers: #{inspect(run.results)}\n")
+        for {invariant, run} <- violated do
+          IO.puts("  #{invariant}\n  counterexample:\n    #{Enum.join(run.trace, "\n    ")}\n  answers: #{inspect(run.results)}\n")
         end
 
-        failed or broken != %{}
+        failed or violated != %{}
       end)
 
     System.halt(if failed, do: 1, else: 0)

@@ -1,7 +1,7 @@
 # A scheduled job run by two servers at once tells nobody twice: `elixir apps/sign-in/server/checks/notify.exs`.
 # A database's lease holder makes its app's scheduled calls, and a server that took the lease from one it couldn't
 # reach makes a call again that the first hadn't marked as made, while the first may still be making it. So two
-# servers run Sign-in's `notify` at once, in every order the bucket could take their calls (`tooling/explore`),
+# servers run Sign-in's `notify` at once, in every interleaving the bucket could take their calls (`tooling/explore`),
 # and each owner must hear of a waiting device once.
 root = Path.expand("../../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}])

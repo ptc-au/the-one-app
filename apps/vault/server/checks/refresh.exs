@@ -1,9 +1,9 @@
-# A sign-in's tokens renewed by two servers at once, in every order: `elixir apps/vault/server/checks/refresh.exs`.
+# A sign-in's tokens renewed by two servers at once, in every interleaving: `elixir apps/vault/server/checks/refresh.exs`.
 #
 # Two servers each find an item's access token ended and renew it, as two `fetch` calls do (`Vault.SignIns.renewed/4`,
 # the real one, over `world.exs`), with a server stopping at any step and the internet losing a request to the
 # service's token address, or its answer. The service gives each refresh token once and rotates it (RFC 9700 4.14.2:
-# no doc says it doesn't, `promises.exs`). After each order: no refresh token was sent twice, but after an answer that never came
+# no doc says it doesn't, `assumptions.exs`). After each interleaving: no refresh token was sent twice, but after an answer that never came
 # or that reached a server that stopped before keeping it; and the person is told to
 # sign in again only where the service's newest refresh token never reached the Vault, as one whose answer was lost, or
 # whose request was stopped before it kept it, never does. Never because another server renewed meanwhile. And the same
@@ -65,7 +65,7 @@ Explore.main([
     requests: %{a: renew, b: renew},
     crashes: 1,
     loses: 1,
-    switches: 2,
+    preemptions: 2,
     always: always
   },
   %{
@@ -74,7 +74,7 @@ Explore.main([
     requests: %{a: renew, b: fn world -> Explore.skew(200_000) && renew.(world) end},
     crashes: 1,
     loses: 1,
-    switches: 2,
+    preemptions: 2,
     always: always
   }
 ])

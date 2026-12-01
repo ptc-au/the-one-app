@@ -1,8 +1,8 @@
-//! A device that shows a code, asking its network's edge for the answer, checked with Stateright in every order a
+//! A device that shows a code, asking its network's edge for the answer, checked with Stateright in every interleaving a
 //! network that loses, copies and reorders messages could give it. What the device does with an answer is its real
 //! code (`client::heard`); then it asks whether it's in, as `Client::admit` does, and is in, or shows a new code. The
-//! edge is an opponent bound only by what it promises (`apps/sign-in/edge/checks/promises.ts`, checked by that edge's own
-//! checks):
+//! edge is part of the environment, bound only by its assumptions (`apps/sign-in/edge/checks/assumptions.ts`,
+//! checked by that edge's own checks):
 //!
 //! - a code is answered approved, denied or expired once, then forgotten, so an ask after that finds none (`expired_token`);
 //! - it makes the device its person's in the same change that approves its code (`answer` in
@@ -78,7 +78,7 @@ const COPIED: u8 = 1;
 struct Poll {
     /// Whether the edge places the device in the change that approves its code. Without it, as before 30 Nov, the
     /// device was placed by a statement after, which a request could stall before for as long as it liked (nothing
-    /// promises otherwise), and the edge said approved only once it was placed.
+    /// guarantees otherwise), and the edge said approved only once it was placed.
     placed_with_approval: bool,
 }
 
@@ -157,7 +157,7 @@ impl Model for Poll {
                 return Some(Self::send(w, Message::Said("slow_down")));
             }
             Action::Deliver(i) => match w.wire.remove(i) {
-                // The edge answers an ask as it promises.
+                // The edge answers an ask as the assumption says.
                 Message::Ask => {
                     let said = match w.code {
                         Code::Waiting => "authorization_pending",
@@ -210,7 +210,7 @@ impl Model for Poll {
 }
 
 #[test]
-fn every_order_the_network_gives() {
+fn every_interleaving_the_network_gives() {
     let checked = Poll { placed_with_approval: true }.checker().spawn_bfs().join();
     println!("{} states", checked.unique_state_count());
     checked.assert_properties();
@@ -221,7 +221,7 @@ fn every_order_the_network_gives() {
 #[test]
 fn placed_after_approval() {
     let checked = Poll { placed_with_approval: false }.checker().spawn_bfs().join();
-    let path = checked.discovery("a device its person approved never shows a new code").expect("the edge's promise matters");
+    let path = checked.discovery("a device its person approved never shows a new code").expect("the edge's assumption matters");
     println!("{:?}", path.into_actions());
 }
 

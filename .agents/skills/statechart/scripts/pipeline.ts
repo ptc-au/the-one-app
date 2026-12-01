@@ -9,7 +9,7 @@ import {
   type CheckResult,
   type Graph,
   PART,
-  ruleKey,
+  propertyKey,
   type Story,
   type View,
   type Walk,
@@ -57,7 +57,7 @@ export function project(graph: Graph, walked: Walk, view: View, found: Bug[]) {
 export function compile(result: CheckResult, view: CheckedView) {
   const walked = walk(result.graph);
   const found = [...(result.paths ?? bugs(result.graph, walked))].sort(shortestFirst);
-  for (const p of result.properties) if (p.bug) found.push({ rule: p.rule, ...p.bug });
+  for (const p of result.properties) if (p.bug) found.push({ property: p.property, ...p.bug });
   const { chart, stories } =
     found.length || !result.paths
       ? project(result.graph, walked, view, found)
@@ -68,9 +68,9 @@ export function compile(result: CheckResult, view: CheckedView) {
   files.set("report.md", [text]);
   files.set("tlc.out", plainText(result.messages));
   const drawn = new Set<string>();
-  for (const b of found) if (b.rule.kind !== "property") drawn.add(ruleKey(b.rule));
-  for (const { rule, outcome, messages } of [...result.rules, ...result.properties])
-    if (outcome === "broken" && messages && !drawn.has(ruleKey(rule)))
-      files.set(`tlc-${rule.name}.out`, plainText(messages));
+  for (const b of found) if (b.property.kind !== "property") drawn.add(propertyKey(b.property));
+  for (const { property, outcome, messages } of [...result.stateProperties, ...result.properties])
+    if (outcome === "broken" && messages && !drawn.has(propertyKey(property)))
+      files.set(`tlc-${property.name}.out`, plainText(messages));
   return { report: text, files, exit: result.exit };
 }

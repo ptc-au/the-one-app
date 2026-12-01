@@ -1,14 +1,14 @@
-# Where calls run and who holds a database's lease, in every order: `elixir core/server/checks/placement.exs`.
+# Where calls run and who holds a database's lease, in every interleaving: `elixir core/server/checks/placement.exs`.
 #
 # Three servers may run a person's app and hold its database's lease: their own, their laptop and the network's. The
-# world makes any of them not ready (offline, overloaded as the relay judges it, draining) or ready again, and each
+# environment makes any of them not ready (offline, overloaded as the relay judges it, draining) or ready again, and each
 # server learns of it only when it's told (`notifications/one/seen`), so what one knows may be stale and two may
 # disagree. A call lands on a ready server, as the edge picks one, which runs it where the real
 # `OneCore.Placement.place/3` says (`OneCore.Apps.takers/3`), passing it on otherwise; where it runs, its database's
 # lease is the holder's, which runs it while it answers, and is taken from it at once where the runner knows it isn't
 # ready, or once it misses the call's deadline (`Database.Lease`). Taking the lease writes the log's next entry, only
-# where nobody did (`Database.Log`): the entry's number is the fencing token, and a holder that lost it without knowing
-# writes late. Of every run of up to 6 steps:
+# where nobody did (`Database.Log`): the entry's number is the fencing token, and a stale owner writes late.
+# Of every run of up to 6 steps:
 # - a call runs on a ready server, if one is and every server knows who is (`reaches`);
 # - the lease moves off a holder that isn't ready, at the next call, where another is and every server knows (`moves`);
 # - nothing changing, a call doesn't move the lease (`stays`);
@@ -17,7 +17,7 @@
 # The code before (servers ranked, each by what it said of its own machine's load, which the others no longer heard,
 # as on PTC's busy host on 1 Dec), a log that doesn't refuse a second write, and a lease placed on any server that acts
 # for them (a ready one without the keys took it, failed to open it and handed it on, with errors on the way) each
-# break one.
+# violate one.
 root = Path.expand("../../..", __DIR__)
 Code.compiler_options(ignore_module_conflict: true)
 Code.require_file("core/server/lib/one_core/placement.ex", root)
@@ -123,7 +123,7 @@ moves = fn world, rules ->
   flips = for s <- servers, do: {"#{s} #{if s in world.truth, do: "not ready", else: "ready"}", %{world | truth: if(s in world.truth, do: MapSet.delete(world.truth, s), else: MapSet.put(world.truth, s))}}
   told = for s <- servers, world.known[s] != world.truth, do: {"#{s} is told who's ready", %{world | known: Map.put(world.known, s, world.truth)}}
   calls = for l <- servers, l in world.truth, do: {"a call lands on #{l}", {:call, l}}
-  # A server that believes it holds the lease writes its next entry late, as one that lost it without knowing does.
+  # A stale owner writes its next entry late: one that lost the lease without knowing.
   late = for {s, at} <- world.believes, at == epoch.(world) or not rules.conditional, s != holder.(world), do: {"#{s} writes late", {:late, s, at}}
   flips ++ told ++ calls ++ late
 end
@@ -186,13 +186,13 @@ explore = fn rules ->
 end
 
 failed =
-  for {name, rules, must_break} <- rules do
+  for {name, rules, must_be_killed} <- rules do
     {count, found} = explore.(rules)
 
-    case {found, must_break} do
+    case {found, must_be_killed} do
       {nil, false} -> IO.puts("ok     #{name}: #{count} runs") && false
-      {{why, trace}, true} -> IO.puts("ok     #{name}: broke as it must: #{why}\n  steps: #{Enum.join(trace, ", ")}") && false
-      {nil, true} -> IO.puts("BROKEN #{name}: it must break, and didn't in #{count} runs") || true
+      {{why, trace}, true} -> IO.puts("ok     #{name}: killed as it must: #{why}\n  steps: #{Enum.join(trace, ", ")}") && false
+      {nil, true} -> IO.puts("BROKEN #{name}: it must be killed, and wasn't in #{count} runs") || true
       {{why, trace}, false} -> IO.puts("BROKEN #{name}: #{why}\n  steps: #{Enum.join(trace, ", ")}") || true
     end
   end

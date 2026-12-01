@@ -1,10 +1,10 @@
-# A task's claims, and schedules, in every order: `elixir apps/board/server/checks/claims.exs`.
+# A task's claims, and schedules, in every interleaving: `elixir apps/board/server/checks/claims.exs`.
 #
 # Two agents claim one task and complete it, while a server's clock passes the first one's lease, as a clock running
-# fast does: no doc bounds how far one runs from another, so a lease may lapse at any step (`checks/promises.exs`). It
-# runs the real `Board` and `OneCore.Events` over the explorer's SQLite stand-in for its database, with the database's
-# own timers (`Database.Timers`), and a server may stop at any step. After each order, at most one agent completed it,
-# and an agent's completion was refused only where another had claimed it since: the claim's number (`epoch`)
+# fast does: no doc bounds how far one runs from another, so a lease may lapse at any step (`checks/assumptions.exs`). It
+# runs the real `Board` and `OneCore.Events` over the model checker's SQLite fake for its database, with the database's
+# own timers (`Database.Timers`), and a server may stop at any step. After each interleaving, at most one agent
+# completed it, and an agent's completion was refused only where another had claimed it since: the claim's number (`epoch`)
 # decides, as a fencing token does, never a clock. And always: a lease or a schedule has the database's timer set no
 # later than it, with an alarm no later than that; and each event a change implies (a task completed, ready, a reply
 # posted) was kept with it, and told the apps hooking into it, or is still to be, with the timer set within a minute;
@@ -53,7 +53,7 @@ defmodule Notifications do
   def send(_call, _notification), do: :ok
 end
 
-# Board's database, as `Database` is: the explorer's stand-in, with its timers set as `Database.Timers` does.
+# Board's database, as `Database` is: the model checker's fake, with its timers set as `Database.Timers` does.
 defmodule Database do
   @alarms "users/alice/alarms/users/alice/board/"
   def alarms, do: @alarms
@@ -66,7 +66,8 @@ defmodule Database do
 end
 
 # What tells an app's events once its call answered is a process of its own (`OneCore.Events.Sender`), which
-# `core/server/checks/events.exs` checks; here it's the request itself, as the explorer's orders are the requests'.
+# `core/server/checks/events.exs` checks; here it's the request itself, as the model checker's interleavings are the
+# requests'.
 defmodule OneCore.Events.Sender do
   def wake(call), do: OneCore.Events.redeliver(call)
 end

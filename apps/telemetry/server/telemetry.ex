@@ -254,7 +254,7 @@ defmodule Telemetry do
         name: "spans",
         read_only: true,
         description:
-          "Every span of the last hours whose name starts with `name` (`POST /sign-in/` for the sign-in requests the edge handled), each with its attributes and events: for an agent that reads what a part said of each request or decision, as a check replays (`apps/sign-in/edge/checks/replay.ts`, `core/edge/checks/replay.ts`)",
+          "Every span of the last hours whose name starts with `name` (`POST /sign-in/` for the sign-in requests the edge handled), each with its attributes and events: for an agent that reads what a part said of each request or decision, as a check's trace validation does (`apps/sign-in/edge/checks/trace-validation.ts`, `core/edge/checks/trace-validation.ts`)",
         inputs: %{
           type: "object",
           properties: %{

@@ -511,7 +511,7 @@ defmodule GoogleChat do
   # What was posted in a space since the newest message caught up on, once a subscription is there to send what's
   # posted next: what a lapse, or a subscription made late, missed is said now, and what came anyway isn't said twice.
   # Google's list filters by when a message was posted, not when it was edited, so edits, deletions and reactions in a
-  # lapse aren't caught up on (`chat-messages-list`, `apps/board-google-chat/server/checks/promises.exs`).
+  # lapse aren't caught up on (`chat-messages-list`, `apps/board-google-chat/server/checks/assumptions.exs`).
   defp catch_up(call, account, space, since, page_token) do
     page = Api.messages_since(call, account, space, since, page_token)
     emit = fn db, data -> OneCore.Events.emit(%{call | actor: nil}, "message_created", data, db) end

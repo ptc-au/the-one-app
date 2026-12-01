@@ -1,9 +1,9 @@
 # What a server does as the network's update tells it, for every way it can be: `elixir core/server/checks/release.exs`.
-# `elixir core/server/checks/release.exs replay [hours] [command]` runs what live servers said they were given and
-# decided instead (`server update decide`, `OneCore.Release`'s `said_decision/2`), read from Telemetry with that
-# network's command (`one` if left out, `ptc` for PTC's), through the same `decide/5` and the same rules, and says
-# each it decided otherwise here, each that broke a rule, and each given what `one serve` promises it never says
-# (`promised?` below), which the check's cases leave out.
+# `elixir core/server/checks/release.exs trace-validation [hours] [command]` is trace validation: it runs what live
+# servers said they were given and decided instead (`server update decide`, `OneCore.Release`'s `said_decision/2`), read
+# from Telemetry with that network's command (`one` if left out, `ptc` for PTC's), through the same `decide/5` and the
+# same invariants, and says each it decided otherwise here, each that violated an invariant, and each given what `one
+# serve` guarantees it never says (`assumed?` below), which the check's cases leave out.
 #
 # `OneCore.Release.decide/5` is run, unchanged, for every instruction, update status, pair it checked, build it runs,
 # and pair it said `prepare` for already, with a few builds of the server and of its `one`. It must keep what the
@@ -29,10 +29,10 @@ told = [false, nil, "prepare", "go", "go_when_quiet", "deploy_edge"]
 statuses = ~w(up_to_date downloading checked verifying)
 targets = for program <- [nil, "0.1.0+50.q"], do: {"0.1.0+101.b", program}
 
-# What `one serve` promises of what it says, and the updater of what it tells: an instruction it gives, a status `one
+# What `one serve` guarantees of what it says, and the updater of what it tells: an instruction it gives, a status `one
 # serve` says, a pair being taken under way, newer than the build it runs, none up to date, and a `one` that says its
 # build says the one it takes with each pair, where one from before says neither.
-promised? = fn {told, target, status, running, _asked} ->
+assumed? = fn {told, target, status, running, _asked} ->
   {at, program, next, next_program} = {status["server_update_status"], status["program"], status["next_build"], status["next_program"]}
 
   told in [false, nil, "prepare", "go", "go_when_quiet", "deploy_edge"] and at in ~w(up_to_date downloading checked verifying) and
@@ -47,12 +47,12 @@ cases =
   for told <- told, target <- targets, at <- statuses, running <- tl(builds), program <- programs, next <- builds,
       next_program <- programs, asked <- [nil, target, {"0.1.0+100.a", nil}],
       status = %{"server_update_status" => at, "program" => program, "next_build" => next, "next_program" => next_program},
-      promised?.({told, target, status, running, asked}),
+      assumed?.({told, target, status, running, asked}),
       do: {told, target, status, running, asked}
 
 newer? = fn a, b -> a != nil and b != nil and OneCore.Builds.count(a) > OneCore.Builds.count(b) end
 
-# What it broke of what's promised, or nil.
+# What it violated of the invariants above, or nil.
 why = fn {told, {build, program} = target, status, running, asked}, did ->
   at = status["server_update_status"]
   checked = at == "checked" and Release.on?(target, %{"build" => status["next_build"], "program" => status["next_program"]})
@@ -73,7 +73,7 @@ why = fn {told, {build, program} = target, status, running, asked}, did ->
   end
 end
 
-replay = fn hours, command ->
+trace_validation = fn hours, command ->
   {out, 0} = System.cmd(command, ["telemetry", "spans", "--name", "server update", "--hours", hours])
   spans = JSON.decode!(out)["spans"]
   # A network whose Telemetry is older than its spans' events (0.37.306) says none.
@@ -94,7 +94,7 @@ replay = fn hours, command ->
         did = apply(Release, :decide, Tuple.to_list(c)),
         broke =
           (cond do
-             not promised?.(c) -> "given what `one serve` promises it never says"
+             not assumed?.(c) -> "given what `one serve` guarantees it never says"
              did != decided -> "decided #{inspect(decided)} live, #{inspect(did)} here"
              broke = why.(c, did) -> broke
              true -> nil
@@ -108,7 +108,7 @@ replay = fn hours, command ->
 end
 
 case System.argv() do
-  ["replay" | rest] -> replay.(Enum.at(rest, 0, "1"), Enum.at(rest, 1, "one"))
+  ["trace-validation" | rest] -> trace_validation.(Enum.at(rest, 0, "1"), Enum.at(rest, 1, "one"))
   _ -> :check
 end
 

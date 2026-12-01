@@ -1,6 +1,6 @@
-# What a database's lease and log rely on from outside their own code, each with the doc that promises it, beside the
-# bucket's (`core/server/checks/promises.exs`). `lease.exs` checks against these and nothing more; anything not here
-# is the outside world's free move, and the code has to be right without it, or says it isn't.
+# What a database's lease and log rely on from outside their own code, each with the doc that states it, beside the
+# bucket's (`core/server/checks/assumptions.exs`). `lease.exs` checks against these and nothing more; anything not here
+# is the environment's nondeterministic choice, and the code has to be right without it, or says it isn't.
 [
   %{
     id: "sqlite-wal-format",

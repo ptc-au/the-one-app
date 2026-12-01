@@ -318,7 +318,7 @@ defmodule OneCore.App do
   - Nobody is told a job ran, as they are a person's call: one that changes what a screen shows calls
     `OneCore.Call.changed/1` once it has, and one that changed nothing tells nobody.
   - An app with jobs requires `database`, which keeps when each last ran in the app's database, and has the
-    server writing that database make the call. Its skill says what that promises a job's tool.
+    server writing that database make the call. Its skill says what that guarantees a job's tool.
   - `schedule/3` is only for an app that keeps other apps' schedules, as `database` does. It's called as
     the app whose jobs they are, on every server, each time one of them is due, with the jobs and a function
     that makes a job's call on the server it's called on: `fire.(job)`. It's what has one server call it once.
@@ -411,7 +411,7 @@ defmodule OneCore.App do
     happened, and its `outputs` are what happened, as a tool's are.
   - Another app follows it as an observe hook: it names the event in its `hooks/0`, and its `hook/3` is called with
     what happened, until it answers, by the app's sender once the call that emitted it has answered (that call doesn't
-    wait for it): at least once, so now and then twice, and in no promised order between servers, so it takes one it
+    wait for it): at least once, so now and then twice, and in no guaranteed order between servers, so it takes one it
     already took by what it's about. An app offers only the hooks that ask something of whoever
     hooks in (`offers/0`); what only says something happened is an event.
   - What's emitted is kept in the app's database for whoever the call runs for, for seven days and the last 1,000 of

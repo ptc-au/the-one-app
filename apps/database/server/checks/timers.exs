@@ -1,13 +1,13 @@
-# An app's timers and their alarms, in every order: `elixir apps/database/server/checks/timers.exs`.
+# An app's timers and their alarms, in every interleaving: `elixir apps/database/server/checks/timers.exs`.
 #
 # Transactions that set, move and take away timers run beside a schedule's call removing the alarms that are due
-# (`Database.Timers.reconcile/2`), over the explorer's bucket and its SQLite stand-in for the database
-# (`tooling/explore`), with a server stopping partway and the bucket losing a call. After each order, while
+# (`Database.Timers.reconcile/2`), over the model checker's bucket and its SQLite fake for the database
+# (`tooling/explore`), with a server stopping partway and the bucket losing a call. After each interleaving, while
 # the database has a timer, an alarm must be there no later than the first one, or nothing would ever fire it.
 root = Path.expand("../../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}])
 
-# What `Database.Timers` asks of its database, as the explorer's stand-in answers it.
+# What `Database.Timers` asks of its database, as the model checker's fake answers it.
 defmodule Database do
   def query(db, sql, values \\ []), do: Explore.Database.query(db, sql, values)
 end

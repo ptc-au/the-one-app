@@ -1,6 +1,6 @@
 defmodule Explore.Bucket do
   @moduledoc """
-  A bucket for the explorer, in memory, where each call is one step. It keeps the promises written in
+  A bucket for the model checker, in memory, where each call is one step. It keeps the assumptions written in
   `OneCore.Bucket`'s callbacks and no more: a conditional write lands whole or not at all, and a read sees every write
   that landed before it (https://developers.cloudflare.com/r2/reference/consistency/). A write may be lost on the way,
   or its answer after it landed, or held up past the server's timeout and land later, or land twice (`Explore.ask/3`);
@@ -20,12 +20,12 @@ defmodule Explore.Bucket do
   def put(key, data), do: :ets.insert(__MODULE__, {{:blob, key}, data, tag(), nil})
 
   @doc """
-  Every key that starts with `prefix`, in order, as `OneCore.Bucket.list/1` promises, listed with no step, for a rule
-  to look at. ETS gives them in an order that isn't the same from one VM to the next.
+  Every key that starts with `prefix`, in order, as `OneCore.Bucket.list/1` guarantees, listed with no step, for an
+  invariant to look at. ETS gives them in an order that isn't the same from one VM to the next.
   """
   def list_all(prefix), do: Enum.sort(for([key] <- :ets.match(__MODULE__, {{:blob, :"$1"}, :_, :_, :_}), String.starts_with?(key, prefix), do: key))
 
-  @doc "What's at `key`, read with no step, for a rule to look at."
+  @doc "What's at `key`, read with no step, for an invariant to look at."
   def get(key) do
     case :ets.lookup(__MODULE__, {:blob, key}) do
       [{_, data, _tag, _id}] -> data
@@ -106,5 +106,5 @@ defmodule Explore.Bucket do
   @impl true
   def size(_, key), do: with({:ok, data, _} <- read(nil, key), do: {:ok, byte_size(data)})
   @impl true
-  def link(_, _key, _mode, _filename), do: raise("The explorer's bucket hands out no links")
+  def link(_, _key, _mode, _filename), do: raise("The model checker's bucket hands out no links")
 end

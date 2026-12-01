@@ -1,7 +1,7 @@
-# What Board Google Chat Sync relies on from outside its own code, each with the doc that promises it, beside Board's
-# (`apps/board/server/checks/promises.exs`) and a database's (`apps/database/server/checks/promises.exs`). Its checks
-# keep to these and nothing more; anything not here is the outside world's free move, and the code has to be right
-# without it.
+# What Board Google Chat Sync relies on from outside its own code, each with the doc that states it, beside Board's
+# (`apps/board/server/checks/assumptions.exs`) and a database's (`apps/database/server/checks/assumptions.exs`). Its checks
+# keep to these and nothing more; anything not here is the environment's nondeterministic choice, and the code has
+# to be right without it.
 [
   %{
     id: "chat-create-request-id",
@@ -88,7 +88,7 @@
     id: "events-hooks",
     says:
       "An app that hooks into an event is told it from the emitting app's database, kept with the event, until its " <>
-        "hook answers: at least once, so now and then twice, and in no promised order between servers; one that raised " <>
+        "hook answers: at least once, so now and then twice, and in no guaranteed order between servers; one that raised " <>
         "is told again later, while the event is kept.",
     doc: "core/server/lib/one_core/events.ex (`OneCore.Events`, `deliver/1`, `redeliver/1`)",
     rules_out: "a hook never told, where a server stops or the hook raises; not one told twice, nor out of order"

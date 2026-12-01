@@ -39,26 +39,27 @@ shrunk sequence is what the commit says.
 
 ## Model checks
 
-Code with a `checks/` folder beside it is checked in every order its steps could run: after any change to that code,
-run its checks, and add a scenario for what your change makes possible. Each line says `ok` or `BROKEN`, with the
-order of steps that broke a rule, how many orders ran and how long they took; it exits 1 if any did.
+Code with a `checks/` folder beside it is model checked: run in every interleaving its steps could have. After any
+change to that code, run its checks, and add a scenario for what your change makes possible. Each line says `ok` or
+`BROKEN`, with the counterexample to each invariant violated, how many interleavings ran and how long they took; it
+exits 1 if any invariant was violated.
 
-Every scenario lets the world do all it may (`crashes: 1`, `loses: 1`): a server stopping at any step, and an ask of
+Every scenario lets the environment do all it may (`crashes: 1`, `loses: 1`): a server stopping at any step, and an ask of
 another service (a bucket write, a D1 statement) lost, its answer lost, held up past its caller's timeout and done
-later, or done twice. Its rule says what a request that stopped, or wasn't answered, may show, as it's unsure what it
-did: never a half of what it does. Where every order is more than a few minutes, the scenario bounds how often a run
-switches between its requests (`switches`), saying how long every order would take. Bound only then: within a
-preemption bound the explorer can't leave out as many interleavings that end the same, so a bounded scenario often
+later, or done twice. Its invariant says what a request that stopped, or wasn't answered, may show, as it's unsure what it
+did: never a half of what it does. Where every interleaving is more than a few minutes, the scenario bounds how often a
+run preempts one request for another (`preemptions`, a preemption bound), saying how long every interleaving would
+take. Bound only then: within a preemption bound the model checker can't leave out as many interleavings that end the same, so a bounded scenario often
 takes as long as every interleaving does.
 
-Each explorer (`explore.ts`, `states.ts` and the Elixir `Explore`) searches on every core unless `EXPLORE_THREADS`
+Each model checker (`explore.ts` and the Elixir `Explore`, stateless; `states.ts`, explicit-state) searches on every core unless `EXPLORE_THREADS`
 says how many: on the shared machine, four, under `systemd-run --user --scope -p MemoryMax=4G -p CPUQuota=400%`.
 The checks, each with how long it took alone on four:
 
 - A page's calls, retried (`core/ui/src/request.ts`), and its optimistic writes (`core/ui/src/mutation.ts`): `bun tooling/explore/states.ts core/ui/checks/request.ts core/ui/checks/mutation.ts`, 5 s.
 - Sign-in's edge (`apps/sign-in/edge`, after `bun install` there): `bun tooling/explore/explore.ts
-  apps/sign-in/edge/checks/qr.ts`, about a minute. What ran live is checked against what they ran: `bun
-  apps/sign-in/edge/checks/replay.ts 24` reads a day of the sign-in edge's requests, calls from other Workers and cron
+  apps/sign-in/edge/checks/qr.ts`, about a minute. What ran live is checked against what they ran (trace validation): `bun
+  apps/sign-in/edge/checks/trace-validation.ts 24` reads a day of the sign-in edge's requests, calls from other Workers and cron
   jobs from Telemetry (each says its statements, `one.statements`) and says which requests, and which two that ran at
   once on a table, the checks never ran alike: add a scenario for each that matters.
 - Whether a database's next log entry is surely absent, as a write of it signed lands whenever the bucket's clock takes
@@ -70,23 +71,23 @@ The checks, each with how long it took alone on four:
 - The bucket's conditional writes, as a write sent again after it may have landed: `elixir
   core/server/checks/bucket.exs`, a few seconds.
 - A database's lease and log (`apps/database/server/database/lease/rules.ex`, `log.ex`): `elixir
-  apps/database/server/checks/lease.exs`, a few seconds: two servers writing the log's next entry in every order, then a
+  apps/database/server/checks/lease.exs`, a few seconds: two servers writing the log's next entry in every interleaving, then a
   caller asking the server that lost the lease after the other wrote, with what it has seen (`_meta.session`) and
-  without, which must break, or the check couldn't tell, then two servers opening a database whose lease was handed on,
+  without, which must violate an invariant, or the check couldn't tell, then two servers opening a database whose lease was handed on,
   then a server overloaded or not, or the network's beside its person's own, handing it on as each reads the other's
   load, right, stale or changing, and one that follows it looking at the log before it passes a call to one that would
   have handed it on.
-  What ran live is checked against them: `elixir apps/database/server/checks/lease.exs replay 24` reads a day of
+  What ran live is checked against them (trace validation): `elixir apps/database/server/checks/lease.exs trace-validation 24` reads a day of
   each server's lease decisions (`database lease <rule>`) from Telemetry and runs each through `Rules` again, saying
   each decided otherwise, each log entry two servers read as naming different servers (which conditional writes rule
-  out), and each value no scenario gives a rule.
+  out), and each value no scenario gives an invariant.
 - The network's update (`core/edge/updater/rules.ts`): `bun tooling/explore/states.ts core/edge/checks/update.ts`,
   about 6 minutes (below); and what a server does as it's told (`OneCore.Release.decide/5`): `elixir
-  core/server/checks/release.exs`, a few seconds. What ran live is checked against both: `bun
-  core/edge/checks/replay.ts 24` runs a day of the updater's steps (`network update update` and `expire`) through
-  `rules.ts` and `update.ts`'s rules and promises, and `elixir core/server/checks/release.exs replay 24` each server's
-  decisions (`server update decide`) through `decide/5`, each saying what decided otherwise, broke a rule, or was given
-  what the check's stand-ins never give. Each takes the network's command last (`ptc` for PTC's; `one` if left out),
+  core/server/checks/release.exs`, a few seconds. What ran live is checked against both (trace validation): `bun
+  core/edge/checks/trace-validation.ts 24` runs a day of the updater's steps (`network update update` and `expire`) through
+  `rules.ts` and `update.ts`'s invariants and assumptions, and `elixir core/server/checks/release.exs trace-validation 24` each server's
+  decisions (`server update decide`) through `decide/5`, each saying what decided otherwise, violated an invariant, or was
+  given what the check's fakes never give. Each takes the network's command last (`ptc` for PTC's; `one` if left out),
   as does the lease's.
 - An app's timers set, moved and taken away as a schedule's call removes the alarms that fired, so none is left with
   nothing to fire it: `elixir apps/database/server/checks/timers.exs`, about a minute.
@@ -118,26 +119,26 @@ The checks, each with how long it took alone on four:
   edge's minute, `bun tooling/explore/explore.ts apps/telemetry/edge/checks/alarm.ts` after `bun install` in
   `apps/telemetry/edge`, a few seconds.
 
-An Elixir check installs the explorer as a Mix package (`Mix.install([{:explore, path: …"tooling/explore"}])`; another
-repo's check installs it from git, as `Explore`'s doc says) and loads only the files it runs, over the explorer's
-bucket (`core/server/checks/explore/bucket.ex`) and its SQLite stand-in for an app's database (`Explore.Database`), a
-world's setup that calls the code it checks done once and restored for each later run (`Explore.once/1`);
-where a step calls another part (another app), that part comes in as a function the check stands in for. A sleep
-(`Bucket`'s backoff) is a step that goes whenever the explorer chooses, and the time the code reads is stopped until a
+An Elixir check installs the model checker as a Mix package (`Mix.install([{:explore, path: …"tooling/explore"}])`; another
+repo's check installs it from git, as `Explore`'s doc says) and loads only the files it runs, over the model
+checker's fake bucket (`core/server/checks/explore/bucket.ex`) and its SQLite fake of an app's database
+(`Explore.Database`), an environment's setup that calls the code it checks done once and restored for each later run
+(`Explore.once/1`); where a step calls another part (another app), that part comes in as a function the check fakes. A sleep
+(`Bucket`'s backoff) is a step that goes whenever the model checker chooses, and the time the code reads is stopped until a
 scenario moves it (`clock.jump` in TypeScript, `Explore.jump/1` in Elixir), so no check waits for real and every run
-reads the same time. A scenario is requests that run at once, what the world may do, and a rule that must hold after
-every order (`tooling/explore/explore.ts` and `Explore` say how). A run must go the same each time it's replayed: a
-random value or the time in a step's label, or one drawn with `:crypto` where `:rand` would do, makes the explorer stop,
+reads the same time. A scenario is requests that run at once, what the environment may do, and an invariant that must
+hold after every interleaving (`tooling/explore/explore.ts` and `Explore` say how). A run must go the same each time it's replayed: a
+random value or the time in a step's label, or one drawn with `:crypto` where `:rand` would do, makes the model checker stop,
 saying where a replay went otherwise.
 
 A module that holds an area's decisions as step functions says it's pure: `@moduledoc pure: true` in Elixir, a
 `// @pure` line atop the file in TypeScript and Rust. It does no I/O itself (no other process, shared state, file,
 socket, clock or randomness): it returns what to do, and is handed what came back. Its area's checks refuse one that
-reaches the world. An Elixir check loads what it runs with `Explore.require/2`, which reads each pure module's calls
+does I/O. An Elixir check loads what it runs with `Explore.require/2`, which reads each pure module's calls
 from its BEAM imports table, as Erlang's `xref` does (apps aren't built by Mix, so `mix xref` doesn't see them);
 `explore.ts` reads the imports and globals of each pure file in the area of the checks it runs; a Rust crate's checks
-run `tooling/explore/pure.rs` over its `src/` (the `pure` test). The world keeps only the promises in its `checks/promises.ts` or `promises.exs`: one you add needs
-the link to the doc that makes it.
+run `tooling/explore/pure.rs` over its `src/` (the `pure` test). The environment keeps only the assumptions in its `checks/assumptions.ts` or `assumptions.exs`: one you add
+needs the link to the doc that makes it.
 
 ## Screens
 
@@ -211,7 +212,7 @@ and what judges it, so a pass over what already passed, as on main, takes 3 s, a
 
 A scene that opens and shuts a sheet, menu, dialog or screen has `repeats` (a check's steps): `--checks` plays it 100 times and fails if the screen's tables (`counts`), the GPU's or the JS heap grew, as `bun animation.js --checks --scene "A sheet opened"` plays one alone.
 
-A change to an app's client, or to the UI library, also loads its previews in every order their answers may come
+A change to an app's client, or to the UI library, also loads its previews in every interleaving their answers may come
 (about half a second a screen, a few seconds an app, and seconds again from the cache), and what it shows meanwhile must
 not move, flash, wait for ever or take a press somewhere else (animation/loading.js says each rule and where it's from):
 

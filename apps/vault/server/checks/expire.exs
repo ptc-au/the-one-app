@@ -4,7 +4,7 @@
 # kept (`Vault.Versions.keep/6`), and the Vault's timer's call lets go of what's due (`Handles.expire/2`,
 # `Versions.expire/2`, `Requests.expire/2`, as the `expire` tool runs them), each the real code over `world.exs`, with a
 # server stopping at any step. After each interleaving, the invariant: whatever is left to expire has the database's
-# timer for `expire` set no later than it goes (`database-timer`, `promises.exs`), so nothing a browser sent is kept
+# timer for `expire` set no later than it goes (`database-timer`, `assumptions.exs`), so nothing a browser sent is kept
 # past its time for want of a timer.
 Code.require_file("world.exs", __DIR__)
 
@@ -40,7 +40,7 @@ Explore.main([
     world: world,
     requests: %{a: handle, b: version, c: expire},
     crashes: 1,
-    switches: 2,
+    preemptions: 2,
     always: always
   }
 ])

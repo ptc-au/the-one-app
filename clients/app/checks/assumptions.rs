@@ -1,30 +1,30 @@
-//! What the app's loop for what servers say changed relies on from outside it, each with the doc that promises it. The
-//! world in `settle.rs` keeps to these and nothing more; anything not here is the outside world's free move, and the
-//! code has to be right without it.
+//! What the app's loop for what servers say changed relies on from outside it, each with the doc that states it. The
+//! world in `settle.rs` keeps to these and nothing more; anything not here is the environment's nondeterministic
+//! choice, and the code has to be right without it.
 
-pub struct Kept {
+pub struct Assumption {
     pub id: &'static str,
     /// What the doc says, in our words.
     pub says: &'static str,
     pub doc: &'static str,
-    /// What the outside world may then not do.
+    /// What the environment may then not do.
     pub rules_out: &'static str,
 }
 
-pub const PROMISES: &[Kept] = &[
-    Kept {
+pub const ASSUMPTIONS: &[Assumption] = &[
+    Assumption {
         id: "monotonic",
         says: "An Instant never goes back: a later one is never earlier than one before it.",
         doc: "https://doc.rust-lang.org/std/time/struct.Instant.html#monotonicity",
         rules_out: "a time lower than one the loop was already handed",
     },
-    Kept {
+    Assumption {
         id: "sleep-until",
         says: "A sleep until a deadline completes no earlier than it, and may be late, as the runtime has other work to do.",
         doc: "https://docs.rs/tokio/latest/tokio/time/fn.sleep_until.html",
         rules_out: "waking before the time it asked for; waking late is free, after any number of messages",
     },
-    Kept {
+    Assumption {
         id: "broadcast",
         says: "A message sent to a broadcast channel is received once by each receiver that was there, unless the channel was full, which a receiver is told of (Lagged).",
         doc: "https://docs.rs/tokio/latest/tokio/sync/broadcast/index.html",

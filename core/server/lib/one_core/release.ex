@@ -309,7 +309,7 @@ defmodule OneCore.Release do
   What a server does as the network's update tells it `told` (`instructed/2`), with no I/O: given the pair it's taken
   to, `target` (`target/2`), what it is (`status/0`), the build it runs, `running`, and the pair it said `prepare` for
   already, `asked`. `{:prepare, from}`: say `prepare`, where the core's list has a pair other than `from` (`listed?/2`);
-  `:go`, or `:go_when_quiet`, on the pair it checked; or `:nothing`. What it promises the updater, which
+  `:go`, or `:go_when_quiet`, on the pair it checked; or `:nothing`. What it guarantees the updater, which
   `core/edge/checks/update.ts` relies on, is checked in `core/server/checks/release.exs`.
   """
   def decide(told, target, status, running, asked) do
@@ -340,7 +340,7 @@ defmodule OneCore.Release do
 
   # Says what `decide/5` was given and decided, as the event `server update decide` of a span `server update`, where
   # any of it changed since this server last said it, as every server is told every change of anyone's update: so
-  # `core/server/checks/release.exs replay` runs it again, with the same promises. It's builds and statuses, no one's
+  # `core/server/checks/release.exs trace-validation` runs it again, with the same assumptions. It's builds and statuses, no one's
   # data.
   defp said_decision(given, decided) do
     if :persistent_term.get({__MODULE__, :decided}, nil) != {given, decided} do

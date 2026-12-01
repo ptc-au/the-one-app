@@ -1,17 +1,17 @@
-//! A voice's choice of microphone (`renderer::voice::devices`), checked with Stateright in every order Windows could
-//! give it. Windows is an opponent bound only by what Microsoft's docs promise (`promises.rs`): the person plugs,
+//! A voice's choice of microphone (`renderer::voice::devices`), checked with Stateright in every interleaving Windows
+//! could give it. Windows is the environment, bound only by its assumptions (`assumptions.rs`): the person plugs,
 //! unplugs and disables devices and sets either role's device, each told to us by IMMNotificationClient, late or soon;
 //! any stream may stop, and any open may fail. What the voice's thread does with each is its real code
 //! (`Devices::apply`): it reads Windows afresh on each notification, as a call starts and as a stream stops.
 //!
 //! The speakers run the same function, so only the microphone is checked. `Main` is the voice as it was before 30 Nov
 //! (the devices read only as a call opened, a stream that stopped left stopped, and nothing picked meaning Windows'
-//! eConsole device), which breaks each rule below.
+//! eConsole device), which violates every invariant below.
 //!
 //! `cargo test -p renderer --features fake --test voice_devices -- --nocapture`.
 
-#[path = "promises.rs"]
-mod promises;
+#[path = "assumptions.rs"]
+mod assumptions;
 
 use renderer::voice::devices::{COMMUNICATIONS, DEFAULT, Device, Devices, Event, System, Told, Way};
 use stateright::{Checker, Model, Property};
@@ -33,7 +33,7 @@ enum Role {
     Communications,
 }
 
-/// What Windows has, which the opponent changes.
+/// What Windows has, which the environment changes.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct Windows {
     active: [bool; 3],
@@ -396,28 +396,29 @@ impl<C: Choice> Model for Check<C> {
 }
 
 #[test]
-fn every_order_windows_gives() {
-    assert!(!promises::PROMISES.is_empty());
+fn every_interleaving_windows_gives() {
+    assert!(!assumptions::ASSUMPTIONS.is_empty());
     let checked = Check::<Ours>(Default::default()).checker().spawn_bfs().join();
     println!("{} states", checked.unique_state_count());
     checked.assert_properties();
 }
 
-/// Main breaks each rule: prints the shortest way Windows breaks each (one thread, so breadth first finds the shortest).
+/// Main violates every invariant: prints the shortest way Windows violates each (one thread, so breadth first finds the
+/// shortest).
 #[test]
 fn main_before_30_nov() {
     let checked = Check::<Main>(Default::default()).checker().threads(1).spawn_bfs().join();
     println!("{} states", checked.unique_state_count());
-    let mut broken = 0;
+    let mut violated = 0;
     for property in Check::<Main>(Default::default()).properties() {
         if property.expectation == stateright::Expectation::Always {
             if let Some(path) = checked.discovery(property.name) {
-                broken += 1;
-                println!("main breaks \"{}\": {:?}", property.name, path.into_actions());
+                violated += 1;
+                println!("main violates \"{}\": {:?}", property.name, path.into_actions());
             }
         }
     }
-    assert_eq!(broken, 6, "main breaks every rule");
+    assert_eq!(violated, 6, "main violates every invariant");
 }
 
 #[path = "../../../../tooling/explore/pure.rs"]

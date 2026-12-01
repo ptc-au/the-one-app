@@ -1,8 +1,9 @@
-//! A server taking a build over beside the one running (`update::go`), checked with Stateright in every order its two
-//! builds and their callers could give it. What the program does is its real step function (`record::takeover`); the
-//! builds are the world's: the new one may load or fail at any moment, even once it's answering, the one running takes
-//! calls until it's told to stop and then answers what it took, in its own time, and callers ask whenever they like,
-//! of whichever build answers by the server's key (the network's edge holds a call while neither does, `relay.ts`).
+//! A server taking a build over beside the one running (`update::go`), checked with Stateright in every interleaving
+//! its two builds and their callers could give it. What the program does is its real step function
+//! (`record::takeover`); the builds are the environment's: the new one may load or fail at any moment, even once it's
+//! answering, the one running takes calls until it's told to stop and then answers what it took, in its own time, and
+//! callers ask whenever they like, of whichever build answers by the server's key (the network's edge holds a call
+//! while neither does, `relay.ts`).
 //!
 //! Invariants: the two never answer by the server's key at once, so nothing it holds (its leases, its endpoint, its
 //! services) has two holders; the one running stops only once it has answered every call it took, so none is lost; a

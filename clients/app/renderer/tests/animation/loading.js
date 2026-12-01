@@ -1,14 +1,14 @@
-// Loads each scene's page with its answers coming in every order the network may send them, and holds what it shows
-// meanwhile to the rules a page that loads well keeps (`--loading`), as the model checks explore every order the outside
-// world allows (tooling/explore): here the network is the opponent, each answer a page waits on coming fast, slow or
-// failing, in any order, and the person, pressing what's in sight as an answer comes.
+// Loads each scene's page with its answers coming in every interleaving the network may send them, and holds what it
+// shows meanwhile to the invariants a page that loads well keeps (`--loading`), as the model checks explore every
+// interleaving the environment allows (tooling/explore): here the network is the environment, each answer a page waits
+// on coming fast, slow or failing, in any order, and the person, pressing what's in sight as an answer comes.
 //
 // A scene's page is opened once to learn which tools it asks (`asks`); then, for its first MAX_TOOLS of them, in every
-// order: all fast (FAST_MS apart, before the UI library's spinner shows), all slow (SLOW_MS apart, each past its delay),
-// and slow with each one failing in turn (`$error`, as a tool that isn't answering); and slow with a press as each answer
-// comes (PRESS_LEAD_MS before it, held as a click is). Its layout is read every SAMPLE_MS of the page's clock, and a frame
-// apart around each answer, on the headless renderer's stepped clock (`--delays`): where each node is and what it is, never
-// pixels, so it's the same natively and on the web. At each step it holds:
+// interleaving: all fast (FAST_MS apart, before the UI library's spinner shows), all slow (SLOW_MS apart, each past its
+// delay), and slow with each one failing in turn (`$error`, as a tool that isn't answering); and slow with a press as
+// each answer comes (PRESS_LEAD_MS before it, held as a click is). Its layout is read every SAMPLE_MS of the page's
+// clock, and a frame apart around each answer, on the headless renderer's stepped clock (`--delays`): where each node
+// is and what it is, never pixels, so it's the same natively and on the web. At each step it holds:
 //
 // - nothing shown moves (a layout shift), unless the person's own press moved it (within INPUT_MS of it): any move of
 //   what was in sight, at least SHIFT_PX, fails, and the whole is scored as Core Web Vitals' Cumulative Layout Shift
@@ -22,10 +22,10 @@
 //   that fixes it (DESIGN.md: a problem box's action).
 // - a press lands on what was under the finger when it went down: what's there as it comes up is the same.
 //
-// It says, scene by scene, the worst CLS and the order that made it, and each rule broken, with pictures of the frames
-// either side of the worst move (`before.png`, `after.png`) in `--out`'s `loading/<app>/<scene>`, and `loading.json`
-// there, every scene's numbers. A scene whose taps or wait bring it to its state is loaded as it opens: the same page's
-// loading, so scenes alike but for those are loaded once.
+// It says, scene by scene, the worst CLS and the execution that made it, and each invariant violated, with pictures
+// of the frames either side of the worst move (`before.png`, `after.png`) in `--out`'s `loading/<app>/<scene>`, and
+// `loading.json` there, every scene's numbers. A scene whose taps or wait bring it to its state is loaded as it opens:
+// the same page's loading, so scenes alike but for those are loaded once.
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { messages } from "../../../../../core/ui/src/words.ts"
@@ -34,8 +34,8 @@ import { pressed as tap, selector } from "./gesture.js"
 import { build, pageFolder } from "./pages.js"
 import { run as play, scenesOf } from "./headless.js"
 
-/// The most tools of a page whose answers are put in every order; the rest come FAST_MS after they're asked, and once
-/// slow, all of them at once.
+/// The most tools of a page whose answers are put in every interleaving; the rest come FAST_MS after they're asked,
+/// and once slow, all of them at once.
 const MAX_TOOLS = 3
 /// The most rounds of asking a page's answers are waited for, which a page asking again on a timer must not stretch.
 const MAX_ROUNDS = 3
@@ -68,13 +68,13 @@ const GOOD_CLS = 0.1
 const MIN_SHOWN_MS = 200
 /// The UI library's spinner's delay (`Spinner`), past which a screen with nothing in sight is blank.
 const SPINNER_DELAY_MS = 500
-/// The rule a failed answer that changed what's shown, with no problem saying so, breaks. A failure of an answer the page
-/// shows nothing of (an avatar's picture, which is its initials where it's not had; what a step before the Home Screen
-/// needn't) loses no word, and isn't a problem to show.
+/// The invariant a failed answer that changed what's shown, with no problem saying so, violates. A failure of an answer
+/// the page shows nothing of (an avatar's picture, which is its initials where it's not had; what a step before the Home
+/// Screen needn't) loses no word, and isn't a problem to show.
 const SILENT = "a failed answer showed no problem"
-/// The rule a failure that only a toast says breaks: a toast goes in seconds and isn't where the person acted (DESIGN.md: a
-/// problem shows on the thing itself). Unless what they pressed is gone by then (a Continue that went on to the next
-/// step before what it saved came back): there is nothing left to show it on.
+/// The invariant a failure that only a toast says violates: a toast goes in seconds and isn't where the person acted
+/// (DESIGN.md: a problem shows on the thing itself). Unless what they pressed is gone by then (a Continue that went on
+/// to the next step before what it saved came back): there is nothing left to show it on.
 const TOAST = "a failure only a toast shows"
 /// A tool's failure as a server says it.
 const FAILING = "isn't answering right now"
@@ -274,7 +274,7 @@ const inside = (node, box) => node.rect.x >= box.rect.x - 0.5 && node.rect.y >= 
 /// The words a person reads in `nodes`.
 const wordsOf = (nodes) => [...new Set(nodes.filter(content).map((node) => node.name).filter(Boolean))]
 
-/// The rules a run broke, from what it read, each `[rule, what happened]`.
+/// The invariants a run violated, from what it read, each `[invariant, what happened]`.
 function judge(read, run, scene) {
   const broken = []
   const found = shifts(read, scene.size, run.press?.at ?? run.tapped)
@@ -326,8 +326,8 @@ function judge(read, run, scene) {
 /// A run's name, as the report says it: each tool and when it answered, or that it failed.
 const ordered = (run) => run.order.map((tool) => `${tool}${run.failing === tool ? " fails" : ""} at ${run.delays[tool]} ms`).join(", ") + (run.press ? `, pressed at ${run.press.at} ms` : "")
 
-/// The runs that load `scene`, whose page asks `tools`: every order of the first MAX_TOOLS, fast and slow, each failing in
-/// turn, and pressed as each answer comes (`press`, filled once the slow run says what's in sight).
+/// The runs that load `scene`, whose page asks `tools`: every interleaving of the first MAX_TOOLS, fast and slow, each
+/// failing in turn, and pressed as each answer comes (`press`, filled once the slow run says what's in sight).
 function runs(tools) {
   const [explored, rest] = [tools.slice(0, MAX_TOOLS), tools.slice(MAX_TOOLS)]
   const delaysOf = (order, first, apart) => Object.fromEntries([...order.map((tool, at) => [tool, first + at * apart]), ...rest.map((tool) => [tool, FAST_MS])])
@@ -366,12 +366,12 @@ async function loaded(at, folder, scene, run, snaps = []) {
   const answers = run.failing ? { ...scene.answers, [run.failing]: { $error: `${run.failing} ${FAILING}.` } } : scene.answers
   const { requests, reads } = plan(run.tapped === undefined ? times(Object.values(run.delays), scene.rounds) : afterTap(run.tapped, Object.values(run.delays)), run.press, snaps, run.tapped === undefined ? undefined : scene.tapped)
   const done = await play(at, folder, { ...scene, answers, delays: run.delays, errors: [...(scene.errors ?? []), FAILING] }, requests)
-  // A page that threw as its answers came in this order (it reads one before it's there, outside its `Loading`) broke
-  // a rule of its own; a run that failed otherwise says why.
+  // A page that threw as its answers came in this interleaving (it reads one before it's there, outside its `Loading`)
+  // violated an invariant of its own; a run that failed otherwise says why.
   if (done.failed) return done.said.includes("the page threw") ? { broken: [["the page threw as its answers came", done.said.split("\n").at(-1).replace(/^Error: the page threw: /, "")]], score: 0 } : { failed: `the headless renderer failed: ${done.said.split("\n").at(-1)}` }
   const read = frames(done.answers, reads)
   const judged = judge(read, run, scene)
-  // What it read of a run that broke a rule, to look at: each time, and each node in sight then, its id, what it says and where it is.
+  // What it read of a run that violated an invariant, to look at: each time, and each node in sight then, its id, what it says and where it is.
   if (judged.broken.length) writeFileSync(join(folder, "timeline.json"), JSON.stringify(read.map(({ time, nodes }) => ({ time, nodes: [...nodes.values()].map((node) => [node.node, said(node), Math.round(node.rect.x), Math.round(node.rect.y), Math.round(node.rect.width), Math.round(node.rect.height), Number((node.opacity ?? 1).toFixed(2))]) }))))
   const pictures = Object.fromEntries(snaps.map((time) => [time, done.answers[reads.find((one) => one.planned === time).at]?.result?.png]))
   // What it read is let go once judged, as a pass over every app reads thousands of runs, but for the run whose reads
@@ -391,7 +391,7 @@ async function asked(at, folder, scene) {
   return { tools: tools.filter((tool) => !scene.answers[tool]?.$pending), pending: tools.some((tool) => scene.answers[tool]?.$pending), rounds }
 }
 
-/// The tools `scene`'s page asks only once its last tap is made, which are put in every order as a page's others are.
+/// The tools `scene`'s page asks only once its last tap is made, which are put in every interleaving as a page's others are.
 async function askedAfter(at, folder, scene) {
   mkdirSync(folder, { recursive: true })
   const { before, ops } = scene.tapped
@@ -404,7 +404,7 @@ async function askedAfter(at, folder, scene) {
   return { tools: tools.filter((tool) => !scene.answers[tool]?.$pending), pending: tools.some((tool) => scene.answers[tool]?.$pending), rounds: 1 }
 }
 
-/// A scene loaded in every order: each run's verdict, the worst, and the pictures either side of its worst move.
+/// A scene loaded in every interleaving: each run's verdict, the worst, and the pictures either side of its worst move.
 async function explore(built, scene, folder) {
   const at = pageFolder(built, scene.page, folder, scene.uses)
   const { tools, pending, rounds, failed } = await (scene.tapped ? askedAfter : asked)(at, join(folder, "asks"), scene)
@@ -414,8 +414,8 @@ async function explore(built, scene, folder) {
   // After a tap only what's slow is waited for: what comes within the first half second of one is the person's own.
   const all = runs(tools).filter((one) => !scene.tapped || one.slow || one.failing).map((one) => (scene.tapped ? { ...one, pending, kept: false, tapped: scene.tapped.at } : { ...one, pending }))
   const results = await Promise.all(all.map(async (one, n) => ({ run: one, ...(await loaded(at, join(folder, String(n)), scene, one)) })))
-  // A press as each answer comes, in the first slow order, on what takes a press and is in sight then, the lowest, as
-  // what's above it loads.
+  // A press as each answer comes, in the first slow interleaving, on what takes a press and is in sight then, the lowest,
+  // as what's above it loads.
   const slow = results.find(({ run }) => run.kept)
   const pressed = (slow?.presses ?? []).map((press) => ({ ...slow.run, slow: false, kept: false, press }))
   results.push(...(await Promise.all(pressed.map(async (one, n) => ({ run: one, ...(await loaded(at, join(folder, `press-${n}`), scene, one)) })))))
@@ -423,10 +423,10 @@ async function explore(built, scene, folder) {
   const whole = results.find(({ run, failed, words }) => !failed && words && !run.failing && !run.press && !run.pending)?.words
   if (whole)
     for (const result of results) {
-      if (!result.broken?.some(([rule]) => rule === SILENT)) continue
+      if (!result.broken?.some(([invariant]) => invariant === SILENT)) continue
       // Said at any time, as a screen that cycles (Welcome's slides) says each in its turn.
       const shown = new Set(result.ever)
-      if (whole.every((word) => shown.has(word))) result.broken = result.broken.filter(([rule]) => rule !== SILENT)
+      if (whole.every((word) => shown.has(word))) result.broken = result.broken.filter(([invariant]) => invariant !== SILENT)
     }
   const worst = results.filter((result) => !result.failed).sort((a, b) => b.score - a.score || (b.shift ? 1 : 0) - (a.shift ? 1 : 0))[0]
   // The frames either side of the worst move, drawn again with pictures.
@@ -437,8 +437,8 @@ async function explore(built, scene, folder) {
   return { tools, results, worst }
 }
 
-/// Loads every scene of `targets` in every order. → each line it says, how many scenes broke a rule, and `loading.json`
-/// in `--out`.
+/// Loads every scene of `targets` in every interleaving. → each line it says, how many scenes violated an invariant, and
+/// `loading.json` in `--out`.
 export async function loadings(targets) {
   const report = []
   const played = await Promise.all(
@@ -457,7 +457,7 @@ export async function loadings(targets) {
         alike.get(key).alike.push(scene.name)
       }
       // What a scene's last tap loads is waited for too: its scene opened with every answer at once, its taps made, and the
-      // last one's page loading in every order (scenes alike but for their names are taken once).
+      // last one's page loading in every interleaving (scenes alike but for their names are taken once).
       const tapped = new Map()
       for (const scene of scenes) {
         if (!scene.taps.length) continue
@@ -477,11 +477,11 @@ export async function loadings(targets) {
           const bad = explored.results.filter((result) => result.failed || result.broken.length)
           const worst = explored.worst
           report.push({ app: name, scene: scene.name, alike: scene.alike, tools: explored.tools, runs: explored.results.length, cls: worst?.score ?? 0, worst: worst && ordered(worst.run), broken: bad.map((result) => ({ run: ordered(result.run), failed: result.failed, broken: Object.fromEntries(result.broken ?? []) })), pictures: worst?.shift ? folder : undefined })
-          const said = [`${bad.length ? "✗" : "✓"} ${label} · loading in ${explored.results.length} orders of ${explored.tools.join(", ")}: worst CLS ${(worst?.score ?? 0).toFixed(3)}${worst?.score ? ` (${ordered(worst.run)})` : ""}`]
-          // Each rule broken once, with the first run that broke it.
-          const rules = new Map()
-          for (const result of bad) for (const [rule, what] of result.failed ? [["the headless renderer failed", result.failed]] : result.broken) if (!rules.has(rule)) rules.set(rule, `    ${rule}: ${what} (${ordered(result.run)})`)
-          said.push(...rules.values())
+          const said = [`${bad.length ? "✗" : "✓"} ${label} · loading in ${explored.results.length} interleavings of ${explored.tools.join(", ")}: worst CLS ${(worst?.score ?? 0).toFixed(3)}${worst?.score ? ` (${ordered(worst.run)})` : ""}`]
+          // Each invariant violated once, with the first run that violated it.
+          const invariants = new Map()
+          for (const result of bad) for (const [invariant, what] of result.failed ? [["the headless renderer failed", result.failed]] : result.broken) if (!invariants.has(invariant)) invariants.set(invariant, `    ${invariant}: ${what} (${ordered(result.run)})`)
+          said.push(...invariants.values())
           if (worst?.shift) said.push(`    before and after: ${folder}/before.png, after.png`)
           return { said, failed: bad.length ? 1 : 0 }
         }),

@@ -27,13 +27,14 @@ before choosing.
   exceptions: the renderer's tests, in `clients/app/renderer/tests` (subtle pixel bugs only a picture comparison
   finds), and model checks, in a `checks/` folder beside the code they check. Whatever keeps state over time or talks
   to another part has its logic as plain functions (state and message in, new state and what to send out), and its
-  check runs that real code through every order of messages its promises allow, with small bounds
-  (`tooling/explore/`). Those step functions do no I/O themselves: they return what to do, and are handed what came
-  back, the time and any random values too. Whoever changes that code runs its area's checks; nothing runs them on push.
+  check, a model checker, runs that real code through every interleaving of messages its assumptions allow, with small
+  bounds (`tooling/explore/`). Those step functions do no I/O themselves: they return what to do, and are handed what
+  came back, the time and any random values too. Whoever changes that code runs its area's checks; nothing runs them
+  on push.
 - What our code relies on from outside it (an OS, a browser, Cloudflare, a bucket, the network, or another part of
-  ours) is a promise: a line in that area's `checks/promises`, with the link to the doc that makes it. With no doc,
-  it's the outside world's free move, and the code must be right without it. A retry or a sleep that hides one is a
-  special case (above).
+  ours) is an environment assumption: a line in that area's `checks/assumptions`, with the link to the doc that makes
+  it. With no doc, it's the environment's nondeterministic choice, and the code must be right without it. A retry or a
+  sleep that hides one is a special case (above).
 - While it changes this fast, check your work with a throwaway test and don't commit it.
 - People use apps. The CLI and MCP are for their agents, even for the most technical person on a network, so never
   shape a person's flow around a terminal.

@@ -29,11 +29,11 @@ import {
   PART,
   type Part,
   type Property,
+  propertyKey,
+  type PropertyVerdict,
   RERUN_STATES,
-  type Rule,
-  ruleKey,
   type Stop,
-  stateRules,
+  stateProperties,
   type Trace,
   type Verdict,
 } from "./ir.ts";
@@ -255,26 +255,27 @@ const sanyErrors = (r: FileResult) => {
   return at === -1 ? undefined : firstLines(text.slice(at));
 };
 
-const names = (rules: Rule[], kind: Rule["kind"]) => {
+const names = (properties: Property[], kind: Property["kind"]) => {
   const found: string[] = [];
-  for (const rule of rules) if (rule.kind === kind) found.push(rule.name);
+  for (const property of properties) if (property.kind === kind) found.push(property.name);
   return found;
 };
 
-const brokenRule = (rules: Rule[], broke: Break) => {
+const brokenProperty = (properties: Property[], broke: Break) => {
   if (broke.kind === "temporal") return undefined;
-  for (const rule of rules)
-    if (rule.kind === broke.kind && (broke.kind === "deadlock" || rule.name === broke.name))
-      return rule;
+  for (const property of properties)
+    if (property.kind === broke.kind && (broke.kind === "deadlock" || property.name === broke.name))
+      return property;
   if (broke.kind === "invariant")
-    for (const rule of rules) if (rule.kind === "property" && rule.name === broke.name) return rule;
+    for (const property of properties)
+      if (property.kind === "property" && property.name === broke.name) return property;
   return undefined;
 };
 
-function* only(marks: Iterable<Mark>, rules: Set<string>) {
+function* only(marks: Iterable<Mark>, violated: Set<string>) {
   for (const { values, broken } of marks) {
     const kept: string[] = [];
-    for (const name of broken) if (rules.has(name)) kept.push(name);
+    for (const name of broken) if (violated.has(name)) kept.push(name);
     if (kept.length) yield { values, broken: kept };
   }
 }
@@ -335,30 +336,30 @@ export async function check(specFile: string, configFile: string): Promise<Check
     const sany = readSany(fs.readFileSync(xml.stdout, "utf8"));
     const module = path.basename(specFile, ".tla");
     const spec = { ...readSpec({ module, sany, checks }), folder };
-    const rules = stateRules(spec);
-    const all = [...rules];
+    const invariants = stateProperties(spec);
+    const all = [...invariants];
     for (const name of spec.properties) all.push({ kind: "property", name });
     const verdicts = new Map<string, Verdict>();
-    const decide = (rule: Rule, outcome: Outcome, r?: FileResult) =>
-      verdicts.set(ruleKey(rule), { rule, outcome, messages: r && messagesOf(r.output) });
+    const decide = (property: Property, outcome: Outcome, r?: FileResult) =>
+      verdicts.set(propertyKey(property), { property, outcome, messages: r && messagesOf(r.output) });
     const judge = async () => {
       const groups = [all];
       let first: FileResult | undefined;
       let stop: Stop | undefined;
       const states = { distinct: 0, initial: 0, complete: false, cut: false };
-      for (let k = 1; groups.length;) {
-        const group: Rule[] = [];
-        for (const rule of groups[0]) if (!verdicts.has(ruleKey(rule))) group.push(rule);
+      for (let k = 1; groups.length; ) {
+        const group: Property[] = [];
+        for (const property of groups[0]) if (!verdicts.has(propertyKey(property))) group.push(property);
         if (first && !group.length) {
           groups.shift();
           continue;
         }
         const name = `verdict-${k++}`;
         const extra: string[] = [];
-        const invariants = names(group, "invariant");
-        const properties = names(group, "property");
-        if (invariants.length) extra.push(`INVARIANT ${invariants.join(" ")}`);
-        if (properties.length) extra.push(`PROPERTY ${properties.join(" ")}`);
+        const invariantNames = names(group, "invariant");
+        const propertyNames = names(group, "property");
+        if (invariantNames.length) extra.push(`INVARIANT ${invariantNames.join(" ")}`);
+        if (propertyNames.length) extra.push(`PROPERTY ${propertyNames.join(" ")}`);
         const bounded = first !== undefined && !states.complete;
         if (bounded) extra.push("CONSTRAINT ChartBound");
         const r = await runJava(name, "tlc2.TLC", [
@@ -372,36 +373,36 @@ export async function check(specFile: string, configFile: string): Promise<Check
         const { broke, distinct, initial } = readVerdict(messagesOf(r.output));
         states.distinct = Math.max(states.distinct, distinct);
         states.initial = Math.max(states.initial, initial);
-        const rule = broke && brokenRule(group, broke);
+        const property = broke && brokenProperty(group, broke);
         const cut = bounded && distinct >= RERUN_STATES;
         if (exitClass(r.status) === 2) {
           stop = stopOf(r);
           break;
-        } else if (rule) decide(rule, "broken", r);
+        } else if (property) decide(property, "broken", r);
         else if (cut && (r.status === 0 || broke?.kind === "temporal")) {
           states.cut = true;
-          for (const rule of group) decide(rule, "not checked");
+          for (const property of group) decide(property, "not checked");
         } else if (r.status === 0) {
           states.complete = true;
-          for (const rule of group) decide(rule, "holds");
-        } else if (broke && properties.length) {
+          for (const property of group) decide(property, "holds");
+        } else if (broke && propertyNames.length) {
           if (broke.kind === "temporal") {
             states.complete = true;
-            for (const rule of group) if (rule.kind !== "property") decide(rule, "holds");
+            for (const property of group) if (property.kind !== "property") decide(property, "holds");
           }
-          const pending: Rule[][] = [];
-          const rest: Rule[] = [];
-          for (const rule of group)
-            if (rule.kind === "property") pending.push([rule]);
-            else if (!verdicts.has(ruleKey(rule))) rest.push(rule);
+          const pending: Property[][] = [];
+          const rest: Property[] = [];
+          for (const property of group)
+            if (property.kind === "property") pending.push([property]);
+            else if (!verdicts.has(propertyKey(property))) rest.push(property);
           if (pending.length === 1) decide(pending[0][0], "broken", r);
           else groups.splice(0, 1, rest, ...pending);
         } else
           throw new Error(
-            `TLC exited ${r.status} on ${specFile}, but its output names no rule that broke:\n${tail(r)}`,
+            `TLC exited ${r.status} on ${specFile}, but its output names no property that was violated:\n${tail(r)}`,
           );
       }
-      for (const rule of all) if (!verdicts.has(ruleKey(rule))) decide(rule, "not checked");
+      for (const property of all) if (!verdicts.has(propertyKey(property))) decide(property, "not checked");
       return { first: first!, stop, states };
     };
     fs.writeFileSync(path.join(dir, "ChartBound.tla"), boundRun(spec.module));
@@ -411,28 +412,28 @@ export async function check(specFile: string, configFile: string): Promise<Check
       new Error(`TLC could not check ${specFile} (exit ${r.status}):\n${stopOf(r).message}`);
     const initialOnly = initialOnlyProperties(sany, spec);
     const propertiesWith = (bugOf: (trace: Trace) => Lasso | undefined) => {
-      const properties: Property[] = [];
-      for (const rule of all) {
-        if (rule.kind !== "property") continue;
-        const v = must(verdicts, ruleKey(rule));
+      const properties: PropertyVerdict[] = [];
+      for (const property of all) {
+        if (property.kind !== "property") continue;
+        const v = must(verdicts, propertyKey(property));
         properties.push({
           ...v,
           bug: v.outcome === "broken" && v.messages ? bugOf(readTrace(v.messages)) : undefined,
-          initialOnly: initialOnly.has(rule.name),
+          initialOnly: initialOnly.has(property.name),
         });
       }
       return properties;
     };
     if (exit === 2) throw failed(judged.first);
     const checked: Verdict[] = [];
-    for (const rule of rules) checked.push(must(verdicts, ruleKey(rule)));
+    for (const property of invariants) checked.push(must(verdicts, propertyKey(property)));
     const common = {
       spec,
       exit,
       stop: judged.stop,
       states: judged.states,
       messages: messagesOf(judged.first.output),
-      rules: checked,
+      stateProperties: checked,
     };
     if (judged.states.distinct <= CHART_STATES) {
       const tag = `chart-${randomBytes(16).toString("hex")}`;
@@ -454,27 +455,27 @@ export async function check(specFile: string, configFile: string): Promise<Check
         const find = finder(graph, spec.variables);
         const drawing = drawn.status === 0 ? undefined : { status: drawn.status };
         const broken = new Set<string>();
-        for (const { rule, outcome } of verdicts.values())
-          if (rule.kind === "invariant" && outcome === "broken") broken.add(rule.name);
+        for (const { property, outcome } of verdicts.values())
+          if (property.kind === "invariant" && outcome === "broken") broken.add(property.name);
         const marks = only(readMarks(readMessages(fileLines(drawn.stdout)), tag), broken);
-        const past = mark(graph, marks, spec.variables, rules, find);
+        const past = mark(graph, marks, spec.variables, invariants, find);
         const excludes = hasSection(spec, "ACTION_CONSTRAINT");
-        for (const rule of rules) {
-          const { outcome, messages } = must(verdicts, ruleKey(rule));
+        for (const property of invariants) {
+          const { outcome, messages } = must(verdicts, propertyKey(property));
           if (
-            rule.kind === "deadlock" &&
+            property.kind === "deadlock" &&
             outcome === "broken" &&
             !drawing &&
             !hasSection(spec, "CONSTRAINT", "ACTION_CONSTRAINT")
           )
-            deadEnds(graph, rule);
+            deadEnds(graph, property);
           if (outcome !== "broken" || !messages) continue;
           const counterexample = readCounterexample(messages);
           if (
             !drawing ||
             lasso(graph, { seq: counterexample, loop: undefined }, spec.variables, find)
           )
-            addPast(graph, counterexample, spec.variables, rule, past, excludes, find);
+            addPast(graph, counterexample, spec.variables, property, past, excludes, find);
         }
         const properties = propertiesWith((trace) => lasso(graph, trace, spec.variables, find));
         return {
@@ -488,10 +489,10 @@ export async function check(specFile: string, configFile: string): Promise<Check
     }
     const drawn = pathGraph(spec.variables);
     const paths: Bug[] = [];
-    for (const rule of rules) {
-      const { outcome, messages } = must(verdicts, ruleKey(rule));
+    for (const property of invariants) {
+      const { outcome, messages } = must(verdicts, propertyKey(property));
       if (outcome === "broken" && messages)
-        paths.push(drawn.bug(rule, readCounterexample(messages)));
+        paths.push(drawn.bug(property, readCounterexample(messages)));
     }
     return {
       ...common,

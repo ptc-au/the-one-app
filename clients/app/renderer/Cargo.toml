@@ -51,7 +51,7 @@ mutants = []
 [dev-dependencies]
 # The memory the headless renderer's `--measure` says drawing took.
 memory-stats = "1"
-# A voice's choice of microphone checked in every order Windows could give it (`checks/voice_devices.rs`):
+# A voice's choice of microphone checked in every interleaving Windows could give it (`checks/voice_devices.rs`):
 # `cargo test -p renderer --features fake --test voice_devices`.
 stateright = "0.31"
 

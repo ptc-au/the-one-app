@@ -1,9 +1,9 @@
-# An event's webhook deliveries and the apps hooking into it, in every order: `elixir core/server/checks/events.exs`.
+# An event's webhook deliveries and the apps hooking into it, in every interleaving: `elixir core/server/checks/events.exs`.
 #
 # An app emits an event that a webhook is subscribed to and two apps hook into (`OneCore.Events.emit/3`, `emit/4`),
-# beside the database's timer trying again what's due (`redeliver/1`), over the explorer's bucket and its SQLite
-# stand-in for the app's database, with the database's own timers (`Database.Timers`), and with a server stopping at
-# any step, the internet losing a send or its answer, and a hook raising. After each order, every event kept was
+# beside the database's timer trying again what's due (`redeliver/1`), over the model checker's bucket and its SQLite
+# fake for the app's database, with the database's own timers (`Database.Timers`), and with a server stopping at
+# any step, the internet losing a send or its answer, and a hook raising. After each interleaving, every event kept was
 # received and told to each app hooking into it, or is still to be, with the database's timer set no later than a
 # minute after it's due and an alarm no later than that, so it's done again; and no hook, nor send, was waited for by
 # the call that emitted the event, as one that's slow, or never answers, is a step that goes last (`deliver/1`, the
@@ -68,7 +68,7 @@ defmodule OneCore.Events.Webhook do
   end
 end
 
-# The app's database, as `Database` is: the explorer's stand-in, with its timers set as `Database.Timers` does.
+# The app's database, as `Database` is: the model checker's fake, with its timers set as `Database.Timers` does.
 defmodule Database do
   @alarms "users/alice/alarms/users/alice/board/"
   def alarms, do: @alarms
@@ -145,7 +145,7 @@ lost = fn _run ->
     for key <- Explore.Bucket.list_all(Database.alarms()),
         do: key |> String.replace_prefix(Database.alarms(), "") |> Integer.parse() |> elem(0)
 
-  # What each app hooking into an event kept must hear of: told, or still to be. The explorer's clock stands still, so
+  # What each app hooking into an event kept must hear of: told, or still to be. The model checker's clock stands still, so
   # whatever's due is due a minute after now at the latest.
   happened = for %{"occurrence" => kept} <- rows.("select occurrence from events_log", []), body = JSON.decode!(kept)["data"]["body"], body != nil, do: body
   told = for [app, body] <- :ets.match(Explore.Database, {{:told, :"$1", :"$2"}}), do: {app, body}

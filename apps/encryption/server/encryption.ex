@@ -279,7 +279,7 @@ defmodule Encryption do
   @doc false
   # Keeps a choice of the servers that open `artifact` (`choose/2`), over the one it was chosen from, and gives the
   # servers that one had. Of two devices that chose from one epoch at once, one keeps theirs, and the other is told.
-  # Checked in every order the bucket could take its calls in, `checks/keys.exs`.
+  # Checked in every interleaving the bucket could take its calls in, `checks/keys.exs`.
   def keep(artifact, %{"epoch" => epoch, "was" => was, "slots" => slots, "signature" => signature, "signer" => signer}) do
     raw = %{artifact | codec: nil}
     choice = JSON.encode!(%{epoch: epoch, slots: slots, signature: signature, signer: signer})
@@ -598,7 +598,7 @@ defmodule Encryption do
   @doc false
   # Keeps `slot`, the key `check` says is theirs encrypted to `device`'s key, over the one it had in one change: a slot
   # removed to be written again is lost if the second fails (`OneCore.Artifact`). Then the device isn't asking for it.
-  # Checked in every order the bucket could take them in, `checks/keys.exs`.
+  # Checked in every interleaving the bucket could take them in, `checks/keys.exs`.
   def hold(key, device, name, check, slot) do
     checked!(key, check)
     Artifact.update(key, "devices/" <> device, fn _had -> JSON.encode!(%{name: name, slot: slot}) end)

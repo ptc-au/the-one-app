@@ -1,4 +1,4 @@
-// Whether a database's next log entry is surely absent, in every order: `bun tooling/explore/explore.ts
+// Whether a database's next log entry is surely absent, in every interleaving: `bun tooling/explore/explore.ts
 // core/edge/checks/absent.ts`, after `bun install` in `core/edge`.
 //
 // A server that took a database's lease has a write of the log's next entry signed, which lands whenever the bucket
@@ -6,7 +6,7 @@
 // it may land at any later step, a minute after or more. A write the presigner sends itself (`write`) tells `Changes`
 // first as a signed one does, and lands no later than a signed one could, so it's the same step here. Meanwhile the server holding the lease looks at that entry
 // twice, as it does every two seconds, through the presigner, which answers from what `Changes` knows where it's
-// surely absent. It runs the real `Changes`. After each order, no look was answered absent while the entry was there.
+// surely absent. It runs the real `Changes`. After each interleaving, no look was answered absent while the entry was there.
 import { ask, clock, step, type Scenario } from "../../../tooling/explore/explore.ts";
 
 /** A Durable Object's storage, as a Map keeps it: one get of several keys gives a Map of those there. */

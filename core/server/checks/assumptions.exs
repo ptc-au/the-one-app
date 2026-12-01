@@ -1,6 +1,6 @@
-# What One Core's bucket relies on from outside its own code, each with the doc that promises it. The explorer's
+# What One Core's bucket relies on from outside its own code, each with the doc that states it. The model checker's
 # bucket keeps to these and nothing more (`tooling/explore`, the scenarios in `bucket.exs`); anything not
-# here is the outside world's free move, and the code has to be right without it.
+# here is the environment's nondeterministic choice, and the code has to be right without it.
 [
   %{
     id: "r2-consistency",
@@ -67,6 +67,6 @@
         "the machine is suspended; Erlang's follows it, off by up to 1% only in no-time-warp mode, and the system " <>
         "clock may jump either way without limit.",
     doc: "https://www.erlang.org/doc/apps/erts/time_correction.html",
-    rules_out: "nothing: no bound on how far two machines' clocks run apart in speed is promised"
+    rules_out: "nothing: no bound on how far two machines' clocks run apart in speed is assumed"
   }
 ]

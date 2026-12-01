@@ -9,7 +9,7 @@ import {
   list,
   loopOf,
   must,
-  type Rule,
+  type Property,
   type Shape,
   sortBy,
   stateText,
@@ -57,12 +57,12 @@ function unlabeled(
   action: string,
   before: Vars,
   after: Vars,
-  bug: { rule: Rule; loop?: number },
+  bug: { property: Property; loop?: number },
 ): never {
   const changed: string[] = [];
   for (const k of Object.keys(after)) if (key(before[k]) !== key(after[k])) changed.push(k);
   throw new Error(
-    `The view's step() returned null for the step ${action} that changes ${changed.join(", ") || "nothing"}. It is on the path to the ${bug.rule.name} bug${bug.loop === undefined ? "" : " or leaves its loop"}, so label it.`,
+    `The view's step() returned null for the step ${action} that changes ${changed.join(", ") || "nothing"}. It is on the path to the ${bug.property.name} bug${bug.loop === undefined ? "" : " or leaves its loop"}, so label it.`,
   );
 }
 
@@ -231,7 +231,7 @@ export function labelGraph(
   };
 }
 
-type Told<Id> = { rule: Rule; start: Id; path: { action: string; state: Id }[]; loop?: number };
+type Told<Id> = { property: Property; start: Id; path: { action: string; state: Id }[]; loop?: number };
 
 function tell<Id, B extends Told<Id>>(
   states: ReadonlyMap<Id, { vars: Vars }>,
