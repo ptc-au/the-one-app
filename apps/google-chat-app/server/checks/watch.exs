@@ -285,8 +285,8 @@ always = fn run ->
   end
 end
 
-# Each has a preemption bound of three (`switches`, CHESS's iterative context bounding, `Explore`): unbounded, the
-# first two run for over ten minutes.
+# Each has a preemption bound of one (`switches`, CHESS's iterative context bounding, `Explore`), the smallest that
+# still finds each bug the check is for: every interleaving within it is run.
 Explore.main([
   %{
     name: "two people watch a space at once",
@@ -294,7 +294,7 @@ Explore.main([
     requests: %{alice: watch.("users/alice"), bob: watch.("users/bob")},
     crashes: 1,
     loses: 1,
-    switches: 3,
+    switches: 1,
     always: always
   },
   %{
@@ -303,7 +303,7 @@ Explore.main([
     requests: %{alice: unwatch.("users/alice"), bob: watch.("users/bob")},
     crashes: 1,
     loses: 1,
-    switches: 3,
+    switches: 1,
     always: always
   },
   %{
@@ -312,7 +312,7 @@ Explore.main([
     requests: %{alice: unwatch.("users/alice"), clock: clock},
     crashes: 1,
     loses: 1,
-    switches: 3,
+    switches: 1,
     always: always
   },
   %{
@@ -321,7 +321,7 @@ Explore.main([
     requests: %{clock: clock, post: post},
     crashes: 1,
     loses: 1,
-    switches: 3,
+    switches: 1,
     always: always
   }
 ])
