@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Runs rustc for the workspace's own crates (Cargo's `build.rustc-workspace-wrapper`) in one folder that's the same for
+# every checkout on the machine, so a worktree's first build, copied from another's (`tooling/copy-build`), builds again
+# incrementally only what changed. rustc throws a crate's incremental cache away when the folder it runs in, or the
+# output folder it's given, isn't the one the cache was made in (`--remap-path-prefix` doesn't help: it's recorded with
+# the folder in it), and Cargo runs it in the workspace's folder, each worktree's own: every new worktree built its own
+# crates from nothing (30 Nov: renderer 17 s, app 9 s, client 7 s). Here the workspace's folder is mounted at one path,
+# in a mount namespace of its own (util-linux's `unshare`, as an unprivileged user), and rustc's arguments name it there.
+#
+# Cargo puts the wrapper's path in the name of each crate it builds, so every checkout on a machine runs it from one
+# path: Linux machines' `~/.cargo/config.toml`, with a copy of this at that path:
+#
+#     install tooling/rustc-workspace-wrapper ~/.local/bin/
+#     [build]
+#     rustc-workspace-wrapper = "/home/<you>/.local/bin/rustc-workspace-wrapper"
+#
+# Without a mount namespace (a Mac, a container that allows none), it just runs rustc.
+fixed=${XDG_CACHE_HOME:-$HOME/.cache}/rustc-workspace
+[[ " $* " == *" --crate-name "* ]] && unshare -rm true 2>/dev/null || exec "$@"
+mkdir -p "$fixed"
+exec unshare -rm sh -c 'mount --bind "$PWD" "$0" && cd "$0" && exec "$@"' "$fixed" "${@//"$PWD"\//$fixed/}"
