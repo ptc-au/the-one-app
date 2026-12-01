@@ -13,7 +13,7 @@
 // carried onto any owner's pages. Where it is, what's open over it and the editing are one state machine (machine.ts),
 // whose snapshot is one signal here. It's written on the UI library's primitives, so a native host draws it as the DOM does.
 import { createEffect, createMemo, createProjection, createSignal, onCleanup, refresh, Show } from "solid-js"
-import { Button, call, client, connection, covers, Errored, haptic, keydown, Loading, PresentationContext, Problem, render, Screen, Spinner, Stepper, styles, toast, tokens, type Element, View, viewport } from "ui"
+import { Button, call, client, connection, covers, Errored, haptic, keydown, Loading, mutation, PresentationContext, Problem, render, Screen, Spinner, Stepper, styles, tokens, type Element, View, viewport } from "ui"
 import { looks } from "./looks.ts"
 import { home, state, at, editing, launcher, windowWidth, device } from "./store.ts"
 import { answered, json, type Owner, owners } from "./owners.ts"
@@ -77,11 +77,13 @@ const step = () => (replaying() ? steps.find(({ tip, again }) => again() && !con
 /// The steps this device shows, which the progress counts: every one shown again, or each for it still to be seen as
 /// `tips` was asked. One seen on another device before isn't one of them.
 const counted = () => steps.filter(({ tip, here, again }) => (replaying() ? again() : here() && tips.seen?.includes(tip) === false))
-/// Goes on from a step, showing the next, or the Home Screen, at once and keeping that it's been seen behind it.
+/// That a step has been seen is kept behind going on from it, and says why where it can't be.
+const keepSeen = mutation<[tip: string]>({ write: (tip) => call("home-screen_tip", { name: tip, seen: true }) })
+/// Goes on from a step, showing the next, or the Home Screen, at once.
 const go = (tip: string) => {
   setContinued((done) => ({ ...done, [tip]: true }))
   refresh(vaultNeed)
-  call("home-screen_tip", { name: tip, seen: true }).catch((error) => toast(error as Error))
+  keepSeen(tip)
 }
 /// The step shown, and whether they've been through onboarding, so the Home Screen's tips offer it again (pills.tsx), as
 /// what decides them has answered, and until then none: the Home Screen draws at once and onboarding comes over it, as the

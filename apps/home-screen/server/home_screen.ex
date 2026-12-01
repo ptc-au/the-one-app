@@ -26,7 +26,7 @@ defmodule HomeScreen do
   def icon, do: "client/home.svg"
 
   @impl true
-  def requires, do: %{"core" => ">= 0.37.184"}
+  def requires, do: %{"core" => ">= 0.37.341"}
 
   alias OneCore.{Artifact, Call}
   alias OneCore.Apps.Icons

@@ -1,7 +1,7 @@
 // Whose Home Screen it is, what each owner's pages are as the tools answer them, and what's done to them: opening an
 // app, putting one on a page or taking it off, keeping what was edited.
-import { createEffect, createMemo, createSignal, refresh, untrack } from "solid-js"
-import { call, changed, confirm, open, reason, type Rect, type RpcStatus, toast } from "ui"
+import { createEffect, createMemo, createOptimistic, createSignal, refresh, untrack } from "solid-js"
+import { call, changed, confirm, mutation, open, reason, type Rect, type RpcStatus, toast } from "ui"
 import { type Editing, fitted, type Page, shown } from "./machine.ts"
 import { type Entrypoint, type Category, type Item, type Listed, type Pages, type Widget as WidgetItem } from "./types.ts"
 import { state, setKept } from "./store.ts"
@@ -102,15 +102,14 @@ export const answered = createMemo(async function* (was?: Owner[]) {
 })
 changed(() => refresh(answered))
 
-/// The order you just put your groups in, shown at once, until the Home Screen asked again has it too.
-const [ordering, setOrdering] = createSignal<string[]>()
-createEffect(answered, ([yours]) => void (JSON.stringify(yours.order) === JSON.stringify(untrack(ordering)) && setOrdering(undefined)))
+/// The order you just put your groups in, shown at once (`reorder`), until what's kept answers.
+const [ordering, setOrdering] = createOptimistic(() => answered()[0].order)
 
 /// The owners in the order they're moved between: you first, then your groups in the order you put them in
 /// (`reorder`), those you haven't put in one after them as they're listed, and everyone last.
 export const owners = createMemo(() => {
   const [yours, everyone, ...groups] = answered()
-  const order = ordering() ?? yours.order ?? []
+  const order = ordering() ?? []
   const at = (owner: Owner) => (order.includes(owner.subject!) ? order.indexOf(owner.subject!) : order.length)
   return [yours, ...groups.toSorted((a, b) => at(a) - at(b)), everyone]
 })
@@ -119,13 +118,11 @@ export const owners = createMemo(() => {
 export const group = (owner: Owner) => !!owner.subject && owner.subject !== "network"
 
 /// Puts your groups' Home Screens in an order, by their subjects, kept for you on every device.
-export function reorder(order: string[]) {
-  setOrdering(order)
-  call("home-screen_reorder", { order }).then(
-    () => refresh(answered),
-    (error) => (setOrdering(undefined), toast(error as Error)),
-  )
-}
+export const reorder = mutation<[order: string[]]>({
+  guess: (order) => setOrdering(order),
+  write: (order) => call("home-screen_reorder", { order }),
+  refresh: answered,
+})
 
 /// The red count on an app's icon, by who it's for and its badge tool (`badge`): what its app says waits for whoever's
 /// looking, asked again with everything else as anything changes. While a read fails, its last known count stays (and
