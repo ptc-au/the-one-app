@@ -686,6 +686,9 @@ defmodule Chrome.Browser do
       if(headed, do: ["--window-position=0,0", "--test-type"], else: ["--headless=new"]) ++
         ["--user-data-dir=#{profile}", "--remote-debugging-port=#{cdp_port}", "--proxy-server=http://127.0.0.1:#{proxy_port}"] ++
         ["--proxy-bypass-list=<-loopback>", "--no-first-run", "--no-default-browser-check", "--window-size=#{width},#{height}"] ++
+        # Chrome writes down session cookies, what most sign-ins are (Okta's and NetSuite's among them), and keeps them as
+        # it starts again, only where it continues where it left off: else a profile saved and opened again is signed out.
+        ["--restore-last-session"] ++
         # What a headless Chrome says of itself that a person's doesn't; a headed one says what a person's does already.
         if(headed, do: [], else: ["--user-agent=#{agent}", "--disable-blink-features=AutomationControlled"]) ++
         @quiet_flags ++
