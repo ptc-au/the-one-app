@@ -15,13 +15,11 @@ defmodule OneCore.CodeMode do
   as any call is (`OneCore.Call.State`): by `notifications/cancelled`, or `tasks/cancel` when it runs as an MCP task.
   Its caller going away cancels it too, unless it's a task, which outlives its caller's connection by design. Stopping,
   its runner is stopped, and every call it started that's still in flight is cancelled and awaited, so none ends after
-  whoever asked was told it stopped. What it gives back says which of its calls finished and which were cancelled.
+  whoever asked was told it stopped, nor any of their processes' exits reaches whoever asked. What it gives back says
+  which of its calls finished and which were cancelled. Its moves are `OneCore.CodeMode.Run`'s.
   """
   alias OneCore.Call.State
-  alias OneCore.CodeMode.Runner
-
-  # The processes a run started, whose ends it hears of as messages while it traps exits.
-  @pids :"$one_codemode_run"
+  alias OneCore.CodeMode.{Run, Runner}
 
   @doc """
   `call`'s answer: each of `calls` run at once by `call`, given a tool's name and inputs as `run/4`'s is, `named`
@@ -83,67 +81,53 @@ defmodule OneCore.CodeMode do
     # here meanwhile, as its caller's going does.
     trapping = Process.flag(:trap_exit, true)
 
-    run = %{codemode_run: :running, runner: runner, tag: tag, call: call, calls: %{}, ended: []}
-
     try do
-      listen(run)
+      listen(%Run{}, %{runner: runner, tag: tag, call: call})
     after
       Runner.stop(runner)
       Process.flag(:trap_exit, trapping)
-      flushed(Process.get(@pids, []))
       told(tag)
-      Process.delete(@pids)
     end
   end
 
-  # Running: the runner tells of each call to run, which runs beside the others, or what the script came to.
-  defp listen(%{codemode_run: :running, runner: runner, tag: tag} = run) do
-    receive do
-      {:codemode, ^tag, {:call, line}} ->
-        %{"call" => id, "name" => name} = request = JSON.decode!(line)
-        listen(started(run, id, name, request["input"]))
+  # Hears what's the run's, has `OneCore.CodeMode.Run` say what it does, and does it, until it's stopped.
+  defp listen(run, %{tag: tag} = shell) do
+    event =
+      receive do
+        {:codemode, ^tag, message} -> {:runner, message}
+        {ref, {result, stopped}} when is_map_key(run.calls, ref) -> {:answered, ref, result, stopped}
+        {:DOWN, ref, :process, _pid, why} when is_map_key(run.calls, ref) -> {:down, ref, Exception.format_exit(why)}
+        {State, :cancelled, _id} -> {:cancelled, System.monotonic_time(:millisecond), State.grace()}
+        {State, :gone, id} -> {:gone, id}
+        {:EXIT, from, why} -> {:exit, from, why}
+      after
+        Run.timeout(run, System.monotonic_time(:millisecond)) -> {:timeout, System.monotonic_time(:millisecond)}
+      end
 
-      {:codemode, ^tag, {:done, ok, text}} ->
-        stopping(run, {if(ok, do: :ok, else: :error), text}, nil)
-
-      {:codemode, ^tag, {:exit, why}} ->
-        stopping(run, {:error, "The script stopped without an answer: " <> why}, nil)
-
-      {ref, {result, _stopped}} when is_map_key(run.calls, ref) ->
-        Runner.reply(runner, JSON.encode!(Map.put(result, :reply, run.calls[ref].id)))
-        listen(ended(run, ref, :finished))
-
-      # A call whose process ended without answering, as one does when a process it's linked to crashes, failed: the
-      # script's call throws why, and the run goes on.
-      {:DOWN, ref, :process, _pid, why} when is_map_key(run.calls, ref) ->
-        State.finish(run.calls[ref].call)
-        failed = %{error: "It ended without an answer: " <> Exception.format_exit(why), reply: run.calls[ref].id}
-        Runner.reply(runner, JSON.encode!(failed))
-        listen(ended(run, ref, :unanswered))
-
-      # Its own process is stopped outright once its grace is over, so it gives its calls a little less.
-      {State, :cancelled, _id} ->
-        stopping(run, {:error, "It was cancelled."}, System.monotonic_time(:millisecond) + State.grace() - 1_000)
-
-      # Its caller went away (`OneCore.Call.State.gone/1`), which is its being cancelled.
-      {State, :gone, id} ->
-        State.cancel(id, "Its caller went away.")
-        listen(run)
-
-      # What started it is stopping, and it stops with it, once its calls have.
-      {:EXIT, from, why} ->
-        if from in Process.get(@pids, []) do
-          listen(run)
-        else
-          stopping(run, {:error, "It was stopped."}, nil)
-          exit(why)
-        end
-    end
+    {run, actions} = Run.step(run, event)
+    done(Enum.reduce(actions, {run, nil}, &did(&1, &2, shell)), shell)
   end
+
+  defp done({run, nil}, shell), do: listen(run, shell)
+  defp done({_run, {:return, result}}, _shell), do: result
+  defp done({_run, {:exit, why}}, _shell), do: exit(why)
+
+  defp did({:start, id, name, input}, {run, last}, shell) do
+    {run, []} = Run.step(run, started(shell.call, id, name, input))
+    {run, last}
+  end
+
+  defp did({:reply, json}, acc, shell), do: tap(acc, fn _ -> Runner.reply(shell.runner, json) end)
+  defp did(:stop_runner, acc, shell), do: tap(acc, fn _ -> Runner.stop(shell.runner) end)
+  defp did({:cancel, call, why}, acc, _shell), do: tap(acc, fn _ -> State.cancel(call, why) end)
+  defp did({:finish, call}, acc, _shell), do: tap(acc, fn _ -> State.finish(call) end)
+  defp did({:demonitor, ref}, acc, _shell), do: tap(acc, fn _ -> Process.demonitor(ref, [:flush]) end)
+  defp did({:kill, pid}, acc, _shell), do: tap(acc, fn _ -> Process.exit(pid, :kill) end)
+  defp did(last, {run, nil}, _shell), do: {run, last}
 
   # A call the script made, run beside its others in a process of its own, as a call of its own that stopping
   # cancels. The run waits for it to begin, so it has every call's id before it can stop.
-  defp started(run, id, name, input) do
+  defp started(of, id, name, input) do
     here = self()
 
     task =
@@ -153,69 +137,15 @@ defmodule OneCore.CodeMode do
 
         # Its answer, and whether it stopped at its cancel before its end, which its state says.
         try do
-          {called(run.call, name, input), State.get(call)[:stopped] == true}
+          {called(of, name, input), State.get(call)[:stopped] == true}
         after
           State.finish(call)
         end
       end)
 
     pid = task.pid
-    Process.put(@pids, [pid | Process.get(@pids, [])])
     call = receive do: ({__MODULE__, :began, ^pid, call} -> call)
-    %{run | calls: Map.put(run.calls, task.ref, %{id: id, name: name, call: call, pid: pid})}
-  end
-
-  # A call that ended, as `how`: `:finished` with its answer, `:cancelled`, or `:unanswered`, which may or may not have
-  # done what it does.
-  defp ended(run, ref, how) do
-    Process.demonitor(ref, [:flush])
-    {%{name: name}, calls} = Map.pop(run.calls, ref)
-    %{run | calls: calls, ended: [{name, how} | run.ended]}
-  end
-
-  # Stopping: the runner is stopped, so the script calls nothing more, and each call still in flight is cancelled and
-  # awaited, until `until` if the run has to end by then: what hasn't ended is stopped outright. How each ended is what
-  # it gave: one with its answer finished, however late it was cancelled.
-  defp stopping(run, result, until) do
-    run = %{run | codemode_run: :stopping}
-    Runner.stop(run.runner)
-    for {_ref, %{call: call}} <- run.calls, do: State.cancel(call, "The script it was called from stopped.")
-    ended = for {ref, %{pid: pid, call: call, name: name}} <- run.calls, do: {name, awaited(ref, pid, call, until)}
-    stopped(%{run | codemode_run: :stopped, calls: %{}}, result, Enum.reverse(run.ended) ++ ended)
-  end
-
-  # Stopped: nothing it started is left, and it says which of its calls finished and which were cancelled.
-  defp stopped(%{codemode_run: :stopped}, {done, text}, ended), do: {done, text <> said(ended)}
-
-  # A cancelled call ends by what it calls next raising, or else is stopped by the call machine, or by the run if it
-  # has to end first, which then ends its state too. Gives how it ended, as `ended/3` has it.
-  defp awaited(ref, pid, call, until) do
-    left = if until, do: max(until - System.monotonic_time(:millisecond), 0), else: :infinity
-
-    receive do
-      {^ref, {_result, stopped}} ->
-        Process.demonitor(ref, [:flush])
-        if stopped, do: :cancelled, else: :finished
-
-      {:DOWN, ^ref, :process, _pid, _why} ->
-        State.finish(call)
-        :unanswered
-    after
-      left ->
-        Process.exit(pid, :kill)
-        receive do: ({:DOWN, ^ref, :process, _pid, _why} -> State.finish(call))
-        :unanswered
-    end
-  end
-
-  defp flushed(pids) do
-    for pid <- pids do
-      receive do
-        {:EXIT, ^pid, _why} -> :ok
-      after
-        0 -> :ok
-      end
-    end
+    {:started, task.ref, pid, id, name, call}
   end
 
   # What a runner said as it was stopped, which nothing hears now.
@@ -225,32 +155,6 @@ defmodule OneCore.CodeMode do
     after
       0 -> :ok
     end
-  end
-
-  defp said([]), do: ""
-
-  # Each tool once, with how many times it was called where that's more than once.
-  defp said(ended) do
-    names = fn how ->
-      case for({name, ^how} <- ended, do: name) do
-        [] ->
-          "none"
-
-        names ->
-          Enum.map_join(Enum.frequencies(names), ", ", fn
-            {name, 1} -> name
-            {name, times} -> "#{name} ×#{times}"
-          end)
-      end
-    end
-
-    unanswered =
-      if List.keymember?(ended, :unanswered, 1),
-        do: " Ended without answering, so they may or may not have been done: #{names.(:unanswered)}.",
-        else: ""
-
-    "\n\nCalls finished: #{names.(:finished)}. Cancelled, as the script stopped first: #{names.(:cancelled)}." <>
-      unanswered
   end
 
   # One call, as MCP answered it: what it answered as JSON (`structuredContent`). An error is what the script's call
