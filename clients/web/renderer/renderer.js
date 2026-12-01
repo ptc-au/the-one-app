@@ -384,10 +384,32 @@ function styled(page, take) {
   return async (/** @type {string} */ url) => {
     const module = new URL(url.replace(/^\//, ""), apps)
     const table = new URL("styles.json", module).href
-    if (!loaded.has(table)) loaded.set(table, fetch(table).then(async (response) => void (response.ok && take(await response.text()))))
-    await loaded.get(table)
+    // An app with no styles has none there; a server that went away says so, and nothing is drawn unstyled.
+    const styles = async (/** @type {Response} */ response) => {
+      if (response.ok) take(await response.text())
+      // The edge says why as RFC 9457 Problem Details (`core/edge/status.ts`).
+      else if (response.status >= 500) throw unavailable((await response.json().catch(() => ({}))).detail ?? "Can't reach your network")
+    }
+    if (!loaded.has(table)) loaded.set(table, fetch(table).then(styles, (error) => Promise.reject(unavailable("Can't reach your network", error))))
+    try {
+      await loaded.get(table)
+    } catch (error) {
+      // Not kept, so asking again (the page's request machine, or Try Again) fetches it again.
+      loaded.delete(table)
+      throw error
+    }
     return module.href
   }
+}
+
+/**
+ * What a fetch that wasn't answered throws, saying `message`, in place of the browser's bare "Failed to fetch" or an
+ * unstyled screen: UNAVAILABLE, as `google.rpc.Status` has it (`core/ui/src/request.ts`), which the page's request
+ * machine asks again.
+ * @param {string} message @param {unknown} [cause]
+ */
+function unavailable(message, cause) {
+  return Object.assign(new Error(message, { cause }), { status: { code: 14, message } })
 }
 
 /// What the frame's page asked its client itself (a frame's place), by its id, each answered here, not by the page.

@@ -571,10 +571,10 @@ export const useRecoveryKey: typeof Page.useRecoveryKey = async ({ subject } = {
 
 /// `const { Summary } = await component("chrome-profiles", "profile")`: what another app's client exports
 /// (its client/package.json names it), as a module the client serves beside this app's page: its components, drawn
-/// here with what they're given.
+/// here with what they're given. Where its server can't be reached, it's asked again as `call` asks (`requested`).
 export const component: typeof Page.component = async (app, name) => {
   const url = `/${app}/client/${name}.js`
-  return import(/* @vite-ignore */ (await host?.component?.(url)) ?? url)
+  return import(/* @vite-ignore */ await requested(async () => (await host?.component?.(url)) ?? url))
 }
 /// `createEffect(link, (to) => ...)`: the link the page was opened to last, `one:settings#section&app=vault&section=accounts&request=4`'s `section&app=vault&section=accounts&request=4`, as it
 /// changes: a link followed while the page is open is told too, the same one again as well. The page's address
