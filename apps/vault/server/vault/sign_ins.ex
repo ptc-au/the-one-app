@@ -419,13 +419,14 @@ defmodule Vault.SignIns do
   their person sign in again for nothing. So a renewal is claimed in the item first, by a conditional write of its
   record (`Store.change!/3`), and only its claimer spends the refresh token, outside any transaction. A call that finds
   another's claim uses the access token it has while that's good, and is otherwise told to try again in a moment,
-  never to sign in again. A claim goes as its tokens are kept or its renewal fails, or is taken over once it's
-  `@renews` old, as one whose server stopped is.
+  never to sign in again. A claim goes as its tokens are kept or its renewal fails, or is taken over once its
+  claimer is gone (`gone?/2`). No clock decides that: one that's off only asks sooner or later.
   """
   def renewed(call, db, item, had) do
     Items.fields(item)["refresh_token"] || raise "#{item["name"]} has no way to renew its sign-in. Sign in again."
     mine = Store.random(9)
-    claimed = Store.change!(db, item, &claim(&1, had, mine))
+    claimer = %{"id" => mine, "at" => Store.now(), "server" => call.server, "process" => process()}
+    claimed = Store.change!(db, item, &claim(&1, had, claimer, fn renewing -> gone?(call, renewing) end))
     fields = Items.fields(claimed)
 
     cond do
@@ -436,18 +437,52 @@ defmodule Vault.SignIns do
     end
   end
 
-  # How long a renewal is its claimer's alone, in seconds: far longer than a request for tokens takes (`tokens/3`
-  # waits 15 s for an answer), so only a clock that's off takes over one still going, and one whose server stopped
-  # holds its item's renewals up no longer than this.
+  # How long, in seconds, a renewal another server claimed goes before this one asks whether that server is there: far
+  # longer than a request for tokens takes (`token_request/3` waits 15 s for an answer). It's how soon one whose server
+  # stopped is taken over, never whether: a clock that's off asks sooner or later, and a server that answers keeps it.
   @renews 120
 
-  # An item whose renewal is claimed for `mine`, unless its tokens were renewed since `had`, or another's claim holds.
-  defp claim(record, had, mine) do
+  # How long, in milliseconds, the network's relay has to say whether a server answers its ping.
+  @asked 1_500
+
+  # An item whose renewal is claimed for `claimer`, unless its tokens were renewed since `had`, or another's claim
+  # holds, which it does until its claimer is `gone`.
+  defp claim(record, had, claimer, gone) do
     renewing = record["oauth"]["renewing"]
 
-    if Items.fields(record)["access_token"] != had["access_token"] or (renewing && renewing["at"] > Store.now() - @renews),
+    if Items.fields(record)["access_token"] != had["access_token"] or (renewing && not gone.(renewing)),
       do: record,
-      else: put_in(record, ["oauth", "renewing"], %{"id" => mine, "at" => Store.now()})
+      else: put_in(record, ["oauth", "renewing"], claimer)
+  end
+
+  # Whether a renewal's claimer is gone, so it won't spend the refresh token: on this server, its process isn't
+  # running (it ended, or the server started again since); on another, that server doesn't answer the relay once the
+  # claim is `@renews` old, as one that stopped doesn't. A claim this server's build before kept says neither, and its
+  # claimer stopped with that build.
+  defp gone?(call, %{"server" => server, "process" => process}) when server == call.server, do: not running?(process)
+
+  defp gone?(_call, %{"server" => server, "at" => at}) when is_binary(server),
+    do: at <= Store.now() - @renews and OneCore.Servers.answers?(server, @asked) != true
+
+  defp gone?(_call, _claim_of_a_build_before), do: true
+
+  # This process, as a claim names it: with this run of the server's VM, as a pid is only this run's.
+  defp process, do: "#{run()}/#{:erlang.pid_to_list(self())}"
+
+  defp running?(process) do
+    case String.split(process, "/", parts: 2) do
+      [run, pid] -> run == run() and Process.alive?(:erlang.list_to_pid(String.to_charlist(pid)))
+      _ -> false
+    end
+  end
+
+  # A random id of this run of the VM, made once, as the first claim on it asks.
+  defp run do
+    with nil <- :persistent_term.get({:vault, :run}, nil) do
+      :global.trans({{:vault, :run}, self()}, fn ->
+        with nil <- :persistent_term.get({:vault, :run}, nil), do: tap(Store.random(9), &:persistent_term.put({:vault, :run}, &1))
+      end, [node()])
+    end
   end
 
   defp let_go(record, mine) do

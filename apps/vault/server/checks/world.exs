@@ -160,6 +160,19 @@ defmodule OneCore.User do
   def owner(name), do: name |> String.split("/") |> Enum.take(2) |> Enum.join("/")
 end
 
+# The network's relay, asked whether a server answers its ping: a request stands for a server, which answers while
+# that request runs (`World.serve/1`), and not once a crash stopped it.
+defmodule OneCore.Servers do
+  def answers?(key, _within) do
+    Explore.step("asks the relay whether #{key} answers", {:read, {:server, key}})
+
+    case :ets.lookup(Explore.Database, {:serving, key}) do
+      [{_, pid}] -> Process.alive?(pid)
+      [] -> false
+    end
+  end
+end
+
 defmodule OneCore.Apps do
   def running(_subject), do: %{}
   def covering(subject), do: Servers.opens(subject) || []
@@ -380,5 +393,8 @@ defmodule World do
   end
 
   def item(call, name \\ "Google a"), do: Vault.Store.find(call, db(call), name)
+
+  @doc "Has the request that calls this stand for the server `server`, which answers the relay while it runs."
+  def serve(server), do: :ets.insert(Explore.Database, {{:serving, server}, self()})
   def items_artifact, do: @items
 end

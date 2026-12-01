@@ -127,7 +127,16 @@ defmodule Explore do
   @epoch System.convert_time_unit(DateTime.to_unix(~U[2026-01-01 00:00:00Z]), :second, :native)
   def time(kind, unit \\ :native) do
     now = :ets.lookup_element(__MODULE__, :clock, 2)
-    System.convert_time_unit(if(kind == :monotonic, do: now, else: @epoch + now), :native, unit)
+    System.convert_time_unit(if(kind == :monotonic, do: now, else: @epoch + now + Process.get({__MODULE__, :skew}, 0)), :native, unit)
+  end
+
+  @doc """
+  Sets the clock of the request that calls this `ms` milliseconds off the explorer's (`time/2`), as a server's whose
+  clock runs ahead or behind: its system time only, as NTP steps a machine's wall clock and its monotonic time goes on.
+  """
+  def skew(ms) do
+    Process.put({__MODULE__, :skew}, System.convert_time_unit(ms, :millisecond, :native))
+    :ok
   end
 
   @doc "`DateTime.utc_now/0,1,2` at the explorer's time (`time/2`), which doesn't read the clock through `System`."
