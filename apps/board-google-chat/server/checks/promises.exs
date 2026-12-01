@@ -61,10 +61,11 @@
     says:
       "subscriptions.list: filter is required; you can filter by event type (event_types) and target resource " <>
         "(target_resource), and must specify at least one event type. With app authentication, the list can contain " <>
-        "any subscription for the app. (Whether a list made just after a create shows it isn't said: the checks take " <>
+        "any subscription for the app; authenticated as a user, it only returns the subscriptions that the user authorized " <>
+        "the app to create. (Whether a list made just after a create shows it isn't said: the checks take " <>
         "it to say what Google holds as it answers, and the clock's list half an hour on covers one that didn't.)",
     doc: "https://developers.google.com/workspace/events/reference/rest/v1/subscriptions/list",
-    rules_out: "a subscription of the app's that a list doesn't show, once it's been there a while"
+    rules_out: "a subscription of the app's, or of a person's made by the app, that a list doesn't show, once it's been there a while"
   },
   %{
     id: "workspace-events-delete",

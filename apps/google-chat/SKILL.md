@@ -23,8 +23,10 @@ in again for them.
 - `react` adds an emoji to a message as you, or takes off the reaction whose name you give. A reaction's name comes
   from a `reaction_created` event.
 - `watch_space` watches a space as you, and `unwatch_space` stops it. `status` says which you watch and when each
-  subscription ends; `renew_subscriptions` extends them, as it does every half hour by itself. Google lets one last
-  four hours at most with messages in its events.
+  subscription ends; `renew_subscriptions` extends them, as it does every half hour by itself while you watch any,
+  makes one again where Google let it lapse, and says the messages posted meanwhile. Google lets one last four hours
+  at most with messages in its events. Edits, deletions and reactions in a lapse aren't said: Google's list can't find
+  them.
 
 ## What happens in a space you watch
 

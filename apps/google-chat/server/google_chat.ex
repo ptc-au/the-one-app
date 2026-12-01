@@ -13,13 +13,16 @@ defmodule GoogleChat do
   for them may ask a server acting for the network.
 
   What happens in a watched space is offered to its person's other apps and agents, as events: a message posted,
-  edited or deleted, and a reaction added or taken off. `renew_subscriptions` keeps the watches alive, since Google
-  lets one last four hours at most with its events' data included, and runs every half hour.
+  edited or deleted, and a reaction added or taken off. A watch is kept before Google is asked anything, then Google
+  is brought to it from what Google lists, as the Chat App does (`GoogleChatApp`): by `watch_space` and
+  `unwatch_space`, and by `renew_subscriptions` every half hour, on a timer each person who watches a space has, since
+  Google lets a subscription last four hours at most with its events' data included. Messages posted while one had
+  lapsed are said once it's made again.
   """
   @behaviour OneCore.App
   require Logger
 
-  alias GoogleChat.{Api, Store}
+  alias GoogleChat.{Api, Store, Watch}
   alias OneCore.Call
 
   # What Google says happened, as the event it's followed by.
@@ -65,9 +68,6 @@ defmodule GoogleChat do
 
   @impl true
   def hook("google-account.scopes", _about, _call), do: @scopes
-
-  @impl true
-  def jobs, do: [%{tool: "renew_subscriptions", every: 1800}]
 
   @impl true
   def events do
@@ -213,9 +213,16 @@ defmodule GoogleChat do
       %{
         name: "watch_space",
         description:
-          "Watches a space as your Google account, for its messages and reactions, so what happens there comes to you as Google Chat's events. A space you already watch is renewed instead",
+          "Watches a space as your Google account, for its messages and reactions, so what happens there comes to you as Google Chat's events. A space you already watch keeps the account it's watched as, and is renewed, or watched again where Google ended it",
         inputs: %{type: "object", properties: %{space: space, account: account}, required: ["space"]},
-        outputs: subscription
+        outputs: %{
+          subscription
+          | properties: %{
+              subscription.properties
+              | subscription: nullable.(string.("Its name at Google: subscriptions/DDDD. Null where you stopped watching it as this watched it")),
+                expire_time: nullable.(string.("When Google stops it, unless it's renewed: RFC 3339, in UTC. Null where you stopped watching it"))
+            }
+        }
       },
       %{
         name: "unwatch_space",
@@ -234,7 +241,7 @@ defmodule GoogleChat do
       %{
         name: "renew_subscriptions",
         description:
-          "Renews each space you watch whose subscription expires within two hours, as it's done every half hour: Google lets one last four hours at most",
+          "Renews each space you watch whose subscription expires within two hours, or makes it again where Google ended it and says the messages posted meanwhile, as it's done every half hour: Google lets one last four hours at most",
         inputs: %{type: "object", properties: %{}},
         outputs: %{
           type: "object",
@@ -260,8 +267,13 @@ defmodule GoogleChat do
         description: "Google Chat's own, which only it calls: says what happened in a watched space, for the person who watches it",
         inputs: %{
           type: "object",
-          properties: %{event: string.("The event: message_created, reaction_deleted and the others"), data: happened()},
-          required: ["event", "data"]
+          properties: %{
+            event: string.("The event: message_created, reaction_deleted and the others"),
+            data: happened(),
+            id: string.("What it's known by, to say it once"),
+            subscription: subscription_name
+          },
+          required: ["event", "data", "id", "subscription"]
         },
         outputs: %{type: "object"}
       }
@@ -320,64 +332,47 @@ defmodule GoogleChat do
     end
   end
 
+  # A watch is kept first, then Google brought to it. One Google refuses (not signed in with Chat's scopes, or not in
+  # the space) isn't kept: the caller is told it failed.
   defp run("watch_space", %{"space" => space} = inputs, call) do
     space = space!(space)
+    topic!(call)
+    Store.watch(call, space, inputs["account"])
 
-    subscription =
-      case Store.subscription(call, space) do
-        nil ->
-          made = Map.put(Api.subscribe(call, inputs["account"], space, topic!(call)), :account, inputs["account"])
-          route(call, made.subscription, call.subject)
-          made
-
-        kept ->
-          if lapsed?(kept.expire_time, DateTime.utc_now()),
-            do: resubscribe(call, kept),
-            else: %{kept | expire_time: Api.renew(call, kept.account, kept.subscription).expire_time}
-      end
-
-    Store.save_subscription(call, subscription)
-    subscription
+    try do
+      reconcile(call, space) || %{space: space, subscription: nil, account: inputs["account"], expire_time: nil}
+    rescue
+      refused in Call.Refused ->
+        Store.unwatch(call, space)
+        seen = Store.look(call, space)
+        if seen.settled && not seen.watched, do: Store.settle(call, space, seen, nil)
+        reraise refused, __STACKTRACE__
+    end
   end
 
   defp run("unwatch_space", %{"space" => space}, call) do
     space = space!(space)
-
-    case Store.subscription(call, space) do
-      nil ->
-        %{space: space, subscription: nil, removed: false}
-
-      subscription ->
-        Api.unsubscribe(call, subscription.account, subscription.subscription)
-        route(call, subscription.subscription, nil)
-        Store.remove_subscription(call, space)
-        %{space: space, subscription: subscription.subscription, removed: true}
-    end
+    removed = Store.unwatch(call, space)
+    seen = Store.look(call, space)
+    if seen.settled, do: reconcile(call, space)
+    %{space: space, subscription: seen.subscription, removed: removed}
   end
 
-  # Google ends a subscription four hours after it was last renewed, so one that wasn't, in an outage of every server,
-  # is gone: it's made again, for the same space and whoever's it was. One that fails doesn't stop the others being
-  # renewed: the first failure is raised once they all have been.
+  # Each space its person watches, or whose subscription may still be at Google, is brought to what they want, as
+  # their timer does every half hour. One that fails doesn't stop the others: the first failure is raised once they all
+  # have been looked at.
   defp run("renew_subscriptions", _inputs, call) do
-    now = DateTime.utc_now()
-
     results =
-      for subscription <- Store.subscriptions(call), expiring?(subscription.expire_time, now) do
+      for space <- Store.spaces(call) do
         try do
-          subscription =
-            if lapsed?(subscription.expire_time, now),
-              do: resubscribe(call, subscription),
-              else: %{subscription | expire_time: Api.renew(call, subscription.account, subscription.subscription).expire_time}
-
-          Store.save_subscription(call, subscription)
-          {:ok, subscription}
+          {:ok, reconcile(call, space)}
         rescue
           failed -> {:error, failed}
         end
       end
 
     with {:error, failed} <- Enum.find(results, &match?({:error, _}, &1)), do: raise(failed)
-    %{renewed: for({:ok, subscription} <- results, do: subscription)}
+    %{renewed: for({:ok, %{} = kept} <- results, do: kept)}
   end
 
   defp run("route", %{"subscription" => subscription} = inputs, call) do
@@ -386,9 +381,11 @@ defmodule GoogleChat do
     %{}
   end
 
-  defp run("deliver", %{"event" => event, "data" => data}, call) do
+  # Said where it came from the subscription its person watches the space with, once: kept with its being seen, and
+  # told once that's committed (`OneCore.Events.emit/4`).
+  defp run("deliver", %{"event" => event, "data" => data, "id" => id, "subscription" => subscription}, call) do
     if event not in Map.values(@happened), do: raise(Call.Refused, "Google Chat has no event #{event}.")
-    OneCore.Events.emit(call, event, data)
+    if Store.delivered(call, subscription, id, &OneCore.Events.emit(call, event, data, &1)), do: OneCore.Events.deliver(call)
     %{}
   end
 
@@ -427,9 +424,12 @@ defmodule GoogleChat do
           answer(400)
 
         true ->
-          with whose when is_binary(whose) <- Store.route(call, subscription_of(attributes["ce-source"])),
-               true <- Store.unseen?(call, id) do
-            Call.tool(%{call | actor: nil, subject: whose}, call.app, "deliver", %{"event" => name, "data" => Api.payload(event)})
+          subscription = subscription_of(attributes["ce-source"])
+          data = Api.payload(event)
+          id = if name == "message_created", do: Store.created(data["message"]), else: id
+
+          with whose when is_binary(whose) <- Store.route(call, subscription) do
+            Call.tool(%{call | actor: nil, subject: whose}, call.app, "deliver", %{"event" => name, "data" => data, "id" => id, "subscription" => subscription})
           end
 
           answer(200)
@@ -464,12 +464,59 @@ defmodule GoogleChat do
   defp topic!(call),
     do: pubsub_topic(call) || raise(Call.Refused, "Watching a space isn't set up for the network yet: one of its owners calls google-chat_configure with pubsub_topic.")
 
-  # A subscription Google ended, made again as the account it was, its events going to whoever's they were.
-  defp resubscribe(call, lapsed) do
-    made = Map.put(Api.subscribe(call, lapsed.account, lapsed.space, topic!(call)), :account, lapsed.account)
-    route(call, made.subscription, Store.route(call, lapsed.subscription))
-    route(call, lapsed.subscription, nil)
-    made
+  # Brings what Google holds of `space`, as its person's account, to what they want (`Watch.next/4`), from what Google
+  # says it holds: so a subscription a stop or a racing call left there is found and ended, and a lapsed one made
+  # again. Whose each is, for the network to say its events to, is kept as it's made, and forgotten as it's ended; an
+  # event from one that isn't the one settled on isn't said (`Store.delivered/4`). What it was brought to is kept only
+  # where nothing changed since it looked: they didn't start or stop watching, and no other call settled it first
+  # (`Store.settle/4`); where something did, it looks again, so two calls that each made one end one of them. A watched
+  # space's messages are then caught up on. Gives the subscription kept, or nil.
+  #
+  # A space another call forgot as this one looked again is brought to nothing at Google as the account it was
+  # watched as, `account`: a subscription this one made is ended. One forgotten before it first looked is left.
+  defp reconcile(call, space, account \\ :row) do
+    seen = Store.look(call, space)
+    if seen.settled || account != :row, do: reconcile(call, space, seen, if(seen.settled, do: seen.account, else: account))
+  end
+
+  defp reconcile(call, space, seen, account) do
+    topic = topic!(call)
+    step = Watch.next(seen.watched, Api.subscriptions(call, account, space, topic), topic, DateTime.utc_now())
+
+    for name <- step.delete do
+      Api.unsubscribe(call, account, name)
+      route(call, name, nil)
+    end
+
+    kept =
+      case step.then do
+        :create -> Api.subscribe(call, account, space, topic)
+        :renew -> %{step.keep | expire_time: Api.renew(call, account, step.keep.subscription).expire_time}
+        :none -> step.keep
+      end
+
+    if kept, do: route(call, kept.subscription, call.subject)
+    if seen.subscription && seen.subscription != (kept && kept.subscription), do: route(call, seen.subscription, nil)
+
+    case Store.settle(call, space, seen, kept) do
+      :changed ->
+        reconcile(call, space, account)
+
+      :settled ->
+        if kept, do: catch_up(call, account, space, Store.caught_up_to(call, space), nil)
+        kept && %{space: space, subscription: kept.subscription, account: account, expire_time: kept.expire_time}
+    end
+  end
+
+  # What was posted in a space since the newest message caught up on, once a subscription is there to send what's
+  # posted next: what a lapse, or a subscription made late, missed is said now, and what came anyway isn't said twice.
+  # Google's list filters by when a message was posted, not when it was edited, so edits, deletions and reactions in a
+  # lapse aren't caught up on (`chat-messages-list`, `apps/board-google-chat/server/checks/promises.exs`).
+  defp catch_up(call, account, space, since, page_token) do
+    page = Api.messages_since(call, account, space, since, page_token)
+    emit = fn db, data -> OneCore.Events.emit(%{call | actor: nil}, "message_created", data, db) end
+    if Store.caught_up(call, space, page.messages, emit), do: OneCore.Events.deliver(call)
+    if page.next_page_token, do: catch_up(call, account, space, since, page.next_page_token)
   end
 
   defp route(call, subscription, whose),
@@ -546,25 +593,4 @@ defmodule GoogleChat do
   defp most(nil), do: 25
   defp most(size) when is_integer(size) and size > 0, do: min(size, 100)
   defp most(_size), do: raise(Call.Refused, "page_size is a whole number, 1 to 100.")
-
-  # Whether Google has already ended a subscription, which it does at the time it said.
-  defp lapsed?(expire_time, now) when is_binary(expire_time) do
-    case DateTime.from_iso8601(expire_time) do
-      {:ok, expires, _offset} -> DateTime.compare(expires, now) == :lt
-      {:error, _why} -> false
-    end
-  end
-
-  defp lapsed?(_expire_time, _now), do: false
-
-  # Whether a subscription ends within two hours, as `renew_subscriptions` renews it. One it can't read the date of is
-  # renewed too: Google stops it at four hours whatever it said.
-  defp expiring?(nil, _now), do: true
-
-  defp expiring?(expire_time, now) when is_binary(expire_time) do
-    case DateTime.from_iso8601(expire_time) do
-      {:ok, expires, _offset} -> DateTime.compare(expires, DateTime.add(now, 2 * 3600)) == :lt
-      {:error, _why} -> true
-    end
-  end
 end

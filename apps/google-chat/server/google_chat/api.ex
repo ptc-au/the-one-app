@@ -36,6 +36,19 @@ defmodule GoogleChat.Api do
     %{messages: Enum.map(found["messages"] || [], &message(&1, space)), next_page_token: found["nextPageToken"]}
   end
 
+  @doc """
+  The messages posted in `space` after `since` (RFC 3339), oldest first, each as `payload/1` makes it, a page at a
+  time: what's caught up on where a subscription may have missed some (`chat-messages-list`).
+  """
+  def messages_since(call, account, space, since, page_token) do
+    found =
+      user(call, account, "GET", @chat <> space <> "/messages", %{
+        "query" => %{"filter" => ~s(createTime > "#{since}"), "pageSize" => 100, "pageToken" => page_token}
+      })
+
+    %{messages: Enum.map(found["messages"] || [], &payload(%{"message" => &1})), next_page_token: found["nextPageToken"]}
+  end
+
   @doc "Reacts to `message` with `emoji`, as its person."
   def add_reaction(call, account, message, emoji) do
     reaction = user(call, account, "POST", @chat <> message <> "/reactions", %{"json" => %{"emoji" => %{"unicode" => emoji}}})
@@ -61,10 +74,28 @@ defmodule GoogleChat.Api do
     %{space: space, subscription: subscription["name"], expire_time: subscription["expireTime"]}
   end
 
-  @doc "Stops watching the subscription `name`."
+  @doc "Stops watching the subscription `name`. One Google already ended is already stopped (`allowMissing`)."
   def unsubscribe(call, account, name) do
-    user(call, account, "DELETE", @events <> name)
+    user(call, account, "DELETE", @events <> name, %{"query" => %{"allowMissing" => true}})
     :ok
+  end
+
+  @doc """
+  The subscriptions of `space` its person's account let this app make that send to `topic`, each with its state:
+  with user authentication, Google lists those the user authorized the app to make (`workspace-events-list`), and
+  one sending elsewhere isn't this network's to end. The filter needs an event type, so it names the first one each
+  has.
+  """
+  def subscriptions(call, account, space, topic, page_token \\ nil) do
+    filter = ~s(event_types:"#{hd(@event_types)}" AND target_resource="//chat.googleapis.com/#{space}")
+    found = user(call, account, "GET", @events <> "subscriptions", %{"query" => %{"filter" => filter, "pageToken" => page_token}})
+
+    held =
+      for subscription <- found["subscriptions"] || [], get_in(subscription, ["notificationEndpoint", "pubsubTopic"]) == topic do
+        %{space: space, subscription: subscription["name"], expire_time: subscription["expireTime"], state: subscription["state"], topic: topic}
+      end
+
+    if found["nextPageToken"], do: held ++ subscriptions(call, account, space, topic, found["nextPageToken"]), else: held
   end
 
   @doc "Renews the subscription `name` for as long as Google lets it last, and says when it now expires."
