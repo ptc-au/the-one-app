@@ -93,9 +93,9 @@ const machine = (name: string, pick: typeof order, learn: typeof learned, breaks
   },
 });
 
-// A route is whoever it's for, whose data, and the tool's app; anything but a tool's call has none.
+// A route is whoever it's for, whose data, and the tool's app, or for anything but a tool's call, its method.
 if (routeOf("users/andre/", undefined, { method: "tools/call", params: { name: "claims_draft" } }) !== "users/andre/  claims") throw new Error("a tool's call's route");
-if (routeOf("users/andre/", undefined, { method: "resources/list" }) !== undefined) throw new Error("a listing has no route");
+if (routeOf("users/andre/", "groups/ptc", { method: "resources/list" }) !== "users/andre/ groups/ptc resources/list") throw new Error("a listing's route");
 
 export const machines: Machine<World>[] = [
   machine("route", order, learned),

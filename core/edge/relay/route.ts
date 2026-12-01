@@ -19,12 +19,15 @@ type Call = { method?: unknown; params?: { name?: unknown } };
 
 /**
  * What a call is, to keep where it ran: whoever it's for, as the lists of servers name them (`users/<name>/`), whose
- * data it's asked for (`subject`), and its tool's app, which is its name up to the first `_`. None for anything but a
- * tool's call: what One Core lists, any server answers alike.
+ * data it's asked for (`subject`), and its tool's app, which is its name up to the first `_`, or for anything but a
+ * tool's call, its method. What One Core lists any server answers alike, so it goes first to the one that answered it
+ * last: pinging every ready server for each was most of what the relay was asked as every open page listed its apps'
+ * files again at a release (PTC, 30 Nov, 04:16 UTC: 5 pings a listing, and the relay overloaded).
  */
 export function routeOf(of: string, subject: unknown, call: Call): string | undefined {
-  if (call.method !== "tools/call" || typeof call.params?.name !== "string") return undefined;
-  return `${of} ${typeof subject === "string" ? subject : ""} ${call.params.name.split("_")[0]}`;
+  const what = call.method === "tools/call" ? (typeof call.params?.name === "string" ? call.params.name.split("_")[0] : undefined) : call.method;
+  if (typeof what !== "string") return undefined;
+  return `${of} ${typeof subject === "string" ? subject : ""} ${what}`;
 }
 
 /**
@@ -43,13 +46,16 @@ export function order(ready: string[], kept: Kept | undefined): string[][] {
   return [head, ready.filter((server) => !head.includes(server))].filter((group) => group.length);
 }
 
-/** The server an `answer`, a JSON-RPC response, says ran it (`_meta.server`), if it says. */
-export function ranOn(answer: string | null): string | undefined {
+/**
+ * The server that ran a call `reached` answered with `answer`, a JSON-RPC response: the one it says (`_meta.server`),
+ * as a tool's answer passed on from another does, or else the one that answered.
+ */
+export function ranOn(answer: string | null, reached: string): string {
   try {
     const server = JSON.parse(answer ?? "null")?.result?._meta?.server;
-    return typeof server === "string" && /^[0-9a-f]{64}$/.test(server) ? server : undefined;
+    return typeof server === "string" && /^[0-9a-f]{64}$/.test(server) ? server : reached;
   } catch {
-    return undefined;
+    return reached;
   }
 }
 

@@ -168,12 +168,12 @@ export async function forward(env: Env, servers: string[], message: string, hold
   let late = false;
   let here = routed.presence;
   for (let round = 0; ; round++) {
-    if (round) here = await timed(parent, "relay presence", presence(env, talking));
     const ready = talking.filter((server) => here[server]?.server_ready !== false);
     // The server that last ran its app is pinged first, alone, then the rest, only where it didn't answer within `HEAD`.
     const groups = round ? [ready] : order(ready, ran);
     const pinged: string[] = [];
     const tries: ReturnType<typeof ping>[] = [];
+    const tried = Date.now();
     let reached: Awaited<ReturnType<typeof ping>> | null = null;
     for (const [at, group] of groups.entries()) {
       for (const server of group) (pinged.push(server), tries.push(ping(server)));
@@ -193,18 +193,22 @@ export async function forward(env: Env, servers: string[], message: string, hold
       reached.close();
       step(parent, "relay ask", asked, { "one.server": server.slice(0, 8), "one.bytes": answer?.length ?? 0, ...(ran && { "one.first": groups[0].includes(server) }) });
       said({ "one.servers": ready.length, "one.server": server.slice(0, 8) }, answer === null ? `${server.slice(0, 8)} left before it answered` : undefined);
-      const keep = route === undefined ? undefined : learned(ran, late, server, ranOn(answer));
+      const keep = route === undefined ? undefined : learned(ran, late, server, ranOn(answer, server));
       if (keep) await relay(env, (relay) => relay.ran(route!, keep)).catch(() => {});
       return answer === null ? { server, why: NONE } : { server, answer };
     }
     missed ||= ready.some((server) => here[server]?.server_ready);
     const back = talking.some((server) => coming(here[server]));
     const left = until - Date.now();
-    // A server that's there but busy, as one building every app again for a new build is, says nothing new, so the
-    // wait for one to come back ends `REACH` before the hold does, and each ready one is pinged again with time to
-    // answer, where the last round had none left and every server failed it "within 0 s".
-    if (left > 0 && (back || missed)) {
-      await timed(parent, "relay hold", relay(env, (relay) => relay.next(Math.max(left - REACH, 0))));
+    // A server that's there but busy, as one building every app again for a new build is, says nothing new, so where
+    // ready ones didn't answer, the wait for another ends `REACH` before the hold does, and each ready one is pinged
+    // again with time to answer, where the last round had none left and every server failed it "within 0 s". With
+    // none ready, it waits for one as long as the hold lasts. It waits for a server it didn't just try, or one that
+    // wasn't ready or connected again since, and is given what's here as it's woken.
+    const within = ready.length ? left - REACH : left;
+    if (within > 0 && (back || missed)) {
+      using held = await timed(parent, "relay hold", relay(env, (relay) => relay.ready(talking, within, { servers: ready, at: tried })));
+      here = Object.fromEntries(Object.entries(held));
       continue;
     }
     const keep = route === undefined ? undefined : learned(ran, late, undefined, undefined);

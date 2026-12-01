@@ -395,19 +395,6 @@ export class Relay extends DurableObject<RelayEnv> {
     this.ctx.waitUntil(this.deliver());
   }
 
-  /** Waits until a server comes, goes, connects again or says what it is, or for `within` milliseconds. */
-  async next(within: number) {
-    await new Promise<void>((resolve) => {
-      const wake = () => {
-        clearTimeout(timer);
-        this.waiting.delete(wake);
-        resolve();
-      };
-      const timer = setTimeout(wake, within);
-      this.waiting.add(wake);
-    });
-  }
-
   /**
    * A server is starting, as the network's fallback server is from the moment it's started (`fallback/worker.ts`),
    * before it can say so itself.
@@ -455,13 +442,25 @@ export class Relay extends DurableObject<RelayEnv> {
    * Gives `presence` of `keys` once one of them is ready, or after `within` milliseconds, as a call to a network
    * whose server is restarting waits for it to be back (`relay.ts`'s `forward`). With none, it's `presence` now.
    * Waiting here costs the object its time awake, which a restart is the only reason to.
+   *
+   * A call that `tried` servers that were ready and didn't answer waits for another: one of `keys` that's ready and
+   * wasn't one of them, or was and since wasn't ready or connected again. Each call held for one is woken only then, rather than
+   * as anything moves, and asks nothing more for it: on PTC (30 Nov, 04:16 to 04:20 UTC), as servers restarted onto a
+   * build, about 1,400 held calls were each woken by every server's saying it was starting, stopping or answering,
+   * and each asked the relay what's here and pinged every server again at once, which overloaded it ("Durable Object
+   * is overloaded", about 7,000 times in 5 minutes).
    */
-  async ready(keys: string[], within: number) {
+  async ready(keys: string[], within: number, tried?: { servers: string[]; at: number }) {
     const until = Date.now() + within;
+    // A server it tried is waited for again once it wasn't ready meanwhile, or its calls' connection is newer than the try.
+    const wasnt = new Set<string>();
+    const anew = (key: string) =>
+      !tried?.servers.includes(key) || wasnt.has(key) || (open(this.ctx.getWebSockets(`outside ${key}`))?.deserializeAttachment() as Attachment | null)?.since! > tried.at;
     for (;;) {
       const here = await this.presence(keys);
+      for (const key of keys) if (!here[key]?.server_ready) wasnt.add(key);
       const left = until - Date.now();
-      if (left <= 0 || keys.some((key) => here[key]?.server_ready)) return here;
+      if (left <= 0 || keys.some((key) => here[key]?.server_ready && anew(key))) return here;
       await new Promise<void>((resolve) => {
         const wake = () => {
           clearTimeout(timer);
