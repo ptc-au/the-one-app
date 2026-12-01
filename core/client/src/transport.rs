@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use tokio::time::{sleep, timeout};
 
-use crate::{Client, hex, auth::Network, rpc::{UNANSWERED, NOBODY}, state::State};
+use crate::{Client, hex, auth::Network, rpc::{unanswered, NOBODY}, state::State};
 
 /// What servers and clients speak.
 pub const ALPN: &[u8] = b"one/mcp/1";
@@ -548,7 +548,7 @@ impl Client {
         reach.open = None;
         // Many asks at once share one try: no server answered while this one waited its turn.
         if reach.failed.is_some_and(|failed| failed > started) {
-            bail!(UNANSWERED)
+            return Err(unanswered().into())
         }
         let mut tried = None;
         for now in [false, true] {
@@ -566,7 +566,7 @@ impl Client {
             tried = Some(servers);
         }
         reach.failed = Some(Instant::now());
-        bail!(UNANSWERED)
+        return Err(unanswered().into())
     }
 
     /// A server acting for this client's user other than `asked`'s, connected to as `reached` connects: for what

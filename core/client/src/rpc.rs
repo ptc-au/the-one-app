@@ -142,6 +142,12 @@ pub(crate) const OFFLINE: &str = offline!();
 /// sentence, which `Connection::Offline` says too.
 pub(crate) const UNANSWERED: &str = concat!(offline!(), ". Make sure this device is online and one of its servers is on, then try again.");
 
+/// What a request is answered where no server answered it (`UNANSWERED`): `UNAVAILABLE`, so what asked it asks again,
+/// as a page's `call` does.
+pub(crate) fn unanswered() -> Status {
+    Status::new(code::UNAVAILABLE, "NETWORK_UNREACHABLE", UNANSWERED)
+}
+
 /// The JSON-RPC error a server answers a device that's nobody's (`OneCore.User`).
 pub(crate) const NOBODY: i64 = -32003;
 
@@ -253,7 +259,7 @@ impl Client {
             match &*state.borrow_and_update() {
                 State::SignedIn { connection: Connection::Behind(why) } if !updates(message) => bail!("{why}"),
                 State::SignedIn { .. } => break,
-                State::Opening { connection: Connection::Offline } => bail!("{}", Connection::Offline),
+                State::Opening { connection: Connection::Offline } => return Err(unanswered().into()),
                 State::Opening { .. } => {}
                 out => bail!("{out}"),
             }
@@ -306,7 +312,7 @@ impl Client {
             // Neither ran it, so it's asked again by what asked it (`UNAVAILABLE`), as a page's `call` does.
             Err(anyhow::Error::from(match stopped {
                 true => Status::new(code::UNAVAILABLE, "SERVER_STOPPED", "The server went away before it answered, as one does while it restarts. Try again in a moment."),
-                false => Status::new(code::UNAVAILABLE, "NETWORK_UNREACHABLE", UNANSWERED),
+                false => unanswered(),
             }))
         };
         let response = match (request.await, &write) {
