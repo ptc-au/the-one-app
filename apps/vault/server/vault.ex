@@ -819,7 +819,7 @@ defmodule Vault do
       },
       %{
         name: "oauth_client",
-        description: "The Vault's own, which only it calls, as the network: the network's OAuth client a sign-in of someone's uses, its client_id and sign-in page, never its secret",
+        description: "The Vault's own, which only it calls, for its person: the network's OAuth client a sign-in of theirs uses, its client_id and sign-in page, never its secret",
         inputs: %{
           type: "object",
           properties: %{service: %{type: "object", description: "The sign-in's service"}, app: %{type: "string", description: "The app it signs in for"}},
@@ -829,7 +829,7 @@ defmodule Vault do
       },
       %{
         name: "oauth_token",
-        description: "The Vault's own, which only it calls, as the network: a token request of someone's sign-in, with the network's OAuth client",
+        description: "The Vault's own, which only it calls, for its person: a token request of their sign-in, with the network's OAuth client",
         inputs: %{
           type: "object",
           properties: %{
@@ -1033,12 +1033,12 @@ defmodule Vault do
   # Settings asks it for whoever opens it, as it does every app's badge.
   def call("badge", _inputs, call), do: %{count: Requests.waiting(call, Store.own(call))}
 
-  # What a sign-in asks of the network's client, which only the Vault asks, of itself as the network.
-  def call(tool, inputs, %Call{subject: "network", caller: caller, app_artifact: caller} = call) when tool in ~w(oauth_client oauth_token),
+  # What a sign-in asks of the network's client, which only the Vault asks, for its person.
+  def call(tool, inputs, %Call{caller: caller, app_artifact: caller} = call) when tool in ~w(oauth_client oauth_token),
     do: SignIns.network(call, tool, inputs)
 
   def call(tool, _inputs, _call) when tool in ~w(oauth_client oauth_token),
-    do: raise(Call.Refused, "Only the Vault calls vault_#{tool}, for itself as the network.")
+    do: raise(Call.Refused, "Only the Vault calls vault_#{tool}, for a sign-in of its person's.")
 
   def call(tool, _inputs, %Call{caller: caller}) when caller != nil and tool not in @apps,
     do: raise("vault_#{tool} is its person's, not an app's. An app calls #{Enum.join(@apps, ", ")}.")

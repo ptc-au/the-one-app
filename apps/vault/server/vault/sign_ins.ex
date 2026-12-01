@@ -21,7 +21,7 @@ defmodule Vault.SignIns do
   signature, as it came straight from the service's token address over TLS (OpenID Connect Core 3.1.3.7).
   """
 
-  alias OneCore.{Call, User}
+  alias OneCore.{Artifact, Call, User}
   alias Vault.{Access, Items, Store}
 
   @moves %{"started" => ~w(ok cancelled failed)}
@@ -266,29 +266,32 @@ defmodule Vault.SignIns do
   # The client a sign-in uses: its person's own item of that name, or else the network's, which its owners keep once
   # for everyone in it, as a workplace registers one OAuth client for all its staff. Its secret goes only into this
   # sign-in's requests to the service, and is never shown. The network's is used only where the network's Vault
-  # opens, asked of the Vault as the network (`network/3`): a person's calls run on their own server, where their
-  # Vault's database is (`OneCore.Apps.rank/2`), which needn't open the network's, and the network's servers that do
-  # pass their calls back to it.
+  # opens, by a call of the Vault's own that needs nothing of its person's Vault (`network/3`): a person's calls run on
+  # their own server, where their Vault's database is (`OneCore.Apps.rank/2`), which needn't open the network's, and a
+  # network's server that does passed a call needing both back to it.
   defp client(call, db, service, app) do
     case Items.find(call, db, service.client) do
-      nil -> Call.tool(as_network(call), "vault", "oauth_client", %{"service" => given(service), "app" => app})
+      nil -> Call.tool(call, "vault", "oauth_client", %{"service" => given(service), "app" => app})
       found -> described(call, db, service, found, app)
     end
   end
 
   @doc """
-  What a sign-in of someone's asks of the network's client, which the Vault asks of itself as the network
-  (`oauth_client`, `oauth_token`), on a server that opens the network's Vault.
+  What a sign-in of someone's asks of the network's client, which only the Vault asks, for its person (`oauth_client`,
+  `oauth_token`): on a server that opens the network's Vault, which this one passes it to where it doesn't.
   """
   def network(call, "oauth_client", %{"service" => given, "app" => app}) do
     service = service(given)
-    db = Store.own(call)
-    described(call, db, service, network_client!(call, db, service.client), app)
+    {network, db} = network_vault(call)
+    described(network, db, service, network_client!(network, db, service.client), app)
   end
 
   def network(call, "oauth_token", %{"service" => service, "params" => params}) do
-    db = Store.own(call)
-    found = network_client!(call, db, service["client"])
+    {network, db} = network_vault(call)
+    found = network_client!(network, db, service["client"])
+
+    if params["grant_type"] not in ~w(authorization_code refresh_token),
+      do: raise("A sign-in's token request swaps a code or a refresh token, never another grant.")
 
     if not Vault.Fetch.to?(service["token"], found["hosts"]),
       do: raise("#{service["client"]}'s secret goes only to its sites, and #{service["name"]}'s token address isn't one.")
@@ -302,10 +305,21 @@ defmodule Vault.SignIns do
   defp network_client!(call, db, name),
     do: Items.find(call, db, name) || raise("There's no item named #{name} in your Vault or the network's.")
 
-  # Asked for the network by its person, who's its member, whom a server acting for them is believed to ask for: one
-  # that doesn't act for the network isn't believed asking as the network itself (`OneCore.Mcp.Principal`). A job or a
-  # callback, asked by nobody, runs for its person.
-  defp as_network(call), do: %{call | subject: "network", actor: call.actor || call.subject}
+  # The network's Vault, opened here, where this server acts for the network, or else on one of the network's that acts
+  # for whoever this call is for, which runs it instead: only a server acting for someone is believed about what they
+  # ask, and that their Vault's app asked it (`OneCore.Mcp.Principal`), so the call is passed on as theirs, never as the
+  # network's.
+  defp network_vault(call) do
+    network = %{call | subject: "network", actor: nil}
+    servers = Store.encryption(call).should(Artifact.name(Store.items_artifact(network)))
+
+    if call.subject == "network" or call.server in servers do
+      {network, Store.own(network)}
+    else
+      :no_response = Call.forward(call, Enum.filter(servers, &(&1 in OneCore.Apps.covering(call.subject))))
+      raise "The network's Vault, which keeps its OAuth clients, can't be opened just now: none of its servers that open it answered."
+    end
+  end
 
   # A service as an app gave it, to ask of the network.
   defp given(service), do: Map.new(service, fn {key, value} -> {Atom.to_string(key), value} end)
@@ -565,7 +579,7 @@ defmodule Vault.SignIns do
   defp tokens(call, db, service, params) do
     case Items.find(call, db, service["client"]) do
       nil ->
-        case Call.tool(as_network(call), "vault", "oauth_token", %{"service" => service, "params" => params}) do
+        case Call.tool(call, "vault", "oauth_token", %{"service" => service, "params" => params}) do
           %{"tokens" => tokens} -> {:ok, tokens}
           %{"error" => why, "message" => message} -> {:error, why, message}
         end

@@ -44,22 +44,28 @@ defmodule OneCore.Call do
     end
   end
 
-  # The Vault's own tools it calls as the network (`Vault.call/3`): a call of its own, run on this server first, whose
-  # answer reaches it as JSON.
+  # The Vault's own tools it calls for its person (`Vault.call/3`): a call of its own, run on this server first, whose
+  # answer reaches it as JSON. Only the Vault calls them, as a server says it did.
   def tool(call, "vault", tool, inputs) when tool in ~w(oauth_client oauth_token) do
     as = %{call | caller: call.app_artifact, own: nil}
-    result = run(call.server, fn server, forwarded -> Vault.SignIns.network(%{as | server: server, forwarded: forwarded}, tool, inputs) end)
+
+    result =
+      run(call.server, fn server, forwarded ->
+        if Process.get(:believed) == false, do: raise("Only the Vault calls vault_#{tool}.")
+        Vault.SignIns.network(%{as | server: server, forwarded: forwarded}, tool, inputs)
+      end)
+
     JSON.decode!(JSON.encode!(result))
   end
 
   # The server asked believes who asked only of a server acting for them, and of one asking as nobody (`actor` nil)
-  # only where it acts for the call's subject itself (`OneCore.Mcp.Principal`).
+  # only where it acts for the call's subject itself (`OneCore.Mcp.Principal`); and which app asked only of one acting
+  # for the call's subject (`OneCore.Mcp`'s `caller/4`).
   def forward(%{forwarded: false} = call, servers) when is_list(servers) do
     acts_for = Servers.opens(OneCore.User.owner(call.actor || call.subject))
     if acts_for != nil and call.server not in acts_for, do: raise("Only a server acting for #{call.actor || call.subject} says it asks for them")
-
     for server <- servers -- [call.server] do
-      result = again(server, :to)
+      result = again(call, server, :to)
       if result != :forwarding_loop, do: throw({__MODULE__, {:forwarded, result}})
     end
 
@@ -70,14 +76,20 @@ defmodule OneCore.Call do
 
   def forward_to(%{forwarded: true}, _server), do: throw({__MODULE__, :forwarding_loop})
 
-  def forward_to(_call, server) do
-    result = again(server, true)
+  def forward_to(call, server) do
+    result = again(call, server, true)
     if result == :forwarding_loop, do: :forwarding_loop, else: throw({__MODULE__, {:forwarded, result}})
   end
 
-  defp again(server, forwarded) do
+  defp again(call, server, forwarded) do
     Explore.step("passed on to #{server}")
-    on(server, fn -> hd(Process.get(:calls)).(server, forwarded) end)
+    believed = Process.put(:believed, call.server in (Servers.opens(OneCore.User.owner(call.subject)) || [call.server]))
+
+    try do
+      on(server, fn -> hd(Process.get(:calls)).(server, forwarded) end)
+    after
+      Process.put(:believed, believed)
+    end
   catch
     :throw, {__MODULE__, :forwarding_loop} -> :forwarding_loop
     :throw, {__MODULE__, {:forwarded, result}} -> result
