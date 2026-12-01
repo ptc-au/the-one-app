@@ -814,7 +814,8 @@ defmodule Vault do
             account: %{type: "string", description: "Who signed in, where the service says their email"},
             problem: %{type: "string", description: "Why it failed"},
             url: %{type: "string", description: "Where it's started again, with `again`, or where its link goes, with `open`"}
-          }
+          },
+          required: ["service", "status", "began", "apps"]
         }
       },
       %{
@@ -844,8 +845,7 @@ defmodule Vault do
             tokens: %{type: "object", description: "What the service gave"},
             error: %{type: ["string", "null"], description: "Or the service's error (RFC 6749 5.2)"},
             message: %{type: "string", description: "And what's said of it"}
-          },
-          required: ["service", "status", "began", "apps"]
+          }
         }
       }
     ]
