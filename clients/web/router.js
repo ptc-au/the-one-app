@@ -30,11 +30,15 @@ const GREETING = "router"
 /// screen), is as tall as the host allows until it says, and no more than its person's display.
 /** @type {number | undefined} */
 let said
-let told = 0
+/** @type {number | undefined} */
+let told
+/// Whether this call's page takes no room: the agent didn't say to show it (its `show`), so nothing is drawn and the
+/// host is told it's 0 tall, from the tool's input, before the result says (its `_meta.show`).
+let hidden = false
 function size() {
   const dimensions = /** @type {{ maxHeight?: number } | undefined} */ (greeted?.hostContext?.containerDimensions)
   const most = dimensions?.maxHeight ?? Infinity
-  const wanted = said ?? (greeted?.hostContext?.displayMode === "inline" ? undefined : Math.max(480, screen.availHeight * 0.8))
+  const wanted = hidden ? 0 : said ?? (greeted?.hostContext?.displayMode === "inline" ? undefined : Math.max(480, screen.availHeight * 0.8))
   if (wanted === undefined) return
   const height = Math.round(Math.min(most, wanted))
   if (height !== told) toHost({ method: "ui/notifications/size-changed", params: { height: (told = height) } })
@@ -154,9 +158,17 @@ addEventListener("message", ({ source, data }) => {
     size()
     return
   }
-  if (data.method === "ui/notifications/tool-input") input = data.params
+  if (data.method === "ui/notifications/tool-input") {
+    input = data.params
+    hidden = data.params?.arguments?.show !== true
+    if (hidden) document.body.hidden = true
+    size()
+  }
   if (data.method === "ui/notifications/tool-result") {
     result = data.params
+    hidden = result?._meta?.show === false
+    document.body.hidden = hidden
+    if (hidden) return size()
     const page = result?._meta?.page
     // A call that failed has no page, and says why, as a host shows a tool's text.
     const text = /** @type {{ content?: { type?: string, text?: string }[] } | undefined} */ (result)?.content?.find((item) => item.type === "text")?.text

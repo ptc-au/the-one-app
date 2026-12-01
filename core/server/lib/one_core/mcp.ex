@@ -83,8 +83,7 @@ defmodule OneCore.Mcp do
   @capabilities %{
     tools: %{},
     resources: %{},
-    extensions:
-      Map.merge(%{"io.modelcontextprotocol/skills" => %{}}, Map.merge(Tasks.extension(), Events.extension()))
+    extensions: Map.merge(%{"io.modelcontextprotocol/skills" => %{}}, Map.merge(Tasks.extension(), Events.extension()))
   }
 
   # What a client keeps a list or a file of these for, before it asks again: none of it, since who's asking and
@@ -93,6 +92,8 @@ defmodule OneCore.Mcp do
 
   # The page of the Home Screen that draws a widget, which every widget's tool shows its answer on.
   @widget_page "client/widget.html"
+  # The tools whose screen is shown when `show` is left out: each is where the person must act.
+  @shown ~w(vault_set vault_request google-account_sign_in chrome-profiles_update sign-in_browser)
 
   # A local network's code reloader (`tooling/code_reloader.exs`), its `:reloader` setting, loads what a
   # developer changed before a client's request is answered, as Phoenix's code reloader does before a request in
@@ -118,7 +119,12 @@ defmodule OneCore.Mcp do
       # anyone is asked who they are, saying which build it is, while it does real work: so a call goes to another.
       {:ok, %{"method" => "ping", "id" => id}} ->
         if OneCore.Liveness.working?(),
-          do: JSON.encode!(%{jsonrpc: "2.0", id: id, result: %{_meta: %{"io.modelcontextprotocol/serverInfo" => server_info()}}})
+          do:
+            JSON.encode!(%{
+              jsonrpc: "2.0",
+              id: id,
+              result: %{_meta: %{"io.modelcontextprotocol/serverInfo" => server_info()}}
+            })
 
       # The relay's heartbeat, which it drops a server for not answering within 45 s (`SILENT` in
       # `core/edge/relay/worker.ts`): answered while it does real work, so one that's stuck isn't ready or cover.
@@ -141,13 +147,21 @@ defmodule OneCore.Mcp do
         try do
           # The span it's under, W3C's `traceparent`, or none: a call run here next is its child.
           OpenTelemetry.Ctx.clear()
-          :otel_propagator_text_map.extract(Enum.filter(meta(params), &match?({"traceparent", parent} when is_binary(parent), &1)))
+
+          :otel_propagator_text_map.extract(
+            Enum.filter(meta(params), &match?({"traceparent", parent} when is_binary(parent), &1))
+          )
 
           with :ok <- speaks(version),
                :ok <- talks(method, params),
                :ok <- confined(method, meta(params)),
                {:ok, principal, forwarded} <-
-                 Principal.asking(from, asking(method, meta(params)), question?(method, params), relations(method, params)),
+                 Principal.asking(
+                   from,
+                   asking(method, meta(params)),
+                   question?(method, params),
+                   relations(method, params)
+                 ),
                :ok <- reloaded(meta(params)),
                {:ok, result} <- result(method, params, from, principal, forwarded) do
             JSON.encode!(%{jsonrpc: "2.0", id: id, result: complete(result, method, version)})
@@ -182,7 +196,11 @@ defmodule OneCore.Mcp do
       # is all that's believed of who said it.
       {:ok, %{"method" => "notifications/one/measured", "params" => %{} = params}} ->
         with {:ok, {by, _for}, false} <- Principal.asking(from, meta(params)) do
-          said = if params["otlp"], do: %{"otlp" => List.wrap(params["otlp"])}, else: %{"records" => List.wrap(params["records"])}
+          said =
+            if params["otlp"],
+              do: %{"otlp" => List.wrap(params["otlp"])},
+              else: %{"records" => List.wrap(params["records"])}
+
           about = Map.merge(said, %{"device" => User.device(from, meta(params)), "who" => by})
           Hooks.observe("measured", about, {nil, User.owner(by)})
         end
@@ -233,7 +251,8 @@ defmodule OneCore.Mcp do
 
   # Another server, or an app's edge function, saying that what this one kept of some hooks was decided from what has
   # since changed.
-  defp told("invalidate", params), do: Hooks.invalidate(for hook <- List.wrap(params["hooks"]), is_binary(hook), do: hook)
+  defp told("invalidate", params),
+    do: Hooks.invalidate(for hook <- List.wrap(params["hooks"]), is_binary(hook), do: hook)
 
   # Another server saying there's something new in the bucket for some owners, in some apps if it says which, or with
   # no owners, this server saying it can reach its network's address again.
@@ -246,7 +265,9 @@ defmodule OneCore.Mcp do
         do: for(app <- params["apps"], is_binary(app), into: %{}, do: {app, deployed_version(versions[app])}),
         else: :all
 
-    deployed = for {name, at} <- params["deployed"] || %{}, is_binary(name) and is_integer(at), into: %{}, do: {name, at}
+    deployed =
+      for {name, at} <- params["deployed"] || %{}, is_binary(name) and is_integer(at), into: %{}, do: {name, at}
+
     for owner <- List.wrap(owners), User.owner?(owner), do: Apps.reload(owner, only, if(deployed != %{}, do: deployed))
   end
 
@@ -407,7 +428,11 @@ defmodule OneCore.Mcp do
   # A webhook, which came in at the app's address at the network's edge: it runs the app's `webhook/2` for whoever the
   # address leads to, and what it answers is the HTTP answer the edge sends whoever asked (`OneCore.Apps.Webhooks`).
   defp result("webhooks/http", %{"request" => request} = params, _from, {_actor, owner}, forwarded) do
-    with :ok <- if(forwarded != false or is_map_key(meta(params), "webhook"), do: :ok, else: {:error, :forbidden, "Only a webhook, or a server passing one on, asks for a webhook to be run"}),
+    with :ok <-
+           if(forwarded != false or is_map_key(meta(params), "webhook"),
+             do: :ok,
+             else: {:error, :forbidden, "Only a webhook, or a server passing one on, asks for a webhook to be run"}
+           ),
          {:ok, webhook, app, name} <- Webhooks.asked(params, owner),
          {:ok, request} <- Webhooks.request(request, name) do
       case Calls.webhook(app, webhook, request, {owner, owner}, forwarded) do
@@ -426,6 +451,7 @@ defmodule OneCore.Mcp do
     with {:ok, principal, params} <- whose(name, params, principal, forwarded),
          {:ok, caller} <- caller(name, meta(params), principal, from) do
       {_actor, subject} = principal
+
       request = %{
         mode: mode(params),
         tools: fn -> scripted(principal) end,
@@ -436,12 +462,29 @@ defmodule OneCore.Mcp do
       found = tool(name, subject)
 
       run = fn ->
-        inputs = Map.get(params, "arguments", %{})
-        ran(sessioned(unkept(aged(paged(rendered(name, call(name, inputs, principal, forwarded, caller, request), principal), name, found, principal), found), found)))
+        {show, inputs} = Map.pop(Map.get(params, "arguments") || %{}, "show")
+
+        outcome =
+          paged(
+            rendered(name, call(name, inputs, principal, forwarded, caller, request), principal),
+            name,
+            found,
+            principal
+          )
+
+        ran(sessioned(unkept(aged(shown(outcome, name, found, show), found), found)))
       end
 
       # A write asked again isn't run again, and what it answered is kept for when it is (`OneCore.Writes`).
-      write = Writes.asked(meta(params), from, Process.get(:"$one_request", %{})[:client], subject, acting(meta(params), principal))
+      write =
+        Writes.asked(
+          meta(params),
+          from,
+          Process.get(:"$one_request", %{})[:client],
+          subject,
+          acting(meta(params), principal)
+        )
+
       outcome = asked(found, name, run, params, principal, caller, write)
       Writes.answered(write, outcome)
       outcome
@@ -507,8 +550,12 @@ defmodule OneCore.Mcp do
   # what happened since a cursor, and an address that's sent each one.
   defp result("events/list", params, _from, {_actor, subject}, _forwarded), do: Events.list(params, subject)
   defp result("events/poll", params, _from, principal, forwarded), do: Events.poll(params, principal, forwarded)
-  defp result("events/subscribe", params, _from, principal, forwarded), do: Events.subscribe(params, principal, forwarded)
-  defp result("events/unsubscribe", params, _from, principal, forwarded), do: Events.unsubscribe(params, principal, forwarded)
+
+  defp result("events/subscribe", params, _from, principal, forwarded),
+    do: Events.subscribe(params, principal, forwarded)
+
+  defp result("events/unsubscribe", params, _from, principal, forwarded),
+    do: Events.unsubscribe(params, principal, forwarded)
 
   defp result("skills/get", params, _from, principal, _forwarded) do
     case Enum.find(skills(principal), &(&1.uri == params["uri"])) do
@@ -552,7 +599,8 @@ defmodule OneCore.Mcp do
           ran(owner, arguments, params, principal)
 
         true ->
-          {:error, "#{app} is installed for more than one of your groups, so say which, as `for`: #{Enum.join(owners, ", ")}"}
+          {:error,
+           "#{app} is installed for more than one of your groups, so say which, as `for`: #{Enum.join(owners, ", ")}"}
       end
     else
       _ -> {:ok, principal, params}
@@ -573,10 +621,13 @@ defmodule OneCore.Mcp do
   # group, as an assistant such as claude.ai's can't. A request for someone else, a group or the network, reaches
   # theirs.
   defp copies({actor, actor}), do: Apps.copies(actor)
-  defp copies({_actor, subject}), do: Map.new(Apps.running(subject), fn {name, version} -> {name, [{subject, version}]} end)
+
+  defp copies({_actor, subject}),
+    do: Map.new(Apps.running(subject), fn {name, version} -> {name, [{subject, version}]} end)
 
   # The copies that have the tool `tool`.
-  defp having(copies, tool), do: Enum.filter(copies, fn {_owner, version} -> Enum.any?(version.tools, &(&1.name == tool)) end)
+  defp having(copies, tool),
+    do: Enum.filter(copies, fn {_owner, version} -> Enum.any?(version.tools, &(&1.name == tool)) end)
 
   # The copy a call that doesn't say `for` runs, of those that have its tool: the narrowest, or `nil` where that's
   # one of two or more groups'.
@@ -613,7 +664,11 @@ defmodule OneCore.Mcp do
     # Each copy of an app whoever asks reaches (`OneCore.Apps.copies/1`), a group's too: its tools' pages are under
     # its own version. Each is held loaded while it's listed, as the version of it running now (`OneCore.Apps.hold/1`):
     # one an update replaced after `copies` found it is unloaded, with what it kept of its files (`Version.hashes/1`).
-    reached = Enum.uniq(for {app, copies} <- Enum.sort(Apps.copies(who)), {_owner, version} <- copies, do: {app, version.artifact})
+    reached =
+      Enum.uniq(
+        for {app, copies} <- Enum.sort(Apps.copies(who)), {_owner, version} <- copies, do: {app, version.artifact}
+      )
+
     running = for {app, artifact} <- reached, {:ok, version} <- [Apps.hold(artifact)], do: {app, version}
 
     try do
@@ -669,7 +724,8 @@ defmodule OneCore.Mcp do
     # with no icon: it isn't an app on a device's list of them (`clients/app/src/shortcuts.rs`).
     uis =
       Map.new(
-        for {app, version} <- running, %{ui: ui} = tool when is_binary(ui) <- version.tools,
+        for {app, version} <- running,
+            %{ui: ui} = tool when is_binary(ui) <- version.tools,
             do: {{app, ui}, %{name: version.title, runtime_version: tool[:runtime_version]}}
       )
       |> Map.put_new({"home-screen", @widget_page}, %{name: "Widget"})
@@ -815,16 +871,20 @@ defmodule OneCore.Mcp do
       for {app, copies} <- Enum.sort(copies(principal)),
           holder or mode != :code,
           tool <- Enum.uniq_by(Enum.flat_map(copies, &open.(elem(&1, 1).tools)), & &1.name) do
-        # An assistant draws a tool's page under every call of it, so only one whose page is for its person names it:
-        # one that changes something, whose page is its form. One that only reads, a screen or a widget, an agent
-        # calls for itself, and its page would fill the chat with what nobody asked to see.
-        shown = (tool[:ui] || tool[:widget]) && tool[:read_only] != true
-        ui = if shown, do: %{:ui => %{resourceUri: router()}, "openai/outputTemplate" => router()}, else: %{}
+        ui =
+          if tool[:ui] || tool[:widget],
+            do: %{:ui => %{resourceUri: router()}, "openai/outputTemplate" => router()},
+            else: %{}
+
         ui = if tool[:ui] && tool[:path], do: Map.put(ui, :path, tool.path), else: ui
         meta = if is_list(tool[:changes]), do: Map.put(ui, :changes, changes(app, tool.changes)), else: ui
         listed = Map.put(listed.("#{app}_#{tool.name}", tool), :_meta, Map.put(meta, :app, app))
+        listed = if tool[:ui] || tool[:widget], do: with_show(listed), else: listed
         having = having(copies, tool.name)
-        if length(having) > 1 and not takes_for?(elem(hd(having), 1), tool.name), do: with_for(listed, app, having), else: listed
+
+        if length(having) > 1 and not takes_for?(elem(hd(having), 1), tool.name),
+          do: with_for(listed, app, having),
+          else: listed
       end
 
     own ++ apps
@@ -838,7 +898,8 @@ defmodule OneCore.Mcp do
     said =
       if default,
         do: "Whose #{app} this is for: #{Enum.join(owners, ", ")}. Left out, it's #{default}'s.",
-        else: "Whose #{app} this is for: #{Enum.join(owners, ", ")}. It's installed for more than one of your groups, so say which."
+        else:
+          "Whose #{app} this is for: #{Enum.join(owners, ", ")}. It's installed for more than one of your groups, so say which."
 
     # A schema an untrusted app said is JSON, by text, and one in Elixir by atoms: `for` is said the same way.
     schema = listed.inputSchema
@@ -848,6 +909,36 @@ defmodule OneCore.Mcp do
     schema = if default, do: schema, else: Map.update(schema, key.(:required), ["for"], &(&1 ++ ["for"]))
     %{listed | inputSchema: schema}
   end
+
+  # A tool with a page takes `show`: an assistant draws a page under every call of a tool that has one, so the agent
+  # says whether its person sees this call's (`shown/4`), and the page takes no room otherwise (`clients/web/router.js`).
+  defp with_show(listed) do
+    schema = listed.inputSchema
+    key = if Enum.any?(Map.keys(schema), &is_binary/1), do: &Atom.to_string/1, else: & &1
+    default = listed.name in @shown
+
+    said =
+      "Whether the person sees this call's screen in the chat. Set it true when they asked to see it or must act in " <>
+        "it (a sign-in, a form to fill in); leave it out when you call it for yourself." <>
+        if(default, do: " Left out, it's shown.", else: "")
+
+    property = %{key.(:type) => "boolean", key.(:description) => said}
+
+    %{
+      listed
+      | inputSchema:
+          Map.update(schema, key.(:properties), %{key.(:show) => property}, &Map.put(&1, key.(:show), property))
+    }
+  end
+
+  # What a tool with a page answered says whether its page is shown (`_meta.show`), as its caller said, or by default.
+  defp shown({:ok, %{} = result}, name, tool, show) when is_map(tool) do
+    if tool[:ui] || tool[:widget],
+      do: {:ok, with_meta(result, %{show: if(is_boolean(show), do: show, else: name in @shown)})},
+      else: {:ok, result}
+  end
+
+  defp shown(outcome, _name, _tool, _show), do: outcome
 
   # The page an assistant shows every app's tool with a page of its own in, as one MCP App (Sentry's MCP server's
   # charts share one): a router, which opens the page the tool's answer says (`paged`) with our renderer, and what a
@@ -933,26 +1024,42 @@ defmodule OneCore.Mcp do
   # What MCP's `tools/call` answers of a call: its answer, the error it ended with, or another server's answer.
   defp rendered(name, outcome, principal) do
     case outcome do
-      {:ok, result} -> changed(name, answer(name, result), principal)
-      {:error, why} -> {:ok, errored(why)}
-      {:error, why, details} -> {:ok, %{content: [%{type: "text", text: why}], structuredContent: details, isError: true}}
+      {:ok, result} ->
+        changed(name, answer(name, result), principal)
+
+      {:error, why} ->
+        {:ok, errored(why)}
+
+      {:error, why, details} ->
+        {:ok, %{content: [%{type: "text", text: why}], structuredContent: details, isError: true}}
+
       # Another server ran it and told every client watching, as each watches every server. This one may not
       # know the tool, as while its apps load, so it can't tell whether it only read.
-      {:forwarded, result} -> {:ok, result}
-      :forwarding_loop -> Server.forwarding_loop(name)
+      {:forwarded, result} ->
+        {:ok, result}
+
+      :forwarding_loop ->
+        Server.forwarding_loop(name)
+
       # A write asked again that isn't run here (`OneCore.Writes`).
-      {:not_run, why} -> {:error, :write_not_run, why}
+      {:not_run, why} ->
+        {:error, :write_not_run, why}
     end
   end
 
   # A JSON-RPC error answering `id`, its `data` the status it is (`OneCore.Status`): the one what failed said
   # (`Status.put/2`, or `data` where it's one), else what its `code` says, with whatever `data` says already.
-  defp errored(id, code, why, data \\ %{}), do: JSON.encode!(%{jsonrpc: "2.0", id: id, error: Status.error(code, why, data)})
+  defp errored(id, code, why, data \\ %{}),
+    do: JSON.encode!(%{jsonrpc: "2.0", id: id, error: Status.error(code, why, data)})
 
   # A tool's answer that's an error, saying `why`, and in `_meta.error` the status what failed said (`OneCore.Status`),
   # or `UNKNOWN`: it ran, and failed, so whether asking again helps is its own to say.
   defp errored(why),
-    do: %{content: [%{type: "text", text: why}], isError: true, _meta: %{error: Status.taken(why) || Status.new(:unknown, why)}}
+    do: %{
+      content: [%{type: "text", text: why}],
+      isError: true,
+      _meta: %{error: Status.taken(why) || Status.new(:unknown, why)}
+    }
 
   # What an app's tool with a page of its own answered says which page shows it (`_meta.page`, `<app>/<path>`), which
   # the page an assistant shows every app's tool in opens (`router/0`), and which tool it was (`_meta.tool`), which
