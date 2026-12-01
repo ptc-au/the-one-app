@@ -17,8 +17,9 @@
 # status: one whose update is under way answers until it takes it in its turn, as the update relies on servers that
 # answer meanwhile; one behind with none under way steps aside; one that isn't behind doesn't.
 root = Path.expand("../../..", __DIR__)
-Code.compiler_options(ignore_module_conflict: true)
-for file <- ~w(core/server/lib/one_core/builds.ex core/server/lib/one_core/release.ex core/server/lib/one_core/servers/aside.ex),
+# What the modules required here call of those that aren't (`OneCore.Servers`, `OneCore.Bucket` …) is never run here.
+Code.compiler_options(ignore_module_conflict: true, no_warn_undefined: :all)
+for file <- ~w(core/server/lib/one_core/edge/unreachable.ex core/server/lib/one_core/builds.ex core/server/lib/one_core/release.ex core/server/lib/one_core/servers/aside.ex),
     do: Code.require_file(file, root)
 
 alias OneCore.Release
@@ -30,14 +31,17 @@ statuses = ~w(up_to_date downloading checked verifying)
 targets = for program <- [nil, "0.1.0+50.q"], do: {"0.1.0+101.b", program}
 
 # What `one serve` guarantees of what it says, and the updater of what it tells: an instruction it gives, a status `one
-# serve` says, a pair being taken under way, newer than the build it runs, none up to date, and a `one` that says its
-# build says the one it takes with each pair, where one from before says neither.
+# serve` says, a pair being taken once it's checked and as it's verified, and none up to date, and while it downloads,
+# none until it has read the latest builds, then the one it takes (`record.rs`); a pair newer than the build it runs,
+# or that build with a newer `one` (`latest_pair`), or the build it runs as that build is verified; and a `one` that
+# says its build says the one it takes with each pair, where one from before says neither.
 assumed? = fn {told, target, status, running, _asked} ->
   {at, program, next, next_program} = {status["server_update_status"], status["program"], status["next_build"], status["next_program"]}
 
   told in [false, nil, "prepare", "go", "go_when_quiet", "deploy_edge"] and at in ~w(up_to_date downloading checked verifying) and
-    (at == "up_to_date") == (next == nil) and
-    (next == nil or OneCore.Builds.count(next) > OneCore.Builds.count(running)) and
+    (at == "downloading" or (at == "up_to_date") == (next == nil)) and
+    (next == nil or OneCore.Builds.count(next) > OneCore.Builds.count(running) or
+       (next == running and (at == "verifying" or (program != nil and OneCore.Builds.count(next_program) > OneCore.Builds.count(program))))) and
     (next_program == nil or program == nil or OneCore.Builds.count(next_program) >= OneCore.Builds.count(program)) and
     ((next == nil) == (next_program == nil) or elem(target, 1) == nil) and
     (program == nil) == (elem(target, 1) == nil)
