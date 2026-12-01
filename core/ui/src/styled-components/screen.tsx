@@ -278,7 +278,7 @@ export interface FloatingAction {
   primary?: boolean
 }
 
-/** Whether a field in the screen has the keyboard, which a phone's floating actions give way to. */
+/** Whether a field in the screen has the keyboard, which a phone's floating actions give way to once an on-screen keyboard shows. */
 export const Typing = createContext<(on: boolean) => void>(() => {})
 
 function FloatingButton(props: { action: FloatingAction; pill?: boolean }) {
@@ -321,15 +321,15 @@ function FloatingButton(props: { action: FloatingAction; pill?: boolean }) {
 /// a screen has the actions its person reaches for most, as Android's FAB and extended FAB and iOS's floating buttons
 /// are, over what scrolls, always in view: under a finger in a narrow window, a stack of round buttons at the start (the
 /// `primary` one larger, at its bottom) and one pill at the end, clear of the home indicator, with room left at the end of
-/// what scrolls so the last row clears them, and away while a field has the keyboard. Where there's room (a computer's
+/// what scrolls so the last row clears them, and away while an on-screen keyboard shows. Where there's room (a computer's
 /// window, an iPad's wide one) they're a row at its foot instead, the leading ones at its start and the trailing one at
 /// its end, as a Mail or Finder pane's bottom bar is. With `toolbar={<View>…</View>}` it has a bar docked at its foot
 /// instead, as UIToolbar and Android's bottom app bar are: across its whole width on every device, what's in it
 /// scrolling under its glass and clearing it at its end; what's in the toolbar lays itself out, edge to edge. With
 /// `toolbarBackground="hidden"` the bar has no glass or hairline, only what's in it, as SwiftUI's
 /// `toolbarBackground(.hidden, for: .bottomBar)` has it: for buttons alone, like a step's Skip for now and Next, where a
-/// bar is for words beside them. Under a finger the toolbar gives way while a field has the keyboard, which covers
-/// it as it does UIToolbar. With
+/// bar is for words beside them. Under a finger the toolbar gives way while an on-screen keyboard shows, which covers
+/// it as it does UIToolbar; where none comes up (a hardware keyboard) it stays. With
 /// `largeTitleDisplayMode="never"` a first screen's heading is small in its bar under a finger too, as UIKit's
 /// `largeTitleDisplayMode` `.never` has it.
 export function Screen(props: { heading?: JSX.Element; action?: JSX.Element; floatingActions?: { leading?: FloatingAction[]; trailing?: FloatingAction }; toolbar?: JSX.Element; tips?: Tip[]; back?: boolean; onBack?: () => void; largeTitle?: boolean; largeTitleDisplayMode?: "automatic" | "never"; toolbarBackground?: "automatic" | "hidden"; readable?: boolean; scrollEnabled?: boolean; children?: JSX.Element }) {
@@ -358,6 +358,17 @@ export function Screen(props: { heading?: JSX.Element; action?: JSX.Element; flo
   const floating = () => !computer && room() < wide && !!props.floatingActions
   const [typing, setTyping] = createSignal(0)
   const typed = (on: boolean) => void setTyping((count) => count + (on ? 1 : -1))
+  // An on-screen keyboard shows: a field has the keyboard and the window's room above what covers its foot shrank as it
+  // came up (an iPhone's and Android's own app add it to the safe area's bottom, a browser's page gets shorter), as the
+  // web's `innerHeight` against `visualViewport.height` tells it. A hardware keyboard, a computer's or a tablet's, takes
+  // nothing, so the toolbar and floating actions stay.
+  const clear = () => viewport().height - safeArea().bottom
+  const [rest, setRest] = createSignal(untrack(clear))
+  createEffect(
+    () => (typing() ? undefined : clear()),
+    (now) => void (now !== undefined && setRest(now)),
+  )
+  const keyboard = () => typing() > 0 && clear() < rest()
   const [leadingHeight, setLeadingHeight] = createSignal(0)
   const [trailingHeight, setTrailingHeight] = createSignal(0)
   // Under a finger, a first screen draws its heading large itself.
@@ -504,7 +515,7 @@ export function Screen(props: { heading?: JSX.Element; action?: JSX.Element; flo
           {content()}
         </ScrollView>
       </Show>
-      <Show when={props.toolbar && !(!computer && typing())}>
+      <Show when={props.toolbar && !(!computer && keyboard())}>
         <View role="toolbar" style={[look.toolbar, props.toolbarBackground !== "hidden" && look.toolbarGlass]} onLayout={(event) => setToolbarHeight(event.currentTarget.getBoundingClientRect().height)}>
           {props.toolbar}
         </View>
@@ -528,7 +539,7 @@ export function Screen(props: { heading?: JSX.Element; action?: JSX.Element; flo
           </Show>
         </View>
       </Show>
-      <Show when={floating() && !typing()}>
+      <Show when={floating() && !keyboard()}>
         <Show when={props.floatingActions?.leading?.length}>
           <View role="toolbar" style={[look.floatAt, look.floatStart]} onLayout={(event) => setLeadingHeight(event.currentTarget.getBoundingClientRect().height)}>
             <For each={props.floatingActions?.leading}>{(one) => <FloatingButton action={one} />}</For>

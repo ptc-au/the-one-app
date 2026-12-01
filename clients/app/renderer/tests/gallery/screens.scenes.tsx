@@ -156,7 +156,7 @@ const step = () => (
 )
 
 export default {
-  // Buttons alone at a phone's foot, with no bar behind them; they give way to the keyboard.
+  // Buttons alone at a phone's foot, with no bar behind them; they give way only to an on-screen keyboard.
   "Screens/A toolbar with no background on a phone": {
     alone: true,
     layout: "fullscreen",
@@ -165,7 +165,8 @@ export default {
     render: () => <View style={look.phone}>{step()}</View>,
     checks: {
       "It's in view": [{ expect: { shown: { role: "button", name: "Next" } } }, { expect: { shown: { role: "button", name: "Skip for now" } } }],
-      "Away while a field has the keyboard": [{ role: "textbox", name: "What it was for" }, { expect: { gone: { role: "button", name: "Next" } } }],
+      // A field with the keyboard and no on-screen keyboard over the window (a hardware one): nothing covers them.
+      "In view while a field has a hardware keyboard": [{ role: "textbox", name: "What it was for" }, { expect: { focused: { role: "textbox", name: "What it was for" } } }, { expect: { shown: { role: "button", name: "Next" } } }],
     },
   },
   // A toolbar at a phone's foot, clear of the home indicator; the last row scrolls clear of it.

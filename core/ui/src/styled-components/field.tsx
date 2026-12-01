@@ -62,6 +62,7 @@ const look = styles({
   },
   boxWrong: { boxShadow: { default: tokens.shadow.wrongEdge, focused: tokens.shadow.wrongFocus } },
   lines: { height: "auto", minHeight: tokens.grid[16], paddingBlock: tokens.grid[2] },
+  unfilled: { backgroundColor: "transparent" },
   search: { position: "relative", maxWidth: tokens.length.readable },
   searchText: { paddingStart: tokens.length.control, paddingEnd: tokens.length.control },
   // A sidebar's search is a pill, as macOS's and Raycast's Settings' are.
@@ -190,9 +191,11 @@ export function Input(props: InputProps) {
 }
 
 /// `<Textarea value={note()} onChangeText={setNote} />`: several lines of text, in a
-/// `Field`, growing with what's typed, where Return is a new line.
-export function Textarea(props: Omit<InputProps, "style">) {
-  return <Boxed {...props} multiline />
+/// `Field`, growing with what's typed, where Return is a new line. With `background="hidden"` its box has no fill, only
+/// its faint edge, as SwiftUI's `scrollContentBackground(.hidden)` leaves a TextEditor: for text shown as it is that can
+/// be changed in place, like an email about to go.
+export function Textarea(props: Omit<InputProps, "style"> & { background?: "automatic" | "hidden" }) {
+  return <Boxed {...omit(props, "background")} multiline own={props.background === "hidden" ? look.unfilled : undefined} />
 }
 
 /// An editable text in a field's box, which every field above draws: named by its field, its edge red where what's in

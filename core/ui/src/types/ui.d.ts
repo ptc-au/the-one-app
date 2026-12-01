@@ -480,7 +480,7 @@ export type InputProps = Omit<TextInputProps, "style" | "multiline"> & {
   style?: Styles
 }
 export declare function Input(props: InputProps): Element
-export declare function Textarea(props: Omit<InputProps, "style">): Element
+export declare function Textarea(props: Omit<InputProps, "style"> & { background?: "automatic" | "hidden" }): Element
 export declare function Search(props: Omit<InputProps, "inputMode" | "style">): Element
 /** A `Checkbox`'s or a `Switch`'s props: whether it's on (`value`), and what's told when it changes, as React
  * Native's `Switch` has them. */
