@@ -9,6 +9,8 @@ extern crate self as client;
 #[path = "../../../../core/client/src/serve.rs"]
 pub mod serve;
 #[path = "../../src/serving/record.rs"]
+// Taking over beside the running build has its own check, `checks/takeover.rs`.
+#[allow(dead_code)]
 mod record;
 
 use record::{Pair, Record};

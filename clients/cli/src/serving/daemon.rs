@@ -70,98 +70,29 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
             *paired = Some(pair.clone());
         })?;
     }
-    let mut server = Command::from(command(release(&here.started(&pair.build)?)));
-    server
-        .args(["eval", "OneCore.Release.serve()"])
-        .env("ONE_SERVER_HOME", here.folder.join("home"))
-        .env("ONE_ADDRESS", &address)
-        .env("ONE_SUBJECT", &who)
-        // The `one` that runs it, which its services ask to have the system keep a program running (`OneCore.System`).
-        .env("ONE_PROGRAM", &program)
-        .env("ONE_DEVICE", client.key())
-        .env("ONE_NAME", client::name())
-        .env("ONE_SERVER_STATUS", record.told(ServerDaemonStatus::Starting).to_string())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    // Erlang's VM on Windows works local time out from its zone's rules itself, and misses daylight saving where it
-    // spans the new year, as in Australia, so its log ran an hour behind. Told its zone by its IANA name, as TZ is on
-    // Linux and a Mac, it finds no rules of its own by that name and asks Windows instead; Bun reads it as it is.
-    #[cfg(windows)]
-    if let Some(zone) = jiff::tz::TimeZone::try_system().ok().and_then(|zone| zone.iana_name().map(str::to_owned)) {
-        server.env("TZ", zone);
-    }
+    let launch = Launch { address, who, program: program.clone(), log, device: client.key().to_owned() };
     let spawned = Instant::now();
-    let mut server = match server.spawn() {
+    let mut server = match launch.start(here, &pair, &record, false) {
         Ok(server) => server,
-        Err(error) => return didnt_start(here, reports, &pair, verifying, &program, spawned, format!("it couldn't be run: {error}")).await,
+        Err(error) => return didnt_start(here, reports, &pair, verifying, &program, spawned, format!("{error:#}")).await,
     };
-    // Everything it starts goes when it does, or when this does.
-    #[cfg(windows)]
-    let _contained = system::contain(&server)?;
-    let mut said = listen(&mut server, log)?;
-
-    let mut last = VecDeque::with_capacity(LAST);
-    // Its time to start runs from when it last said it's waiting for the network, which it can't start without.
-    let started = async {
-        let (mut running, mut reported) = (false, false);
-        let mut deadline = Instant::now() + START;
-        loop {
-            let Ok(heard) = tokio::time::timeout_at(deadline.into(), said.recv()).await else {
-                bail!("it didn't start and say it's running at the network's edge within {} s", START.as_secs())
-            };
-            let Some(heard) = heard else { bail!("it stopped before it was running") };
-            if last.len() == LAST {
-                last.pop_front();
-            }
-            last.push_back(heard.line.clone());
-            match heard.said {
-                Some(Said::Running { .. }) => running = true,
-                Some(Said::Reported { build }) if build == pair.build => reported = true,
-                Some(Said::Waiting { .. }) => deadline = Instant::now() + START,
-                _ => {}
-            }
-            if running && reported {
-                return Ok(());
-            }
-        }
-    };
-    if let Err(why) = started.await {
-        let _ = server.kill().await;
-        let why = format!("{why:#}. Its last lines: {}", Vec::from(last).join(" | "));
+    if let Err(why) = server.started(&pair, false).await {
+        let _ = server.child.kill().await;
         return didnt_start(here, reports, &pair, verifying, &program, spawned, why).await;
     }
-    let mut started = Started::default();
-    record = here.change(|record| started = record.started(&pair, verifying))?;
-    let Started { ended: restarted, began, from } = started;
-    let from = from.unwrap_or_default();
-    if verifying {
-        println!("The server is on the build {} now, from {from}.", pair.build);
-    }
-    here.prune(&record)?;
-    tell(&mut server, &record.told(ServerDaemonStatus::Running)).await;
+    record = taken(here, reports, &mut server.child, &pair, verifying, spawned).await?;
     system::ready(&key)?;
-    // A start says why the run before ended: what this program saw, or nothing where it saw nothing, as when it was
-    // killed or its machine lost power.
-    let why = restarted.unwrap_or_else(|| "It ended without saying why: killed, or its machine lost power".to_owned());
-    reports.report(json!({"name": "one.server.start", "took": spawned.elapsed().as_secs_f64() * 1000.0,
-        "attributes": {"one.server.build": pair.build, "one.server.restart.reason": why}}));
-    if verifying {
-        reports.update(&from, &pair.build, began.map(since), None, "took");
-    }
-    reports.tell(false).await;
 
     let stopping = stopped();
     tokio::pin!(stopping);
     loop {
         tokio::select! {
-            heard = said.recv() => match heard {
-                Some(Heard { said: Some(Said::Prepare), .. }) => prepare(here, &mut record, &mut server, &mut said, &program, reports).await?,
-                Some(Heard { said: Some(Said::Go), .. }) => go(here, &mut record, &mut server, &program).await?,
+            heard = server.said.recv() => match heard {
+                Some(Heard { said: Some(Said::Prepare), .. }) => prepare(here, &mut record, &mut server.child, &mut server.said, &program, reports).await?,
+                Some(Heard { said: Some(Said::Go), .. }) => go(here, &mut record, &mut server, &launch, reports).await?,
                 Some(_) => {}
                 None => {
-                    let why = format!("The server stopped: {}", server.wait().await?);
+                    let why = format!("The server stopped: {}", server.child.wait().await?);
                     let mut ends = 0;
                     here.change(|record| ends = record.ended_unasked(&why, now()))?;
                     reports.ended_unasked(json!({"name": "one.server.stop", "error": why}), ends, &why);
@@ -173,10 +104,145 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
                 let why = "The system stopped it";
                 here.change(|record| record.ended = Some(why.to_owned()))?;
                 reports.report(json!({"name": "one.server.stop", "attributes": {"one.server.stop.reason": why}}));
-                return stop(&mut server, &here.read()?.told(ServerDaemonStatus::Stopping)).await
+                return stop(&mut server.child, &here.read()?.told(ServerDaemonStatus::Stopping)).await
             }
         }
     }
+}
+
+/// What every start of a build of this server is started with: the network's address, who it's for, the `one` running
+/// it, where its log is, and this device's key.
+pub(super) struct Launch {
+    address: String,
+    who: String,
+    pub program: PathBuf,
+    log: PathBuf,
+    device: String,
+}
+
+/// A build of this server, started: the process, what it says, and on Windows the job object it's held in.
+pub(super) struct Server {
+    pub child: Child,
+    pub said: UnboundedReceiver<Heard>,
+    #[cfg(windows)]
+    _contained: system::Contained,
+}
+
+impl Launch {
+    /// Starts the build of `pair`, told what it is as `record` says, and on `standby` beside the build it takes over
+    /// from (`OneCore.Release.take_over/0`).
+    pub(super) fn start(&self, here: &Here, pair: &Pair, record: &Record, standby: bool) -> Result<Server> {
+        let mut server = Command::from(command(release(&here.started(&pair.build)?)));
+        server
+            .args(["eval", "OneCore.Release.serve()"])
+            .env("ONE_SERVER_HOME", here.folder.join("home"))
+            .env("ONE_ADDRESS", &self.address)
+            .env("ONE_SUBJECT", &self.who)
+            // The `one` that runs it, which its services ask to have the system keep a program running (`OneCore.System`).
+            .env("ONE_PROGRAM", &self.program)
+            .env("ONE_DEVICE", &self.device)
+            .env("ONE_NAME", client::name())
+            .env("ONE_SERVER_STATUS", record.told(ServerDaemonStatus::Starting).to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        if standby {
+            server.env("ONE_SERVER_STANDBY", "1");
+        }
+        // Erlang's VM on Windows works local time out from its zone's rules itself, and misses daylight saving where it
+        // spans the new year, as in Australia, so its log ran an hour behind. Told its zone by its IANA name, as TZ is on
+        // Linux and a Mac, it finds no rules of its own by that name and asks Windows instead; Bun reads it as it is.
+        #[cfg(windows)]
+        if let Some(zone) = jiff::tz::TimeZone::try_system().ok().and_then(|zone| zone.iana_name().map(str::to_owned)) {
+            server.env("TZ", zone);
+        }
+        let mut child = server.spawn().context("it couldn't be run")?;
+        // Everything it starts goes when it does, or when this does.
+        #[cfg(windows)]
+        let _contained = system::contain(&child)?;
+        let said = listen(&mut child, self.log.clone())?;
+        Ok(Server {
+            child,
+            said,
+            #[cfg(windows)]
+            _contained,
+        })
+    }
+}
+
+impl Server {
+    /// Returns once the build of `pair` has said it's running at the network's edge, or, on `standby`, that it's on
+    /// standby, within `START`, which runs from when it last said it's waiting for the network, which it can't start
+    /// without. Otherwise why not, with its last lines.
+    pub(super) async fn started(&mut self, pair: &Pair, standby: bool) -> std::result::Result<(), String> {
+        let mut last = VecDeque::with_capacity(LAST);
+        let started = async {
+            let (mut running, mut reported) = (false, false);
+            let mut deadline = Instant::now() + START;
+            loop {
+                let Ok(heard) = tokio::time::timeout_at(deadline.into(), self.said.recv()).await else {
+                    bail!("it didn't start and say it's running at the network's edge within {} s", START.as_secs())
+                };
+                let Some(heard) = heard else { bail!("it stopped before it was running") };
+                if last.len() == LAST {
+                    last.pop_front();
+                }
+                last.push_back(heard.line.clone());
+                match heard.said {
+                    Some(Said::Standby) if standby => return Ok(()),
+                    Some(Said::Running { .. }) => running = true,
+                    Some(Said::Reported { build }) if build == pair.build => reported = true,
+                    Some(Said::Waiting { .. }) => deadline = Instant::now() + START,
+                    _ => {}
+                }
+                if running && reported {
+                    return Ok(());
+                }
+            }
+        };
+        started.await.map_err(|why| format!("{why:#}. Its last lines: {}", Vec::from(last).join(" | ")))
+    }
+
+    /// What's heard of it as it takes over (`started`): on standby, or running, or it failed, saying why in `why`.
+    pub(super) async fn heard(&mut self, pair: &Pair, standby: bool, why: &mut String) -> Happened {
+        match self.started(pair, standby).await {
+            Ok(()) if standby => Happened::Standby,
+            Ok(()) => Happened::Running,
+            Err(failed) => (*why = failed, Happened::Failed).1,
+        }
+    }
+}
+
+/// The build of `pair`, started `spawned`, said it's running at the network's edge: its pair is kept, the build `verifying`
+/// says it's verifying or not, and it's told so, and the start reported. Gives the record as it is then.
+pub(super) async fn taken(
+    here: &Here,
+    reports: &Reports,
+    server: &mut Child,
+    pair: &Pair,
+    verifying: bool,
+    spawned: Instant,
+) -> Result<Record> {
+    let mut started = Started::default();
+    let record = here.change(|record| started = record.started(pair, verifying))?;
+    let Started { ended: restarted, began, from } = started;
+    let from = from.unwrap_or_default();
+    if verifying {
+        println!("The server is on the build {} now, from {from}.", pair.build);
+    }
+    here.prune(&record)?;
+    tell(server, &record.told(ServerDaemonStatus::Running)).await;
+    // A start says why the run before ended: what this program saw, or nothing where it saw nothing, as when it was
+    // killed or its machine lost power.
+    let why = restarted.unwrap_or_else(|| "It ended without saying why: killed, or its machine lost power".to_owned());
+    reports.report(json!({"name": "one.server.start", "took": spawned.elapsed().as_secs_f64() * 1000.0,
+        "attributes": {"one.server.build": pair.build, "one.server.restart.reason": why}}));
+    if verifying {
+        reports.update(&from, &pair.build, began.map(since), None, "took");
+    }
+    reports.tell(false).await;
+    Ok(record)
 }
 
 /// The server on `pair` didn't start, for `why`: it's reported, and a pair being verified is gone back from, and the

@@ -47,3 +47,12 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 # Built into the app, with its window: which build of `one` an update takes (`serving`).
 [features]
 window = []
+
+[dev-dependencies]
+stateright = "0.31"
+
+# Taking a build over beside the one running, in every order its two builds and their callers could give it
+# (`checks/takeover.rs`).
+[[test]]
+name = "takeover"
+path = "checks/takeover.rs"

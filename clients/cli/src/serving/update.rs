@@ -153,19 +153,94 @@ pub(super) async fn prepared(
     Ok(())
 }
 
-/// Takes the pair it has prepared and checked: has the system start both in the server's place, kept once the server
-/// says it's on it at the network's edge. Only what it's told to do is done here, so it's quick: a server with nothing
-/// checked does nothing.
-pub(super) async fn go(here: &Here, record: &mut Record, server: &mut Child, program: &Path) -> Result<()> {
+/// The first build of the server that starts on standby (`OneCore.Release.take_over/0`): an older one, started beside
+/// the one running, would answer by the server's key and take its leases at once.
+const TAKES_OVER: u64 = 6404;
+
+/// Takes the pair it has prepared and checked, kept once the server says it's on it at the network's edge. Only what
+/// it's told to do is done here, so it's quick: a server with nothing checked does nothing.
+///
+/// Its build is started on standby beside the one running, as OTP's takeover starts an application on one node while
+/// another runs it, and loads what it runs while that one still answers. Then the one running stops, finishing what it
+/// took and handing its leases on, and the new one takes over: it answers by the server's key, so between the two
+/// nothing asked is lost, nothing runs twice, and what's asked meanwhile waits only for it to connect. One that doesn't
+/// get as far as standby has changed nothing: the server stays on its build, saying why. One that doesn't take over is
+/// gone back from, as any start that fails is.
+///
+/// Where the `one` changes with it, or the build is older than `TAKES_OVER`, the system starts both in the server's
+/// place: a program that ends to run a newer one ends what it started. So does Windows, where Windows Firewall keeps
+/// what its person allowed by the path the server's VM was started by (`Here::started`), which only one build has.
+pub(super) async fn go(here: &Here, record: &mut Record, server: &mut Server, launch: &Launch, reports: &Reports) -> Result<()> {
     let mut going = None;
     *record = here.change(|record| going = record.go(now()))?;
     let Some(next) = going else { return Ok(()) };
-    println!("Taking {} with one {} by restarting", next.build, next.program);
-    stop(server, &record.told(ServerDaemonStatus::Stopping)).await?;
-    if Some(&next.program) != record.current.as_ref().map(|current| &current.program) {
-        here.put_program(&next.program, program)?;
+    let current = record.current.clone().context("a build it's on")?;
+    if next.program != current.program || count(&next.build) < TAKES_OVER || cfg!(windows) {
+        println!("Taking {} with one {} by restarting", next.build, next.program);
+        stop(&mut server.child, &record.told(ServerDaemonStatus::Stopping)).await?;
+        if next.program != current.program {
+            here.put_program(&next.program, &launch.program)?;
+        }
+        return Err(again(here, &launch.program));
     }
-    Err(again(here, program))
+    println!("Taking {} beside {}", next.build, current.build);
+    // The one running says the update is under way.
+    tell(&mut server.child, &record.told(ServerDaemonStatus::Running)).await;
+    let spawned = Instant::now();
+    let (mut beside, mut why) = (None, String::new());
+    let mut happened = match launch.start(here, &next, record, true) {
+        Ok(started) => beside.insert(started).heard(&next, true, &mut why).await,
+        Err(error) => (why = format!("{error:#}"), Happened::Failed).1,
+    };
+    let (mut at, mut stopped) = (Takeover::Standby, None);
+    loop {
+        let done;
+        (at, done) = takeover(at, happened);
+        let beside = beside.as_mut();
+        happened = match (done, beside) {
+            (Do::Stop, _) => {
+                let standby = spawned.elapsed();
+                stop(&mut server.child, &record.told(ServerDaemonStatus::Stopping)).await?;
+                stopped = Some((standby, Instant::now()));
+                Happened::Stopped
+            }
+            (Do::TakeOver, Some(beside)) => {
+                tell(&mut beside.child, &Told::TakeOver { take_over: true }).await;
+                beside.heard(&next, false, &mut why).await
+            }
+            (Do::Kill, Some(beside)) => break drop(beside.child.kill().await),
+            _ => break,
+        };
+    }
+    match at {
+        Takeover::Took => {
+            if let Some((standby, stopped)) = stopped {
+                println!(
+                    "Took over in {} ms: {} ms on standby beside {}, which took {} ms to stop",
+                    stopped.elapsed().as_millis(),
+                    standby.as_millis(),
+                    current.build,
+                    (stopped - spawned - standby).as_millis()
+                );
+            }
+            *record = taken(here, reports, &mut beside.as_mut().context("the build that took over")?.child, &next, true, spawned).await?;
+            *server = beside.context("the build that took over")?;
+            Ok(())
+        }
+        Takeover::Stayed => {
+            let why = format!("It didn't start beside {}: {why}", current.build);
+            let mut began = None;
+            *record = here.change(|record| {
+                began = record.update_began;
+                record.stayed(&why);
+            })?;
+            println!("{}", record.went_back.as_deref().unwrap_or_default());
+            reports.update(&current.build, &next.build, began.map(since), Some(why), "stayed");
+            tell(&mut server.child, &record.told(ServerDaemonStatus::Running)).await;
+            Ok(())
+        }
+        _ => didnt_start(here, reports, &next, true, &launch.program, spawned, why).await,
+    }
 }
 
 /// The latest builds for this kind of machine, by what they are (`server-code`, `one`), each with a link to it, as the

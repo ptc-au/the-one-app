@@ -175,13 +175,15 @@ impl Record {
         self.server_update_stage = None;
     }
 
-    /// Preparing failed, for `why`: it's up to date on what it's on, saying why it stayed until an update takes.
-    /// Gives the pair it didn't take.
+    /// Preparing failed, or the pair it was told to go to didn't start beside the one running, for `why`: it's up to
+    /// date on what it's on, which runs on, saying why it stayed until an update takes. Gives the pair it didn't take.
     pub fn stayed(&mut self, why: &str) -> Option<Pair> {
         let on = self.current.as_ref().map(|current| current.build.as_str()).unwrap_or_default();
         self.went_back = Some(format!("Stayed on {on}: {why}"));
         self.server_update_status = ServerUpdateStatus::UpToDate;
         self.server_update_stage = None;
+        self.update_began = None;
+        self.ended = None;
         self.next.take()
     }
 
@@ -210,4 +212,59 @@ pub fn latest_pair(builds: &Map<String, Value>, current: &Pair) -> Option<Pair> 
 /// to go with it.
 pub fn latest(builds: &Map<String, Value>) -> Option<&str> {
     builds.get("server-runtime").and(builds.get("server-code")).and_then(|code| code["build"].as_str())
+}
+
+/// Where taking over a pair is, started on standby beside the server running (`update::go`): the new build loading what
+/// it runs, the one running stopping, the new one taking over, and how it ended. Kept in the program alone: a program
+/// that ends meanwhile ends both builds with it, and its next start runs the pair the record names, as any does.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Takeover {
+    Standby,
+    Stopping,
+    TakingOver,
+    /// The new build answers by the server's key: its pair is kept.
+    Took,
+    /// The new build didn't get as far as standby, and the one running runs on: the server stays on its pair.
+    Stayed,
+    /// The new build didn't take over once the one running had stopped: the pair before is started again.
+    WentBack,
+}
+
+/// What the program hears of the two builds while it takes over.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Happened {
+    /// The new build said it's on standby.
+    Standby,
+    /// The build that was running has stopped, having answered what it took.
+    Stopped,
+    /// The new build said it's running at the network's edge.
+    Running,
+    /// The new build stopped, or didn't say what it was waited for within `START`. One that stops while the build
+    /// running stops is heard of once it has, as it's told to take over.
+    Failed,
+}
+
+/// What the program does next: stop the build running, tell the new one to take over, kill the new one (where it
+/// failed), or nothing more.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Do {
+    Stop,
+    TakeOver,
+    Kill,
+    Nothing,
+}
+
+/// A step of taking over: where it's `at` and what `happened`, to where it is then and what the program does. The one
+/// running is stopped only once the new one has loaded what it runs, and the new one takes over only once that one has
+/// stopped, so the two never answer by the server's key at once; and a new build that fails before it's on standby
+/// leaves the one running as it was.
+pub fn takeover(at: Takeover, happened: Happened) -> (Takeover, Do) {
+    match (at, happened) {
+        (Takeover::Standby, Happened::Standby) => (Takeover::Stopping, Do::Stop),
+        (Takeover::Standby, Happened::Failed) => (Takeover::Stayed, Do::Kill),
+        (Takeover::Stopping, Happened::Stopped) => (Takeover::TakingOver, Do::TakeOver),
+        (Takeover::TakingOver, Happened::Running) => (Takeover::Took, Do::Nothing),
+        (Takeover::TakingOver, Happened::Failed) => (Takeover::WentBack, Do::Kill),
+        (at, _) => (at, Do::Nothing),
+    }
 }
