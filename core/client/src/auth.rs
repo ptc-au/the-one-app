@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use tokio::time::sleep;
 
 use crate::poll::{Heard, heard};
-use crate::{Client, build, device_info, hex, web, name, cache::write, rpc::NOBODY, state::{State, Connection}, transport::{CONNECT, Link, accept}};
+use crate::{Client, build, device_info, hex, web, name, cache::write, status::nobody, state::{State, Connection}, transport::{CONNECT, Link, accept}};
 
 /// A network's address, and the token this machine shows there: what says it's one of the network's own.
 #[derive(Clone, Deserialize)]
@@ -408,7 +408,7 @@ impl NetworkConfig {
         let ask = json!({"jsonrpc": "2.0", "id": 1, "method": "one/token", "params": {"build": device_info(command)}});
         let mcp = format!("{}/mcp", self.address.trim_end_matches('/'));
         let (_, response) = ask_edge(&mcp, key, "application/json", ask.to_string()).await?;
-        if response["error"]["code"] == NOBODY {
+        if nobody(&response["error"]) {
             if self.token.take().is_some() {
                 self.write(home)?;
             }

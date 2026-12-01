@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use iroh::SecretKey;
 
-use crate::{Client, build, PROTOCOL, telemetry, resolve, state::{State, Connection}, status::{Status, code}, transport::{Reached, RequestError}};
+use crate::{Client, build, PROTOCOL, telemetry, resolve, state::{State, Connection}, status::{Status, code, is, nobody}, transport::{Reached, RequestError}};
 
 /// An error a server returned in its JSON-RPC answer: what a person reads of it, and all of it (its `code`, `message`
 /// and `data`, the `google.rpc.Status` it is), which a page is answered as it is. The server already recorded its own
@@ -100,7 +100,7 @@ fn updates(message: &[u8]) -> bool {
 }
 
 /// Why a server refused this client, where it's for this client speaking only protocols older than the server's: a
-/// server answers that -32022, with the protocols it speaks, as MCP refuses a protocol version it doesn't speak. One
+/// server answers that (`FAILED_PRECONDITION`, `UNSUPPORTED_PROTOCOL_VERSION`), with the protocols it speaks, as MCP refuses a protocol version it doesn't speak. One
 /// behind this client, which is asked again once it's updated, isn't this client's to fix.
 fn left_behind(response: &[u8]) -> Option<String> {
     if response.len() > 16 << 10 {
@@ -109,7 +109,7 @@ fn left_behind(response: &[u8]) -> Option<String> {
     let response: Value = serde_json::from_slice(response).ok()?;
     let error = &response["error"];
     let oldest = error["data"]["supported"]["oldest"].as_u64()?;
-    (error["code"] == -32022 && PROTOCOL["newest"].as_u64()? < oldest)
+    (is(error, code::FAILED_PRECONDITION, "UNSUPPORTED_PROTOCOL_VERSION") && PROTOCOL["newest"].as_u64()? < oldest)
         .then(|| error["message"].as_str().unwrap_or("This app needs updating").to_owned())
 }
 
@@ -147,9 +147,6 @@ pub(crate) const UNANSWERED: &str = concat!(offline!(), ". Make sure this device
 pub(crate) fn unanswered() -> Status {
     Status::new(code::UNAVAILABLE, "NETWORK_UNREACHABLE", UNANSWERED)
 }
-
-/// The JSON-RPC error a server answers a device that's nobody's (`OneCore.User`).
-pub(crate) const NOBODY: i64 = -32003;
 
 /// How long a request waits for its server's answer before it's asked of another server too, the first answer of the
 /// two being its answer, as gRPC's hedging policy and "The Tail at Scale" hedge what's safe to ask twice: a read, and
@@ -429,7 +426,7 @@ impl Client {
     /// says so too is the device out, and the answer says where its person lets it in again.
     async fn taken_out(&self, bytes: Vec<u8>) -> Vec<u8> {
         let Ok(mut response) = serde_json::from_slice::<Value>(&bytes) else { return bytes };
-        if response["error"]["code"] != NOBODY || self.address.is_none() {
+        if !nobody(&response["error"]) || self.address.is_none() {
             return bytes;
         }
         let now = self.state.borrow().clone();

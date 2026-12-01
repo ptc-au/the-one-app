@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use tokio::time::{sleep, timeout};
 
-use crate::{Client, hex, auth::Network, rpc::{unanswered, NOBODY}, state::State};
+use crate::{Client, hex, auth::Network, rpc::unanswered, state::State, status::{Status, code}};
 
 /// What servers and clients speak.
 pub const ALPN: &[u8] = b"one/mcp/1";
@@ -512,7 +512,8 @@ impl Client {
         let error = |code: i64, message: String| json!({"jsonrpc": "2.0", "id": request["id"], "error": {"code": code, "message": message}});
         let ours = matches!(self.servers(false).await, Ok(Some(servers)) if servers.iter().any(|server| server.id == from));
         if !ours {
-            return error(NOBODY, "Only a server acting for this device's person asks it".into());
+            let refused = Status::new(code::PERMISSION_DENIED, "NOT_A_SERVER_OF_THIS_DEVICE", "Only a server acting for this device's person asks it");
+            return json!({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32000, "message": refused.message, "data": refused}});
         }
         let name = request["params"]["name"].as_str().unwrap_or_default();
         let found = self.tools.iter().find_map(|tools| Some((tools, name.strip_prefix(tools.app())?.strip_prefix('_')?)));

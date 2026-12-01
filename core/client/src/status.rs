@@ -8,7 +8,10 @@ use serde_json::{Value, json};
 /// The canonical codes this client says itself, of the 17 in `google/rpc/code.proto`.
 pub mod code {
     pub const UNKNOWN: i32 = 2;
+    pub const PERMISSION_DENIED: i32 = 7;
+    pub const FAILED_PRECONDITION: i32 = 9;
     pub const UNAVAILABLE: i32 = 14;
+    pub const UNAUTHENTICATED: i32 = 16;
 }
 
 /// `google.rpc.Status`: a canonical `code`, a `message` for a person, and `details` (`ErrorInfo`, `RetryInfo`,
@@ -27,6 +30,17 @@ impl Status {
         let details = vec![json!({"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": reason, "domain": "client", "metadata": {}})];
         Status { code, message: message.into(), details }
     }
+}
+
+/// Whether a JSON-RPC `error` is the status `code` with the `reason` (`ErrorInfo`) in its `data`.
+pub fn is(error: &Value, code: i32, reason: &str) -> bool {
+    let data = &error["data"];
+    data["code"] == code && data["details"].as_array().is_some_and(|details| details.iter().any(|one| one["reason"] == reason))
+}
+
+/// The error a server answers a device that's nobody's (`OneCore.User`).
+pub fn nobody(error: &Value) -> bool {
+    is(error, code::UNAUTHENTICATED, "DEVICE_NOT_SIGNED_IN")
 }
 
 impl std::fmt::Display for Status {

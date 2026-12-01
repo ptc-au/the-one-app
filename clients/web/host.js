@@ -126,8 +126,8 @@ const hex = (bytes) => Array.from(crypto.getRandomValues(new Uint8Array(bytes)),
 
 /** Which client this is, to a server (`OneCore.Call.client/1`). */
 const CLIENT = { name: "one-web" }
-/// The JSON-RPC error the edge answers a browser whose servers don't know it as anyone's (`core/edge/mcp/mcp.ts`).
-const NOBODY = -32003
+/// `google.rpc.Status`'s UNAUTHENTICATED: what the edge answers a browser whose servers don't know it as anyone's (`core/edge/mcp/mcp.ts`).
+const UNAUTHENTICATED = 16
 
 /// What this page has seen of each app's data, as servers answered it (`_meta.session`): each key's newest number, as
 /// Cosmos DB's session token is kept, which each request says.
@@ -169,7 +169,7 @@ async function mcp(method, params = {}) {
     forget()
     // Signed in, but its servers didn't know it as anyone's: the edge's word for why is shown where it signs in again.
     const { error } = await response.json().catch(() => ({}))
-    const why = error?.code === NOBODY ? error.message : undefined
+    const why = error?.data?.code === UNAUTHENTICATED ? error.message : undefined
     const to = new URL(await signIn(), location.href)
     if (why) to.searchParams.set("error_description", why)
     location.replace(to)
