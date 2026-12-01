@@ -1086,6 +1086,10 @@ iframe[data-move] {
   flex: 1 1 10rem;
   gap: 0.125rem;
   min-width: 0;
+  /* What went wrong is read and copied to be sent on, so it's selected as a page's text is, though the window
+     isn't (body). */
+  -webkit-user-select: text;
+  user-select: text;
 }
 .ui-state .problem strong {
   font-weight: var(--label-weight);
