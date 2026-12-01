@@ -247,6 +247,21 @@ kept = fn message ->
     else: 0
 end
 
+# Whether an answer is as its tool's output schema says: an object with each required property of a type it names.
+answered_as = fn tool, answer ->
+  schema = Enum.find(GoogleChatApp.tools(), &(&1.name == tool)).outputs
+  type = fn value -> cond do is_binary(value) -> "string"; is_nil(value) -> "null"; is_boolean(value) -> "boolean"; true -> "other" end end
+
+  if is_map(answer) do
+    Enum.find_value(schema.required, fn key ->
+      allowed = List.wrap(schema.properties[String.to_existing_atom(key)].type)
+      if type.(Map.get(answer, key)) not in allowed, do: "#{tool} answered #{inspect(Map.get(answer, key))} for #{key}, which its schema says is #{Enum.join(allowed, " or ")}"
+    end)
+  else
+    "#{tool} answered #{inspect(answer)}, which its schema says is an object"
+  end
+end
+
 # What's wrong with the subscriptions of the space beside who watches it, or nil.
 subscribed = fn moment ->
   watchers = for %{"owner" => owner} <- rows.("select owner from watchers where space = ?", [space]), do: owner
@@ -265,9 +280,16 @@ end
 # Otherwise it is once the clock has run twice, three hours apart: a create the network delivered to Google late, after
 # the last look, leaves a subscription the app never heard of, which nobody renews, so Google ends it within four hours.
 always = fn run ->
+  schema =
+    Enum.find_value(run.results, fn
+      {:watch, {:ok, answer}} -> answered_as.("watch_space", JSON.decode!(JSON.encode!(answer)))
+      _other -> nil
+    end)
+
   answered = Enum.all?(run.results, &match?({_who, {:ok, _answer}}, &1)) and not (inspect(run.trace) =~ ~r/twice|late/)
 
-  with nil <- if(answered, do: subscribed.("as the calls answered")) do
+  with nil <- schema,
+       nil <- if(answered, do: subscribed.("as the calls answered")) do
     for push <- Google.unanswered(), do: Google.pushed(push, GoogleChatApp.webhook(network, push))
 
     for _run <- 1..2 do
@@ -301,6 +323,15 @@ Explore.main([
     name: "the last watcher stops as another starts",
     world: world.(:watched),
     requests: %{alice: unwatch.("users/alice"), bob: watch.("users/bob")},
+    crashes: 1,
+    loses: 1,
+    switches: 1,
+    always: always
+  },
+  %{
+    name: "the only watcher stops as they watch again",
+    world: world.(:watched),
+    requests: %{stop: unwatch.("users/alice"), watch: watch.("users/alice")},
     crashes: 1,
     loses: 1,
     switches: 1,

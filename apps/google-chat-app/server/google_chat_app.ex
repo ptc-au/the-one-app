@@ -221,7 +221,14 @@ defmodule GoogleChatApp do
         description:
           "Watches a space the Chat app is in, for its messages and reactions, so what happens there comes to you as Google Chat App's events and hooks. Needs a Pub/Sub topic from configure, and its push subscription pointed at webhook_path. A space it already watches is renewed",
         inputs: %{type: "object", properties: %{space: space}, required: ["space"]},
-        outputs: watched
+        outputs: %{
+          watched
+          | properties: %{
+              watched.properties
+              | subscription: nullable.(string.("Its name at Google: subscriptions/DDDD. Null where you stopped watching it")),
+                expire_time: nullable.(string.("When Google stops it, unless it's renewed: RFC 3339, in UTC. Null where you stopped watching it"))
+            }
+        }
       },
       %{
         name: "unwatch_space",
@@ -335,7 +342,7 @@ defmodule GoogleChatApp do
         reraise refused, __STACKTRACE__
     end
 
-    Store.subscription(call, space)
+    Store.subscription(call, space) || %{space: space, subscription: nil, expire_time: nil, last_event_at: nil}
   end
 
   defp run("unwatch_space", %{"space" => space}, call) do
