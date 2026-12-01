@@ -35,8 +35,7 @@ defmodule OneCore.Status do
     unauthenticated: 16
   }
 
-  # The JSON-RPC errors One Core answers, as a canonical code and a reason: MCP's and JSON-RPC's own, and the ones
-  # it has said since before this (`-32001` and on), which keep their numbers until every client reads the reason.
+  # The JSON-RPC errors One Core answers by number, as a canonical code and a reason: JSON-RPC's own and MCP's.
   @jsonrpc %{
     -32700 => {:invalid_argument, "PARSE_ERROR"},
     -32600 => {:invalid_argument, "INVALID_REQUEST"},
@@ -44,14 +43,20 @@ defmodule OneCore.Status do
     -32602 => {:invalid_argument, "INVALID_PARAMS"},
     -32603 => {:internal, "INTERNAL_ERROR"},
     -32000 => {:unknown, nil},
-    -32001 => {:aborted, "FORWARDING_LOOP"},
     -32002 => {:not_found, "RESOURCE_NOT_FOUND"},
-    -32003 => {:unauthenticated, "DEVICE_NOT_SIGNED_IN"},
-    -32004 => {:aborted, "WRITE_NOT_RUN"},
     -32020 => {:invalid_argument, "HEADER_MISMATCH"},
-    -32022 => {:failed_precondition, "UNSUPPORTED_PROTOCOL_VERSION"},
-    -32023 => {:not_found, "NOT_FOUND"},
-    -32024 => {:permission_denied, "PERMISSION_DENIED"}
+    -32022 => {:failed_precondition, "UNSUPPORTED_PROTOCOL_VERSION"}
+  }
+
+  # What One Core says of itself, which has no JSON-RPC number of its own: answered as `-32000` (JSON-RPC's server
+  # error), with the canonical code and reason, which is what a client reads. Servers ask each other with these names
+  # as the error of `{:error, code, why}` where it isn't a number.
+  @reasons %{
+    forwarding_loop: {:aborted, "FORWARDING_LOOP"},
+    nobody: {:unauthenticated, "DEVICE_NOT_SIGNED_IN"},
+    write_not_run: {:aborted, "WRITE_NOT_RUN"},
+    not_found: {:not_found, "NOT_FOUND"},
+    permission_denied: {:permission_denied, "PERMISSION_DENIED"}
   }
 
   defmodule Error do
@@ -106,9 +111,24 @@ defmodule OneCore.Status do
   The status the JSON-RPC error `code` with `message` is, as its number says.
   """
   def jsonrpc(code, message) do
-    {canonical, reason} = Map.get(@jsonrpc, code, {:unknown, nil})
+    {canonical, reason} = Map.get(@reasons, code) || Map.get(@jsonrpc, code, {:unknown, nil})
     new(canonical, message, reason: reason)
   end
+
+  @doc "The number a JSON-RPC error of `code` is answered with: its own, or `-32000` for what One Core names (`@reasons`)."
+  def number(code) when is_integer(code), do: code
+  def number(code) when is_atom(code), do: -32000
+
+  @doc """
+  The name of what One Core said, as a server's JSON-RPC `error` says it in its `data`, or the error's own number
+  where it says none of these: what a server asked another gives, to tell a call that wasn't run from one that was.
+  """
+  def named(%{"code" => number, "data" => %{"details" => details}}) when is_list(details) do
+    reasons = for %{"reason" => reason} <- details, do: reason
+    Enum.find_value(@reasons, number, fn {name, {_code, reason}} -> reason in reasons and name end)
+  end
+
+  def named(%{"code" => number}), do: number
 
   @doc """
   Remembers for this process that the error `why` it's failing with is `status`, so the answer it's rendered as says

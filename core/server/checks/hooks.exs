@@ -14,7 +14,6 @@ Mix.install([{:explore, path: Path.join(root, "tooling/explore")}])
 # What `OneCore.Call` and `OneCore.Hooks` ask of the rest of One Core, as a network of h1, h2 and h3 answers it.
 defmodule OneCore.Server do
   def key, do: "h2"
-  def forwarding_loop, do: -32001
   def error_message(_why, server), do: "#{server} isn't answering"
 
   # A server asked across the internet answers if it's up, and the internet may lose the ask or its answer.
@@ -34,7 +33,6 @@ end
 defmodule OneCore.Writes do
   def passing(_server), do: :ok
   def kept, do: :ok
-  def not_run, do: -32002
   def awaited, do: 30_000
 end
 

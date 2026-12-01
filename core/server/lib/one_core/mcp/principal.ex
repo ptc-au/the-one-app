@@ -14,9 +14,6 @@ defmodule OneCore.Mcp.Principal do
 
   @nobody "This device isn't signed in here. Sign in on it, or approve it from a device of yours."
 
-  @doc "The JSON-RPC error a device that's nobody's is answered, so whatever passed its request on can tell."
-  def nobody, do: -32003
-
   @doc """
   Who a request is by and who it's for, its actor and its subject: `{:ok, {actor, subject}, forwarded}`, or
   `{:error, why}`. `from` is the key of whatever sent it, which its connection proved, or `nil` for what came in at
@@ -94,14 +91,14 @@ defmodule OneCore.Mcp.Principal do
 
   defp by(from, meta) do
     case User.device(from, meta) do
-      nil -> {:error, nobody(), @nobody}
+      nil -> {:error, :nobody, @nobody}
       device -> whose(device)
     end
   end
 
   defp whose(device) do
     case Hooks.whose(device) do
-      nil -> {:error, nobody(), @nobody}
+      nil -> {:error, :nobody, @nobody}
       {:error, why} ->
         why = "Couldn't check whose this device is, so nothing was done: #{why}. Try again."
         OneCore.Status.put(why, OneCore.Status.new(:unavailable, why, reason: "SIGN_IN_UNANSWERED"))

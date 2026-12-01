@@ -46,12 +46,6 @@ defmodule OneCore.Writes do
   @looks 250
 
   @doc """
-  The JSON-RPC error a write asked again is answered where it isn't run there: it's still being done elsewhere once
-  the wait for it is over (`@awaited`), or isn't to be asked again. A client or a server that asked it of another too waits for the first (`core/client/src/rpc.rs`).
-  """
-  def not_run, do: -32004
-
-  @doc """
   How long, in milliseconds, a write is waited for where another server runs it: one asked again waits this long for
   the first (`claim/4`), and one passed on that isn't safe to ask again this long for the server it was passed to
   (`OneCore.Call.Deadline`).
@@ -94,8 +88,8 @@ defmodule OneCore.Writes do
   Claims the write this process's call is, where its request says a key and its tool `tool` doesn't only read, just
   before it runs, as `name` with `inputs` (as asked, before any hook changed them) for `{actor, subject}`. Gives `:run`
   where it runs here, `{:done, result}` with what it answered where it ran already or once it's done where it runs,
-  or `{:not_run, why}` where it isn't to run here: it's still being done elsewhere, or the key isn't one, or was used for another call. That's a JSON-RPC
-  error, which a client that asked it again tells from an answer (`OneCore.Mcp`).
+  or `{:not_run, why}` where it isn't to run here: it's still being done elsewhere, or the key isn't one, or was used for another call. That's an error
+  (`WRITE_NOT_RUN`), which a client that asked it again tells from an answer (`OneCore.Mcp`).
   """
   def claim(tool, name, inputs, {actor, subject}) do
     with {_id, %{write: %{} = write}} <- State.current(),

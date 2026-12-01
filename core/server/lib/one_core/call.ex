@@ -64,9 +64,11 @@ defmodule OneCore.Call do
     its inputs' schema can't say (`raise OneCore.Call.Refused, "Too long: 619 bytes, limit 280"`), or the device it
     needs is off, as a Mac that's asleep. Whoever asked is told the message, as for `raise "..."`, and the call's
     outcome is `refused`, as one refused for its inputs before it ran: not an error, as OpenTelemetry has a
-    server's span for an RPC refused for its arguments.
+    server's span for an RPC refused for its arguments. Where asking again can't help or what to do is known, it says so
+    as an error does (`OneCore.Status.Error`): `raise OneCore.Call.Refused, message: "...", code: :failed_precondition,
+    reason: "KEY_NOT_SET_UP"`.
     """
-    defexception [:message]
+    defexception [:message, code: :unknown, reason: nil]
   end
 
   @doc """
@@ -244,7 +246,7 @@ defmodule OneCore.Call do
   `why` for an agent. A tool whose own check refuses someone says it so, as a screen draws it as no access, which
   asking again can't change.
   """
-  def refuse(why), do: raise(@no_access <> "\n\n" <> why)
+  def refuse(why), do: raise(Status.Error, code: :permission_denied, reason: "NO_ACCESS", message: @no_access <> "\n\n" <> why)
 
   @doc "Whether `reach/3` would give the artifact: whether this call may reach it as `relation`."
   def reaches?(%__MODULE__{} = call, name, relation \\ "viewer"), do: refused(call, name, relation) == nil
@@ -585,7 +587,7 @@ defmodule OneCore.Call do
 
   # Whether a server ran it, or refused it: anything but couldn't, would pass it on in turn, or is a write another
   # server runs (`OneCore.Writes`).
-  defp answer?({:error, code, _why}), do: code not in [Server.forwarding_loop(), Writes.not_run()]
+  defp answer?({:error, code, _why}), do: code not in [:forwarding_loop, :write_not_run]
   defp answer?(response), do: match?({:ok, _}, response) or match?({:raised, _, _, _}, response)
 
   # `forwarded` is what the server asked is told of how the call reached it: `"to"` from one that can't run it, and
@@ -654,11 +656,9 @@ defmodule OneCore.Call do
 
   # The call ends with what `server` answered, if it ran it; `again` is whether it was safe to ask again.
   defp answered(response, server, again) do
-    forwarding_loop = Server.forwarding_loop()
-
     case response do
       {:ok, result} -> throw({__MODULE__, {:forwarded, result}})
-      {:error, ^forwarding_loop, _why} -> :forwarding_loop
+      {:error, :forwarding_loop, _why} -> :forwarding_loop
       {:error, _code, why} -> raise why
       {:raised, kind, reason, stacktrace} -> :erlang.raise(kind, reason, stacktrace)
       :unreachable -> :no_response

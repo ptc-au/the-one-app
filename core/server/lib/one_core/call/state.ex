@@ -137,7 +137,7 @@ defmodule OneCore.Call.State do
   defp ended(id, outcome) do
     case {get(id), outcome} do
       {nil, _outcome} -> :ok
-      {%{state: :checking}, :forwarding_loop} -> refuse(id, Server.forwarding_loop(), "It would be passed on again")
+      {%{state: :checking}, :forwarding_loop} -> refuse(id, :forwarding_loop, "It would be passed on again")
       {%{state: :checking}, {:error, why}} -> refuse(id, -32602, why)
       {%{state: :checking}, _answered} -> with(:ok <- move(id, :running), do: move(id, :completed))
       {_working, :forwarding_loop} -> move(id, :failed, "It would be passed on again")
@@ -215,7 +215,7 @@ defmodule OneCore.Call.State do
   end
 
   @doc """
-  Refuses the call `id`, which is checking, with the JSON-RPC error `code` and `why`: what a caller that asked for
+  Refuses the call `id`, which is checking, with the error `code` (a JSON-RPC number, or what `OneCore.Status` names) and `why`: what a caller that asked for
   a task is answered (`OneCore.Tasks`).
   """
   def refuse(id, code, why) do

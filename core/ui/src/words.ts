@@ -1,6 +1,6 @@
 // The words the UI library says itself and how it reads a tool's error, which every client has, a native host's too.
 import { createStore } from "solid-js"
-import { Code, requestId, type RpcStatus } from "./status.ts"
+import { Code, reason, requestId, type RpcStatus } from "./status.ts"
 
 /// The few words the UI library says itself, in English until a page says otherwise with `words`.
 export const [messages, setMessages] = createStore({
@@ -53,21 +53,17 @@ export const [messages, setMessages] = createStore({
 /// text is the model's: which tool to call next, or what went wrong inside an app.
 export const readable = (error: string): string => error.split(/\n\s*\n/, 1)[0]
 
-/// What an error is, as what can be done about it. A device told it's nobody's (JSON-RPC's `-32003` from One Core)
-/// signs in; a call refused what it reached (`OneCore.Call.reach`, whose sentence a tool's error carries as text, as MCP
-/// has no code for one) is asked of whoever owns it; a call that needs the person's own key, which no server holds
-/// until their passkey hands it over (`Encryption`'s sentence, as text too), sets it up with their passkey; a client
-/// that doesn't know what the page asked (`-32601`) is older than the page; any other, a network or a server that isn't
-/// answering, may be tried again.
-/// Where the error says what kind it is (`error.status`, `google.rpc.Status`), that decides: `UNAUTHENTICATED` signs in,
-/// `PERMISSION_DENIED` asks whoever owns it.
+/// What an error is, as what can be done about it, by its status (`error.status`, `google.rpc.Status`): a device told
+/// it's nobody's (`UNAUTHENTICATED`) signs in; a call refused what it reached (`PERMISSION_DENIED`) is asked of whoever
+/// owns it; a call that needs the person's own key, which no server holds until their passkey hands it over
+/// (`KEY_NOT_SET_UP`), sets it up with their passkey; a client that doesn't know what the page asked (JSON-RPC's `-32601`)
+/// is older than the page; any other, a network or a server that isn't answering, may be tried again.
 export const kind = (error: unknown): "signedOut" | "noAccess" | "noKey" | "older" | "again" => {
   const { code, status } = (error ?? {}) as { code?: number; status?: RpcStatus }
-  const said = readable(whole(error))
-  if (status?.code === Code.UNAUTHENTICATED || code === -32003) return "signedOut"
+  if (status?.code === Code.UNAUTHENTICATED) return "signedOut"
   if (code === -32601) return "older"
-  if (status?.code === Code.PERMISSION_DENIED || said === "You don't have access to this.") return "noAccess"
-  return said === "Your key isn't set up on a server yet." ? "noKey" : "again"
+  if (status?.code === Code.PERMISSION_DENIED) return "noAccess"
+  return reason(status) === "KEY_NOT_SET_UP" ? "noKey" : "again"
 }
 
 /// All of an error a screen shows: what a tool said, whole, where it's an `Error` `call` threw (its `cause`), or

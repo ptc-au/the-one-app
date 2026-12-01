@@ -1,7 +1,7 @@
 // Whose Home Screen it is, what each owner's pages are as the tools answer them, and what's done to them: opening an
 // app, putting one on a page or taking it off, keeping what was edited.
 import { createEffect, createMemo, createSignal, refresh, untrack } from "solid-js"
-import { call, changed, confirm, open, type Rect, toast } from "ui"
+import { call, changed, confirm, open, reason, type Rect, type RpcStatus, toast } from "ui"
 import { type Editing, fitted, type Page, shown } from "./machine.ts"
 import { type Entrypoint, type Category, type Item, type Listed, type Pages, type Widget as WidgetItem } from "./types.ts"
 import { state, setKept } from "./store.ts"
@@ -87,7 +87,7 @@ export const answered = createMemo(async function* (was?: Owner[]) {
     const arrived: Promise<void> = (who.subject === "network" ? everyone : pages(who)).then(
       (owner) => void slots.set(who.subject, owner),
       (error: Error) => {
-        if (String(error.cause ?? error.message).includes("isn't a member of")) {
+        if (reason((error as { status?: RpcStatus }).status) === "NOT_A_MEMBER") {
           refused.groups.add(who.subject)
           slots.delete(who.subject)
         } else slots.set(who.subject, had(who.subject) ?? unseen(who, error))

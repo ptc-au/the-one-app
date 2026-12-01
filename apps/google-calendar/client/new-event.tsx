@@ -2,7 +2,7 @@
 // /google-calendar/events/new?summary=Lunch, opens it filled in, as Google Calendar's own "Add to calendar" links do,
 // and nothing is added until its person presses Add. What they type stays the page's own.
 import { createMemo, createSignal, Show } from "solid-js"
-import { Button, call, Field, Input, leave, Metadata, open, Problem, render, Screen, Section, Status, Switch, Textarea, toolInput, toolResult } from "ui"
+import { Button, call, Field, Input, leave, Metadata, open, Problem, reason, render, type RpcStatus, Screen, Section, Status, Switch, Textarea, toolInput, toolResult } from "ui"
 
 /** When an event starts or ends, as Calendar's EventDateTime has it. */
 type When = { dateTime?: string; date?: string; timeZone?: string }
@@ -60,7 +60,7 @@ function Form(props: { given: Inputs }) {
             <Problem
               heading="Couldn't add it"
               text={why()}
-              action={why().message.startsWith("Sign in") ? <Button onPress={() => open("settings#section&app=vault&section=accounts")}>Sign In</Button> : undefined}
+              action={reason((why() as { status?: RpcStatus }).status) === "GOOGLE_ACCOUNT_NOT_SIGNED_IN" ? <Button onPress={() => open("settings#section&app=vault&section=accounts")}>Sign In</Button> : undefined}
             />
           )}
         </Show>

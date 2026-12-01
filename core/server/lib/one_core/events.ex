@@ -408,7 +408,7 @@ defmodule OneCore.Events do
 
     case found do
       [event | _] -> {:ok, event}
-      [] -> {:error, -32023, "There's no event #{name} for #{subject}. events/list says the events there are."}
+      [] -> {:error, :not_found, "There's no event #{name} for #{subject}. events/list says the events there are."}
     end
   end
 

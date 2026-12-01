@@ -137,11 +137,8 @@ defmodule OneCore.Server do
   @doc "Returns once this server is ready (`up?/0`)."
   def await_up, do: OneCore.Release.await(&ready?/1)
 
-  @doc "The JSON-RPC error a server answers a call that was passed on to it and that it would pass on in turn."
-  def forwarding_loop, do: -32001
-
-  @doc "The JSON-RPC error a server answers where it would pass `what` it was asked on in turn."
-  def forwarding_loop(what), do: {:error, forwarding_loop(), "This server would pass #{what} on in turn"}
+  @doc "The error a server answers where it would pass `what` it was asked on in turn, or a call that was passed on to it that it would pass on again."
+  def forwarding_loop(what), do: {:error, :forwarding_loop, "This server would pass #{what} on in turn"}
 
   @doc """
   Asks the server whose key is `server` for `method`. Gives `{:ok, result}`, or `{:error, code, why}` if it refused;
@@ -176,7 +173,7 @@ defmodule OneCore.Server do
       case JSON.decode(response) do
         {:ok, %{"result" => result}} -> {:ok, result}
         {:ok, %{"error" => %{"code" => -32022, "data" => %{} = data}}} -> refused(server, data)
-        {:ok, %{"error" => %{"code" => code, "message" => why}}} -> {:error, code, why}
+        {:ok, %{"error" => %{"message" => why} = error}} -> {:error, OneCore.Status.named(error), why}
         # An answer cut short, or none, is from a server that went away after it was asked.
         _ -> :stopped
       end

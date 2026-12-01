@@ -353,10 +353,10 @@ defmodule OneCore.Mcp do
   defp confined("webhooks/http", %{"actor" => _}), do: :ok
 
   defp confined("webhooks/http", _meta),
-    do: {:error, -32024, "Only a webhook, or a server passing one on, asks for a webhook to be run"}
+    do: {:error, :permission_denied, "Only a webhook, or a server passing one on, asks for a webhook to be run"}
 
   defp confined(method, %{"webhook" => _}),
-    do: {:error, -32024, "A webhook asks only for its own webhook to be run, and this asks for #{method}"}
+    do: {:error, :permission_denied, "A webhook asks only for its own webhook to be run, and this asks for #{method}"}
 
   defp confined(_method, _meta), do: :ok
 
@@ -432,12 +432,12 @@ defmodule OneCore.Mcp do
          {:ok, request} <- Webhooks.request(request, name) do
       case Calls.webhook(app, webhook, request, {owner, owner}, forwarded) do
         {:ok, answer} -> Webhooks.answered(answer)
-        {:error, :not_found, why} -> {:error, -32023, why}
+        {:error, :not_found, why} -> {:error, :not_found, why}
         {:error, why} -> {:error, why}
       end
     else
-      {:error, :forbidden, why} -> {:error, -32024, why}
-      {:error, :not_found, why} -> {:error, -32023, why}
+      {:error, :forbidden, why} -> {:error, :permission_denied, why}
+      {:error, :not_found, why} -> {:error, :not_found, why}
       {:error, :invalid, why} -> {:error, -32602, why}
     end
   end
@@ -958,7 +958,7 @@ defmodule OneCore.Mcp do
       {:forwarded, result} -> {:ok, result}
       :forwarding_loop -> Server.forwarding_loop(name)
       # A write asked again that isn't run here (`OneCore.Writes`).
-      {:not_run, why} -> {:error, Writes.not_run(), why}
+      {:not_run, why} -> {:error, :write_not_run, why}
     end
   end
 
@@ -966,11 +966,11 @@ defmodule OneCore.Mcp do
   # (`Status.put/2`, or `data` where it's one), else what its `code` says, with whatever `data` says already.
   defp errored(id, code, why, data \\ %{})
   defp errored(id, code, why, %{"code" => _, "details" => _} = status),
-    do: JSON.encode!(%{jsonrpc: "2.0", id: id, error: %{code: code, message: why, data: Status.taken(why) || status}})
+    do: JSON.encode!(%{jsonrpc: "2.0", id: id, error: %{code: Status.number(code), message: why, data: Status.taken(why) || status}})
 
   defp errored(id, code, why, data) do
     status = with nil <- Status.taken(why), do: Status.jsonrpc(code, why)
-    JSON.encode!(%{jsonrpc: "2.0", id: id, error: %{code: code, message: why, data: Map.merge(status, data || %{})}})
+    JSON.encode!(%{jsonrpc: "2.0", id: id, error: %{code: Status.number(code), message: why, data: Map.merge(status, data || %{})}})
   end
 
   # A tool's answer that's an error, saying `why`, and in `_meta.error` the status what failed said (`OneCore.Status`),

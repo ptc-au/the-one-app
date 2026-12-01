@@ -65,7 +65,7 @@ defmodule OneCore.Apps.Calls do
           cached = if found[:read_only] == true, do: [], else: Enum.filter(Hooks.cached(), &(&1 in version.hooks))
 
           if why = member_refused(found, name, principal, caller) do
-            {:ran, refuse(about, principal, -32024, why)}
+            {:ran, refuse(about, principal, :permission_denied, why)}
           else
             try do
               # What a tool asked of another's, an app calling an app, runs where it's asked, not where a person said.
@@ -144,7 +144,10 @@ defmodule OneCore.Apps.Calls do
           try do
             answered(tool, about, fun.(about["inputs"]))
           rescue
-            refused in Call.Refused -> {:refused, Exception.message(refused)}
+            refused in Call.Refused ->
+              why = Exception.message(refused)
+              if refused.reason, do: Status.put(why, Status.new(refused.code, why, reason: refused.reason))
+              {:refused, why}
           end
         end)
       end)
@@ -155,7 +158,7 @@ defmodule OneCore.Apps.Calls do
       # What it answered when it ran, as another server's answer is given, or why it doesn't run here.
       {:done, result} -> {:forwarded, result}
       {:not_run, why} ->
-        refuse(about, principal, Writes.not_run(), why)
+        refuse(about, principal, :write_not_run, why)
         {:not_run, why}
     end
   end

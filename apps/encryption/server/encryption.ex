@@ -24,7 +24,7 @@ defmodule Encryption do
   @impl true
   def requires,
     do: %{
-      "core" => ">= 0.37.184",
+      "core" => ">= 0.37.354",
       "database" => "to keep when it last checked who holds your keys",
       "telemetry" => "to raise an alert while a server that acts for you is waiting for your key",
       "sign-in" => "to tell a device that can hold your key, an app's, from a browser or an assistant, which can't"
@@ -113,7 +113,8 @@ defmodule Encryption do
         if others != [], do: :no_response = Call.forward(call, others)
         waiting(call, should, held)
         # Nothing failed: it can't run until a passkey hands the key over, so it isn't an error to Telemetry.
-        raise Call.Refused, unopened(call, name, should, held)
+        {said, own?} = unopened(call, name, should, held)
+        raise Call.Refused, message: said, code: :failed_precondition, reason: if(own?, do: "KEY_NOT_SET_UP", else: "NO_SERVER_OPENS_KEY")
     end
   end
 
@@ -129,8 +130,9 @@ defmodule Encryption do
 
   # Why nothing opens an encrypted artifact for a call: which servers that act for whose it is lack its keys, and which
   # hold them but don't act for them, so can't run the call. Where no server has someone's own key, their passkey is what
-  # hands it over, so what they read (the first paragraph, which `kind` in the UI library knows by its words) says to set
-  # it up, and what follows is for an agent: what it is and where it's done.
+  # hands it over, so what they read (the first paragraph, which `kind` in the UI library knows by its reason,
+  # `KEY_NOT_SET_UP`) says to set it up, and what follows is for an agent: what it is and where it's done. Gives it and
+  # whether it's their own key that's not set up.
   defp unopened(call, name, should, held) do
     owner = User.owner(name)
     open = Enum.filter(held, &(&1 in should))
@@ -145,8 +147,8 @@ defmodule Encryption do
     said = Enum.join([said | gaps(owner, should -- held, held -- should)], " ")
 
     if owner == call.actor and open == [],
-      do: "Your key isn't set up on a server yet.\n\n#{said} Your passkey hands it to the servers, on the network's sign-in page: sign-in_unlock_with_passkey gives the link to open.",
-      else: said
+      do: {"Your key isn't set up on a server yet.\n\n#{said} Your passkey hands it to the servers, on the network's sign-in page: sign-in_unlock_with_passkey gives the link to open.", true},
+      else: {said, false}
   end
 
   # What's missing of an owner's servers holding an artifact's keys, as a person reads it, a sentence each: `missing`

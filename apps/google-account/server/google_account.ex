@@ -29,7 +29,7 @@ defmodule GoogleAccount do
   @userinfo "https://openidconnect.googleapis.com/v1/userinfo"
 
   @impl true
-  def requires, do: %{"core" => ">= 0.22.18", "vault" => "to keep your Google sign-ins"}
+  def requires, do: %{"core" => ">= 0.37.340", "vault" => "to keep your Google sign-ins"}
 
   # It has no app, and its Google accounts are listed in the Vault, so it draws itself.
   @impl true
@@ -317,7 +317,10 @@ defmodule GoogleAccount do
   defp account(call, name) do
     case {emails(call), name} do
       {[], _} ->
-        raise "Sign in to a Google account first: google-account_sign_in gives the link."
+        raise OneCore.Status.Error,
+          code: :failed_precondition,
+          reason: "GOOGLE_ACCOUNT_NOT_SIGNED_IN",
+          message: "Sign in to a Google account first: google-account_sign_in gives the link."
 
       {[first | _], blank} when blank in [nil, ""] ->
         first
