@@ -4,7 +4,7 @@
 // world turns any of them off or overloaded (not ready, as the relay judges it: `detector.ts`), puts one to sleep
 // (still ready, its connection not yet ended, never answering a ping), slows one down (answering a ping only after
 // `HEAD`) or brings it back, between any two calls. A call is passed as `forward` in `relay/relay.ts` passes it, and
-// runs where its database's lease is (`Database.taken_over`): on the holder while it's up, and otherwise on the
+// runs where its database's lease is (`OneCore.Placement`): on the holder while it's up, and otherwise on the
 // server that took the call, which takes the lease.
 // After each call:
 // - the server it pinged first, alone, is a ready one;

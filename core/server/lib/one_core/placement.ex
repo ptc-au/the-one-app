@@ -1,0 +1,30 @@
+defmodule OneCore.Placement do
+  @moduledoc pure: true
+  @moduledoc """
+  Where something goes, as a scheduler's placement decides: a call (`OneCore.Apps.takers/3`) and a database's lease
+  (`Database.Lease`), by the one function `place/3`, checked in every order (`core/server/checks/placement.exs`,
+  `apps/database/server/checks/lease.exs`).
+
+  There's no ranking. A server that's offline, overloaded (as the relay judges it, `core/edge/relay/detector.ts`),
+  draining or starting isn't ready, and takes no new work; any ready one with what it needs may. Servers ranked each
+  other before: one whose machine sleeps below one that doesn't, one that said it was overloaded below one that didn't,
+  and the network's below their person's own. A person's data could go only to their own servers, so on PTC everything
+  went to `workspace`, which held every call while agents' builds kept its machine at a load of 75 (1 Dec), and two
+  servers that ranked each other apart handed a lease back and forth.
+
+  Nothing here is relied on to be right: what a server knows of who's ready may be stale, and two may disagree. A call
+  runs once wherever it lands (`OneCore.Apps.Calls`), and a lease is held by whoever wrote the log's entry last, as
+  only one write of each entry is taken (`Database.Log`): the entry's number is the lease's fencing token.
+  """
+
+  @doc """
+  The servers that take what `servers` have what it needs for (an app's code and the data it keeps, a key), of which
+  those in `ready` are ready, where it is now at `at` (the server holding its lease, or this one, a call reached;
+  `nil` for nowhere): `[at]` while it's one of them and ready, so it doesn't move, and otherwise every one of them
+  that's ready, in the order given. None where none is.
+  """
+  def place(servers, ready, at) do
+    takers = Enum.filter(servers, &(&1 in ready))
+    if at in takers, do: [at], else: takers
+  end
+end

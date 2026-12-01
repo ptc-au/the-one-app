@@ -301,7 +301,7 @@ defmodule OneCore.Apps do
   @doc """
   Whether this server runs a call of an app installed for `at`, which is `trusted` or not, that keeps `whose` data,
   `at`'s own by default: it allows the app's code (`allows?/3`) and acts for whose data it is
-  (`OneCore.Servers.here?/1`). Of the servers that do, the first by rank that's up takes a call (`first?/3`).
+  (`OneCore.Servers.here?/1`). Of the servers that do, one that's ready takes a call (`first?/3`).
   """
   def runs?(at, trusted, whose \\ nil),
     do: if(trusted, do: loads?(at), else: walled?(Server.key())) and here?(whose || at)
@@ -363,7 +363,7 @@ defmodule OneCore.Apps do
   Whether the server whose key is `key` allows the code of an app installed for `at`, which is `trusted` or not: an
   untrusted one runs on any whose machine has the sandbox's wall (`walled?/1`), and a trusted one with its machine's
   access where it's the network's, or wherever a call for whoever it's installed for runs (`acts_for?/2`): their own
-  server, one of their group's, or the network's, the first by rank that's up taking it (`first?/3`). A network is
+  server, one of their group's, or the network's, one that's ready taking it (`first?/3`). A network is
   trusted, and its people aren't assumed to mean it harm (PRIOR-ART's Trust): keeping their apps apart is the
   sandbox's, for an app nobody vouches for.
   """
@@ -405,30 +405,36 @@ defmodule OneCore.Apps do
   def runs_for(at, own), do: [at | if(own == :subject, do: Servers.here(), else: [])]
 
   @doc """
-  The servers that take such a call (`servers/3`): of those that are up, this one among them, the ones that rank first
-  (`rank/2`). A call runs where its database's lease goes (`Database.Lease`), which ranks servers the same way, so it
-  isn't passed on again to the server holding it: a laptop of the person's took their calls while their own server
-  was overloaded, and passed each to the network's server holding the lease, 1.25 s where one took 0.2 s (PTC, 30 Nov).
-  What a server says of its load may be stale, and two servers may disagree, but a call passed on runs where it lands
-  (`OneCore.Apps.Calls`), so it runs once.
+  The servers that take such a call (`servers/3`): this one, where it's one of them and ready, and otherwise each of
+  them that's ready (`OneCore.Placement.place/3`). One that's offline, overloaded, draining or starting takes nothing
+  new. What a server knows of who's ready may be stale, and two servers may disagree, but a call passed on runs where
+  it lands (`OneCore.Apps.Calls`), so it runs once.
   """
   def takers(at, trusted, whose) do
-    up = Enum.filter(servers(at, trusted, whose), &(&1 == Server.key() or Servers.ready?(&1) == true))
-    ranks = Map.new(up, &{&1, rank(&1, whose || at)})
-    first = ranks |> Map.values() |> Enum.min(fn -> nil end)
-    Enum.filter(up, &(ranks[&1] == first))
+    servers = servers(at, trusted, whose)
+    OneCore.Placement.place(servers, ready(servers), Server.key())
   end
 
   @doc """
-  How the server whose key is `key` ranks to run a call that keeps `whose` data, or to hold their database's lease,
-  the lower the sooner: one whose machine doesn't sleep before one that does, a laptop that may be shut at any time
-  (`OneCore.Servers.sleeps?/1`); then whose data it is's own server, then a group's they're in, then the network's.
-  One the relay judges overloaded isn't ready (`OneCore.Servers.presence/1`), so it takes nothing new.
+  How the server whose key is `key` ranked to run a call that keeps `whose` data, or to hold their database's lease,
+  the lower the sooner: one whose machine doesn't sleep first, then whose data it is's own server, a group's and the
+  network's. Only a database app from before `OneCore.Placement` calls it, as a server starting on this build runs
+  it until it has taken its core apps' newer versions (`OneCore.Apps.Lifecycle.update_core_apps/0`); it goes once
+  every network's database app places its lease.
   """
   def rank(key, whose) do
     sleeps = if key == Server.key(), do: OneCore.Builds.sleeps?(), else: Servers.sleeps?(key)
     scope = Enum.find_index([Servers.own(whose), grouped(whose)], &(key in &1)) || 2
     {sleeps, scope}
+  end
+
+  @doc """
+  Which of the servers whose keys are `keys` are ready, as the relay says (`OneCore.Servers.ready?/1`): this one while
+  it's up (`OneCore.Server.up?/0`) and the relay doesn't say it isn't, which a network with no relay doesn't.
+  """
+  def ready(keys) do
+    me = Server.key()
+    Enum.filter(keys, &if(&1 == me, do: Server.up?() and Servers.ready?(me) != false, else: Servers.ready?(&1) == true))
   end
 
   @doc "Whether this server takes such a call (`takers/3`)."
