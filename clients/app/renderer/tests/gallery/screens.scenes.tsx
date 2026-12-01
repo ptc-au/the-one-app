@@ -1,6 +1,6 @@
 import { Button, Empty, History, Icon, Input, List, ListStyle, Menu, QrCode, Row, type Scenes, Screen, Section, SignIn, Split, styles, Text, View } from "ui"
 
-const look = styles({ code: { alignItems: "center", gap: 12, textAlign: "center" }, window: { height: 720 }, narrow: { height: 475 }, phone: { height: 844 }, pane: { width: 300, height: 475 }, toolbar: { flexDirection: "row", alignItems: "center", gap: 8, paddingInline: 16, paddingBlock: 12 }, total: { flexGrow: 1, textAlign: "end" } })
+const look = styles({ code: { alignItems: "center", gap: 12, textAlign: "center" }, window: { height: 720 }, narrow: { height: 475 }, phone: { height: 844 }, pane: { width: 300, height: 475 }, toolbar: { flexDirection: "row", alignItems: "center", gap: 8, paddingInline: 16, paddingBlock: 12 }, total: { flexGrow: 1, textAlign: "end" }, steps: { flexDirection: "row", justifyContent: "space-between", paddingInline: 16, paddingBlock: 12 }, step: { gap: 16 }, question: { fontSize: 28, fontWeight: 700 } })
 
 /// A network's logo, as its edge serves it: a picture of its own.
 const network = (letter: string, fill: string) =>
@@ -128,7 +128,46 @@ const toolbar = () => (
   </Screen>
 )
 
+/// A question a step at a time, its Skip for now and Next at the foot with no bar behind them
+/// (`toolbarBackground="hidden"`), as iOS 26's floating toolbar buttons are.
+const step = () => (
+  <Screen
+    heading="Prepare"
+    back
+    onBack={() => {}}
+    toolbarBackground="hidden"
+    toolbar={
+      <View style={look.steps}>
+        <Button variant="secondary" shape="capsule" onPress={() => {}}>
+          Skip for now
+        </Button>
+        <Button shape="capsule" onPress={() => {}}>
+          Next
+          <Icon name="caret-right" />
+        </Button>
+      </View>
+    }
+  >
+    <View style={look.step}>
+      <Text style={look.question}>What was it for?</Text>
+      <Input aria-label="What it was for" placeholder="Like: coffee with a student" />
+    </View>
+  </Screen>
+)
+
 export default {
+  // Buttons alone at a phone's foot, with no bar behind them; they give way to the keyboard.
+  "Screens/A toolbar with no background on a phone": {
+    alone: true,
+    layout: "fullscreen",
+    touch: true,
+    safeArea: [47, 0, 34, 0],
+    render: () => <View style={look.phone}>{step()}</View>,
+    checks: {
+      "It's in view": [{ expect: { shown: { role: "button", name: "Next" } } }, { expect: { shown: { role: "button", name: "Skip for now" } } }],
+      "Away while a field has the keyboard": [{ role: "textbox", name: "What it was for" }, { expect: { gone: { role: "button", name: "Next" } } }],
+    },
+  },
   // A toolbar at a phone's foot, clear of the home indicator; the last row scrolls clear of it.
   "Screens/A toolbar on a phone": {
     alone: true,

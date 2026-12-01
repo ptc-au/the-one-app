@@ -160,7 +160,8 @@ const look = styles({
   foot: { flexDirection: "row", alignItems: "center", gap: tokens.grid[2], paddingInline: tokens.length.gutter, paddingBlock: tokens.grid[3] },
   // A toolbar docked at its foot, as UIToolbar and Android's bottom app bar are: across its whole width, what's in it
   // scrolling under its glass, clear of the home indicator.
-  toolbar: { position: "absolute", bottom: 0, start: 0, end: 0, zIndex: 1, paddingStart: tokens.length.safeLeft, paddingEnd: tokens.length.safeRight, paddingBottom: tokens.length.safeBottom, backgroundColor: tokens.colour.glass, backdropFilter: tokens.material.glass, borderTopWidth: tokens.length.hairline, borderColor: tokens.colour.quinaryLabel },
+  toolbar: { position: "absolute", bottom: 0, start: 0, end: 0, zIndex: 1, paddingStart: tokens.length.safeLeft, paddingEnd: tokens.length.safeRight, paddingBottom: tokens.length.safeBottom },
+  toolbarGlass: { backgroundColor: tokens.colour.glass, backdropFilter: tokens.material.glass, borderTopWidth: tokens.length.hairline, borderColor: tokens.colour.quinaryLabel },
   footEnd: { marginStart: "auto" },
 })
 
@@ -321,9 +322,13 @@ function FloatingButton(props: { action: FloatingAction; pill?: boolean }) {
 /// its end, as a Mail or Finder pane's bottom bar is. With `toolbar={<View>…</View>}` it has a bar docked at its foot
 /// instead, as UIToolbar and Android's bottom app bar are: across its whole width on every device, what's in it
 /// scrolling under its glass and clearing it at its end; what's in the toolbar lays itself out, edge to edge. With
+/// `toolbarBackground="hidden"` the bar has no glass or hairline, only what's in it, as SwiftUI's
+/// `toolbarBackground(.hidden, for: .bottomBar)` has it: for buttons alone, like a step's Skip for now and Next, where a
+/// bar is for words beside them. Under a finger the toolbar gives way while a field has the keyboard, which covers
+/// it as it does UIToolbar. With
 /// `largeTitleDisplayMode="never"` a first screen's heading is small in its bar under a finger too, as UIKit's
 /// `largeTitleDisplayMode` `.never` has it.
-export function Screen(props: { heading?: JSX.Element; action?: JSX.Element; floatingActions?: { leading?: FloatingAction[]; trailing?: FloatingAction }; toolbar?: JSX.Element; tips?: Tip[]; back?: boolean; onBack?: () => void; largeTitle?: boolean; largeTitleDisplayMode?: "automatic" | "never"; readable?: boolean; children?: JSX.Element }) {
+export function Screen(props: { heading?: JSX.Element; action?: JSX.Element; floatingActions?: { leading?: FloatingAction[]; trailing?: FloatingAction }; toolbar?: JSX.Element; tips?: Tip[]; back?: boolean; onBack?: () => void; largeTitle?: boolean; largeTitleDisplayMode?: "automatic" | "never"; toolbarBackground?: "automatic" | "hidden"; readable?: boolean; children?: JSX.Element }) {
   const opened = useContext(Opened)
   const leave = useContext(Leave)
   const inDetail = useContext(InDetail)
@@ -482,8 +487,8 @@ export function Screen(props: { heading?: JSX.Element; action?: JSX.Element; flo
           </Show>
         </View>
       </ScrollView>
-      <Show when={props.toolbar}>
-        <View role="toolbar" style={look.toolbar} onLayout={(event) => setToolbarHeight(event.currentTarget.getBoundingClientRect().height)}>
+      <Show when={props.toolbar && !(!computer && typing())}>
+        <View role="toolbar" style={[look.toolbar, props.toolbarBackground !== "hidden" && look.toolbarGlass]} onLayout={(event) => setToolbarHeight(event.currentTarget.getBoundingClientRect().height)}>
           {props.toolbar}
         </View>
       </Show>
