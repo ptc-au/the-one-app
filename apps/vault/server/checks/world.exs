@@ -17,6 +17,10 @@ Code.with_diagnostics([log: false], fn ->
       do: Code.require_file(file, root)
 end)
 
+# Where the world has servers (`Servers.start/1`), a call is run as `OneCore.Call` promises: one passed on to another
+# server runs there whole, and one passed on already isn't passed on again, but answers that it would (a forwarding
+# loop). Each call is a function of the server it runs on and how it reached it, which `run/2` runs and `forward/2`
+# runs again elsewhere.
 defmodule OneCore.Call do
   defstruct [:actor, :subject, :caller, :own, :folder, :app, :app_artifact, :server, :forwarded, :installed]
   def app(_call, "database"), do: Database
@@ -26,10 +30,101 @@ defmodule OneCore.Call do
   def reach(_call, artifact, _as), do: %OneCore.Artifact{prefix: artifact <> "/"}
   def changed(_call), do: :ok
   def client(_call), do: nil
+
+  @doc "Runs a call, `fun` of the server it runs on and how it reached it, on `server`, as asked there: its answer."
+  def run(server, fun) do
+    Process.put(:calls, [fun | Process.get(:calls, [])])
+
+    try do
+      on(server, fn -> fun.(server, false) end)
+    catch
+      :throw, {__MODULE__, {:forwarded, result}} -> result
+    after
+      Process.put(:calls, tl(Process.get(:calls)))
+    end
+  end
+
+  # The Vault's own tools it calls as the network (`Vault.call/3`): a call of its own, run on this server first, whose
+  # answer reaches it as JSON.
+  def tool(call, "vault", tool, inputs) when tool in ~w(oauth_client oauth_token) do
+    as = %{call | caller: call.app_artifact, own: nil}
+    result = run(call.server, fn server, forwarded -> Vault.SignIns.network(%{as | server: server, forwarded: forwarded}, tool, inputs) end)
+    JSON.decode!(JSON.encode!(result))
+  end
+
+  def forward(%{forwarded: false} = call, servers) when is_list(servers) do
+    for server <- servers -- [call.server] do
+      result = again(server, :to)
+      if result != :forwarding_loop, do: throw({__MODULE__, {:forwarded, result}})
+    end
+
+    :no_response
+  end
+
+  def forward(_call, servers) when is_list(servers), do: throw({__MODULE__, :forwarding_loop})
+
+  def forward_to(%{forwarded: true}, _server), do: throw({__MODULE__, :forwarding_loop})
+
+  def forward_to(_call, server) do
+    result = again(server, true)
+    if result == :forwarding_loop, do: :forwarding_loop, else: throw({__MODULE__, {:forwarded, result}})
+  end
+
+  defp again(server, forwarded) do
+    Explore.step("passed on to #{server}")
+    on(server, fn -> hd(Process.get(:calls)).(server, forwarded) end)
+  catch
+    :throw, {__MODULE__, :forwarding_loop} -> :forwarding_loop
+    :throw, {__MODULE__, {:forwarded, result}} -> result
+  end
+
+  # The server running what's run now, which a request to the service is sent from.
+  defp on(server, fun) do
+    was = Process.put(:server, server)
+
+    try do
+      fun.()
+    after
+      Process.put(:server, was)
+    end
+  end
 end
 
+# Which servers open whose Vault, and which holds whose database's lease, as One Core ranks it (`OneCore.Apps.rank/2`):
+# a person's own server before the network's. With none, every server opens everything and runs every transaction.
+defmodule Servers do
+  def start(opens, leases), do: :ets.insert(Explore.Database, {:servers, opens, leases})
+
+  def opens(owner) do
+    case :ets.lookup(Explore.Database, :servers) do
+      [{:servers, opens, _leases}] -> for {server, owners} <- opens, owner in owners, do: server
+      [] -> nil
+    end
+  end
+
+  def lease(owner) do
+    case :ets.lookup(Explore.Database, :servers) do
+      [{:servers, _opens, leases}] -> leases[owner]
+      [] -> nil
+    end
+  end
+end
+
+# What's encrypted opens only on a server that holds its keys: any other has one that does run the call, as
+# `Encryption.encrypted/2` does.
 defmodule Encryption do
-  def encrypted(_call, artifact), do: artifact
+  def encrypted(call, artifact) do
+    servers = Servers.opens(OneCore.User.owner(artifact.prefix))
+
+    if servers == nil or call.server in servers do
+      artifact
+    else
+      :no_response = OneCore.Call.forward(call, servers)
+      raise "#{artifact.prefix} is encrypted, and no server that may open it is up."
+    end
+  end
+
+  def should(name), do: Servers.opens(OneCore.User.owner(name)) || []
 end
 
 defmodule Notifications do
@@ -44,12 +139,13 @@ end
 defmodule OneCore.User do
   def owner?(_owner), do: true
   def link(link), do: link
+  def owner("network" <> _), do: "network"
   def owner(name), do: name |> String.split("/") |> Enum.take(2) |> Enum.join("/")
 end
 
 defmodule OneCore.Apps do
   def running(_subject), do: %{}
-  def covering(_subject), do: []
+  def covering(subject), do: Servers.opens(subject) || []
 end
 
 defmodule OneCore.Apps.Calls do
@@ -64,6 +160,19 @@ end
 # The database as the explorer has it (`Explore.Database`), with each transaction as above, and timers as `Database.Timers`.
 defmodule Database do
   def transaction(call, schema, fun, options \\ [])
+
+  # One asked of a server that doesn't hold its lease is passed to the one that does, once, as a call passed here
+  # already is (`Database.transaction/3`): the one holding it runs it, and where it can't, nor can this one.
+  def transaction(%OneCore.Call{own: own, server: server} = call, schema, fun, options) when own != nil and server != nil do
+    holder = Servers.lease(OneCore.User.owner(own.prefix))
+
+    if holder in [nil, server] do
+      transaction(nil, schema, fun, options)
+    else
+      :forwarding_loop = OneCore.Call.forward_to(call, holder)
+      if call.forwarded, do: throw({OneCore.Call, :forwarding_loop}), else: raise("Vault isn't answering right now.")
+    end
+  end
 
   def transaction(_call, schema, fun, _options) do
     Explore.step("transaction begins", {:read, {Explore.Database}})
@@ -111,9 +220,10 @@ end
 # ask, which the internet may lose.
 defmodule Req do
   def post(_url, options) do
-    form = Map.new(options[:form])
-    grant = form[:grant_type]
+    form = Map.new(options[:form], fn {key, value} -> {to_string(key), value} end)
+    grant = form["grant_type"]
     who = Process.get(:explore) |> elem(1)
+    :ets.insert(Explore.Database, {{:sent_from, Process.get(:server)}})
 
     case Explore.ask("the service's token address, #{grant}", {:write, {:service}}, fn -> Service.token(form, who) end) do
       {:ok, answer} ->
@@ -125,7 +235,7 @@ defmodule Req do
 
       # What was sent, as its answer never came: whether the service had it, only it knows.
       :timeout ->
-        :ets.insert(Explore.Database, {{:unanswered, form[:refresh_token] || form[:code], who}})
+        :ets.insert(Explore.Database, {{:unanswered, form["refresh_token"] || form["code"], who}})
         {:error, :timeout}
     end
   end
@@ -147,7 +257,7 @@ defmodule Service do
     end
   end
 
-  def token(%{grant_type: "refresh_token", refresh_token: sent}, who) do
+  def token(%{"grant_type" => "refresh_token", "refresh_token" => sent}, who) do
     :ets.insert(Explore.Database, {{:sent, sent, who}})
 
     cond do
@@ -164,7 +274,7 @@ defmodule Service do
     end
   end
 
-  def token(%{grant_type: "authorization_code", code: code}, who) do
+  def token(%{"grant_type" => "authorization_code", "code" => code}, who) do
     codes = :ets.lookup_element(Explore.Database, :codes, 2)
     :ets.insert(Explore.Database, {{:redeemed, code, who}})
 
@@ -185,6 +295,9 @@ defmodule Service do
   @doc "How often `token` was sent to the token address, by each request."
   def sent(token), do: for([who] <- :ets.match(Explore.Database, {{:sent, token, :"$1"}}), do: who)
 
+  @doc "The servers a token request was sent from, with its client's secret."
+  def sent_from, do: for([server] <- :ets.match(Explore.Database, {{:sent_from, :"$1"}}), do: server)
+
   @doc "Who sent the code `code` to be redeemed."
   def redeemed(code), do: for([who] <- :ets.match(Explore.Database, {{:redeemed, code, :"$1"}}), do: who)
 
@@ -204,7 +317,7 @@ Application.put_env(:one_core, :address, "https://net.example")
 
 defmodule World do
   @items "users/alice/made/vault/items/"
-  def call(opts \\ []), do: struct(OneCore.Call, [actor: "users/alice", subject: "users/alice", app: "vault"] ++ opts)
+  def call(opts \\ []), do: struct(OneCore.Call, [actor: "users/alice", subject: "users/alice", app: "vault", app_artifact: "network/apps/vault"] ++ opts)
   def db(call), do: Vault.Store.own(call)
   def rows(sql, values \\ []), do: Explore.Database.query(nil, sql, values)
 
@@ -226,9 +339,9 @@ defmodule World do
     :ok = OneCore.Artifact.write(Vault.Store.root(db), "#{id}/item", JSON.encode!(Map.merge(record, %{"id" => id, "name" => name, "changed" => 0})))
   end
 
-  @doc "A sign-in's item, signed in with a refresh token that's the service's, and its client."
-  def signed_in(call) do
-    client(call)
+  @doc "A sign-in's item, signed in with a refresh token that's the service's, and its client, kept by `client_in`."
+  def signed_in(call, client_in \\ nil) do
+    client(client_in || call)
 
     create(call, "i1", "Google a", %{
       "kind" => "account",
