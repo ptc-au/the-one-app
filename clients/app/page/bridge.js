@@ -320,8 +320,9 @@ addEventListener("message", async ({ source, data }) => {
   try {
     post(view, { id, result: await respond(view, method, params) })
   } catch (error) {
-    const { code, message } = /** @type {{ code?: number, message?: string }} */ (error)
-    post(view, { id, error: { code: code ?? -32000, message: message ?? String(error) } })
+    // A JSON-RPC error as its server or client said it, with what kind of error it is (`data`, `google.rpc.Status`).
+    const { code, message, data } = /** @type {{ code?: number, message?: string, data?: unknown }} */ (error)
+    post(view, { id, error: { code: code ?? -32000, message: message ?? String(error), ...(data === undefined ? {} : { data }) } })
   } finally {
     asking.delete(id)
   }

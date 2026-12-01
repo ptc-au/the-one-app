@@ -161,7 +161,9 @@ async function mcp(method, params = {}) {
   } catch {
     answered(false)
     ended(OFFLINE)
-    throw new Error(UNANSWERED)
+    // Asked again by what asked it, as a page's `call` does: `UNAVAILABLE`, as `google.rpc.Status` says it (core/ui/src/status.ts).
+    const status = { code: 14, message: UNANSWERED, details: [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "NETWORK_UNREACHABLE", domain: "client", metadata: {} }] }
+    throw Object.assign(new Error(UNANSWERED), { code: -32000, data: status })
   }
   if (response.status === 401) {
     forget()
@@ -179,7 +181,7 @@ async function mcp(method, params = {}) {
     if (typeof number === "number" && !(seen[key] >= number)) seen[key] = number
   }
   ended(error?.message ?? (result?.isError ? (result.content?.[0]?.text ?? "The tool failed") : undefined))
-  if (error) throw Object.assign(new Error(error.message), { code: error.code })
+  if (error) throw Object.assign(new Error(error.message), { code: error.code, data: error.data })
   if (method === "tools/call") await keepFiles(result)
   return result
 }
