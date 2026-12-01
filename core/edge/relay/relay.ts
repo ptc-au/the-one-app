@@ -170,9 +170,8 @@ export async function forward(env: Env, servers: string[], message: string, hold
   for (let round = 0; ; round++) {
     if (round) here = await timed(parent, "relay presence", presence(env, talking));
     const ready = talking.filter((server) => here[server]?.server_ready !== false);
-    // The server that last ran its app is pinged first, alone, then those that aren't overloaded, then the rest, each
-    // group only where none pinged before it answered within `HEAD`.
-    const groups = round ? [ready] : order(ready, ran, (server) => here[server]?.server_overloaded === true);
+    // The server that last ran its app is pinged first, alone, then the rest, only where it didn't answer within `HEAD`.
+    const groups = round ? [ready] : order(ready, ran);
     const pinged: string[] = [];
     const tries: ReturnType<typeof ping>[] = [];
     let reached: Awaited<ReturnType<typeof ping>> | null = null;
@@ -194,7 +193,7 @@ export async function forward(env: Env, servers: string[], message: string, hold
       reached.close();
       step(parent, "relay ask", asked, { "one.server": server.slice(0, 8), "one.bytes": answer?.length ?? 0, ...(ran && { "one.first": groups[0].includes(server) }) });
       said({ "one.servers": ready.length, "one.server": server.slice(0, 8) }, answer === null ? `${server.slice(0, 8)} left before it answered` : undefined);
-      const keep = route === undefined ? undefined : learned(ran, late, server, ranOn(answer), (server) => here[server]?.server_overloaded === true);
+      const keep = route === undefined ? undefined : learned(ran, late, server, ranOn(answer));
       if (keep) await relay(env, (relay) => relay.ran(route!, keep)).catch(() => {});
       return answer === null ? { server, why: NONE } : { server, answer };
     }
@@ -208,7 +207,7 @@ export async function forward(env: Env, servers: string[], message: string, hold
       await timed(parent, "relay hold", relay(env, (relay) => relay.next(Math.max(left - REACH, 0))));
       continue;
     }
-    const keep = route === undefined ? undefined : learned(ran, late, undefined, undefined, (server) => here[server]?.server_overloaded === true);
+    const keep = route === undefined ? undefined : learned(ran, late, undefined, undefined);
     if (keep) await relay(env, (relay) => relay.ran(route!, keep)).catch(() => {});
     // With none reached, every try has failed, and each says why.
     const why = (tried: Promise<unknown>, at: number) => tried.then(() => "", (error: Error) => `${pinged[at].slice(0, 8)} ${error.message}`);
@@ -284,8 +283,9 @@ export class RelayEntrypoint extends WorkerEntrypoint<Env> {
 /**
  * A server or a device of the network's asks who's here, of the keys it names: `?keys=<key>,<key>`, and is told
  * `{"presence": {<key>: <Presence>}, "protocol": <the edge's>}` and the edge's build as `one-version`. A server says
- * what it is with a POST of `{"server_membership": <it>, "server_daemon_status": <it>, "server_overloaded": <whether
- * it is>, "version": <its build>, "protocol": <its>}`, as that changes.
+ * what it is with a POST of `{"server_membership": <it>, "server_daemon_status": <it>, "version": <its build>,
+ * "protocol": <its>}`, as that changes. Whether it's overloaded isn't its to say: the relay judges it
+ * (`relay/detector.ts`).
  */
 async function handleSeen(env: Env, request: Request, url: URL) {
   const admitted = await admit(env, request, request.method === "POST" ? await request.text() : "");
@@ -293,11 +293,11 @@ async function handleSeen(env: Env, request: Request, url: URL) {
   const { key } = admitted;
   if (request.method === "POST") {
     if (admitted.admitted.until !== undefined) return refuse(403, "Only a server says what it is");
-    const said = admitted.said as { server_membership?: ServerMembership; server_daemon_status?: ServerDaemonStatus; server_overloaded?: unknown; version?: unknown; protocol?: unknown } & Reported;
+    const said = admitted.said as { server_membership?: ServerMembership; server_daemon_status?: ServerDaemonStatus; version?: unknown; protocol?: unknown } & Reported;
     const version = typeof said.version === "string" ? said.version : undefined;
     const protocol = spoken(said.protocol);
     const status = MEMBERSHIPS.includes(said.server_membership!) && SAID.includes(said.server_daemon_status!)
-      ? { server_membership: said.server_membership!, server_daemon_status: said.server_daemon_status!, server_overloaded: said.server_overloaded === true, at: Date.now() }
+      ? { server_membership: said.server_membership!, server_daemon_status: said.server_daemon_status!, at: Date.now() }
       : undefined;
     const update: Reported = {
       version,

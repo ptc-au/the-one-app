@@ -27,20 +27,18 @@ export function spoken(said: unknown): Protocol | undefined {
 }
 export type ServerMembership = "inactive" | "joining" | "active" | "leaving";
 export type ServerDaemonStatus = "starting" | "running" | "stopping" | "stopped";
-export type ServerReadyReason = "joining" | "starting" | "draining" | "stopped";
+export type ServerReadyReason = "joining" | "starting" | "draining" | "stopped" | "overloaded";
 /** What a server last said it is (`/relay/seen`), and when. */
 export interface ServerStatus {
   server_membership: ServerMembership;
   server_daemon_status: ServerDaemonStatus;
-  /** Whether its machine is too busy to be given new work (`OneCore.Load`): a hint, never relied on. */
-  server_overloaded?: boolean;
   at: number;
 }
 
 /**
  * Whether a server or a device is here: `connected` now, or when it was `last_seen` (ms since 1970). A server's
  * `server_membership` and `server_daemon_status` too, the daemon stopped once it's gone, and from those whether it's
- * `server_ready`, active and running, or the reason it isn't.
+ * `server_ready`, active, running and keeping up with its heartbeats (`detector.ts`), or the reason it isn't.
  */
 export interface Presence {
   connected: boolean;
@@ -49,8 +47,6 @@ export interface Presence {
   server_daemon_status?: ServerDaemonStatus;
   server_ready?: boolean;
   server_ready_reason?: ServerReadyReason;
-  /** Whether a server said its machine is too busy to be given new work, as it last said (`ServerStatus`). */
-  server_overloaded?: boolean;
   /** Whether it answered a ping within `REACH`, where `/relay/seen` was asked to ping it. */
   answered?: boolean;
 }

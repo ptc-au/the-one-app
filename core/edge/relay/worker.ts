@@ -39,6 +39,7 @@ import type { NetworkUpdater } from "../updater/updater.ts";
 import type { Network } from "../presigner/presigner.ts";
 import { relay, spoken, talk, type Presence, type Protocol, type ServerReadyReason, type ServerStatus } from "./common.ts";
 import type { Kept } from "./route.ts";
+import { answered as heard, asks, overloaded, SLO, type Heartbeat } from "./detector.ts";
 
 /** Its bindings to the edge's Worker, typed (`worker-configuration.d.ts` has them untyped). */
 declare global {
@@ -118,9 +119,15 @@ interface Attachment {
   device?: string;
   server?: boolean;
   outside?: string;
-  /** When a server's calls' connection opened, and when it last answered the relay's heartbeat (`HEARTBEAT`). */
+  /**
+   * When a server's calls' connection opened, its heartbeats (`HEARTBEAT`, `detector.ts`), and whether the servers were
+   * last told it's `overloaded`.
+   */
   since?: number;
+  asked?: number;
   answered?: number;
+  took?: number;
+  overloaded?: boolean;
   call?: string;
   to?: string;
   /** The servers a browser listens to, by their keys. */
@@ -466,18 +473,50 @@ export class Relay extends DurableObject<RelayEnv> {
       if (!connected && last_seen === undefined && !status) return null;
       const here: Presence = { connected, ...(!connected && last_seen !== undefined && { last_seen }) };
       if (!status) return here;
-      const { server_membership, server_daemon_status: daemon, server_overloaded, at } = status;
+      const { server_membership, server_daemon_status: daemon, at } = status;
       const lasts = daemon === "starting" ? STARTING : daemon === "stopping" ? STOPPING : 0;
       const server_daemon_status = connected || Date.now() - at < lasts ? daemon : "stopped";
-      const server_ready = server_membership === "active" && server_daemon_status === "running";
+      const running = server_membership === "active" && server_daemon_status === "running";
+      const server_ready = running && !this.overloaded(key);
       const server_ready_reason: ServerReadyReason | undefined = server_ready ? undefined
+        : running ? "overloaded"
         : server_daemon_status === "stopped" ? "stopped"
         : server_membership === "joining" ? "joining"
         : server_membership === "leaving" || server_daemon_status === "stopping" ? "draining"
         : "starting";
-      return { ...here, server_membership, server_daemon_status, server_ready, ...(server_ready_reason && { server_ready_reason }), ...(server_overloaded && { server_overloaded }) };
+      return { ...here, server_membership, server_daemon_status, server_ready, ...(server_ready_reason && { server_ready_reason }) };
     };
     return Object.fromEntries(keys.map((key) => [key, presence(key)]));
+  }
+
+  /** Whether the server whose key is `key` is overloaded, by the heartbeats of its open calls' connection (`detector.ts`). */
+  overloaded(key: string) {
+    const heartbeat: Heartbeat | null = open(this.ctx.getWebSockets(`outside ${key}`))?.deserializeAttachment();
+    return !!heartbeat && overloaded(heartbeat, Date.now());
+  }
+
+  /**
+   * Judges the server whose calls' connection is `ws` by its heartbeats (`detector.ts`), and where that changed, tells
+   * every server, as being overloaded makes it not ready, and says so in Telemetry, whose alert tells the network's
+   * owner of a server that keeps missing it.
+   */
+  judge(ws: WebSocket) {
+    const attachment: Attachment = ws.deserializeAttachment() ?? {};
+    const now = overloaded(attachment, Date.now());
+    if (now === !!attachment.overloaded || !attachment.outside) return;
+    ws.serializeAttachment({ ...attachment, overloaded: now });
+    const took = attachment.answered !== undefined && attachment.asked !== undefined && attachment.answered >= attachment.asked ? attachment.took : Date.now() - attachment.asked!;
+    const server = attachment.outside.slice(0, 8);
+    console.log(JSON.stringify({
+      telemetry: {
+        name: "relay server overloaded",
+        start: Date.now(),
+        end: Date.now(),
+        attributes: { "one.server": attachment.outside, "one.overloaded": now, "one.took": took ?? 0 },
+        ...(now && { error: `${server} is overloaded: it took ${Math.round((took ?? 0) / 1000)} s to answer the relay's heartbeat, past its ${SLO / 1000} s, so it's sent no new work until it answers within that` }),
+      },
+    }));
+    this.seen(false);
   }
 
   /**
@@ -523,7 +562,8 @@ export class Relay extends DurableObject<RelayEnv> {
       // One opened by code before heartbeats is asked as if it had just opened.
       if (attachment.since === undefined) ws.serializeAttachment({ ...attachment, since });
       if (Date.now() - (answered ?? since) < SILENT) {
-        ws.send(HEARTBEAT);
+        if (asks(attachment)) (ws.send(HEARTBEAT), ws.serializeAttachment({ ...attachment, since, asked: Date.now() }));
+        else this.judge(ws);
         open = true;
         continue;
       }
@@ -543,7 +583,7 @@ export class Relay extends DurableObject<RelayEnv> {
     // what it is in turn (`OneCore.Release.instructed/2`).
     // And it's asked whether it answers at once, as it's here only once it has.
     const told = this.updated({ status: true }).then(async (status) => {
-      if (ours.readyState === WebSocket.OPEN) ours.send(HEARTBEAT);
+      if (ours.readyState === WebSocket.OPEN) (ours.send(HEARTBEAT), ours.serializeAttachment({ ...ours.deserializeAttachment(), asked: Date.now() }));
       if (!(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(Date.now() + SILENT / 3);
       const said = { jsonrpc: "2.0", method: "notifications/one/update", params: status };
       if (status && ours.readyState === WebSocket.OPEN) ours.send(JSON.stringify({ message: JSON.stringify(said) }));
@@ -591,7 +631,8 @@ export class Relay extends DurableObject<RelayEnv> {
     if (attachment.outside) {
       const { call, answer, notify } = JSON.parse(message as string);
       if (call === "heartbeat") {
-        ws.serializeAttachment({ ...attachment, answered: Date.now() });
+        ws.serializeAttachment({ ...attachment, ...heard(attachment, Date.now()) });
+        this.judge(ws);
         // A server that connected again, whose first answer this is, may be what a call waits for.
         if (attachment.answered === undefined) this.wake();
         return this.moved(attachment.outside, true);
