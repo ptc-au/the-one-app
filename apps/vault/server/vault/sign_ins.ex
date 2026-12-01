@@ -266,9 +266,9 @@ defmodule Vault.SignIns do
   # The client a sign-in uses: its person's own item of that name, or else the network's, which its owners keep once
   # for everyone in it, as a workplace registers one OAuth client for all its staff. Its secret goes only into this
   # sign-in's requests to the service, and is never shown. The network's is used only where the network's Vault
-  # opens, by a call of the Vault's own that needs nothing of its person's Vault (`network/3`): a person's calls run on
-  # their own server, where their Vault's database is (`OneCore.Apps.rank/2`), which needn't open the network's, and a
-  # network's server that does passed a call needing both back to it.
+  # opens, by a call of the Vault's own that needs nothing of its person's Vault (`network/3`): a person's calls run
+  # where their Vault's database is (`OneCore.Placement`), as their own server, which needn't open the network's, and
+  # a network's server that does passed a call needing both back to it.
   defp client(call, db, service, app) do
     case Items.find(call, db, service.client) do
       nil -> Call.tool(call, "vault", "oauth_client", %{"service" => given(service), "app" => app})

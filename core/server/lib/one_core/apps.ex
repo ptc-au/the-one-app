@@ -416,19 +416,6 @@ defmodule OneCore.Apps do
   end
 
   @doc """
-  How the server whose key is `key` ranked to run a call that keeps `whose` data, or to hold their database's lease,
-  the lower the sooner: one whose machine doesn't sleep first, then whose data it is's own server, a group's and the
-  network's. Only a database app from before `OneCore.Placement` calls it, as a server starting on this build runs
-  it until it has taken its core apps' newer versions (`OneCore.Apps.Lifecycle.update_core_apps/0`); it goes once
-  every network's database app places its lease.
-  """
-  def rank(key, whose) do
-    sleeps = if key == Server.key(), do: OneCore.Builds.sleeps?(), else: Servers.sleeps?(key)
-    scope = Enum.find_index([Servers.own(whose), grouped(whose)], &(key in &1)) || 2
-    {sleeps, scope}
-  end
-
-  @doc """
   Which of the servers whose keys are `keys` are ready, as the relay says (`OneCore.Servers.ready?/1`): this one while
   it's up (`OneCore.Server.up?/0`) and the relay doesn't say it isn't, which a network with no relay doesn't.
   """

@@ -1,7 +1,7 @@
 # A sign-in renewed with the network's OAuth client, as PTC's Google accounts are: `elixir apps/vault/server/checks/network_client.exs`.
 #
-# Alice's Vault opens on her own server `a` and on the network's `n`, and its database's lease is on `a`, as One Core
-# ranks a person's own server first (`OneCore.Apps.rank/2`). The network's Vault, which keeps the client, opens on `n`
+# Alice's Vault opens on her own server `a` and on the network's `n`, and its database's lease is on `a`, where it
+# stays while `a` is ready (`OneCore.Placement`). The network's Vault, which keeps the client, opens on `n`
 # alone. A call on `a` finds Alice's access token ended and renews it (`Vault.SignIns.renewed/4`, the real one, over
 # `world.exs`). It renews, by one request to the service, sent from a server that opens the network's Vault: the
 # client's secret goes nowhere else. On 30 Nov, from 08:47 UTC, PTC's renewals all failed, saying no server that

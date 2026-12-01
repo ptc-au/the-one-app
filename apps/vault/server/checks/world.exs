@@ -107,8 +107,8 @@ defmodule OneCore.Call do
   end
 end
 
-# Which servers open whose Vault, and which holds whose database's lease, as One Core ranks it (`OneCore.Apps.rank/2`):
-# a person's own server before the network's. With none, every server opens everything and runs every transaction.
+# Which servers open whose Vault, and which holds whose database's lease (`OneCore.Placement`). With none, every
+# server opens everything and runs every transaction.
 defmodule Servers do
   def start(opens, leases), do: :ets.insert(Explore.Database, {:servers, opens, leases})
 
