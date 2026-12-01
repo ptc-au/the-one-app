@@ -1,5 +1,5 @@
 import { action, createOptimistic, createProjection, createSignal, refresh, until } from "solid-js"
-import { Badge, Button, Checkbox, createListbox, Icon, List, Menu, Metadata, ReorderList, Row, type Scenes, Search, Section, styles, Text, tokens, View } from "ui"
+import { Badge, Button, Checkbox, createListbox, Icon, List, ListStyle, Menu, Metadata, ReorderList, Row, type Scenes, Search, Section, styles, Text, tokens, View } from "ui"
 
 const look = styles({
   column: { gap: tokens.grid[2] },
@@ -159,6 +159,9 @@ export default {
   "Lists/A row's menu at rest on a computer": { touch: false, size: [560, 300], render: () => <Removable /> },
   // An iPhone's row shows Remove toward its start, as Mail's; Android's goes either way, as Gmail's.
   "Lists/A row swiped on an iPhone": { render: () => <Removable />, motions: { "Swiped toward its start": held(-140), "Swiped all the way": { from: { text: "Pearl Energy" }, gesture: { swipe: [-330, 0], speed: 900 } } } },
+  // Rows on the page, with no card and no lines between them, under a finger as on a computer; a swipe still removes one.
+  "Lists/Inset rows on an iPhone": { render: () => <ListStyle value="inset"><Removable /></ListStyle>, motions: { "Swiped toward its start": held(-140) } },
+  "Lists/Inset rows on a computer": { touch: false, size: [560, 300], render: () => <ListStyle value="inset"><Removable /></ListStyle> },
   "Lists/A row swiped on Android": { os: "Android", render: () => <Removable />, motions: { "Swiped toward its end": held(140), "Swiped toward its start": held(-140), "Swiped off": { from: { text: "Pearl Energy" }, gesture: { swipe: [260, 0], speed: 900 } } } },
 
   "Lists/Reordered by hand on a computer": {

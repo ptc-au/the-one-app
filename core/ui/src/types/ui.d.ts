@@ -367,8 +367,8 @@ export declare function projected(velocity: number, rate?: number): number
 export declare function List(props: { listbox?: Listbox; label?: string; children?: Element }): Element
 export declare function List<T>(props: { listbox?: Listbox; label?: string; each: readonly T[]; keyed?: (item: T) => unknown; children: (item: () => T, index: () => number) => Element }): Element
 export declare function ReorderList<T>(props: { label: string; each: readonly T[]; keyed: (item: T) => string; heading: (item: T) => string; fixed?: (item: T) => boolean; onReorder: (items: T[]) => void }): Element
-/** How the lists in it are drawn (`ListStyle`): plain, inset grouped cards, or a window's sidebar. */
-export declare function ListStyle(props: { value: "plain" | "insetGrouped" | "sidebar"; children: Element }): Element
+/** How the lists in it are drawn (`ListStyle`): plain, rows on the page (inset), inset grouped cards, or a window's sidebar. */
+export declare function ListStyle(props: { value: "plain" | "inset" | "insetGrouped" | "sidebar"; children: Element }): Element
 export declare function Row(props: {
   heading?: Element
   text?: Element

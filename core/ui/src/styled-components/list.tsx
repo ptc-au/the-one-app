@@ -227,11 +227,13 @@ function createSlots<X>(values: () => readonly X[], key: (value: X) => unknown) 
 }
 
 /// `<ListStyle value="insetGrouped">…</ListStyle>`: how the lists in it are drawn, as SwiftUI's `listStyle` is. `plain`,
-/// the usual, is Raycast's rows on a computer and a card of rows under a finger. `insetGrouped` is cards of rows on
+/// the usual, is Raycast's rows on a computer and a card of rows under a finger. `inset` is rows on the page on every
+/// device, with no card and no lines between them, each its heading over its grey line under a finger, as SwiftUI's
+/// `.inset` list with its separators hidden. `insetGrouped` is cards of rows on
 /// every device, each row its heading over its grey line, and one that opens with a chevron, as Raycast's Settings and
 /// iOS's Settings draw them. `sidebar` is a window's sidebar: rows on the window with their icons, the one open beside
 /// it filled, as macOS's and Raycast's Settings' sidebars; under a finger, as `insetGrouped`.
-export const ListStyle = createContext<"plain" | "insetGrouped" | "sidebar">("plain")
+export const ListStyle = createContext<"plain" | "inset" | "insetGrouped" | "sidebar">("plain")
 
 /** Whether a row is an option of a listbox, which its list's slot is for it. */
 const InListbox = createContext(false)
@@ -265,7 +267,7 @@ export function ListKeys(props: { children?: JSX.Element }) {
 export function List<T>(props: { listbox?: Listbox; label?: string; each?: readonly T[]; keyed?: (item: T) => unknown; children?: JSX.Element | ((item: () => T, index: () => number) => JSX.Element) }) {
   const style = useContext(ListStyle)
   // On a computer a plain list and a sidebar are rows on the window; grouped cards are cards there too.
-  const flat = () => !touch() && style !== "insetGrouped"
+  const flat = () => (!touch() && style !== "insetGrouped") || style === "inset"
   const grouped = () => !touch() && style === "insetGrouped"
   const each = props.each !== undefined
   // A listbox's keyboard is its own (the field it's for); every other list's is its rows', with the lists beside it.
@@ -401,7 +403,9 @@ export function Row(props: RowProps): JSX.Element {
   // A plain list's rows on a computer are Raycast's, and where there's room, the grey words beside the heading, as
   // Raycast's subtitle is; elsewhere they're under it, wrapping to a second line before they're cut, as iOS's
   // subtitle cells are, so what they say (a state, who, why) isn't what's cut.
-  const flat = () => !touch() && style === "plain"
+  // An `inset` list's rows are a plain one's, but on the page under a finger too.
+  const plain = style === "plain" || style === "inset"
+  const flat = () => !touch() && plain
   const stacked = () => !!props.badge || !!props.meta
   const beside = () => flat() && room() >= ROOMY && !stacked()
   const grouped = () => !touch() && style === "insetGrouped"
@@ -410,9 +414,9 @@ export function Row(props: RowProps): JSX.Element {
   const full = () => !!props.action && touch() && room() < ROOMY
   // A row that opens something says so with a chevron, as iOS's Settings does, but not in a computer's sidebar, whose
   // rows open beside it, or a plain list's.
-  const opens = () => props.chevron !== false && !!props.onPress && style !== "plain" && (touch() || style === "insetGrouped") && !props.destructive
+  const opens = () => props.chevron !== false && !!props.onPress && !plain && (touch() || style === "insetGrouped") && !props.destructive
   const title = () => (
-    <Text style={[look.heading, flat() && !stacked() && look.flatHeading, !beside() && look.underHeading, style !== "plain" && look.groupedHeading, grouped() && look.groupedSize, sidebar() && look.sidebarSize, props.destructive && look.destructive]}>{heading()}</Text>
+    <Text style={[look.heading, flat() && !stacked() && look.flatHeading, !beside() && look.underHeading, !plain && look.groupedHeading, grouped() && look.groupedSize, sidebar() && look.sidebarSize, props.destructive && look.destructive]}>{heading()}</Text>
   )
   const inside = () => (
     <>
@@ -426,7 +430,7 @@ export function Row(props: RowProps): JSX.Element {
             </View>
           )}
         </Show>
-        <Show when={props.text}>{(text) => <Text style={[look.text, beside() && look.flatText, style !== "plain" && !touch() && look.groupedText]}>{text()}</Text>}</Show>
+        <Show when={props.text}>{(text) => <Text style={[look.text, beside() && look.flatText, !plain && !touch() && look.groupedText]}>{text()}</Text>}</Show>
         <Show when={props.meta}>{(meta) => <Text style={look.meta}>{meta()}</Text>}</Show>
       </View>
       <Show when={props.end || (props.hover && !touch())}>
@@ -466,7 +470,7 @@ export function Row(props: RowProps): JSX.Element {
         onContextMenu={(event) => menu()?.open(at(event))}
         onPointerEnter={() => setHovered(true)}
         onPointerLeave={() => setHovered(false)}
-        style={[look.row, !touch() && !grouped() && look.flatRow, grouped() && look.groupedRow, !!props.action && look.wraps, props.current && !grouped() && look.current, !!menu() && look.held]}
+        style={[look.row, ((!touch() && !grouped()) || style === "inset") && look.flatRow, grouped() && look.groupedRow, !!props.action && look.wraps, props.current && !grouped() && look.current, !!menu() && look.held]}
       >
         <Show when={grouped()}>
           <View style={look.rule} />
