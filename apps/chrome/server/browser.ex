@@ -418,7 +418,8 @@ defmodule Chrome.Browser do
         with chrome when is_binary(chrome) <- ensure_chrome(service),
              %{} = node <- ensure_node(service),
              :ok <- ensure_fonts(service),
-             do: Map.merge(node, %{chrome: chrome, version: version(chrome)})
+             {:ok, version} <- version(chrome),
+             do: Map.merge(node, %{chrome: chrome, version: version})
       end)
 
     %{state | ready: task}
@@ -846,8 +847,15 @@ defmodule Chrome.Browser do
 
   # What Chrome says its version is, once for each time it's fetched. Windows' Chrome prints its crash handler's complaint (with
   # the time) beside it.
+  # Chrome that can't run here says why as it's asked its version: a Linux machine missing the libraries it loads
+  # (libnss3 and the rest Google's .deb depends on) says which.
   defp version(chrome) do
-    List.first(Regex.run(~r/Google Chrome [\d.]+/, Command.run([chrome, "--version"], 30).stdout) || ["Google Chrome"])
+    said = Command.run([chrome, "--version"], 30)
+
+    case Regex.run(~r/Google Chrome [\d.]+/, said.stdout <> said.stderr) do
+      [version] -> {:ok, version}
+      nil -> {:error, "Chrome doesn't run on this machine: #{String.trim(said.stdout <> said.stderr)}"}
+    end
   end
 
   # The normal user agent of Chrome's version on this kind of machine (Chrome reduces it to the major version, and a Mac's
