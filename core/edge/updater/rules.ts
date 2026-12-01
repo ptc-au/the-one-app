@@ -391,7 +391,11 @@ function step(state: State, heard: Heard) {
   const { presence, reported, actsFor, now } = heard;
   // The server that may restart was seen to go, as it says it's verifying, or leaves: its time to be back runs. Once
   // it's back, on any build, another may go.
-  const slot = state.restarting;
+  let slot = state.restarting;
+  // One told to go that hasn't gone, saying it's preparing a build, as a newer one took its place, never goes on what it
+  // was told: its program takes only a pair it has checked (`go` in `record.rs`), and once it's checked the newer one
+  // it goes only as it's told again (`OneCore.Release`'s `waiting/0`). So another may go, rather than wait out its time.
+  if (slot && !slot.went && reported[slot.key]?.server_update_status === "downloading") slot = state.restarting = null;
   if (slot) {
     const here = presence[slot.key];
     if (reported[slot.key]?.server_update_status === "verifying" || !here?.connected || !here.server_ready) {
@@ -480,7 +484,8 @@ function step(state: State, heard: Heard) {
 
 /**
  * One told to go in a quiet moment that's no longer told so, as a newer build took its place or it went back, may
- * still go on what it was told: it's waited for, but only for as long as one restarting is.
+ * still go on what it was told: it's waited for, but only for as long as one restarting is, or until it says it's
+ * preparing the newer build (`step`).
  */
 function bound(state: State, now: number) {
   const slot = state.restarting;

@@ -276,8 +276,10 @@ function machine(setup: Setup): Machine<World> {
         out.push([`${key} hangs`, { ...world, hangs: world.hangs - 1, servers: { ...world.servers, [key]: { ...server, hung: world.now, answering: false } } }]);
       const status = server.record.server_update_status;
       if (server.up === "running") {
-        // Told to prepare a pair it isn't on, it says prepare once (`decide/5`), and its program begins.
-        if (server.told === "prepare" && status === "up_to_date" && server.target && server.target !== server.build && server.asked !== server.target)
+        // Told to prepare a pair it isn't on, or hasn't checked, as a newer build took the place of one it checked, it
+        // says prepare once (`decide/5`), and its program begins.
+        const checkedOlder = status === "checked" && server.record.next?.build !== server.target;
+        if (server.told === "prepare" && (status === "up_to_date" || checkedOlder) && server.target && server.target !== server.build && server.asked !== server.target)
           add(`${key} begins preparing ${server.target}`, (lost) => {
             const { record, status } = serve(server.record, world.now, { step: "prepare" });
             return says(world, key, { ...server, record, asked: server.target, doing: "latest" }, status, lost);

@@ -15,6 +15,7 @@
 //
 //   bun tooling/explore/states.ts core/edge/checks/update.ts [more checks…]
 //
+// `EXPLORE_FILTER=<words>` runs only the machines whose names have them, as `cargo test <filter>` does.
 // Each checks file exports `machines`. It exits 1 if any invariant was violated, printing the shortest counterexample
 // it found, or if a pure module of the area the checks are in does I/O (`impure` in `explore.ts`).
 import { join, relative, dirname, resolve } from "node:path";
@@ -183,6 +184,7 @@ if (!isMainThread) {
   for (const file of process.argv.slice(2).map((file) => resolve(file))) {
     const { machines } = (await import(Bun.pathToFileURL(file).href)) as { machines: Machine<unknown>[] };
     for (const [index, machine] of machines.entries()) {
+      if (process.env.EXPLORE_FILTER && !machine.name.includes(process.env.EXPLORE_FILTER)) continue;
       const started = performance.now();
       const { states, short, violated } = await search(file, index);
       const took = Math.round((performance.now() - started) / 1000);
