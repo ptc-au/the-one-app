@@ -83,7 +83,10 @@ defmodule OneCore.App do
     it, then after a blank line what an agent needs, such as which tool to call next
     (`raise OneCore.Call.Refused, "You have no note called \#{name}.\\n\\nThe tool list lists them."`). A refusal isn't
     an error in Telemetry. To fail saying why, as a service it asked failing, `raise "..."` in the same words.
-    Anything else raised is a fault, which a person is told only went wrong.
+    Anything else raised is a fault, which a person is told only went wrong. Where asking again can help, as a
+    device it needs being asleep, raise `OneCore.Status.Error` with a canonical code and a reason of the app's
+    (`raise OneCore.Status.Error, code: :unavailable, reason: "MAC_ASLEEP", message: "..."`), and a page's `call`
+    asks again by itself (AIP-193's codes; an app makes up reasons, never kinds of error).
   - Every tool says its `outputs`, and deploying one that doesn't is refused: an agent writing a script reads them as
     the type its call returns, so it uses the answer without calling first to see it. Say what's there as it is: each
     field's `type`, with `"null"` among them where it can be nil (`["string", "null"]`), a list's `items`, and a

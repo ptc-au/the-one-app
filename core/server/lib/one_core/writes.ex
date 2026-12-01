@@ -226,6 +226,19 @@ defmodule OneCore.Writes do
   # on to the server holding what it needs, which must not find it done.
   def answered(_write, {:ok, %{"resultType" => "task"}}), do: :ok
 
+  # One that didn't run because no server that runs it answered (`UNAVAILABLE`, `OneCore.Status`) is let go, as Stripe
+  # keeps no result for a request that never began executing: asked again with its key, it runs then. By now this
+  # request holds its claim with no server named to take it over (`kept/0`), so nothing else runs it meanwhile.
+  def answered(write, {:ok, %{isError: true, _meta: %{error: %{"code" => 14}}}}) do
+    with path when is_binary(path) <- path(write),
+         {:ok, data, _tag} <- Bucket.read(path),
+         %{"claim" => claim, "status" => "running", "to" => nil} when claim == write.claim <- Map.put_new(JSON.decode!(data), "to", nil) do
+      Bucket.remove(path)
+    end
+
+    :ok
+  end
+
   def answered(write, outcome) do
     with path when is_binary(path) <- path(write) do
       Task.Supervisor.start_child(OneCore.Asks, fn ->
