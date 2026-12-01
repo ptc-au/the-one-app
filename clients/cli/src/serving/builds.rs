@@ -3,7 +3,7 @@
 use super::*;
 
 /// Downloads the build `one` of the program `program` beside what an update replaces (`installed`), and gives where,
-/// once it has said it's that build. It's under a name of this process's own (`<name>.<pid>.new`, `beside`): the app
+/// once it has said it's that build. It's under a name of this process's own (`.<name>.<pid>.new`, `beside`): the app
 /// and the server's `one serve run` each take the same build at once, which on Windows one couldn't write while the
 /// other held it (os error 32). A network's own app takes its network's own build (`networks_build`), as its name and
 /// icon are in it, and otherwise it's the platform's.
@@ -66,11 +66,11 @@ pub(super) fn installed(program: &Path) -> Result<PathBuf> {
 }
 
 /// Where a build to put in place of `program` is put first, beside what it replaces (`installed`), as it's moved
-/// there in one step: `ptc.<pid>.new`, `The PTC App.app.<pid>.new`.
+/// there in one step: `.ptc.<pid>.new`, `.The PTC App.app.<pid>.new`. A dot first keeps Spotlight and launchers from listing it.
 pub(super) fn beside(program: &Path) -> Result<PathBuf> {
     let installed = installed(program)?;
     let name = installed.file_name().context("what's installed has a name")?.to_string_lossy();
-    Ok(installed.with_file_name(format!("{name}.{}.new", std::process::id())))
+    Ok(installed.with_file_name(format!(".{name}.{}.new", std::process::id())))
 }
 
 /// Copies a build, a program or a Mac's app (`installed`), from `from` to `to`, in place of what's there.
@@ -295,7 +295,7 @@ pub(super) async fn bundled(one: &Value, new: &Path, program: &Path) -> Result<O
             continue;
         }
         fs::create_dir_all(path.parent().context("a file is in a folder")?)?;
-        let writing = path.with_extension(format!("{}.new", std::process::id()));
+        let writing = path.with_file_name(format!(".{}.{}.new", path.file_name().context("a file has a name")?.to_string_lossy(), std::process::id()));
         fs::write(&writing, bytes)?;
         fs::rename(&writing, &path)?;
     }
