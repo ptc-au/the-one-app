@@ -237,6 +237,9 @@ defmodule OneCore.App do
     there's none.
     Left out, `users` is whoever asked. It answers about others only to a member of the network, as the apps
     that validate `reach` say (`OneCore.Call.member?/2`), so an app learns no more than its person may.
+  - An app that asks an AI model requires `ai-gateway` and calls its `chat_completions`, OpenAI's chat completions
+    API, naming the model it was written for as `<provider>/<model>` (`google/gemini-flash-latest`): the
+    provider's key is the network's or its person's, in the Vault, never the app's own (`ai-gateway`'s skill).
   - `requires/0`, if the app has one, names the other apps it needs, which are its requirements, each with
     why, as a person reads it after "Gmail uses Google Account":
     `def requires, do: %{"google-account" => "to reach your mail"}`. A requirement is there for whoever it's installed
