@@ -107,15 +107,15 @@ async function scenesOf(target, built) {
     const all = JSON.parse(readFileSync(join(target, "client/previews.json"), "utf8"))
     const whole = (scene) => (scene.like ? { ...whole(all[scene.like]), taps: undefined, ...scene, answers: { ...whole(all[scene.like]).answers, ...scene.answers } } : scene)
     return Object.entries(all).map(([name, scene]) => {
-      const { component, uses = [], answers = {}, taps = [], size = sized ?? [390, 844], touch, os, timeZone = "UTC", errors, safeArea, wait = 0, checks } = whole(scene)
+      const { component, uses = [], answers = {}, taps = [], size = sized ?? [390, 844], touch, os, timeZone = "UTC", errors, safeArea, wait = 0, checks, motions } = whole(scene)
       const at = whole(scene).page ?? (component ? `${COMPONENTS}/${component}.html` : "client/index.html")
       const [page, link] = at.split("#")
-      return { ...phone({ name, page, link, uses, answers, taps, size, touch: sized ? undefined : touch, os, timeZone, errors, safeArea: sized ? undefined : safeArea, checks }), wait }
+      return { ...phone({ name, page, link, uses, answers, taps, size, touch: sized ? undefined : touch, os, timeZone, errors, safeArea: sized ? undefined : safeArea, checks, motions }), wait, from: join(target, "client") }
     })
   }
   // The gallery lists its own, drawn at `#scenes` by the headless renderer (animation.js).
   return (await gallery(target, built, join(out, basename(target), ".scenes"), true)).map((scene) => {
-    return { ...(sized ? phone({ ...scene, size: sized, touch: undefined, safeArea: undefined }) : scene), timeZone: "UTC" }
+    return { ...(sized ? phone({ ...scene, size: sized, touch: undefined, safeArea: undefined }) : scene), timeZone: "UTC", from: target }
   })
 }
 
@@ -555,8 +555,64 @@ async function web(browser, serve, key, scene, folder, broke, progress) {
   if (spaced) {
     problems.push(failing(`its code: ${spaced}`))
   }
+  // Each scroll of the scene's motions that is `smooth`, last, as it moves what the pictures above are of.
+  const turned = []
+  for (const [name, motion] of drawn ? Object.entries(scene.motions ?? {}) : []) {
+    if (!motion.smooth) continue
+    progress.at = `scrolling ${name}`
+    const { said, problem } = await scrolling(page, frame, scene, motion)
+    turned.push(`${name}: ${said}`)
+    if (problem) problems.push(failing(`its scroll, "${name}", lagged in the browser: ${problem}`))
+  }
   await page.close()
-  return drawn ? { problems, internal: internalWords(names.join("\n")), words, all: names } : { missing: `it drew nothing${problems.length ? `: ${problems.join("; ")}` : ""}`, error: true }
+  return drawn ? { problems, turned, internal: internalWords(names.join("\n")), words, all: names } : { missing: `it drew nothing${problems.length ? `: ${problems.join("; ")}` : ""}`, error: true }
+}
+
+/// A scroll that stays smooth in the browser: what's shown changes at the median within two display frames (33 ms: 30 a second, where a clean run takes 17), and no slower than
+/// at the 90th percentile, over the time its input turns it (a display's frames come every 16.7 ms at 60 Hz; Andre's Chrome showed
+/// 15 changes a second in a long menu: 55 ms at the median, 118 at the 90th percentile). Only the median and the 90th
+/// percentile: a busy machine stalls one frame for 200 ms and the scroll is still smooth.
+const SMOOTH_MEDIAN_MS = 33
+const SMOOTH_P90_MS = 100
+
+/// A motion's `trace` (wheel and pointer-move events) played on the web as a browser gets them: the page's clock, which the pictures
+/// above hold still, running again (a wheel's easing moves nothing on a stopped one), each event sent at its time, and each
+/// change of what the browser shows counted (Chrome's screencast sends a frame when the screen changes). → what it says, and
+/// what's wrong with it, if anything: under two changes, or the gaps between them over `SMOOTH_MEDIAN_MS` at the median or `SMOOTH_P90_MS` at the 90th percentile.
+async function scrolling(page, frame, scene, motion) {
+  const events = JSON.parse(readFileSync(join(scene.from, motion.gesture.trace), "utf8"))
+  const at = await page.locator("#page").boundingBox()
+  const cast = await page.context().newCDPSession(page)
+  const shown = []
+  cast.on("Page.screencastFrame", ({ metadata, sessionId }) => {
+    shown.push(metadata.timestamp * 1000)
+    cast.send("Page.screencastFrameAck", { sessionId }).catch(() => {})
+  })
+  await frame.evaluate(() => /** @type {any} */ (globalThis).inspector.clock({ pause: false }))
+  await cast.send("Page.startScreencast", { format: "jpeg", quality: 10, maxWidth: 160, maxHeight: 90 })
+  await page.waitForTimeout(500)
+  // Each event goes at its time without waiting for the answer to the one before, as a trackpad's come.
+  const sending = []
+  const began = Date.now()
+  for (const { ms, kind, x, y, dx, dy } of events) {
+    const wait = began + ms - Date.now()
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait))
+    sending.push(kind === "move" ? page.mouse.move(at.x + x, at.y + y) : page.mouse.wheel(dx ?? 0, dy ?? 0))
+  }
+  await Promise.all(sending)
+  const ends = Date.now()
+  await page.waitForTimeout(600)
+  await cast.send("Page.stopScreencast")
+  await cast.detach()
+  const first = events.find((event) => event.kind === "wheel")?.ms ?? 0
+  const input = began + first
+  const changes = shown.filter((time) => time >= input)
+  if (changes.length < 2) return { said: `${changes.length} changes shown`, problem: `${changes.length} changes shown while it was turned for ${Math.round(ends - input)} ms` }
+  const gaps = changes.slice(1).map((time, n) => time - changes[n]).sort((a, b) => a - b)
+  const [median, slow] = [gaps[Math.floor(gaps.length / 2)], gaps[Math.floor(gaps.length * 0.9)]]
+  const said = `${changes.length} changes in ${Math.round(changes.at(-1) - input)} ms, a gap of ${median.toFixed(1)} ms at the median and ${slow.toFixed(1)} at the 90th percentile`
+  const over = [...(median > SMOOTH_MEDIAN_MS ? [`over ${SMOOTH_MEDIAN_MS} at the median`] : []), ...(slow > SMOOTH_P90_MS ? [`over ${SMOOTH_P90_MS} at the 90th percentile`] : [])]
+  return { said, problem: over.length ? `${said}, ${over.join(" and ")}` : undefined }
 }
 
 // A round trip to a server, as a live network's take, and how soon a page opened should show its first content.
@@ -1178,6 +1234,7 @@ const drawnTargets = await Promise.all(targets.map(async (target) => {
       said.push(failing(`  opens slowly: its first content came ${drawn.measured.first_content_ms} ms after it opened, over ${OPENS_WITHIN_MS} ms, with each answer a client doesn't keep ${LATENCY_MS} ms away`))
     }
     if (ssh && !drawn.missing) said.push(...(await onDevice(drawn, folder)))
+    for (const line of onWeb.turned ?? []) said.push(`  web: scrolled, ${line}`)
     for (const problem of onWeb.problems ?? []) said.push(problem.startsWith("✗ ") ? `  ✗ web: ${problem.slice(2)}` : `  web: ${problem}`)
     for (const line of onWeb.internal ?? []) {
       said.push(failing(`  web: the screen says a word that isn't a person's: ${line}`))

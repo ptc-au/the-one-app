@@ -150,12 +150,12 @@ const Paid = () => {
   )
 }
 const paid = "Payment Destination"
-const many = Array.from({ length: 30 }, (_, i) => ({ value: `c${i}`, label: `Category ${i + 1}` }))
+const options = (count: number) => Array.from({ length: count }, (_, i) => ({ value: `c${i}`, label: `Category ${i + 1}` }))
 /// A long select near the window's foot: its menu opens above it, and scrolls.
-const Long = () => (
+const Long = (props: { count: number }) => (
   <View style={[look.form, look.low(560)]}>
     <Field label="Category">
-      <Select.Root items={many} value="c3" />
+      <Select.Root items={options(props.count)} value="c3" />
     </Field>
   </View>
 )
@@ -262,8 +262,18 @@ export default {
   "Fields/A select's menu on Android": { os: "Android", render: () => <Paid />, taps: [paid] },
   "Fields/A select's field and menu on Android": { os: "Android", render: () => <Picked />, taps: [face] },
   "Fields/A select's field and menu on an iPhone": { render: () => <Picked />, taps: [face] },
-  "Fields/A long select's menu, above it": { render: () => <Long />, taps: [category] },
-  "Fields/A long select's menu on a computer": { size: [560, 820], touch: false, render: () => <Long />, taps: [category] },
+  "Fields/A long select's menu, above it": { render: () => <Long count={30} />, taps: [category] },
+  "Fields/A long select's menu on a computer": { size: [560, 820], touch: false, render: () => <Long count={30} />, taps: [category] },
+  // A menu long enough for a wheel's whole scroll, which the web plays on its own clock and fails where it lags.
+  "Fields/A long select's menu scrolled on a computer": {
+    size: [560, 820],
+    touch: false,
+    render: () => <Long count={100} />,
+    taps: [category],
+    motions: {
+      "A wheel's notches": { gesture: { trace: "traces/select-wheel.json" }, smooth: true },
+    },
+  },
   "Fields/A select as a row": {
     render: () => <Paid />,
     checks: {
