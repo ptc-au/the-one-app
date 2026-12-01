@@ -333,7 +333,7 @@ export declare function render(code: () => Element): () => void
 export type Tip = { title: string; body: string; keys?: string[]; picture?: string }
 /** One of a screen's floating actions: an icon, its name (which the trailing one shows too) and what pressing it does. */
 export type FloatingAction = { icon: IconName; label: string; onPress: () => void; disabled?: boolean; primary?: boolean }
-export declare function Screen(props: { heading?: Element; action?: Element; floatingActions?: { leading?: FloatingAction[]; trailing?: FloatingAction }; toolbar?: Element; tips?: Tip[]; back?: boolean; onBack?: () => void; largeTitle?: boolean; largeTitleDisplayMode?: "automatic" | "never"; toolbarBackground?: "automatic" | "hidden"; readable?: boolean; children?: Element }): Element
+export declare function Screen(props: { heading?: Element; action?: Element; floatingActions?: { leading?: FloatingAction[]; trailing?: FloatingAction }; toolbar?: Element; tips?: Tip[]; back?: boolean; onBack?: () => void; largeTitle?: boolean; largeTitleDisplayMode?: "automatic" | "never"; toolbarBackground?: "automatic" | "hidden"; readable?: boolean; scrollEnabled?: boolean; children?: Element }): Element
 /** One thing to do at the tips' foot: what it says, an icon, and what does it. */
 export type Action = { label: string; icon?: IconName; onAction: () => void }
 export declare function Tips(props: { tips: Tip[]; action?: Action }): Element

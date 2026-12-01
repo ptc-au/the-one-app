@@ -88,6 +88,8 @@ const look = styles({
   // one side.
   column: { flexGrow: 1, gap: tokens.length.gutter, width: "100%", maxWidth: tokens.length.readable, alignSelf: "center" },
   filled: { maxWidth: "100%" },
+  // A screen that doesn't scroll is as tall as its room, so what's in it is, and a part of it scrolls by itself.
+  bounded: { minHeight: 0 },
   // A row that scrolls sideways runs out to the window's edges, as the App Store's shelves do on a Mac and an iPad, so
   // what's cut by an edge is cut by the window's, never at the column's margin with room beyond it. It starts where
   // the column does (`side` of padding, as far as the margin pulls it out) and keeps room above and below for
@@ -313,7 +315,9 @@ function FloatingButton(props: { action: FloatingAction; pill?: boolean }) {
 /// its bar has a ? that shows them (`Tips`): at the end of a computer's title bar, where it stays, and under a finger
 /// just before `action`. What's in it keeps a readable width in the middle of its
 /// room; with `readable={false}` it fills the room, as a calendar's week or a grid of photos does (UIKit's
-/// readableContentGuide, not followed). With `floatingActions={{ leading: [{ icon: "plus", label: "Add receipt", onPress: add }, { icon: "scan", label: "Scan", onPress: scan, primary: true }], trailing: { icon: "list-checks", label: "Complete", onPress: complete } }}`
+/// readableContentGuide, not followed). With `scrollEnabled={false}` the screen doesn't scroll as a whole (React Native's
+/// `scrollEnabled`): what's in it is as tall as its room, and a part of it that scrolls is a `ScrollView` of its own, as
+/// a Mail's or a Finder's panes each scroll beside the others. With `floatingActions={{ leading: [{ icon: "plus", label: "Add receipt", onPress: add }, { icon: "scan", label: "Scan", onPress: scan, primary: true }], trailing: { icon: "list-checks", label: "Complete", onPress: complete } }}`
 /// a screen has the actions its person reaches for most, as Android's FAB and extended FAB and iOS's floating buttons
 /// are, over what scrolls, always in view: under a finger in a narrow window, a stack of round buttons at the start (the
 /// `primary` one larger, at its bottom) and one pill at the end, clear of the home indicator, with room left at the end of
@@ -328,7 +332,7 @@ function FloatingButton(props: { action: FloatingAction; pill?: boolean }) {
 /// it as it does UIToolbar. With
 /// `largeTitleDisplayMode="never"` a first screen's heading is small in its bar under a finger too, as UIKit's
 /// `largeTitleDisplayMode` `.never` has it.
-export function Screen(props: { heading?: JSX.Element; action?: JSX.Element; floatingActions?: { leading?: FloatingAction[]; trailing?: FloatingAction }; toolbar?: JSX.Element; tips?: Tip[]; back?: boolean; onBack?: () => void; largeTitle?: boolean; largeTitleDisplayMode?: "automatic" | "never"; toolbarBackground?: "automatic" | "hidden"; readable?: boolean; children?: JSX.Element }) {
+export function Screen(props: { heading?: JSX.Element; action?: JSX.Element; floatingActions?: { leading?: FloatingAction[]; trailing?: FloatingAction }; toolbar?: JSX.Element; tips?: Tip[]; back?: boolean; onBack?: () => void; largeTitle?: boolean; largeTitleDisplayMode?: "automatic" | "never"; toolbarBackground?: "automatic" | "hidden"; readable?: boolean; scrollEnabled?: boolean; children?: JSX.Element }) {
   const opened = useContext(Opened)
   const leave = useContext(Leave)
   const inDetail = useContext(InDetail)
@@ -401,6 +405,36 @@ export function Screen(props: { heading?: JSX.Element; action?: JSX.Element; flo
   // On a computer, a screen that says nothing in its bar, in a window whose title bar already names it (a dialog's),
   // has no bar; under a finger the bar keeps clear of the status bar.
   const barred = () => !computer || !!props.heading || !!props.action || !!props.floatingActions || !!tips() || backed() || titled() || (computer && !!history())
+  const scrolls = () => props.scrollEnabled !== false
+  const content = () => (
+    <View style={[look.safe, computer && !barred() && look.clear, !scrolls() && look.bounded]}>
+      <Show when={!computer}>
+        <Show when={!inline()} fallback={<View style={look.clear} />}>
+          <Show when={barHeight()} fallback={<View style={look.clear}><View style={look.clearRow} /></View>}>
+            <View style={look.clearBy(barHeight()!)} />
+          </Show>
+        </Show>
+      </Show>
+      <Show when={large}>
+        <View onLayout={(event) => setLargeHeight((laid.large = event.currentTarget.getBoundingClientRect().height))}>
+          <Heading level={1} aria-hidden={named() ? "true" : undefined} style={[look.large, inline() && endWidth() > 0 && look.largeEnd(pixels(tokens.length.gutter) + endWidth() + pixels(tokens.grid[2])), under() > 0 && look.faded(Math.max(0, 1 - 2 * under()))]}>
+            {props.heading}
+          </Heading>
+        </View>
+      </Show>
+      <View style={[look.parts, !scrolls() && look.bounded]}>
+        <View style={[look.column, props.readable === false && look.filled, !scrolls() && look.bounded]}>
+          {parts()}
+        </View>
+      </View>
+      <Show when={floating()}>
+        <View style={look.clearBy(Math.max(leadingHeight(), trailingHeight()))} />
+      </Show>
+      <Show when={props.toolbar}>
+        <View style={look.clearBy(toolbarHeight())} />
+      </Show>
+    </View>
+  )
   return (
     <Within value={() => true}>
     <Typing value={typed}>
@@ -458,35 +492,18 @@ export function Screen(props: { heading?: JSX.Element; action?: JSX.Element; flo
         </View>
       </View>
       </Show>
-      <ScrollView role="main" style={look.main} onScroll={!computer || props.largeTitle ? (event) => setScrolled(event.currentTarget.scrollTop) : undefined}>
-        <View style={[look.safe, computer && !barred() && look.clear]}>
-          <Show when={!computer}>
-            <Show when={!inline()} fallback={<View style={look.clear} />}>
-              <Show when={barHeight()} fallback={<View style={look.clear}><View style={look.clearRow} /></View>}>
-                <View style={look.clearBy(barHeight()!)} />
-              </Show>
-            </Show>
-          </Show>
-          <Show when={large}>
-            <View onLayout={(event) => setLargeHeight((laid.large = event.currentTarget.getBoundingClientRect().height))}>
-              <Heading level={1} aria-hidden={named() ? "true" : undefined} style={[look.large, inline() && endWidth() > 0 && look.largeEnd(pixels(tokens.length.gutter) + endWidth() + pixels(tokens.grid[2])), under() > 0 && look.faded(Math.max(0, 1 - 2 * under()))]}>
-                {props.heading}
-              </Heading>
-            </View>
-          </Show>
-          <View style={look.parts}>
-            <View style={[look.column, props.readable === false && look.filled]}>
-              {parts()}
-            </View>
+      <Show
+        when={scrolls()}
+        fallback={
+          <View role="main" style={look.main}>
+            {content()}
           </View>
-          <Show when={floating()}>
-            <View style={look.clearBy(Math.max(leadingHeight(), trailingHeight()))} />
-          </Show>
-          <Show when={props.toolbar}>
-            <View style={look.clearBy(toolbarHeight())} />
-          </Show>
-        </View>
-      </ScrollView>
+        }
+      >
+        <ScrollView role="main" style={look.main} onScroll={!computer || props.largeTitle ? (event) => setScrolled(event.currentTarget.scrollTop) : undefined}>
+          {content()}
+        </ScrollView>
+      </Show>
       <Show when={props.toolbar && !(!computer && typing())}>
         <View role="toolbar" style={[look.toolbar, props.toolbarBackground !== "hidden" && look.toolbarGlass]} onLayout={(event) => setToolbarHeight(event.currentTarget.getBoundingClientRect().height)}>
           {props.toolbar}
