@@ -46,6 +46,7 @@
 export { call, canScan, canScanCode, changed, client, copy, memoryWarning, component, connection, covers, direction, displayMode, go, haptic, idle, inChat, keydown, leave, link, menuBarExtra, navigate, open, pickFiles, pinShortcut, play, reducedMotion, requestDisplayMode, safeArea, scanCode, scanDocuments, share, showRecoveryKey, sizeChanged, toolInput, toolResult, touch, upload, useRecoveryKey, viewport, visible } from "./bridge.ts"
 export { date, plural, seen, since, size } from "./format.ts"
 export { whole } from "./words.ts"
+export { Code, reason, type RpcStatus } from "./status.ts"
 export { Avatar, type Face, refreshAvatars } from "./styled-components/avatar.tsx"
 export { Badge, Button, Icon, Spinner } from "./styled-components/button.tsx"
 export { Checkbox, Field, Fields, Input, RadioGroup, Search, Switch, Textarea } from "./styled-components/field.tsx"

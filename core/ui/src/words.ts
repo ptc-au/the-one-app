@@ -1,5 +1,6 @@
 // The words the UI library says itself and how it reads a tool's error, which every client has, a native host's too.
 import { createStore } from "solid-js"
+import { Code, requestId, type RpcStatus } from "./status.ts"
 
 /// The few words the UI library says itself, in English until a page says otherwise with `words`.
 export const [messages, setMessages] = createStore({
@@ -58,10 +59,15 @@ export const readable = (error: string): string => error.split(/\n\s*\n/, 1)[0]
 /// until their passkey hands it over (`Encryption`'s sentence, as text too), sets it up with their passkey; a client
 /// that doesn't know what the page asked (`-32601`) is older than the page; any other, a network or a server that isn't
 /// answering, may be tried again.
+/// Where the error says what kind it is (`error.status`, `google.rpc.Status`), that decides: `UNAUTHENTICATED` signs in,
+/// `PERMISSION_DENIED` asks whoever owns it.
 export const kind = (error: unknown): "signedOut" | "noAccess" | "noKey" | "older" | "again" => {
-  const code = (error as { code?: number } | undefined)?.code
+  const { code, status } = (error ?? {}) as { code?: number; status?: RpcStatus }
   const said = readable(whole(error))
-  return code === -32003 ? "signedOut" : code === -32601 ? "older" : said === "You don't have access to this." ? "noAccess" : said === "Your key isn't set up on a server yet." ? "noKey" : "again"
+  if (status?.code === Code.UNAUTHENTICATED || code === -32003) return "signedOut"
+  if (code === -32601) return "older"
+  if (status?.code === Code.PERMISSION_DENIED || said === "You don't have access to this.") return "noAccess"
+  return said === "Your key isn't set up on a server yet." ? "noKey" : "again"
 }
 
 /// All of an error a screen shows: what a tool said, whole, where it's an `Error` `call` threw (its `cause`), or
@@ -69,7 +75,9 @@ export const kind = (error: unknown): "signedOut" | "noAccess" | "noKey" | "olde
 /// says something to copy for an agent or for support.
 export const whole = (error: unknown): string => {
   const said = error instanceof Error ? (typeof error.cause === "string" && error.cause) || error.message : typeof error === "string" ? error : undefined
-  if (said) return said
+  // The call's trace id, which Telemetry finds it by, where the error says it (`RequestInfo`).
+  const traced = requestId((error as { status?: RpcStatus } | undefined)?.status)
+  if (said) return traced ? `${said}\n\nTrace ID: ${traced}` : said
   const what = error instanceof Error ? `${error.name} with no message` : `${JSON.stringify(error) ?? String(error)}`
   const stack = error instanceof Error && error.stack
   return `It threw ${what}${stack ? `, from:\n${stack}` : ""}`

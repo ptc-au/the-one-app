@@ -6,9 +6,11 @@ import type { Host, Sandbox } from "./calls.ts"
 import type { Event, Events } from "./drawing-primitives/renderer.ts"
 import type * as Page from "./types/ui.d.ts"
 import { readable, whole } from "./words.ts"
+import { asStatus, type RpcStatus } from "./status.ts"
+import * as retryer from "./request.ts"
 
 const host = (globalThis as { host?: Host }).host
-const waiting = new Map<number, (response: { result?: unknown; error?: { code?: number; message: string } }) => void>()
+const waiting = new Map<number, (response: { result?: unknown; error?: { code?: number; message: string; data?: unknown } }) => void>()
 const listeners = new Set<() => void>()
 const warned = new Set<() => void>()
 /** Whether a change came while the page wasn't shown, which it's told of once it is (`changed`). */
@@ -76,8 +78,9 @@ function ask<T>(method: string, params: object): Promise<T> {
   const answer = new Promise<T>((done, failed) => {
     waiting.set(id, ({ result, error }) => {
       waiting.delete(id)
-      // What a person reads of it, all of it as its `cause`, as a tool's error is (`call`), and its JSON-RPC `code`.
-      if (error) failed(Object.assign(new Error(readable(error.message), { cause: error.message }), { code: error.code }))
+      // What a person reads of it, all of it as its `cause`, as a tool's error is (`call`), its JSON-RPC `code`, and
+      // what kind of error it is, `google.rpc.Status`, where it says (`status.ts`).
+      if (error) failed(Object.assign(new Error(readable(error.message), { cause: error.message }), { code: error.code, status: asStatus(error.data) }))
       else done(result as T)
     })
     host?.post({ jsonrpc: "2.0", id, method, params })
@@ -208,6 +211,7 @@ function dress(context?: Context) {
   if (context?.os) setSystem(context.os)
   if (context && "titled" in context) setTitled(context.titled === true)
   if (context?.connection) setConnected(context.connection)
+  if (context?.connection === "online") for (const resume of [...resumed]) resume()
   if (context?.safeAreaInsets) setInsets(context.safeAreaInsets)
   if (context?.containerDimensions) setSize(context.containerDimensions)
   if (context && "reducedMotion" in context) setStill(context.reducedMotion === true)
@@ -245,12 +249,61 @@ type Content = { type: string; text?: string; uri?: string; data?: string; mimeT
 /// it isn't made again, and nothing flashes. A memo's answer is new objects each time, which `lint:app` fails.
 /// An app opened from a group's Home Screen page is answered for the group, with nothing said. A page that shows more
 /// than one of them says who each call is for: `call("home-screen_pages", {}, { subject: "groups/family" })`, or `network`.
+/// A call that fails for a while, as while a server restarts, is asked again by itself, its `<Loading>` still showing,
+/// and throws only once asking again can't help, or after a minute (`request.ts`): each time with the same idempotency
+/// key, so a write is done once however often it's asked. What it throws says what kind of error it was, as
+/// `error.status`, `google.rpc.Status`.
 export const call: typeof Page.call = async (tool, inputs = {}, { subject } = {}) => {
   await greeted
-  const { content, isError } = await ask<{ content: Content[]; isError?: boolean }>("tools/call", { name: tool, arguments: inputs, ...(subject ? { _meta: { subject } } : {}) })
-  const text = content.map(({ type, text, uri, data, mimeType, resource }) => text ?? (type === "resource_link" ? uri : `data:${mimeType ?? resource?.mimeType};base64,${data ?? resource?.blob}`)).join("\n")
-  if (isError) throw new Error(readable(text), { cause: text })
-  return text
+  const meta = { idempotencyKey: idempotencyKey(), ...(subject ? { subject } : {}) }
+  return requested(async () => {
+    const { content, isError, _meta } = await ask<{ content: Content[]; isError?: boolean; _meta?: { error?: unknown } }>("tools/call", { name: tool, arguments: inputs, _meta: meta })
+    const text = content.map(({ type, text, uri, data, mimeType, resource }) => text ?? (type === "resource_link" ? uri : `data:${mimeType ?? resource?.mimeType};base64,${data ?? resource?.blob}`)).join("\n")
+    if (isError) throw Object.assign(new Error(readable(text), { cause: text }), { status: asStatus(_meta?.error) })
+    return text
+  })
+}
+
+// An idempotency key, as a server keeps one (`OneCore.Writes`): when it's made, in ms since 1970, and 128 random bits.
+function idempotencyKey() {
+  const random = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("")
+  return `${String(Date.now()).padStart(13, "0")}-${random}`
+}
+
+/** The page's retry budget, which every request of it shares (`retryer.BUDGET`). */
+let budget = retryer.budgetAt(Date.now())
+/** What each paused request does once the device reaches its network again. */
+const resumed = new Set<() => void>()
+
+// Runs `attempt` as `request.ts` says: again after an error that asking again can help, at its timer, and once the
+// device is back online. Gives what it answered, or throws the last error once it has failed.
+function requested<T>(attempt: () => Promise<T>): Promise<T> {
+  return new Promise<T>((done, failed) => {
+    let [request, effect] = retryer.begin(Date.now())
+    let timer: number | undefined
+    let last: unknown
+    const resume = () => told({ type: "online" })
+    const did = (effect: retryer.Effect) => {
+      if (effect.wait !== undefined) (clearTimeout(timer), (timer = setTimeout(() => told({ type: "due" }), effect.wait)))
+      if (effect.send)
+        attempt().then(
+          (answer) => (told({ type: "answered" }), request.state === "success" && done(answer)),
+          (error) => ((last = error), told({ type: "errored", status: (error as { status?: RpcStatus }).status, offline: connected() !== "online" })),
+        )
+    }
+    function told(message: retryer.Message) {
+      let after: retryer.Request
+      ;[after, budget, effect] = retryer.step(request, budget, message, Date.now(), Math.random())
+      const ended = after.state !== request.state && (after.state === "success" || after.state === "failed")
+      request = after
+      if (request.state === "paused") resumed.add(resume)
+      else resumed.delete(resume)
+      if (ended) clearTimeout(timer)
+      if (ended && request.state === "failed") failed(last ?? Object.assign(new Error(request.status.message), { status: request.status }))
+      did(effect)
+    }
+    did(effect)
+  })
 }
 
 /// `const { device, network, build, server, push } = await client()`: this device's key, as Devices lists it, the

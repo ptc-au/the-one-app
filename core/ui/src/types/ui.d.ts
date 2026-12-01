@@ -708,6 +708,12 @@ export type Subject = {
   subject?: string
 }
 export declare function call(tool: string, inputs?: object, options?: Subject): Promise<string>
+/** `google.rpc.Status`, what kind of error a call threw (`error.status`): a canonical `code` and `details`. */
+export type RpcStatus = { code: number; message: string; details?: { "@type": string; [field: string]: unknown }[] }
+/** The 17 canonical codes, `google/rpc/code.proto`: `error.status?.code === Code.PERMISSION_DENIED`. */
+export declare const Code: { readonly OK: 0; readonly CANCELLED: 1; readonly UNKNOWN: 2; readonly INVALID_ARGUMENT: 3; readonly DEADLINE_EXCEEDED: 4; readonly NOT_FOUND: 5; readonly ALREADY_EXISTS: 6; readonly PERMISSION_DENIED: 7; readonly RESOURCE_EXHAUSTED: 8; readonly FAILED_PRECONDITION: 9; readonly ABORTED: 10; readonly OUT_OF_RANGE: 11; readonly UNIMPLEMENTED: 12; readonly INTERNAL: 13; readonly UNAVAILABLE: 14; readonly DATA_LOSS: 15; readonly UNAUTHENTICATED: 16 }
+/** What went wrong, as the app that threw it says (`ErrorInfo`'s `reason`, UPPER_SNAKE_CASE): `reason(error.status) === "NOT_A_MEMBER"`. */
+export declare function reason(status?: RpcStatus): string | undefined
 /** Sends a file the person chose where the network keeps it, for a tool of this app's: the name that tool takes for it,
  * in the input its app says is an upload. */
 export declare function upload(file: File | Blob): Promise<string>
