@@ -52,6 +52,13 @@ defmodule OneCore.Writes do
   def not_run, do: -32004
 
   @doc """
+  How long, in milliseconds, a write is waited for where another server runs it: one asked again waits this long for
+  the first (`claim/4`), and one passed on that isn't safe to ask again this long for the server it was passed to
+  (`OneCore.Call.Deadline`).
+  """
+  def awaited, do: @awaited
+
+  @doc """
   What a write is answered whose outcome isn't known yet, as one still being done elsewhere (`claim/4`), or one whose
   database write the bucket hasn't answered (`Database.Lease`): never that it failed, as it may yet be done.
   """

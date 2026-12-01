@@ -27,8 +27,8 @@ defmodule OneCore.Call do
   in, `pid`, passes it on, as only it ends with that server's answer: a process the app started for the call, as one
   that goes on after the call answered, has nobody to end, and it runs here.
   """
-  alias OneCore.{Artifact, Bucket, Hooks, Apps, Server, Servers, Status, Tasks, User, Writes}
-  alias OneCore.Call.State
+  alias OneCore.{Artifact, Asks, Bucket, Hooks, Apps, Server, Servers, Status, Tasks, User, Writes}
+  alias OneCore.Call.{Deadline, State}
   alias OneCore.Apps.{Calls, Version}
 
   # What a person reads of a call refused what it reached: the first paragraph of its error, which why follows for an
@@ -495,7 +495,9 @@ defmodule OneCore.Call do
 
   With `within`, in milliseconds, a server that hasn't answered within that long what's safe to ask again is taken
   as gone too: one that's there but stuck keeps the call open however long, saying it's still running it. What
-  isn't safe to ask again is waited for as long as it takes, since it may be doing it. With `{task, grace}` as
+  isn't safe to ask again has as long as a write asked again waits (`OneCore.Call.Deadline`), and then raises, as
+  it may or may not have been done there. A server that missed a deadline lately isn't asked at all, and gives
+  `:no_response` (`OneCore.Asks`). With `{task, grace}` as
   `gone`, a `task` that gives `false` once something else knows the server isn't there, as the relay does of one
   that doesn't answer its ping, ends the wait then of a hook or a tool that only reads, unless the server answered by
   then, but not before it had `grace` ms: the relay says at once that a server isn't connected to it, which a server
@@ -523,13 +525,14 @@ defmodule OneCore.Call do
   # Has one of `servers` run it, with `forwarded` saying how it reached them. What's safe to ask again (`again?/4`) is
   # hedged, as gRPC's hedging policy hedges what's safe to ask twice: asked of the first, and of the next too whenever
   # none has answered within `@hedge` or one couldn't run it, the first answer being its answer. Anything else is asked
-  # of each in turn, each waited for as long as it takes, since it may be doing it. `:no_response` if none ran it.
+  # of each in turn. Each has its deadline (`deadline/3`), and one that missed one lately isn't asked
+  # (`OneCore.Asks`). `:no_response` if none ran it.
   defp ask_each(ask, {_actor, subject} = principal, servers, forwarded, opts \\ []) do
     {method, params} = passing = passed(ask, principal, forwarded)
 
     if again?(method, params, subject, servers),
       do: hedged([], servers, passing, opts),
-      else: Enum.each(servers, &answered(request(&1, method, params, opts), &1, false))
+      else: Enum.each(servers, &answered(within(&1, method, params, deadline(&1, false, :infinity), nil, opts), &1, false))
 
     given_up()
   end
@@ -561,16 +564,17 @@ defmodule OneCore.Call do
     end
   end
 
-  # Asks `server` from a process of its own, in this call's trace, which gives what it answered.
+  # Asks `server` from a process of its own, in this call's trace, within its deadline, and gives what it answered.
   defp hedge(server, {method, params}, opts) do
     {trace, state} = {OpenTelemetry.Ctx.get_current(), State.id()}
+    deadline = deadline(server, true, :infinity)
 
     Task.Supervisor.async_nolink(OneCore.Asks, fn ->
       OpenTelemetry.Ctx.attach(trace)
       State.follow(state)
 
       try do
-        {server, request(server, method, params, opts)}
+        {server, within(server, method, params, deadline, nil, opts)}
       catch
         kind, reason -> {server, {:raised, kind, reason, __STACKTRACE__}}
       end
@@ -583,30 +587,41 @@ defmodule OneCore.Call do
   defp answer?(response), do: match?({:ok, _}, response) or match?({:raised, _, _, _}, response)
 
   # `forwarded` is what the server asked is told of how the call reached it: `"to"` from one that can't run it, and
-  # `true` from one that hands it to the server holding what it needs.
+  # `true` from one that hands it to the server holding what it needs. `within` is its caller's deadline.
   defp asks(ask, {_actor, subject} = principal, server, forwarded, within, opts, gone) do
     {method, params} = passed(ask, principal, forwarded)
-    # A task is waited for however long it takes, as what isn't safe to ask again is: nobody waits on it, so a server
-    # that's slow to finish isn't one that's stuck, which a connection that goes silent says (`SILENT`,
-    # `core/client/src/transport.rs`). One given up on after `within` ends the task with the answer the server's
-    # claim of its key holds (`OneCore.Writes`), which the task keeps as it is, sealed to a device that never opens it.
-    within = if match?({_id, %{task: task}} when task != nil, State.current()), do: :infinity, else: within
     again = again?(method, params, subject, [server])
     # A write may be begun by the server by then, which what says it isn't there doesn't say it hasn't: one that is
     # kept to its idempotency key is answered from there, though this server took over meanwhile.
     gone = if reads?(method, params, subject), do: gone
-
-    response =
-      if within != :infinity and again,
-        do: request_within(server, method, params, within, gone),
-        else: request(server, method, params, opts)
-
+    response = within(server, method, params, deadline(server, again, within), gone, opts)
     with :no_response <- answered(response, server, again), do: given_up()
+  end
+
+  # The deadline of a call passed to `server` (`OneCore.Call.Deadline`), `again` whether it's safe to ask again, of
+  # its caller's `within`. A task is waited for however long it takes: nobody waits on it, so a server that's slow to
+  # finish isn't one that's stuck, which a connection that goes silent says (`SILENT`, `core/client/src/transport.rs`).
+  # Anything else has as long as a write asked again waits for the server running it (`OneCore.Writes`), well within
+  # what an MCP client waits.
+  defp deadline(server, again, within) do
+    kind = if(match?({_id, %{task: task}} when task != nil, State.current()), do: :task, else: if(again, do: :again, else: :once))
+    Deadline.deadline(kind, Asks.within(Asks.missed(server), within, System.monotonic_time(:millisecond)), Writes.awaited())
+  end
+
+  # Asks `server` within `deadline` (`deadline/3`): one the circuit breaker skips is asked nothing, as one that can't
+  # be reached isn't, and what it did is noted for the breaker as it's heard (`OneCore.Asks`).
+  defp within(_server, _method, _params, :skip, _gone, _opts), do: :unreachable
+  defp within(server, method, params, :infinity, _gone, opts), do: request(server, method, params, opts)
+
+  defp within(server, method, params, deadline, gone, opts) do
+    response = request_within(server, method, params, deadline, gone, opts)
+    Asks.noted(server, Deadline.heard(response), System.monotonic_time(:millisecond))
+    response
   end
 
   # Asks `server`, naming it first as the one a write this request holds is passed to, so it takes it over
   # (`OneCore.Writes`).
-  defp request(server, method, params, opts \\ []) do
+  defp request(server, method, params, opts) do
     if method == "tools/call", do: Writes.passing(server)
     Server.request(server, method, params, opts)
   end
@@ -646,13 +661,13 @@ defmodule OneCore.Call do
       {:raised, kind, reason, stacktrace} -> :erlang.raise(kind, reason, stacktrace)
       :unreachable -> :no_response
       :stopped -> if again, do: :no_response, else: raise(Server.error_message(:stopped, server))
+      :late -> if again, do: :no_response, else: raise(Status.Error, code: :deadline_exceeded, reason: "SERVER_LATE", message: Server.error_message(:late, server))
     end
   end
 
   # Asks `server` from a process of its own, in this call's trace, and gives it `within` to answer, or until `gone` says
-  # it isn't there: one that hasn't is taken as gone after it was asked, and its answer, if it ever comes, goes to
-  # nobody.
-  defp request_within(server, method, params, within, gone) do
+  # it isn't there: one that hasn't is `:late`, and its answer, if it ever comes, goes to nobody.
+  defp request_within(server, method, params, within, gone, opts) do
     trace = OpenTelemetry.Ctx.get_current()
     state = State.id()
 
@@ -662,7 +677,7 @@ defmodule OneCore.Call do
         State.follow(state)
 
         try do
-          {:returned, request(server, method, params)}
+          {:returned, request(server, method, params, opts)}
         catch
           kind, reason -> {kind, reason, __STACKTRACE__}
         end
@@ -671,7 +686,7 @@ defmodule OneCore.Call do
     case yield(asking, within, gone) || Task.shutdown(asking, :brutal_kill) do
       {:ok, {:returned, response}} -> response
       {:ok, {kind, reason, stacktrace}} -> :erlang.raise(kind, reason, stacktrace)
-      nil -> :stopped
+      nil -> :late
     end
   end
 

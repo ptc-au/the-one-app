@@ -100,12 +100,20 @@ defmodule OneCore.Asks do
   def next(nil, :missed, now), do: {now, @first}
   def next({_at, wait}, :missed, now), do: {now, min(wait * 2, @most)}
 
-  defp missed(target) do
+  @doc """
+  When `target` last missed its deadline, as `within/3` takes it, or `nil` for not lately: a server that missed one
+  here, as one that was passed a call (`OneCore.Call`), isn't asked anything else either.
+  """
+  def missed(target) do
     case :ets.lookup(__MODULE__, target) do
       [{_target, missed}] -> missed
       [] -> nil
     end
   end
+
+  @doc "Notes what `target`, asked at `now`, did: `:missed` its deadline, `:answered`, or `nil` for neither (`next/3`)."
+  def noted(_target, nil, _now), do: :ok
+  def noted(target, outcome, now), do: keep(target, next(missed(target), outcome, now))
 
   defp keep(target, nil), do: :ets.delete(__MODULE__, target)
   defp keep(target, missed), do: :ets.insert(__MODULE__, {target, missed})

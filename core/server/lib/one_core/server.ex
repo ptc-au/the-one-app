@@ -260,6 +260,9 @@ defmodule OneCore.Server do
   def error_message(:stopped, server),
     do: "#{named(server)} went away before it answered, as a server does while it restarts, so this may or may not have been done. Look before trying again"
 
+  def error_message(:late, server),
+    do: "#{named(server)} didn't answer in time, as a server that's too busy or stuck doesn't, so this may or may not have been done. Look before trying again"
+
   defp named(server), do: Servers.name(server) || "That server"
 
   @doc """
