@@ -6,7 +6,7 @@ defmodule Telemetry.Alerts do
 
   | Kind | Fires when | Clears when |
   | --- | --- | --- |
-  | `server` | One of the network's servers, as the relay says (`active`): its machine's `one serve run` said its server didn't start or stopped without being asked, and it hasn't started since, for 5 min, unless the relay says it's ready; or it said its server ended unasked 3 times in 10 min (`one.server.crash_loop`), heard in the last 10 min. Or, as the edge saw from outside, none of the network's servers answered its requests for 5 min or more (`network unreachable`, which the edge keeps once one answers again): it's resolved as it's read, with the outage's own times | It says it started, or the relay says it's ready, or a server on the same machine started after it failed (its machine's server has a new key), and no loop has been heard of for 10 min |
+  | `server` | One of the network's servers, as the relay says (`active`): its machine's `one serve run` said its server didn't start or stopped without being asked, and it hasn't started since, or the relay judged it overloaded (`relay server overloaded`, `core/edge/relay/detector.ts`) or saw it leave (`relay server here`), for 5 min, unless the relay says it's ready; or it said its server ended unasked 3 times in 10 min (`one.server.crash_loop`), heard in the last 10 min. Or, as the edge saw from outside, none of the network's servers answered its requests for 5 min or more (`network unreachable`, which the edge keeps once one answers again): it's resolved as it's read, with the outage's own times | It says it started, or the relay says it's ready, or a server on the same machine started after it failed (its machine's server has a new key), and no loop has been heard of for 10 min |
   | `update` | The network's update (`core/edge/updater/updater.ts`) left a server behind, as it went back from the build or didn't take it in time, or the edge couldn't update itself, as it needs setting up or its deploy failed | The updater hasn't said so for 10 min, while no update or edge deploy is under way: the edge's deploy begins a few minutes after the servers' update ends |
   | `error` | A kind of error that wasn't in the last 14 days on the device or server it's on, as `errors` lists them: a span that failed, and an error logged outside one, by its first line, numbers and ids aside. A fault, a crash, a call that failed or a client's exception, not a call refused for what it was given or who asked (`one.outcome` `refused`, whose span isn't an error) | None arrives for 10 min, or it stops being new an hour after it first arrived |
   | `failing` | Half or more of an app's tool calls failed, of 10 or more in 10 min | 10 min with fewer |
@@ -149,7 +149,7 @@ defmodule Telemetry.Alerts do
   ]
 
   @kinds %{
-    "server" => "A server isn't running for 5 minutes, or keeps restarting, or none answered the edge for 5 minutes",
+    "server" => "A server isn't running, is overloaded or is offline for 5 minutes, or keeps restarting, or none answered the edge for 5 minutes",
     "update" => "A server didn't take the network's update, or the edge couldn't update itself",
     "error" => "A kind of error not seen on its device or server in the last 14 days",
     "failing" => "Half or more of an app's tool calls fail, of 10 or more in 10 minutes",
@@ -392,6 +392,20 @@ defmodule Telemetry.Alerts do
     end
   end
 
+  # What the relay judged of a server (`core/edge/relay/detector.ts`), or saw of it (`worker.ts`): overloaded, or
+  # gone from the relay, as it failing to start is, and keeping up again, or back, as it starting is.
+  defp span(%{"name" => "relay server overloaded", "attributes" => %{"one.server" => server, "one.overloaded" => true}} = span),
+    do: [{:server, server, nil, ms(span["end"]), {:failed, get_in(span, ["status", "message"]) || "It's overloaded"}}]
+
+  defp span(%{"name" => "relay server overloaded", "attributes" => %{"one.server" => server}} = span),
+    do: [{:server, server, nil, ms(span["end"]), :started}]
+
+  defp span(%{"name" => "relay server here", "attributes" => %{"one.server" => server, "one.here" => false}} = span),
+    do: [{:server, server, nil, ms(span["end"]), {:failed, "It left the network's relay, as a machine that's off, asleep or offline does"}}]
+
+  defp span(%{"name" => "relay server here", "attributes" => %{"one.server" => server}} = span),
+    do: [{:server, server, nil, ms(span["end"]), :started}]
+
   # An outage the edge saw, once a server answered it again (`apps/telemetry/edge/worker.ts`): when none answered.
   defp span(%{"name" => "network unreachable", "status" => %{"message" => message}} = span),
     do: [{:unreachable, ms(span["start"]), ms(span["end"]), message}]
@@ -513,7 +527,7 @@ defmodule Telemetry.Alerts do
       query(
         db,
         "insert or replace into servers (server, name, failing, failed, started, looping, why) values (?, ?, ?, ?, ?, ?, ?)",
-        [server, name, row["failing"], row["failed"], row["started"], row["looping"], row["why"]]
+        [server, name || row["name"], row["failing"], row["failed"], row["started"], row["looping"], row["why"]]
       )
     end
 
@@ -950,12 +964,17 @@ defmodule Telemetry.Alerts do
         %{title: "#{name}'s server keeps restarting", text: row["why"]}
 
       row["failing"] && now - row["failing"] >= 5 * @minute && presence["server_ready"] != true ->
-        %{title: "#{name}'s server isn't running", text: row["why"]}
+        %{title: "#{name}'s server #{down(presence)}", text: row["why"]}
 
       true ->
         nil
     end
   end
+
+  # How a server that isn't ready is, as a person says it, by why the relay says it isn't (`server_ready_reason`).
+  defp down(%{"server_ready_reason" => "overloaded"}), do: "is overloaded"
+  defp down(%{"connected" => false}), do: "is offline"
+  defp down(_presence), do: "isn't running"
 
   ## The state machine
 
