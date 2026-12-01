@@ -102,7 +102,10 @@ defmodule OneCore.Mcp.Principal do
   defp whose(device) do
     case Hooks.whose(device) do
       nil -> {:error, nobody(), @nobody}
-      {:error, why} -> {:error, "Couldn't check whose this device is, so nothing was done: #{why}. Try again."}
+      {:error, why} ->
+        why = "Couldn't check whose this device is, so nothing was done: #{why}. Try again."
+        OneCore.Status.put(why, OneCore.Status.new(:unavailable, why, reason: "SIGN_IN_UNANSWERED"))
+        {:error, why}
       who -> {:ok, who}
     end
   end
@@ -134,9 +137,15 @@ defmodule OneCore.Mcp.Principal do
         Enum.reduce_while(relations, nil, fn relation, refused ->
           case Hooks.validate("reach", %{"who" => by, "relation" => relation, "artifact" => subject}, {by, subject}) do
             :ok -> {:halt, :ok}
-            {:refuse, why} -> {:cont, refused || {:error, why}}
+            {:refuse, why} -> {:cont, refused || denied(why)}
           end
         end)
     end
+  end
+
+  # Who asks isn't one of who they ask for (`OneCore.Status`).
+  defp denied(why) do
+    OneCore.Status.put(why, OneCore.Status.new(:permission_denied, why, reason: "NOT_A_MEMBER"))
+    {:error, why}
   end
 end

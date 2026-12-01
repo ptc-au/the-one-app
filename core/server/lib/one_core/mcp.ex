@@ -57,6 +57,7 @@ defmodule OneCore.Mcp do
     Servers,
     Services,
     Skills,
+    Status,
     Tasks,
     Tools,
     User,
@@ -151,27 +152,23 @@ defmodule OneCore.Mcp do
                {:ok, result} <- result(method, params, from, principal, forwarded) do
             JSON.encode!(%{jsonrpc: "2.0", id: id, result: complete(result, method, version)})
           else
-            {:error, why} ->
-              JSON.encode!(%{jsonrpc: "2.0", id: id, error: %{code: -32000, message: why}})
-
-            {:error, code, why} ->
-              JSON.encode!(%{jsonrpc: "2.0", id: id, error: %{code: code, message: why}})
-
-            {:error, code, why, data} ->
-              JSON.encode!(%{jsonrpc: "2.0", id: id, error: %{code: code, message: why, data: data}})
+            # Each says what kind of error it is, and why, as `google.rpc.Status` (`OneCore.Status`).
+            {:error, why} -> errored(id, -32000, why)
+            {:error, code, why} -> errored(id, code, why)
+            {:error, code, why, data} -> errored(id, code, why, data)
           end
         rescue
           error ->
             Logger.error(OneCore.Redact.format(:error, error, __STACKTRACE__))
-            message = Exception.message(OneCore.Redact.redact(error))
-            JSON.encode!(%{jsonrpc: "2.0", id: id, error: %{code: -32603, message: OneCore.Apps.fault(message)}})
+            message = OneCore.Apps.fault(Exception.message(OneCore.Redact.redact(error)))
+            errored(id, -32603, message, Status.of(:error, error, message))
         catch
           # What exits, as a call that took too long does, is answered too: only a server that went away answers
           # nothing.
           :exit, why ->
             Logger.error(OneCore.Redact.format(:exit, why, __STACKTRACE__))
-            message = Exception.format_exit(OneCore.Redact.redact(why))
-            JSON.encode!(%{jsonrpc: "2.0", id: id, error: %{code: -32603, message: OneCore.Apps.fault(message)}})
+            message = OneCore.Apps.fault(Exception.format_exit(OneCore.Redact.redact(why)))
+            errored(id, -32603, message, Status.of(:exit, why, message))
         end
 
       # A client saying an app of its is on screen, and where a server reaches it, or with no address, that none is,
@@ -954,7 +951,7 @@ defmodule OneCore.Mcp do
   defp rendered(name, outcome, principal) do
     case outcome do
       {:ok, result} -> changed(name, answer(name, result), principal)
-      {:error, why} -> {:ok, %{content: [%{type: "text", text: why}], isError: true}}
+      {:error, why} -> {:ok, errored(why)}
       {:error, why, details} -> {:ok, %{content: [%{type: "text", text: why}], structuredContent: details, isError: true}}
       # Another server ran it and told every client watching, as each watches every server. This one may not
       # know the tool, as while its apps load, so it can't tell whether it only read.
@@ -964,6 +961,22 @@ defmodule OneCore.Mcp do
       {:not_run, why} -> {:error, Writes.not_run(), why}
     end
   end
+
+  # A JSON-RPC error answering `id`, its `data` the status it is (`OneCore.Status`): the one what failed said
+  # (`Status.put/2`, or `data` where it's one), else what its `code` says, with whatever `data` says already.
+  defp errored(id, code, why, data \\ %{})
+  defp errored(id, code, why, %{"code" => _, "details" => _} = status),
+    do: JSON.encode!(%{jsonrpc: "2.0", id: id, error: %{code: code, message: why, data: Status.taken(why) || status}})
+
+  defp errored(id, code, why, data) do
+    status = with nil <- Status.taken(why), do: Status.jsonrpc(code, why)
+    JSON.encode!(%{jsonrpc: "2.0", id: id, error: %{code: code, message: why, data: Map.merge(status, data || %{})}})
+  end
+
+  # A tool's answer that's an error, saying `why`, and in `_meta.error` the status what failed said (`OneCore.Status`),
+  # or `UNKNOWN`: it ran, and failed, so whether asking again helps is its own to say.
+  defp errored(why),
+    do: %{content: [%{type: "text", text: why}], isError: true, _meta: %{error: Status.taken(why) || Status.new(:unknown, why)}}
 
   # What an app's tool with a page of its own answered says which page shows it (`_meta.page`, `<app>/<path>`), which
   # the page an assistant shows every app's tool in opens (`router/0`), and which tool it was (`_meta.tool`), which

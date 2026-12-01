@@ -81,7 +81,10 @@ defmodule OneCore.Apps do
     kind, reason ->
       Logger.error(OneCore.Redact.format(kind, reason, __STACKTRACE__))
       why = Enum.reduce(versions, why(kind, reason, __STACKTRACE__), &Version.own_names(&2, &1))
-      {:error, if(said?(kind, reason), do: why, else: fault(why))}
+      why = if said?(kind, reason), do: why, else: fault(why)
+      # What kind of error it is, where what was raised says, goes with it to the answer (`OneCore.Status`).
+      OneCore.Status.put(why, OneCore.Status.of(kind, reason, why))
+      {:error, why}
   end
 
   @doc """
@@ -95,6 +98,8 @@ defmodule OneCore.Apps do
   # else is a fault, in its code or in what it waited on: a tool error's first paragraph is what a person's screen
   # shows of it (`ui`'s `call`), so theirs is only that something went wrong, and the rest is for an agent.
   defp said?(:error, %RuntimeError{}), do: true
+  defp said?(:error, %OneCore.Status.Error{}), do: true
+  defp said?(:exit, {%OneCore.Status.Error{}, raised}) when is_list(raised), do: true
   defp said?(:error, %Call.State.Cancelled{}), do: true
   defp said?(:exit, {%RuntimeError{}, raised}) when is_list(raised), do: true
 

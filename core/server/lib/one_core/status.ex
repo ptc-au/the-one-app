@@ -1,0 +1,134 @@
+defmodule OneCore.Status do
+  @moduledoc """
+  An error as Google's AIP-193 has one, `google.rpc.Status` in its JSON form: a `code` (one of the 17 canonical
+  codes, `google/rpc/code.proto`), a `message` for a person, and `details`: `ErrorInfo` (a `reason`, UPPER_SNAKE_CASE,
+  what went wrong in the `domain` that says it, an app or `core`, with `metadata`), `RetryInfo` (`retryDelay`, when to
+  ask again) and `RequestInfo` (`requestId`, the call's trace id, which Telemetry finds it by).
+
+  It's the `data` of every JSON-RPC error a server answers (JSON-RPC's own `code` stays what the spec and MCP say), and
+  `_meta.error` of a tool's answer that's an error (`isError`), as `google.longrunning.Operation` has an `error`. What
+  a client does with it is the code's to say: `UNAVAILABLE` is asked again, after `retryDelay` where it says one,
+  `PERMISSION_DENIED` never (AIP-194). The TypeScript and Rust types are `core/ui/src/status.ts` and
+  `core/client/src/status.rs`.
+
+  Apps never make up kinds of error, only reasons: `raise OneCore.Status.Error, code: :unavailable, reason:
+  "MAC_ASLEEP", message: "The Mac that runs this is asleep"`.
+  """
+
+  @codes %{
+    ok: 0,
+    cancelled: 1,
+    unknown: 2,
+    invalid_argument: 3,
+    deadline_exceeded: 4,
+    not_found: 5,
+    already_exists: 6,
+    permission_denied: 7,
+    resource_exhausted: 8,
+    failed_precondition: 9,
+    aborted: 10,
+    out_of_range: 11,
+    unimplemented: 12,
+    internal: 13,
+    unavailable: 14,
+    data_loss: 15,
+    unauthenticated: 16
+  }
+
+  # The JSON-RPC errors One Core answers, as a canonical code and a reason: MCP's and JSON-RPC's own, and the ones
+  # it has said since before this (`-32001` and on), which keep their numbers until every client reads the reason.
+  @jsonrpc %{
+    -32700 => {:invalid_argument, "PARSE_ERROR"},
+    -32600 => {:invalid_argument, "INVALID_REQUEST"},
+    -32601 => {:unimplemented, "METHOD_NOT_FOUND"},
+    -32602 => {:invalid_argument, "INVALID_PARAMS"},
+    -32603 => {:internal, "INTERNAL_ERROR"},
+    -32000 => {:unknown, nil},
+    -32001 => {:aborted, "FORWARDING_LOOP"},
+    -32002 => {:not_found, "RESOURCE_NOT_FOUND"},
+    -32003 => {:unauthenticated, "DEVICE_NOT_SIGNED_IN"},
+    -32004 => {:aborted, "WRITE_NOT_RUN"},
+    -32020 => {:invalid_argument, "HEADER_MISMATCH"},
+    -32022 => {:failed_precondition, "UNSUPPORTED_PROTOCOL_VERSION"},
+    -32023 => {:not_found, "NOT_FOUND"},
+    -32024 => {:permission_denied, "PERMISSION_DENIED"}
+  }
+
+  defmodule Error do
+    @moduledoc """
+    What code raises to fail with a canonical code and a reason (`OneCore.Status`): what whoever asked is told is
+    the message, as for `raise "..."`, with the status beside it, so a client knows whether asking again can help.
+    """
+    defexception [:message, code: :unknown, reason: nil, domain: "core", metadata: %{}, retry_delay: nil]
+  end
+
+  @doc "The number of the canonical code `code`, an atom (`:unavailable` is 14)."
+  def code(code) when is_atom(code), do: Map.fetch!(@codes, code)
+
+  @doc """
+  The status `code` (an atom) with `message`, and in `opts`: `reason` and `domain` (`core` where it says none) and
+  `metadata`, as `ErrorInfo`; `retry_delay` in milliseconds, as `RetryInfo`; and `request_id`, as `RequestInfo`: the
+  current trace's id where it says none.
+  """
+  def new(code, message, opts \\ []) do
+    request = Keyword.get_lazy(opts, :request_id, &trace_id/0)
+
+    details =
+      Enum.reject(
+        [
+          opts[:reason] &&
+            %{
+              "@type" => "type.googleapis.com/google.rpc.ErrorInfo",
+              "reason" => opts[:reason],
+              "domain" => opts[:domain] || "core",
+              "metadata" => Map.new(opts[:metadata] || %{}, fn {k, v} -> {to_string(k), to_string(v)} end)
+            },
+          opts[:retry_delay] &&
+            %{"@type" => "type.googleapis.com/google.rpc.RetryInfo", "retryDelay" => "#{opts[:retry_delay] / 1000}s"},
+          request && %{"@type" => "type.googleapis.com/google.rpc.RequestInfo", "requestId" => request}
+        ],
+        &(&1 in [nil, false])
+      )
+
+    %{"code" => code(code), "message" => message, "details" => details}
+  end
+
+  @doc "The status of what was raised, `Error`'s own; and of a call that took too long, `DEADLINE_EXCEEDED`. Else `nil`."
+  def of(:error, %Error{} = error, message),
+    do: new(error.code, message, reason: error.reason, domain: error.domain, metadata: error.metadata, retry_delay: error.retry_delay)
+
+  def of(:exit, {%Error{} = error, raised}, message) when is_list(raised), do: of(:error, error, message)
+  def of(:exit, {:timeout, _}, message), do: new(:deadline_exceeded, message, reason: "TIMEOUT")
+  def of(:exit, {reason, {m, f, a}}, message) when is_atom(m) and is_atom(f) and is_list(a), do: of(:exit, reason, message)
+  def of(_kind, _reason, _message), do: nil
+
+  @doc """
+  The status the JSON-RPC error `code` with `message` is, as its number says.
+  """
+  def jsonrpc(code, message) do
+    {canonical, reason} = Map.get(@jsonrpc, code, {:unknown, nil})
+    new(canonical, message, reason: reason)
+  end
+
+  @doc """
+  Remembers for this process that the error `why` it's failing with is `status`, so the answer it's rendered as says
+  it (`taken/1`): what's raised is caught well inside what renders it, which hands on only why.
+  """
+  def put(_why, nil), do: :ok
+  def put(why, status), do: Process.put(:"$one_status", {why, status})
+
+  @doc "The status `put/2` remembered for the error `why`, and forgets it: `nil` where it remembered none for that why."
+  def taken(why) do
+    case Process.delete(:"$one_status") do
+      {^why, status} -> status
+      _ -> nil
+    end
+  end
+
+  defp trace_id do
+    case OpenTelemetry.Tracer.current_span_ctx() do
+      :undefined -> nil
+      span -> with(id when id != "00000000000000000000000000000000" <- OpenTelemetry.Span.hex_trace_id(span), do: id)
+    end
+  end
+end

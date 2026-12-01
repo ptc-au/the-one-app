@@ -8,7 +8,7 @@ defmodule OneCore.Apps.Calls do
   """
   require Logger
   alias ExJsonSchema.Validator.Error
-  alias OneCore.{Artifact, Call, Hooks, Apps, Sandbox, Server, Tasks, User, Writes}
+  alias OneCore.{Artifact, Call, Hooks, Apps, Sandbox, Server, Status, Tasks, User, Writes}
   alias OpenTelemetryAPIExperimental.Histogram
   require OpenTelemetry.Tracer, as: Tracer
   require Histogram
@@ -49,7 +49,9 @@ defmodule OneCore.Apps.Calls do
 
       case Enum.find(version.tools, &(&1.name == tool)) do
         nil ->
-          {:error, "#{name} has no tool named #{tool}. It has: #{Enum.map_join(version.tools, ", ", & &1.name)}"}
+          why = "#{name} has no tool named #{tool}. It has: #{Enum.map_join(version.tools, ", ", & &1.name)}"
+          Status.put(why, Status.new(:not_found, why, reason: "TOOL_NOT_FOUND"))
+          {:error, why}
 
         found ->
           # What's passed on is what was asked, so the server it's passed to hooks into the same thing, and is told
@@ -63,7 +65,7 @@ defmodule OneCore.Apps.Calls do
           cached = if found[:read_only] == true, do: [], else: Enum.filter(Hooks.cached(), &(&1 in version.hooks))
 
           if why = member_refused(found, name, principal, caller) do
-            {:ran, refuse(about, principal, -32000, why)}
+            {:ran, refuse(about, principal, -32024, why)}
           else
             try do
               # What a tool asked of another's, an app calling an app, runs where it's asked, not where a person said.
@@ -160,6 +162,7 @@ defmodule OneCore.Apps.Calls do
 
   defp refuse(about, principal, code, why) do
     State.refuse(State.id(), code, why)
+    Status.put(why, Status.jsonrpc(code, why))
     observed(about, principal, fn -> {:refused, why} end)
   end
 

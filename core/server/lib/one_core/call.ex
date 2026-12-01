@@ -27,7 +27,7 @@ defmodule OneCore.Call do
   in, `pid`, passes it on, as only it ends with that server's answer: a process the app started for the call, as one
   that goes on after the call answered, has nobody to end, and it runs here.
   """
-  alias OneCore.{Artifact, Bucket, Hooks, Apps, Server, Servers, Tasks, User, Writes}
+  alias OneCore.{Artifact, Bucket, Hooks, Apps, Server, Servers, Status, Tasks, User, Writes}
   alias OneCore.Call.State
   alias OneCore.Apps.{Calls, Version}
 
@@ -448,7 +448,7 @@ defmodule OneCore.Call do
     if forwarded, do: throw({__MODULE__, :forwarding_loop})
     others = servers -- [Server.key()]
     elsewhere(ask, principal, others)
-    raise Servers.off(what, owner, others)
+    raise Status.Error, code: :unavailable, reason: "NO_SERVER_ANSWERED", message: Servers.off(what, owner, others)
   end
 
   @doc """
@@ -460,7 +460,10 @@ defmodule OneCore.Call do
     servers = OneCore.Apps.covering(owner) -- [Server.key()]
     elsewhere(ask, principal, servers)
     why = Enum.map_join(servers, "; ", &Server.error_message(:unreachable, &1))
-    raise Servers.unanswered() <> "\n\nNo server acting for #{owner} answered" <> if(why == "", do: ".", else: ": " <> why <> ".")
+    raise Status.Error,
+      code: :unavailable,
+      reason: "NO_SERVER_ANSWERED",
+      message: Servers.unanswered() <> "\n\nNo server acting for #{owner} answered" <> if(why == "", do: ".", else: ": " <> why <> ".")
   end
 
   @doc """
@@ -471,7 +474,7 @@ defmodule OneCore.Call do
   """
   def run_on(ask, principal, server, opts \\ []) do
     elsewhere(ask, principal, [server], opts)
-    raise Server.error_message(:unreachable, server)
+    raise Status.Error, code: :unavailable, reason: "SERVER_UNREACHABLE", message: Server.error_message(:unreachable, server)
   end
 
   # Asks `servers` to run it, as `ask_each/5` does, and, if none did, the first that's back of those that were
