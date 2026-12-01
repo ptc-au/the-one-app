@@ -46,7 +46,7 @@ defmodule OneCore.Mcp.Principal do
     said = {User.renamed(actor), User.renamed(meta["subject"])}
     acts_for = if is_binary(from), do: Servers.acts_for(from), else: []
 
-    with {:ok, {actor, subject}} <- passed(acts_for, said, question),
+    with {:ok, {actor, subject}} <- Servers.believed(acts_for, said, question),
          :ok <- if(actor, do: acts(actor, subject, relations), else: :ok),
          do: {:ok, {actor, subject}, if(meta["forwarded"] == "to", do: :to, else: meta["forwarded"] == true)}
   end
@@ -70,26 +70,6 @@ defmodule OneCore.Mcp.Principal do
          subject = User.renamed(Map.get(meta, "subject", actor)),
          :ok <- acts(actor, subject, relations),
          do: {:ok, {actor, subject}, false}
-  end
-
-  @doc """
-  Who a request that a server passed on runs by and for, as `asking/4` takes it: `said`, `{actor, subject}`, as the
-  server said them, where it acts for whoever asked's owner, or for the network (`acts_for`, who it acts for). Asked by
-  any other of the network's servers, a `question` is answered as asked by nobody, about its subject: its answer goes
-  only to that server, and a hook that validates answers the same whoever asked (`OneCore.Hooks` keeps it so). So a
-  group's server running a member's call for the group asks the network's apps about it, and nothing it passes on runs
-  as the member, whose own data it never reaches. `{:ok, {actor, subject}}`, or `{:error, why}`.
-  """
-  def passed(_acts_for, {_actor, subject}, _question) when not is_binary(subject), do: {:error, "A server says who it asks for too"}
-
-  def passed(acts_for, {actor, subject} = said, question) do
-    whose = User.owner(actor || subject) || "network"
-
-    cond do
-      Enum.any?(acts_for, &(&1 in [whose, "network"])) -> {:ok, said}
-      question and acts_for != [] -> {:ok, {nil, subject}}
-      true -> {:error, "Only a server acting for #{whose} says it asks for them"}
-    end
   end
 
   defp by(_from, %{"link" => link}) when is_binary(link), do: {:ok, User.link(link)}

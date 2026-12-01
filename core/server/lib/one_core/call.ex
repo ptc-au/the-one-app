@@ -494,8 +494,10 @@ defmodule OneCore.Call do
 
   If it didn't run there, `:no_response` means that server couldn't be reached just now, or went away after it was
   asked something that's safe to ask again; and `:forwarding_loop` that it answered, saying it would pass it on in
-  turn, or that it can't be asked from here, a process other than the call's own (`pid`), so it's never asked. A
-  server that stops answering after it was asked anything else raises, since it may have run.
+  turn, or that it can't be asked from here: from a process other than the call's own (`pid`), or for whoever asked,
+  where this server doesn't act for them, so that server wouldn't believe it (`OneCore.Servers.believed/3`), as a
+  group's server running a member's call for the group doesn't; it's never asked. A server that stops answering after
+  it was asked anything else raises, since it may have run.
 
   With `within`, in milliseconds, a server that hasn't answered within that long what's safe to ask again is taken
   as gone too: one that's there but stuck keeps the call open however long, saying it's still running it. What
@@ -515,10 +517,16 @@ defmodule OneCore.Call do
   def forward_to(%__MODULE__{pid: pid}, _server, _within, _gone) when pid != self(), do: :forwarding_loop
   def forward_to(%__MODULE__{forwarded: true}, _server, _within, _gone), do: throw({__MODULE__, :forwarding_loop})
 
-  def forward_to(%__MODULE__{request: ask, subject: subject, actor: actor}, servers, :infinity, _gone) when is_list(servers),
+  def forward_to(%__MODULE__{} = call, server, within, gone) do
+    if match?({:ok, _}, Servers.believed(Servers.here(), {call.actor, call.subject}, false)),
+      do: passing_to(call, server, within, gone),
+      else: :forwarding_loop
+  end
+
+  defp passing_to(%__MODULE__{request: ask, subject: subject, actor: actor}, servers, :infinity, _gone) when is_list(servers),
     do: ask_each(ask, {actor, subject}, servers, true)
 
-  def forward_to(%__MODULE__{request: ask, subject: subject, actor: actor}, server, within, gone),
+  defp passing_to(%__MODULE__{request: ask, subject: subject, actor: actor}, server, within, gone),
     do: asks(ask, {actor, subject}, server, true, within, [], gone)
 
   # How long what's safe to ask again waits for a server's answer before it's asked of the next as well: most are answered

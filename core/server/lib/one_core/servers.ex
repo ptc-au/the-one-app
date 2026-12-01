@@ -43,6 +43,26 @@ defmodule OneCore.Servers do
   def acts_for?(key, who), do: Enum.any?(acts_for(key), &(&1 in [who, @network]))
 
   @doc """
+  Who a request that a server passed on runs by and for, as `OneCore.Mcp.Principal.asking/4` takes it: `said`, `{actor, subject}`, as the
+  server said them, where it acts for whoever asked's owner, or for the network (`acts_for`, who it acts for). Asked by
+  any other of the network's servers, a `question` is answered as asked by nobody, about its subject: its answer goes
+  only to that server, and a hook that validates answers the same whoever asked (`OneCore.Hooks` keeps it so). So a
+  group's server running a member's call for the group asks the network's apps about it, and nothing it passes on runs
+  as the member, whose own data it never reaches. `{:ok, {actor, subject}}`, or `{:error, why}`.
+  """
+  def believed(_acts_for, {_actor, subject}, _question) when not is_binary(subject), do: {:error, "A server says who it asks for too"}
+
+  def believed(acts_for, {actor, subject} = said, question) do
+    whose = OneCore.User.owner(actor || subject) || "network"
+
+    cond do
+      Enum.any?(acts_for, &(&1 in [whose, "network"])) -> {:ok, said}
+      question and acts_for != [] -> {:ok, {nil, subject}}
+      true -> {:error, "Only a server acting for #{whose} says it asks for them"}
+    end
+  end
+
+  @doc """
   Who the server whose key is `key` acts for: its owner first, and whoever its owner chose. One that hasn't said yet,
   as one joining hasn't before it first starts, is read again when next asked: kept, it would be nobody's server here
   once it had started, and what it says as it starts, that it's theirs (`OneCore.Server`), ignored as a stranger's.
