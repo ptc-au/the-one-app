@@ -625,6 +625,8 @@ export function Split(props: { open?: boolean; onClose?: () => void; pick?: stri
   // What a split in another's detail opens is pushed over its list, as a window's page of settings opens what's in it.
   const inDetail = useContext(InDetail)
   const beside = () => room() >= wide && !inDetail()
+  // A split in another's detail is under that one's ? at the window's end, and so is what it pushes over its list.
+  const outerTips = useContext(TipsDrawn)
   const replacing = replaces()
   // A sidebar's list is a sidebar's width (`ListStyle`), and the detail has the rest.
   const sidebar = useContext(ListStyle) === "sidebar"
@@ -682,7 +684,7 @@ export function Split(props: { open?: boolean; onClose?: () => void; pick?: stri
             <Middle value={() => false}>
               <Blank value={(change) => setBlank((count) => count + change)}>
                 <HandTips value={hand("list")}>
-                  <TipsDrawn value={() => ({ drawn: !!windowTips(), over: false })}>
+                  <TipsDrawn value={() => ({ drawn: !!windowTips(), over: !beside() && outerTips().over })}>
                     <ListKeys>{props.children}</ListKeys>
                   </TipsDrawn>
                 </HandTips>
@@ -705,7 +707,7 @@ export function Split(props: { open?: boolean; onClose?: () => void; pick?: stri
             <InDetail value={beside}>
               <Middle value={beside}>
                 <HandTips value={hand("detail")}>
-                  <TipsDrawn value={() => ({ drawn: !!windowTips(), over: !!windowTips() })}>
+                  <TipsDrawn value={() => ({ drawn: !!windowTips(), over: !!windowTips() || outerTips().over })}>
                     <Show when={beside() && !props.open && (blank() || props.pick)} fallback={props.detail}>
                       <Show when={!blank()}>
                         <Empty>{props.pick}</Empty>

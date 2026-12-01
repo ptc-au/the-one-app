@@ -3635,5 +3635,96 @@
         "name": "Notifications"
       }
     ]
+  },
+  "Accounts, a Chrome profile open in its browser": {
+    "like": "Accounts",
+    "uses": [
+      "vault",
+      "chrome-profiles"
+    ],
+    "taps": [
+      "Personal"
+    ],
+    "answers": {
+      "vault_security": {
+        "readiness": "ready",
+        "owner": "users/alex",
+        "holds": true,
+        "device": "d1",
+        "devices": [
+          {
+            "device": "d1",
+            "name": "Alex's Laptop"
+          }
+        ],
+        "asking": [],
+        "servers": [
+          "s1"
+        ],
+        "may": [
+          {
+            "key": "s1",
+            "name": "Home Server"
+          }
+        ]
+      },
+      "vault_list": {
+        "items": [
+          {
+            "name": "Chrome profile: Personal",
+            "artifact": "chrome-profiles/personal",
+            "kind": "app_item",
+            "type": "chrome-profiles/profile",
+            "status": null,
+            "fields": [],
+            "hosts": [],
+            "access": [],
+            "versions": []
+          }
+        ],
+        "requests": [],
+        "apps": [],
+        "types": [
+          {
+            "id": "chrome-profiles/profile",
+            "app": "chrome-profiles",
+            "title": "Chrome Profiles",
+            "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMCAxMCI+PGNpcmNsZSBjeD0iNSIgY3k9IjUiIHI9IjUiIGZpbGw9IiNlOTEiLz48L3N2Zz4=",
+            "trusted": true,
+            "name": "Chrome profile",
+            "prefix": "Chrome profile: ",
+            "section": "Chrome Profiles",
+            "component": "profile",
+            "create": null
+          }
+        ]
+      },
+      "permissions_groups": {
+        "groups": []
+      },
+      "permissions_check": {
+        "may": false
+      },
+      "chrome-profiles_list": {
+        "profiles": [
+          {
+            "profile": "Personal",
+            "saved": 1767225600000,
+            "updating": {
+              "session": "s1",
+              "until": 1767229200000,
+              "state": "ready"
+            }
+          }
+        ]
+      },
+      "chrome_screen": {
+        "$pending": true
+      }
+    },
+    "size": [
+      1100,
+      720
+    ]
   }
 }
