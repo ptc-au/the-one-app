@@ -2,7 +2,7 @@
 // components drawn with them, and what an app asks for in passing, each with only the props a native host draws
 // too. Nothing here is the DOM's. The UI library's own typecheck proves its components take these (../check.ts). A
 // component an app needs that isn't here yet is added here, with only the props every host can draw.
-import type { Context, Element } from "solid-js"
+import type { Context, Element, refresh } from "solid-js"
 import type { Ice, Props, Rect } from "../drawing-primitives/renderer.ts"
 import type { Look, Styled, Styles } from "../styles.ts"
 import type { tokens as Tokens } from "../tokens.ts"
@@ -714,6 +714,8 @@ export type RpcStatus = { code: number; message: string; details?: { "@type": st
 export declare const Code: { readonly OK: 0; readonly CANCELLED: 1; readonly UNKNOWN: 2; readonly INVALID_ARGUMENT: 3; readonly DEADLINE_EXCEEDED: 4; readonly NOT_FOUND: 5; readonly ALREADY_EXISTS: 6; readonly PERMISSION_DENIED: 7; readonly RESOURCE_EXHAUSTED: 8; readonly FAILED_PRECONDITION: 9; readonly ABORTED: 10; readonly OUT_OF_RANGE: 11; readonly UNIMPLEMENTED: 12; readonly INTERNAL: 13; readonly UNAVAILABLE: 14; readonly DATA_LOSS: 15; readonly UNAUTHENTICATED: 16 }
 /** What went wrong, as the app that threw it says (`ErrorInfo`'s `reason`, UPPER_SNAKE_CASE): `reason(error.status) === "NOT_A_MEMBER"`. */
 export declare function reason(status?: RpcStatus): string | undefined
+/** `const tick = mutation({ guess: (id, ticked) => setReceipts(…), write: (id, ticked) => call("claims_tick", { id, ticked }), refresh: receipts })`: a write, optimistic: shown at once, made in turn with the scope's others, the screen back on what the server holds once it's done, and a toast where it failed. → what runs it. */
+export declare function mutation<A extends unknown[]>(options: { guess?: (...args: A) => void; write: (...args: A) => Promise<unknown>; refresh?: Parameters<typeof refresh>[0]; scope?: string }): (...args: A) => void
 /** Sends a file the person chose where the network keeps it, for a tool of this app's: the name that tool takes for it,
  * in the input its app says is an upload. */
 export declare function upload(file: File | Blob): Promise<string>

@@ -55,7 +55,7 @@ Each explorer (`explore.ts`, `states.ts` and the Elixir `Explore`) searches on e
 says how many: on the shared machine, four, under `systemd-run --user --scope -p MemoryMax=4G -p CPUQuota=400%`.
 The checks, each with how long it took alone on four:
 
-- A page's calls, retried (`core/ui/src/request.ts`): `bun tooling/explore/states.ts core/ui/checks/request.ts`, 3 s.
+- A page's calls, retried (`core/ui/src/request.ts`), and its optimistic writes (`core/ui/src/mutation.ts`): `bun tooling/explore/states.ts core/ui/checks/request.ts core/ui/checks/mutation.ts`, 5 s.
 - Sign-in's edge (`apps/sign-in/edge`, after `bun install` there): `bun tooling/explore/explore.ts
   apps/sign-in/edge/checks/qr.ts`, about a minute. What ran live is checked against what they ran: `bun
   apps/sign-in/edge/checks/replay.ts 24` reads a day of the sign-in edge's requests, calls from other Workers and cron
