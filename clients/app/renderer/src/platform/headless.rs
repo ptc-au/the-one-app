@@ -611,6 +611,8 @@ impl Windows {
         }
         let drawn = frames(self) - before;
         self.background(false);
+        // As iOS says it's active again (`ios::mod`), what it presented meanwhile is drawn again where it shows.
+        self.active();
         for &id in &ids {
             self.display.push(id, Input::Focus(true));
         }

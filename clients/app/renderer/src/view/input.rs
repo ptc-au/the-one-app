@@ -9,12 +9,16 @@ impl Screen {
         (!self.js.clock().paused()).then(|| self.blink_due()).flatten().map(|ms| Duration::from_secs_f64(ms / 1000.0))
     }
 
+    /// Whether an input has the keyboard, and so a caret to blink.
+    fn typing(&self) -> bool {
+        self.active && self.focus.focused.is_some_and(|id| self.editing.fields.contains_key(&id))
+    }
+
     /// When the caret next blinks on or off, in ms on the app's clock, which a test steps as a timer (`timer_due`),
     /// where no input has the keyboard.
     pub(crate) fn blink_due(&self) -> Option<f64> {
-        let typing = self.active && self.focus.focused.is_some_and(|id| self.editing.fields.contains_key(&id));
         let since = self.js.clock().now() - self.editing.blink;
-        if !typing || since >= BLINK_STOPS {
+        if !self.typing() || since >= BLINK_STOPS {
             return None;
         }
         let into = since % BLINK;
@@ -22,10 +26,11 @@ impl Screen {
         Some((if into < BLINK * 2.0 / 3.0 { BLINK * 2.0 / 3.0 - into } else { BLINK - into }).max(0.001))
     }
 
-    /// Whether the caret shows now.
+    /// Whether the caret shows now: an input has the keyboard and it's in the on part of its blink. With none, there's
+    /// no caret to blink, so nothing redraws as it would (a frame drawn in a refresh as a list scrolled held it a refresh).
     pub(super) fn caret_shows(&self) -> bool {
         let since = self.js.clock().now() - self.editing.blink;
-        self.active && (since >= BLINK_STOPS || since % BLINK < BLINK * 2.0 / 3.0)
+        self.typing() && (since >= BLINK_STOPS || since % BLINK < BLINK * 2.0 / 3.0)
     }
 
     /// What a key does in input `id`: typing, moving, selecting, undoing and the clipboard, by the editing model

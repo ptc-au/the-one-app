@@ -272,6 +272,7 @@ export default {
     taps: [category],
     motions: {
       "A wheel's notches": { gesture: { trace: "traces/select-wheel.json" }, smooth: true },
+      "A trackpad's swipe and its momentum": { gesture: { trace: "traces/select-trackpad.json" }, smooth: true },
     },
   },
   "Fields/A select as a row": {
