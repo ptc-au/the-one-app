@@ -195,19 +195,38 @@ defmodule OneCore.Apps.Lifecycle do
     end
   end
 
-  # Installs the apps a network starts with, those that use none of the others at once, then those that use only
-  # these, and so on, each set side by side: an app installs the ones it uses that aren't there as part of its own
-  # install, so two at once that use the same one would race for it. Each that wasn't installed, with why.
-  defp starting(names, who), do: starting(names, who, [], [])
+  # Installs the apps a network starts with, and the apps they use, those that use none of the others at once, then
+  # those that use only these, and so on, each set side by side: an app installs the ones it uses that aren't there as
+  # part of its own install, so two at once that use the same one would race for it, and one installed that way waits
+  # for the app it's installed for (telemetry for encryption, 30 Nov). What each uses is read once. Each that wasn't
+  # installed, with why.
+  defp starting(names, who) do
+    uses = used(names, %{})
+    starting(Map.keys(uses), uses, who, [], [])
+  end
 
-  defp starting([], _who, _installed, failed), do: failed
+  # What each of `names` uses, and each of those, by its name.
+  defp used([], uses), do: uses
 
-  defp starting(names, who, installed, failed) do
-    uses = fn name -> for(used <- Map.keys(Requires.requires("network/apps/#{name}")), used in @starting, do: used) end
-    {now, later} = Enum.split_with(names, &(uses.(&1) -- installed == []))
+  defp used(names, uses) do
+    found = Map.new(names, &{&1, Map.keys(Requires.requires("network/apps/#{&1}"))})
+    uses = Map.merge(uses, found)
+    used(Enum.uniq(for({_name, used} <- found, name <- used, not is_map_key(uses, name), do: name)), uses)
+  end
+
+  defp starting([], _uses, _who, _installed, failed), do: failed
+
+  defp starting(names, uses, who, installed, failed) do
+    {now, later} =
+      case Enum.split_with(names, &(uses[&1] -- installed == [])) do
+        # None whose apps are all there: each installs what it uses as it's installed.
+        {[], later} -> {later, []}
+        split -> split
+      end
+
     tried = Task.async_stream(now, &{&1, install_starting(&1, who)}, timeout: :infinity)
     failed = failed ++ for {:ok, {name, why}} <- tried, why != nil, do: "#{name}: #{why}"
-    starting(later, who, installed ++ now, failed)
+    starting(later, uses, who, installed ++ now, failed)
   end
 
   # Installs one of the apps a network starts with for it, unless it's there: `nil`, or why it wasn't.
