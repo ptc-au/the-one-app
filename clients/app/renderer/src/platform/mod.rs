@@ -149,6 +149,8 @@ pub enum Event {
     PutAway,
     /// A phone's root window was hidden, or shown again, as the page over it shows an app (`Windows::hide`).
     Hidden(bool),
+    /// A window that isn't a panel took the keyboard.
+    Focused,
     /// A window that isn't a panel lost the keyboard: its person is using something else.
     Unfocused,
     /// Its person asked to quit the app from it: Ctrl-Q on Linux.

@@ -143,6 +143,9 @@ impl Windows {
                     (window.on_event)(Event::Unfocused);
                     return self.keep_snapshot(id);
                 }
+                if !window.panel {
+                    (window.on_event)(Event::Focused);
+                }
             }
             // Dragged somewhere on a screen, a panel is summoned there on that screen from now on.
             Input::Placed(on, at) => {

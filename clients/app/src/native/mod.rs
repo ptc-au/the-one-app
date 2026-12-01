@@ -444,7 +444,7 @@ fn options(kind: &Kind, entrypoint: &str, subject: Option<&str>, name: &str) -> 
         (false, None) => ((1024.0, 720.0), None),
     };
     WindowOptions {
-        title: if launcher { ::client::app_name().to_owned() } else { name.to_owned() },
+        title: if launcher { ::client::app_name().to_owned() } else { crate::shortcuts::titled(name) },
         app_id: ::client::identifier().to_owned(),
         size: Size { width: Pixels(size.0), height: Pixels(size.1) },
         tag: json!({"entrypoint": entrypoint, "subject": subject}),
@@ -554,6 +554,10 @@ fn events(kind: &Kind, to: &UnboundedSender<Value>, entrypoint: &str, subject: O
             // Its person is using something else, so a new build waiting for what they typed to be sent looks
             // again (`updater::ready`), as a web view's window does as its frames say they're done typing.
             Event::Unfocused => crate::spawn(crate::updater::ready()),
+            // The Dock's tile is the app's in front, as one process holds every app's window.
+            #[cfg(target_os = "macos")]
+            Event::Focused if app_window => crate::shortcuts::dock(&entrypoint),
+            Event::Focused => {}
             Event::Quit => {
                 #[cfg(not(mobile))]
                 computer::quit();

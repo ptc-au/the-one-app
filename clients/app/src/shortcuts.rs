@@ -287,7 +287,7 @@ mod device {
         for shortcut in shortcuts {
             // A file's name has none of what Windows keeps out of one.
             let name: String =
-                shortcut.name.chars().filter(|c| !r#"<>:"/\|?*"#.contains(*c) && !c.is_control()).collect();
+                super::titled(&shortcut.name).chars().filter(|c| !r#"<>:"/\|?*"#.contains(*c) && !c.is_control()).collect();
             let file = format!("{}.lnk", name.trim().trim_end_matches('.'));
             if name.trim().is_empty() || made.contains(&file) {
                 continue;
@@ -308,7 +308,7 @@ mod device {
                 changed = true;
             }
             let id = super::app_id(&shortcut.entrypoint, None);
-            link(&start.join(&file), &program, &format!("one:{}", shortcut.entrypoint), &icon, &shortcut.name, &id)?;
+            link(&start.join(&file), &program, &format!("one:{}", shortcut.entrypoint), &icon, &super::titled(&shortcut.name), &id)?;
             made.push(file);
         }
         // What's no longer listed goes, its icon with it.
@@ -408,7 +408,7 @@ mod device {
         let copy = unbundled(&program)?;
         let mut made = Vec::new();
         for shortcut in shortcuts {
-            let bundle = bundle(&folder, &shortcut.name);
+            let bundle = bundle(&folder, &super::titled(&shortcut.name));
             if made.contains(&bundle) {
                 continue;
             }
@@ -483,7 +483,7 @@ mod device {
 </plist>
 "#,
             id = text(&super::app_id(&shortcut.entrypoint, None)),
-            name = text(&shortcut.name),
+            name = text(&super::titled(&shortcut.name)),
             build = text(::client::build()),
             entrypoint = text(&shortcut.entrypoint),
             program = text(&program.to_string_lossy()),
@@ -560,7 +560,7 @@ mod device {
             }
             let entry = format!(
                 "[Desktop Entry]\nType=Application\nName={}\nExec=env {} {}\nIcon={}\nStartupWMClass={id}\nTerminal=false\n",
-                shortcut.name.replace('\n', " "),
+                super::titled(&shortcut.name).replace('\n', " "),
                 quoted(&format!("ONE_APP={}", shortcut.entrypoint)),
                 quoted(&program.to_string_lossy()),
                 icon.display(),
@@ -610,6 +610,50 @@ pub fn app_id(entrypoint: &str, subject: Option<&str>) -> String {
     }
     let id: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '-' }).collect();
     format!("{}.{id}", ::client::identifier())
+}
+
+/// An app's screen's name where the computer lists it beside other networks' apps (its windows, Spotlight, Raycast,
+/// the Start menu): after the name of its network's app, "the" left off, as `PTC App · Virtual Office`. It's a middle
+/// dot, as a Mac's and Windows' file names, which a shortcut is, can't have a colon.
+pub fn titled(name: &str) -> String {
+    let network = ::client::app_name();
+    let network = network.strip_prefix("the ").or_else(|| network.strip_prefix("The ")).unwrap_or(network);
+    format!("{network} · {name}")
+}
+
+/// The Dock's tile shows `entrypoint`'s icon, as its bundle has it (`badged`), as its window comes in front: macOS
+/// gives a process one tile, and this one holds every app's window. It's drawn once per app, off the thread that asks.
+#[cfg(target_os = "macos")]
+pub fn dock(entrypoint: &str) {
+    use std::collections::HashMap;
+    static DRAWN: Mutex<Option<HashMap<String, Vec<u8>>>> = Mutex::new(None);
+    let Some(icon) = KEPT.lock().expect("no keep panics").iter().flatten().find(|shortcut| shortcut.entrypoint == entrypoint).map(|shortcut| shortcut.icon.clone()) else { return };
+    let entrypoint = entrypoint.to_owned();
+    std::thread::spawn(move || {
+        let drawn = DRAWN.lock().expect("no dock panics").get_or_insert_default().get(&entrypoint).cloned();
+        let png = match drawn {
+            Some(png) => png,
+            None => match badged_pixmap(&icon).and_then(|whole| Ok(scaled(&whole, 512)?.encode_png()?)) {
+                Ok(png) => {
+                    DRAWN.lock().expect("no dock panics").get_or_insert_default().insert(entrypoint, png.clone());
+                    png
+                }
+                Err(error) => return eprintln!("{entrypoint}'s icon isn't one the Dock can show: {error:#}"),
+            },
+        };
+        use objc2::rc::{Allocated, Retained, autoreleasepool};
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send, sel};
+        // SAFETY: AppKit's own classes, and the icon is set on the main thread, as AppKit's application is changed.
+        autoreleasepool(|_| unsafe {
+            let data: Retained<AnyObject> = msg_send![class!(NSData), dataWithBytes: png.as_ptr().cast::<std::ffi::c_void>(), length: png.len()];
+            let allocated: Allocated<AnyObject> = msg_send![class!(NSImage), alloc];
+            let image: Option<Retained<AnyObject>> = msg_send![allocated, initWithData: &*data];
+            let Some(image) = image else { return };
+            let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+            let () = msg_send![&*app, performSelectorOnMainThread: sel!(setApplicationIconImage:), withObject: &*image, waitUntilDone: false];
+        });
+    });
 }
 
 /// An app's screen's name, as its shortcut has it, once this device has listed them.
