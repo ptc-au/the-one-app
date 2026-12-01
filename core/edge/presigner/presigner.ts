@@ -46,7 +46,7 @@ const SERVER = /^servers\/([0-9a-f]{64})\//;
  * network, what's installed for whom, which servers act for whom, who the network's first owner is, the builds its
  * machines take, and what each owner has deployed. That's how a server runs an app someone else deployed, finds
  * the server to pass a call on to, knows who may do anything where no app decides who may, updates, lists
- * every app there is, lists every server, `servers/`, to find a group's servers for its members, and knows who was renamed
+ * every app there is, lists every server, `servers/`, and knows who was renamed
  * (`network/renamed`), which every request it's asked is read through (`OneCore.User.renamed/1`).
  */
 const OPEN = /^(?:(?:(?:users|groups)\/[^/]+\/|network\/)(?:apps\/.*|installs|installed|servers)|network\/(?:owner|renamed)|network\/(?:builds|deployed)\/.*|servers\/)$/;
@@ -113,12 +113,9 @@ export default {
     const by = await verifiedKey(request, body);
     if (!by) return unsigned(request);
     const token = request.headers.get("one-token");
-    // The tokens it shows besides its own: each another server's word that it may act for someone too, for a while,
-    // as a group's server for its members (`OneCore.Edge.token/2`).
-    const tokens = (request.headers.get("one-tokens") ?? "").split(" ").filter(Boolean);
-    if (pathname === "/presigner/sign" && request.method === "POST") return sign(env, by, token, tokens, body);
-    if (pathname === "/presigner/read" && request.method === "POST") return read(env, by, token, tokens, body);
-    if (writing) return write(env, by, token, tokens, body, request);
+    if (pathname === "/presigner/sign" && request.method === "POST") return sign(env, by, token, body);
+    if (pathname === "/presigner/read" && request.method === "POST") return read(env, by, token, body);
+    if (writing) return write(env, by, token, body, request);
     if (pathname === "/presigner/servers" && request.method === "GET") {
       const lists = reader(env);
       if (!(await admits(lists, by, token))) return problem(403, "This network doesn't know you");
@@ -305,10 +302,10 @@ function parse(body: string): Ask | null {
  * Signs one request to the bucket for the server `by`, which shows `token`, if it may send it. Answers what to send:
  * its method, URL and headers.
  */
-async function sign(env: Env, by: string, token: string | null, tokens: string[], body: string) {
+async function sign(env: Env, by: string, token: string | null, body: string) {
   const ask = parse(body);
   if (!ask) return problem(400, "An ask is JSON that names one blob's key, to read, write, replace, list or remove");
-  const refused = await allowed(env, by, token, tokens, ask);
+  const refused = await allowed(env, by, token, ask);
   if (refused) return problem(403, refused);
   // Said before it's signed, so no list read from now on is believed until what's signed has had its time to land.
   if (LIST.test(ask.key)) await changes(env).hold(ask.operation === "write" ? "absent" : "any");
@@ -326,7 +323,7 @@ async function sign(env: Env, by: string, token: string | null, tokens: string[]
  * the conditions it's signed with (`request`) and the same checks (`allowed`), and `Changes` told first as `sign` does.
  * The blob passes through as a stream, which the bucket takes unsigned, as it does a presigned write.
  */
-async function write(env: Env, by: string, token: string | null, tokens: string[], ask: string, sent: Request) {
+async function write(env: Env, by: string, token: string | null, ask: string, sent: Request) {
   let asked: Ask | null = null;
   try {
     const bytes = Uint8Array.from(atob(ask.replace(/-/g, "+").replace(/_/g, "/")), (char) => char.charCodeAt(0));
@@ -336,7 +333,7 @@ async function write(env: Env, by: string, token: string | null, tokens: string[
   if (!asked || (asked.operation !== "write" && asked.operation !== "replace") || !sent.body || length === null) {
     return problem(400, "An ask to write is JSON, in base64url in `one-ask`, that names one blob's key to write or replace, and the blob is the body, with its length");
   }
-  const refused = await allowed(env, by, token, tokens, asked);
+  const refused = await allowed(env, by, token, asked);
   if (refused) return problem(403, refused);
   // Said before it's sent, so no list read from now on is believed until what's sent has had its time to land.
   if (LIST.test(asked.key)) await changes(env).hold(asked.operation === "write" ? "absent" : "any");
@@ -355,7 +352,7 @@ async function write(env: Env, by: string, token: string | null, tokens: string[
  * lists of servers are, so this takes as long as the slower of the two, and an answer the server may not have is
  * dropped unread: a refusal comes as soon as the lists say so, however large or absent the blob.
  */
-async function read(env: Env, by: string, token: string | null, tokens: string[], body: string) {
+async function read(env: Env, by: string, token: string | null, body: string) {
   const ask = parse(body);
   if (!ask || (ask.operation !== "read" && ask.operation !== "list")) {
     return problem(400, "An ask to read is JSON that names one blob's key to read, or the start of the keys to list");
@@ -371,7 +368,7 @@ async function read(env: Env, by: string, token: string | null, tokens: string[]
   // A log's entry is asked about with the lists, and read from the bucket only where it may be there.
   const logged = ask.operation === "read" && LOG.test(ask.key);
   const lists = reader(env, logged ? ask.key : undefined);
-  const permitted = allowed(env, by, token, tokens, ask, lists);
+  const permitted = allowed(env, by, token, ask, lists);
   const asked = logged ? await lists.asked! : undefined;
   const response = asked?.absent ? undefined : fetched();
   const refused = await permitted;
@@ -390,12 +387,11 @@ async function read(env: Env, by: string, token: string | null, tokens: string[]
 }
 
 /**
- * Whether the server `by`, which shows `token`, and `tokens`, other servers' word that it acts for someone too, may
- * send the request to the bucket that `ask` is: one acting for the network, or for whoever the key is under, or with
- * a token that says it acts for them. Gives `null` where it may, and otherwise why not, naming the lists it isn't
+ * Whether the server `by`, which shows `token`, may send the request to the bucket that `ask` is: one acting for the
+ * network, or for whoever the key is under. Gives `null` where it may, and otherwise why not, naming the lists it isn't
  * acting by and why, so a refusal says what was missing (9 on PTC on 26 and 27 Nov said only that it was refused).
  */
-async function allowed(env: Env, by: string, token: string | null, tokens: string[], { operation, key }: Ask, lists = reader(env)) {
+async function allowed(env: Env, by: string, token: string | null, { operation, key }: Ask, lists = reader(env)) {
   const server = SERVER.exec(key)?.[1];
   const reads = operation === "read" || operation === "list";
   const icon = ICON.test(key) && (operation === "read" || operation === "write");
@@ -409,24 +405,16 @@ async function allowed(env: Env, by: string, token: string | null, tokens: strin
   const shown = same(claims(token ?? "").first, env.FIRST_SERVER);
   const first = shown && ((operation === "write" && (key === NETWORK + "servers" || server === by)) || (OPEN.test(key) && reads));
   // Every list that could let it is read at once, each once: one trip to `Changes`.
-  // Another server's word counts for whoever the key is under, and for whoever it says deployed or installed an app:
-  // so a group's server, which runs its members' apps, deploys them too.
-  const vouched = tokens.filter((shown) => {
-    const list = claims(shown.split(".")[0]).list;
-    return list !== undefined && (list === owner(key) || (installer && list === installer + "/"));
-  });
-  const [network, owners, open, installed, ...words] = await Promise.all([
+  const [network, owners, open, installed] = await Promise.all([
     servers(lists, NETWORK),
     servers(lists, owner(key)),
     opens ? admits(lists, by, token) : null,
     installer ? servers(lists, installer + "/") : null,
-    ...vouched.map((shown) => admits(lists, by, shown)),
   ]);
-  if (network.includes(by) || owners.includes(by) || first || open || installed?.includes(by) || words.some(Boolean)) return null;
+  if (network.includes(by) || owners.includes(by) || first || open || installed?.includes(by)) return null;
   const of = [NETWORK, owner(key), installer ? installer + "/" : undefined].filter((list): list is string => !!list);
   const lacking = await Promise.all([...new Set(of)].map((list) => notActing(lists, by, list)));
-  const vouching = vouched.length ? `; the word of other servers it showed, for ${vouched.map((word) => claims(word.split(".")[0]).list).join(", ")}, doesn't admit it` : "";
-  return `You aren't on its list of servers: to ${operation} ${key}, ${lacking.join("; ")}${vouching}`;
+  return `You aren't on its list of servers: to ${operation} ${key}, ${lacking.join("; ")}`;
 }
 
 /** Why the server `by` doesn't act by the list of servers under `of`: it isn't on it, or it's on it but didn't choose them (`servers/2`). */
