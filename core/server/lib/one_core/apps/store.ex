@@ -310,8 +310,10 @@ defmodule OneCore.Apps.Store do
   def newer(artifacts, latest, load \\ true, told \\ %{}) do
     caller = self()
 
+    # All at once: what asks the bucket waits its turn in the pool (`OneCore.Bucket.S3`), and each app that has been read
+    # is loaded meanwhile, instead of every app in a wave of sixteen waiting for the slowest in it.
     artifacts
-    |> Task.async_stream(&newer(&1, latest, load, caller, told[&1]), max_concurrency: 16, timeout: :infinity)
+    |> Task.async_stream(&newer(&1, latest, load, caller, told[&1]), max_concurrency: max(length(artifacts), 1), timeout: :infinity)
     |> Enum.flat_map(fn {:ok, newer} -> newer end)
   end
 

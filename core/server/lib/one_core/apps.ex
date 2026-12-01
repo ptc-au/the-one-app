@@ -544,22 +544,44 @@ defmodule OneCore.Apps do
       try do
         here = here(key)
 
-        {here,
-         for owner <- here, reduce: state do
-           state ->
-             try do
-               {read, installed} = :timer.tc(fn -> Installed.running(owner) end, :millisecond)
-               # What an owner before them loaded is there already, as for a sync (`sync_once/3`): it's read once.
-               looking = Enum.uniq(Map.values(installed)) -- Map.keys(state.latest)
-               {loading, newer} = :timer.tc(fn -> Store.newer(looking, state.latest) end, :millisecond)
-               {state, _changed, _any} = took_over(state, owner, true, installed, newer)
-               LoadedVersion.release(for {_artifact, _number, {:ok, version}} <- newer, do: version)
-               Logger.info("#{owner}'s #{map_size(installed)} apps started here: what's installed read in #{read} ms, the apps loaded in #{loading} ms")
-               state
-             rescue
-               unanswered -> unstarted(state, owner, unanswered)
-             end
-         end}
+        # What's installed for each is read at once, and every app of theirs is loaded beside the others, as one
+        # owner's are: an app two of them have is loaded once, and taken over by each.
+        reads =
+          here
+          |> Task.async_stream(
+            fn owner ->
+              try do
+                {:ok, :timer.tc(fn -> Installed.running(owner) end, :millisecond)}
+              rescue
+                unanswered -> {:error, unanswered}
+              end
+            end,
+            timeout: :infinity
+          )
+          |> Enum.zip_with(here, fn {:ok, read}, owner -> {owner, read} end)
+
+        looking = Enum.uniq(for {_owner, {:ok, {_ms, installed}}} <- reads, artifact <- Map.values(installed), do: artifact)
+        {loading, newer} = :timer.tc(fn -> Store.newer(looking, %{}) end, :millisecond)
+
+        state =
+          for {owner, read} <- reads, reduce: state do
+            state ->
+              with {:ok, {read, installed}} <- read do
+                try do
+                  mine = for {artifact, _number, _loaded} = version <- newer, artifact in Map.values(installed), do: version
+                  {state, _changed, _any} = took_over(state, owner, true, installed, mine)
+                  Logger.info("#{owner}'s #{map_size(installed)} apps started here: what's installed read in #{read} ms, the apps loaded in #{loading} ms")
+                  state
+                rescue
+                  unanswered -> unstarted(state, owner, unanswered)
+                end
+              else
+                {:error, unanswered} -> unstarted(state, owner, unanswered)
+              end
+          end
+
+        LoadedVersion.release(for {_artifact, _number, {:ok, version}} <- newer, do: version)
+        {here, state}
       rescue
         unanswered -> {[], unstarted(state, "everyone", unanswered)}
       end
