@@ -420,9 +420,11 @@ defmodule OneCore.Call do
   too.
 
   With servers' keys in `owner`'s place, it's one of those that runs it, for an app that knows which can: the
-  ones that hold a key, say. `:no_response` then means none of them ran it.
+  ones that hold a key, say. `:no_response` then means none of them ran it: from a process other than the call's
+  own (`pid`) none is asked, so it's what it always gives, and the caller runs it here.
   """
-  def forward(%__MODULE__{pid: pid}, _servers) when pid != self(), do: raise(@not_own)
+  def forward(%__MODULE__{pid: pid}, servers) when pid != self() and is_list(servers), do: :no_response
+  def forward(%__MODULE__{pid: pid}, _owner) when pid != self(), do: raise(@not_own)
 
   def forward(%__MODULE__{forwarded: false} = call, servers) when is_list(servers),
     do: ask_each(call.request, {call.actor, call.subject}, servers -- [Server.key()], "to")

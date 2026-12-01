@@ -7,7 +7,7 @@
 # passes it to the servers that are up, as one that takes no lease does (h2 is starting, or its Mac sleeps): the real
 # `OneCore.Call` and `OneCore.Hooks`, with the internet losing an ask. After each order, the hook and the tool were
 # answered by another server or by none; neither was refused for the process it ran in; and the task, which nobody
-# waits for, never had another server run the call.
+# waits for, was refused nothing and never had another server run the call: it takes the lease and runs here.
 root = Path.expand("../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}])
 
@@ -35,6 +35,7 @@ defmodule OneCore.Writes do
   def passing(_server), do: :ok
   def kept, do: :ok
   def not_run, do: -32002
+  def awaited, do: 30_000
 end
 
 defmodule OneCore.Call.State do
@@ -49,13 +50,15 @@ defmodule OneCore.Artifact, do: defstruct([:prefix, :reached])
 defmodule OpenTelemetry.Ctx, do: (def get_current, do: nil; def attach(_ctx), do: :ok)
 defmodule OpenTelemetryAPIExperimental.Counter, do: defmacro(add(_name, _amount, _attributes), do: :ok)
 
-Explore.require(root, ~w(core/server/lib/one_core/call.ex core/server/lib/one_core/hooks.ex))
+Explore.require(root, ~w(core/server/lib/one_core/asks.ex core/server/lib/one_core/call/deadline.ex core/server/lib/one_core/call.ex core/server/lib/one_core/hooks.ex))
 alias OneCore.{Call, Hooks}
 
 world = fn ->
   if :ets.whereis(:servers) != :undefined, do: :ets.delete(:servers)
   :ets.new(:servers, [:named_table, :public])
   :ets.insert(:servers, [{"h1", :up}, {"h3", :up}, {:task, nil}])
+  if :ets.whereis(OneCore.Asks) != :undefined, do: :ets.delete(OneCore.Asks)
+  OneCore.Asks.table()
   unless Process.whereis(OneCore.Asks), do: Task.Supervisor.start_link(name: OneCore.Asks) |> elem(1) |> Process.unlink()
 end
 
@@ -113,6 +116,7 @@ end
       cond do
         match?({:raised, _}, run.results.hook) -> "the hook was refused: #{elem(run.results.hook, 1)}"
         match?({:raised, _}, run.results.tool) -> "the tool call was refused: #{elem(run.results.tool, 1)}"
+        match?({:raised, _}, task) -> "the task the tool started was refused: #{elem(task, 1)}"
         match?({:answered, _}, task) -> "the task the tool started had #{elem(task, 1)} as well"
         true -> nil
       end
