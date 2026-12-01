@@ -51,6 +51,11 @@ const MCP_PING = JSON.stringify({ jsonrpc: "2.0", id: 0, method: "ping" });
 /** What a caller is told where no server took a call: one is coming back, or none is on. */
 const STARTING = "This network's servers are starting. Try again in a minute.";
 const NONE = "None of this network's servers answered. Try again once one is on.";
+/**
+ * The requests MCP says only read (its lists, and reading a resource or a prompt), which a server that went away before
+ * answering may be asked of another, as nothing was done: an app's page (`/apps/`) is read so.
+ */
+const READS = new Set(["ping", "tools/list", "prompts/list", "prompts/get", "resources/list", "resources/templates/list", "resources/read"]);
 /** What a range is, said: `1`, `1 to 2`, or `none`. */
 const named = (protocol: Protocol | undefined) => (!protocol ? "none" : protocol.oldest === protocol.newest ? `${protocol.oldest}` : `${protocol.oldest} to ${protocol.newest}`);
 
@@ -167,8 +172,11 @@ export async function forward(env: Env, servers: string[], message: string, hold
   // Whether the server that last ran the call's app, pinged first, didn't answer within `HEAD` (`route.ts`).
   let late = false;
   let here = routed.presence;
+  // The servers that went away before they answered a read, which another is asked instead.
+  const gone = new Set<string>();
+  const reads = READS.has(JSON.parse(message).method);
   for (let round = 0; ; round++) {
-    const ready = talking.filter((server) => here[server]?.server_ready !== false);
+    const ready = talking.filter((server) => here[server]?.server_ready !== false && !gone.has(server));
     // The server that last ran its app is pinged first, alone, then the rest, only where it didn't answer within `HEAD`.
     const groups = round ? [ready] : order(ready, ran);
     const pinged: string[] = [];
@@ -192,6 +200,10 @@ export async function forward(env: Env, servers: string[], message: string, hold
       const answer = await reached.ask(message);
       reached.close();
       step(parent, "relay ask", asked, { "one.server": server.slice(0, 8), "one.bytes": answer?.length ?? 0, ...(ran && { "one.first": groups[0].includes(server) }) });
+      if (answer === null && reads && ready.length > 1 && Date.now() < until) {
+        gone.add(server);
+        continue;
+      }
       said({ "one.servers": ready.length, "one.server": server.slice(0, 8) }, answer === null ? `${server.slice(0, 8)} left before it answered` : undefined);
       const keep = route === undefined ? undefined : learned(ran, late, server, ranOn(answer, server));
       if (keep) await relay(env, (relay) => relay.ran(route!, keep)).catch(() => {});

@@ -588,8 +588,11 @@ function withCookies(answer: Response, cookies: string[] = []) {
 async function file(request: Request, env: Env, url: URL, ctx: ExecutionContext) {
   const [session, host, named, ...path] = url.pathname.slice("/apps/".length).split("/");
   const [app, pinned] = named.split("@");
+  // Why it isn't answered, which the page, whose origin is its own (below), is let read: a browser hides an answer
+  // from elsewhere that doesn't say so as "Failed to fetch", whatever its status.
+  const failed = (status: number, detail: string) => problem(status, detail, {}, { "access-control-allow-origin": "*" });
   const who = await signedIn(request, env);
-  if ("refused" in who) return problem(401, "Sign in again");
+  if ("refused" in who) return failed(401, "Sign in again");
   const [, ...whose] = host.split(".");
   const meta = whose.length ? { _meta: { subject: whose.reverse().join("/") } } : {};
   // Where it is, as its page says it didn't load: its session is this browser's alone, and isn't said.
@@ -600,12 +603,12 @@ async function file(request: Request, env: Env, url: URL, ctx: ExecutionContext)
     const answer = await forward(env, JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { ...params, ...meta } }), { device: who.device }, [`${who.who}/`, NETWORK]);
     const { result, error } = await answer.json<{ result?: Result; error?: { message?: string } }>().catch(() => ({}) as { result?: Result; error?: { message?: string } });
     if (answer.ok && result) return result;
-    return problem(answer.ok ? 404 : answer.status, error?.message ?? `There's nothing at ${where}`);
+    return failed(answer.ok ? 404 : answer.status, error?.message ?? `There's nothing at ${where}`);
   };
   const listed = pinned ? null : await ask<{ resources: { uri: string }[] }>("resources/list", {});
   if (listed instanceof Response) return listed;
   const version = pinned ?? listed?.resources.map(({ uri }) => uri.split("/")).find(([scheme, , of]) => scheme === "ui:" && of === app)?.[3];
-  if (!version) return problem(404, `There's nothing at ${where}`);
+  if (!version) return failed(404, `There's nothing at ${where}`);
   // Kept for whoever it was read for, as a server may answer another person otherwise.
   const kept = new Request(`${url.origin}/apps/${who.who}/${host}/${app}@${version}/${path.join("/")}`);
   let found = await caches.default.match(kept);
@@ -613,7 +616,7 @@ async function file(request: Request, env: Env, url: URL, ctx: ExecutionContext)
     const read = await ask<{ contents: { blob?: string; text?: string; mimeType: string }[] }>("resources/read", { uri: `ui://${app}/${version}/${path.join("/")}` });
     if (read instanceof Response) return read;
     const content = read.contents?.[0];
-    if (!content) return problem(404, `There's nothing at ${where}`);
+    if (!content) return failed(404, `There's nothing at ${where}`);
     const body = content.blob ? Uint8Array.from(atob(content.blob), (char) => char.charCodeAt(0)) : content.text;
     found = new Response(body, { headers: { "content-type": content.mimeType.replace(";profile=mcp-app", ""), "cache-control": "public, max-age=31536000, immutable" } });
     ctx.waitUntil(caches.default.put(kept, found.clone()));
