@@ -35,7 +35,7 @@ pub(crate) fn began(home: &std::path::Path) {
     if let Ok(before) = std::fs::read_to_string(&marker) {
         ended("marker", format!("the app ended without quitting, on build {}", before.trim()));
     }
-    if let Err(error) = std::fs::write(&marker, ::client::BUILD) {
+    if let Err(error) = std::fs::write(&marker, ::client::build()) {
         eprintln!("the app's marker wasn't made: {error}");
     }
 }

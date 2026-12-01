@@ -44,7 +44,7 @@ impl Update {
 
 /// This build of the app, whose page is the one built into it.
 fn build() -> Version {
-    Version::parse(::client::BUILD).expect("a build is its version")
+    Version::parse(::client::build()).expect("a build is its version")
 }
 
 /// The kept page the window loads, by its files' names, once it's chosen (`load`), or none: the one built in.

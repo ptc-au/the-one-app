@@ -971,7 +971,7 @@ fn toasts() -> anyhow::Result<()> {
 /// rather than its bundle's, which an update that replaces the program alone leaves as it was.
 #[cfg(target_os = "macos")]
 pub(crate) fn about() -> muda::AboutMetadata {
-    let (version, build) = ::client::BUILD.split_once('+').unwrap_or((::client::BUILD, ""));
+    let (version, build) = ::client::build().split_once('+').unwrap_or((::client::build(), ""));
     muda::AboutMetadata { short_version: Some(version.to_owned()), version: Some(build.to_owned()), ..Default::default() }
 }
 

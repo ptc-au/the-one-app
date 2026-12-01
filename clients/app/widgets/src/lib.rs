@@ -74,5 +74,8 @@ fn runtime() -> &'static Runtime {
 /// The app's client kept in `home`, opened once for the process.
 async fn open(home: &str) -> Result<Arc<Client>> {
     static CLIENT: OnceCell<Arc<Client>> = OnceCell::const_new();
+    // The extension is a program of the system's, which starts it where it asks (`build.rs`); Android's, in the app's own,
+    // has said its build already.
+    client::set_build(env!("ONE_BUILD"));
     CLIENT.get_or_try_init(|| Client::open(home, "widget", Vec::new(), Vec::new())).await.cloned().map_err(|error| anyhow!("{error:#}"))
 }

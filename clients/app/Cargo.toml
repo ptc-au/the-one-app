@@ -5,16 +5,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-# A phone starts the app from this library, and a computer from the program.
+# A phone starts the app from this library, and a computer from the program (`one`), which builds it as a library
+# alone. `cargo build` at the root leaves it out (`default-members`), as the staticlib and cdylib are only a phone's:
+# they took a second of every build, writing 650 MB.
 [lib]
 crate-type = ["staticlib", "cdylib", "rlib"]
 
-[[bin]]
-name = "one"
-path = "src/main.rs"
-
-# The window, which is all of the program but its CLI and MCP. A Linux machine with no screen has a build without
-# it (`cargo build --no-default-features`), which needs no GTK there. A phone's window is Tauri's; a computer's are
+# The window, which is all of the program but its CLI and MCP (`one`). A phone's window is Tauri's; a computer's are
 # native, in tao's event loop (`computer`).
 [features]
 default = ["window"]
@@ -68,8 +65,6 @@ path = "checks/settle.rs"
 [build-dependencies]
 # A phone's app is Tauri's, which its build script makes ready (a computer's builds it, and doesn't run it).
 tauri-build = { version = "2", features = [], optional = true }
-# The manifest of `one` without its window on Windows (`build.rs`).
-embed-manifest = "1"
 
 [dependencies]
 anyhow = { workspace = true, optional = true }

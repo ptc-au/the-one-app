@@ -73,7 +73,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::timeout;
 
 use client::serve::{Said, ServerDaemonStatus, ServerMembership, ServerUpdateStatus, Told};
-use client::{BUILD, Client, target};
+use client::{Client, target};
 
 /// The public half of the key the platform signs each build it publishes with, BUILD_SIGNING_KEY in `tooling/release`
 /// (in 1Password, "The One App build signing key").
@@ -282,7 +282,7 @@ mod system {
 }
 
 /// What's the server's own of how the system keeps it running (`client::system`) on Windows, as its person's scheduled
-/// task. `one` asks for no console window as it's started there (`clients/app/build.rs`). What it says is `server.log`
+/// task. `one` asks for no console window as it's started there (`clients/one/build.rs`). What it says is `server.log`
 /// in the server's folder.
 #[cfg(windows)]
 mod system {

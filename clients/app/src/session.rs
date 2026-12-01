@@ -255,6 +255,10 @@ pub(crate) async fn opens() {
 /// that woke it (`wake`), whose client the window then has.
 async fn open(home: std::path::PathBuf) -> anyhow::Result<Arc<Client>> {
     static CLIENT: tokio::sync::OnceCell<Arc<Client>> = tokio::sync::OnceCell::const_new();
+    // A phone's entries into its code aren't `one`'s `main` (the system starts the one it wants first): its own build script
+    // names its build, as `one`'s does for a computer.
+    #[cfg(mobile)]
+    ::client::set_build(env!("ONE_BUILD"));
     let open = || async {
         #[allow(unused_mut)]
         let mut tools = computer_use_client::tools();

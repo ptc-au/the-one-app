@@ -81,7 +81,6 @@
 		0E2B15F176E4B041AE33EEEA /* UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
 		1275F018BE07FE16F0F5F5B2 /* channel.rs */ = {isa = PBXFileReference; path = channel.rs; sourceTree = "<group>"; };
 		15397D3FF8024E43054DF72F /* suspended.rs */ = {isa = PBXFileReference; path = suspended.rs; sourceTree = "<group>"; };
-		1631E4CFBB715FFDBF919C8C /* main.rs */ = {isa = PBXFileReference; path = main.rs; sourceTree = "<group>"; };
 		164E02504148E6AEBCE900F0 /* memory.rs */ = {isa = PBXFileReference; path = memory.rs; sourceTree = "<group>"; };
 		17B52554D60D361AFE791C3E /* lib.rs */ = {isa = PBXFileReference; path = lib.rs; sourceTree = "<group>"; };
 		1E81BD6B453D87B7F7B1597B /* CoreGraphics.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreGraphics.framework; path = System/Library/Frameworks/CoreGraphics.framework; sourceTree = SDKROOT; };
@@ -291,7 +290,6 @@
 				17B52554D60D361AFE791C3E /* lib.rs */,
 				03143B2262EA6319ED2CBF55 /* login.rs */,
 				8D80FB122864C58FD1F94A50 /* logo.rs */,
-				1631E4CFBB715FFDBF919C8C /* main.rs */,
 				164E02504148E6AEBCE900F0 /* memory.rs */,
 				B628B20AE7933EB348719481 /* mobile.rs */,
 				A5D347ACD8FCF8FBA758D76E /* page.rs */,

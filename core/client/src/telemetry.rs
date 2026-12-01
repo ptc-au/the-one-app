@@ -29,7 +29,7 @@ use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
 use opentelemetry_sdk::trace::{SdkTracer, SdkTracerProvider, SimpleSpanProcessor, SpanData, SpanProcessor};
 use serde_json::{Value, json};
 
-use crate::{Client, BUILD, name};
+use crate::{Client, build, name};
 
 /// What a client's exports are kept in until a server is told: a line of JSON each, `{"signal", "otlp"}` with the
 /// export request in base64, in its home folder, which every client of the device adds to, and past this many bytes
@@ -254,7 +254,7 @@ const MEASURED: &str = "notifications/one/measured";
 pub(crate) fn resource(service: &str) -> serde_json::Map<String, Value> {
     serde_json::Map::from_iter([
         ("service.name".to_owned(), json!(service)),
-        ("service.version".to_owned(), json!(BUILD)),
+        ("service.version".to_owned(), json!(build())),
         ("os.type".to_owned(), json!(env::consts::OS)),
     ])
 }

@@ -108,7 +108,7 @@ const COMMANDS: &str = "Besides the tools:\n\n\
 
 async fn run(args: Vec<String>) -> Result<ExitCode> {
     if args == ["--version"] {
-        println!("{} {} {}", client::command(), client::BUILD, client::target());
+        println!("{} {} {}", client::command(), client::build(), client::target());
         return Ok(ExitCode::SUCCESS);
     }
     // What the system keeps running for a server's services, which needs nothing of the network (`system`).

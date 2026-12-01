@@ -446,7 +446,7 @@ mod device {
     /// one copy for every bundle's clone of it, where signing each for its own bundle took a whole program's room.
     fn unbundled(program: &Path) -> anyhow::Result<PathBuf> {
         let folder = ::client::home()?.join("shortcuts");
-        let copy = folder.join(format!("one-{}", ::client::BUILD));
+        let copy = folder.join(format!("one-{}", ::client::build()));
         if !copy.exists() {
             let _ = std::fs::remove_dir_all(&folder);
             std::fs::create_dir_all(&folder)?;
@@ -484,7 +484,7 @@ mod device {
 "#,
             id = text(&super::app_id(&shortcut.entrypoint, None)),
             name = text(&shortcut.name),
-            build = text(::client::BUILD),
+            build = text(::client::build()),
             entrypoint = text(&shortcut.entrypoint),
             program = text(&program.to_string_lossy()),
         );

@@ -9,7 +9,7 @@
 # A build reads files outside its crates' folders too (one's `include_bytes!` of the UI library's font, a build
 # script's `rerun-if-changed`), which Cargo's dep-info lists: a kept build is given only where each of those is as it
 # was. One it builds is built here, in this worktree's `target/`, as `cargo build` builds it, and then kept. A program
-# built from a file outside the repo (`core/client` names its build from git's HEAD) isn't kept: it's this worktree's.
+# built from a file outside the repo (`clients/one` names its build from git's HEAD) isn't kept: it's this worktree's.
 # The least recently used go once they're over 20 GB.
 set -euo pipefail
 # It's written for GNU's coreutils and findutils, which a Mac has from Homebrew (`brew install coreutils findutils`).

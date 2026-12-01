@@ -18,8 +18,8 @@ pub async fn update(client: &Client) -> Result<String> {
     let builds = download(client, &program).await?;
     let one =
         builds.get(PROGRAM).with_context(|| format!("The network has no build of {PROGRAM} for {} yet.", target()))?;
-    if one["build"] == BUILD {
-        return Ok(format!("This device is on the latest build already: {BUILD}"));
+    if one["build"] == client::build() {
+        return Ok(format!("This device is on the latest build already: {}", client::build()));
     }
     put(&fetched_program(client, one, &program).await?, &program)?;
     Ok(format!("This device is on the build {} now.", one["build"].as_str().unwrap_or_default()))
@@ -37,7 +37,7 @@ pub async fn take_program(client: &Client) -> Result<Option<String>> {
     let builds = download(client, &program).await?;
     let Some(one) = builds.get(PROGRAM) else { return Ok(None) };
     let (Some(latest), Some(serving)) = (one["build"].as_str(), one["serving"].as_str()) else { return Ok(None) };
-    if count(latest) <= count(&current.program).max(count(BUILD)) || count(serving) > count(&current.program) {
+    if count(latest) <= count(&current.program).max(count(client::build())) || count(serving) > count(&current.program) {
         return Ok(None);
     }
     let new = fetched_program(client, one, &program).await?;
@@ -87,7 +87,7 @@ pub async fn latest_program(client: &Client) -> Result<Option<String>> {
 pub fn replaced() -> bool {
     let Some(record) = client::home().ok().and_then(|home| Here::of(&home).read().ok()) else { return false };
     let pair = if record.server_update_status == ServerUpdateStatus::Verifying { record.next } else { record.current };
-    pair.is_some_and(|pair| pair.program != BUILD)
+    pair.is_some_and(|pair| pair.program != client::build())
 }
 
 /// This device's server, if it's one or becoming or stopping being one: its key, `server_membership` and the stage.

@@ -32,7 +32,7 @@ Put the folder in your scratch folder. Without `start`, it runs in the foregroun
   Worker again as it's saved. Without it, the edge runs its Workers bundled as they're deployed, which saves about
   110 MB, and a change to one takes a restart.
 - The deps or the config changed, or a request says to: `tooling/network restart <folder>`.
-- A commit, or a rebase that moves it, builds `one` again once (about 5 s): a build is named by its commit.
+- A commit, or a rebase that moves it, builds `one` again once (about 5 s, only that crate and its link): a build is named by its commit, in `clients/one`.
 
 ## Acting as someone
 

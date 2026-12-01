@@ -51,8 +51,19 @@ use transport::{Reach, Link, accept};
 use state::reconnecting;
 use telemetry::resource;
 
-/// The build this program is: the commit it was built from, as `build.rs` says.
-pub const BUILD: &str = env!("ONE_BUILD");
+static BUILD: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// Says which build this program is, the commit it was built from (`build_name.rs`), which only the program that is it
+/// knows without every library it's built on being built again for each commit. It's the first thing a program does,
+/// as `main` does; a phone's entries say it each, whichever the system starts first, and the first is kept.
+pub fn set_build(build: &'static str) {
+    BUILD.get_or_init(|| build);
+}
+
+/// The build this program is, as it said (`set_build`).
+pub fn build() -> &'static str {
+    BUILD.get().expect("a program says its build before anything else (client::set_build)")
+}
 
 /// The kind of machine this build is for, as builds are named, the same as a server names it (`OneCore.Builds`):
 /// `linux-x86_64`, `macos-aarch64`. It's the target it was compiled for, so the x64 build an ARM PC runs emulated says
@@ -73,7 +84,7 @@ pub static PROTOCOL: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
 /// which build each is: its build, the protocols it speaks, its kind of machine and its name, and the `command` that
 /// ran it if a terminal did (`Client::terminal`), which a device let in before the network asked for it says here.
 fn device_info(command: Option<&str>) -> Value {
-    json!({"build": BUILD, "protocol": *PROTOCOL, "target": target(), "name": name(), "command": command})
+    json!({"build": build(), "protocol": *PROTOCOL, "target": target(), "name": name(), "command": command})
 }
 
 /// What an app's native code does on the device itself, when a server acting for the device's person asks: a call of
@@ -499,7 +510,7 @@ impl Client {
         };
         // What a program of this device was on before is kept in its `network`, beside its token: one that's now on
         // another was updated.
-        let updated = config.as_ref().and_then(|config| config.build.clone()).filter(|was| was != BUILD);
+        let updated = config.as_ref().and_then(|config| config.build.clone()).filter(|was| was != build());
         // A device with a token is in, and renews it as it goes, but one whose token has ended renews it before
         // anything is asked with it, as no server takes it, and carries on with it if its network doesn't answer.
         // One with none asks for one, and while it's nobody's, for a code to be let in by. A network on one machine

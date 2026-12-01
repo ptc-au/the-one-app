@@ -190,7 +190,7 @@ async fn downloaded() -> anyhow::Result<Option<(String, std::path::PathBuf)>> {
         return Ok(None);
     };
     let build = installer["build"].as_str().unwrap_or_default().to_owned();
-    if cli::serving::count(&build) <= cli::serving::count(::client::BUILD) {
+    if cli::serving::count(&build) <= cli::serving::count(::client::build()) {
         return Ok(None);
     }
     let link = call("software-update_installer", json!({"name": installer["name"]})).await?;
@@ -235,7 +235,7 @@ fn install(apk: &std::path::Path) -> jni::errors::Result<()> {
 async fn take(latest: &str) {
     // A developer's build is what they're trying, which the network's never takes the place of: one on a network
     // being built took the network's latest release and started again on that (21 Nov).
-    if cfg!(debug_assertions) || cli::serving::count(latest) <= cli::serving::count(::client::BUILD) {
+    if cfg!(debug_assertions) || cli::serving::count(latest) <= cli::serving::count(::client::build()) {
         return;
     }
     {
@@ -263,7 +263,7 @@ async fn in_place() {
     let Ok(program) = cli::serving::program() else { return };
     let Ok(Some(there)) = cli::serving::build_of(&program).await else { return };
     // The system says each change to the program's folder, often several for one replacement: the first is taken.
-    if cli::serving::count(&there) > cli::serving::count(::client::BUILD) && !DUE.swap(true, Ordering::Relaxed) {
+    if cli::serving::count(&there) > cli::serving::count(::client::build()) && !DUE.swap(true, Ordering::Relaxed) {
         report("one.client.update.due", json!({"one.build.next": there}));
         WAITING.store(false, Ordering::Relaxed);
         ready().await

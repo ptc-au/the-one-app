@@ -2,7 +2,11 @@
 # client and its server's NIFs, the clients, and the native code of the apps the One App ships with.
 [workspace]
 resolver = "3"
-members = ["core/client", "core/server/nif/*", "clients/cli", "clients/cli/checks/record-wasm", "clients/app", "clients/app/renderer", "clients/app/renderer/icu4x/crates/*", "clients/app/widgets", "clients/web/renderer", "apps/*/server/nif/*", "apps/*/server/bin/*", "apps/*/client/native"]
+members = ["core/client", "core/server/nif/*", "clients/cli", "clients/cli/checks/record-wasm", "clients/one", "clients/app", "clients/app/renderer", "clients/app/renderer/icu4x/crates/*", "clients/app/widgets", "clients/web/renderer", "apps/*/server/nif/*", "apps/*/server/bin/*", "apps/*/client/native"]
+# What `cargo build` builds: all but the app and its widgets, which are libraries for a phone, built `staticlib` (and the app
+# `cdylib` too) as a phone's system takes them (`cargo tauri`), which writes 650 MB. `one`, which a computer runs, builds
+# the app as an `rlib`.
+default-members = ["core/client", "core/server/nif/*", "clients/cli", "clients/cli/checks/record-wasm", "clients/one", "clients/app/renderer", "clients/app/renderer/icu4x/crates/*", "clients/web/renderer", "apps/*/server/nif/*", "apps/*/server/bin/*", "apps/*/client/native"]
 # Programs of apps' that aren't Rust: Computer Use's helper app for a Mac is Swift (`tooling/mac-helper`).
 exclude = ["apps/computer-use/server/bin/helper"]
 

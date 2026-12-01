@@ -138,7 +138,7 @@ pub(super) fn blank(view: &str, app: &str, why: &str) {
         let pinged = tokio::time::timeout(std::time::Duration::from_secs(5), views.client.request("ping", json!({}))).await;
         let server = pinged.ok().and_then(Result::ok).and_then(|pong| pong["_meta"]["io.modelcontextprotocol/serverInfo"]["version"].as_str().map(str::to_owned));
         let server = server.as_deref().unwrap_or("unknown");
-        let error = format!("{why}, its opening's last step {step}; this app's build {}, its server's {server}", ::client::BUILD);
+        let error = format!("{why}, its opening's last step {step}; this app's build {}, its server's {server}", ::client::build());
         let attributes = json!({"one.view": app, "one.step": step, "one.server.version": server});
         views.client.report(json!({"name": "one.client.native.blank", "error": error, "attributes": attributes}));
     });
@@ -155,7 +155,7 @@ pub(super) fn host_blank(why: String) {
         let pinged = tokio::time::timeout(std::time::Duration::from_secs(5), views.client.request("ping", json!({}))).await;
         let server = pinged.ok().and_then(Result::ok).and_then(|pong| pong["_meta"]["io.modelcontextprotocol/serverInfo"]["version"].as_str().map(str::to_owned));
         let server = server.as_deref().unwrap_or("unknown");
-        let error = format!("{why}; this app's build {}, its server's {server}", ::client::BUILD);
+        let error = format!("{why}; this app's build {}, its server's {server}", ::client::build());
         views.client.report(json!({"name": "one.client.native.blank", "error": error, "attributes": {"one.view": "host", "one.server.version": server}}));
     });
 }

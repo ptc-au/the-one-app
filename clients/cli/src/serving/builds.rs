@@ -9,7 +9,7 @@ use super::*;
 /// icon are in it, and otherwise it's the platform's.
 pub(super) async fn fetched_program(client: &Client, one: &Value, program: &Path) -> Result<PathBuf> {
     let build = one["build"].as_str().context("a build says which it is")?;
-    ensure!(count(build) >= count(BUILD), "The network's build of one, {build}, is older than this one, {BUILD}.");
+    ensure!(count(build) >= count(client::build()), "The network's build of one, {build}, is older than this one, {}.", client::build());
     let program = program.canonicalize()?;
     let new = match networks_own(&program) {
         true => networks_build(client, build, &program).await?,

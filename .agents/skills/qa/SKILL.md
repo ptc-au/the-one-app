@@ -284,7 +284,7 @@ protocol). Find nodes by role and text, tap, type, `settle`, then `snap`, never 
   paused: `clock` `step` moves it.
 - On Windows (the Surface, `one remote-shell` with `--device surface`, which runs in the logged-in session, waits, and
   copies files: `upload`, `copy`): build with `cargo xwin build --target x86_64-pc-windows-msvc` (the
-  headless renderer as `--example headless --features fake`, the app as `-p app`) and upload it to a folder of your
+  headless renderer as `--example headless --features fake`, the app as `-p one`) and upload it to a folder of your
   own in `%TEMP%`; the headless renderer runs as it is (Direct3D 12 draws offscreen without a desktop). The app's
   windows are drawn in that session too: start it there detached, with its output redirected (`start /b <program>
   >out.log 2>&1`, with `ONE_HOME` set in the command), and a second `one.exe one:<app>` with the same `ONE_HOME` hands

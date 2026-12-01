@@ -48,7 +48,7 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
             *record = Record {
                 server_membership: record.server_membership,
                 subject: record.subject.clone(),
-                current: Some(Pair { build, program: BUILD.to_owned() }),
+                current: Some(Pair { build, program: client::build().to_owned() }),
                 ..Record::default()
             }
         })?;
@@ -59,12 +59,12 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
     // verified, or the one before for a pair gone back from, has that one put in place, and started instead. Where
     // that one isn't kept, as where a person put another `one` in place by hand, or can't run in its app (`put_program`),
     // the one there runs it.
-    if pair.program != BUILD {
+    if pair.program != client::build() {
         match here.put_program(&pair.program, &program) {
             Ok(()) => return Err(again(here, &program)),
-            Err(error) => println!("{error:#}, so {BUILD} runs {}.", pair.build),
+            Err(error) => println!("{error:#}, so {} runs {}.", client::build(), pair.build),
         }
-        pair.program = BUILD.to_owned();
+        pair.program = client::build().to_owned();
         record = here.change(|record| {
             let paired = if verifying { &mut record.next } else { &mut record.current };
             *paired = Some(pair.clone());

@@ -1,3 +1,5 @@
+include!("../../core/client/build_name.rs");
+
 fn main() {
     let target = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     // A phone's app is Tauri's.
@@ -12,14 +14,16 @@ fn main() {
     if !phone {
         println!("cargo::rustc-cfg=desktop");
     }
+    // A phone's program is this library, which its system starts; a computer's is `one` (`clients/one`), which names its
+    // build as it builds, so a new commit builds that and not this.
+    if phone {
+        name_build();
+    }
     #[cfg(feature = "window")]
     ui();
     #[cfg(feature = "window")]
     if !phone {
         phosphor();
-    }
-    if target == "windows" {
-        embed_manifest::embed_manifest_file("one.manifest").expect("the manifest is embedded");
     }
 }
 

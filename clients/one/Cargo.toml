@@ -1,0 +1,21 @@
+[package]
+name = "one"
+description = "The program: the app, and with arguments or no window its CLI and MCP. It names its build, so a new commit builds this and links it, and not what it's built on."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# The window, which is all of the program but its CLI and MCP. A Linux machine with no screen has a build without it
+# (`cargo build -p one --no-default-features`), which needs no GTK there.
+[features]
+default = ["window"]
+window = ["dep:app"]
+
+[dependencies]
+app = { path = "../app", optional = true }
+cli = { path = "../cli" }
+client = { path = "../../core/client" }
+
+[build-dependencies]
+# The manifest of `one` on Windows (`build.rs`).
+embed-manifest = "1"

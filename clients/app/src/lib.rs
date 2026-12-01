@@ -82,6 +82,7 @@ pub fn run() {
 #[tauri::mobile_entry_point]
 pub fn run() {
     use tauri::http::{Response, StatusCode, header};
+    client::set_build(env!("ONE_BUILD"));
     let started = Instant::now();
     let mut context = tauri::generate_context!();
     #[cfg(target_os = "android")]

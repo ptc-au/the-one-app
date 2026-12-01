@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use tokio::time::sleep;
 
 use crate::poll::{Heard, heard};
-use crate::{Client, BUILD, device_info, hex, web, name, cache::write, rpc::NOBODY, state::{State, Connection}, transport::{CONNECT, Link, accept}};
+use crate::{Client, build, device_info, hex, web, name, cache::write, rpc::NOBODY, state::{State, Connection}, transport::{CONNECT, Link, accept}};
 
 /// A network's address, and the token this machine shows there: what says it's one of the network's own.
 #[derive(Clone, Deserialize)]
@@ -441,7 +441,7 @@ impl NetworkConfig {
             bail!("this device was given no token")
         };
         let someone_else = self.who.as_deref() != Some(who);
-        (self.token, self.who, self.build) = (Some(token.to_owned()), Some(who.to_owned()), Some(BUILD.to_owned()));
+        (self.token, self.who, self.build) = (Some(token.to_owned()), Some(who.to_owned()), Some(build().to_owned()));
         if someone_else { self.keep(home) } else { self.write(home) }
     }
 

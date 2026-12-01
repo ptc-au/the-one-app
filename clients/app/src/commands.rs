@@ -68,7 +68,7 @@ pub(crate) fn client() -> Result<Value, String> {
     Ok(json!({
         "device": views.client.key(),
         "network": views.client.address(),
-        "build": ::client::BUILD,
+        "build": ::client::build(),
         "target": ::client::target(),
         "server": cli::serving::server(),
         "push": notifications::push(),

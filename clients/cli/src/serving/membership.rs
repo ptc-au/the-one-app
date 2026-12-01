@@ -74,7 +74,7 @@ pub(super) async fn join(client: &Client, here: &Here, key: &str, who: &str, ask
         // With no server to ask for its builds, it takes the core's latest release, as a network's first server does.
         let builds = if owned { released().await? } else { download(client, &program()?).await? };
         let build = here.take(&builds, &record.told(ServerDaemonStatus::Starting), None).await?;
-        here.change(|record| record.current = Some(Pair { build, program: BUILD.to_owned() }))?;
+        here.change(|record| record.current = Some(Pair { build, program: client::build().to_owned() }))?;
     }
     here.change(joining(ServerMembershipStage::Installing))?;
     let server = kept(here, key, &program()?, unit_env(whose(client, here)?, None).await?);
@@ -176,7 +176,7 @@ pub async fn first(address: &str, first: &str, owner: &str) -> Result<String> {
         })?;
         let builds = released().await?;
         let build = here.take(&builds, &record.told(ServerDaemonStatus::Starting), None).await?;
-        here.change(|record| record.current = Some(Pair { build, program: BUILD.to_owned() }))?;
+        here.change(|record| record.current = Some(Pair { build, program: client::build().to_owned() }))?;
         here.change(joining(ServerMembershipStage::Installing))?;
         // Said only to the first start: `serve run` writes the system's registration again without them.
         let mut env = unit_env("network".to_owned(), None).await?;

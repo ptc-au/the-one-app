@@ -4,8 +4,9 @@ use std::process::ExitCode;
 /// only those. A `one:` link alone is the app's: Linux and Windows open a link with its program by giving it as the
 /// only argument.
 fn main() -> ExitCode {
+    client::set_build(env!("ONE_BUILD"));
     // An app's own window, as the app's window or the system starts it (`app::host`).
-    #[cfg(all(feature = "window", not(mobile)))]
+    #[cfg(feature = "window")]
     if let (Some(entrypoint), 1) = (std::env::var("ONE_APP").ok(), std::env::args().len()) {
         let link = std::env::var("ONE_OPEN").unwrap_or_else(|_| entrypoint.clone());
         return app::host::run(entrypoint, std::env::var("ONE_SUBJECT").ok(), link);

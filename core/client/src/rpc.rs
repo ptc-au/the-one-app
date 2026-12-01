@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use iroh::SecretKey;
 
-use crate::{Client, BUILD, PROTOCOL, telemetry, resolve, state::{State, Connection}, status::{Status, code}, transport::{Reached, RequestError}};
+use crate::{Client, build, PROTOCOL, telemetry, resolve, state::{State, Connection}, status::{Status, code}, transport::{Reached, RequestError}};
 
 /// An error a server returned in its JSON-RPC answer: what a person reads of it, and all of it (its `code`, `message`
 /// and `data`, the `google.rpc.Status` it is), which a page is answered as it is. The server already recorded its own
@@ -453,14 +453,14 @@ impl Client {
     pub(crate) fn say(&self, request: &mut Value) {
         request["params"]["_meta"]["device"] = json!(self.key.public().to_string());
         request["params"]["_meta"]["protocol"] = PROTOCOL.clone();
-        request["params"]["_meta"]["version"] = json!(BUILD);
+        request["params"]["_meta"]["version"] = json!(build());
         let info = &mut request["params"]["_meta"]["io.modelcontextprotocol/clientInfo"];
         if info.is_null() {
             // Only a program that is a client in its own right goes by a name of ours: `one mcp` passes on another's, and a
             // request it has none for is from a client that didn't say, which a person reads as such.
             let service = self.resource.read().expect("no report panics")["service.name"].clone();
             if let Some(service @ ("app" | "cli")) = service.as_str() {
-                *info = json!({"name": format!("one-{service}"), "version": BUILD});
+                *info = json!({"name": format!("one-{service}"), "version": build()});
             }
         }
         for (says, value) in &self.says {

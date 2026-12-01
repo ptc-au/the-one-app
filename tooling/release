@@ -353,14 +353,15 @@ triple() {
   esac
 }
 
-# What a client for a kind of machine is built from: its crate and what it's built with (`tooling/input-hash`), less
+# What a client for a kind of machine is built from: its crate (`clients/one`, or for Android `clients/app`, which its
+# system starts) and what it's built with (`tooling/input-hash`), less
 # its window's page (`clients/app/page`), which the app takes from its network's edge as the edge is deployed
 # (`clients/app/src/page.rs`), so a change to the page alone is that deploy's, not a new client's; the UI library it has
 # built in (`ui` in clients/app/build.rs), the protocols it speaks (`core/protocol.json`), and a Mac's, the bundle it's
 # signed in and how (`mac_bundle_signed`). Its own build isn't in it: that's the version `one --version` says, so a
 # client built for an earlier build still says what it is.
 client_inputs() {
-  { echo "$key" && INPUT_HASH_EXCLUDE=clients/app/page tooling/input-hash clients/app "$(triple "$1")" && sha256sum core/protocol.json &&
+  { echo "$key" && INPUT_HASH_EXCLUDE=clients/app/page tooling/input-hash "clients/$([[ $1 == android-* ]] && echo app || echo one)" "$(triple "$1")" && sha256sum core/protocol.json &&
     { [[ $1 != macos-* ]] || { find clients/app/macos -type f -print0 | sort -z | xargs -0 sha256sum &&
       cat tooling/developer-id-sign && sed -n '/^mac_bundle_signed() {$/,/^}$/p' tooling/release; }; } &&
     git ls-files -z core/ui/src core/ui/build.js core/ui/tables.ts core/ui/package.json core/ui/bun.lock | xargs -0 sha256sum; } |
@@ -562,7 +563,7 @@ client() {
     one-cli/*) cargo=(cargo build --no-default-features) program=release/one ;;
     one/*) cargo=(cargo build) program=release/one ;;
   esac
-  echo "Building $name" && CARGO_TARGET_DIR=$target/clients/$file "${cargo[@]}" --release -p app &&
+  echo "Building $name" && CARGO_TARGET_DIR=$target/clients/$file "${cargo[@]}" --release -p one &&
     mkdir "$out/$file.d" && cp "$target/clients/$file/$program" "$out/$file.d/" && exe=$out/$file.d/$(basename "$program") &&
     { [[ $name != *windows-* ]] || { VERSION=${build%%+*} tooling/windows-name "$exe" && tooling/windows-sign "$exe"; }; } &&
     { [[ $name != one/windows-* ]] || {
@@ -591,7 +592,7 @@ for name in "${mine[@]}"; do
   if [[ $name == one/macos-* && $here != macos-* ]]; then
     (echo "Building $name on a Mac" &&
       tooling/on-mac mac-client.yml "$file.gz" "$out" \
-        'export RUSTUP_TOOLCHAIN=$RUST && cargo build --release -p app && gzip -9 -c target/release/one >'"$file.gz" \
+        'export RUSTUP_TOOLCHAIN=$RUST && cargo build --release -p one && gzip -9 -c target/release/one >'"$file.gz" \
         -f rust="$(rustc -V | cut -d' ' -f2)" &&
       mac_bundle_signed "$out/$file.gz" && client_inputs "${name#*/}" >"$out/$file.inputs" && serve_inputs "${name#*/}" >"$out/$file.serves" ||
       { echo "$name wasn't built." >&2 && exit 1; }) &
