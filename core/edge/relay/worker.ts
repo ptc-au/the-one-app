@@ -518,7 +518,7 @@ export class Relay extends DurableObject<RelayEnv> {
     ws.serializeAttachment({ ...attachment, overloaded: now });
     const took = attachment.answered !== undefined && attachment.asked !== undefined && attachment.answered >= attachment.asked ? attachment.took : Date.now() - attachment.asked!;
     const server = attachment.outside.slice(0, 8);
-    const why = `${server} is overloaded: it took ${Math.round((took ?? 0) / 1000)} s to answer the relay's heartbeat, past its ${SLO / 1000} s, so it's sent no new work until it answers within that`;
+    const why = `${server} is overloaded: it was late twice in a row answering the relay's heartbeat (the last took ${Math.round((took ?? 0) / 1000)} s, past its ${SLO / 1000} s), so it's sent no new work until it answers within that`;
     told("relay server overloaded", { "one.server": attachment.outside, "one.overloaded": now, "one.took": took ?? 0 }, now ? why : undefined);
     this.seen(false);
   }
