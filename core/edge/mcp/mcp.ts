@@ -12,7 +12,7 @@ import { randomBytes } from "@noble/hashes/utils.js";
 import { reader, servers as acting } from "../presigner/presigner.ts";
 import { forward as relayed, keep, listen as listened, notify, step, type Forwarded } from "../relay/relay.ts";
 import { newest } from "./seen.ts";
-import { Code, http, is, nobody, status, type RpcError } from "../status.ts";
+import { Code, http, is, nobody, problem, status, type RpcError } from "../status.ts";
 import { routeOf } from "../relay/route.ts";
 import rules from "../../server/priv/rules.md";
 
@@ -39,7 +39,9 @@ declare global {
   }
 }
 
-const refuse = (status: number, why: string) => Response.json({ jsonrpc: "2.0", id: null, error: { code: -32000, message: why } }, { status });
+/** A JSON-RPC error with the HTTP status MCP's transport gives it, saying its canonical code and `reason` as a server does. */
+const refuse = (httpStatus: number, why: string, code: number, reason: string) =>
+  Response.json({ jsonrpc: "2.0", id: null, error: { code: -32000, message: why, data: status(code, reason, why) } }, { status: httpStatus });
 
 /** A sharing link, or a webhook, starts with whose it leads to, as their prefix: that's whose servers answer it. */
 const LEADS_TO = /^(?:(?:users|groups)\/[^/]+\/|network\/)/;
@@ -130,23 +132,23 @@ async function skill(request: Request, env: Env, url: URL) {
   let answer: Response;
   if (request.headers.has("one-key")) {
     const device = await verifiedKey(request, "");
-    if (!device) return new Response("Sign what you ask with your key", { status: 401 });
+    if (!device) return problem(401, "Sign what you ask with your key");
     answer = await forward(env, read, { device }, [NETWORK]);
   } else {
     const who = await signedIn(request, env);
-    if ("refused" in who) return new Response("Sign in to read a skill", { status: 401 });
+    if ("refused" in who) return problem(401, "Sign in to read a skill");
     answer = await forward(env, read, { device: who.device }, [`${who.who}/`, NETWORK]);
   }
   if (answer.status !== 200) return answer;
   const response = await answer.json<{ result?: { contents: { text: string }[] }; error?: RpcError & { message: string } }>();
   const text = response.result?.contents?.[0]?.text;
-  if (text === undefined) return new Response(response.error?.message ?? "There's no such skill", { status: nobody(response.error) ? 401 : 404 });
+  if (text === undefined) return problem(nobody(response.error) ? 401 : 404, response.error?.message ?? "There's no such skill");
   return new Response(text, { headers: { "content-type": "text/markdown; charset=utf-8", "cache-control": "no-store" } });
 }
 
 /** Who signed in, as the app that signs people in says from what `request` carries, its body left here. */
 async function signedIn(request: Request, env: Env) {
-  if (!env.WHO) return { refused: refuse(401, NO_SIGN_IN) };
+  if (!env.WHO) return { refused: refuse(401, NO_SIGN_IN, Code.UNAUTHENTICATED, "NO_SIGN_IN") };
   return env.WHO.who(new Request(request.url, { method: request.method, headers: request.headers }));
 }
 
@@ -323,7 +325,7 @@ const mode = (url: URL) => (url.searchParams.has("code") ? "code" : undefined);
 async function link(request: Request, env: Env, url: URL, ctx: ExecutionContext) {
   const link = decodeURIComponent(url.pathname.slice("/link/".length));
   const of = LEADS_TO.exec(link)?.[0];
-  if (!of) return refuse(404, "That isn't a sharing link");
+  if (!of) return refuse(404, "That isn't a sharing link", Code.NOT_FOUND, "NOT_A_SHARING_LINK");
   return forward(env, await request.text(), { link }, [of, NETWORK], request.headers, undefined, { signal: request.signal, ctx });
 }
 
@@ -354,8 +356,6 @@ function base64(bytes: Uint8Array) {
   return btoa(binary);
 }
 
-/** What a service that asked a webhook is told went wrong, as it would be by any address. */
-const failed = (status: number, why: string) => new Response(why, { status });
 
 /**
  * A webhook: an address anyone a service is given it may ask, `/webhooks/<owner>/<app>/<token>[/<path>]`, with whatever
@@ -367,12 +367,12 @@ async function webhook(request: Request, env: Env, url: URL, ctx: ExecutionConte
   const path = url.pathname.slice("/webhooks/".length);
   const of = LEADS_TO.exec(path)?.[0];
   const [app = "", token = "", ...rest] = of ? path.slice(of.length).split("/") : [];
-  if (!of || !APP.test(app) || !TOKEN.test(token)) return failed(400, WEBHOOKS_ARE);
+  if (!of || !APP.test(app) || !TOKEN.test(token)) return problem(400, WEBHOOKS_ARE);
   // A body over the limit is refused before it's read whole where the caller says how big it is, and the rest of it
   // doesn't stay here, as nothing of a webhook does.
-  if (Number(request.headers.get("content-length") ?? 0) > LIMIT) return failed(413, "A webhook's body is 1 MB or less");
+  if (Number(request.headers.get("content-length") ?? 0) > LIMIT) return problem(413, "A webhook's body is 1 MB or less");
   const body = new Uint8Array(await request.arrayBuffer());
-  if (body.byteLength > LIMIT) return failed(413, "A webhook's body is 1 MB or less");
+  if (body.byteLength > LIMIT) return problem(413, "A webhook's body is 1 MB or less");
   const at = `${of}${app}/${token}`;
   const message = JSON.stringify({
     jsonrpc: "2.0",
@@ -402,10 +402,10 @@ async function webhook(request: Request, env: Env, url: URL, ctx: ExecutionConte
     return null;
   });
   const answer = await Promise.race([answering, gaveUp]);
-  if (!answer || answer.status === 503) return new Response("None of this network's servers answered. Try again in a moment.", { status: 503, headers: { "retry-after": "5" } });
+  if (!answer || answer.status === 503) return problem(503, "None of this network's servers answered. Try again in a moment.", {}, { "retry-after": "5" });
   if (answer.status === 202) return new Response(null, { status: 202 });
   const { result, error } = await answer.json<{ result?: { status?: number; headers?: [string, string][]; body?: string }; error?: RpcError }>();
-  if (error) return failed(error.data?.code ? http(error.data.code) : 502, error.message ?? "The server couldn't say what happened");
+  if (error) return problem(error.data?.code ? http(error.data.code) : 502, error.message ?? "The server couldn't say what happened");
   const status = result?.status ?? 200;
   const sent = Uint8Array.from(atob(result?.body ?? ""), (char) => char.charCodeAt(0));
   // HTTP has statuses a Response takes no body with, as a webhook answers a service's first GET with 204.
@@ -441,12 +441,12 @@ async function forward(
     call = JSON.parse(message);
     if (typeof call?.method !== "string") throw new Error("not a request");
   } catch {
-    return refuse(400, "That isn't a JSON-RPC request");
+    return refuse(400, "That isn't a JSON-RPC request", Code.INVALID_ARGUMENT, "NOT_JSON_RPC");
   }
   const meta = call.params?._meta ?? {};
   const modern = headers && (VERSION in meta || (headers.get("mcp-protocol-version") ?? "") >= "2026-07-28");
   const mismatch = modern && mismatched(headers, call);
-  if (mismatch) return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32020, message: `Header mismatch: ${mismatch}` } }, { status: 400 });
+  if (mismatch) return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32020, message: `Header mismatch: ${mismatch}`, data: status(Code.INVALID_ARGUMENT, "HEADER_MISMATCH", `Header mismatch: ${mismatch}`) } }, { status: 400 });
   const subject = "device" in from ? meta.subject : undefined;
   // Which app's page asked, as the window's page says of each (`clients/app/page/bridge.js`), which a server holds
   // that page to (`OneCore.Mcp`).
@@ -480,14 +480,14 @@ async function forward(
   const reached = await forwarded;
   if (!("answer" in reached)) {
     if (client?.keep && !reached.server && (await keep(env, servers, message))) return new Response(null, { status: 202 });
-    return refuse(503, reached.why);
+    return refuse(503, reached.why, Code.UNAVAILABLE, "NO_SERVER_ANSWERED");
   }
   // A notification has no answer.
   if (reached.answer === "") return new Response(null, { status: 202 });
   // From MCP's 2026-07-28, a version or method a server doesn't have is said in the status too.
   const error = modern ? (JSON.parse(reached.answer) as { error?: RpcError }).error : undefined;
-  const status = is(error, Code.FAILED_PRECONDITION, "UNSUPPORTED_PROTOCOL_VERSION") ? 400 : error?.code === -32601 ? 404 : 200;
-  return new Response(reached.answer, { status, headers: { "content-type": "application/json" } });
+  const at = is(error, Code.FAILED_PRECONDITION, "UNSUPPORTED_PROTOCOL_VERSION") ? 400 : error?.code === -32601 ? 404 : 200;
+  return new Response(reached.answer, { status: at, headers: { "content-type": "application/json" } });
 }
 
 /**
@@ -564,7 +564,7 @@ async function nobodys(answer: Response) {
  */
 async function apps(request: Request, env: Env) {
   const who = await signedIn(request, env);
-  if ("refused" in who || !who.apps) return Response.json({ error: "Sign in" }, { status: 401 });
+  if ("refused" in who || !who.apps) return problem(401, "Sign in");
   return withCookies(Response.json({ apps: who.apps, device: who.session, key: who.device }), who.cookies);
 }
 
@@ -589,7 +589,7 @@ async function file(request: Request, env: Env, url: URL, ctx: ExecutionContext)
   const [session, host, named, ...path] = url.pathname.slice("/apps/".length).split("/");
   const [app, pinned] = named.split("@");
   const who = await signedIn(request, env);
-  if ("refused" in who) return new Response("Sign in again", { status: 401 });
+  if ("refused" in who) return problem(401, "Sign in again");
   const [, ...whose] = host.split(".");
   const meta = whose.length ? { _meta: { subject: whose.reverse().join("/") } } : {};
   // Where it is, as its page says it didn't load: its session is this browser's alone, and isn't said.
@@ -600,12 +600,12 @@ async function file(request: Request, env: Env, url: URL, ctx: ExecutionContext)
     const answer = await forward(env, JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { ...params, ...meta } }), { device: who.device }, [`${who.who}/`, NETWORK]);
     const { result, error } = await answer.json<{ result?: Result; error?: { message?: string } }>().catch(() => ({}) as { result?: Result; error?: { message?: string } });
     if (answer.ok && result) return result;
-    return new Response(error?.message ?? `There's nothing at ${where}`, { status: answer.ok ? 404 : answer.status });
+    return problem(answer.ok ? 404 : answer.status, error?.message ?? `There's nothing at ${where}`);
   };
   const listed = pinned ? null : await ask<{ resources: { uri: string }[] }>("resources/list", {});
   if (listed instanceof Response) return listed;
   const version = pinned ?? listed?.resources.map(({ uri }) => uri.split("/")).find(([scheme, , of]) => scheme === "ui:" && of === app)?.[3];
-  if (!version) return new Response(`There's nothing at ${where}`, { status: 404 });
+  if (!version) return problem(404, `There's nothing at ${where}`);
   // Kept for whoever it was read for, as a server may answer another person otherwise.
   const kept = new Request(`${url.origin}/apps/${who.who}/${host}/${app}@${version}/${path.join("/")}`);
   let found = await caches.default.match(kept);
@@ -613,7 +613,7 @@ async function file(request: Request, env: Env, url: URL, ctx: ExecutionContext)
     const read = await ask<{ contents: { blob?: string; text?: string; mimeType: string }[] }>("resources/read", { uri: `ui://${app}/${version}/${path.join("/")}` });
     if (read instanceof Response) return read;
     const content = read.contents?.[0];
-    if (!content) return new Response(`There's nothing at ${where}`, { status: 404 });
+    if (!content) return problem(404, `There's nothing at ${where}`);
     const body = content.blob ? Uint8Array.from(atob(content.blob), (char) => char.charCodeAt(0)) : content.text;
     found = new Response(body, { headers: { "content-type": content.mimeType.replace(";profile=mcp-app", ""), "cache-control": "public, max-age=31536000, immutable" } });
     ctx.waitUntil(caches.default.put(kept, found.clone()));

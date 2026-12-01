@@ -6,6 +6,7 @@
 import { env, WorkerEntrypoint } from "cloudflare:workers";
 import { requireMcpAuth } from "@better-auth/mcp";
 import { bytesToHex } from "@noble/hashes/utils.js";
+import { problem } from "../../../core/edge/status.ts";
 import BROWSER from "./links/browser-paths.json";
 import { said } from "./traced.ts";
 import { asked, assistant, at, BELIEVED, browserDevice, DB, expire, keep, network, ONE_APP, pictures, who, type Ask, type Auth } from "./auth.ts";
@@ -335,11 +336,11 @@ async function ask(request: Request, auth: Auth, url: URL) {
   try {
     what = JSON.parse(body);
   } catch {
-    return Response.json({ error: "An ask is JSON" }, { status: 400 });
+    return problem(400, "An ask is JSON");
   }
   // Whose a device is, any of the network's servers is told, as each answers whoever calls it, whichever it acts for.
   if (what.ask === "whose") {
-    if (!(await env.NETWORK.admits(server, request.headers.get("one-token")))) return Response.json({ error: "Only a server of the network asks this" }, { status: 403 });
+    if (!(await env.NETWORK.admits(server, request.headers.get("one-token")))) return problem(403, "Only a server of the network asks this");
     return Response.json(await asked(auth, url.origin, what));
   }
   const ofNetwork = ["invite", "cancel_invite", "owner", "everyone", "remove_person", "domains", "network"].includes(what.ask ?? "");
@@ -352,6 +353,6 @@ async function ask(request: Request, auth: Auth, url: URL) {
     ofNetwork ? ([] as string[]) : env.NETWORK.servers(theirs),
     ...vouched.map((token) => env.NETWORK.admits(server, token)),
   ]);
-  if (!network.includes(server) && !own.includes(server) && !words.some(Boolean)) return Response.json({ error: "Only a server acting for them asks this" }, { status: 403 });
+  if (!network.includes(server) && !own.includes(server) && !words.some(Boolean)) return problem(403, "Only a server acting for them asks this");
   return Response.json(await asked(auth, url.origin, what));
 }

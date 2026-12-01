@@ -3,6 +3,7 @@
 // `core/server/nif/one_core_iroh/src/outside.rs`.
 
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
+import { problem } from "./status.ts";
 
 export const hex = { encode: bytesToHex, decode: hexToBytes };
 
@@ -56,7 +57,7 @@ export function unsigned(request: Request): Response {
   const [error, code] = skewed
     ? ["Sign what you ask by a clock within 15 minutes of the right time", "RequestTimeTooSkewed"]
     : ["Sign what you ask with your key", "SignatureDoesNotMatch"];
-  return Response.json({ error, code }, { status: 401, headers: { date: new Date().toUTCString() } });
+  return problem(401, error, { code }, { date: new Date().toUTCString() });
 }
 
 /**

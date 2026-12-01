@@ -12,6 +12,7 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { AwsClient } from "aws4fetch";
 import { verifiedKey, unsigned, isKey, signedBy, NETWORK } from "../ask.ts";
+import { problem } from "../status.ts";
 
 /** How long a signed request works for, in seconds. */
 const SIGNED_FOR = 60;
@@ -77,8 +78,6 @@ const isBlob = (key: unknown, start = false): key is string =>
   typeof key === "string" &&
   key.split("/").every((part, at, parts) => /^[^.]/.test(part) || (start && part === "" && at === parts.length - 1));
 
-const refuse = (status: number, why: string) => Response.json({ error: why }, { status });
-
 /** What a token says: a server's names a list it's on, and a device's is signed by a server for a while. */
 interface Token {
   list?: string
@@ -122,12 +121,12 @@ export default {
     if (writing) return write(env, by, token, tokens, body, request);
     if (pathname === "/presigner/servers" && request.method === "GET") {
       const lists = reader(env);
-      if (!(await admits(lists, by, token))) return refuse(403, "This network doesn't know you");
+      if (!(await admits(lists, by, token))) return problem(403, "This network doesn't know you");
       // Whoever's servers are asked for, the ones acting for the network act for them too.
       const acting = await Promise.all([servers(lists, searchParams.get("of")), servers(lists, NETWORK)]);
       return Response.json({ servers: [...new Set(acting.flat())] });
     }
-    return refuse(404, "The presigner signs at /presigner/sign, reads at /presigner/read, writes at /presigner/write and lists servers at /presigner/servers");
+    return problem(404, "The presigner signs at /presigner/sign, reads at /presigner/read, writes at /presigner/write and lists servers at /presigner/servers");
   },
 } satisfies ExportedHandler<Env>;
 
@@ -308,9 +307,9 @@ function parse(body: string): Ask | null {
  */
 async function sign(env: Env, by: string, token: string | null, tokens: string[], body: string) {
   const ask = parse(body);
-  if (!ask) return refuse(400, "An ask is JSON that names one blob's key, to read, write, replace, list or remove");
+  if (!ask) return problem(400, "An ask is JSON that names one blob's key, to read, write, replace, list or remove");
   const refused = await allowed(env, by, token, tokens, ask);
-  if (refused) return refuse(403, refused);
+  if (refused) return problem(403, refused);
   // Said before it's signed, so no list read from now on is believed until what's signed has had its time to land.
   if (LIST.test(ask.key)) await changes(env).hold(ask.operation === "write" ? "absent" : "any");
   if (LOG.test(ask.key)) await changes(env).writing(ask.key);
@@ -335,10 +334,10 @@ async function write(env: Env, by: string, token: string | null, tokens: string[
   } catch {}
   const length = sent.headers.get("content-length");
   if (!asked || (asked.operation !== "write" && asked.operation !== "replace") || !sent.body || length === null) {
-    return refuse(400, "An ask to write is JSON, in base64url in `one-ask`, that names one blob's key to write or replace, and the blob is the body, with its length");
+    return problem(400, "An ask to write is JSON, in base64url in `one-ask`, that names one blob's key to write or replace, and the blob is the body, with its length");
   }
   const refused = await allowed(env, by, token, tokens, asked);
-  if (refused) return refuse(403, refused);
+  if (refused) return problem(403, refused);
   // Said before it's sent, so no list read from now on is believed until what's sent has had its time to land.
   if (LIST.test(asked.key)) await changes(env).hold(asked.operation === "write" ? "absent" : "any");
   if (LOG.test(asked.key)) await changes(env).writing(asked.key);
@@ -359,7 +358,7 @@ async function write(env: Env, by: string, token: string | null, tokens: string[
 async function read(env: Env, by: string, token: string | null, tokens: string[], body: string) {
   const ask = parse(body);
   if (!ask || (ask.operation !== "read" && ask.operation !== "list")) {
-    return refuse(400, "An ask to read is JSON that names one blob's key to read, or the start of the keys to list");
+    return problem(400, "An ask to read is JSON that names one blob's key to read, or the start of the keys to list");
   }
   const { method, url, headers } = request(env, ask);
   const stop = new AbortController();
@@ -378,7 +377,7 @@ async function read(env: Env, by: string, token: string | null, tokens: string[]
   const refused = await permitted;
   if (refused) {
     stop.abort();
-    return refuse(403, refused);
+    return problem(403, refused);
   }
   if (!response) return new Response(null, { status: 404, headers: { "content-type": "application/octet-stream" } });
   const got = await response;
