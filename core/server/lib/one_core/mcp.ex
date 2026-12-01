@@ -815,7 +815,11 @@ defmodule OneCore.Mcp do
       for {app, copies} <- Enum.sort(copies(principal)),
           holder or mode != :code,
           tool <- Enum.uniq_by(Enum.flat_map(copies, &open.(elem(&1, 1).tools)), & &1.name) do
-        ui = if tool[:ui] || tool[:widget], do: %{:ui => %{resourceUri: router()}, "openai/outputTemplate" => router()}, else: %{}
+        # An assistant draws a tool's page under every call of it, so only one whose page is for its person names it:
+        # one that changes something, whose page is its form. One that only reads, a screen or a widget, an agent
+        # calls for itself, and its page would fill the chat with what nobody asked to see.
+        shown = (tool[:ui] || tool[:widget]) && tool[:read_only] != true
+        ui = if shown, do: %{:ui => %{resourceUri: router()}, "openai/outputTemplate" => router()}, else: %{}
         ui = if tool[:ui] && tool[:path], do: Map.put(ui, :path, tool.path), else: ui
         meta = if is_list(tool[:changes]), do: Map.put(ui, :changes, changes(app, tool.changes)), else: ui
         listed = Map.put(listed.("#{app}_#{tool.name}", tool), :_meta, Map.put(meta, :app, app))

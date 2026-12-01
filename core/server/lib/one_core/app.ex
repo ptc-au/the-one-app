@@ -502,8 +502,9 @@ defmodule OneCore.App do
     such a tool, its first the app's first screen: the page reads which it shows with `toolInput("<app>_<first>")`,
     the same whether a link opened it, an assistant called it or the page went there, and goes to another with
     `navigate("<app>_<tool>", arguments)`, a step Back goes back from. Each such tool says
-    `ui` (and its `path`, and the `runtime_version` the app's others have), so an assistant draws the screen under its
-    call: there's no `open` tool. A page that never calls `toolInput`, or a screen whose tool has no `ui`, is refused
+    `ui` (and its `path`, and the `runtime_version` the app's others have). An assistant is told the page only of a
+    tool that changes something, so it draws that form under its call; one that only reads it isn't, since an agent
+    reads for itself, and a person opens that screen in the app. A page that never calls `toolInput`, or a screen whose tool has no `ui`, is refused
     at deploy, saying which.
   - An app is drawn on a home screen under its `name` and `icon`, natively on a computer, an iPhone and Android, and
     by the same renderer in a browser. It's written in Solid 2.0 with the UI library, and its source is the folder `client/`:
