@@ -69,11 +69,18 @@ const config = (/** @type {string} */ name, file = "wrangler.jsonc") => `workers
 
 /**
  * What Cloudflare says is live of `name`, its active deployment's version (`percentage`, of the traffic it takes) with
- * the tag and `VERSION` it was deployed with, or `null` where there's none.
+ * the tag and `VERSION` it was deployed with, or `null` where Cloudflare says there's no such Worker (code 10007). A
+ * request that failed any other way (a rate limit, a timeout) says nothing of it, so it ends the deploy: taken for "no
+ * edge yet" it deployed the edge without its bindings to a live one, and every call that needed the relay threw
+ * (PTC, 30 Nov 23:55, ~190 errors).
  */
 async function live(/** @type {string} */ name) {
   const status = await $`${process.execPath} x wrangler deployments status --name ${name} --json`.cwd(here).quiet().nothrow();
-  const active = status.exitCode === 0 ? JSON.parse(status.text()).versions?.[0] : null;
+  if (status.exitCode !== 0) {
+    if (status.stderr.toString().includes("[code: 10007]")) return null;
+    throw new Error(`Cloudflare didn't say what ${name} runs, so nothing was deployed: ${status.stderr.toString().replace(/\x1b\[[0-9;]*m/g, "").trim().split("\n")[0]}`);
+  }
+  const active = JSON.parse(status.text()).versions?.[0];
   if (!active) return null;
   const viewed = JSON.parse((await $`${process.execPath} x wrangler versions view ${active.version_id} --name ${name} --json`.cwd(here).quiet()).text());
   const bound = viewed.resources?.bindings?.find((/** @type {{name: string}} */ binding) => binding.name === "VERSION");
