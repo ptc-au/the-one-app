@@ -428,11 +428,12 @@ defmodule OneCore.Apps.Lifecycle do
     end
   end
 
+  defp settled(owner, name, %{"state" => "recently_deleted", "outbox" => _} = record), do: delivered(owner, name, record)
   defp settled(_owner, _name, record), do: record
 
   @doc """
-  Settles every install and update whose task is over, for whoever this server acts for: as it starts, which loses
-  what it ran before, and when a server came or went. An app's update is settled by the first of the servers that take
+  Settles every install and update whose task is over, for whoever this server acts for, and tells what an uninstall's
+  outbox holds: as it starts, which loses what it ran before, and when a server came or went. An app's update is settled by the first of the servers that take
   it (`OneCore.Servers.first?/1`, `OneCore.Apps.servers/2`), where each of them read every
   app's, as many times as servers came and went in a release.
   """
@@ -458,9 +459,10 @@ defmodule OneCore.Apps.Lifecycle do
   @doc """
   Uninstalls an app for `owner`: it stops running for them, and waits in Recently Deleted, with what it keeps, until
   that restores or purges it. Where other apps installed for them are required by it, it's refused saying so, unless whoever asked
-  `confirm`s that they go too: then they all go to Recently Deleted, as one. Refused where it's the network's launcher. The apps that observe `uninstalled` are told once, with each
+  `confirm`s that they go too: then they all go to Recently Deleted, as one. Refused where it's the network's launcher. The apps that observe `uninstalled` are told, with each
   that went (`with`) and the artifacts that go with them, what they kept and made (`artifacts`, `kept/2`), so one that
-  keeps what's deleted takes those along, as one item. `asked` is who asked.
+  keeps what's deleted takes those along, as one item, from its record's outbox, until each answered. `asked` is who
+  asked.
 
   One of someone's own that the network installs for everyone too leaves what it made for them where it is, and where
   the network's keeps each person's data apart, what it kept too: it's what the network's reads for them now. One
@@ -482,19 +484,41 @@ defmodule OneCore.Apps.Lifecycle do
 
       true ->
         artifacts = Enum.uniq(Enum.flat_map(group, &kept(owner, &1)))
+        records = Installed.read(owner)
+        went = for other <- required_by, do: %{"name" => other, "app" => records[other]["app"]}
+        # The item it's kept as, the same each time it's told.
+        item = Base.encode16(:crypto.strong_rand_bytes(12), case: :lower)
+        about = %{"for" => owner, "name" => name, "app" => records[name]["app"], "with" => went, "artifacts" => artifacts, "item" => item}
 
         with :ok <- Enum.find_value(group, :ok, &with(:ok <- last_launcher(owner, &1), do: nil)),
              :ok <- Enum.find_value(required_by, :ok, &with(%{} <- move(owner, &1, {:uninstall, %{"deleted_with" => name}}), do: nil)),
-             %{} = record <- move(owner, name, {:uninstall, %{"with" => required_by}}) do
+             outbox = %{"hook" => "uninstalled", "about" => about, "actor" => actor},
+             %{} = record <- move(owner, name, {:uninstall, %{"with" => required_by, "outbox" => outbox}}) do
           ran(owner)
-          records = Installed.read(owner)
-          went = for other <- required_by, do: %{"name" => other, "app" => records[other]["app"]}
-          about = %{"for" => owner, "name" => name, "app" => record["app"], "with" => went, "artifacts" => artifacts}
-          Hooks.observe("uninstalled", about, {actor, owner})
-          record
+          delivered(owner, name, record)
         end
     end
   end
+
+  # Tells each app that observes the moment an install's record keeps in its outbox what it's about, waiting for each
+  # to answer, and empties it once they all have: until then it's told again at each settle, so a server that stops, or
+  # an app that can't answer, loses none. Each is told at least once, and takes it once by what it's about (Soft
+  # Delete by its `item`). Gives the record it's at.
+  defp delivered(owner, name, %{"outbox" => %{"hook" => hook, "about" => about, "actor" => actor}} = record) do
+    failed =
+      for installed <- Hooks.hooking(hook, owner),
+          {:error, why} <- [Hooks.observe(installed, hook, about, {actor, owner})],
+          do: "#{elem(installed, 1)}: #{why}"
+
+    if failed == [] do
+      with {:error, _why} <- move(owner, name, :delivered), do: record
+    else
+      Logger.warning("#{owner}'s #{name} went to Recently Deleted, and isn't in it yet: #{Enum.join(failed, "; ")}")
+      record
+    end
+  end
+
+  defp delivered(_owner, _name, record), do: record
 
   @doc """
   What the app installed for `owner` as `name` kept and made that goes with it, by the names of the artifacts: those of
@@ -677,8 +701,8 @@ defmodule OneCore.Apps.Lifecycle do
 
   @doc """
   Moves on what's installed for `owner` that the clock moves, as a server acting for them does once a day: one whose
-  task is over has failed, one that failed isn't in use for them, and one installed supersedes the narrower copies of
-  itself (`supersede/2`).
+  task is over has failed, one that failed isn't in use for them, one installed supersedes the narrower copies of
+  itself (`supersede/2`), and one in Recently Deleted has its outbox told.
   """
   def reconcile(owner) do
     for {name, record} <- Installed.read(owner) do
@@ -692,6 +716,9 @@ defmodule OneCore.Apps.Lifecycle do
         # Its server may have stopped between its failing and saying so in its artifact.
         %{"state" => "not_installed", "app" => artifact} ->
           Installed.unmarked(artifact, owner)
+
+        %{"state" => "recently_deleted", "outbox" => _} ->
+          settled(owner, name, record)
 
         _ ->
           :ok

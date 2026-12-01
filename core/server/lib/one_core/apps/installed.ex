@@ -22,8 +22,9 @@ defmodule OneCore.Apps.Installed do
 
   Each owner's are one blob, `<owner>/installs`, with each app's record by the name it's installed by: the
   `app` it is, its `state`, its `stage`, `why` it isn't installed where it failed to be, when it was `deleted`, who
-  installed it (`by`), and the `task` installing it, the MCP task whose end, however it ends, ends installing
-  (`OneCore.Apps.Lifecycle`). A record lives for years and every server and client reads it, while no one process lives
+  installed it (`by`), the `task` installing it, the MCP task whose end, however it ends, ends installing
+  (`OneCore.Apps.Lifecycle`), and its `outbox`: what the apps that observe its uninstalling are still to be told, kept
+  by the move that uninstalls it (a transactional outbox). A record lives for years and every server and client reads it, while no one process lives
   that long, so the machine is the transition table `move/3` over records, each move made with
   `OneCore.Artifact.update/3`: two servers moving one record at once each see the other's move first, and a move the
   table doesn't have is refused, saying why. A record keeps what it held that this doesn't read.
@@ -120,8 +121,9 @@ defmodule OneCore.Apps.Installed do
 
   Events, as the machine names them: `{:install, app, by, task}` (Install, and Try Again on one that failed to),
   `{:stage, stage}`, `:done`, `{:fail, why}`, `{:uninstall, group}`, `:restore` and `:purge` (Recently Deleted's), where
-  `group` says what went to Recently Deleted together, as one: `%{"with" => names}` on the one uninstalled, and
-  `%{"deleted_with" => name}` on each app that required it; and
+  `group` says what went to Recently Deleted together, as one: `%{"with" => names, "outbox" => told}` on the one
+  uninstalled, with what the apps that observe it are to be told, and `%{"deleted_with" => name}` on each app that
+  required it; `:delivered`, once they all answered; and
   `{:deployed, app, by}`, where whoever it's installed for deployed it, which is theirs, installed at once; and
   `{:superseded, app, inside}`, where `app` is the broader copy of the same app: `inside` where it's installed for
   someone whose apps theirs are found before (the network), whose install it's in now, so the record goes, and
@@ -149,8 +151,10 @@ defmodule OneCore.Apps.Installed do
   def move(%{"state" => "installed"} = record, {:uninstall, group}, _at),
     do: {:ok, record |> moved("recently_deleted") |> Map.merge(Map.put(group, "deleted", now()))}
 
+  def move(%{"state" => "recently_deleted", "outbox" => _} = record, :delivered, _at), do: {:ok, Map.delete(record, "outbox")}
+
   def move(%{"state" => "recently_deleted"} = record, :restore, _at),
-    do: {:ok, record |> Map.drop(["deleted", "with", "deleted_with"]) |> moved("installed")}
+    do: {:ok, record |> Map.drop(["deleted", "with", "deleted_with", "outbox"]) |> moved("installed")}
 
   def move(%{"state" => "recently_deleted"}, :purge, _at), do: {:ok, nil}
 

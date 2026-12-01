@@ -183,7 +183,7 @@ defmodule OneCore.Hooks do
   @doc """
   Tells each app that observes `hook` what it's about, for `asked`, in the background, from this server's memory: so
   one is told it once, or not at all where this server stops first. An app's events are told as `observe/4`, from its
-  database (`OneCore.Events`).
+  database (`OneCore.Events`), and an uninstall from its record's outbox (`OneCore.Apps.Lifecycle`).
   """
   def observe(hook, about, {_actor, subject} = principal) do
     for {at, name} <- hooking(hook, subject), do: __MODULE__.Observer.notify(at, name, hook, about, principal)
