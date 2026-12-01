@@ -185,10 +185,11 @@ defmodule OneCore.Release do
       :persistent_term.put({__MODULE__, :status}, now)
       if now["server_update_status"] != was["server_update_status"], do: :persistent_term.erase({__MODULE__, :asked})
       # The edge first: the network's updater waits on it. One on standby says nothing there, as what's said there of
-      # this server's key is the build's it takes over from, until it does.
+      # this server's key is the build's it takes over from, until it does. Nor does it say anything before it has a
+      # key, as the load it reads as it starts is told: a server says what it is as it starts (`OneCore.Server`).
       unless standby?() do
         Servers.report()
-        Builds.say(Server.key())
+        with key when key != nil <- Server.key(), do: Builds.say(key)
       end
 
       Registry.dispatch(OneCore.Waiting, :status, fn waiting ->
