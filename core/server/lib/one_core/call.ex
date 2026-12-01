@@ -237,7 +237,7 @@ defmodule OneCore.Call do
     if why = refused(call, name, relation), do: refuse(why)
     # Its blobs are whoever's it is, whom this server may not act for. One that does runs the call.
     owner = User.owner(name) || "network"
-    if not OneCore.Apps.here?(owner), do: forward(call, owner)
+    if not OneCore.Servers.here?(owner), do: forward(call, owner)
     %Artifact{prefix: name <> "/", reached: {call.app_artifact, {actor, subject}, relation}}
   end
 

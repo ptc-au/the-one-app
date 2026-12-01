@@ -111,7 +111,7 @@ defmodule OneCore.Mcp.Principal do
   defp here(by) do
     owner = User.owner(by)
 
-    if owner == nil or OneCore.Apps.here?(owner),
+    if owner == nil or OneCore.Servers.here?(owner),
       do: :ok,
       else: {:error, "This server doesn't act for #{owner}. The ones that do are the ones to ask."}
   end

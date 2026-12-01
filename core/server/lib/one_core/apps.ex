@@ -304,7 +304,7 @@ defmodule OneCore.Apps do
   (`OneCore.Servers.here?/1`). Of the servers that do, one that's ready takes a call (`first?/3`).
   """
   def runs?(at, trusted, whose \\ nil),
-    do: if(trusted, do: loads?(at), else: walled?(Server.key())) and here?(whose || at)
+    do: if(trusted, do: loads?(at), else: walled?(Server.key())) and Servers.here?(whose || at)
 
   @doc """
   Whether the server whose key is `key` acts for `who`, a user, a group or the network, as scopes nest: for them or
@@ -312,13 +312,6 @@ defmodule OneCore.Apps do
   decide `reach` say, kept for five minutes.
   """
   def acts_for?(key, who), do: Servers.acts_for?(key, who) or Enum.any?(groups(Servers.acts_for(key)), &member?(who, &1))
-
-  @doc """
-  Whether this server acts for `who` (`acts_for?/2`). For one of its groups' members it does by the network's word: a
-  token one of the network's servers gives it, which it shows the presigner with what it asks for them
-  (`OneCore.Edge.token/2`).
-  """
-  def here?(who), do: Servers.here?(who) or Enum.any?(groups(Servers.here()), &vouched?(who, &1))
 
   @doc """
   The keys of the servers acting for `whose`, a user, a group or the network, narrowest first: their own, then a
@@ -341,23 +334,6 @@ defmodule OneCore.Apps do
   end
 
   defp member?(_who, _group), do: false
-
-  # Whether one of the network's servers gives this one, as `group`'s, its word that it acts for `who`, a member.
-  defp vouched?("users/" <> _ = who, group) do
-    ask = {"servers/token", %{who: who}}
-    word = fn -> Call.forward(ask, {nil, group}, false, @network) end
-    OneCore.Edge.vouched(who, fn -> with({:forwarded, %{"answer" => token}} <- forwarded(word), do: {:ok, token}) end) != nil
-  end
-
-  defp vouched?(_who, _group), do: false
-
-  defp forwarded(fun) do
-    fun.()
-  rescue
-    _unanswered -> nil
-  catch
-    {Call, outcome} -> outcome
-  end
 
   @doc """
   Whether the server whose key is `key` allows the code of an app installed for `at`, which is `trusted` or not: an
@@ -387,7 +363,7 @@ defmodule OneCore.Apps do
   end
 
   @doc "Whether this server loads the code of the apps installed for `owner`: it allows a trusted one's (`allows?/3`)."
-  def loads?(owner), do: owner == @network or here?(owner)
+  def loads?(owner), do: owner == @network or Servers.here?(owner)
 
   @doc """
   The keys of the servers that run a call of an app installed for `at`, `trusted` or not, that keeps `whose` data,
