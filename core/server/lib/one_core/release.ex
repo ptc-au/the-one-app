@@ -529,8 +529,9 @@ defmodule OneCore.Release do
     end
   end
 
-  # Says go once nothing has called this server for `@quiet`, and it still has the network's build checked: one
-  # waiting, which is all.
+  # Says go once nothing has called this server for `@quiet`, while it's still told to (`decide/5`, as `act/1` last
+  # decided it) and has the build checked: one waiting, which is all. Told to prepare a newer build meanwhile, it never
+  # goes on it once checked until it's told to again, as the updater lets another go once it says it's preparing it.
   defp quiet do
     if Process.whereis(OneCore.Release.Quiet) == nil do
       Task.start(fn ->
@@ -551,6 +552,7 @@ defmodule OneCore.Release do
 
     cond do
       status()["server_update_status"] != "checked" -> :ok
+      not match?({_, :go_when_quiet}, :persistent_term.get({__MODULE__, :decided}, nil)) -> :ok
       since >= @quiet -> say("go")
       true -> receive(after: (@quiet - since -> waiting()))
     end
