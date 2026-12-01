@@ -271,7 +271,8 @@ defmodule SoftDelete do
   end
 
   # The apps that required it went with it (`with`), and are one item with it: Restore brings them all back. What they
-  # kept and made that goes with them, One Core says (`artifacts`).
+  # kept and made that goes with them, One Core says (`artifacts`). One Core tells it until it's answered, each time
+  # with the same `item`, which it's kept as once.
   def hook("uninstalled", %{"for" => owner, "name" => name, "app" => app} = about, call) do
     went = for %{"name" => other, "app" => artifact} <- List.wrap(about["with"]), do: %{"name" => other, "artifact" => artifact}
 
@@ -285,10 +286,14 @@ defmodule SoftDelete do
       "at" => now()
     }
 
-    id = id()
-    {:ok, _record} = change(call, id, {:delete, record})
-    # Moving an app's data can take longer than an observer is given, and it's finished later if it's cut short.
-    Task.start(fn -> aside(call, id) end)
+    id = about["item"] || id()
+
+    case change(call, id, {:delete, record}) do
+      # Moving an app's data can take longer than an observer is given, and it's finished later if it's cut short.
+      {:ok, _record} -> Task.start(fn -> aside(call, id) end)
+      {:error, _why} when is_map_key(about, "item") -> :told_already
+    end
+
     :ok
   end
 
