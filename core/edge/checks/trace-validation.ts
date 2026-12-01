@@ -12,9 +12,9 @@
 //   it was the last ready server for anyone it acts for (but by Update Now), an update that doesn't take the newest
 //   build published, and preparing or restarting with no end in time;
 // - each thing the environment did that an assumption rules out, or that `update.ts`'s servers never do, which makes the
-//   check's fake for them too narrow: a report reaching the relay from a server it had as gone (`websocket-order`), the
-//   alarm going before it was due (`do-alarm`, which also says how late it went, as no doc bounds that), and a report
-//   no server of the check says (the build it's taking said before it checked it, or not said once it has).
+//   check's fake for them too narrow: the alarm going before it was due (`do-alarm`, which also says how late it went, as
+//   no doc bounds that), and a report no server of the check says (the build it's taking said while up to date, or not
+//   said once it has checked it).
 // A step that moved nothing and told nobody anything isn't said, so a day holds only steps that did.
 import { alarmAt, covered, digest, expire, instructions, newer, update, PREPARING, RESTARTING, type ActsFor, type Input, type Presence, type Reported, type State } from "../updater/rules.ts";
 import { assumptions } from "./assumptions.ts";
@@ -105,16 +105,17 @@ for (const step of steps) {
       const moved = Object.entries(serving).some(([name, build]) => !step.was.serving?.[name] || newer(build, step.was.serving[name]));
       if (moved && (!after.build || newer(published, after.build))) say("invariant", step, `the update takes ${after.build}, not the newest, ${published}`);
     }
-    // What the environment did: a report comes over the server's own connection, before it closes.
-    if ("reported" in step.input! && !step.presence[step.input.reported.key]?.connected)
-      say("assumption", step, `${assumed("websocket-order")}: ${step.input.reported.key.slice(0, 8)}'s report came after the relay had it as gone`);
-    // What `update.ts`'s servers say: the build they're taking once they've checked it, as they check it and verify it,
-    // and none before.
+    // What `update.ts`'s servers say, as `one serve`'s record does (`record.rs`): no build they're taking while up to
+    // date, the one they took once they've checked it and as they verify it, and as they download, none until they've
+    // read the latest builds (`prepare`), then the one they take and check (`latest`).
     if ("reported" in step.input! && step.input.reported.server_update_status) {
       const { key, server_update_status: status, next_build } = step.input.reported;
-      if ((status === "checked" || status === "verifying") !== !!next_build) say("fake", step, `${key.slice(0, 8)} said ${status} with ${next_build ? `next_build ${next_build}` : "no next_build"}, which no server of update.ts says`);
+      if (status !== "downloading" && (status !== "up_to_date") !== !!next_build) say("fake", step, `${key.slice(0, 8)} said ${status} with ${next_build ? `next_build ${next_build}` : "no next_build"}, which no server of update.ts says`);
     }
   }
+  // That each ends in time is checked after an update, as `update.ts` checks it after the alarm and the update the relay
+  // then asks (`updater.ts`): what the alarm alone leaves, as one restarting it no longer waits for, the next moves on.
+  if (step.step === "expire") continue;
   const preparing = after.servers.some((server) => server.prepared === undefined && server.ready === undefined);
   const due = alarmAt(after);
   if (after.network_update_status !== "up_to_date" && preparing && (due === null || due > step.now + PREPARING)) say("invariant", step, `preparing has no end within ${PREPARING / 60_000} min`);

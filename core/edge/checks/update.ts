@@ -8,7 +8,9 @@
 // lets time pass to whenever the updater's alarm is due, each bound by its assumptions (`assumptions.ts`,
 // `clients/cli/checks/assumptions.rs`). A server that hung stays connected and ready at the relay until it hasn't answered
 // the relay's heartbeat for `SILENT`, which it answers only while its liveness check passes (`OneCore.Liveness`), and
-// then restarts itself.
+// then restarts itself. What a server says of itself is a request of its own (`/relay/seen`), apart from its connection
+// to the relay, so it may arrive while the relay has it as gone: as its connection closes, and as a build it started
+// says it's verifying, then running, before its connection opens (on 30 Nov, at each restart).
 // After each step:
 // - one server restarts at a time;
 // - none is told to go while it's the last server answering for anyone it acts for, as the edge sends calls only to
@@ -140,14 +142,17 @@ type Server = {
   doing?: "latest" | "take";
   /**
    * `going` once it said it's verifying the build it was told to go on, still connected, as its program stops it
-   * (`prep_stop` says it's stopping, so it's not ready): what it says reaches the relay before its connection closes,
-   * as one WebSocket's messages arrive in order. `restarting` once its connection closed, until its new build is back.
-   * `dropped` once it hung and the relay closed its connection, until it restarts itself.
+   * (`prep_stop` says it's stopping, so it's not ready). `restarting` once its connection closed, until its program
+   * starts a build again, then `connecting` until that build's connection to the relay opens. `dropped` once it hung
+   * and the relay closed its connection, until it restarts itself.
    */
-  up: "running" | "going" | "restarting" | "dropped" | "stopped";
+  up: "running" | "going" | "restarting" | "connecting" | "dropped" | "stopped";
   /** Whether its apps have started and it answers calls, which may come after it says it's running (`answersLate`). */
   answering: boolean;
-  /** When it began restarting, by which `one serve` ends a restart either way within `RESTARTING` (`assumptions.ts`). */
+  /**
+   * When it began restarting, by which `one serve` ends a restart either way, with a build connected and running,
+   * within `RESTARTING` (`assumptions.ts`).
+   */
   since?: number;
   /** What the updater last told every server, as this one heard it: its instruction, and the build it's to take. */
   told?: Instruction;
@@ -199,6 +204,9 @@ function machine(setup: Setup): Machine<World> {
   const keys = Object.keys(setup.actsFor);
   const actsFor: ActsFor = setup.actsFor;
 
+  /** Whether the build it runs said it's running at the network's edge: one being verified hasn't yet. */
+  const running = (server: Server) => server.record.server_update_status !== "verifying";
+
   const presence = (world: World): Record<string, Presence> =>
     Object.fromEntries(
       Object.entries(world.servers).map(([key, server]) => [
@@ -207,9 +215,9 @@ function machine(setup: Setup): Machine<World> {
           connected: server.up === "running" || server.up === "going",
           server_membership: "active",
           // A server says it's running once its apps have started (`OneCore.Release.serve/0`): it's ready as it answers.
-          server_ready: server.up === "running",
+          server_ready: server.up === "running" && running(server),
           version: server.build,
-          said_daemon_status: server.up === "running" ? "running" : "starting",
+          said_daemon_status: running(server) && server.up !== "going" ? "running" : "starting",
         },
       ]),
     );
@@ -301,41 +309,45 @@ function machine(setup: Setup): Machine<World> {
             const { record, status } = serve(server.record, world.now, { step: "go" });
             return says(world, key, { ...server, record, up: "going", answering: false, since: world.now, told: undefined }, status, lost);
           });
+        // Or what it says of it arrives after its connection closed.
+        if (status === "checked" && server.record.next?.build === server.target && (server.told === "go" || server.told === "go_when_quiet")) {
+          const { record, status } = serve(server.record, world.now, { step: "go" });
+          const gone = { ...server, record, up: "restarting" as const, answering: false, since: world.now, told: undefined };
+          out.push([`${key} goes, and its connection closes before what it says arrives`, says(tell({ ...world, servers: { ...world.servers, [key]: gone } }, { seen: key }), key, gone, status, false)]);
+        }
         if (!server.answering) out.push([`${key}'s apps have started`, { ...world, servers: { ...world.servers, [key]: { ...server, answering: true } } }]);
       }
       if (server.up === "going") out.push([`${key}'s connection closes as it restarts`, tell({ ...world, servers: { ...world.servers, [key]: { ...server, up: "restarting" } } }, { seen: key })]);
-      const back = (record: Record): Server => ({
-        ...server,
-        record,
-        build: record.current!.build,
-        up: "running",
-        answering: !setup.answersLate,
-        since: undefined,
-        asked: undefined,
-        doing: undefined,
-      });
+      // Its program starts the pair its record says, a new build that says what it is before its connection opens.
+      const started = (record: Record): Server => ({ ...server, record, build: (record.server_update_status === "verifying" ? record.next : record.current)!.build, up: "connecting", answering: false, asked: undefined, doing: undefined });
       if (server.up === "restarting") {
-        // Its program starts again, on the pair it's verifying.
-        const { record, status } = start(server.record, world.now);
-        add(`${key} is back on ${record.current!.build}`, (lost) => says(world, key, back(record), status, lost));
+        // On the pair it's verifying.
+        const { record, status } = serve(server.record, world.now, { step: "begun", subject: "network" });
+        add(`${key} starts ${record.next!.build}`, (lost) => says(world, key, started(record), status, lost));
         if (world.fails > 0)
           add(`${key}'s ${server.record.next!.build} didn't start, so it went back to ${server.record.current!.build}`, (lost) => {
-            const begun = serve(server.record, world.now, { step: "begun", subject: "network" }).record;
-            const gone = serve(begun, world.now, { step: "didnt_start", why: "it didn't start", verifying: true }).record;
-            const { record, status } = start(gone, world.now);
-            return says({ ...world, fails: world.fails - 1 }, key, back(record), status, lost);
+            const gone = serve(record, world.now, { step: "didnt_start", why: "it didn't start", verifying: true }).record;
+            const { record: back, status } = start(gone, world.now);
+            return says({ ...world, fails: world.fails - 1 }, key, started(back), status, lost);
           });
       }
+      // The build it's verifying says it's running at the network's edge, which keeps it, before its connection opens
+      // or after.
+      if ((server.up === "connecting" || server.up === "running") && !running(server)) {
+        const { record, status } = serve(server.record, world.now, { step: "started", verifying: true });
+        add(`${key} says it's running on ${server.build}`, (lost) => says(world, key, { ...server, record, since: server.up === "running" ? undefined : server.since }, status, lost));
+      }
+      if (server.up === "connecting")
+        out.push([`${key}'s connection opens`, tell({ ...world, servers: { ...world.servers, [key]: { ...server, up: "running", answering: !setup.answersLate, since: running(server) ? undefined : server.since } } }, { seen: key })]);
       // The environment stops a server, at any step, its machine with it, and it starts again later on the pair its record
       // says, as `one serve run` does.
       if (server.up !== "stopped" && !server.stopped && world.crashes > 0) {
-        const stopped = { ...world, crashes: world.crashes - 1, servers: { ...world.servers, [key]: { ...server, up: "stopped" as const, answering: false, stopped: true, told: undefined, doing: undefined } } };
+        const stopped = { ...world, crashes: world.crashes - 1, servers: { ...world.servers, [key]: { ...server, up: "stopped" as const, answering: false, stopped: true, told: undefined, doing: undefined, since: undefined } } };
         out.push([`${key} stops`, tell(stopped, { seen: key })]);
       }
       if (server.up === "stopped") {
-        const { record, status } = start(server.record, world.now);
-        const started = back(record);
-        out.push([`${key} starts again`, says(tell({ ...world, servers: { ...world.servers, [key]: started } }, { seen: key }), key, started, status, false)]);
+        const { record, status } = server.record.server_update_status === "verifying" ? serve(server.record, world.now, { step: "begun", subject: "network" }) : start(server.record, world.now);
+        out.push([`${key} starts again`, says(world, key, started(record), status, false)]);
       }
     }
     if (world.published < setup.builds) {
@@ -346,7 +358,7 @@ function machine(setup: Setup): Machine<World> {
     // one is going, as `one serve` stops it within `STOP`, 20 s (`clients/cli/src/serving.rs`), and its connection
     // closes with it.
     const alarm = alarmAt(world.updater);
-    const restarting = Object.values(world.servers).flatMap((server) => (server.up === "going" || server.up === "restarting" ? [server.since! + RESTARTING] : []));
+    const restarting = Object.values(world.servers).flatMap((server) => (server.since !== undefined ? [server.since + RESTARTING] : []));
     const going = Object.values(world.servers).some((server) => server.up === "going");
     // Nor past when the relay has dropped a server that hung.
     const hung = Object.values(world.servers).flatMap((server) => (server.hung !== undefined && server.up === "running" && !setup.keepsHung ? [server.hung + DROPPED] : []));
@@ -358,7 +370,7 @@ function machine(setup: Setup): Machine<World> {
     return out;
   };
 
-  const ready = (world: World, key: string) => world.servers[key].up === "running" && world.servers[key].answering;
+  const ready = (world: World, key: string) => world.servers[key].up === "running" && world.servers[key].answering && running(world.servers[key]);
   const covers = (key: string, whom: string) => setup.actsFor[key].some((theirs) => theirs === whom || theirs === "network");
 
   return {
@@ -390,7 +402,7 @@ function machine(setup: Setup): Machine<World> {
     key: ({ now, updater: { timings, behind, ...updater }, reported, servers, ...counts }) =>
       JSON.stringify([counts, relative(updater, now), relative(behind, now, true), relative(reported, now), relative(servers, now)]),
     always: (before, label, after) => {
-      const restarting = keys.filter((key) => after.servers[key].up === "going" || after.servers[key].up === "restarting");
+      const restarting = keys.filter((key) => after.servers[key].since !== undefined);
       if (restarting.length > 1) return `${restarting.join(" and ")} restart at once`;
       // Told to go as the updater decides it (a server it then loses is the environment's move), but in a quiet moment,
       // when nobody's calling, which the server finds itself.
@@ -446,10 +458,10 @@ const PTC = { a: ["users/andre"], n: ["network"], y: ["groups/systems"] };
 
 export const machines: Machine<World>[] = [
   machine({ name: "two newer builds before an update ends", actsFor: PTC, builds: 2, crashes: 0, loses: 0, fails: 0, alarms: 4 }),
-  machine({ name: "a newer build, and a server stopping at any step", actsFor: PTC, builds: 2, crashes: 1, loses: 0, fails: 0, alarms: 3 }),
+  machine({ name: "a newer build, and a server stopping at any step", actsFor: PTC, builds: 2, crashes: 1, loses: 0, fails: 0, alarms: 3, most: 30_000_000 }),
   machine({ name: "a newer build, and a report lost", actsFor: PTC, builds: 2, crashes: 0, loses: 1, fails: 0, alarms: 3 }),
   machine({ name: "a newer build, and an update failing", actsFor: PTC, builds: 2, crashes: 0, loses: 0, fails: 1, alarms: 3 }),
-  machine({ name: "a newer build, and a server hanging at any step", actsFor: PTC, builds: 2, crashes: 0, hangs: true, loses: 0, fails: 0, alarms: 3, most: 30_000_000 }),
+  machine({ name: "a newer build, and a server hanging at any step", actsFor: PTC, builds: 2, crashes: 0, hangs: true, loses: 0, fails: 0, alarms: 3, most: 50_000_000 }),
   machine({ name: "a server hanging, which the relay keeps as ready", actsFor: PTC, builds: 1, crashes: 0, hangs: true, keepsHung: true, loses: 0, fails: 0, alarms: 4 }),
   machine({ name: "Andre's two servers and a group's, one stopping", actsFor: { a: ["users/andre"], b: ["users/andre"], y: ["groups/systems"] }, builds: 1, crashes: 1, loses: 0, fails: 0, alarms: 4 }),
   machine({

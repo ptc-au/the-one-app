@@ -15,12 +15,6 @@ export const assumptions = [
     rulesOut: "the network's update never waking for a deadline it set (`checks/update.ts` lets time pass to it)",
   },
   {
-    id: "websocket-order",
-    says: "A WebSocket's messages arrive in the order they were sent, over one TCP connection, before its close.",
-    doc: "https://www.rfc-editor.org/rfc/rfc6455#section-5.4",
-    rulesOut: "a server's report reaching the relay after its connection closed (`going`, then `restarting`, in `checks/update.ts`)",
-  },
-  {
     id: "server-ready-answers",
     says: "A server says it's running, so it's ready at the edge, only once its apps have started and it answers calls (`OneCore.Release.running/0`, called from `OneCore.Application`).",
     doc: "core/server/lib/one_core/application.ex",
