@@ -1,7 +1,8 @@
 # A database's lease, checked four ways: `elixir apps/database/server/checks/lease.exs`.
 #
 # 1. Two servers that each think they may write the log's next entry, the one holding the lease committing a
-#    transaction and one that couldn't reach it taking the lease over, in every interleaving of the calls the bucket
+#    transaction or handing it on as it stops, and one that couldn't reach it taking the lease over, for every reason
+#    and state `Rules.taken/7` is given (`givens`), in every interleaving of the calls the bucket
 #    could take, with the internet losing one and a server stopping partway. It runs `Database.Log` and
 #    `Database.Lease.Rules` on One Core's own `Artifact` and `Bucket`, over the model checker's bucket
 #    (`tooling/explore`).
@@ -29,6 +30,14 @@ Explore.require(
 
 alias Database.{Log, Lease.Rules}
 
+# What `Rules.taken/7` is given from outside the log is the environment's choice, and the scenarios give it each
+# combination: why the server it follows didn't run a call (`Database.transaction/3`, `Database.Lease`'s `taken/4`),
+# whether this server takes (`takes/1`: it may not be up, or the relay may say it isn't ready), whether its copy just
+# failed, and whether that server is the one that last took the lease from it (`lost_to`).
+whys = [:unanswered, :alone, :relayed, :cannot_run, :unready, :unrun]
+takes = [true, :not_up]
+givens = for why <- whys, takes <- takes, failed <- [false, true], lost_to <- [nil, "h1"], do: {why, takes, failed, lost_to}
+
 # `elixir apps/database/server/checks/lease.exs trace-validation [hours] [command]` is trace validation: it runs what
 # live servers said each rule was given and decided instead (`database lease <rule>`, `Database.Lease`'s `said/4`), read
 # from Telemetry with that network's command (`one` if left out, `ptc` for PTC's), through the same `Rules`, and says,
@@ -54,29 +63,33 @@ trace_validation = fn hours, command ->
       # Not `:safe`: what a rule is given names atoms of `Database` and `Database.Lease` (`:alone`, `:not_up`), which this
       # check doesn't load, and it's what the network's own servers said.
       given = a["one.lease.given"] |> Base.decode64!() |> :erlang.binary_to_term()
-      %{rule: String.to_existing_atom(rule), given: given, decided: a["one.lease.decided"], database: a["one.database"], app: a["one.app"], server: span["server"], trace: span["trace"], at: event["at"]}
+      %{rule: String.to_existing_atom(rule), given: given, decided: a["one.lease.decided"], database: a["one.database"], app: a["one.app"], server: span["server"], build: span["attributes"]["service.version"], trace: span["trace"], at: event["at"]}
     end
 
   # What the scenarios give each rule.
-  checked = %{why: [:unanswered, :unrun, :unready], takes: [true, :not_up]}
+  checked = %{why: whys, takes: takes}
 
   found =
     Enum.flat_map(said, fn %{rule: rule, given: given, decided: decided} = e ->
       args = Enum.map(given, fn list when is_list(list) -> Enum.map(list, plain) ; one -> plain.(one) end)
       did = inspect(unreached.(apply(Rules, rule, args)))
       at = "#{DateTime.from_unix!(e.at, :millisecond)} #{e.server} #{e.app} trace #{e.trace}"
+      if(did != decided, do: ["#{at}: #{rule} decided #{decided} live, #{did} here: #{inspect(given)}"], else: [])
+    end)
 
-      wide =
-        case {rule, given} do
-          {:taken, [_entries, _holder, why, _server, takes | _]} ->
-            for {name, value} <- [why: why, takes: takes], value not in checked[name], do: "#{name} #{inspect(value)}"
+  # Each value no scenario gives a rule, how often it was given, by which builds, and when last.
+  wide =
+    said
+    |> Enum.flat_map(fn
+      %{rule: :taken, given: [_entries, _holder, why, _server, takes | _]} = e ->
+        for {name, value} <- [why: why, takes: takes], value not in checked[name], do: {"taken was given #{name} #{inspect(value)}", e}
 
-          _ ->
-            []
-        end
-
-      if(did != decided, do: ["#{at}: #{rule} decided #{decided} live, #{did} here: #{inspect(given)}"], else: []) ++
-        Enum.map(wide, &"#{at}: #{rule} was given #{&1}, which no scenario gives it")
+      _ ->
+        []
+    end)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Enum.map(fn {value, said} ->
+      "#{value} #{length(said)} times, by #{said |> Enum.map(& &1.build) |> Enum.uniq() |> Enum.join(", ")}, last at #{DateTime.from_unix!(Enum.max_by(said, & &1.at).at, :millisecond)}"
     end)
 
   # Whom each database's log entry names, by every server that read it.
@@ -102,11 +115,13 @@ trace_validation = fn hours, command ->
 
   counts = said |> Enum.frequencies_by(& &1.rule) |> Enum.map_join(", ", fn {rule, n} -> "#{rule} #{n}" end)
   IO.puts("#{length(said)} decisions of #{said |> Enum.map(& &1.database) |> Enum.uniq() |> length()} databases, by #{said |> Enum.map(& &1.server) |> Enum.uniq() |> length()} servers, in the last #{hours} hour(s): #{counts}")
-  IO.puts("#{if found == [], do: "ok    ", else: "BROKEN"} each rule decides here as it did live, given what the scenarios give it: #{length(found)} not")
+  IO.puts("#{if found == [], do: "ok    ", else: "BROKEN"} each rule decides here as it did live: #{length(found)} not")
   for line <- Enum.take(found, 30), do: IO.puts("  " <> line)
   IO.puts("#{if named == [], do: "ok    ", else: "BROKEN"} every entry read names one server: #{length(named)} not")
   for line <- Enum.take(named, 30), do: IO.puts("  " <> line)
-  System.halt(if found == [] and named == [], do: 0, else: 1)
+  IO.puts("#{if wide == [], do: "ok    ", else: "BROKEN"} the scenarios give each rule every value it was given live: #{length(wide)} not")
+  for line <- wide, do: IO.puts("  " <> line)
+  System.halt(if found == [] and named == [] and wide == [], do: 0, else: 1)
 end
 
 case System.argv() do
@@ -124,41 +139,53 @@ world = fn ->
   Explore.Bucket.put(artifact.prefix <> "log/" <> String.pad_leading("1", 16, "0"), :erlang.term_to_binary(%{server: "h1"}))
 end
 
-# The holder logs a transaction's write as entry 2, and the transaction is answered only if that's `:ok`.
-holder = fn _world -> Log.write(artifact, 2, commit) end
+# The holder logs entry 2: a transaction's write, answered only if that's `:ok`, or, as it stops, that it handed the
+# lease on (`Database.Lease.terminate/3`).
+holder = fn wrote -> fn _world -> Log.write(artifact, 2, wrote) end end
 
-# A server that couldn't reach the holder reads what it logged after entry 1, takes the lease if that's nothing, and
-# reads the log again: it holds the lease where the log names it. Only entry 2 is read (`Log.since/2` reads it
-# first, then 32 more at once, which are none here), so the model checker has one step for each.
-taker = fn _world ->
+# A server that couldn't reach the holder reads what it logged after entry 1, takes the lease by writing the log's next
+# entry where `taken` says so, and reads that entry again: it holds the lease where the log names it. Only entry 2 is
+# read (`Log.since/2` reads it first, then 32 more at once, which are none here), so the model checker has one step for
+# each.
+taker = fn {why, takes, failed, lost_to} -> fn _world ->
   entries = List.wrap(Log.entry(artifact, 2))
+  number = 2 + length(entries)
 
-  case Rules.taken(entries, "h1", :unanswered, "h2", true, false, nil) do
+  case Rules.taken(entries, "h1", why, "h2", takes, failed, lost_to) do
     :take ->
-      Log.write(artifact, 2, %{server: "h2"})
-      Rules.found(Log.entry(artifact, 2), "h2", true)
+      Log.write(artifact, number, %{server: "h2"})
+      with :hold <- Rules.found(Log.entry(artifact, number), "h2", true), do: {:hold, number}
 
     other ->
       other
   end
+end end
+
+# Each scenario, `scenario`, explored with each of `givens`: how many interleavings in all, and each invariant violated,
+# with what `taken` was given.
+every = fn givens, scenario ->
+  Enum.reduce(givens, {0, %{}}, fn given, {interleavings, broken} ->
+    {more, found} = Explore.explore(scenario.(given))
+    {interleavings + more, Explore.merge(broken, Map.new(found, fn {violation, run} -> {"#{violation} (given #{inspect(given)})", run} end))}
+  end)
 end
 
 results =
-  Explore.explore(%{
-    name: "the holder logs a write as another server takes the lease",
+  every.(for(wrote <- [commit, %{server: nil}], given <- givens, do: {wrote, given}), fn {wrote, given} -> %{
+    name: "the holder logs a write or hands the lease on as another server takes the lease",
     world: world,
-    requests: %{h1: holder, h2: taker},
+    requests: %{h1: holder.(wrote), h2: taker.(given)},
     crashes: 1,
     loses: 1,
     always: fn run ->
       cond do
-        run.results[:h1] == {:ok, :ok} and run.results[:h2] == {:ok, :hold} -> "both servers hold the lease at entry 2"
-        run.results[:h1] == {:ok, :ok} and entry.(2) != commit -> "a write was answered that isn't the log's entry 2: #{inspect(entry.(2))}"
-        run.results[:h2] == {:ok, :hold} and entry.(2) != %{server: "h2"} -> "h2 holds the lease the log doesn't give it"
+        wrote == commit and run.results[:h1] == {:ok, :ok} and match?({:ok, {:hold, _}}, run.results[:h2]) -> "both servers hold the lease"
+        run.results[:h1] == {:ok, :ok} and entry.(2) != wrote -> "h1's entry 2 was answered as logged and isn't: #{inspect(entry.(2))}"
+        match?({:ok, {:hold, _}}, run.results[:h2]) and entry.(elem(elem(run.results[:h2], 1), 1)) != %{server: "h2"} -> "h2 holds the lease the log doesn't give it"
         true -> nil
       end
     end
-  })
+  } end)
 
 # Part 2. h1 holds the lease with the log at entry 2, and commits a write as entry 3. h2, which couldn't reach it, takes
 # the lease at entry 3 if that's free and logs a write as entry 4, answering the caller that it's done (`seen`, as
@@ -182,15 +209,15 @@ reads = fn marked ->
     end
   end
 
-  h2 = fn _world ->
-    with :take <- Rules.taken(List.wrap(Log.entry(artifact, 3)), "h1", :unanswered, "h2", true, false, nil),
+  h2 = fn {why, takes, failed, lost_to} -> fn _world ->
+    with :take <- Rules.taken(List.wrap(Log.entry(artifact, 3)), "h1", why, "h2", takes, failed, lost_to),
          :ok <- Log.write(artifact, 3, %{server: "h2"}),
          :hold <- Rules.found(Log.entry(artifact, 3), "h2", true),
          :ok <- Log.write(artifact, 4, %{server: "h2", size: 1, pages: [{1, "h2's write"}]}) do
       Explore.step("h2 answers the caller")
       :ets.insert(:reads, {:seen, 4}) && :answered
     end
-  end
+  end end
 
   caller = fn _world ->
     Explore.step("the caller asks h1")
@@ -209,10 +236,10 @@ reads = fn marked ->
     end
   end
 
-  Explore.explore(%{
+  every.(givens, fn given -> %{
     name: "a caller asks h1 after h2 took the lease and wrote",
     world: world,
-    requests: %{h1: h1, h2: h2, caller: caller},
+    requests: %{h1: h1, h2: h2.(given), caller: caller},
     crashes: 1,
     loses: 1,
     always: fn run ->
@@ -230,7 +257,7 @@ reads = fn marked ->
           nil
       end
     end
-  })
+  } end)
 end
 
 # Part 3. The log's holder handed it on at entry 1, as a server stopping does, and two servers open the database at
@@ -278,7 +305,7 @@ opening =
 
 
 {interleavings, broken} = results
-IO.puts("#{if broken == %{}, do: "ok    ", else: "BROKEN"} the holder logs a write as another server takes the lease: #{interleavings} interleavings")
+IO.puts("#{if broken == %{}, do: "ok    ", else: "BROKEN"} the holder logs a write or hands the lease on as another server takes the lease: #{interleavings} interleavings")
 for {violation, run} <- broken, do: IO.puts("  #{violation}\n  counterexample:\n    #{Enum.join(run.trace, "\n    ")}\n  answers: #{inspect(run.results)}\n")
 
 {read_interleavings, read_broken} = reads.(true)
