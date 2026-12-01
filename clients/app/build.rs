@@ -31,7 +31,10 @@ fn main() {
 fn ui() {
     use std::fmt::Write;
     let folder = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo says"));
-    let ui = folder.join("../../core/ui").canonicalize().expect("the UI library is in the repo");
+    // Not canonicalized: Cargo records a watched path that starts with this package's folder relative to it
+    // (`../../core/ui/src`), the same in every checkout, so a build copied from another (`tooling/copy-build`) doesn't
+    // run this again, and build the app again after it.
+    let ui = folder.join("../../core/ui");
     for made_from in ["src", "build.js", "tables.ts", "package.json", "bun.lock"] {
         println!("cargo::rerun-if-changed={}", ui.join(made_from).display());
     }
@@ -47,8 +50,10 @@ fn ui() {
     let files = |folder: &'static str| std::fs::read_dir(out.join(folder)).expect("the UI library built").map(move |file| format!("{folder}{}", file.expect("a file").file_name().to_string_lossy()));
     let files = files("").filter(|file| file.ends_with(".js") && !file.starts_with("ui") && !file.starts_with("web")).chain(files("native/").filter(|file| file.ends_with(".js"))).chain(["tokens.json".to_owned(), "styles.json".to_owned()]);
     let mut table = "/// The UI library's files the client's own pages load, by the path each is served at.\npub const UI: &[(&str, &[u8])] = &[\n".to_owned();
+    // Each by where Cargo says OUT_DIR is as it's compiled, not where this ran: a build copied from another checkout
+    // (`tooling/copy-build`) runs this only when the UI library changed, and its files are this checkout's.
     for file in files {
-        writeln!(table, "    (\"/ui/client/{file}\", include_bytes!({:?})),", out.join(&file).display().to_string()).expect("a String takes it");
+        writeln!(table, "    (\"/ui/client/{file}\", include_bytes!(concat!(env!(\"OUT_DIR\"), \"/ui/{file}\"))),").expect("a String takes it");
     }
     table.push_str("];\n");
     std::fs::write(out.with_file_name("ui.rs"), table).expect("OUT_DIR takes it");
@@ -61,7 +66,8 @@ fn ui() {
 fn phosphor() {
     use std::fmt::Write;
     let folder = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo says"));
-    let assets = folder.join("../../core/ui/node_modules/@phosphor-icons/core/assets").canonicalize().expect("the UI library's packages are installed");
+    let installed = "../../core/ui/node_modules/@phosphor-icons/core/assets";
+    let assets = folder.join(installed);
     let mut icons: Vec<(String, std::path::PathBuf)> = ["regular", "fill"]
         .iter()
         .flat_map(|weight| std::fs::read_dir(assets.join(weight)).expect("Phosphor has its weights"))
@@ -71,8 +77,10 @@ fn phosphor() {
         .collect();
     icons.sort();
     let mut table = "/// Phosphor's icons, regular and fill, by their names, sorted.\nstatic PHOSPHOR: &[(&str, &str)] = &[\n".to_owned();
+    // Each by where this package is as it's compiled, as `ui`'s are.
     for (name, path) in icons {
-        writeln!(table, "    ({name:?}, include_str!({:?})),", path.display().to_string()).expect("a String takes it");
+        let file = path.strip_prefix(&assets).expect("read from there").display();
+        writeln!(table, "    ({name:?}, include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/{installed}/{file}\"))),").expect("a String takes it");
     }
     table.push_str("];\n");
     std::fs::write(std::path::PathBuf::from(std::env::var("OUT_DIR").expect("cargo says")).join("phosphor.rs"), table).expect("OUT_DIR takes it");

@@ -47,11 +47,15 @@ done | sort -k2,2n -k1,1nr -k3,3nr | cut -d' ' -f4- | while read -r there; do
   lock=$there/target/debug/.cargo-build-lock
   [[ -e $lock ]] || continue
   # What's here already, as `mix deps.get` fetches `deps/`, stays. The edge's builds (`target/edge-*`) are made anew
-  # each time (`core/edge/edge.js`), with bun's links in them, so they're left.
+  # each time (`core/edge/edge.js`), with bun's links in them, so they're left, and so is what `tooling/release` puts
+  # in `target/` that no build starts from (`builds`, `release-builds`, `release-cache`): a release's checkout had 60,000
+  # files there, 3 s of every copy (30 Nov).
   folders=$(git -C "$there" ls-files -oi --exclude-standard --directory | grep -E '(^|/)(target|_build|deps)/$|^clients/app/gen/android/' |
     while read -r folder; do
       if [[ $folder == target/ ]]; then
-        for built in "$there"/target/*; do [[ ${built##*/} == edge-* ]] || echo "target/${built##*/}"; done
+        for built in "$there"/target/*/; do
+          built=${built%/} && case ${built##*/} in edge-* | builds | release-builds | release-cache) ;; *) echo "target/${built##*/}" ;; esac
+        done
       else
         [[ -e $folder ]] || echo "$folder"
       fi
@@ -60,23 +64,32 @@ done | sort -k2,2n -k1,1nr -k3,3nr | cut -d' ' -f4- | while read -r there; do
   # A folder is made with copy-on-write on (`chattr -C`, which only a folder with nothing in it takes), where a T3
   # worktree has it off for what's made in it, and a file with it off can't be cloned: every build in a T3 worktree
   # failed here with "Invalid argument", and a new worktree built from nothing or from a release's, weeks behind.
-  if flock -n -s "$lock" sh -c 'from=$1 && shift && mkdir -p target && chattr -C target 2>/dev/null
+  if flock -n -s "$lock" bash -c 'from=$1 && shift && mkdir -p target && chattr -C target 2>/dev/null
      for folder; do
        if [ -d "$from/$folder" ]; then
-         mkdir -p "$folder" && { chattr -C "$folder" 2>/dev/null || true; } && cp -a --reflink=always "$from/$folder/." "$folder/" || exit 1
+         mkdir -p "$folder" && { chattr -C "$folder" 2>/dev/null || true; } && cp -a --reflink=always "$from/$folder/." "$folder/" & copies+=($!)
        else
-         mkdir -p "$(dirname "$folder")" && cp -a --reflink=always "$from/$folder" "$folder" || exit 1
+         mkdir -p "$(dirname "$folder")" && cp -a --reflink=always "$from/$folder" "$folder" & copies+=($!)
        fi
-     done' sh "$there" $folders 2>/dev/null; then
+     done
+     for copy in "${copies[@]}"; do wait "$copy" || exit 1; done' sh "$there" $folders 2>/dev/null; then
     changed=$( { differs "$here"; git -C "$there" diff --no-renames --name-only -z "$(git rev-parse HEAD)"; } | tr '\0' '\n' | sort -u)
     git ls-files | grep -vxF -e "$changed" | while read -r file; do touch -h -r "$there/$file" "$file"; done
+    # A folder's time too, which a build script that watches a folder (`cargo::rerun-if-changed=flutter`, the
+    # renderer's) is run again for when it's newer, and everything after it built again: the renderer, 17 s of each
+    # new worktree's first build (30 Nov). One a change is in is newer, as a file added or removed makes it.
+    git ls-tree -r -d --name-only HEAD | while read -r folder; do touch -c -r "$there/$folder" "$folder" 2>/dev/null || true; done
     [[ -z $changed ]] || echo "$changed" | xargs -d '\n' touch -c --
-    # A build script that watches a file of that worktree or its git (`core/client`'s, the commit; the app's, Tauri's
-    # config) is run again here, by forgetting that it ran: Cargo would otherwise run it only when that file changed
-    # there, and build again everything after it then, in the middle of whatever this worktree is doing.
-    common=$(git rev-parse --path-format=absolute --git-common-dir)
-    grep -lsF -e "rerun-if-changed=$there/" -e "rerun-if-changed=$common/" target/{,*/}*/build/*/output |
-      while read -r output; do build=${output%/output} && rm -rf "${build%/build/*}/.fingerprint/${build##*/}"; done || true
+    [[ -z $changed ]] || echo "$changed" | xargs -d '\n' dirname | sort -u | xargs -d '\n' touch -c --
+    # What a build script said names the worktree and git folder it ran in (`core/client`'s watches the commit,
+    # Tauri's its config): said of this one's, Cargo checks this one's files, and runs it again only for what's
+    # changed here, as `core/client`'s for a HEAD of its own. Forgetting that it ran, as this did, ran the renderer's
+    # and the app's again too, and built both again after (30 Nov). Its time stays, which Cargo checks what's built
+    # after it against.
+    their_git=$(git -C "$there" rev-parse --absolute-git-dir) && our_git=$(git rev-parse --absolute-git-dir)
+    grep -lsF -e "$there/" -e "$their_git/" target/{,*/}*/build/*/{output,root-output} | while read -r output; do
+      time=$(stat -c %y "$output") && sed -i -e "s|$their_git/|$our_git/|g" -e "s|$there/|$here/|g" "$output" && touch -d "$time" "$output"
+    done || true
     # Kept with the build, since what's copied may be what a later "found possibly newer version of crate" (E0460) comes of.
     echo "Copied the build of $there (at $(git -C "$there" rev-parse --short HEAD))" | tee target/copied-from
     exit 0
