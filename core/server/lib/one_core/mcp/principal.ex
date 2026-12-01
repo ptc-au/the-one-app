@@ -51,7 +51,7 @@ defmodule OneCore.Mcp.Principal do
       not is_binary(subject) ->
         {:error, "A server says who it asks for too"}
 
-      not (OneCore.Apps.acts_for?(from, whose) or asks) ->
+      not (OneCore.Servers.acts_for?(from, whose) or asks) ->
         {:error, "Only a server acting for #{whose} says it asks for them"}
 
       true ->

@@ -165,7 +165,7 @@ defmodule Encryption do
 
   @doc """
   The keys of the servers that should hold an encrypted artifact's keys: those acting for whose it is, as scopes nest,
-  their own first, then a group's they're in, then the network's (`OneCore.Apps.covering/1`). They're who run its
+  their own first, then the network's (`OneCore.Apps.covering/1`). They're who run its
   calls, so one that lacks them can't, and one that holds them and isn't here has access it doesn't need.
   """
   def should(name), do: OneCore.Apps.covering(User.owner(name))

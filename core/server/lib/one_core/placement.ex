@@ -27,4 +27,12 @@ defmodule OneCore.Placement do
     takers = Enum.filter(servers, &(&1 in ready))
     if at in takers, do: [at], else: takers
   end
+
+  @doc """
+  The servers that may take what's `whose`, a user, a group or the network, narrowest first, as `own` gives each list's
+  (`OneCore.Servers.own/1`): their own, then the network's. Those are the servers the bucket lets write what's theirs
+  (`core/edge/presigner`). A group's servers aren't its members': a person's data goes only where they or the network
+  put it, as a group's server that took a member's lease couldn't write its log.
+  """
+  def covering(whose, own), do: Enum.uniq(own.(whose) ++ own.("network"))
 end

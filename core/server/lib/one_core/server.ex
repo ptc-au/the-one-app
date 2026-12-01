@@ -272,7 +272,7 @@ defmodule OneCore.Server do
     do: announce(fn -> Enum.uniq(Enum.flat_map(owners, &told/1)) end, owners, what, params)
 
   # The network's apps run on every server, a person's own too, for them (`OneCore.Apps.loads?/1`), and anyone else's on
-  # the servers acting for them, a group's they're in too (`covering`, handed it as it starts).
+  # the servers acting for them (`covering`, handed it as it starts).
   defp told("network"), do: Servers.all()
   defp told(owner), do: :persistent_term.get({__MODULE__, :covering}).(owner)
 

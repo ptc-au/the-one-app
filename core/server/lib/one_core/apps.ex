@@ -306,44 +306,18 @@ defmodule OneCore.Apps do
   def runs?(at, trusted, whose \\ nil),
     do: if(trusted, do: loads?(at), else: walled?(Server.key())) and Servers.here?(whose || at)
 
-  @doc """
-  Whether the server whose key is `key` acts for `who`, a user, a group or the network, as scopes nest: for them or
-  for the network (`OneCore.Servers.acts_for?/2`), or as a group's server for one of its members, as the apps that
-  decide `reach` say, kept for five minutes.
-  """
-  def acts_for?(key, who), do: Servers.acts_for?(key, who) or Enum.any?(groups(Servers.acts_for(key)), &member?(who, &1))
-
-  @doc """
-  The keys of the servers acting for `whose`, a user, a group or the network, narrowest first: their own, then a
-  group's they're in, then the network's.
-  """
-  def covering(whose), do: Enum.uniq(Servers.own(whose) ++ grouped(whose) ++ Servers.own(@network))
-
-  # The keys of the servers of the groups `who`, a user, is in.
-  defp grouped("users/" <> _ = who), do: for(key <- Servers.all(), Enum.any?(groups(Servers.acts_for(key)), &member?(who, &1)), do: key)
-  defp grouped(_who), do: []
-
-  defp groups(scopes), do: Enum.filter(scopes, &String.starts_with?(&1, "groups/"))
-
-  # Whether the user `who` is a member of `group`, as the apps that decide `reach` say, kept for five minutes.
-  defp member?("users/" <> _ = who, group) do
-    OneCore.Cache.fetch(__MODULE__.Members, {who, group}, fn ->
-      about = %{"who" => who, "relation" => "member", "artifact" => group}
-      {:commit, Hooks.validate("reach", about, {nil, @network}) == :ok, expire: :timer.minutes(5)}
-    end)
-  end
-
-  defp member?(_who, _group), do: false
+  @doc "The keys of the servers acting for `whose`, narrowest first (`OneCore.Placement.covering/2`)."
+  def covering(whose), do: OneCore.Placement.covering(whose, &Servers.own/1)
 
   @doc """
   Whether the server whose key is `key` allows the code of an app installed for `at`, which is `trusted` or not: an
   untrusted one runs on any whose machine has the sandbox's wall (`walled?/1`), and a trusted one with its machine's
-  access where it's the network's, or wherever a call for whoever it's installed for runs (`acts_for?/2`): their own
-  server, one of their group's, or the network's, one that's ready taking it (`first?/3`). A network is
+  access where it's the network's, or wherever a call for whoever it's installed for runs
+  (`OneCore.Servers.acts_for?/2`): their own server or the network's, one that's ready taking it (`first?/3`). A network is
   trusted, and its people aren't assumed to mean it harm (PRIOR-ART's Trust): keeping their apps apart is the
   sandbox's, for an app nobody vouches for.
   """
-  def allows?(key, at, trusted), do: if(trusted, do: at == @network or acts_for?(key, at), else: walled?(key))
+  def allows?(key, at, trusted), do: if(trusted, do: at == @network or Servers.acts_for?(key, at), else: walled?(key))
 
   @doc """
   Whether the machine of the server whose key is `key` has the wall an untrusted app runs behind (`OneCore.Sandbox`):

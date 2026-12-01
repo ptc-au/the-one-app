@@ -593,8 +593,7 @@ defmodule OneCore.Mcp do
     is_map_key(properties, :for) or is_map_key(properties, "for")
   end
 
-  # Who acts for a write asked here (`OneCore.Writes.asked/5`), a group's servers for its members too
-  # (`OneCore.Apps.covering/1`): whether this server does for whose it is, and so keeps its key, and, for one asked
+  # Who acts for a write asked here (`OneCore.Writes.asked/5`, `OneCore.Apps.covering/1`): whether this server does for whose it is, and so keeps its key, and, for one asked
   # again, the servers that could have been asked it first, any of which may have run it.
   defp acting(%{"idempotencyKey" => _} = meta, {actor, subject}) do
     owner = User.owner(subject)
@@ -861,7 +860,7 @@ defmodule OneCore.Mcp do
   # itself, and nothing else. A client may say an app asked that didn't, which is its person's to do, and gives them
   # nothing they couldn't do themselves.
   defp caller(_name, %{"actor" => _} = meta, {_actor, subject}, from),
-    do: {:ok, if(Apps.acts_for?(from, User.owner(subject) || "network"), do: meta["caller"])}
+    do: {:ok, if(Servers.acts_for?(from, User.owner(subject) || "network"), do: meta["caller"])}
 
   defp caller(name, %{"app" => app}, {actor, subject}, _from) when is_binary(app) do
     # The app is whoever the page was opened for's, or for a trusted app, the person's own, asking for someone else.
