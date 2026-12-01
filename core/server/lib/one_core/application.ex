@@ -37,20 +37,10 @@ defmodule OneCore.Application do
       # What everyone has deployed (`OneCore.Apps.Deploy.deployed/0`), which this process keeps too.
       Deploy.table()
 
-      # `OneCore.Waiting` is who waits for something to happen, by what: `:seen`, another server coming or going
-      # (`OneCore.Servers.back/1`), `:status`, what this one is changing (`OneCore.Release.await/1`), and
-      # `{:watching, device}`, a device's app watching again once it was woken (`OneCore.Server.ask_device/3`).
-      children = [
-        {Registry, keys: :duplicate, name: OneCore.Waiting},
-        {Task.Supervisor, name: OneCore.Asks},
-        # What tells an app's events once the call that kept them has answered (`OneCore.Events.Sender`).
-        {Registry, keys: :unique, name: OneCore.Events.Sender.Registry},
-        {DynamicSupervisor, name: OneCore.Events.Sender.Supervisor},
-        # It's starting at the network's edge from before it's reached there until it's ready, its apps started
-        # and answering by its key, so nobody asks it what it would answer only once they have: another server's
-        # lease it held before it stopped among them. `Servers.Report` says so as it starts, before them.
-        Servers.Report,
-        Apps,
+      # What it starts once it answers by its key at the network's edge, after `Servers.Report` and its apps: where it's
+      # started beside the build it takes over from, which still does (`OneCore.Release.take_over/0`), only once that
+      # one has stopped, and its apps meanwhile, so what's slow of a start is done while that one still answers.
+      serving = [
         # Whether it does real work, so it answers pings and the relay's heartbeat only while it does.
         OneCore.Liveness,
         # A message is answered once the server is up, its apps there and running, since they say whose a device is
@@ -63,6 +53,24 @@ defmodule OneCore.Application do
         Servers.Aside.unless(Jobs),
         Servers.Aside.unless(OneCore.Apps.Lifecycle)
       ]
+
+      standby = Release.standby?()
+
+      # It's starting at the network's edge from before it's reached there until it's ready, its apps started and
+      # answering by its key, so nobody asks it what it would answer only once they have: another server's lease it
+      # held before it stopped among them. `Servers.Report` says so as it starts, before them.
+      #
+      # `OneCore.Waiting` is who waits for something to happen, by what: `:seen`, another server coming or going
+      # (`OneCore.Servers.back/1`), `:status`, what this one is changing (`OneCore.Release.await/1`), and
+      # `{:watching, device}`, a device's app watching again once it was woken (`OneCore.Server.ask_device/3`).
+      children =
+        [
+          {Registry, keys: :duplicate, name: OneCore.Waiting},
+          {Task.Supervisor, name: OneCore.Asks},
+          # What tells an app's events once the call that kept them has answered (`OneCore.Events.Sender`).
+          {Registry, keys: :unique, name: OneCore.Events.Sender.Registry},
+          {DynamicSupervisor, name: OneCore.Events.Sender.Supervisor}
+        ] ++ if(standby, do: [Apps], else: [Servers.Report, Apps | serving])
 
       with {:ok, _supervisor} = started <-
              Supervisor.start_link(children, strategy: :one_for_one, name: OneCore.Supervisor) do
@@ -83,6 +91,12 @@ defmodule OneCore.Application do
         # keeping it running, and one nothing keeps running, as a network being built runs one, is running then.
         up = fn ->
           Apps.started()
+
+          if standby do
+            Release.take_over()
+            for child <- [Servers.Report | serving], do: {:ok, _} = Supervisor.start_child(OneCore.Supervisor, child)
+          end
+
           Logger.info("This server's apps are started, #{elem(:erlang.statistics(:wall_clock), 0)} ms after the runtime began")
           OneCore.Hooks.observe("started", %{"server" => key}, {nil, OneCore.Servers.owner()})
           if Application.get_env(:one_core, :installed, false),

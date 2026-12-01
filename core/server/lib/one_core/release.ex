@@ -22,6 +22,9 @@ defmodule OneCore.Release do
     one's place, kept once the build says it's running at the edge; and otherwise the pair before is started again,
     saying why in `went_back`.
 
+  Told to go, the program starts the new build on standby beside this one (`standby?/0`), which loads what it runs
+  while this one answers on, then stops this one, and has the new one take over (`take_over/0`).
+
   Its network's updater (`core/edge/updater/updater.ts`) says, through the relay, what each server is to do: prepare
   the latest build, or go (`instructed/1`). This says it to that program, which does it.
 
@@ -68,6 +71,13 @@ defmodule OneCore.Release do
           {:ok, %{"latest" => target}} ->
             latest(target)
 
+          {:ok, %{"take_over" => true}} ->
+            :persistent_term.put({__MODULE__, :standby}, false)
+
+            Registry.dispatch(OneCore.Waiting, :take_over, fn waiting ->
+              for {process, _} <- waiting, do: send(process, :take_over)
+            end)
+
           {:ok, said} ->
             told(said)
 
@@ -100,6 +110,27 @@ defmodule OneCore.Release do
   update had the next server restart while this one's apps were still starting (PTC, 30 Nov, 01:54).
   """
   def running, do: say(%{"running" => %{"key" => Server.key()}})
+
+  @doc """
+  Whether this server was started on standby, beside the build it takes over from, which still answers by this
+  server's key and holds its leases (`one serve run`'s `go`), and hasn't taken over yet: until then it only loads what
+  it runs, and says nothing at the network's edge or in `builds`, which are that build's. It's OTP's takeover, a
+  distributed application started on one node while another still runs it, with one VM per build.
+  """
+  def standby?,
+    do: :persistent_term.get({__MODULE__, :standby}, Application.get_env(:one_core, :standby, false))
+
+  @doc """
+  Says this server, started on standby, has loaded what it runs, and returns once it's told to take over, as the
+  build beside it has stopped: from then on it's this server, and starts the rest of itself (`OneCore.Application`).
+  """
+  def take_over do
+    Registry.register(OneCore.Waiting, :take_over, nil)
+    say("standby")
+    if standby?(), do: receive(do: (:take_over -> :ok))
+    Registry.unregister(OneCore.Waiting, :take_over)
+    :ok
+  end
 
   @doc "Says this server is waiting to start, for `why`, so the program keeping it running waits on it."
   def waiting(why), do: say(%{"waiting" => %{"why" => why}})
@@ -153,9 +184,12 @@ defmodule OneCore.Release do
       # Not the application's environment, which can't be changed while the server stops, when it says so.
       :persistent_term.put({__MODULE__, :status}, now)
       if now["server_update_status"] != was["server_update_status"], do: :persistent_term.erase({__MODULE__, :asked})
-      # The edge first: the network's updater waits on it.
-      Servers.report()
-      Builds.say(Server.key())
+      # The edge first: the network's updater waits on it. One on standby says nothing there, as what's said there of
+      # this server's key is the build's it takes over from, until it does.
+      unless standby?() do
+        Servers.report()
+        Builds.say(Server.key())
+      end
 
       Registry.dispatch(OneCore.Waiting, :status, fn waiting ->
         for {process, _} <- waiting, do: send(process, :status)

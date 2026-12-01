@@ -33,6 +33,8 @@ if home = System.get_env("ONE_SERVER_HOME") do
     # What it is, as that program says (`OneCore.Release`): whether it's a server, where an update is, and why the
     # last didn't take.
     status: JSON.decode!(System.get_env("ONE_SERVER_STATUS", "{}")),
+    # Started beside the build it takes over from, which still runs (`OneCore.Release.take_over/0`).
+    standby: System.get_env("ONE_SERVER_STANDBY") == "1",
     # A network being built has its person's commands say who they act as, which only it lets them (`OneCore.User`),
     # and it was one of those that installed this server.
     development: System.get_env("ONE_AS") != nil,

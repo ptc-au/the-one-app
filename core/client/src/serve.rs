@@ -80,6 +80,8 @@ pub enum Told {
     Latest { latest: String },
     /// What it is now.
     Status(Status),
+    /// Take over from the build it was started beside on standby, which has stopped (`Said::Standby`): always `true`.
+    TakeOver { take_over: bool },
 }
 
 /// What the server, or a build being checked, says.
@@ -88,6 +90,9 @@ pub enum Told {
 pub enum Said {
     /// It has started, and answers by this key.
     Running { key: String },
+    /// Started on standby (`ONE_SERVER_STANDBY`) beside the build it takes over from, it has loaded what it runs, and
+    /// waits to be told to take over (`Told::TakeOver`) once that one has stopped.
+    Standby,
     /// It's waiting to start, for `why` (the network's edge, which it can't reach yet), so a start isn't over while it
     /// does: the program keeping it running gives it its time to start again.
     Waiting { why: String },
