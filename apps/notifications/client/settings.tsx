@@ -1,7 +1,7 @@
 // Notifications, as Settings draws it: whether this phone or browser is woken by them, and each app that has told you
 // something, which you hear from or not.
-import { createProjection, refresh, Show } from "solid-js"
-import { call, changed, client, Empty, Errored, List, Loading, Row, Screen, Section, Spinner, Switch, toast } from "ui"
+import { createOptimisticStore, refresh, Show } from "solid-js"
+import { call, changed, client, Empty, Errored, List, Loading, mutation, Row, Screen, Section, Spinner, Switch } from "ui"
 import { type Push, PushState } from "./push.tsx"
 
 /** An app that has told its person something, as `notifications_apps` answers it. */
@@ -11,21 +11,19 @@ interface App {
   allowed: boolean
 }
 
-const stateAnswer = createProjection(async (): Promise<{ apps: App[]; push?: Push; settings: boolean }> => {
+const [stateAnswer, setState] = createOptimisticStore(async (): Promise<{ apps: App[]; push?: Push; settings: boolean }> => {
   const [apps, { push, settings }]: [App[], { push?: Push; settings?: boolean }] = await Promise.all([call("notifications_apps").then((text) => JSON.parse(text).apps), client()])
   return { apps, push, settings: settings === true }
-})
+}, null)
 const state = () => stateAnswer
 changed(() => refresh(stateAnswer))
 
-async function allow(app: string, allow: boolean) {
-  try {
-    await call("notifications_allow", { app, allow })
-  } catch (error) {
-    toast(error as Error)
-  }
-  refresh(stateAnswer)
-}
+/// A switch shows at once, and goes back if the server can't take it.
+const allow = mutation({
+  guess: (app: string, allow: boolean) => setState((state) => void (state.apps.find((one) => one.app === app)!.allowed = allow)),
+  write: (app, allow) => call("notifications_allow", { app, allow }),
+  refresh: stateAnswer,
+})
 
 export default function NotificationSettings() {
   return (

@@ -3574,5 +3574,38 @@
         }
       ]
     }
+  },
+  "Notifications, a switch while saving": {
+    "like": "Notifications",
+    "answers": {
+      "notifications_apps": {
+        "apps": [
+          {
+            "app": "backups",
+            "name": "Backups",
+            "allowed": true
+          },
+          {
+            "app": "vault",
+            "name": "Vault",
+            "allowed": true
+          },
+          {
+            "app": "sign-in",
+            "name": "Sign-In",
+            "allowed": false
+          }
+        ]
+      },
+      "notifications_allow": {
+        "$pending": true
+      }
+    },
+    "taps": [
+      {
+        "role": "switch",
+        "name": "Vault"
+      }
+    ]
   }
 }

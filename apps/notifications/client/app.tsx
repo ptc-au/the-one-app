@@ -2,8 +2,8 @@
 // a phone, or press the clear button on a computer, to clear one; Older loads past the first page. A phone or
 // a browser that isn't woken by them says so first, and why, and a browser turns them on here. Which apps may notify you
 // is in Settings (settings.tsx). Its one screen is `notifications_inbox` (`toolInput`).
-import { createProjection, createSignal, refresh, Show } from "solid-js"
-import { Button, call, changed, client, confirm, Empty, Errored, Icon, List, ListStyle, Loading, Menu, open, render, Row, Screen, Section, since, Spinner, styles, Text, toast, tokens, toolInput, touch, View } from "ui"
+import { createOptimisticStore, createSignal, refresh, Show } from "solid-js"
+import { Button, call, changed, client, confirm, Empty, Errored, Icon, List, ListStyle, Loading, Menu, mutation, open, render, Row, Screen, Section, since, Spinner, styles, Text, toast, tokens, toolInput, touch, View } from "ui"
 import { type Push, PushState } from "./push.tsx"
 
 /** What hasn't been read has a blue dot before it, as Mail's rows do, and a heavier weight. */
@@ -32,46 +32,44 @@ const [older, setOlder] = createSignal<Received[]>([])
 const [moreOlder, setMoreOlder] = createSignal<boolean | undefined>()
 const [loadingOlder, setLoadingOlder] = createSignal(false)
 
-const inboxAnswer = createProjection(async (): Promise<{ notifications: Received[]; more: boolean; push?: Push; settings: boolean }> => {
+const [inboxAnswer, setInbox] = createOptimisticStore(async (): Promise<{ notifications: Received[]; more: boolean; push?: Push; settings: boolean }> => {
   const [{ notifications, more }, { push, settings }]: [{ notifications: Received[]; more?: boolean }, { push?: Push; settings?: boolean }] = await Promise.all([
     call("notifications_inbox", toolInput("notifications_inbox").arguments).then(JSON.parse),
     client(),
   ])
   return { notifications, more: more === true, push, settings: settings === true }
-})
+}, null)
 const inbox = () => inboxAnswer
 changed(() => refresh(inboxAnswer))
 
-/// Does something to the inbox, and says what the server said if it wouldn't.
-async function change(tool: string, input = {}) {
-  try {
-    await call(tool, input)
-  } catch (error) {
-    toast(error as Error)
-  }
-  refresh(inboxAnswer)
-}
+/// Reading and clearing show at once, one or all, as the server holds them once it has them.
+const read = mutation<[id?: Received["id"]]>({
+  guess: (id) => {
+    setOlder((items) => items.map((item) => (id === undefined || item.id === id ? { ...item, read: true } : item)))
+    setInbox((inbox) => void inbox.notifications.forEach((item) => (item.read ||= id === undefined || item.id === id)))
+  },
+  write: (id) => call("notifications_read", id === undefined ? {} : { id }),
+  refresh: inboxAnswer,
+})
+
+const clear = mutation<[id?: Received["id"]]>({
+  guess: (id) => {
+    setOlder((items) => (id === undefined ? [] : items.filter((item) => item.id !== id)))
+    if (id === undefined) setMoreOlder(false)
+    setInbox((inbox) => void inbox.notifications.splice(0, inbox.notifications.length, ...(id === undefined ? [] : inbox.notifications.filter((item) => item.id !== id))))
+  },
+  write: (id) => call("notifications_clear", id === undefined ? {} : { id }),
+  refresh: inboxAnswer,
+})
 
 function tapped(notification: Received) {
-  if (!notification.read) {
-    setOlder((items) => items.map((item) => (item.id === notification.id ? { ...item, read: true } : item)))
-    change("notifications_read", { id: notification.id })
-  }
+  if (!notification.read) read(notification.id)
   if (notification.opens) open(notification.opens)
-}
-
-function clearOne(id: Received["id"]) {
-  setOlder((items) => items.filter((item) => item.id !== id))
-  change("notifications_clear", { id })
 }
 
 async function clearAll() {
   const question = { heading: "Clear all notifications?", text: "They're gone from every device of yours.", action: "Clear All", destructive: true }
-  if (await confirm(question)) {
-    setOlder([])
-    setMoreOlder(false)
-    change("notifications_clear")
-  }
+  if (await confirm(question)) clear()
 }
 
 async function loadOlder(before: Received["id"]) {
@@ -91,7 +89,7 @@ async function loadOlder(before: Received["id"]) {
 }
 
 const More = () => (
-  <Menu.Root onSelect={(value) => (value === "read" ? (setOlder((items) => items.map((item) => ({ ...item, read: true }))), change("notifications_read")) : clearAll())}>
+  <Menu.Root onSelect={(value) => (value === "read" ? read() : clearAll())}>
     <Menu.Trigger />
     <Menu.Positioner>
       <Menu.Content>
@@ -131,7 +129,7 @@ function Inbox(props: { inbox: Inbox }) {
                   end={
                     <>
                       {since(item().at, "narrow")}
-                      <Menu.Root onSelect={(value) => value === "clear" && clearOne(item().id)}>
+                      <Menu.Root onSelect={(value) => value === "clear" && clear(item().id)}>
                         <Menu.Positioner>
                           <Menu.Content>
                             <Menu.Item value="clear" destructive>Clear</Menu.Item>
@@ -142,7 +140,7 @@ function Inbox(props: { inbox: Inbox }) {
                   }
                   action={
                     !touch() ? (
-                      <Button variant="ghost" size="icon" aria-label={`Clear ${item().title}`} onPress={() => clearOne(item().id)}>
+                      <Button variant="ghost" size="icon" aria-label={`Clear ${item().title}`} onPress={() => clear(item().id)}>
                         <Icon name="x" />
                       </Button>
                     ) : undefined
