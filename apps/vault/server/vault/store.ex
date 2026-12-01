@@ -51,7 +51,9 @@ defmodule Vault.Store do
     )
     """,
     # When a sign-in's browser came back and its code began to be swapped for tokens, which happens once.
-    "alter table sign_ins add column finishing integer"
+    "alter table sign_ins add column finishing integer",
+    # How a sign-in ends once its item keeps its tokens, written before it does (`Vault.SignIns`).
+    "alter table sign_ins add column kept text"
   ]
 
   # Someone's Vault is theirs alone: no relation tuple has anyone else ask for a user, the network's owner included.

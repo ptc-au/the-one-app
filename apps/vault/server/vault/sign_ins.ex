@@ -112,7 +112,7 @@ defmodule Vault.SignIns do
 
       sign_in =
         case Store.transaction(call, db, &Store.query(&1, "select * from sign_ins where state = ?", [state])) do
-          [sign_in] -> sign_in
+          [sign_in] -> kept(call, db, sign_in)
           [] -> raise "This sign-in isn't waiting any more. Start it again."
         end
 
@@ -135,7 +135,7 @@ defmodule Vault.SignIns do
   what went wrong (`problem`). It's its person's, by its `state`, which starts with whose it is.
   """
   def status(call, db, state) do
-    case Store.transaction(call, db, &Store.query(&1, "select * from sign_ins where state = ?", [state])) do
+    case Store.transaction(call, db, &Store.query(&1, "select * from sign_ins where state = ?", [state])) |> Enum.map(&kept(call, db, &1)) do
       [%{"ending" => nil} = sign_in] ->
         if stale?(sign_in),
           do: sign_in |> unfinished(@waited) |> Map.take([:service, :status, :problem]),
@@ -187,19 +187,45 @@ defmodule Vault.SignIns do
     name = signed_in(sign_in["item"], service, tokens)
     app = sign_in["app"]
     ours!(Items.find(call, db, name), app, service["name"])
+    account = claims(tokens["id_token"])["email"]
+    ending = Map.merge(%{"status" => "ok", "item" => name}, if(is_binary(account), do: %{"account" => account}, else: %{}))
+
+    # How it ends once its tokens are kept, written first, so a server stopping between keeping them and writing its
+    # ending leaves a sign-in whose item says it kept them (`kept/3`).
+    Store.transaction(call, db, &Store.query(&1, "update sign_ins set kept = ? where state = ?", [JSON.encode!(ending), sign_in["state"]]))
 
     # Signed in, it's ready: whatever it needed of its person is done, and the app they signed in for has access, as
     # their signing in says.
-    item =
-      Items.write!(call, db, name, Items.kept_by(call, app, name, service["hosts"]), :person, fn record ->
-        record |> Items.add_hosts(service["hosts"]) |> kept_tokens(service, tokens) |> Map.put("status", nil) |> Map.update!("access", &Enum.uniq(&1 ++ [app]))
-      end)
+    Items.write!(call, db, name, Items.kept_by(call, app, name, service["hosts"]), :person, fn record ->
+      record
+      |> Items.add_hosts(service["hosts"])
+      |> kept_tokens(service, tokens)
+      |> put_in(["oauth", "sign_in"], sign_in["state"])
+      |> Map.put("status", nil)
+      |> Map.update!("access", &Enum.uniq(&1 ++ [app]))
+    end)
 
     Access.in_step(call, db, app, true)
     Call.changed(call)
-    account = claims(tokens["id_token"])["email"]
-    Map.merge(%{"status" => "ok", "item" => item["name"]}, if(is_binary(account), do: %{"account" => account}, else: %{}))
+    ending
   end
+
+  # A sign-in as it ended: one whose tokens its item kept ended `ok`, as it was about to write when its server stopped,
+  # and writes it now. One that didn't keep them may still be finishing, and ends as before: failed, or waiting too long.
+  defp kept(call, db, %{"ended" => nil, "kept" => kept} = sign_in) when is_binary(kept) do
+    ending = JSON.decode!(kept)
+    item = Items.find(call, db, ending["item"])
+
+    if item && get_in(item, ["oauth", "sign_in"]) == sign_in["state"] do
+      move!(call, db, sign_in, ending)
+      [kept] = Store.transaction(call, db, &Store.query(&1, "select * from sign_ins where state = ?", [sign_in["state"]]))
+      kept
+    else
+      sign_in
+    end
+  end
+
+  defp kept(_call, _db, sign_in), do: sign_in
 
   # Moves a sign-in from started to how it ended (`@moves`), once: a second return finds the first's ending, which
   # is what it answers, never one it didn't write.
@@ -573,7 +599,8 @@ defmodule Vault.SignIns do
       "expires" => Store.now() + (tokens["expires_in"] || 3600)
     }
 
-    Map.put(record, "oauth", oauth)
+    # The sign-in that kept its tokens stays named as renewals keep theirs (`kept/3`).
+    Map.put(record, "oauth", Map.merge(Map.take(record["oauth"] || %{}, ["sign_in"]), oauth))
   end
 
   # The link a sign-in begins at: the service's own page, asked for a code that only `verifier` redeems.

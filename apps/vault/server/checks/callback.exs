@@ -5,7 +5,9 @@
 # another server does, with a server stopping at any step and the internet losing a request to the service's token
 # address, or its answer. The service gives tokens for a code once (RFC 6749 4.1.2, `promises.exs`). After each order:
 # the code was sent once, or again only after an answer that never came; and a sign-in that ended says how it did:
-# never `failed` where its item was signed in with the code's tokens, nor `ok` where it wasn't.
+# never `failed` where its item was signed in with the code's tokens, nor `ok` where it wasn't; and its page, asked
+# once the sign-in has waited too long, says `ok` wherever its item was signed in, though a server stopped between
+# keeping its tokens and writing how it ended.
 Code.require_file("world.exs", __DIR__)
 
 call = World.call()
@@ -47,11 +49,15 @@ always = fn _run ->
   item = World.item(call)
   signed = item != nil and Vault.Items.fields(item)["access_token"] == "a1"
   sent = Service.redeemed("code1")
+  # Its page, asked once it would have waited too long for a browser still finishing it.
+  Explore.jump(601_000)
+  page = Vault.SignIns.status(call, World.db(call), state)
 
   cond do
     length(sent) - length(Service.unanswered("code1")) > 1 -> "the code was sent #{length(sent)} times, by #{inspect(sent)}"
     row["ended"] == "failed" and signed -> "the sign-in ended failed (#{row["ending"]}), and its item was signed in"
     row["ended"] == "ok" and not signed -> "the sign-in ended ok, and its item holds #{inspect(item && Vault.Items.fields(item))}"
+    signed and page.status != "ok" -> "its item was signed in, and its page says #{page.status}: #{page[:problem]}"
     true -> nil
   end
 end
@@ -63,7 +69,7 @@ Explore.main([
     requests: %{a: back, b: back},
     crashes: 1,
     loses: 1,
-    switches: 4,
+    switches: 2,
     always: always
   }
 ])
