@@ -5,7 +5,8 @@
 # fake for the app's database, with the database's own timers (`Database.Timers`), and with a server stopping at
 # any step, the internet losing a send or its answer, and a hook raising. After each interleaving, every event kept was
 # received and told to each app hooking into it, or is still to be, with the database's timer set no later than a
-# minute after it's due and an alarm no later than that, so it's done again; and no hook, nor send, was waited for by
+# minute after it's due and an alarm no later than that, so it's done again; none was sent or told twice where nothing
+# failed; and no hook, nor send, was waited for by
 # the call that emitted the event, as one that's slow, or never answers, is a step that goes last (`deliver/1`, the
 # app's sender).
 root = Path.expand("../../..", __DIR__)
@@ -36,6 +37,7 @@ defmodule OneCore.Hooks do
       move ->
         held(app, data["body"])
         :ets.insert(Explore.Database, {{:told, app, data["body"]}})
+        :ets.update_counter(Explore.Database, {:times, app, data["body"]}, 1, {{:times, app, data["body"]}, 0})
         if move == :lost, do: {:error, "#{app} didn't answer within 10 seconds"}, else: :ok
     end
   end
@@ -63,6 +65,7 @@ defmodule OneCore.Events.Webhook do
       move ->
         OneCore.Hooks.held("the send to #{subscription["id"]}", JSON.decode!(body)["data"]["body"])
         :ets.insert(Explore.Database, {{:received, JSON.decode!(body)["cursor"]}, id})
+        :ets.update_counter(Explore.Database, {:times, :receiver, id}, 1, {{:times, :receiver, id}, 0})
         if move == :lost, do: {:error, "the answer was lost"}, else: :ok
     end
   end
@@ -133,7 +136,7 @@ world = fn pending ->
 end
 
 # What's wrong with what was kept and sent, or nil.
-lost = fn _run ->
+lost = fn run ->
   received = for [cursor] <- :ets.match(Explore.Database, {{:received, :"$1"}, :_}), do: cursor
   kept = for %{"seq" => seq} <- rows.("select seq from events_log", []), do: "ev_#{seq}"
   outbox = rows.("select o.at, l.seq from events_outbox o, events_log l where o.body like '%\"ev_' || l.seq || '\"%'", [])
@@ -154,8 +157,15 @@ lost = fn _run ->
   now = div(System.system_time(:millisecond), 1000)
 
   held = :ets.match(Explore.Database, {{:held, :"$1", :"$2"}})
+  # At least once, so twice only where a server stopped or the internet lost something: two tries never take one at once.
+  faulted = Enum.any?(run.trace, &(&1 =~ ~r/, (cut|dropped|lost|late|twice)$/))
+  twice = for [who, what, times] <- :ets.match(Explore.Database, {{:times, :"$1", :"$2"}, :"$3"}), times > 1, do: {who, what, times}
 
   cond do
+    not faulted and twice != [] ->
+      {who, what, times} = hd(twice)
+      "#{if who == :receiver, do: "the receiver was sent #{what}", else: "#{who} was told #{what}"} #{times} times, with nothing failing"
+
     held != [] -> "#{hd(hd(held))} was told #{List.last(hd(held))} before the call that emitted it answered: it waited for the hook"
 
     missing = Enum.find(for(body <- happened, {_at, app} <- OneCore.Hooks.apps(), do: {app, body}), &(&1 not in told and &1 not in hooks and &1 not in untold)) ->
@@ -207,6 +217,14 @@ Explore.main([
     requests: %{emit: emit, timer: fn _world -> OneCore.Events.redeliver(call) end},
     crashes: 1,
     loses: 1,
+    always: lost
+  },
+  %{
+    name: "an event emitted as the timer sends an earlier one again, with nothing failing",
+    world: world.(true),
+    requests: %{emit: emit, timer: fn _world -> OneCore.Events.redeliver(call) end},
+    crashes: 0,
+    loses: 0,
     always: lost
   },
   %{
