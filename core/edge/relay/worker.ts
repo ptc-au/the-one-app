@@ -135,6 +135,18 @@ interface Attachment {
 }
 
 const utf8 = new TextEncoder();
+
+/**
+ * Says `name` happened, with `attributes`, and `error` where it's a problem, in Telemetry as a span of its own, with
+ * ids of its own: lines the relay's Durable Object says at once without them, as one alarm judging two servers, would
+ * be taken as one (`apps/telemetry/edge/worker.ts`).
+ */
+function told(name: string, attributes: Record<string, string | number | boolean>, error?: string) {
+  const id = (bytes: number) => hex.encode(crypto.getRandomValues(new Uint8Array(bytes)));
+  const trace = id(16);
+  const at = Date.now();
+  console.log(JSON.stringify({ telemetry: { name, traceparent: `00-${trace}-${id(8)}-01`, parent: `00-${trace}-${id(8)}-01`, start: at, end: at, attributes, ...(error && { error }) } }));
+}
 const refuse = (status: number, why: string) => new Response(why, { status });
 
 export default {
@@ -507,15 +519,8 @@ export class Relay extends DurableObject<RelayEnv> {
     ws.serializeAttachment({ ...attachment, overloaded: now });
     const took = attachment.answered !== undefined && attachment.asked !== undefined && attachment.answered >= attachment.asked ? attachment.took : Date.now() - attachment.asked!;
     const server = attachment.outside.slice(0, 8);
-    console.log(JSON.stringify({
-      telemetry: {
-        name: "relay server overloaded",
-        start: Date.now(),
-        end: Date.now(),
-        attributes: { "one.server": attachment.outside, "one.overloaded": now, "one.took": took ?? 0 },
-        ...(now && { error: `${server} is overloaded: it took ${Math.round((took ?? 0) / 1000)} s to answer the relay's heartbeat, past its ${SLO / 1000} s, so it's sent no new work until it answers within that` }),
-      },
-    }));
+    const why = `${server} is overloaded: it took ${Math.round((took ?? 0) / 1000)} s to answer the relay's heartbeat, past its ${SLO / 1000} s, so it's sent no new work until it answers within that`;
+    told("relay server overloaded", { "one.server": attachment.outside, "one.overloaded": now, "one.took": took ?? 0 }, now ? why : undefined);
     this.seen(false);
   }
 
@@ -543,6 +548,8 @@ export class Relay extends DurableObject<RelayEnv> {
     if (here === was) return;
     await this.ctx.storage.put({ [`here ${device}`]: here, ...(!here && { [`seen ${device}`]: at }) });
     if (!server) return;
+    // Telemetry's alert tells the network's owner of a server gone for a while (`Telemetry.Alerts`).
+    told("relay server here", { "one.server": device, "one.here": here });
     this.seen();
     await this.updated({ seen: device });
   }
