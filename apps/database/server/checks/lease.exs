@@ -51,7 +51,9 @@ trace_validation = fn hours, command ->
   said =
     # Where the lease goes is `OneCore.Placement`'s (`database lease place`), and before it `leaves_to`'s: neither is a rule here.
     for span <- spans, %{"name" => "database lease " <> rule, "attributes" => a} = event <- span["events"], rule not in ["place", "leaves_to"] do
-      given = a["one.lease.given"] |> Base.decode64!() |> :erlang.binary_to_term([:safe])
+      # Not `:safe`: what a rule is given names atoms of `Database` and `Database.Lease` (`:alone`, `:not_up`), which this
+      # check doesn't load, and it's what the network's own servers said.
+      given = a["one.lease.given"] |> Base.decode64!() |> :erlang.binary_to_term()
       %{rule: String.to_existing_atom(rule), given: given, decided: a["one.lease.decided"], database: a["one.database"], app: a["one.app"], server: span["server"], trace: span["trace"], at: event["at"]}
     end
 
