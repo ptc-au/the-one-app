@@ -158,6 +158,9 @@ const look = styles({
   floatPill: { width: "auto", flexDirection: "row", gap: tokens.grid[2], paddingInline: tokens.grid[5], font: tokens.type.large, whiteSpace: "nowrap" },
   floatOff: { opacity: 0.5, cursor: "default" },
   foot: { flexDirection: "row", alignItems: "center", gap: tokens.grid[2], paddingInline: tokens.length.gutter, paddingBlock: tokens.grid[3] },
+  // A toolbar docked at its foot, as UIToolbar and Android's bottom app bar are: across its whole width, what's in it
+  // scrolling under its glass, clear of the home indicator.
+  toolbar: { position: "absolute", bottom: 0, start: 0, end: 0, zIndex: 1, paddingStart: tokens.length.safeLeft, paddingEnd: tokens.length.safeRight, paddingBottom: tokens.length.safeBottom, backgroundColor: tokens.colour.glass, backdropFilter: tokens.material.glass, borderTopWidth: tokens.length.hairline, borderColor: tokens.colour.quinaryLabel },
   footEnd: { marginStart: "auto" },
 })
 
@@ -315,8 +318,12 @@ function FloatingButton(props: { action: FloatingAction; pill?: boolean }) {
 /// `primary` one larger, at its bottom) and one pill at the end, clear of the home indicator, with room left at the end of
 /// what scrolls so the last row clears them, and away while a field has the keyboard. Where there's room (a computer's
 /// window, an iPad's wide one) they're a row at its foot instead, the leading ones at its start and the trailing one at
-/// its end, as a Mail or Finder pane's bottom bar is.
-export function Screen(props: { heading?: JSX.Element; action?: JSX.Element; floatingActions?: { leading?: FloatingAction[]; trailing?: FloatingAction }; tips?: Tip[]; back?: boolean; onBack?: () => void; largeTitle?: boolean; readable?: boolean; children?: JSX.Element }) {
+/// its end, as a Mail or Finder pane's bottom bar is. With `toolbar={<View>…</View>}` it has a bar docked at its foot
+/// instead, as UIToolbar and Android's bottom app bar are: across its whole width on every device, what's in it
+/// scrolling under its glass and clearing it at its end; what's in the toolbar lays itself out, edge to edge. With
+/// `largeTitleDisplayMode="never"` a first screen's heading is small in its bar under a finger too, as UIKit's
+/// `largeTitleDisplayMode` `.never` has it.
+export function Screen(props: { heading?: JSX.Element; action?: JSX.Element; floatingActions?: { leading?: FloatingAction[]; trailing?: FloatingAction }; toolbar?: JSX.Element; tips?: Tip[]; back?: boolean; onBack?: () => void; largeTitle?: boolean; largeTitleDisplayMode?: "automatic" | "never"; readable?: boolean; children?: JSX.Element }) {
   const opened = useContext(Opened)
   const leave = useContext(Leave)
   const inDetail = useContext(InDetail)
@@ -345,7 +352,8 @@ export function Screen(props: { heading?: JSX.Element; action?: JSX.Element; flo
   const [leadingHeight, setLeadingHeight] = createSignal(0)
   const [trailingHeight, setTrailingHeight] = createSignal(0)
   // Under a finger, a first screen draws its heading large itself.
-  const large = !computer && !props.back && !props.largeTitle
+  const large = !computer && !props.back && !props.largeTitle && props.largeTitleDisplayMode !== "never"
+  const [toolbarHeight, setToolbarHeight] = createSignal(0)
   const action = children(() => props.action)
   // What's in it, and whether one node is all of it, as a screen with only an `Empty` has.
   // What's in it is made here, so it's in what the screen provides it (`Typing`) as its bar is.
@@ -469,8 +477,16 @@ export function Screen(props: { heading?: JSX.Element; action?: JSX.Element; flo
           <Show when={floating()}>
             <View style={look.clearBy(Math.max(leadingHeight(), trailingHeight()))} />
           </Show>
+          <Show when={props.toolbar}>
+            <View style={look.clearBy(toolbarHeight())} />
+          </Show>
         </View>
       </ScrollView>
+      <Show when={props.toolbar}>
+        <View role="toolbar" style={look.toolbar} onLayout={(event) => setToolbarHeight(event.currentTarget.getBoundingClientRect().height)}>
+          {props.toolbar}
+        </View>
+      </Show>
       <Show when={footed()}>
         <View role="toolbar" style={look.foot}>
           <For each={props.floatingActions?.leading}>

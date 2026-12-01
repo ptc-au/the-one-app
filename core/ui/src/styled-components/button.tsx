@@ -86,6 +86,9 @@ import listChecks from "@phosphor-icons/core/assets/regular/list-checks.svg?raw"
 import hourglass from "@phosphor-icons/core/assets/regular/hourglass.svg?raw"
 import currencyDollar from "@phosphor-icons/core/assets/regular/currency-dollar.svg?raw"
 import files from "@phosphor-icons/core/assets/regular/files.svg?raw"
+import briefcase from "@phosphor-icons/core/assets/regular/briefcase.svg?raw"
+import percent from "@phosphor-icons/core/assets/regular/percent.svg?raw"
+import arrowRight from "@phosphor-icons/core/assets/regular/arrow-right.svg?raw"
 
 // The Phosphor icons the UI library draws with, by Phosphor's own names: each one path in a 256 square.
 const svgs = {
@@ -119,6 +122,9 @@ const svgs = {
   hourglass,
   "currency-dollar": currencyDollar,
   files,
+  briefcase,
+  percent,
+  "arrow-right": arrowRight,
   "arrow-counter-clockwise": arrowCounterClockwise,
   "arrow-down": arrowDown,
   "arrow-up": arrowUp,
@@ -175,6 +181,7 @@ const look = styles({
   icon: { width: tokens.length.icon, height: tokens.length.icon, flexShrink: 0 },
   symbol: { width: tokens.length.symbol, height: tokens.length.symbol },
   glyph: { width: tokens.length.glyph, height: tokens.length.glyph },
+  small: { width: tokens.length.iconSmall, height: tokens.length.iconSmall },
   spinner: { width: tokens.length.icon, height: tokens.length.icon, flexShrink: 0, animationName: "spin", animation: tokens.motion.spin },
   spinnerArc: { fill: "none", stroke: "currentColor", strokeWidth: 2 },
   // Where what's loading goes, a spinner in the middle of it, grey, as Apple's activity indicator is, faded in.
@@ -242,21 +249,21 @@ const look = styles({
   badgeOutline: { backgroundColor: tokens.colour.field, color: tokens.colour.label, boxShadow: tokens.shadow.edge },
   // A tag that names a kind of thing, quiet beside the words it's after: small words in a thin outline, grey, or in an
   // accent's deeper shade with the accent's own outline.
-  tag: { backgroundColor: "transparent", borderRadius: tokens.radius.small, borderWidth: tokens.length.hairline, fontWeight: tokens.weight.regular },
+  tag: { backgroundColor: tokens.colour.transparent, borderRadius: tokens.radius.small, borderWidth: tokens.length.hairline, fontWeight: tokens.weight.regular },
   toneNeutral: { borderColor: tokens.colour.tertiaryLabel, color: tokens.colour.secondaryLabel },
   tonePurple: { borderColor: tokens.colour.purple, color: tokens.colour.purpleLabel },
   toneOrange: { borderColor: tokens.colour.orange, color: tokens.colour.warningLabel },
 })
 
-/// `<Icon name="plus" />`: one of the UI library's icons, by Phosphor's name for it, an icon's size (`large`: a symbol's,
+/// `<Icon name="plus" />`: one of the UI library's icons, by Phosphor's name for it, an icon's size (`small`: iOS's small scale, beside small text; `large`: a symbol's,
 /// which is a control of its own; `glyph`: a picture's, as a tile holds one), in the colour of the text around it. A name the UI library doesn't have throws the names it has. An app that wants another draws
 /// Phosphor's path with a `Path`.
-export function Icon(props: { name: IconName; along?: boolean; large?: boolean; glyph?: boolean }) {
+export function Icon(props: { name: IconName; along?: boolean; small?: boolean; large?: boolean; glyph?: boolean }) {
   const d = () => {
     if (!paths[props.name]) throw new Error(`No icon named "${props.name}". There are: ${Object.keys(paths).join(", ")}`)
     return paths[props.name]
   }
-  return <Svg viewBox="0 0 256 256" aria-hidden="true" style={[look.icon, props.large && look.symbol, props.glyph && look.glyph]}><Path d={d()} /></Svg>
+  return <Svg viewBox="0 0 256 256" aria-hidden="true" style={[look.icon, props.small && look.small, props.large && look.symbol, props.glyph && look.glyph]}><Path d={d()} /></Svg>
 }
 
 /// When a `Loading`'s spinner came into sight, which its `Spinner` tells it, so what it waited for doesn't take the

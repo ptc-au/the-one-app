@@ -333,7 +333,7 @@ export declare function render(code: () => Element): () => void
 export type Tip = { title: string; body: string; keys?: string[]; picture?: string }
 /** One of a screen's floating actions: an icon, its name (which the trailing one shows too) and what pressing it does. */
 export type FloatingAction = { icon: IconName; label: string; onPress: () => void; disabled?: boolean; primary?: boolean }
-export declare function Screen(props: { heading?: Element; action?: Element; floatingActions?: { leading?: FloatingAction[]; trailing?: FloatingAction }; tips?: Tip[]; back?: boolean; onBack?: () => void; largeTitle?: boolean; readable?: boolean; children?: Element }): Element
+export declare function Screen(props: { heading?: Element; action?: Element; floatingActions?: { leading?: FloatingAction[]; trailing?: FloatingAction }; toolbar?: Element; tips?: Tip[]; back?: boolean; onBack?: () => void; largeTitle?: boolean; largeTitleDisplayMode?: "automatic" | "never"; readable?: boolean; children?: Element }): Element
 /** One thing to do at the tips' foot: what it says, an icon, and what does it. */
 export type Action = { label: string; icon?: IconName; onAction: () => void }
 export declare function Tips(props: { tips: Tip[]; action?: Action }): Element
@@ -392,11 +392,11 @@ export declare function Row(props: {
 }): Element
 
 export type IconName =
-  | "sparkle" | "camera" | "camera-slash" | "prohibit" | "timer" | "image" | "scan" | "file-pdf" | "file-arrow-up" | "receipt" | "folder" | "folder-open" | "envelope-simple" | "paper-plane-tilt" | "clock-counter-clockwise" | "user" | "bank" | "credit-card" | "arrow-square-out" | "link" | "upload-simple" | "info" | "arrows-merge" | "arrows-split" | "file-zip" | "list-checks" | "hourglass" | "currency-dollar" | "files"
+  | "sparkle" | "camera" | "camera-slash" | "prohibit" | "timer" | "image" | "scan" | "file-pdf" | "file-arrow-up" | "receipt" | "folder" | "folder-open" | "envelope-simple" | "paper-plane-tilt" | "clock-counter-clockwise" | "user" | "bank" | "credit-card" | "arrow-square-out" | "link" | "upload-simple" | "info" | "arrows-merge" | "arrows-split" | "file-zip" | "list-checks" | "hourglass" | "currency-dollar" | "files" | "briefcase" | "percent" | "arrow-right"
   | "arrow-counter-clockwise" | "arrow-down" | "arrow-elbow-down-left" | "arrow-up" | "calendar-blank" | "caret-down" | "caret-down-fill" | "caret-left" | "caret-right" | "caret-up-down" | "check" | "check-circle" | "check-circle-fill" | "copy" | "corners-in"
   | "corners-out" | "device-mobile" | "devices" | "dots-three" | "dots-three-circle" | "download-simple" | "file" | "flag" | "flag-fill" | "gear-six" | "globe" | "hard-drives" | "list" | "magnifying-glass" | "minus" | "minus-circle"
   | "eye" | "eye-slash" | "laptop" | "qr-code" | "paperclip" | "pencil-simple" | "plus" | "plus-circle" | "question" | "robot" | "squares-four" | "terminal-window" | "trash" | "video-camera" | "warning-circle" | "x"
-export declare function Icon(props: { name: IconName; along?: boolean; large?: boolean; glyph?: boolean }): Element
+export declare function Icon(props: { name: IconName; along?: boolean; small?: boolean; large?: boolean; glyph?: boolean }): Element
 export declare function Spinner(props: { delay?: boolean; label?: string }): Element
 
 export type ButtonProps = {

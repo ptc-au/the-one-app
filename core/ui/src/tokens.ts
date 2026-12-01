@@ -80,9 +80,9 @@ const zinc = { 224: "oklch(0.224 0.008 285.76)", 919: "oklch(0.919 0.003 286.35)
 const red = { 510: "oklch(0.51 0.204 25.56)", 745: "oklch(0.745 0.191 23.4)" } as const
 const orange = { 460: "oklch(0.46 0.13 57.12)", 600: "oklch(0.60 0.164 57.12)", 782: "oklch(0.782 0.171 67.22)", 820: "#ffb340" } as const
 const yellow = { 865: "#ffcc00", 885: "#ffd60a" } as const
-const green = { 440: "oklch(0.44 0.13 149)", 600: "oklch(0.6 0.17 149)", 756: "#30d158" } as const
-const blue = { 510: "oklch(0.51 0.199 261.84)", 714: "oklch(0.714 0.139 249.06)" } as const
-const purple = { 470: "oklch(0.47 0.2 310)", 780: "oklch(0.78 0.14 310)", 615: "#af52de", 656: "#bf5af2" } as const
+const green = { 440: "oklch(0.44 0.13 149)", 480: "oklch(0.48 0.11 155)", 600: "oklch(0.6 0.17 149)", 756: "#30d158", 790: "#7acb97" } as const
+const blue = { 500: "oklch(0.5 0.12 245)", 510: "oklch(0.51 0.199 261.84)", 714: "oklch(0.714 0.139 249.06)", 760: "#78b9e6" } as const
+const purple = { 500: "oklch(0.5 0.16 295)", 615: "#af52de", 656: "#bf5af2", 735: "#b39be8" } as const
 const pink = { 650: "#ff2d55", 658: "#ff375f" } as const
 /** One of the palette's OKLCH colours at a part of its opacity. */
 const opacity = (colour: `oklch(${string})`, percent: number) => colour.replace(/\)$/, ` / ${percent}%)`)
@@ -276,12 +276,16 @@ const roles = {
   choiceHover: colour(opacity(black, 3), opacity(white, 5)),
   /** A page dot not shown: at 3:1 against the page, as a control's mark must be. */
   pageDot: colour(opacity(black, 50), opacity(white, 50)),
-  /** Words that warn, that say it worked, and that name a kind of thing in purple (a tag's): orange's, green's and
-   * purple's, deep enough in light to read at WCAG AA's 4.5:1 on a page's grey, a card and the open row's grey on a
-   * Mac, which the accents' aren't. */
+  /** Words that warn and that say it worked: orange's and green's, deep enough in light to read at WCAG AA's 4.5:1 on a
+   * page's grey, a card and the open row's grey on a Mac, which the accents' aren't. */
   warningLabel: colour(orange[460], orange[820]),
   successLabel: colour(green[440], green[756]),
-  purpleLabel: colour(purple[470], purple[780]),
+  /** Words and icons that name a kind of thing by its colour (a tag's, a category's): soft blue, green and purple, as
+   * iOS's are in a calendar's or a reminder list's colour, deep enough in light for WCAG AA's 4.5:1 on a page's grey and
+   * a card, and pale in dark so several side by side stay quiet. */
+  blueLabel: colour(blue[500], blue[760]),
+  greenLabel: colour(green[480], green[790]),
+  purpleLabel: colour(purple[500], purple[735]),
   ...accents,
   redTint: alpha(accents.red, 12),
   orangeTint: alpha(accents.orange, 12),
@@ -332,6 +336,8 @@ export const tokens = {
   length: named({
     control: lengths.control,
     icon: lengths.icon,
+    /** An icon at iOS's small image scale, beside small text or two in one icon's room: 12px. */
+    iconSmall: length(rem(0.75)),
     /** A symbol that is a control of its own, as iOS's `ellipsis.circle` ends a row: 22 pt under a finger. */
     symbol: length({ default: rem(1.25), touch: rem(1.375), phone: rem(22 / 17) }),
     /** How far an icon sits inside the edge of a square button of it, which a button with no edge of its own at the

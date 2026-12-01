@@ -1,6 +1,6 @@
-import { Button, Empty, History, Input, List, ListStyle, Menu, QrCode, Row, type Scenes, Screen, Section, SignIn, Split, styles, Text, View } from "ui"
+import { Button, Empty, History, Icon, Input, List, ListStyle, Menu, QrCode, Row, type Scenes, Screen, Section, SignIn, Split, styles, Text, View } from "ui"
 
-const look = styles({ code: { alignItems: "center", gap: 12, textAlign: "center" }, window: { height: 720 }, narrow: { height: 475 }, phone: { height: 844 }, pane: { width: 300, height: 475 } })
+const look = styles({ code: { alignItems: "center", gap: 12, textAlign: "center" }, window: { height: 720 }, narrow: { height: 475 }, phone: { height: 844 }, pane: { width: 300, height: 475 }, toolbar: { flexDirection: "row", alignItems: "center", gap: 8, paddingInline: 16, paddingBlock: 12 }, total: { flexGrow: 1, textAlign: "end" } })
 
 /// A network's logo, as its edge serves it: a picture of its own.
 const network = (letter: string, fill: string) =>
@@ -105,7 +105,48 @@ const receipts = () => (
   </Screen>
 )
 
+/// A list over a toolbar docked at the screen's foot, as UIToolbar is: what scrolls goes under its glass and clears it at
+/// its end. Its heading is small in the bar from the start (`largeTitleDisplayMode="never"`).
+const toolbar = () => (
+  <Screen
+    heading="Claims"
+    largeTitleDisplayMode="never"
+    toolbar={
+      <View style={look.toolbar}>
+        <Button size="icon" shape="capsule" aria-label="Scan" onPress={() => {}}>
+          <Icon name="camera" />
+        </Button>
+        <Text style={look.total}>$130.87</Text>
+        <Button shape="capsule" onPress={() => {}}>
+          Prepare
+          <Icon name="arrow-right" />
+        </Button>
+      </View>
+    }
+  >
+    <List>{notes.map((note) => <Row heading={note} text="Wed, 14 Oct" />)}</List>
+  </Screen>
+)
+
 export default {
+  // A toolbar at a phone's foot, clear of the home indicator; the last row scrolls clear of it.
+  "Screens/A toolbar on a phone": {
+    alone: true,
+    layout: "fullscreen",
+    touch: true,
+    safeArea: [47, 0, 34, 0],
+    render: () => <View style={look.phone}>{toolbar()}</View>,
+    checks: {
+      "It's in view": [{ expect: { shown: { role: "button", name: "Prepare" } } }],
+      "The last row scrolls clear of it": [{ trace: "traces/finger-pans-up.json" }, { trace: "traces/finger-pans-up.json" }, { trace: "traces/finger-pans-up.json" }, { trace: "traces/finger-pans-up.json" }, { trace: "traces/finger-pans-up.json" }, { trace: "traces/finger-pans-up.json" }, { trace: "traces/finger-pans-up.json" }, { trace: "traces/finger-pans-up.json" }, { trace: "traces/finger-pans-up.json" }, { trace: "traces/finger-pans-up.json" }, { trace: "traces/finger-pans-up.json" }, { trace: "traces/finger-pans-up.json" }, { trace: "traces/finger-pans-up.json" }, { trace: "traces/finger-pans-up.json" }, { expect: { apart: { of: { text: "Note 30" }, from: { role: "button", name: "Prepare" } } } }],
+    },
+  },
+  "Screens/A toolbar on a computer": {
+    alone: true,
+    layout: "fullscreen",
+    size: [1100, 720],
+    render: () => <View style={look.window}>{toolbar()}</View>,
+  },
   // A phone's floating actions, over what scrolls and clear of the home indicator; the last row scrolls clear of them,
   // and they're gone while a field has the keyboard.
   "Screens/Floating actions on a phone": {
