@@ -539,14 +539,21 @@ defmodule OneCore.Call do
   # none has answered within `@hedge` or one couldn't run it, the first answer being its answer. Anything else is asked
   # of each in turn. Each has its deadline (`deadline/3`), and one that missed one lately isn't asked
   # (`OneCore.Asks`). `:no_response` if none ran it.
+  #
+  # The breaker spares a call the wait for a server that missed lately only where another runs it: where none did, those
+  # it skipped are asked after all, as though they hadn't missed (`breaker: false`), rather than the call failing with
+  # none of them asked, as a busy server's Permissions did (PTC, 1 Dec).
   defp ask_each(ask, {_actor, subject} = principal, servers, forwarded, opts \\ []) do
     {method, params} = passing = passed(ask, principal, forwarded)
+    now = System.monotonic_time(:millisecond)
+    skipped = if opts[:breaker] == false, do: [], else: Enum.filter(servers, &Asks.skipped?(&1, now))
 
     if again?(method, params, subject, servers),
       do: hedged([], servers, passing, opts),
-      else: Enum.each(servers, &answered(within(&1, method, params, deadline(&1, false, :infinity), nil, opts), &1, false))
+      else: Enum.each(servers, &answered(within(&1, method, params, deadline(&1, false, :infinity, opts), nil, opts), &1, false))
 
     given_up()
+    if skipped != [], do: ask_each(ask, principal, skipped, forwarded, Keyword.put(opts, :breaker, false)), else: :no_response
   end
 
   defp hedged([], [], _ask, _opts), do: :no_response
@@ -579,7 +586,7 @@ defmodule OneCore.Call do
   # Asks `server` from a process of its own, in this call's trace, within its deadline, and gives what it answered.
   defp hedge(server, {method, params}, opts) do
     {trace, state} = {OpenTelemetry.Ctx.get_current(), State.id()}
-    deadline = deadline(server, true, :infinity)
+    deadline = deadline(server, true, :infinity, opts)
 
     Task.Supervisor.async_nolink(OneCore.Asks, fn ->
       OpenTelemetry.Ctx.attach(trace)
@@ -606,7 +613,7 @@ defmodule OneCore.Call do
     # A write may be begun by the server by then, which what says it isn't there doesn't say it hasn't: one that is
     # kept to its idempotency key is answered from there, though this server took over meanwhile.
     gone = if reads?(method, params, subject), do: gone
-    response = within(server, method, params, deadline(server, again, within), gone, opts)
+    response = within(server, method, params, deadline(server, again, within, opts), gone, opts)
     with :no_response <- answered(response, server, again), do: given_up()
   end
 
@@ -614,19 +621,24 @@ defmodule OneCore.Call do
   # its caller's `within`. A task is waited for however long it takes: nobody waits on it, so a server that's slow to
   # finish isn't one that's stuck, which a connection that goes silent says (`SILENT`, `core/client/src/transport.rs`).
   # Anything else has as long as a write asked again waits for the server running it (`OneCore.Writes`), well within
-  # what an MCP client waits.
-  defp deadline(server, again, within) do
+  # what an MCP client waits. With `breaker: false` in `opts`, the breaker's left out (`ask_each/5`).
+  defp deadline(server, again, within, opts) do
     kind = if(match?({_id, %{task: task}} when task != nil, State.current()), do: :task, else: if(again, do: :again, else: :once))
-    Deadline.deadline(kind, Asks.within(Asks.missed(server), within, System.monotonic_time(:millisecond)), Writes.awaited())
+    missed = if opts[:breaker] == false, do: nil, else: Asks.missed(server)
+    Deadline.deadline(kind, Asks.within(missed, within, System.monotonic_time(:millisecond)), Writes.awaited())
   end
 
-  # Asks `server` within `deadline` (`deadline/3`): one the circuit breaker skips is asked nothing, as one that can't
-  # be reached isn't, and what it did is noted for the breaker as it's heard (`OneCore.Asks`).
+  # Asks `server` within `deadline` (`deadline/4`): one the circuit breaker skips is asked nothing, as one that can't
+  # be reached isn't, and what it did is noted for the breaker as it's heard (`OneCore.Asks`), an answer to a call
+  # with no deadline too, which closes it.
   defp within(_server, _method, _params, :skip, _gone, _opts), do: :unreachable
-  defp within(server, method, params, :infinity, _gone, opts), do: request(server, method, params, opts)
 
   defp within(server, method, params, deadline, gone, opts) do
-    response = request_within(server, method, params, deadline, gone, opts)
+    response =
+      if deadline == :infinity,
+        do: request(server, method, params, opts),
+        else: request_within(server, method, params, deadline, gone, opts)
+
     Asks.noted(server, Deadline.heard(response), System.monotonic_time(:millisecond))
     response
   end

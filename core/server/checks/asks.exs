@@ -2,12 +2,15 @@
 #
 # `OneCore.Asks.within/3` and `next/3` are run, unchanged, for every run of up to 7 calls that each ask one target,
 # that many seconds apart, while it's down from the start, back after 30 s or 200 s, or never back: one that's down
-# misses its deadline, and one that's up answers. Of each run:
+# misses its deadline, and one that's up answers, at once or in 1.5 s, as a busy server does, which misses a deadline
+# shorter than that. Of each run:
 # - it backs off: after k misses in a row, it's asked again no sooner than 15 s × 2^(k-1), or 2 min from then on,
 #   after the last, so one that hung costs calls a wait that often at most, not each of them;
 # - it isn't forgotten: it's left unasked only within 2 min of its last miss, so one that's back is asked again;
-# - once it answers, the next call gives it its full deadline.
-# The mutant before this, a short deadline for a minute after a miss, violates the first, and must be killed.
+# - once it answers, the next call gives it its full deadline;
+# - once it's back, every call that asks it is answered, a busy one's too.
+# The mutant before this, a short deadline for a minute after a miss, violates the first, and the code before, a
+# half-open ask with 1 s (PTC, 1 Dec: a busy server was left unasked for minutes), the last; each must be killed.
 root = Path.expand("../../..", __DIR__)
 Code.compiler_options(ignore_module_conflict: true)
 Code.require_file("core/server/lib/one_core/asks.ex", root)
@@ -27,6 +30,15 @@ before = %{
   end
 }
 
+# The code before: a half-open ask has a second.
+short = %{
+  within: fn
+    nil, deadline, _now -> deadline
+    {at, wait}, deadline, now -> if now - at < wait, do: {:skip, at + wait - now}, else: min(deadline, 1_000)
+  end,
+  next: fn missed, outcome, at, _full -> OneCore.Asks.next(missed, outcome, at) end
+}
+
 now = %{
   within: &OneCore.Asks.within/3,
   next: fn missed, outcome, at, _full -> OneCore.Asks.next(missed, outcome, at) end
@@ -34,13 +46,15 @@ now = %{
 
 gaps = [500, 5_000, 20_000, 70_000]
 backs = [30_000, 200_000, nil]
+# How long the target takes to answer once it's back: at once, or as a busy server does.
+tooks = [200, 1_500]
 
 runs = fn ->
   Enum.reduce(1..7, [[]], fn _, runs -> for run <- runs, gap <- gaps, do: [gap | run] end)
 end
 
 # Each call of a run, as `{at, asked, outcome}`: `asked` is its deadline or `{:skip, in}`.
-play = fn rules, gaps, back ->
+play = fn rules, gaps, back, took ->
   {calls, _missed, _at} =
     Enum.reduce(gaps, {[], nil, 0}, fn gap, {calls, missed, at} ->
       at = at + gap
@@ -50,7 +64,7 @@ play = fn rules, gaps, back ->
           {[{at, skip, nil} | calls], missed, at}
 
         within ->
-          outcome = if back == nil or at < back, do: :missed, else: :answered
+          outcome = if back == nil or at < back or took > within, do: :missed, else: :answered
           {[{at, within, outcome} | calls], rules.next.(missed, outcome, at, within == deadline), at}
       end
     end)
@@ -58,7 +72,7 @@ play = fn rules, gaps, back ->
   Enum.reverse(calls)
 end
 
-broken = fn calls ->
+broken = fn calls, back ->
   asked = Enum.reject(calls, &match?({_, {:skip, _}, _}, &1))
 
   backs_off =
@@ -94,16 +108,23 @@ broken = fn calls ->
       if outcome == :answered and within != deadline, do: "given #{within} ms at #{at}, after it answered"
     end)
 
-  Enum.find([backs_off, forgotten, full], &is_binary/1)
+  heard =
+    Enum.find_value(asked, fn {at, within, outcome} ->
+      if back != nil and at >= back and outcome == :missed, do: "missed at #{at} ms, given #{within} ms, though it's back"
+    end)
+
+  Enum.find([backs_off, forgotten, full, heard], &is_binary/1)
 end
 
 check = fn name, rules, must_be_killed ->
   found =
     Enum.find_value(runs.(), fn gaps ->
-      Enum.find_value(backs, fn back -> if why = broken.(play.(rules, gaps, back)), do: {why, gaps, back} end)
+      Enum.find_value(for(back <- backs, took <- tooks, do: {back, took}), fn {back, took} ->
+        if why = broken.(play.(rules, gaps, back, took), back), do: {why, gaps, {back, took}}
+      end)
     end)
 
-  count = length(runs.()) * length(backs)
+  count = length(runs.()) * length(backs) * length(tooks)
 
   case {found, must_be_killed} do
     {nil, false} ->
@@ -124,3 +145,4 @@ end
 
 check.("a target that missed, as asked now", now, false)
 check.("a target that missed, as asked before", before, true)
+check.("a target that missed, with a half-open ask of 1 s", short, true)

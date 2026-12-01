@@ -4,8 +4,10 @@ defmodule OneCore.Asks do
   (`OneCore.Application`), and the one way to ask several at once: `each/3`.
 
   A target that missed its deadline isn't asked for a while (`@first`), as a circuit breaker opens, and its part fails
-  at once. Then one ask is let through with a short deadline (`@short`), as a breaker half-opens: if it misses that
-  too, it isn't asked for twice as long as before, up to `@most`; once it answers, it has its full deadline again. A
+  at once. Then one ask is let through with its full deadline, as a breaker half-opens: if it misses that too, it isn't
+  asked for twice as long as before, up to `@most`. Anything it answers closes it, a call with no deadline too. A
+  half-open ask once had a second (PTC, 1 Dec): a busy server that answers in two missed it every time, so it was
+  never asked for minutes on end while it answered other calls, and a call it alone could run failed unasked. A
   machine that's connected but too slow to answer, as the Surface was, cost every call that asked every server its
   full wait, each time (1,304 times in 6 days), and one that hung, as PTC's systems server did (30 Nov), still cost
   every call a second, and one in each minute its full eight, ~100 times a minute on each server.
@@ -17,10 +19,8 @@ defmodule OneCore.Asks do
   # one doesn't.
   @deadline 8_000
 
-  # How long a target that missed its deadline has to answer once it's asked again, in milliseconds, as a server that's
-  # up answers in well under a second; and how long it isn't asked after it missed, at first and at most, as a server
-  # restarting is back within a minute or two.
-  @short 1_000
+  # How long a target that missed its deadline isn't asked after it missed, in milliseconds, at first and at most, as a
+  # server restarting is back within a minute or two.
   @first 15_000
   @most 120_000
 
@@ -93,7 +93,10 @@ defmodule OneCore.Asks do
   def within(nil, deadline, _now), do: deadline
 
   def within({at, wait}, deadline, now),
-    do: if(now - at < wait, do: {:skip, at + wait - now}, else: min(deadline, @short))
+    do: if(now - at < wait, do: {:skip, at + wait - now}, else: deadline)
+
+  @doc "Whether `target` isn't asked at `now`, as it missed lately (`within/3`)."
+  def skipped?(target, now), do: match?({:skip, _in}, within(missed(target), 0, now))
 
   @doc "What a target that `missed` as `within/3` has it, asked at `now`, has missed after it `:missed` or `:answered`."
   def next(_missed, :answered, _now), do: nil
