@@ -462,9 +462,13 @@ function ItemScreen(props: { item: Item } & Shown) {
       setProblem({ heading: `Couldn't switch ${title} ${on ? "on" : "off"}`, text: error as Error })
     }
   }
+  // Deleting says so at once, on its row, until it's gone.
+  const [deleting, setDeleting] = createSignal(false)
   const remove = async () => {
     if (!(await confirm({ heading: `Delete ${shown(item())}?`, text: "Whatever uses it stops working. It's in Recently Deleted for 30 days.", action: "Delete", destructive: true }))) return
+    setDeleting(true)
     if (await does("soft-delete_delete", { artifact: item().artifact })) props.show({ owner: props.inputs.owner })
+    setDeleting(false)
   }
   const forget = async (version: Version) => {
     if (!(await confirm({ heading: `Forget earlier ${label(version.field)}?`, text: "It's erased now and can't be restored.", action: "Forget", destructive: true }))) return
@@ -563,7 +567,7 @@ function ItemScreen(props: { item: Item } & Shown) {
         <Show when={problem()}>{(problem) => <Problem heading={problem().heading} text={problem().text} />}</Show>
       </Section>
       <List>
-        <Row heading="Delete Item…" text="It's in Recently Deleted for 30 days." destructive onPress={remove} />
+        <Row heading={deleting() ? "Deleting…" : "Delete Item…"} text="It's in Recently Deleted for 30 days." destructive end={deleting() ? <Spinner /> : undefined} onPress={deleting() ? undefined : remove} />
       </List>
     </Screen>
   )

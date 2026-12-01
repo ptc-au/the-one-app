@@ -2,7 +2,7 @@
 // its browser drawn here, which you click and type on as you would Chrome, then save. `Summary` is its row's line in
 // the Vault's list.
 import { createEffect, createProjection, createSignal, refresh, Show } from "solid-js"
-import { Button, call, changed, confirm, Field, Input, List, LiveScreen, Problem, Row, Screen, Section, Sheet, since, Status, Steps, styles, Text, toast, tokens, View } from "ui"
+import { Button, call, changed, confirm, Field, Input, List, LiveScreen, Problem, Row, Screen, Section, Sheet, since, Spinner, Status, Steps, styles, Text, toast, tokens, View } from "ui"
 
 const look = styles({
   note: { color: tokens.colour.secondaryLabel },
@@ -30,7 +30,7 @@ interface Props {
 /** An update's state, as the server keeps it (chrome_profiles.ex's `@steps`). */
 type State = "starting" | "opening" | "ready" | "saving" | "discarding" | "failed"
 // What a profile's row says while it's being updated.
-const SAYS: Record<State, string> = { starting: "Starting", opening: "Starting", ready: "Updating", saving: "Saving", discarding: "Closing", failed: "Couldn't start" }
+const SAYS: Record<State, string> = { starting: "Opening…", opening: "Opening…", ready: "Open now, save when you're done", saving: "Saving…", discarding: "Closing…", failed: "Couldn't open" }
 /// A time of day, as "3:45 pm".
 const time = (at: number) => {
   const date = new Date(at)
@@ -51,7 +51,7 @@ export function Summary(props: Props) {
     const p = profile()
     if (!p) return ""
     if (p.updating) return SAYS[p.updating.state]
-    return p.saved ? `Saved ${since(p.saved)}` : "Not saved yet"
+    return p.saved ? `Saved ${since(p.saved)}` : "New: open it to sign in"
   }
   return <>{line()}</>
 }
@@ -177,9 +177,14 @@ function Rename(props: Props) {
 export default function ChromeProfile(props: Props) {
   const profile = useProfile(props)
   const finish = useFinish(() => props.item, props.subject)
+  // Deleting says so at once, on its row, until it's gone.
+  const [deleting, setDeleting] = createSignal(false)
   const remove = async () => {
     const yes = await confirm({ heading: `Delete ${props.item}?`, text: "It's in Recently Deleted for 30 days, then gone, with everything signed in on it.", action: "Delete", destructive: true })
-    if (yes) await call("chrome-profiles_remove", { profile: props.item }, { subject: props.subject }).then(() => props.close?.()).catch(toast)
+    if (!yes) return
+    setDeleting(true)
+    await call("chrome-profiles_remove", { profile: props.item }, { subject: props.subject }).then(() => props.close?.()).catch(toast)
+    setDeleting(false)
   }
   return (
     <Screen heading={props.item} back action={<Show when={profile()?.updating?.session ? profile() : undefined}>{(p) => <Save profile={p()} finish={finish} />}</Show>}>
@@ -193,7 +198,7 @@ export default function ChromeProfile(props: Props) {
               <Row heading="Rename…" onPress={() => props.sheeted?.("rename")} />
             </List>
             <List>
-              <Row heading="Delete Profile…" destructive onPress={remove} />
+              <Row heading={deleting() ? "Deleting…" : "Delete Profile…"} destructive end={deleting() ? <Spinner /> : undefined} onPress={deleting() ? undefined : remove} />
             </List>
           </>
         )}
