@@ -24,15 +24,45 @@ export default {
 /** A request to it, whose statements are said in its telemetry line (`said`). */
 async function handle(request: Request, ctx: ExecutionContext) {
   const url = new URL(request.url);
-  if (url.pathname in ASSOCIATIONS) return Response.json(await ASSOCIATIONS[url.pathname](), { headers: { "cache-control": "public, max-age=3600" } });
-  if (ICONS.includes(url.pathname)) return icon(url);
-  if (url.pathname === "/manifest.webmanifest") return manifest();
+  if (url.pathname in ASSOCIATIONS)
+    return cached(request, ctx, async () => Response.json(await ASSOCIATIONS[url.pathname](), { headers: { "cache-control": "public, max-age=3600" } }));
+  if (ICONS.includes(url.pathname)) return cached(request, ctx, () => icon(url));
+  if (url.pathname === "/manifest.webmanifest") return cached(request, ctx, manifest);
   if (request.method === "GET" && (url.pathname.includes("/.well-known/") || url.pathname === JWKS)) return discovery(url, ctx);
   const auth = await at(url.origin);
   if (url.pathname === "/sign-in/ask") return ask(request, auth, url);
   if (url.pathname === "/sign-in/logo") return logo(auth, url);
   if (url.pathname.startsWith("/sign-in/auth/") || url.pathname.startsWith("/.well-known/")) return auth.handler(request);
   return env.ASSETS.fetch(request);
+}
+
+/** How long Cloudflare's cache keeps what `cached` gives, in seconds: how long a changed icon or name may still be shown after the colo's last look. */
+const COLO = 60;
+
+/**
+ * What `make` answers to a GET, from Cloudflare's cache where this data center has it, and kept there for `COLO`
+ * seconds, so that a page, a manifest or a link check asks the network's settings in D1 once a minute here, not once a
+ * request: every browser tab and every phone's link check asked, and the database was overloaded once under a flood of
+ * them (PTC, 30 Nov 04:17). What the browser keeps is the answer's own `cache-control`.
+ */
+async function cached(request: Request, ctx: ExecutionContext, make: () => Promise<Response>) {
+  if (request.method !== "GET") return make();
+  const key = new Request(request.url);
+  const kept = await caches.default.match(key);
+  if (kept) {
+    const answer = new Response(kept.body, kept);
+    answer.headers.set("cache-control", answer.headers.get("x-browser-cache") ?? "no-cache");
+    answer.headers.delete("x-browser-cache");
+    return answer;
+  }
+  const made = await make();
+  if (made.ok) {
+    const stored = new Response(made.clone().body, made);
+    stored.headers.set("x-browser-cache", made.headers.get("cache-control") ?? "no-cache");
+    stored.headers.set("cache-control", `public, max-age=${COLO}`);
+    ctx.waitUntil(caches.default.put(key, stored));
+  }
+  return made;
 }
 
 /**
