@@ -3,7 +3,8 @@
 //
 // A server that took a database's lease has a write of the log's next entry signed, which lands whenever the bucket
 // still takes its signature: the bucket checks that by its own clock, which no doc bounds against the presigner's, so
-// it may land at any later step, a minute after or more. Meanwhile the server holding the lease looks at that entry
+// it may land at any later step, a minute after or more. A write the presigner sends itself (`write`) tells `Changes`
+// first as a signed one does, and lands no later than a signed one could, so it's the same step here. Meanwhile the server holding the lease looks at that entry
 // twice, as it does every two seconds, through the presigner, which answers from what `Changes` knows where it's
 // surely absent. It runs the real `Changes`. After each order, no look was answered absent while the entry was there.
 import { ask, clock, step, type Scenario } from "../../../tooling/explore/explore.ts";

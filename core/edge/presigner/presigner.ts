@@ -1,7 +1,8 @@
 // The presigner: the only holder of the bucket's credentials. A server asks it to sign one request to the bucket, and
 // it does if that server is on the list of whoever the blob belongs to. A read or a list it sends to the bucket
 // itself, and answers with what the bucket answered: one trip for the server rather than two, to the presigner and
-// then to the bucket, and no signed request to keep for later. It never signs a write without a condition
+// then to the bucket, and no signed request to keep for later. A write or a replace it sends itself too, from
+// protocol 7 (`write`), with the same conditions. It never signs a write without a condition
 // (only if absent, or only if unchanged), so nothing in a network overwrites a blob blind: the condition is a
 // signed header, which the bucket refuses to go without. It also says who the network's own servers and clients
 // are, for the rest of the edge (`servers`, `admits`), an app's part (`Network`) and a client, and keeps the blobs an
@@ -107,7 +108,9 @@ function same(one: unknown, other: unknown) {
 export default {
   async fetch(request, env) {
     const { pathname, searchParams } = new URL(request.url);
-    const body = await request.text();
+    // A write's body is the blob, which isn't text: what's signed is its ask, which comes in a header, `one-ask`.
+    const writing = pathname === "/presigner/write" && request.method === "PUT";
+    const body = writing ? (request.headers.get("one-ask") ?? "") : await request.text();
     const by = await verifiedKey(request, body);
     if (!by) return unsigned(request);
     const token = request.headers.get("one-token");
@@ -116,6 +119,7 @@ export default {
     const tokens = (request.headers.get("one-tokens") ?? "").split(" ").filter(Boolean);
     if (pathname === "/presigner/sign" && request.method === "POST") return sign(env, by, token, tokens, body);
     if (pathname === "/presigner/read" && request.method === "POST") return read(env, by, token, tokens, body);
+    if (writing) return write(env, by, token, tokens, body, request);
     if (pathname === "/presigner/servers" && request.method === "GET") {
       const lists = reader(env);
       if (!(await admits(lists, by, token))) return refuse(403, "This network doesn't know you");
@@ -123,7 +127,7 @@ export default {
       const acting = await Promise.all([servers(lists, searchParams.get("of")), servers(lists, NETWORK)]);
       return Response.json({ servers: [...new Set(acting.flat())] });
     }
-    return refuse(404, "The presigner signs at /presigner/sign, reads at /presigner/read and lists servers at /presigner/servers");
+    return refuse(404, "The presigner signs at /presigner/sign, reads at /presigner/read, writes at /presigner/write and lists servers at /presigner/servers");
   },
 } satisfies ExportedHandler<Env>;
 
@@ -314,6 +318,36 @@ async function sign(env: Env, by: string, token: string | null, tokens: string[]
   url.searchParams.set("X-Amz-Expires", String(SIGNED_FOR));
   const signed = await bucket(env).sign(url, { method, headers, aws: { signQuery: true } });
   return Response.json({ method, url: signed.url, headers });
+}
+
+/**
+ * Sends a write or a replace to the bucket for the server `by`, which shows `token`, if it may send it: the blob is the
+ * request's body, and its ask, `{write: key, id}` or `{replace: key, tag, id}`, is in `ask` (base64url of JSON, the
+ * header `one-ask`). Answers with what the bucket answered, so the server's write is one trip rather than two, with
+ * the conditions it's signed with (`request`) and the same checks (`allowed`), and `Changes` told first as `sign` does.
+ * The blob passes through as a stream, which the bucket takes unsigned, as it does a presigned write.
+ */
+async function write(env: Env, by: string, token: string | null, tokens: string[], ask: string, sent: Request) {
+  let asked: Ask | null = null;
+  try {
+    const bytes = Uint8Array.from(atob(ask.replace(/-/g, "+").replace(/_/g, "/")), (char) => char.charCodeAt(0));
+    asked = parse(new TextDecoder().decode(bytes));
+  } catch {}
+  const length = sent.headers.get("content-length");
+  if (!asked || (asked.operation !== "write" && asked.operation !== "replace") || !sent.body || length === null) {
+    return refuse(400, "An ask to write is JSON, in base64url in `one-ask`, that names one blob's key to write or replace, and the blob is the body, with its length");
+  }
+  const refused = await allowed(env, by, token, tokens, asked);
+  if (refused) return refuse(403, refused);
+  // Said before it's sent, so no list read from now on is believed until what's sent has had its time to land.
+  if (LIST.test(asked.key)) await changes(env).hold(asked.operation === "write" ? "absent" : "any");
+  if (LOG.test(asked.key)) await changes(env).writing(asked.key);
+  const { method, url, headers } = request(env, asked);
+  headers["content-length"] = length;
+  headers["x-amz-content-sha256"] = "UNSIGNED-PAYLOAD";
+  const got = await bucket(env).fetch(url, { method, headers, body: sent.body });
+  // As a read says it: what the presigner says itself is JSON, so what the bucket answers isn't, whatever its type.
+  return new Response(got.body, { status: got.status, headers: { "content-type": "application/octet-stream" } });
 }
 
 /**
