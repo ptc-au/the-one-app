@@ -83,6 +83,21 @@ defmodule OneCore.Edge do
   end
 
   @doc """
+  What the edge's answer says went wrong: the `detail` of its RFC 9457 Problem Details (`application/problem+json`, which
+  Req leaves as text unless the request decoded it already), or none where it says nothing of the kind.
+  """
+  def detail(%{body: %{"detail" => detail}}) when is_binary(detail), do: detail
+
+  def detail(%{body: body}) when is_binary(body) do
+    case JSON.decode(body) do
+      {:ok, %{"detail" => detail}} when is_binary(detail) -> detail
+      _ -> nil
+    end
+  end
+
+  def detail(_response), do: nil
+
+  @doc """
   Sends `request` to `path` at the network's edge, signed by this server (`signed/2`), as `send!/1` does. One the
   edge refuses for this server's clock (`RequestTimeTooSkewed`, as S3 says) is signed again by the edge's clock, its
   `Date`, and sent once more, as AWS's SDKs do: the server keeps how far its clock is from the edge's for every ask

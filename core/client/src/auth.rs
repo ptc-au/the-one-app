@@ -53,7 +53,7 @@ impl Network {
         let (status, response) =
             ask(self, key, "/presigner/servers", "", || Ok(web()?.get(&url).timeout(CONNECT).query(&[("of", of)]))).await?;
         if !status.is_success() {
-            bail!("{}", response["error"].as_str().unwrap_or("the presigner refused"))
+            bail!("{}", response["detail"].as_str().unwrap_or("the presigner refused"))
         }
         let relay: RelayUrl = self.address.parse().with_context(|| format!("{} isn't an address", self.address))?;
         let keys = response["servers"].as_array().context("the presigner listed no servers")?;
@@ -74,7 +74,7 @@ impl Network {
         let (status, response) =
             ask(self, key, "/relay/seen", "", || Ok(web()?.get(&url).timeout(CONNECT).query(&[("keys", keys.as_str())]))).await?;
         if !status.is_success() {
-            bail!("{}", response["error"].as_str().unwrap_or("the relay refused"))
+            bail!("{}", response["detail"].as_str().unwrap_or("the relay refused"))
         }
         Ok(servers.iter().filter(|server| response["presence"][server.to_string()]["server_ready"] == true).copied().collect())
     }

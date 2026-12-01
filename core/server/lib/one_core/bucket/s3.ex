@@ -180,6 +180,8 @@ defmodule OneCore.Bucket.S3 do
       )
 
     case Req.Response.get_header(response, "content-type") do
+      ["application/problem+json" <> _] -> raise refused_by(address, response.status, Edge.detail(response))
+      # What an edge before Problem Details answers.
       ["application/json" <> _] -> raise refused_by(address, response.status, JSON.decode!(response.body)["error"])
       _ -> response
     end
@@ -236,6 +238,8 @@ defmodule OneCore.Bucket.S3 do
         )
 
       case Req.Response.get_header(response, "content-type") do
+        ["application/problem+json" <> _] -> raise refused_by(address, response.status, Edge.detail(response))
+        # What an edge before Problem Details answers.
         ["application/json" <> _] -> raise refused_by(address, response.status, JSON.decode!(response.body)["error"])
         _ -> response
       end
@@ -275,6 +279,7 @@ defmodule OneCore.Bucket.S3 do
     case sent(request, "/presigner/sign") do
       %{status: 200, body: %{"method" => _method} = signed} -> signed
       %{status: status, body: %{"error" => why}} -> raise refused_by(address, status, why)
+      %{status: status} = refused when status in 400..499 -> raise refused_by(address, status, Edge.detail(refused) || "it said nothing")
       refused -> raise refusal(refused)
     end
   end

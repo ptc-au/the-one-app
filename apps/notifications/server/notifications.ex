@@ -667,8 +667,7 @@ defmodule Notifications do
 
     case Req.post(address <> path, body: body, headers: Edge.signed(path, body), retry: false) do
       {:ok, %{status: 200, body: response}} -> {:ok, response}
-      {:ok, %{status: status, body: %{"error" => why}}} -> {:error, "the network's edge answered #{status}: #{why}"}
-      {:ok, %{status: status}} -> {:error, "the network's edge answered #{status}"}
+      {:ok, %{status: status} = refused} -> {:error, "the network's edge answered #{status}#{if why = Edge.detail(refused), do: ": " <> why}"}
       {:error, error} -> {:error, Exception.message(error)}
     end
   end
