@@ -218,6 +218,15 @@ pub(super) fn respond(
                 let _ = to.send(json!({"id": "browser", "command": "open_url", "args": {"url": url}}));
                 Some(Ok(json!({})))
             }
+            // A file a tool answered with, which the device opens in the app it has for its kind (`open_file`), and says
+            // whether it could.
+            url if url.starts_with("data:") || url.starts_with("/.file/") => {
+                state.next += 1;
+                let at = format!("m{}.{}", state.page, state.next);
+                asked.lock().expect("nothing panics holding it").insert(at.clone(), Asked::Message(id));
+                let _ = to.send(json!({"id": at, "command": "open_file", "args": {"address": url}}));
+                return None;
+            }
             url => Some(Err(json!({"code": -32602, "message": format!("{url} isn't a link this window opens")}))),
         },
         "one/client" => {

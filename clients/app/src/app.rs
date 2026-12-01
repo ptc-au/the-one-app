@@ -20,6 +20,8 @@ pub(crate) trait Shell: Send + Sync + 'static {
     fn reload(&self);
     /// Opens `url` in the device's own browser.
     fn open_url(&self, url: &str) -> Result<(), String>;
+    /// Opens the file at `path` in the app the device has for its kind of file.
+    fn open_file(&self, path: &std::path::Path) -> Result<(), String>;
     /// Starts the app again, on the build it was just updated to.
     fn restart(&self);
     /// The `one:` link the window opens once its page asks where it is (`start`): what the app was started with.

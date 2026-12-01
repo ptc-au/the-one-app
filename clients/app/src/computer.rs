@@ -290,6 +290,10 @@ impl crate::Shell for Computer {
         open::that_detached(url).map_err(|error| error.to_string())
     }
 
+    fn open_file(&self, path: &std::path::Path) -> Result<(), String> {
+        open::that_detached(path).map_err(|error| error.to_string())
+    }
+
     fn restart(&self) {
         tell(Told::Restart)
     }

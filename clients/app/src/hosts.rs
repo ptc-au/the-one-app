@@ -351,6 +351,25 @@ pub(crate) async fn file(address: &str) -> Result<Value, String> {
     Ok(json!({"kind": kind, "body": BASE64.encode(&file)}))
 }
 
+/// A file a tool answered with, a `data:` address or where this client keeps it (`/.file/<name>/<type>`), written to a
+/// file of its own in the temporary folder and opened by the app the device has for its kind of file.
+async fn open_file(address: &str) -> Result<(), String> {
+    let (kind, bytes) = match address.strip_prefix("data:") {
+        Some(data) => {
+            let (kind, body) = data.split_once(',').ok_or("that isn't a file")?;
+            (kind.trim_end_matches(";base64").to_owned(), BASE64.decode(body.as_bytes()).map_err(|error| error.to_string())?)
+        }
+        None => {
+            let at = url::Url::parse("oneapp://files.localhost/").and_then(|base| base.join(address)).map_err(|error| error.to_string())?;
+            crate::views()?.file(at.as_str()).await.map_err(|error| format!("{error:#}"))?
+        }
+    };
+    let extension = mime_guess::get_mime_extensions_str(&kind).and_then(|extensions| extensions.first()).ok_or_else(|| format!("This device has no app for {kind}."))?;
+    let (mut file, path) = tempfile::Builder::new().prefix("one-").suffix(&format!(".{extension}")).tempfile().map_err(|error| error.to_string())?.keep().map_err(|error| error.to_string())?;
+    std::io::Write::write_all(&mut file, &bytes).map_err(|error| error.to_string())?;
+    crate::app().shell.open_file(&path)
+}
+
 /// The file at `address`, an app's for an app's window (`file`), as what it is never changes: the version it's of
 /// (`Views::resource`), or for the client's own pages, the client's, which is the same while it runs.
 pub(crate) async fn resource(address: &str) -> Result<String, String> {
@@ -480,6 +499,8 @@ async fn answered(label: &str, command: &str, args: Value) -> Result<Value, Stri
             let url = text("url").filter(|url| url.starts_with("https://") || url.starts_with("http://")).ok_or("that isn't a web address")?;
             app().shell.open_url(&url).map(done)
         }
+        // A file an app opened (`open` in core/ui).
+        "open_file" => open_file(&text("address").unwrap_or_default()).await.map(done),
         "retry" => retry().await.map(done),
         "apps" => apps(text("subject")).await,
         "refresh" => refresh(text("view").unwrap_or_default()).await.map(done),

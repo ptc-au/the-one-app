@@ -152,6 +152,10 @@ impl Shell for Phone {
         self.0.opener().open_url(url, None::<&str>).map_err(|error| error.to_string())
     }
 
+    fn open_file(&self, _path: &std::path::Path) -> Result<(), String> {
+        Err("This phone can't open a file from an app yet.".into())
+    }
+
     fn restart(&self) {
         self.0.restart()
     }
