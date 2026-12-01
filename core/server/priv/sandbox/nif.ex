@@ -85,7 +85,7 @@ defmodule OneCore.Nif do
   def load(source, library, user, folder) do
     with {:ok, build} <- named(library),
          {:ok, name, quoted} <- module(source) do
-      :global.trans({__MODULE__, self()}, fn -> load(build, name, quoted, library, user, folder) end, [node()])
+      locked(name, fn -> load(build, name, quoted, library, user, folder) end)
     end
   end
 
@@ -95,12 +95,14 @@ defmodule OneCore.Nif do
     with :ok <- own(name, user),
          :ok <- compiled(build, quoted, library, file),
          :ok <- forwards(name, quoted, build) do
-      users = :persistent_term.get({__MODULE__, :users}, %{})
+      locked(:users, fn ->
+        users = :persistent_term.get({__MODULE__, :users}, %{})
 
-      users =
-        Map.update(users, build, {name, MapSet.new([user])}, fn {name, users} -> {name, MapSet.put(users, user)} end)
+        users =
+          Map.update(users, build, {name, MapSet.new([user])}, fn {name, users} -> {name, MapSet.put(users, user)} end)
 
-      :persistent_term.put({__MODULE__, :users}, users)
+        :persistent_term.put({__MODULE__, :users}, users)
+      end)
 
       :persistent_term.put({__MODULE__, name}, [
         build | List.delete(:persistent_term.get({__MODULE__, name}, []), build)
@@ -117,27 +119,37 @@ defmodule OneCore.Nif do
     end
 
     if held?.() do
-      :global.trans({__MODULE__, self()}, fn -> unload(user) end, [node()])
+      gone =
+        locked(:users, fn ->
+          {gone, kept} =
+            :persistent_term.get({__MODULE__, :users}, %{})
+            |> Map.new(fn {build, {name, users}} -> {build, {name, MapSet.delete(users, user)}} end)
+            |> Map.split_with(fn {_build, {_name, users}} -> Enum.empty?(users) end)
+
+          :persistent_term.put({__MODULE__, :users}, kept)
+          gone
+        end)
+
+      for {build, {name, _users}} <- gone, do: locked(name, fn -> unload(build, name) end)
     end
 
     :ok
   end
 
-  defp unload(user) do
-    {gone, kept} =
-      :persistent_term.get({__MODULE__, :users}, %{})
-      |> Map.new(fn {build, {name, users}} -> {build, {name, MapSet.delete(users, user)}} end)
-      |> Map.split_with(fn {_build, {_name, users}} -> Enum.empty?(users) end)
-
-    :persistent_term.put({__MODULE__, :users}, kept)
-
-    for {build, {name, _users}} <- gone do
+  # A build another user loaded since `release/1` found nothing holding it stays.
+  defp unload(build, name) do
+    unless is_map_key(:persistent_term.get({__MODULE__, :users}, %{}), build) do
       :persistent_term.put({__MODULE__, name}, List.delete(:persistent_term.get({__MODULE__, name}, []), build))
       :persistent_term.erase({__MODULE__, :file, build})
       :code.delete(build)
       :code.purge(build)
     end
   end
+
+  # Each NIF is loaded and unloaded by one at a time, by its name, so the NIFs of an app's version, or of every app a
+  # server starts, load side by side: `:global` locks by polling, so waiting on one lock for the others took longer
+  # than loading them. What they all keep, who holds which build, is changed one at a time, which takes no time.
+  defp locked(key, fun), do: :global.trans({{__MODULE__, key}, self()}, fun, [node()])
 
   @doc false
   # Where `load/4` wrote a build's library, which its module loads as it's loaded: the VM takes it only from there.
