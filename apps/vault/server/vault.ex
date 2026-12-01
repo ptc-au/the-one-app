@@ -1299,12 +1299,15 @@ defmodule Vault do
     app = if name = inputs["app"], do: Access.who!(call, name)
     # An item of a type its app registers is its person's own, in their Vault, as the type's others are (`vault.types`).
     # Any other an app's is in the Vault of whoever it's installed for, as it finds them: the network's, for one that
-    # serves everyone.
-    call =
-      with true <- app not in [nil, "agents"], nil <- Items.type_of(call, app, title), {at, _name} <- OneCore.Apps.installed(call.subject, app),
-           do: %{call | subject: at},
-           else: (_ -> call)
-    db = Store.own(call)
+    # serves everyone, opened on a server that opens it (`Store.opened/2`).
+    {call, db} =
+      with true <- app not in [nil, "agents"], nil <- Items.type_of(call, app, title), {at, _name} when at != call.subject <- OneCore.Apps.installed(call.subject, app) do
+        whose = %{call | subject: at}
+        {whose, Store.opened(call, whose)}
+      else
+        _ -> {call, Store.own(call)}
+      end
+
     by = with %{agent: agent} <- SignIns.began(call), do: agent, else: (_ -> nil)
     id = Requests.create(call, db, title, fields, Map.get(inputs, "hosts", []), app, by, inputs["why"])
     Call.changed(call)

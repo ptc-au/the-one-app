@@ -127,18 +127,16 @@ defmodule Servers do
   end
 end
 
-# What's encrypted opens only on a server that holds its keys: any other has one that does run the call, as
-# `Encryption.encrypted/2` does.
+# What's encrypted opens only on a server that holds its keys, which here are those that act for whose it is. Any other
+# is refused the keys by the presigner, as `Encryption.encrypted/2`'s first read of them is (its `Keys`): on 1 Dec PTC's
+# `workspace` was, opening the network's Vault for Andre's request ("You aren't on its list of servers").
 defmodule Encryption do
   def encrypted(call, artifact) do
     servers = Servers.opens(OneCore.User.owner(artifact.prefix))
 
-    if servers == nil or call.server in servers do
-      artifact
-    else
-      :no_response = OneCore.Call.forward(call, servers)
-      raise "#{artifact.prefix} is encrypted, and no server that may open it is up."
-    end
+    if servers == nil or call.server in servers,
+      do: artifact,
+      else: raise("The presigner refused: you aren't on its list of servers, to read #{artifact.prefix}'s keys")
   end
 
   def should(name), do: Servers.opens(OneCore.User.owner(name)) || []

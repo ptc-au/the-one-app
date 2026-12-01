@@ -70,6 +70,23 @@ defmodule Vault.Store do
   @doc "Their Vault, opened: on a server they chose, which this call ends up on."
   def own(call), do: encryption(call).encrypted(call, items_artifact(call))
 
+  @doc """
+  The Vault of whoever `as` is for, another's than `call`'s (the network's, or a group's), opened here where this server
+  opens it, or else `call` is run by one of the servers that do and act for whoever it's for, and ends with its answer.
+  A server that doesn't is refused their data by the presigner. Only a server acting for someone is believed about what
+  they ask, and that their Vault's app asked it (`OneCore.Mcp.Principal`), so the call is passed on as theirs.
+  """
+  def opened(call, as) do
+    servers = encryption(call).should(Artifact.name(items_artifact(as)))
+
+    if call.subject == as.subject or call.server in servers do
+      own(as)
+    else
+      :no_response = Call.forward(call, Enum.filter(servers, &(&1 in OneCore.Apps.covering(call.subject))))
+      raise "#{as.subject}'s Vault can't be opened just now: none of the servers that open it answered."
+    end
+  end
+
   @doc "The same artifact by its name, for an app that uses the Vault, which finds it added as `vault`."
   def theirs(call), do: "#{mine!(call).subject}/made/vault/items"
 

@@ -39,4 +39,33 @@ always = fn run ->
   end
 end
 
-Explore.main([%{name: "a renewal with the network's client", world: world, requests: %{a: renew}, crashes: 0, loses: 0, always: always}])
+# A request for a key of an app installed for the network, made on Alice's `a` (as `vault_request` does for her
+# agent): it waits in the network's Vault, which `a` can't open. On 1 Dec PTC's `workspace` opened it itself and the
+# presigner refused it the network's data.
+request = fn _world ->
+  OneCore.Call.run(:a, fn server, forwarded ->
+    call = World.call(server: server, forwarded: forwarded)
+    network = %{call | subject: "network"}
+
+    try do
+      db = Vault.Store.opened(call, network)
+      {:ok, Vault.Requests.create(network, db, "google", %{"api_key" => %{}}, [], "apps/ai-gateway", nil, nil), server}
+    rescue
+      error -> {:told, Exception.message(error)}
+    end
+  end)
+end
+
+asked = fn run ->
+  waiting = World.rows("select count(*) as n from requests") |> hd() |> Map.fetch!("n")
+
+  case run.results.a do
+    {:ok, {:ok, _id, :n}} when waiting == 1 -> nil
+    result -> "the request gave #{inspect(result)}, with #{waiting} waiting"
+  end
+end
+
+Explore.main([
+  %{name: "a renewal with the network's client", world: world, requests: %{a: renew}, crashes: 0, loses: 0, always: always},
+  %{name: "a request in the network's Vault, asked on Alice's server", world: world, requests: %{a: request}, crashes: 0, loses: 0, always: asked}
+])

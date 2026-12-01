@@ -331,20 +331,10 @@ defmodule Vault.SignIns do
   defp network_client!(call, db, name),
     do: Items.find(call, db, name) || raise("There's no item named #{name} in your Vault or the network's.")
 
-  # The network's Vault, opened here, where this server acts for the network, or else on one of the network's that acts
-  # for whoever this call is for, which runs it instead: only a server acting for someone is believed about what they
-  # ask, and that their Vault's app asked it (`OneCore.Mcp.Principal`), so the call is passed on as theirs, never as the
-  # network's.
+  # The network's Vault, which keeps the OAuth clients, on a server that opens it (`Store.opened/2`).
   defp network_vault(call) do
     network = %{call | subject: "network", actor: nil}
-    servers = Store.encryption(call).should(Artifact.name(Store.items_artifact(network)))
-
-    if call.subject == "network" or call.server in servers do
-      {network, Store.own(network)}
-    else
-      :no_response = Call.forward(call, Enum.filter(servers, &(&1 in OneCore.Apps.covering(call.subject))))
-      raise "The network's Vault, which keeps its OAuth clients, can't be opened just now: none of its servers that open it answered."
-    end
+    {network, Store.opened(call, network)}
   end
 
   # A service as an app gave it, to ask of the network.
