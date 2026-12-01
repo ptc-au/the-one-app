@@ -64,6 +64,20 @@ impl Network {
             })
             .collect()
     }
+
+    /// Which of `servers`, by their keys, the relay at the address says are ready (`server_ready`: on, joined and keeping
+    /// up with its heartbeats), as `/relay/seen` says of them: a server that's stuck still answers a handshake, which
+    /// only the relay's heartbeat tells apart from one that's keeping up.
+    pub(crate) async fn ready(&self, key: &SecretKey, servers: &[EndpointId]) -> Result<Vec<EndpointId>> {
+        let url = format!("{}/relay/seen", self.address.trim_end_matches('/'));
+        let keys = servers.iter().map(ToString::to_string).collect::<Vec<_>>().join(",");
+        let (status, response) =
+            ask(self, key, "/relay/seen", "", || Ok(web()?.get(&url).timeout(CONNECT).query(&[("keys", keys.as_str())]))).await?;
+        if !status.is_success() {
+            bail!("{}", response["error"].as_str().unwrap_or("the relay refused"))
+        }
+        Ok(servers.iter().filter(|server| response["presence"][server.to_string()]["server_ready"] == true).copied().collect())
+    }
 }
 
 /// What a client keeps of its network, in the file `network` of its home: the network's address, which whatever

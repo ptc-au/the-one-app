@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use futures_util::future::join_all;
 use futures_util::stream::FuturesUnordered;
 use iroh::endpoint::{QuicTransportConfig, ReadError, RecvStream, RelayMode, VarInt, presets};
@@ -557,12 +557,8 @@ impl Client {
             if tried.as_ref() == Some(&servers) {
                 continue;
             }
-            let mut connecting =
-                FuturesUnordered::from_iter(servers.iter().cloned().map(|server| self.connect(server)));
-            while let Some(connected) = connecting.next().await {
-                if let Some(open) = connected {
-                    return Ok(reach.open.insert(Arc::new(open)).clone());
-                }
+            if let Some(open) = self.first(servers.clone()).await {
+                return Ok(reach.open.insert(Arc::new(open)).clone());
             }
             tried = Some(servers);
         }
@@ -579,16 +575,55 @@ impl Client {
         let stuck = asked.connection().remote_id();
         for now in [false, true] {
             let Ok(Some(servers)) = self.servers(now).await else { continue };
-            let mut connecting = FuturesUnordered::from_iter(
-                servers.into_iter().filter(|server| server.id != stuck).map(|server| self.connect(server)),
-            );
-            while let Some(connected) = connecting.next().await {
-                if let Some(open) = connected {
-                    return Some(Arc::new(open));
-                }
+            if let Some(open) = self.first(servers.into_iter().filter(|server| server.id != stuck).collect()).await {
+                return Some(Arc::new(open));
             }
         }
         None
+    }
+
+    /// Connects to whichever of `servers` the relay says is ready (`Network::ready`) and finishes the handshake first.
+    /// A server that's stuck, or isn't on, still finishes it, and was connected to first, then every request waited
+    /// for the hedge (`rpc::HEDGE`) before it went to one that's ready. So one that isn't ready is kept aside, only
+    /// for where no ready one connects, and nothing is waited for if the relay says none is ready or can't be asked.
+    async fn first(&self, servers: Vec<EndpointAddr>) -> Option<Reached> {
+        let ready = self.ready(servers.iter().map(|server| server.id).collect()).shared();
+        let mut connecting = FuturesUnordered::from_iter(servers.into_iter().map(|server| self.connect(server)));
+        let mut aside: Option<Reached> = None;
+        while let Some(connected) = connecting.next().await {
+            let Some(open) = connected else { continue };
+            let id = open.connection().remote_id();
+            match ready.clone().await {
+                Some(ready) if !ready.is_empty() && !ready.contains(&id) => {
+                    // Not needed unless nothing ready connects, and only one is kept for that.
+                    if aside.is_some() {
+                        open.connection().close(VarInt::from_u32(0), b"a ready server is connected to");
+                    } else {
+                        aside = Some(open);
+                    }
+                }
+                _ => {
+                    if let Some(aside) = aside {
+                        aside.connection().close(VarInt::from_u32(0), b"a ready server is connected to");
+                    }
+                    return Some(open);
+                }
+            }
+        }
+        aside
+    }
+
+    /// Which of `servers` the network's relay says are ready: `None` where it can't be asked, as in a network being
+    /// built, which has none, or where it didn't answer, which it says to Telemetry.
+    async fn ready(&self, servers: Vec<EndpointId>) -> Option<Vec<EndpointId>> {
+        let network = self.link().network?;
+        match network.ready(&self.key, &servers).await {
+            Ok(ready) => Some(ready),
+            Err(error) => {
+                self.report(json!({"name": "one.client.ready", "error": format!("{error:#}")}));
+                None
+            }
+        }
     }
 
     /// Has what's asked from now on asked over `answered`, which answered before `was` did, unless something else
