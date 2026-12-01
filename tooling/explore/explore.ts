@@ -13,6 +13,10 @@
 //   bun tooling/explore/explore.ts apps/sign-in/edge/checks/qr.ts [more checks…]
 //
 // It shares each scenario's interleavings among as many worker threads as the machine has cores, or `EXPLORE_THREADS`.
+// `EXPLORE_SIMULATE=<runs>` runs a quick pass instead, as TLC's `-simulate num=<runs>` does: that many interleavings of
+// each scenario, each choice made at random, on one thread. It prints its seed; `EXPLORE_SEED=<seed>` runs the same
+// interleavings again. A pass says only that no run violated an invariant: every interleaving is what runs before a
+// release.
 //
 // Each checks file exports `scenarios`. It exits 1 if any invariant was violated, printing its counterexample, or if
 // a pure module of the area the checks are in (`impure`) does I/O.
@@ -47,6 +51,8 @@ const touch = (a?: Touches, b?: Touches) =>
 type Waiting = { who: string; label: string; touches?: Touches; move: (move: Move) => void; cut: () => void; answer?: () => unknown; reads?: boolean; network?: true };
 let waiting: Waiting[] = [];
 let exploring = false;
+/** In a simulation, what picks each choice at random (`simulate`). */
+let random: (() => number) | undefined;
 /**
  * The requests cut short in this run, by where. One stays cut whatever its code does with the error, as a Worker that
  * stopped runs nothing more: a library that answers an error as a 500, as Better Auth's handler does, takes no step after.
@@ -230,7 +236,7 @@ async function run<W>(scenario: Scenario<W>, prefix: { pick: number; took?: stri
         .map((w) => [move, w] as const),
     );
     const sleeping = moves.flatMap(([move, w], at) => (move === "go" && sleep.some(({ step }) => step === order(w)) ? [at] : []));
-    const { pick, took } = prefix[choices.length] ?? { pick: moves.findIndex((_, at) => !sleeping.includes(at)) };
+    const { pick, took } = prefix[choices.length] ?? { pick: random ? Math.floor(random() * moves.length) : moves.findIndex((_, at) => !sleeping.includes(at)) };
     if (pick < 0) {
       asleep = true;
       continue;
@@ -279,6 +285,27 @@ async function run<W>(scenario: Scenario<W>, prefix: { pick: number; took?: stri
   exploring = false;
   if (scenario.after && !asleep) await scenario.after(world, results);
   return { trace, cut, results, world, choices, asleep };
+}
+
+/**
+ * `runs` interleavings of `scenario`'s steps, each choice made at random from `seed` (`seeded`), as TLC's simulation
+ * does: each invariant violated, once, with the first counterexample found, and the run that first violated one.
+ */
+export async function simulate<W>(scenario: Scenario<W>, runs: number, seed: number) {
+  random = seeded(seed);
+  const violated = new Map<string, Run>();
+  let first: number | undefined;
+  try {
+    for (let at = 1; at <= runs; at++) {
+      const r = await run(scenario, []);
+      const invariant = scenario.always(r);
+      if (invariant) first ??= at;
+      if (invariant && !violated.has(invariant)) violated.set(invariant, r);
+    }
+  } finally {
+    random = undefined;
+  }
+  return { first, violated };
 }
 
 /** Every interleaving of `scenario`'s steps: how many there were, and each invariant violated, once, with its counterexample. */
@@ -377,6 +404,17 @@ async function shared(file: string, index: number, threads: number) {
   return { interleavings, violated };
 }
 
+/** A random number in [0, 1) for each call, the same for the same seed (mulberry32). */
+export function seeded(seed: number) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+  };
+}
+
 /** Whether `file` is a pure module: one that starts with a `// @pure` line. */
 const pure = (file: string) => existsSync(file) && /^(\/\/.*\n)*\/\/ @pure\n/.test(readFileSync(file, "utf8"));
 
@@ -436,10 +474,23 @@ if (!isMainThread) {
   }
   // Each scenario's interleavings are shared among as many workers as the machine has cores, or `EXPLORE_THREADS`.
   const threads = Number(process.env.EXPLORE_THREADS) || availableParallelism();
+  const runs = Number(process.env.EXPLORE_SIMULATE);
+  const seed = Number(process.env.EXPLORE_SEED ?? Math.floor(Math.random() * 2 ** 32));
+  if (runs) console.log(`simulating ${runs} runs of each, seed ${seed} (EXPLORE_SEED=${seed} runs them again)`);
   for (const file of process.argv.slice(2).map((file) => resolve(file))) {
     const { scenarios } = (await import(Bun.pathToFileURL(file).href)) as { scenarios: Scenario[] };
     for (const [index, scenario] of scenarios.entries()) {
       const started = performance.now();
+      if (runs) {
+        const { first, violated } = await simulate(scenario, runs, seed);
+        const took = ((performance.now() - started) / 1000).toFixed(1);
+        console.log(`${violated.size ? "BROKEN" : "ok    "} ${scenario.name}: ${runs} runs, ${took} s${violated.size ? `, ${violated.size} invariant(s) violated, first in run ${first}` : ""}`);
+        for (const [invariant, { trace, results }] of violated) {
+          failed = true;
+          console.log(`  ${invariant}\n  counterexample:\n    ${trace.join("\n    ")}\n  answers: ${JSON.stringify(results)}\n`);
+        }
+        continue;
+      }
       const { interleavings, violated } =
         threads > 1
           ? await shared(file, index, threads)

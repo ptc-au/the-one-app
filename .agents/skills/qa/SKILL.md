@@ -54,6 +54,9 @@ takes as long as every interleaving does.
 
 Each model checker (`explore.ts` and the Elixir `Explore`, stateless; `states.ts`, explicit-state) searches on every core unless `EXPLORE_THREADS`
 says how many: on the shared machine, four, under `systemd-run --user --scope -p MemoryMax=4G -p CPUQuota=400%`.
+While you work, `EXPLORE_SIMULATE=<runs>` runs a quick pass of any of them instead: that many random runs of each
+scenario, its seed printed (`EXPLORE_SEED=<seed>` runs the same again). It says only that no run broke an invariant,
+so run the full search before you commit.
 The checks, each with how long it took alone on four:
 
 - A page's calls, retried (`core/ui/src/request.ts`), and its optimistic writes (`core/ui/src/mutation.ts`): `bun tooling/explore/states.ts core/ui/checks/request.ts core/ui/checks/mutation.ts`, 5 s.

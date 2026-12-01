@@ -28,6 +28,11 @@ defmodule Explore do
   the bound is then run, or one that ends the same within it (bounded partial-order reduction), which takes longer than
   the reduction does unbounded: two interleavings that end the same may preempt a different number of times.
 
+  For a quick pass while working, `EXPLORE_SIMULATE=<runs>` runs that many interleavings of each scenario instead, each
+  choice made at random, as TLC's `-simulate num=<runs>` does. It prints its seed, and `EXPLORE_SEED=<seed>` runs the
+  same interleavings again. A pass says only that no run violated an invariant: every interleaving is what runs before
+  a release.
+
   A scenario is a map: `name`; `world`, a function that sets up a fresh world, the part of it that costs most done once
   (`once/1`); `requests`, names to functions that run at once; `crashes` and `loses`, how many of each the environment
   may do in a run; `preemptions`, if bounded; and `always`, given the run (`trace`, `results`), giving nil or a sentence
@@ -234,10 +239,53 @@ defmodule Explore do
       end)
   end
 
-  @doc "Every interleaving of `scenario`'s steps: how many, and each invariant violated, once, with a counterexample."
+  @doc """
+  Every interleaving of `scenario`'s steps: how many, and each invariant violated, once, with a counterexample. With
+  `EXPLORE_SIMULATE` set, that many random ones instead (`simulate/3`).
+  """
   def explore(scenario) do
+    case simulation() do
+      {runs, seed} ->
+        {_first, violated} = simulate(scenario, runs, seed)
+        {runs, violated}
+
+      nil ->
+        key = make_ref()
+        explored(Explore.Tree.new(Map.has_key?(scenario, :preemptions)), &ran(scenario, key, &1), 0, %{})
+    end
+  end
+
+  @doc """
+  `runs` interleavings of `scenario`'s steps, each choice made at random from `seed`, as TLC's simulation does: the run
+  that first violated an invariant, or nil, and each invariant violated, once, with the first counterexample found.
+  """
+  def simulate(scenario, runs, seed) do
     key = make_ref()
-    explored(Explore.Tree.new(Map.has_key?(scenario, :preemptions)), &ran(scenario, key, &1), 0, %{})
+
+    Enum.reduce(1..runs//1, {nil, %{}, :rand.seed_s(:exsss, seed)}, fn at, {first, violated, random} ->
+      prepared(key)
+      run = run(scenario, [], [], random)
+      invariant = scenario.always.(run)
+      violated = if invariant, do: Map.put_new(violated, invariant, Map.take(run, [:trace, :results])), else: violated
+      {first || (invariant && at), violated, run.random}
+    end)
+    |> then(fn {first, violated, _random} -> {first, violated} end)
+  end
+
+  # `EXPLORE_SIMULATE`'s runs and the seed, `EXPLORE_SEED` or one drawn and said once, or nil for every interleaving.
+  defp simulation do
+    with runs when is_binary(runs) <- System.get_env("EXPLORE_SIMULATE") do
+      seed =
+        :persistent_term.get({__MODULE__, :seed}, nil) ||
+          (
+            seed = String.to_integer(System.get_env("EXPLORE_SEED") || "#{:rand.uniform(2 ** 32)}")
+            IO.puts("simulating #{runs} runs of each, seed #{seed} (EXPLORE_SEED=#{seed} runs them again)")
+            :persistent_term.put({__MODULE__, :seed}, seed)
+            seed
+          )
+
+      {String.to_integer(runs), seed}
+    end
   end
 
   defp explored(tree, ran, interleavings, violated) do
@@ -261,6 +309,20 @@ defmodule Explore do
   made after the prefix, and its races.
   """
   def ran(scenario, key, job) do
+    prepared(key)
+    run = run(scenario, job.prefix, job.sleep)
+    invariant = if !run.asleep, do: scenario.always.(run)
+
+    %{
+      interleavings: if(run.asleep, do: 0, else: 1),
+      violated: if(invariant, do: %{invariant => Map.take(run, [:trace, :results])}, else: %{}),
+      states: run.states,
+      races: races(run.events, length(job.prefix) - 1, Map.has_key?(scenario, :preemptions))
+    }
+  end
+
+  # The model checker's table, its fakes, and what `once/1` kept, for the scenario `key` names.
+  defp prepared(key) do
     if :ets.whereis(__MODULE__) == :undefined do
       :ets.new(__MODULE__, [:named_table, :public])
       :ets.insert(__MODULE__, {:clock, 0})
@@ -272,16 +334,6 @@ defmodule Explore do
       :ets.delete(__MODULE__, :once)
       :ets.insert(__MODULE__, {:scenario, key})
     end
-
-    run = run(scenario, job.prefix, job.sleep)
-    invariant = if !run.asleep, do: scenario.always.(run)
-
-    %{
-      interleavings: if(run.asleep, do: 0, else: 1),
-      violated: if(invariant, do: %{invariant => Map.take(run, [:trace, :results])}, else: %{}),
-      states: run.states,
-      races: races(run.events, length(job.prefix) - 1, Map.has_key?(scenario, :preemptions))
-    }
   end
 
   # The races of a run's steps from the `from`th on with those before them, as source sets' Algorithm 1 finds them:
@@ -391,7 +443,7 @@ defmodule Explore do
     end
   end
 
-  defp run(scenario, prefix, sleep) do
+  defp run(scenario, prefix, sleep, random \\ nil) do
     :ets.insert(__MODULE__, {:clock, 0})
     world = scenario.world.()
     checker = self()
@@ -439,7 +491,8 @@ defmodule Explore do
         sleep: sleep,
         states: [],
         events: [],
-        asleep: false
+        asleep: false,
+        random: random
       })
 
     # A request whose task was cut stopped with it, as everything a server runs stops with it, and one whose task
@@ -538,14 +591,22 @@ defmodule Explore do
     replaying = run.at < length(run.prefix)
 
     # Past the prefix, the first step that isn't asleep goes.
-    {pick, took} =
-      if replaying do
-        Enum.at(run.prefix, run.at)
-      else
-        # Under a bound, the last request goes on where it can, as a run takes no preemption it isn't asked to.
-        asleep = MapSet.new(run.sleep, & &1.traced)
-        on = if run.preemptions != :infinity, do: Enum.find_index(events, &(&1.who == run.last and &1.traced not in asleep))
-        {on || Enum.find_index(events, &(&1.traced not in asleep)) || :asleep, nil}
+    {pick, took, random} =
+      cond do
+        replaying ->
+          {pick, took} = Enum.at(run.prefix, run.at)
+          {pick, took, run.random}
+
+        # In a simulation, a move at random.
+        run.random ->
+          {pick, random} = :rand.uniform_s(length(moves), run.random)
+          {pick - 1, nil, random}
+
+        true ->
+          # Under a bound, the last request goes on where it can, as a run takes no preemption it isn't asked to.
+          asleep = MapSet.new(run.sleep, & &1.traced)
+          on = if run.preemptions != :infinity, do: Enum.find_index(events, &(&1.who == run.last and &1.traced not in asleep))
+          {on || Enum.find_index(events, &(&1.traced not in asleep)) || :asleep, nil, nil}
       end
 
     if pick == :asleep do
@@ -569,6 +630,7 @@ defmodule Explore do
           preemptions:
             if(preempts?.({move, picked}) and run.preemptions != :infinity, do: run.preemptions - 1, else: run.preemptions),
           last: who,
+          random: random,
           # A step stays asleep past one it doesn't touch.
           sleep: if(replaying, do: run.sleep, else: Enum.filter(run.sleep, &independent?(&1, event))),
           states: if(replaying, do: run.states, else: [%{moves: events, sleep: run.sleep, took: {pick, event.traced}} | run.states]),
@@ -741,7 +803,8 @@ defmodule Explore do
 
   @doc """
   Explores each scenario and prints the invariants it violated. Halts with 1 if any did. It shares each scenario's runs
-  among as many workers as the machine has cores, or `EXPLORE_THREADS` (`Explore.Workers`).
+  among as many workers as the machine has cores, or `EXPLORE_THREADS` (`Explore.Workers`). With `EXPLORE_SIMULATE`
+  set, it runs that many random interleavings of each instead, on one (`simulate/3`).
   """
   def main(scenarios) do
     # A task cut short ends with `:cut`, which is the environment's move, not an error to report.
@@ -754,14 +817,27 @@ defmodule Explore do
   end
 
   defp coordinate(scenarios) do
-    workers = Explore.Workers.start(String.to_integer(System.get_env("EXPLORE_THREADS") || "#{System.schedulers_online()}"))
+    simulation = simulation()
+    workers = if !simulation, do: Explore.Workers.start(String.to_integer(System.get_env("EXPLORE_THREADS") || "#{System.schedulers_online()}"))
 
     failed =
       scenarios
       |> Enum.with_index()
       |> Enum.reduce(false, fn {scenario, i}, failed ->
-        {took, {interleavings, violated}} = :timer.tc(fn -> Explore.Workers.share(workers, i, Map.has_key?(scenario, :preemptions), &ran(scenario, i, &1)) end)
-        IO.puts("#{if violated == %{}, do: "ok    ", else: "BROKEN"} #{scenario.name}: #{interleavings} interleavings, #{div(took, 1_000_000)} s")
+        {took, {interleavings, violated}} =
+          :timer.tc(fn ->
+            case simulation do
+              {runs, seed} ->
+                {first, violated} = simulate(scenario, runs, seed)
+                {"#{runs} runs#{if first, do: ", first violated in run #{first}"}", violated}
+
+              nil ->
+                {interleavings, violated} = Explore.Workers.share(workers, i, Map.has_key?(scenario, :preemptions), &ran(scenario, i, &1))
+                {"#{interleavings} interleavings", violated}
+            end
+          end)
+
+        IO.puts("#{if violated == %{}, do: "ok    ", else: "BROKEN"} #{scenario.name}: #{interleavings}, #{div(took, 1_000_000)} s")
 
         for {invariant, run} <- violated do
           IO.puts("  #{invariant}\n  counterexample:\n    #{Enum.join(run.trace, "\n    ")}\n  answers: #{inspect(run.results)}\n")

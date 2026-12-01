@@ -16,13 +16,18 @@
 //   bun tooling/explore/states.ts core/edge/checks/update.ts [more checks…]
 //
 // `EXPLORE_FILTER=<words>` runs only the machines whose names have them, as `cargo test <filter>` does.
+// `EXPLORE_SIMULATE=<runs>` runs a quick pass instead, as TLC's `-simulate num=<runs>` does: that many runs of each
+// machine, each from a first state with a random move at each step, until nothing more can happen or `DEPTH` steps,
+// checking the invariants after each. It prints its seed, from which each machine's runs are drawn, and
+// `EXPLORE_SEED=<seed>` runs the same runs again. A pass says only that no run violated an invariant: the full search is
+// what runs before a release.
 // Each checks file exports `machines`. It exits 1 if any invariant was violated, printing the shortest counterexample
 // it found, or if a pure module of the area the checks are in does I/O (`impure` in `explore.ts`).
 import { join, relative, dirname, resolve } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
-import { impure } from "./explore.ts";
+import { impure, seeded } from "./explore.ts";
 
 export type Machine<S> = {
   name: string;
@@ -164,6 +169,41 @@ async function work<S>(machine: Machine<S>, worker: number, { table: buffer, cou
   }
 }
 
+/** The most steps a simulation's run takes, as TLC's `-depth`: every machine here ends well before. */
+const DEPTH = 1000;
+
+/**
+ * `runs` random runs of `machine`, as TLC's simulation does: each from a first state, a random move at each step, up to
+ * `DEPTH`. Each invariant violated, once, with the first counterexample found, and the run that first violated one.
+ */
+export function simulate<S>(machine: Machine<S>, runs: number, random: () => number) {
+  const violated = new Map<string, string[]>();
+  let first: number | undefined;
+  let steps = 0;
+  for (let run = 1; run <= runs; run++) {
+    let state = machine.init[Math.floor(random() * machine.init.length)];
+    const trace: string[] = [];
+    const breaks = (invariant: string | null) => {
+      if (!invariant) return;
+      first ??= run;
+      if (!violated.has(invariant)) violated.set(invariant, [...trace]);
+    };
+    for (let depth = 0; depth < DEPTH; depth++) {
+      const moves = machine.moves(state);
+      if (!moves.length) {
+        breaks(machine.end?.(state) ?? null);
+        break;
+      }
+      const [label, after] = moves[Math.floor(random() * moves.length)];
+      trace.push(label);
+      steps++;
+      breaks(machine.always(state, label, after));
+      state = after;
+    }
+  }
+  return { steps, first, violated };
+}
+
 /** Whether `file` is a pure module: one that starts with a `// @pure` line. */
 const pure = (file: string) => existsSync(file) && /^(\/\/.*\n)*\/\/ @pure\n/.test(readFileSync(file, "utf8"));
 
@@ -181,11 +221,25 @@ if (!isMainThread) {
       console.log(found.length ? `IMPURE ${relative(process.cwd(), join(area, path))}:\n  ${found.join("\n  ")}` : `ok     ${relative(process.cwd(), join(area, path))} does no I/O`);
     }
   }
+  const runs = Number(process.env.EXPLORE_SIMULATE);
+  const seed = Number(process.env.EXPLORE_SEED ?? Math.floor(Math.random() * 2 ** 32));
+  if (runs) console.log(`simulating ${runs} runs of each, seed ${seed} (EXPLORE_SEED=${seed} runs them again)`);
   for (const file of process.argv.slice(2).map((file) => resolve(file))) {
     const { machines } = (await import(Bun.pathToFileURL(file).href)) as { machines: Machine<unknown>[] };
     for (const [index, machine] of machines.entries()) {
       if (process.env.EXPLORE_FILTER && !machine.name.includes(process.env.EXPLORE_FILTER)) continue;
       const started = performance.now();
+      if (runs) {
+        // A mutant that survives a simulation says only that it ran too few runs, so only a violation fails it.
+        const { steps, first, violated } = simulate(machine, runs, seeded(seed));
+        const took = ((performance.now() - started) / 1000).toFixed(1);
+        const wrong = !machine.breaks && violated.size > 0;
+        failed ||= wrong;
+        const what = machine.breaks ? (first ? `, killed in run ${first}` : ", survived") : violated.size ? `, ${violated.size} invariant(s) violated, first in run ${first}` : "";
+        console.log(`${wrong ? "BROKEN" : "ok    "} ${machine.name}: ${runs} runs, ${steps} steps, ${took} s${what}`);
+        if (!machine.breaks) for (const [invariant, trace] of violated) console.log(`  ${invariant}\n  counterexample:\n    ${trace.join("\n    ")}\n`);
+        continue;
+      }
       const { states, short, violated } = await search(file, index);
       const took = Math.round((performance.now() - started) / 1000);
       const wrong = short || (machine.breaks ? !violated.size : violated.size > 0);
