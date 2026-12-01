@@ -445,6 +445,13 @@ fn options(kind: &Kind, entrypoint: &str, subject: Option<&str>, name: &str) -> 
     };
     WindowOptions {
         title: if launcher { ::client::app_name().to_owned() } else { crate::shortcuts::titled(name) },
+        // An app's window is grouped under its app's own icon (the taskbar's, a Linux dock's), as its shortcut names it.
+        #[cfg(not(mobile))]
+        app_id: match kind {
+            Kind::App(_) | Kind::Unopened(_) => crate::shortcuts::app_id(entrypoint, subject),
+            Kind::Launcher(..) | Kind::Sheet(_) | Kind::MenuBarExtra(_) => ::client::identifier().to_owned(),
+        },
+        #[cfg(mobile)]
         app_id: ::client::identifier().to_owned(),
         size: Size { width: Pixels(size.0), height: Pixels(size.1) },
         tag: json!({"entrypoint": entrypoint, "subject": subject}),

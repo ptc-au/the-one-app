@@ -312,6 +312,10 @@ impl Display {
             )
         }
         .context("CreateWindowExW failed")?;
+        // It groups in the taskbar under its app's own button, by the AppUserModelID its Start menu shortcut has too.
+        if !panel {
+            app_user_model_id(hwnd, &options.app_id)?;
+        }
         let channel = TextInputChannel { context: Rc::as_ptr(&state).cast_mut().cast(), update_editing_state, perform_action };
         state.text_input.0.set(unsafe { text_input_new(hwnd, channel) });
         // Its input method is off until an input takes typing.
@@ -552,4 +556,30 @@ fn screen_name(work: &RECT) -> String {
 /// How tall the system's caption is at `hwnd`'s DPI, in pixels.
 fn caption(hwnd: HWND) -> i32 {
     unsafe { GetSystemMetricsForDpi(SM_CYCAPTION, GetDpiForWindow(hwnd)) }
+}
+
+/// Sets `hwnd`'s AppUserModelID, which the taskbar groups windows by (System.AppUserModel.ID on the window's property
+/// store), as InitPropVariantFromString makes the value, which the SDK has only inline.
+fn app_user_model_id(hwnd: HWND, id: &str) -> anyhow::Result<()> {
+    use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+    use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0, PropVariantClear};
+    use windows::Win32::System::Variant::VT_LPWSTR;
+    use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
+    use windows::Win32::UI::Shell::SHStrDupW;
+    unsafe {
+        let store: IPropertyStore = SHGetPropertyStoreForWindow(hwnd)?;
+        let mut value = PROPVARIANT {
+            Anonymous: PROPVARIANT_0 {
+                Anonymous: std::mem::ManuallyDrop::new(PROPVARIANT_0_0 {
+                    vt: VT_LPWSTR,
+                    Anonymous: PROPVARIANT_0_0_0 { pwszVal: SHStrDupW(&HSTRING::from(id))? },
+                    ..Default::default()
+                }),
+            },
+        };
+        let set = store.SetValue(&PKEY_AppUserModel_ID, &value);
+        PropVariantClear(&mut value)?;
+        set?;
+    }
+    Ok(())
 }

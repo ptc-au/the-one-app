@@ -253,7 +253,7 @@ fn renamed(folder: &std::path::Path) -> anyhow::Result<bool> {
 }
 
 /// Windows' are shortcuts in the Start menu, in a folder named for this app, each to this program with its `one:` link,
-/// and with its icon and an AppUserModelID of its own (`app_id`), which the app's own window says too (`host`), so it
+/// and with its icon and an AppUserModelID of its own (`app_id`), which the app's own window says too (`native::options`), so it
 /// groups under its own icon in the taskbar, apart from this app's.
 #[cfg(windows)]
 mod device {
