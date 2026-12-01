@@ -3607,5 +3607,33 @@
         "name": "Vault"
       }
     ]
+  },
+  "An app, trusted switched while saving": {
+    "like": "An app",
+    "answers": {
+      "apps_trust": {
+        "$pending": true
+      }
+    },
+    "taps": [
+      {
+        "role": "switch",
+        "name": "Trusted"
+      }
+    ]
+  },
+  "An app, notifications switched while saving": {
+    "like": "An app",
+    "answers": {
+      "notifications_allow": {
+        "$pending": true
+      }
+    },
+    "taps": [
+      {
+        "role": "switch",
+        "name": "Notifications"
+      }
+    ]
   }
 }

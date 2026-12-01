@@ -3,8 +3,8 @@
 // have, A to Z. What's chosen opens beside it on a computer and is pushed over it on a phone. A section is its app's
 // component (`settings/0`), drawn here if the app is trusted and by its page in a frame if it isn't, as the
 // Vault draws an item type's. Updates and an app's page are Settings' own.
-import { createMemo, createProjection, createSignal, For, refresh, Show } from "solid-js"
-import { Avatar, Badge, Button, call, changed, client, component, confirm, Empty, Errored, Frame, History, Image, List, ListStyle, Loading, navigate, render, Row, Screen, Search, Section, Spinner, Split, styles, Switch, Text, toast, tokens, toolInput, View, viewport } from "ui"
+import { createMemo, createOptimisticStore, createProjection, createSignal, For, refresh, Show } from "solid-js"
+import { Avatar, Badge, Button, call, changed, client, component, confirm, Empty, Errored, Frame, History, Image, List, ListStyle, Loading, mutation, navigate, render, Row, Screen, Search, Section, Spinner, Split, styles, Switch, Text, toast, tokens, toolInput, View, viewport } from "ui"
 
 /** What an app adds to Settings, as `settings_sections` answers it. */
 interface Added {
@@ -71,10 +71,10 @@ const added = createProjection(async () => {
   const [{ sections }, here] = await Promise.all([json<{ sections: Added[] }>("settings_sections"), client()])
   return { sections: sections.filter((one) => !one.needs || (here as Record<string, unknown>)[one.needs] != null) }
 })
-const apps = createProjection(async () => {
+const [apps, setApps] = createOptimisticStore(async () => {
   const [{ apps: listed }, { apps: installed }] = await Promise.all([json<{ apps: App[] }>("settings_apps"), json<{ apps: App[] }>("apps")])
   return { apps: listed.map((app) => ({ ...installed.find((one) => one.name === app.name && one.for === app.for), ...app })) }
-})
+}, null)
 /// Whoever's looking, as they named themselves, or nothing where Sign-In can't say.
 const me = createProjection(() => json<{ people: { who: string; called: string | null }[] }>("sign-in_people"))
 changed(() => [added, apps, me].forEach(refresh))
@@ -391,7 +391,19 @@ const serving = createProjection(() =>
   ),
 )
 changed(() => refresh(serving))
-const notifying = createProjection(() => json<{ apps: { app: string; allowed: boolean }[] }>("notifications_apps"))
+const [notifying, setNotifying] = createOptimisticStore(() => json<{ apps: { app: string; allowed: boolean }[] }>("notifications_apps"), null)
+
+/// A switch shows at once, and goes back with a toast if the server can't keep it.
+const trust = mutation<[name: string, owner: string, trusted: boolean]>({
+  guess: (name, owner, trusted) => setApps((all) => void (all.apps.find((one) => one.name === name && one.for === owner)!.trusted = trusted)),
+  write: (name, owner, trusted) => call("apps_trust", { name, trusted }, { subject: owner }),
+  refresh: apps,
+})
+const allow = mutation<[app: string, allow: boolean]>({
+  guess: (app, allow) => setNotifying((all) => void (all.apps.find((one) => one.app === app)!.allowed = allow)),
+  write: (app, allow) => call("notifications_allow", { app, allow }),
+  refresh: notifying,
+})
 
 /// An app's page: who it's for, whether it's trusted, its notifications, its update, what it adds here, and Remove App.
 function AppPage(props: { identity: string }) {
@@ -415,8 +427,6 @@ function AppPage(props: { identity: string }) {
         ],
       }))
   }
-  const trust = (trusted: boolean) => doing(() => call("apps_trust", { name: app().name, trusted }, { subject: app().for }))
-  const allow = (allow: boolean) => doing(() => call("notifications_allow", { app: app().app, allow }).then(() => refresh(notifying)))
   const update = async () => {
     setWorking("update")
     await doing(() => call("apps_update", { name: app().name }, { subject: app().for }))
@@ -438,11 +448,11 @@ function AppPage(props: { identity: string }) {
           <Row
             heading="Trusted"
             text={app().trusted ? "Runs on your servers, with everything you can reach." : "Runs in a sandbox, with only what it's given."}
-            end={<Switch aria-label="Trusted" value={!!app().trusted} disabled={!app().removes} onValueChange={trust} />}
+            end={<Switch aria-label="Trusted" value={!!app().trusted} disabled={!app().removes} onValueChange={(on) => trust(app().name, app().for, on)} />}
           />
         </Show>
         <Show when={allowed()}>
-          {(allowed) => <Row heading="Notifications" end={<Switch aria-label="Notifications" value={allowed().allowed} onValueChange={allow} />} />}
+          {(allowed) => <Row heading="Notifications" end={<Switch aria-label="Notifications" value={allowed().allowed} onValueChange={(on) => allow(app().app, on)} />} />}
         </Show>
         <Show when={app().update?.state === "unchecked"}>
           <Row heading="Updates aren't checked" text="Your network's servers can't read where it's from." />
