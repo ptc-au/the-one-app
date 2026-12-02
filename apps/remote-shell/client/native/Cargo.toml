@@ -1,0 +1,22 @@
+[package]
+name = "remote_shell_client"
+description = "Remote Shell's runner on a device, built into `one`: the commands and file transfers its servers ask of the device it runs on."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+client = { path = "../../../../core/client" }
+dirs = "7"
+flate2 = "1"
+futures-util = { version = "0.3", default-features = false }
+reqwest = { version = "0.13", default-features = false, features = ["stream"] }
+serde_json.workspace = true
+# A folder, packed and unpacked as it's sent, keeping its files' modes and links.
+tar = "0.4"
+tokio.workspace = true
+
+# Stopping a command's whole process group once it runs out of time.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

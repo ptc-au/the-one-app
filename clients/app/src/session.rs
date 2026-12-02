@@ -262,6 +262,7 @@ async fn open(home: std::path::PathBuf) -> anyhow::Result<Arc<Client>> {
     let open = || async {
         #[allow(unused_mut)]
         let mut tools = computer_use_client::tools();
+        tools.extend(remote_shell_client::tools());
         // A native window's inspector, which is this program's own.
         tools.push(Arc::new(native::Inspector));
         Client::open(home, "app", cli::resolvers(), tools).await

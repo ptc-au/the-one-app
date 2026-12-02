@@ -40,6 +40,7 @@ window = [
   "dep:encryption_client",
   "dep:notifications_client",
   "dep:computer_use_client",
+  "dep:remote_shell_client",
   "dep:objc2",
   "dep:objc2-core-foundation",
   "dep:objc2-foundation",
@@ -97,6 +98,7 @@ tokio = { workspace = true, features = ["net", "rt-multi-thread"], optional = tr
 encryption_client = { path = "../../apps/encryption/client/native", optional = true }
 notifications_client = { path = "../../apps/notifications/client/native", optional = true }
 computer_use_client = { path = "../../apps/computer-use/client/native", optional = true }
+remote_shell_client = { path = "../../apps/remote-shell/client/native", optional = true }
 
 # A computer's app's event loop, which its native windows open in (`computer`), Tauri's own, at the version Tauri uses.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
