@@ -11,8 +11,9 @@ defmodule GreptimeDB do
   each client what it gathered of itself (the hook `measured`), stamped with the device and person its request proved
   it is. Both go to GreptimeDB as they are, OTLP over HTTP. The edge's spans (`edge/worker.ts`) are kept a minute at a
   time in the app's own artifact, and sent on from there each minute (`edge/1`), so what the edge saw while no server
-  answered it arrives once one does. While no server runs GreptimeDB, what's exported is dropped: telemetry about that
-  can't be told through it.
+  answered it arrives once one does. So does what the servers export while none runs GreptimeDB, as at a leader's
+  restart (a deploy): it's kept there the same way, and sent on once one does. Telemetry about that failing can't be
+  told through it, so a failure to keep it is dropped.
   """
   @behaviour OneCore.App
   alias GreptimeDB.{Leader, Record, Server}
@@ -21,8 +22,9 @@ defmodule GreptimeDB do
   # The blob of the app's artifact that says who the leader is, and GreptimeDB's metadata as it last saved it.
   @metadata "metadata"
 
-  # How many of the edge's minutes are sent on at a time.
+  # How many of the blobs kept in the artifact are sent on at a time, and how many are kept at most (the newest).
   @edge_batch 60
+  @kept 1000
 
   # OTLP's export requests, by signal, as OpenTelemetry's exporters' protobuf modules name them.
   @messages %{
@@ -205,29 +207,49 @@ defmodule GreptimeDB do
   end
 
   @doc """
-  Sends the edge's minutes kept in the app's artifact on to GreptimeDB, oldest first, and removes each once it's
-  there. Called by `GreptimeDB.Server` each minute.
+  Sends the minutes kept in the app's artifact on to GreptimeDB, oldest first, and removes each once it's there: the
+  edge's, and what servers exported while none ran it. The newest `@kept` are kept, so a GreptimeDB that never comes
+  back doesn't fill the bucket. Called by `GreptimeDB.Server` each minute.
   """
   def edge(call) do
-    names = call.own |> Artifact.list("otlp/") |> Enum.sort() |> Enum.take(@edge_batch)
+    {old, names} = call.own |> Artifact.list("otlp/") |> Enum.sort() |> then(&Enum.split(&1, -@kept))
+    for name <- old, do: Artifact.remove(call.own, name)
 
-    for name <- names,
+    for name <- Enum.take(names, @edge_batch),
         {:ok, data, _tag} <- [Artifact.read(call.own, name)],
-        Service.call(call, Server, :write, ["traces", Base.encode64(data)], Service.server()) == "ok",
+        Service.call(call, Server, :write, [signal(name), Base.encode64(data)], Service.server()) == "ok",
         do: Artifact.remove(call.own, name)
 
     :ok
   end
 
-  # Sends one export to GreptimeDB, on the leader, and drops it where that fails: what's exported of a failure here
-  # would come back here, and while no server runs GreptimeDB, there's nowhere to keep it.
+  # The signal a kept blob is of, its extension.
+  defp signal(name), do: name |> Path.extname() |> String.trim_leading(".")
+
+  # Sends one export to GreptimeDB, on the leader, and keeps it in the app's artifact (`edge/1` sends it on) where
+  # there's none yet or it's starting. Anything else that fails is dropped: what's exported of a failure here would
+  # come back here.
   defp write(call, signal, otlp) do
-    if server = leader(call), do: Service.call(call, Server, :write, [signal, otlp], server)
+    sent = if server = leader(call), do: Service.call(call, Server, :write, [signal, otlp], server)
+    if sent in [nil, "starting"], do: keep(call, signal, otlp)
     :ok
   rescue
     _ -> :ok
   catch
     :exit, _ -> :ok
+  end
+
+  # `otlp/<day>/<hour>/<time>-<server>-<bytes>.<signal>`, named as the edge's minutes are, so they're sent in order.
+  defp keep(call, signal, otlp) do
+    data = Base.decode64!(otlp)
+    now = DateTime.utc_now()
+    iso = DateTime.to_iso8601(now)
+    time = DateTime.to_unix(now, :nanosecond)
+
+    name =
+      "otlp/#{String.slice(iso, 0, 10)}/#{String.slice(iso, 11, 2)}/#{time}-#{String.slice(Service.server(), 0, 8)}-#{byte_size(data)}.#{signal}"
+
+    Artifact.write(call.own, name, data)
   end
 
   # The server running GreptimeDB, as only it knows: this one, or the first of the others to say it is. Nil where
