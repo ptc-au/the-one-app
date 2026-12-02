@@ -34,6 +34,9 @@ export interface ServerStatus {
   server_daemon_status: ServerDaemonStatus;
   /** Where its update is (`OneCore.Release`): `up_to_date` for one that stops with none under way, for good. */
   server_update_status?: string;
+  /** When it last took a call, and when the next alarm it saw is due, in ms since 1970 (`OneCore.Servers.say/0`). */
+  last_call?: number;
+  alarm?: number;
   at: number;
 }
 
@@ -50,6 +53,8 @@ export interface Presence {
   server_update_status?: string;
   server_ready?: boolean;
   server_ready_reason?: ServerReadyReason;
+  last_call?: number;
+  alarm?: number;
   /** Whether it answered a ping within `REACH`, where `/presence` was asked to ping it. */
   answered?: boolean;
 }

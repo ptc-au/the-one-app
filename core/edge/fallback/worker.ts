@@ -1,29 +1,30 @@
 // The network's fallback server (`network-fallback`, `wrangler.jsonc` beside this): one of the network's own servers,
 // in a Cloudflare Container, for when none of the others is on, as when the one machine they run on is off. Its
-// Durable Object (`Fallback`) starts it once the network has had no server ready for `GONE`, and stops it once another
-// has been ready for `COVERED`, keeping it on meanwhile, so the network's scheduled jobs (backups, the Board's
-// schedules, Google's subscriptions renewed) go on as its calls do. It's a replica of the network's tunnel as any network server
-// is (`OneCore.Tunnel`), so the edge's calls reach it once it's on, and the edge holds calls meanwhile (`origin.ts`).
+// Durable Object (`Fallback`) starts it and stops it as `decide.ts` says: while it's used, as a call finds no server
+// or the network's timed jobs are due, and not while another server is ready. It's a replica of the network's tunnel
+// as any network server is (`OneCore.Tunnel`), so the edge's calls reach it once it's on, and the edge holds calls
+// meanwhile (`origin.ts`).
 //
 // It's a server as any other is (`image/entrypoint.sh`): the first time, it joins the network as one whose owner adds it
 // at the network's address with a passkey, and it says the link and code for that in its log. Its disk is its image's
 // again at every start, so what makes it the same server each time, its keys and its record, `ONE_HOME`'s `key`,
 // `network`, `server/state.json` and `server/home/key`, is kept here once it's joined, in the Durable Object's storage,
-// and handed to it as it starts (`ONE_IDENTITY`), which it then takes the network's latest build from.
+// and handed to it as it starts (`ONE_IDENTITY`), which it then takes the network's latest build from, and its apps as
+// the network's servers compiled them (`OneCore.Apps.Version.Compile`).
 //
 // Its container runs where its Durable Object is, so the object is made where the network's bucket is (`here`): every
 // call a server answers asks the bucket, which a container on another continent waited a round trip for each time
 // (San Jose to Oceania, 27 Nov: calls took 4 to 15 times as long as on the network's other servers).
 //
-// It looks every `LOOK` while it's off, by its alarm, at who's here as the edge says (`relay/presence.ts`), which is
-// deployed on every network, where this is only on one whose account runs Containers.
-// It looks every minute too, as the Worker's cron says, which starts the alarm and is also what keeps the container on:
-// Cloudflare stops one whose Durable Object hasn't been asked anything for its inactivity timeout.
+// It looks every `LOOK`, by its alarm, at who's here as the edge says (`relay/presence.ts`), which is deployed on every
+// network, where this is only on one whose account runs Containers. The Worker's cron starts the alarm again each
+// minute, where it stopped.
 import { DurableObject } from "cloudflare:workers";
 import { hex } from "../ask.ts";
 import type { Network } from "../presigner/presigner.ts";
 import { here as asked, type Presence } from "../relay/common.ts";
 import type { Presence as Here } from "../relay/presence.ts";
+import { decide, LOOK, type Kept } from "./decide.ts";
 
 declare global {
   interface FallbackEnv {
@@ -36,16 +37,6 @@ declare global {
 }
 
 /**
- * How long the network has had no server ready before it starts, where one may be restarting: a server restarting, to
- * take an update, is back in 7 to 24 s (PTC, 23 Nov), and the edge holds calls meanwhile, as it does while this starts
- * (`origin.ts`). Where every one stopped for good, it starts at once.
- */
-const GONE = 30_000;
-/** How often it looks while it's off, in milliseconds, so it starts within this of `GONE`. */
-const LOOK = 5_000;
-/** How long another server has been ready before it stops. */
-const COVERED = 10 * 60_000;
-/**
  * How long it has to stop once it's asked to, as `one serve run` drains the server as the system stops it (`STOP` in
  * `clients/cli/src/serving.rs`, 20 s, and 10 more for the program), before it's stopped outright.
  */
@@ -54,11 +45,11 @@ const STOP = 30_000;
 const INACTIVE = 6 * 60 * 60_000;
 /**
  * Its size: 4 GiB, as a network's server takes 450 to 560 MB with 650 to 740 MB at its peak, but Telemetry's `spending` took
- * it past 2 GiB, which ended the container (27 Nov), and 4 vCPUs, as it builds
- * every app again on a fresh disk as it starts: ready in 11 s, where 2 vCPUs took 17 s, 1 vCPU 95 s, standard-1's ½ 135 s
- * and basic's ¼ 230 s (27 Nov). CPU is billed as it's used, so the 4 cost only that minute more, and memory by the hour it's on.
+ * it past 2 GiB, which ended the container (27 Nov), and 1 vCPU, as it compiles none of its apps since the network's
+ * servers keep them compiled in its bucket (2 Dec): on a fresh disk, compiling them took 11 s on 4 vCPUs and 95 s on
+ * 1. CPU is billed as it's used, and memory by the second it's on.
  */
-const INSTANCE = { vcpu: 4, memoryMib: 4096, diskMb: 8000 };
+const INSTANCE = { vcpu: 1, memoryMib: 4096, diskMb: 8000 };
 /** The server's `ONE_HOME` in its image (`image/Dockerfile`), named here as what's run in it is given none of its environment. */
 const HOME = "/data/home";
 /** What's kept of a joined server, from its `ONE_HOME`, as a gzipped tar in base64, once its record says it's active. */
@@ -93,44 +84,43 @@ export class Fallback extends DurableObject<FallbackEnv> {
   }
 
   /**
-   * Starts the server where the network has had no other ready for `GONE`, stops it where another has been for
-   * `COVERED`, and keeps what makes it the same server once it's joined.
+   * Starts the server or stops it as `decide.ts` says, from who's here as the edge says, and keeps what makes it the
+   * same server once it's joined.
    */
   async look() {
     const { container } = this;
     const { storage } = this.ctx;
+    await storage.setAlarm(Date.now() + LOOK);
     const mine = await storage.get<string>("key");
-    const servers = (await this.env.NETWORK.servers()).filter((key) => key !== mine);
-    let here: Record<string, Presence | null> = {};
-    if (servers.length) {
-      // Disposed of once it's copied, so the call ends as it answers.
-      using presence = await asked(this.env.PRESENCE, (presence) => presence.presence(servers));
-      here = Object.fromEntries(Object.entries(presence));
-    }
-    const ready = servers.some((key) => here[key]?.server_ready);
-    const now = Date.now();
-    if (container.running) {
+    const listed = await this.env.NETWORK.servers();
+    const servers = listed.filter((key) => key !== mine);
+    // Disposed of once it's copied, so the call ends as it answers.
+    using presence = await asked(this.env.PRESENCE, (presence) => presence.presence(listed));
+    const here: Record<string, Presence | null> = Object.fromEntries(Object.entries(presence));
+    const unserved = await asked(this.env.PRESENCE, (presence) => presence.lastUnserved());
+    // One that stopped to take an update, and isn't back yet, is back within seconds.
+    const restarting = (key: string) => ["stopping", "starting"].includes(here[key]?.server_daemon_status ?? "") && here[key]?.server_update_status !== "up_to_date";
+    const kept: Kept = { started: (await storage.get<number>("started")) ?? null, covered: (await storage.get<number>("covered")) ?? null, slept: (await storage.get<number>("slept")) ?? null };
+    const { act, kept: keep, why } = decide(
+      {
+        now: Date.now(),
+        running: container.running,
+        ready: servers.some((key) => here[key]?.server_ready),
+        restarting: servers.some(restarting),
+        unserved,
+        called: (mine && here[mine]?.last_call) || null,
+        alarms: listed.flatMap((key) => (here[key]?.alarm ? [here[key].alarm] : [])),
+      },
+      kept,
+    );
+    await storage.put(Object.fromEntries(Object.entries(keep).filter(([, at]) => at !== null)));
+    await storage.delete(Object.entries(keep).filter(([, at]) => at === null).map(([name]) => name));
+    if (act === "start") await this.start(why);
+    if (act === "stop") await this.stop(why);
+    if (container.running && act !== "stop") {
       await container.setInactivityTimeout(INACTIVE);
       await this.keep();
-      await storage.delete("none");
-      if (!ready) return void (await storage.delete("covered"));
-      const covered = (await storage.get<number>("covered")) ?? now;
-      await storage.put("covered", covered);
-      if (now - covered < COVERED) return void (await storage.setAlarm(covered + COVERED));
-      return this.stop(`${servers.filter((key) => here[key]?.server_ready).map((key) => key.slice(0, 8)).join(", ")} has been ready for ${COVERED / 60_000} min`);
     }
-    await storage.delete("covered");
-    await storage.setAlarm(now + LOOK);
-    if (ready) return void (await storage.delete("none"));
-    // Since when none has been: since the last of them left, or now where one is here and not ready.
-    const left = servers.map((key) => (here[key]?.connected ? now : (here[key]?.last_seen ?? 0)));
-    const none = (await storage.get<number>("none")) ?? Math.max(0, ...left);
-    await storage.put("none", none);
-    // One that stopped with no update under way stopped for good, as its machine shut down or its service was
-    // stopped: it isn't back in seconds, as one restarting onto a build is, so it isn't waited for.
-    const forGood = (key: string) => ["stopping", "stopped"].includes(here[key]?.server_daemon_status ?? "") && here[key]?.server_update_status === "up_to_date";
-    if (now - none < GONE && !(servers.length && servers.every(forGood))) return;
-    await this.start(servers.length ? `none of its ${servers.length} servers has been ready since ${new Date(none).toISOString()}` : "it has no other server");
   }
 
   async start(why: string) {
@@ -142,7 +132,6 @@ export class Fallback extends DurableObject<FallbackEnv> {
       env: { ONE_ADDRESS: this.env.ADDRESS, ...(identity && { ONE_IDENTITY: identity }) },
     });
     await this.container.setInactivityTimeout(INACTIVE);
-    await this.ctx.storage.delete("none");
     const key = await this.ctx.storage.get<string>("key");
     if (key) await asked(this.env.PRESENCE, (presence) => presence.starting(key));
     console.log(JSON.stringify({ fallback: "started", why, joined: !!identity }));
@@ -154,7 +143,6 @@ export class Fallback extends DurableObject<FallbackEnv> {
     container.signal(15);
     const stopped = await Promise.race([container.monitor().then(() => true, () => true), scheduler.wait(STOP).then(() => false)]);
     if (!stopped && container.running) await container.destroy();
-    await this.ctx.storage.delete("covered");
     console.log(JSON.stringify({ fallback: "stopped", why, drained: stopped }));
   }
 

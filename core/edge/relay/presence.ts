@@ -193,6 +193,16 @@ export class Presence extends DurableObject<Env> {
     if (was?.server_daemon_status !== "starting") await this.seen(true);
   }
 
+  /** A call found no server to take it (`origin.ts`), now: what wakes the network's fallback server (`fallback/decide.ts`). */
+  async unserved() {
+    await this.ctx.storage.put("unserved", Date.now());
+  }
+
+  /** When a call last found no server to take it (`unserved`), in ms since 1970, or `null`. */
+  async lastUnserved(): Promise<number | null> {
+    return (await this.ctx.storage.get<number>("unserved")) ?? null;
+  }
+
   /** Whether each of `keys` is here, as the relay's `presence` says. */
   async presence(keys: string[]): Promise<Record<string, Here | null>> {
     const [left, said] = await Promise.all([
@@ -204,7 +214,7 @@ export class Presence extends DurableObject<Env> {
       if (!connected && last_seen === undefined && !status) return null;
       const here: Here = { connected, ...(!connected && last_seen !== undefined && { last_seen }) };
       if (!status) return here;
-      const { server_membership, server_daemon_status: daemon, server_update_status, at } = status;
+      const { server_membership, server_daemon_status: daemon, server_update_status, last_call, alarm, at } = status;
       const lasts = daemon === "starting" ? STARTING : daemon === "stopping" ? STOPPING : 0;
       const server_daemon_status = connected || Date.now() - at < lasts ? daemon : "stopped";
       const server_ready = server_membership === "active" && server_daemon_status === "running";
@@ -213,7 +223,7 @@ export class Presence extends DurableObject<Env> {
         : server_membership === "joining" ? "joining"
         : server_membership === "leaving" || server_daemon_status === "stopping" ? "draining"
         : "starting";
-      return { ...here, server_membership, server_daemon_status, server_update_status, server_ready, ...(server_ready_reason && { server_ready_reason }) };
+      return { ...here, server_membership, server_daemon_status, server_update_status, server_ready, ...(server_ready_reason && { server_ready_reason }), ...(last_call && { last_call }), ...(alarm && { alarm }) };
     };
     return Object.fromEntries(keys.map((key) => [key, presence(key)]));
   }

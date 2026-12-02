@@ -113,10 +113,12 @@ async function work<S>(machine: Machine<S>, worker: number, { table: buffer, cou
   const breaks = (invariant: string | null, trace: () => string[]) => {
     if (invariant && (!violated.has(invariant) || violated.get(invariant)!.length > trace().length)) violated.set(invariant, trace());
   };
-  // The path to where it is: the steps to the first state on it, and each state on it with its moves.
+  // The path to where it is: the steps to the first state on it, and each state on it with its moves. A machine's
+  // first states are each on the stack from the start, under the one being explored, with no move taken yet: they
+  // aren't on its path.
   let start: string[] = [];
   let stack: Frame<S>[] = [];
-  const path = (frames: number) => [...start, ...stack.slice(0, frames).map(({ moves, at }) => moves[at - 1][0])];
+  const path = (frames: number) => [...start, ...stack.slice(0, frames).flatMap(({ moves, at }) => (at > 0 ? [moves[at - 1][0]] : []))];
   const enter = (state: S) => {
     const moves = machine.moves(state);
     if (!moves.length) breaks(machine.end?.(state) ?? null, () => path(stack.length));

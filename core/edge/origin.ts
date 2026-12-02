@@ -6,9 +6,10 @@
 // the tunnel's hostname is on the internet like any other.
 //
 // Where no replica is connected, Cloudflare answers 530 (its error 1033): the network's fallback server is starting,
-// or none is on, and a call is held for one, tried again every `AGAIN`, until its time is up.
+// or none is on, and a call is held for one, tried again every `AGAIN`, until its time is up. The first time a call
+// finds none, `Presence` is told (`unserved`), which is what wakes the fallback server (`fallback/decide.ts`).
 import { hex } from "./ask.ts";
-import { SPEAKS } from "./relay/common.ts";
+import { SPEAKS, here } from "./relay/common.ts";
 
 /** A W3C `traceparent`: its trace and span. */
 const TRACE = /^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/;
@@ -20,8 +21,11 @@ const TRACE = /^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/;
  * answer (Claude's): it's told the network is starting just within that, rather than seeing its own timeout.
  */
 export const HOLD = 28_000;
-/** How often a held call is tried again, in milliseconds. */
-const AGAIN = 1_000;
+/**
+ * How often a held call is tried again, in milliseconds: a server taking over from the build before it joins the
+ * tunnel within a second of the last one leaving it (2 Dec), and a call tried a second apart waited up to a second more.
+ */
+const AGAIN = 250;
 /** What a caller is told where no server took a call. */
 const STARTING = "This network's servers are starting, or none is on. Try again in a minute.";
 
@@ -85,6 +89,7 @@ export async function forward(env: Env, message: string, hold = HOLD, signal?: A
       }
       // 530: no server is connected. 503: the one reached is stopping, or stepped aside.
       if (answer.status !== 530 && answer.status !== 503) return { why: `The network's servers answered ${answer.status}: ${(await answer.text()).slice(0, 200)}` };
+      if (answer.status === 530 && tries === 1 && hold > 0) await here(env.PRESENCE, (presence) => presence.unserved()).catch(() => {});
       why = STARTING;
     } catch (error) {
       if (signal?.aborted) return { why: "Whoever asked went away" };
