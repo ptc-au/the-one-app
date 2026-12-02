@@ -8,12 +8,18 @@ defmodule AgentSkills.Writer do
   Each skill with its own folder in `skill://` gets one here, all its files and the skills beneath it, named
   `<network>-<its first part>`: an app's by the name it's installed by, One Core's by its own. The network's name is
   its address in kebab case, so two networks' skills sit side by side. One named for the network alone lists them.
+
+  Its person's Macs with the One App open, which run no server, get them the same way, through Remote Shell
+  (`remote-shell_run`): the skills as a .tar.gz and a script that writes them as this does here. They're sent when
+  they change, and every ten minutes, so a folder deleted there comes back.
   """
   use GenServer
   require Logger
   @behaviour OneCore.Service
 
   @every 60_000
+  # How long a Mac's skills are left as they were sent before they're sent again, in milliseconds.
+  @again 600_000
   @marker ".agent-skills"
 
   @impl OneCore.Service
@@ -30,7 +36,7 @@ defmodule AgentSkills.Writer do
   @impl GenServer
   def init(_) do
     send(self(), :write)
-    {:ok, %{listed: nil, skills: %{}, logged: MapSet.new()}}
+    {:ok, %{listed: nil, skills: %{}, logged: MapSet.new(), sent: %{}}}
   end
 
   @impl GenServer
@@ -43,7 +49,8 @@ defmodule AgentSkills.Writer do
     with [who | _] <- OneCore.Service.acts_for(),
          {:ok, network} <- network() do
       state = skills(who, network, state)
-      Enum.reduce(roots(System.user_home!()), state, &write(&1, network, &2))
+      state = Enum.reduce(roots(System.user_home!()), state, &write(&1, network, &2))
+      send_to_macs(who, network, state)
     else
       [] -> state
       {:error, why} -> log_once(state, why)
@@ -166,6 +173,68 @@ defmodule AgentSkills.Writer do
         Logger.info("Agent Skills removed #{Path.join(root, name)}")
         state
     end
+  end
+
+  # Each of `who`'s Macs with the One App open: the skills, sent where they changed or were sent long enough ago, and
+  # written there by `script/2` as `write/3` writes them here.
+  defp send_to_macs(who, network, state) do
+    tar = tar(network, state.skills)
+    hash = :crypto.hash(:sha256, tar)
+    now = System.monotonic_time(:millisecond)
+
+    for key <- OneCore.Server.devices(),
+        OneCore.Hooks.whose(key) == who,
+        not match?({^hash, at} when now - at < @again, state.sent[key]),
+        {:ok, %{"os" => "macos"}} <- [OneCore.Devices.ask(key, "remote-shell", "about", %{})],
+        reduce: state do
+      state ->
+        case OneCore.Devices.ask(key, "remote-shell", "run", %{command: script(tar), by: who, timeout: 60}) do
+          {:ok, %{"exit" => 0}} -> %{state | sent: Map.put(state.sent, key, {hash, now})}
+          {:ok, ran} -> log_once(state, "couldn't write them on a Mac: #{ran["stderr"] || ran["error"]}")
+          {:error, why} -> log_once(state, "couldn't write them on a Mac: #{why}")
+        end
+    end
+  end
+
+  # The skills as a .tar.gz, each folder in `skills/` with its marker, and the marker alone as `marker`.
+  defp tar(network, skills) do
+    entries =
+      for {folder, files} <- skills, {path, text} <- Map.put(files, @marker, marker(network)),
+          do: {String.to_charlist("skills/#{folder}/#{path}"), text}
+
+    file = Path.join(System.tmp_dir!(), "agent-skills-#{System.unique_integer([:positive])}.tar.gz")
+
+    try do
+      :ok = :erl_tar.create(String.to_charlist(file), [{~c"marker", marker(network)} | Enum.sort(entries)], [:compressed])
+      File.read!(file)
+    after
+      File.rm(file)
+    end
+  end
+
+  # What a Mac runs, in its person's home, to write the skills in `tar` as `write/3` does: in each agent tool's
+  # folder that's there, each skill's folder is written whole beside it and moved in where it's ours or missing, and
+  # one of ours whose skill is gone is removed.
+  defp script(tar) do
+    """
+    set -e
+    cd "$HOME"
+    here=$(mktemp -d); trap 'rm -rf "$here"' EXIT
+    printf %s '#{Base.encode64(tar)}' | base64 -d | tar -xzf - -C "$here"
+    for root in .claude/skills .agents/skills; do
+      [ -d "$(dirname "$root")" ] || continue
+      mkdir -p "$root"
+      for skill in "$here"/skills/*; do
+        folder="$root/$(basename "$skill")"
+        if [ -e "$folder" ] && ! cmp -s "$folder/#{@marker}" "$here/marker"; then echo "left $folder alone" >&2; continue; fi
+        if [ -e "$folder" ] && diff -rq "$skill" "$folder" >/dev/null; then continue; fi
+        rm -rf "$folder.writing"; cp -R "$skill" "$folder.writing"; rm -rf "$folder"; mv "$folder.writing" "$folder"
+      done
+      for folder in "$root"/*; do
+        [ -e "$here/skills/$(basename "$folder")" ] || ! cmp -s "$folder/#{@marker}" "$here/marker" || rm -rf "$folder"
+      done
+    done
+    """
   end
 
   # A skill's folder is written whole beside it and moved in, so an agent tool never reads half of one.
