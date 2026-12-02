@@ -144,6 +144,13 @@ impl Reports {
             let _ = timeout(TELLING, self.client.close()).await;
         }
     }
+
+    /// Tells a server what's reported meanwhile (`tell`), holding up nothing: a round trip to a server, which held up
+    /// telling systemd the server is ready by 450 ms (2 Dec).
+    fn tell_meanwhile(&self) {
+        let client = self.client.clone();
+        tokio::spawn(async move { timeout(TELLING, client.request("ping", json!({}))).await });
+    }
 }
 
 /// Now, in milliseconds since 1970.

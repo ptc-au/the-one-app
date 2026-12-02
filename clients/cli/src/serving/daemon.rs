@@ -253,7 +253,7 @@ pub(super) async fn taken(
     if verifying {
         reports.update(&from, &pair.build, began.map(since), None, "took");
     }
-    reports.tell(false).await;
+    reports.tell_meanwhile();
     Ok(record)
 }
 
