@@ -317,6 +317,8 @@ pub(super) async fn stopped() {
 /// Tells the server `told`, a line of JSON: what it is, which it says to the network, or to say the latest builds
 /// (`OneCore.Release`). A server that has stopped is told nothing, and needs telling nothing.
 pub(super) async fn tell(server: &mut Child, told: &Told) {
+    #[cfg(unix)]
+    prefetch::told(server).await;
     if let Some(input) = server.stdin.as_mut() {
         let _ = input.write_all(format!("{told}\n").as_bytes()).await;
         let _ = input.flush().await;

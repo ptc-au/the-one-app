@@ -4,12 +4,13 @@
 //! Windows' Prefetcher reads what a program's start read last time. The server takes each once, as it starts, and only
 //! from this, its own input, so what it's told was what the bucket said after it was started (`OneCore.Bucket.Prefetch`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::AsFd;
 
 use client::serve::{Prefetched, PrefetchedResponse};
 use data_encoding::{BASE64, BASE64URL_NOPAD};
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{Semaphore, mpsc, oneshot};
+use tokio::task::{JoinHandle, JoinSet};
 
 use super::*;
 
@@ -26,39 +27,82 @@ pub(super) fn asks(home: &Path) -> Vec<String> {
     fs::read(home.join("prefetch")).ok().and_then(|asks| serde_json::from_slice(&asks).ok()).unwrap_or_default()
 }
 
+/// What's telling each server it started its answers, by its process: what cuts it short, and the task.
+static TELLING: std::sync::Mutex<Vec<(u32, oneshot::Sender<()>, JoinHandle<()>)>> = std::sync::Mutex::new(Vec::new());
+
 /// Asks the presigner at `address` each of `asks` as `server`, whose key is kept in `home` and which is for `who`,
-/// and tells it each answer on its input, starting with what it asks. It's told every one, an answer or none, once.
+/// and tells it each answer on its input, starting with what it asks. It's told every one, an answer or none, once,
+/// and all of them before anything else it's told (`told`).
 pub(super) fn start(server: &Child, home: &Path, address: &str, who: &str, asks: Vec<String>) -> Result<()> {
     let key = client::key(&home.join("key"))?;
     // The server's own token: the list of servers it's on (`OneCore.Edge.token/0`).
     let token = BASE64URL_NOPAD.encode(json!({"list": format!("{who}/")}).to_string().as_bytes());
     let network = client::Network { address: address.to_owned(), token };
     let url = format!("{}/presigner/read", address.trim_end_matches('/'));
-    // Its input stays the program's to tell it what else it's told, which it's told only once it has started.
+    // Its input stays the program's to tell it what else it's told, once this has told it all (`told`).
     let input = server.stdin.as_ref().context("the server's input")?.as_fd().try_clone_to_owned()?;
     let mut input = tokio::fs::File::from_std(fs::File::from(input));
     let web = client::web()?;
     let (answered, mut answers) = mpsc::unbounded_channel();
     let at_once = Arc::new(Semaphore::new(AT_ONCE));
     let first = Told::Prefetching { prefetching: asks.clone() };
+    let mut untold: BTreeSet<String> = asks.iter().cloned().collect();
+    let mut asking = JoinSet::new();
     for ask in asks {
         let signed = network.signed(&key, "/presigner/read", &ask)?;
         let (url, web, answered, at_once) = (url.clone(), web.clone(), answered.clone(), at_once.clone());
-        tokio::spawn(async move {
+        asking.spawn(async move {
             let _turn = at_once.acquire().await;
             let response = asked(&web, &url, signed, &ask).await.ok().flatten();
-            let _ = answered.send(Told::Prefetched { prefetched: Prefetched { ask, response } });
+            let _ = answered.send(Prefetched { ask, response });
         });
     }
     drop(answered);
-    tokio::spawn(async move {
-        let _ = input.write_all(format!("{first}\n").as_bytes()).await;
-        while let Some(told) = answers.recv().await {
+    let (cut, mut cut_short) = oneshot::channel();
+    let telling = tokio::spawn(async move {
+        let mut tell = async |told: Told| {
             let _ = input.write_all(format!("{told}\n").as_bytes()).await;
+            let _ = input.flush().await;
+        };
+        tell(first).await;
+        loop {
+            tokio::select! {
+                prefetched = answers.recv() => match prefetched {
+                    Some(prefetched) => {
+                        untold.remove(&prefetched.ask);
+                        tell(Told::Prefetched { prefetched }).await;
+                    }
+                    None => break,
+                },
+                // Those still being asked are told as none, and no longer asked (`asking`, dropped).
+                _ = &mut cut_short => {
+                    for ask in std::mem::take(&mut untold) {
+                        tell(Told::Prefetched { prefetched: Prefetched { ask, response: None } }).await;
+                    }
+                    break;
+                }
+            }
         }
-        let _ = input.flush().await;
+        drop(asking);
     });
+    let mut all = TELLING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    all.retain(|(_, _, telling)| !telling.is_finished());
+    all.extend(server.id().map(|id| (id, cut, telling)));
     Ok(())
+}
+
+/// Returns once `server` has been told every answer it was promised, those still being asked as none, so what it's
+/// told next isn't told among them: a server that has started may not have asked them.
+pub(super) async fn told(server: &Child) {
+    let Some(id) = server.id() else { return };
+    let telling = {
+        let mut all = TELLING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        all.iter().position(|(of, ..)| *of == id).map(|at| all.swap_remove(at))
+    };
+    if let Some((_, cut, telling)) = telling {
+        let _ = cut.send(());
+        let _ = telling.await;
+    }
 }
 
 /// What the presigner at `url` answered `ask`, `signed` by the server, where it's what the bucket said of the blob.
