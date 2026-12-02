@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 /// The canonical codes this client says itself, of the 17 in `google/rpc/code.proto`.
 pub mod code {
     pub const UNKNOWN: i32 = 2;
+    pub const DEADLINE_EXCEEDED: i32 = 4;
     pub const PERMISSION_DENIED: i32 = 7;
     pub const FAILED_PRECONDITION: i32 = 9;
     pub const UNAVAILABLE: i32 = 14;

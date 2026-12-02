@@ -220,6 +220,9 @@ pub fn web() -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder().tls_backend_preconfigured(tls).connect_timeout(WEB_CONNECT).build()?)
 }
 
+/// How long an app's client waits for a server's answer where a request says none (`Client::waits`).
+pub const WAITS: Duration = Duration::from_secs(30);
+
 /// How long connecting over the web may take: TCP sends a connection's first packet again after one second and then
 /// three more, so two lost on a lossy link take seven. At three seconds, an update's download from GitHub timed out
 /// now and then from machines whose every other connection worked (20 Nov). What must fail fast says so itself
@@ -482,6 +485,10 @@ pub struct Client {
     sending: Mutex<()>,
     /// Since when no server has answered, if none has, and whether this device was offline then (`offline`).
     unanswered: std::sync::Mutex<Option<(Instant, bool)>>,
+    /// How long it waits for a server's answer to a request that says none (`_meta.timeout`), as an MCP client's request
+    /// timeout: what a person is looking at waits no longer than `WAITS`, and what an agent or a command runs for may
+    /// run as long as it takes, which a server tells it is still running (`THERE`).
+    waits: Option<Duration>,
     me: std::sync::Weak<Client>,
     /// The runtime the client was opened on, which telling a server runs on, since a record may come from a thread
     /// with none, as a window's commands do.
@@ -563,7 +570,7 @@ impl Client {
             home, key, address, state: watch::Sender::new(state), admitting: Mutex::default(),
             again: Arc::default(), approval: Arc::default(), link, retired: std::sync::Mutex::default(), reach, notifications, says, watching, resolvers, tools,
             listed, listing, tasks: std::sync::Mutex::default(), session, resource, telemetry: Arc::default(), sending: Mutex::default(), unanswered: std::sync::Mutex::default(),
-            me: me.clone(), runtime: tokio::runtime::Handle::current(),
+            waits: matches!(service, "app" | "widget").then_some(WAITS), me: me.clone(), runtime: tokio::runtime::Handle::current(),
         });
         accept(endpoint, client.me.clone());
         client.panics();

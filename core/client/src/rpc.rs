@@ -277,6 +277,12 @@ impl Client {
                         static TOKENS: AtomicU64 = AtomicU64::new(0);
                         request["params"]["_meta"]["progressToken"] = json!(TOKENS.fetch_add(1, Ordering::Relaxed));
                     }
+                    // It says how long this client waits for the answer, as an MCP client's request timeout does and gRPC's
+                    // `grpc-timeout`, which a server that stops waits for it for no longer than; a task, which nobody waits
+                    // for, says none.
+                    if let Some(waits) = self.waits.filter(|_| request.get("id").is_some() && request["params"]["task"].is_null()) {
+                        request["params"]["_meta"]["timeout"] = json!(request["params"]["_meta"]["timeout"].as_u64().unwrap_or(waits.as_millis() as u64));
+                    }
                     self.resolve(&mut request).await?;
                     let reads = self.reads(&request).await?;
                     let span = request.get("id").is_some().then(|| self.span(&mut request));
@@ -317,7 +323,15 @@ impl Client {
                 false => unanswered(),
             }))
         };
-        let response = match (request.await, &write) {
+        // And gives up then: the request ends, and the server it was asked is told it's no longer waited for.
+        let waited = said.as_ref().and_then(|said| said["params"]["_meta"]["timeout"].as_u64()).map(Duration::from_millis);
+        let asked = match waited {
+            Some(waited) => tokio::time::timeout(waited, request).await.unwrap_or_else(|_| {
+                Err(Status::new(code::DEADLINE_EXCEEDED, "CLIENT_TIMEOUT", "The server didn't answer in time. Try again in a moment.").into())
+            }),
+            None => request.await,
+        };
+        let response = match (asked, &write) {
             (Ok(response), Some((key, _again))) => {
                 let response = opened(&self.key, key, response);
                 self.remember(key, &response);
