@@ -162,6 +162,7 @@ defmodule ChromeProfiles do
             session: %{type: "string", pattern: "^[a-z0-9][a-z0-9_.-]*$", description: "the browser's name, which Chrome's tools take"},
             description: %{type: "string", description: "what it's for, in a few words"},
             url: %{type: "string", description: "the page to open"},
+            machine: %{type: "string", description: "the machine to run it on, by its name, as Chrome's `open` takes it; default this one, or the first that's on"},
             save: %{type: "boolean", description: "whether it's saved back to the profile before it's closed; default true. false for a throwaway"}
           }
         },
@@ -281,7 +282,7 @@ defmodule ChromeProfiles do
     name = profile!(call, name)
     open!(call, session, name)
     note(call, session, fn _ -> %{"profile" => name, "save" => Map.get(inputs, "save", true), "update" => nil, "state" => "ready"} end)
-    opened = Call.tool(call, "chrome", "open", Map.take(inputs, ~w(session description url)))
+    opened = Call.tool(call, "chrome", "open", Map.take(inputs, ~w(session description url machine)))
     Map.put(opened, "profile", name)
   end
 

@@ -36,9 +36,13 @@ defmodule Chrome.Browser do
   @mcp "@playwright/mcp@0.0.85"
   # How long a browser may go unused before it's stopped: its folder, so its profile, stays.
   @idle :timer.hours(2)
-  # Chrome's profile is `Local State` and `Default`, without its caches. A Service Worker's ScriptCache stays: it's the
-  # only copy of an extension's background script.
+  # Chrome's profile is `Local State` and `Default`, without its caches, and its cookies as DevTools gives them
+  # (`@cookies`). A Service Worker's ScriptCache stays: it's the only copy of an extension's background script. Chrome's
+  # own Cookies file stays behind: it's encrypted with a key of the OS it was written on (Linux's, a Mac's keychain,
+  # Windows' DPAPI), which no other machine can read.
   @pack [
+    "--exclude=./Default/Cookies",
+    "--exclude=./Default/Cookies-journal",
     "--exclude=./Default/Cache",
     "--exclude=./Default/Code Cache",
     "--exclude=./Default/GPUCache",
@@ -90,6 +94,50 @@ defmodule Chrome.Browser do
     ws.onclose = () => process.exit(0)
     setTimeout(() => process.exit(0), 5000)
   })().catch(() => process.exit(1))
+  """
+
+  # A browser's cookies, every one, session cookies too, in the file its profile keeps them in between runs, as
+  # DevTools' `Storage.getCookies` gives them, so they open on any OS (`@pack`) and a sign-in that's only a session
+  # cookie (Okta's, NetSuite's) stays signed in.
+  @cookies "cookies.json"
+  @cookies_out ~S"""
+  (async () => {
+    const info = await (await fetch(process.argv[1] + "/json/version")).json()
+    const ws = new WebSocket(info.webSocketDebuggerUrl.replace(/^ws:\/\/[^/]+/, process.argv[1].replace(/^http/, "ws")))
+    ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: "Storage.getCookies" }))
+    ws.onmessage = ({ data }) => {
+      const said = JSON.parse(data)
+      if (said.id !== 1) return
+      if (said.error) (console.error(said.error.message), process.exit(1))
+      require("fs").writeFileSync(process.argv[2], JSON.stringify(said.result.cookies))
+      process.exit(0)
+    }
+  })().catch((e) => (console.error(String(e)), process.exit(1)))
+  """
+
+  # Puts them back with `Storage.setCookies`. A cookie of one host alone is set by its URL, which keeps it that host's
+  # (a `__Host-` cookie can't have a domain at all), and one of a domain by its domain.
+  @cookies_in ~S"""
+  (async () => {
+    const cookies = JSON.parse(require("fs").readFileSync(process.argv[2], "utf8")).map((c) => ({
+      name: c.name, value: c.value, path: c.path, secure: c.secure, httpOnly: c.httpOnly, priority: c.priority,
+      ...(c.domain.startsWith(".") ? { domain: c.domain } : { url: `${c.secure || c.sourceScheme === "Secure" ? "https" : "http"}://${c.domain}${c.path}` }),
+      ...(c.sameSite && { sameSite: c.sameSite }),
+      ...(!c.session && { expires: c.expires }),
+      ...(c.sourceScheme && { sourceScheme: c.sourceScheme }),
+      ...(c.sourcePort !== undefined && { sourcePort: c.sourcePort }),
+      ...(c.partitionKey && { partitionKey: c.partitionKey }),
+    }))
+    const info = await (await fetch(process.argv[1] + "/json/version")).json()
+    const ws = new WebSocket(info.webSocketDebuggerUrl.replace(/^ws:\/\/[^/]+/, process.argv[1].replace(/^http/, "ws")))
+    ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: "Storage.setCookies", params: { cookies } }))
+    ws.onmessage = ({ data }) => {
+      const said = JSON.parse(data)
+      if (said.id !== 1) return
+      if (said.error) (console.error(said.error.message), process.exit(1))
+      process.exit(0)
+    }
+  })().catch((e) => (console.error(String(e)), process.exit(1)))
   """
 
   @impl OneCore.Service
@@ -225,9 +273,10 @@ defmodule Chrome.Browser do
   """
   def quit(service, session) do
     %{cdp: cdp, node: node, folder: folder} = GenServer.call(service, {:use, session}) || raise "#{session} isn't running"
+    profile = Path.join(folder, "profile")
+    cookies_out!(service, node, cdp, profile)
     ended = run_node(service, node, @close, ["http://127.0.0.1:#{cdp}"], 30)
     GenServer.call(service, {:stopped?, session, 10_000}, 15_000)
-    profile = Path.join(folder, "profile")
     preferences = Path.join(profile, "Default/Preferences")
     if File.exists?(preferences), do: File.write!(preferences, String.replace(File.read!(preferences), ~s("exit_type":"Crashed"), ~s("exit_type":"Normal")))
     tarball = Path.join(folder, "user-data.tar.gz")
@@ -235,7 +284,7 @@ defmodule Chrome.Browser do
     # GNU tar is told to keep patterns whole and not to mind a file Chrome writes as it's read; a Mac's tar knows neither.
     gnu = if platform() == :linux, do: ["--anchored", "--warning=no-file-changed"], else: []
 
-    case Command.run(["tar", "-czf", tarball, "-C", profile] ++ gnu ++ @pack ++ ["./Local State", "./Default"], 120) do
+    case Command.run(["tar", "-czf", tarball, "-C", profile] ++ gnu ++ @pack ++ ["./Local State", "./Default", "./" <> @cookies], 120) do
       %{exit: code} when code in [0, 1] -> %{"user_data" => tarball, "size" => File.stat!(tarball).size, "closed" => ended.exit == 0}
       %{stderr: why} -> raise "Couldn't pack #{session}'s user data dir: #{String.trim(why)}"
     end
@@ -346,6 +395,27 @@ defmodule Chrome.Browser do
     file = Path.join(OneCore.Service.folder(service), "script-" <> Base.encode16(:crypto.hash(:sha256, source), case: :lower) <> ".js")
     if not File.exists?(file), do: File.write!(file, source)
     Command.run([node, file | arguments], timeout, options)
+  end
+
+  # Writes the browser's cookies into its profile (`@cookies`), for whatever starts from it next.
+  defp cookies_out!(service, node, cdp, profile) do
+    case run_node(service, node, @cookies_out, ["http://127.0.0.1:#{cdp}", Path.join(profile, @cookies)], 30) do
+      %{exit: 0} -> :ok
+      %{stderr: why} -> raise "Couldn't read the browser's cookies: #{String.trim(why)}"
+    end
+  end
+
+  # Puts back the cookies its profile came with, before any page loads, and lets go of the file: Chrome keeps them
+  # from here, in its own.
+  defp cookies_in!(service, node, cdp, profile) do
+    file = Path.join(profile, @cookies)
+
+    if File.exists?(file) do
+      case run_node(service, node, @cookies_in, ["http://127.0.0.1:#{cdp}", file], 30) do
+        %{exit: 0} -> File.rm!(file)
+        %{stderr: why} -> raise "Couldn't put back the profile's cookies: #{String.trim(why)}"
+      end
+    end
   end
 
   defp folder(service, session), do: Path.join([OneCore.Service.folder(service), "browsers", session])
@@ -722,6 +792,7 @@ defmodule Chrome.Browser do
     said = listening(wall)
     {cdp, bridge} = Chrome.Pump.listen(Path.join(run, "cdp.sock"))
     devtools!(cdp, wall)
+    cookies_in!(service, node, cdp, profile)
     output = Path.join(folder, "output")
     File.mkdir_p!(output)
     {mcp_port, mcp} = mcp(node, cli, cdp, output, home)

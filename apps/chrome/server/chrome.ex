@@ -254,7 +254,8 @@ defmodule Chrome do
         name: "quit",
         description:
           "For an app that keeps a browser's user data dir: quit its Chrome as a person would, so it writes everything " <>
-            "down, and pack its user data dir without caches into a gzipped tarball on its machine, for `send`. Its " <>
+            "down, and pack its user data dir without caches, its cookies as DevTools gives them (session cookies too), " <>
+            "which open on any OS, into a gzipped tarball on its machine, for `send`. Its " <>
             "folder stays, with Chrome stopped, until `close`.",
         inputs: object(),
         outputs: %{
