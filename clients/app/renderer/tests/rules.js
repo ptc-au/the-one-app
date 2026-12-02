@@ -135,6 +135,9 @@ export function coveredBy(nodes) {
 /// What a person sees whole: drawn opaque, all of its box in the window, and nothing above it disabled (WCAG asks no
 /// contrast of what's disabled).
 const seen = (node) => node.rect && node.rect.width > 0 && node.rect.height > 0 && node.opacity >= 0.99 && node.seen >= 0.99
+/// Words in what's blurred (`filter: blur()`) aren't read as they are: a number rolling in, blurred as it moves fast, is
+/// motion, and the rule is for what a person reads.
+const blurred = (node, above) => [node, ...above].some((one) => one.resolved?.filter && one.resolved.filter !== "none")
 const disabled = (node, above) => [node, ...above].some((one) => one.states?.disabled === true || one.states?.disabled === "true")
 const said = (node) => JSON.stringify(node.name ?? node.role ?? node.kind)
 
@@ -145,7 +148,7 @@ export function contrast(nodes, file, [width]) {
   const shot = picture(file, width)
   return pages(nodes).flatMap(({ here, byId, above, covered }) =>
     here.flatMap((node) => {
-      if (node.kind !== "text" || !node.name?.trim() || !seen(node) || disabled(node, above(node)) || covered(node)) return []
+      if (node.kind !== "text" || !node.name?.trim() || !seen(node) || disabled(node, above(node)) || blurred(node, above(node)) || covered(node)) return []
       // Its glyphs' boxes: its pieces of text's, which are as wide as their words, else its own.
       const pieces = (node.children ?? []).map((child) => byId.get(child)).filter((child) => child?.kind === "raw-text" && child.rect?.width > 0)
       const boxes = pieces.length ? pieces.map((piece) => piece.rect) : [node.rect]

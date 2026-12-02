@@ -29,7 +29,7 @@ use crate::tree::Node;
 #[derive(Clone, Debug)]
 pub struct Look {
     pub background: Option<Hsla>,
-    /// The gradients over its background, the first on top (`backgroundImage`, CSS's `linear-gradient()`,
+    /// The gradients over its background, the first on top (`backgroundImage`, CSS's `linear-gradient()` and
     /// `radial-gradient()` and `conic-gradient()`).
     pub background_image: Vec<crate::css::Gradient>,
     pub border_color: Hsla,
@@ -40,6 +40,10 @@ pub struct Look {
     /// What's behind it, blurred so far and saturated so much, under its background, and whether it's the system's own
     /// material, where the host has one.
     pub material: Option<(f32, f32, bool)>,
+    /// What it draws, itself and all in it, blurred across and down by this much (`filter: blur()`, its sigma in
+    /// pixels), as a group, as CSS's `filter` is; none (0, 0) where glass is a plain tint (`reduced_transparency`),
+    /// since a weak GPU can't take it at its refresh rate and what's blurred is only softer.
+    pub blur: (f32, f32),
     pub opacity: f32,
     pub clips: bool,
     pub scrolls: bool,
@@ -163,6 +167,7 @@ impl Default for Look {
             radii: Corners::all(Radius::Px(0.0)),
             shadows: Vec::new(),
             material: None,
+            blur: (0.0, 0.0),
             opacity: 1.0,
             clips: false,
             scrolls: false,
@@ -669,6 +674,7 @@ fn computed(style: &Map<String, Value>, conditions: Conditions) -> Computed {
             shadow => shadow.and_then(token_of).map(|(token, _)| table().shadows(token, conditions)).unwrap_or_default(),
         },
         material: get("backdropFilter").and_then(token_of).and_then(|(token, _)| table().material(token, conditions)),
+        blur: if conditions.reduced_transparency { (0.0, 0.0) } else { word("filter").map_or((0.0, 0.0), crate::css::blur) },
         opacity: number("opacity").unwrap_or(1.0),
         clips,
         scrolls: false,

@@ -1399,6 +1399,7 @@ struct Raster {
     @location(4) rotation_scale: vec4<f32>,
     @location(5) translation: vec2<f32>,
     @location(6) slot: vec4<f32>,
+    @location(7) blur: vec2<f32>,
 }
 
 struct RasterVarying {
@@ -1408,6 +1409,8 @@ struct RasterVarying {
     @location(2) clip_distances: vec4<f32>,
     @location(3) @interpolate(flat) mask_radii: vec4<f32>,
     @location(4) @interpolate(flat) slot: vec4<f32>,
+    // How far it's blurred across and down, in texels.
+    @location(5) @interpolate(flat) blur: vec2<f32>,
 }
 
 @vertex
@@ -1420,9 +1423,51 @@ fn vs_raster(@builtin(vertex_index) vertex_id: u32, raster: Raster) -> RasterVar
     out.uv = unit_vertex;
     out.opacity = raster.opacity;
     out.slot = raster.slot;
+    // Its blur is in the pixels it's drawn in; its image is read in its own, which it's drawn grown or shrunk from.
+    out.blur = raster.blur * raster.slot.zw / max(bounds.size, vec2<f32>(1.0));
     out.clip_distances = distance_from_clip_rect_transformed(unit_vertex, bounds, bounds_of(raster.mask_bounds), transformation);
     out.mask_radii = raster.mask_radii;
     return out;
+}
+
+// How many taps a blur takes each side of the middle, along one axis alone and along each of two.
+const BLUR_TAPS_ONE: i32 = 32;
+const BLUR_TAPS_TWO: i32 = 7;
+
+// A Gaussian's weight `distance` from its middle, its sigma `sigma`.
+fn blur_weight(distance: f32, sigma: f32) -> f32 {
+    return exp(-0.5 * distance * distance / (sigma * sigma));
+}
+
+// The image's texel at `at` (in its texture's), held within its slot, so what's drawn beside it never shows in it.
+fn raster_tap(at: vec2<f32>, slot: vec4<f32>) -> vec4<f32> {
+    let held = clamp(at, slot.xy + 0.5, slot.xy + slot.zw - 0.5);
+    return textureSampleLevel(t_sprite, s_sprite, held / vec2<f32>(textureDimensions(t_sprite)), 0.0);
+}
+
+// The image at `at`, blurred by a Gaussian `sigma` texels wide across and down, which is separable and read as taps
+// along each axis that's blurred, spaced so the taps reach three sigma; both axes at once read a grid of them, fewer
+// to a side. Premultiplied, as the image is, so what's clear blurs in as clear.
+fn raster_blurred(at: vec2<f32>, slot: vec4<f32>, sigma: vec2<f32>) -> vec4<f32> {
+    let across = sigma.x > 0.25;
+    let down = sigma.y > 0.25;
+    if (!across && !down) {
+        return raster_tap(at, slot);
+    }
+    let taps = select(BLUR_TAPS_ONE, BLUR_TAPS_TWO, across && down);
+    let step = vec2<f32>(max(1.0, 3.0 * sigma.x / f32(taps)), max(1.0, 3.0 * sigma.y / f32(taps)));
+    let reach = vec2<i32>(select(0, taps, across), select(0, taps, down));
+    var sum = vec4<f32>(0.0);
+    var total = 0.0;
+    for (var j = -reach.y; j <= reach.y; j++) {
+        let wy = select(1.0, blur_weight(f32(j) * step.y, sigma.y), down);
+        for (var i = -reach.x; i <= reach.x; i++) {
+            let weight = wy * select(1.0, blur_weight(f32(i) * step.x, sigma.x), across);
+            sum += weight * raster_tap(at + vec2<f32>(f32(i) * step.x, f32(j) * step.y), slot);
+            total += weight;
+        }
+    }
+    return sum / total;
 }
 
 // Its texture holds what was drawn over nothing, premultiplied as every target is: it's drawn over what's there as it
@@ -1433,7 +1478,11 @@ fn vs_raster(@builtin(vertex_index) vertex_id: u32, raster: Raster) -> RasterVar
 @fragment
 fn fs_raster(input: RasterVarying) -> @location(0) vec4<f32> {
     let at = input.slot.xy + input.uv * input.slot.zw;
-    let texel = textureSample(t_sprite, s_sprite, at / vec2<f32>(textureDimensions(t_sprite)));
+    let texel = select(
+        textureSample(t_sprite, s_sprite, at / vec2<f32>(textureDimensions(t_sprite))),
+        raster_blurred(at, input.slot, input.blur),
+        input.blur.x > 0.25 || input.blur.y > 0.25,
+    );
     let mask = mask_coverage(input.clip_distances, input.mask_radii);
     if (mask <= 0.0) {
         return vec4<f32>(0.0);

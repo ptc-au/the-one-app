@@ -223,6 +223,12 @@ function declarations(property: string, value: any): string {
       return `rotate:${value}deg`
     case "backdropFilter":
       return `-webkit-backdrop-filter:${plain};backdrop-filter:${plain}`
+    case "filter": {
+      // CSS's `blur()` takes one length, so across and down by their own (`blur(0 8px)`) is SVG's `feGaussianBlur`, as a data URL the page can draw where a browser takes one.
+      const [across, down] = String(value).match(/-?[\d.]+/g) ?? []
+      if (across === undefined || down === undefined || Number(across) === Number(down)) return `filter:${down === undefined ? plain : `blur(${across}px)`}`
+      return `filter:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='b'%3E%3CfeGaussianBlur stdDeviation='${across} ${down}'/%3E%3C/filter%3E%3C/svg%3E#b")`
+    }
     case "appRegion":
       return `-webkit-app-region:${plain};app-region:${plain}`
     case "lineClamp":

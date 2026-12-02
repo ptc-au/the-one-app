@@ -16,8 +16,8 @@ use crate::style::{Computed, Look, Offset};
 use crate::tokens::{Radius, Shadow};
 use crate::tree::Id;
 
-/// A property's value, as it moves: a number, a length, a colour, the shadows under it, or what shows through it
-/// (`Look::material`).
+/// A property's value, as it moves: a number, a length, a colour, the shadows under it, what shows through it
+/// (`Look::material`), or how far it's blurred across and down (`Look::blur`).
 #[derive(Clone, Debug, PartialEq)]
 enum Value {
     Number(f32),
@@ -26,6 +26,7 @@ enum Value {
     Colour(Option<Rgba>),
     Shadows(Vec<Shadow>),
     Material(Option<(f32, f32, bool)>),
+    Blur((f32, f32)),
 }
 
 /// Two colours `part` of the way from one to the other: through Oklch, premultiplied, its hue the shorter way round, as
@@ -95,13 +96,15 @@ impl Value {
                 };
                 Value::Material(Some((between(one.0, other.0), between(one.1, other.1), if part >= 1.0 { other.2 } else { false })))
             }
+            // Each way on its own, as CSS's `filter: blur()` moves from none.
+            (Value::Blur(a), Value::Blur(b)) => Value::Blur((between(a.0, b.0), between(a.1, b.1))),
             _ => return None,
         })
     }
 }
 
 /// The properties that move, and whether each moves something (which reduced motion doesn't), as against fading.
-const PROPERTIES: [(&str, bool); 16] = [
+const PROPERTIES: [(&str, bool); 17] = [
     ("opacity", false),
     ("scale", true),
     ("rotate", true),
@@ -118,6 +121,7 @@ const PROPERTIES: [(&str, bool); 16] = [
     ("borderBottomStartRadius", false),
     ("boxShadow", false),
     ("backdropFilter", false),
+    ("filter", false),
 ];
 
 fn get(computed: &Computed, property: &str) -> Option<Value> {
@@ -158,6 +162,7 @@ fn drawn(look: &Look, property: &str) -> Option<Value> {
         "borderBottomStartRadius" => radius(look.radii.bottom_left),
         "boxShadow" => Value::Shadows(look.shadows.clone()),
         "backdropFilter" => Value::Material(look.material),
+        "filter" => Value::Blur(look.blur),
         _ => return None,
     })
 }
@@ -196,6 +201,7 @@ fn set(computed: &mut Computed, property: &str, value: Value) {
         ("borderBottomStartRadius", value) => look.radii.bottom_left = radius(value),
         ("boxShadow", Value::Shadows(shadows)) => look.shadows = shadows,
         ("backdropFilter", Value::Material(material)) => look.material = material,
+        ("filter", Value::Blur(blur)) => look.blur = blur,
         _ => {}
     }
 }

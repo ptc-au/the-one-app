@@ -321,6 +321,8 @@ pub(super) struct Painter<'a> {
     /// frame drawn from surfaces and their tiles is checked against one drawn without.
     pub(super) afresh: bool,
     pub(super) recording: Option<Id>,
+    /// The node being painted as a group to be blurred (`paint_blurred`), whose own blur isn't taken again.
+    pub(super) filtering: Option<Id>,
     /// The layer being drawn is a group faded as one (`Look::opacity` under 1, with what's in it), as CSS's `opacity`
     /// and Core Animation's group opacity draw one: everything in it, its words and what moves too, is drawn into its
     /// picture, which is then faded, so nothing in it shows through what's over it in it.

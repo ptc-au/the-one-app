@@ -348,6 +348,7 @@ impl Screen {
             unseen: !self.visible,
             afresh: self.afresh,
             recording: None,
+            filtering: None,
             grouping: false,
             parts: Vec::new(),
         };

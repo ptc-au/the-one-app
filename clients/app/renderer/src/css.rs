@@ -98,6 +98,20 @@ pub fn shadows(text: &str) -> Vec<Shadow> {
         .collect()
 }
 
+/// A `filter`'s blur, as CSS's `blur()` takes it: how far across and down it spreads, in pixels, the Gaussian's
+/// sigma. `blur(8px)` is the same both ways; `blur(0 8px)` is along and down, as SVG's `feGaussianBlur` has its
+/// `stdDeviation="0 8"`, the one way the web blurs along one axis, which CSS's own `blur()` can't. Anything else, or
+/// `none`, is no blur.
+pub fn blur(text: &str) -> (f32, f32) {
+    let Some(inner) = text.trim().strip_prefix("blur(").and_then(|inner| inner.strip_suffix(')')) else { return (0.0, 0.0) };
+    let lengths: Vec<f32> = words(inner).into_iter().filter_map(|word| word.strip_suffix("px").unwrap_or(word).parse::<f32>().ok()).map(|length| length.max(0.0)).collect();
+    match lengths.as_slice() {
+        [both] => (*both, *both),
+        [across, down] => (*across, *down),
+        _ => (0.0, 0.0),
+    }
+}
+
 /// A gradient, as CSS's `linear-gradient()`, `radial-gradient()` and `conic-gradient()` draw one: its colours along it,
 /// each at where it is (0 to 1, where CSS's say), the rest spread between, as CSS spreads them.
 #[derive(Clone, Debug, PartialEq)]

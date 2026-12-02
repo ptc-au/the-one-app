@@ -94,6 +94,13 @@ export interface Look {
    * colours hex, `rgba()` or `transparent`. */
   backgroundImage: string
   backdropFilter: Of<"material"> | "none"
+  /** What it draws, itself and all in it, blurred, as CSS's `filter: blur()`: `blur(8px)` the same across and down,
+   * and `blur(0 8px)` across and down by their own, as SVG's `feGaussianBlur` has its `stdDeviation="0 8"` (CSS's
+   * `blur()` takes one length, so the web blurs along one axis only through SVG's filter): a vertical blur for a
+   * number that rolls. It moves like `opacity` does (`transitionProperty`, keyframes), so it snaps sharp as it
+   * settles. Where glass is a plain tint (a weak GPU, or reduced transparency) it isn't blurred, only drawn sharp, and
+   * where it's turned (inside what `rotate`s) it isn't either. */
+  filter: "none" | `blur(${string})`
   /** A type style: size, line height, weight, tracking and figures together. */
   font: Of<"type">
   fontFamily: Of<"font">

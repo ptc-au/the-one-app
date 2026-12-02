@@ -28,7 +28,8 @@
  * once drawn and end (`animationDelay` and the rest), which a host of 5 leaves out; a host of 7 says which press of
  * the keyboard each `keydown` is (`Event.press`), which a host of 6 leaves out, so a page on one hears every key as
  * it did; the tables say 6 once every host has it. 8 added `voice`, a call's audio over WebRTC, which a host says it
- * draws (`Mutations.voice`), as `video` did at 5: the tables need no more, and a page that draws one names 8. */
+ * draws (`Mutations.voice`), as `video` did at 5: the tables need no more, and a page that draws one names 8. 9 added `filter` (`blur()`)
+ * and `conic-gradient()` in `backgroundImage`, which a host of 8 leaves undrawn: the tables need no more, and a page that uses one names 9. */
 export const RUNTIME_VERSION = 5
 
 /** A node, as the host knows it. `0` is the root, which the host makes: an app's window, or its frame. */
@@ -600,6 +601,9 @@ export interface Properties {
   backgroundImage: string
   /** A material token: what's behind it shows through, blurred, under its background. */
   backdropFilter: Ref | "none"
+  /** What it draws, itself and all in it, blurred, as CSS's `filter: blur()` (`blur(8px)`, or `blur(0 8px)`, across and
+   * down by their own, as SVG's `feGaussianBlur` has them), where a host draws one (`RUNTIME_VERSION` 9). */
+  filter: "none" | string
   /** A type style token: size, line height, weight, tracking and figures together. */
   font: Ref
   fontFamily: Ref

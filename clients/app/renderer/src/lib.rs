@@ -44,5 +44,5 @@ pub use view::{Appearance, Asked, Cursor, FONT, Late, MakeFrame, Notice, Panel, 
 /// entrypoint that needs a later one isn't drawn: a computer's window says so, and a phone opens it in its page. The
 /// UI library's own `RUNTIME_VERSION` (core/ui/src/drawing-primitives/renderer.ts) is the oldest one its tables need, and
 /// goes up only when a table changes in a way an older host couldn't read.
-pub const RUNTIME_VERSION: u32 = 8;
+pub const RUNTIME_VERSION: u32 = 9;
 

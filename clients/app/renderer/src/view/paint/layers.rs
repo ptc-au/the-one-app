@@ -91,7 +91,7 @@ impl Painter<'_> {
                 // drew, moved, the same to the pixel as drawn without a layer, so coming to rest there draws nothing
                 // again.
                 Part::Scene(scene, Some(_)) if grown == 1.0 && opacity == 1.0 && whole(by.x) && whole(by.y) => self.scene.splice(&scene, 1.0, [(by.x * self.scale).round(), (by.y * self.scale).round()], opacity, mask.scale_to(self.scale)),
-                Part::Scene(_, Some(tiles)) => self.scene.raster(&tiles, grown, [by.x * self.scale, by.y * self.scale], opacity, mask.scale_to(self.scale)),
+                Part::Scene(_, Some(tiles)) => self.scene.raster(&tiles, grown, [by.x * self.scale, by.y * self.scale], opacity, mask.scale_to(self.scale), [0.0; 2]),
                 Part::Scene(scene, None) => self.scene.splice(&scene, grown, [by.x * self.scale, by.y * self.scale], opacity, mask.scale_to(self.scale)),
                 Part::Sublayer(sublayer) => {
                     let transform = Transform { offset: point(sublayer.transform.offset.x * grown + by.x, sublayer.transform.offset.y * grown + by.y), scale: sublayer.transform.scale * grown, rest: sublayer.transform.rest };
@@ -160,6 +160,17 @@ impl Painter<'_> {
         let Some(leaf) = self.layout.taffy.get_node_context(taffy_node) else { return };
         let (id, text, mut look) = (leaf.id, leaf.text, leaf.look.clone());
         let words = matches!(self.tree.nodes[&id].kind, Kind::Text | Kind::RawText);
+        // Blurred (`filter: blur()`), it's a group drawn as one into a picture and blurred as it's drawn, as CSS's `filter`
+        // is, where nothing's turned (a picture is drawn upright). In a layer being drawn it's drawn from each frame, as
+        // a text is, which is how it comes here again.
+        let blurred = look.blur != (0.0, 0.0) && id != 0 && self.turn == TransformationMatrix::unit();
+        if blurred && self.recording.is_none() && self.filtering != Some(id) {
+            return self.paint_blurred(taffy_node, id, offset, transform, mask, opacity * look.opacity, &look);
+        }
+        // What's blurred has its fade with it, in the picture's.
+        if self.filtering == Some(id) {
+            look.opacity = 1.0;
+        }
         // Faded with something in it, it's a group drawn as one and then faded, as CSS's `opacity` is, so what's over
         // something else in it hides it: never each thing in it faded on its own, which showed a window's words through
         // the window over them as a picture faded in (Andre's iPhone, 23 Nov). A word alone draws the same either way.
@@ -179,7 +190,7 @@ impl Painter<'_> {
         } else if self.recording.is_some() && self.layered.contains(&id) && self.turn != TransformationMatrix::unit() {
             // Turned in the layer being drawn, it's drawn in it as usual, which is drawn again each frame.
             self.animating = true;
-        } else if self.recording.is_some() && !self.grouping && (self.layered.contains(&id) || (words && !crate::mutants::mutant("text-stretched"))) {
+        } else if self.recording.is_some() && !self.grouping && (self.layered.contains(&id) || blurred || (words && !crate::mutants::mutant("text-stretched"))) {
             // (Mutant: a text in a layer drawn from the layer's picture, grown and moved with it, as before fb657c5ce.)
             // A layer of its own in the one being drawn: drawn into it each frame, where that's moved it. So is a text,
             // turned with what it's in or not, its glyphs drawn where they are, at the size they are, as sharp moving as
@@ -372,6 +383,37 @@ impl Painter<'_> {
         }
     }
 
+    /// Draws node `id`, which is blurred (`Look::blur`), as a group: all of it, painted as it rests into a picture of
+    /// tiles, and drawn from them blurred by its sigma across and down, as CSS's `filter: blur()` draws one, `opacity`
+    /// as opaque, cut to `mask`. The blur spreads three sigma past its edges, so the picture reaches that far. Nothing in
+    /// it is cut while it's painted, so what's beside it blurs in; and it's only read as far as its own picture, so a
+    /// blur across a tile's width (254 device pixels) of one that reaches past it shows the join.
+    fn paint_blurred(&mut self, taffy_node: NodeId, id: Id, offset: Point<f32>, transform: Transform, mask: ContentMask<f32>, opacity: f32, look: &Look) {
+        let scale = self.scale;
+        let sigma = [look.blur.0 * transform.scale * scale, look.blur.1 * transform.scale * scale];
+        let reach = sigma.map(|sigma| (3.0 * sigma).ceil() + 1.0);
+        let outer = std::mem::take(&mut *self.scene);
+        let everywhere = ContentMask::from(Bounds { origin: point(-1.0e6, -1.0e6), size: Size { width: 2.0e6, height: 2.0e6 } });
+        // What's just outside the window shows blurred in, so it's painted, though it's out of sight.
+        let shows = self.shows;
+        self.shows = Bounds { origin: point(shows.origin.x - reach[0] / scale, shows.origin.y - reach[1] / scale), size: Size { width: shows.size.width + 2.0 * reach[0] / scale, height: shows.size.height + 2.0 * reach[1] / scale } };
+        let filtering = self.filtering.replace(id);
+        self.paint(taffy_node, offset, transform, everywhere, 1.0);
+        (self.filtering, self.shows) = (filtering, shows);
+        let mut content = std::mem::replace(&mut *self.scene, outer);
+        let Some(extent) = content.extent() else { return };
+        // Glass behind it is blurred from the frame, not a picture, so what holds it is drawn unblurred.
+        if !content.backdrops.is_empty() {
+            return self.scene.splice(&content, 1.0, [0.0, 0.0], opacity, mask.scale_to(scale));
+        }
+        let (left, top, right, bottom) = (extent.origin.x.0 - reach[0], extent.origin.y.0 - reach[1], extent.origin.x.0 + extent.size.width.0 + reach[0], extent.origin.y.0 + extent.size.height.0 + reach[1]);
+        let area = [left.floor(), top.floor(), right.ceil(), bottom.ceil()];
+        content.sort();
+        let tiles = tiled(&std::sync::Arc::new(content), [area[0], area[1]], area, picture(id, 0));
+        self.surfaces.bytes += tile_bytes(&tiles);
+        self.scene.raster(&tiles, 1.0, [0.0, 0.0], opacity, mask.scale_to(scale), sigma);
+    }
+
     /// Of a surface whose content's top left is at `origin` in the window, cut to `clip`: the whole device pixel its
     /// tiles are laid from, where nothing it draws changes as it scrolls (whole device pixels, `scroll`); what of it
     /// shows, in its device pixels from there; and the tiles that reaches, in the window.
@@ -407,7 +449,7 @@ impl Painter<'_> {
         for (at_run, (run, over)) in unscrolled.runs().into_iter().enumerate() {
             let tiles = tiled(&std::sync::Arc::new(run), [0.0, 0.0], area, picture(id, at_run));
             self.surfaces.bytes += tile_bytes(&tiles);
-            self.scene.raster(&tiles, 1.0, at, 1.0, mask);
+            self.scene.raster(&tiles, 1.0, at, 1.0, mask, [0.0; 2]);
             for mut raster in over {
                 raster.bounds.origin.x.0 += at[0];
                 raster.bounds.origin.y.0 += at[1];

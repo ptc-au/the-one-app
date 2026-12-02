@@ -157,13 +157,14 @@ impl Scene {
     /// Draws raster `id`'s image (`Renderer::picture`) over `bounds`, `opacity` as opaque, over what's drawn there.
     pub fn picture(&mut self, id: u64, bounds: Bounds<ScaledPixels>, opacity: f32) {
         let transformation = TransformationMatrix::unit();
-        self.insert_primitive(Raster { order: 0, opacity, raster: id, bounds, content_mask: ContentMask::from(bounds), transformation, slot: Bounds::default() });
+        self.insert_primitive(Raster { order: 0, opacity, raster: id, bounds, content_mask: ContentMask::from(bounds), transformation, slot: Bounds::default(), blur: [0.0; 2] });
     }
 
     /// Draws a picture's `tiles` (`tiled`) in this scene as images of them, each drawn once, grown `scale` times and
     /// moved `by` (`p ↦ p·scale + by`), `opacity` as opaque, and cut to `mask`, as a compositor draws a layer: as
-    /// `splice` draws what they're of, and as cheaply as a picture of what each shows however much is in it.
-    pub(crate) fn raster(&mut self, tiles: &[Tile], scale: f32, by: [f32; 2], opacity: f32, mask: ContentMask<ScaledPixels>) {
+    /// `splice` draws what they're of, and as cheaply as a picture of what each shows however much is in it. Each is
+    /// blurred across and down by `blur` device pixels (a Gaussian's sigma) as it's drawn, nothing where that's 0.
+    pub(crate) fn raster(&mut self, tiles: &[Tile], scale: f32, by: [f32; 2], opacity: f32, mask: ContentMask<ScaledPixels>, blur: [f32; 2]) {
         for tile in tiles {
             let [left, top, right, bottom] = tile.shown.map(|edge| edge as f32);
             let origin = crate::geometry::Point { x: ScaledPixels((tile.origin[0] + left) * scale + by[0]), y: ScaledPixels((tile.origin[1] + top) * scale + by[1]) };
@@ -171,7 +172,7 @@ impl Scene {
             let shown = Bounds::new(crate::geometry::Point { x: ScaledPixels(left), y: ScaledPixels(top) }, crate::geometry::Size { width: ScaledPixels(right - left), height: ScaledPixels(bottom - top) });
             // Unseen, it isn't drawn, but its image is still made, ahead of its showing.
             if opacity > 0.0 {
-                self.insert_primitive(Raster { order: 0, opacity, raster: tile.id, bounds, content_mask: mask, transformation: TransformationMatrix::unit(), slot: shown });
+                self.insert_primitive(Raster { order: 0, opacity, raster: tile.id, bounds, content_mask: mask, transformation: TransformationMatrix::unit(), slot: shown, blur });
             }
             // What's drawn in it as images is drawn into their tiles before it.
             for inner in tile.scene.tiles.iter().chain([tile]) {
@@ -288,7 +289,7 @@ impl Scene {
         }));
         all.extend(other.rasters.iter().map(|raster| {
             let mut raster = raster.clone();
-            (raster.bounds, raster.content_mask, raster.opacity) = (moved(&raster.bounds), masked(&raster.content_mask), raster.opacity * opacity);
+            (raster.bounds, raster.content_mask, raster.opacity, raster.blur) = (moved(&raster.bounds), masked(&raster.content_mask), raster.opacity * opacity, raster.blur.map(|sigma| sigma * scale));
             (raster.order, raster.into())
         }));
         for tile in &other.tiles {
@@ -842,6 +843,7 @@ instance!(Raster {
     4: transformation.rotation_scale as Float32x4,
     5: transformation.translation as Float32x2,
     6: slot as Float32x4,
+    7: blur as Float32x2,
 });
 
 #[derive(Default, Debug, Clone)]
@@ -1086,6 +1088,9 @@ pub(crate) struct Raster {
     pub content_mask: ContentMask<ScaledPixels>,
     pub transformation: TransformationMatrix,
     pub slot: Bounds<ScaledPixels>,
+    /// How far its image is blurred across and down (`filter: blur()`): the Gaussian's sigma, in device pixels, where
+    /// it's drawn. Its `bounds` hold all it spreads to; the blur reads only its own image, to its edges.
+    pub blur: [f32; 2],
 }
 
 impl From<Raster> for Primitive {
