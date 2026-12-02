@@ -1356,7 +1356,6 @@ dependencies = [
  "encryption_client",
  "flate2",
  "git_repos_client",
- "jiff",
  "libc",
  "plist",
  "remote_shell_client",
@@ -1368,7 +1367,6 @@ dependencies = [
  "stateright",
  "tokio",
  "vault_client",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -38,13 +38,6 @@ rlimit = "0.11"
 [target.'cfg(target_os = "macos")'.dependencies]
 plist = "1"
 
-# How Windows keeps a server running (`serving`): the job object it's held in, its log, the pipe it says it's
-# running on, and its time zone's IANA name.
-[target.'cfg(windows)'.dependencies]
-jiff = "0.2"
-tokio = { workspace = true, features = ["net"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_JobObjects"] }
-
 # Built into the app, with its window: which build of `one` an update takes (`serving`).
 [features]
 window = []

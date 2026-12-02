@@ -7,7 +7,6 @@
 mod install;
 mod mcp;
 pub mod serving;
-mod system;
 mod tasks;
 
 use std::io::Write;
@@ -45,15 +44,7 @@ pub fn resolvers() -> Vec<Arc<dyn InputResolver>> {
 }
 
 pub fn main() -> ExitCode {
-    // A server's environment, where the system gives a program none of its own, as Task Scheduler gives a task's,
-    // is given to `one serve run` as its arguments, each NAME=value (`serving`). It's set before anything runs.
-    if let [serve, run, args @ ..] = &env::args().skip(1).collect::<Vec<_>>()[..]
-        && (serve.as_str(), run.as_str()) == ("serve", "run")
-    {
-        for (name, value) in args.iter().filter_map(|args| args.split_once('=')) {
-            unsafe { env::set_var(name, value) };
-        }
-    } else {
+    if env::args().skip(1).take(2).ne(["serve", "run"]) {
         // What it prints, piped into a program that stops reading (`one builds | head`), ends it quietly, as it ends
         // `cat` and cargo: the system's own way, which Rust turns off, so printing panics. `one serve run` keeps it
         // off, since it writes to the server it keeps running, which may have gone.
@@ -110,10 +101,6 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
     if args == ["--version"] {
         println!("{} {} {}", client::command(), client::build(), client::target());
         return Ok(ExitCode::SUCCESS);
-    }
-    // What the system keeps running for a server's services, which needs nothing of the network (`system`).
-    if args.first().is_some_and(|word| word == "system") {
-        return Ok(printed(system::run(&args[1..])?));
     }
     // A network is restored where there's none running.
     if args.first().is_some_and(|word| word == "restore") {

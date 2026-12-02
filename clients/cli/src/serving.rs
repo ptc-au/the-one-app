@@ -6,9 +6,8 @@
 //!   where it started, undoing what it did, and says why, as does either that nothing is doing any more, as one the
 //!   machine went off during, whichever of this program's starts on the device comes first (`settle`).
 //! - `server_daemon_status`, the program the system keeps running (`one serve run`): starting until the server answers
-//!   by its key, running, stopping, stopped. Restarts and their back-off are the system's: a systemd user unit on
-//!   Linux, a LaunchAgent on a Mac, a scheduled task on Windows (`system`). This program only ends, non-zero where it
-//!   failed.
+//!   by its key, running, stopping, stopped. Restarts and their back-off are the system's: a systemd user unit
+//!   (`system`). This program only ends, non-zero where it failed. A server runs on Linux only.
 //! - `server_update_status` (`ServerUpdateStatus`), while it's active: up to date, downloading the latest server
 //!   build and `one` together and checking the build starts (`prepare`), checked, verifying the pair once it's told
 //!   to go (`go`), which is starting both in the server's place, as every update restarts it, and up to date again,
@@ -221,204 +220,13 @@ mod system {
     }
 }
 
-/// What's the server's own of how the system keeps it running (`client::system`) on a Mac, where launchd has no limit
-/// on how long a start takes, which is why every start has `START` here.
-#[cfg(target_os = "macos")]
-mod system {
-    use std::os::unix::net::UnixDatagram;
-
-    use super::*;
-
-    /// Has launchd load the agent, which starts it, again where it's loaded. That returns once the server says it's
-    /// running on a socket in its folder (`ready`), as its environment says.
-    pub async fn start(here: &Here, server: &client::system::Program) -> Result<()> {
-        let ready = here.folder.join("ready");
-        let _ = fs::remove_file(&ready);
-        let socket = UnixDatagram::bind(&ready)?;
-        socket.set_read_timeout(Some(2 * START))?;
-        client::system::restart(server)?;
-        let running = socket.recv(&mut [0; 16]);
-        fs::remove_file(&ready)?;
-        running.with_context(|| {
-            format!("The server didn't start: its log is {}", here.folder.join("server.log").display())
-        })?;
-        Ok(())
-    }
-
-    /// Where to read what the server says: `server.log` in its folder.
-    pub fn log(here: &Here, _key: &str) -> String {
-        here.folder.join("server.log").display().to_string()
-    }
-
-    /// Keeps `server.log` under `LOG`, as launchd keeps no bounds of its own: past it, the log is `server.log.1`, in
-    /// place of the one before, and this program's output and errors go to a new one, as a daemon opens its log
-    /// again. Only while its output is that file, as launchd started it.
-    pub fn bound(log: &Path) -> Result<()> {
-        use std::os::fd::AsRawFd;
-        use std::os::unix::fs::MetadataExt;
-
-        const LOG: u64 = 10 << 20;
-        let Ok(metadata) = fs::metadata(log) else { return Ok(()) };
-        let mut out: libc::stat = unsafe { std::mem::zeroed() };
-        let writing = unsafe { libc::fstat(1, &mut out) } == 0
-            && (out.st_dev as u64, out.st_ino as u64) == (metadata.dev(), metadata.ino());
-        if metadata.len() < LOG || !writing {
-            return Ok(());
-        }
-        fs::rename(log, log.with_extension("log.1"))?;
-        let new = fs::OpenOptions::new().create(true).append(true).open(log)?;
-        for written in [1, 2] {
-            ensure!(unsafe { libc::dup2(new.as_raw_fd(), written) } >= 0, "couldn't write a new {}", log.display());
-        }
-        Ok(())
-    }
-
-    /// Tells `start` the server is running. Nothing hears it when launchd started it by itself, as at a login.
-    pub fn ready(_key: &str) -> Result<()> {
-        let Some(socket) = env::var_os("NOTIFY_SOCKET") else { return Ok(()) };
-        let _ = UnixDatagram::unbound()?.send_to(b"READY=1", socket);
-        Ok(())
-    }
-}
-
-/// What's the server's own of how the system keeps it running (`client::system`) on Windows, as its person's scheduled
-/// task. `one` asks for no console window as it's started there (`clients/one/build.rs`). What it says is `server.log`
-/// in the server's folder.
-#[cfg(windows)]
-mod system {
-    use std::os::windows::io::AsRawHandle;
-    use std::sync::Mutex;
-
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
-    use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
-    };
-
-    use super::*;
-
-    /// Where `start` hears that the server is running. A named pipe, as a task runs in its person's session, which
-    /// isn't always the one `serve on` is run in.
-    fn ready_pipe(key: &str) -> String {
-        format!(r"\\.\pipe\one-server-{}-ready", &key[..12])
-    }
-
-    /// Has Task Scheduler start it now. That returns once the server answers by its key (`ready`).
-    pub async fn start(here: &Here, server: &client::system::Program) -> Result<()> {
-        let ready = tokio::net::windows::named_pipe::ServerOptions::new()
-            .first_pipe_instance(true)
-            .create(ready_pipe(&server.key))?;
-        client::system::restart(server)?;
-        let log = here.folder.join("server.log");
-        timeout(2 * START, ready.connect())
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .with_context(|| format!("The server didn't start: its log is {}", log.display()))
-    }
-
-    /// Has Task Scheduler start the task again as soon as this program has ended, as one ending to run a newer build
-    /// does. A task that's running isn't started (`IgnoreNew`), and a program that ends is no failure to Task
-    /// Scheduler, so otherwise only its trigger starts it, within a minute. So a PowerShell that outlives this waits
-    /// for it to end and starts the task, as `Start-ScheduledTask` does; where that doesn't, the trigger still does.
-    pub fn again(key: &str) {
-        let script = format!(
-            "Wait-Process -Id {} -ErrorAction SilentlyContinue; Start-ScheduledTask -TaskName '{}'",
-            std::process::id(),
-            client::system::name(SERVER, key)
-        );
-        let started = command("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
-        if let Err(error) = started {
-            eprintln!("Task Scheduler starts it within a minute, as it couldn't be had to at once: {error}");
-        }
-    }
-
-    /// Tells `start` the server is running, by opening its pipe, which is all `start` waits for. Only to read it,
-    /// which a pipe lets everyone do: one made in an ssh session lets nobody but administrators write to it, so
-    /// writing to it from the task, its person's own, was refused. Nothing hears it when Task Scheduler started it
-    /// by itself.
-    pub fn ready(key: &str) -> Result<()> {
-        let _ = fs::File::open(ready_pipe(key));
-        Ok(())
-    }
-
-    /// The log this program writes, which its output and errors are, as a task's go nowhere.
-    static LOG: Mutex<Option<fs::File>> = Mutex::new(None);
-
-    /// Where to read what the server says: `server.log` in its folder.
-    pub fn log(here: &Here, _key: &str) -> String {
-        here.folder.join("server.log").display().to_string()
-    }
-
-    /// Has this program's output and errors go to `server.log`, kept under 10 MB: past it, the log is
-    /// `server.log.1`, in place of the one before, and a new one is begun.
-    pub fn bound(log: &Path) -> Result<()> {
-        let mut writing = LOG.lock().unwrap();
-        let full = fs::metadata(log).is_ok_and(|metadata| metadata.len() >= 10 << 20);
-        if writing.is_some() && !full {
-            return Ok(());
-        }
-        if full {
-            fs::rename(log, log.with_extension("log.1"))?;
-        }
-        let new = fs::OpenOptions::new().create(true).append(true).open(log)?;
-        for written in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
-            ensure!(
-                unsafe { SetStdHandle(written, new.as_raw_handle() as HANDLE) } != 0,
-                "couldn't write {}",
-                log.display()
-            );
-        }
-        *writing = Some(new);
-        Ok(())
-    }
-
-    /// A job object holding the server and whatever it starts, which are all stopped once it's let go of: when the
-    /// server is stopped or this program ends, however it ends. A release's script, which the server is, starts its VM
-    /// once it has read two batch files, long after this. On Linux and a Mac they go with it already: systemd stops a
-    /// unit's every process, launchd a job's process group, and the server stops when its input closes.
-    pub struct Contained(HANDLE);
-
-    impl Drop for Contained {
-        fn drop(&mut self) {
-            unsafe { CloseHandle(self.0) };
-        }
-    }
-
-    pub fn contain(server: &Child) -> Result<Contained> {
-        unsafe {
-            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-            ensure!(!job.is_null(), "couldn't make a job object: {}", std::io::Error::last_os_error());
-            let job = Contained(job);
-            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            let size = std::mem::size_of_val(&limits) as u32;
-            let limited =
-                SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, &raw const limits as _, size);
-            let process = server.raw_handle().context("the server has no process")?;
-            ensure!(
-                limited != 0 && AssignProcessToJobObject(job.0, process as HANDLE) != 0,
-                "couldn't hold the server in a job object: {}",
-                std::io::Error::last_os_error()
-            );
-            Ok(job)
-        }
-    }
-}
-
-/// A phone runs no server. Services on phones stay open for later.
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+/// A network's servers run on Linux: a Mac, a Windows PC or a phone runs the One App, which its servers reach.
+#[cfg(not(target_os = "linux"))]
 #[rustfmt::skip]
 mod system {
     use super::*;
 
-    const NONE: &str = "A server runs on Linux, macOS and Windows, and this device is none of them.";
+    const NONE: &str = "A network's servers run on Linux: this device runs the One App, which its servers reach.";
     pub async fn start(_: &Here, _: &client::system::Program) -> Result<()> { bail!(NONE) }
     pub fn ready(_: &str) -> Result<()> { bail!(NONE) }
     pub fn bound(_: &Path) -> Result<()> { bail!(NONE) }

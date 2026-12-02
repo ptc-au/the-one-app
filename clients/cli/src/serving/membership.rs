@@ -41,8 +41,7 @@ pub async fn on(client: &Client, ask: impl Fn(&client::DeviceAuthorization) -> R
 
 /// Writes again how the system runs this device's server, which is one already, for `who`, as this build says to: what
 /// `one serve run` does as it starts, for a server whose registration it couldn't rewrite itself, as one an
-/// administrator made. It isn't started: on Windows a task registered again doesn't hold the server that runs, which
-/// starting it would run twice. Says whether it changed.
+/// administrator made. It isn't started. Says whether it changed.
 pub(super) async fn registered(here: &Here, key: &str, who: &str) -> Result<&'static str> {
     let server = kept(here, key, &program()?, unit_env(who.to_owned(), None).await?);
     let changed = client::system::install(&server)
@@ -81,7 +80,7 @@ pub(super) async fn join(client: &Client, here: &Here, key: &str, who: &str, ask
     client::system::install(&server)?;
     here.change(joining(ServerMembershipStage::Starting))?;
     // The system starts `one serve run`, which makes it active once it answers by its key. Where it didn't, its log's
-    // last lines say why, as undoing the join removes its folder, and a Mac's or Windows' log with it.
+    // last lines say why, as undoing the join removes its folder.
     if let Err(error) = system::start(here, &server).await {
         let log = fs::read_to_string(here.folder.join("server.log")).unwrap_or_default();
         let last: Vec<&str> = log.lines().rev().take(LAST).collect();
@@ -252,7 +251,7 @@ pub(super) async fn listed(client: &Client, here: &Here, name: &str, key: &str) 
 
 /// The environment the system runs the server with: the client it updates by, who it's for, and where programs
 /// are found, `path` where it's known, as the system gave it to a server that's running, and otherwise its person's
-/// login PATH. Windows starts a task with its person's environment as they log in, PATH and all.
+/// login PATH.
 pub(super) async fn unit_env(who: String, #[cfg_attr(not(unix), expect(unused_variables))] path: Option<String>) -> Result<Vec<(&'static str, String)>> {
     let mut env = vec![("ONE_HOME", client::home()?.display().to_string()), ("ONE_SUBJECT", who)];
     #[cfg(unix)]
@@ -270,19 +269,12 @@ pub(super) async fn unit_env(who: String, #[cfg_attr(not(unix), expect(unused_va
     Ok(env)
 }
 
-/// The server as the system keeps it running (`client::system`): `one serve run`, with its environment `env`, which is
-/// told on a Mac where to say it's running (`system::start`), and given on Windows as its arguments, which `main`
-/// takes, as a task has no environment of its own. It has `START` twice over to start: a pair being verified, then the
-/// one before it. Only `one serve run` is told to stop, and has the server drain first.
+/// The server as the system keeps it running (`client::system`): `one serve run`, with its environment `env`. It has
+/// `START` twice over to start: a pair being verified, then the one before it. Only `one serve run` is told to stop,
+/// and has the server drain first.
 pub(super) fn kept(here: &Here, key: &str, program: &Path, env: Vec<(&str, String)>) -> client::system::Program {
-    #[allow(unused_mut)]
-    let mut env: Vec<(String, String)> = env.into_iter().map(|(name, value)| (name.to_owned(), value)).collect();
-    #[allow(unused_mut)]
-    let mut command = vec![program.display().to_string(), "serve".to_owned(), "run".to_owned()];
-    #[cfg(target_os = "macos")]
-    env.push(("NOTIFY_SOCKET".to_owned(), here.folder.join("ready").display().to_string()));
-    #[cfg(windows)]
-    command.extend(env.drain(..).map(|(name, value)| format!("{name}={value}")));
+    let env = env.into_iter().map(|(name, value)| (name.to_owned(), value)).collect();
+    let command = vec![program.display().to_string(), "serve".to_owned(), "run".to_owned()];
     client::system::Program {
         name: SERVER.to_owned(),
         key: key.to_owned(),

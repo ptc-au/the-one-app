@@ -71,14 +71,9 @@ VIAddVersionKey LegalCopyright "${COPYRIGHT}"
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE English
 
-; The task that starts a server this device is as its user signs in (`clients/cli/src/serving.rs`).
-!define SERVERS "Get-ScheduledTask -TaskName '${NAME} server *'"
-
 Section
   SetOutPath "$INSTDIR"
-  ; The app and a server it keeps running are closed, as an installer closes the app it replaces, and the server is
-  ; started again on the new one once it's in place.
-  nsExec::Exec `powershell -NoProfile -NonInteractive -Command "${SERVERS} | Stop-ScheduledTask"`
+  ; The app is closed, as an installer closes the app it replaces.
   nsExec::Exec `taskkill /f /t /im ${COMMAND}.exe`
   ; One still running, as another user's, can't be written over but can be moved aside, as `one update` does: it
   ; carries on, and the next start is the new one. Each is put aside under a name of its own, as `one update` puts
@@ -103,8 +98,6 @@ Section
   ; Its command in a terminal, `one`, as the user's own: Windows' PATH is the user's after the system's.
   nsExec::Exec `powershell -NoProfile -NonInteractive -Command "$$d = '$INSTDIR'; $$p = [Environment]::GetEnvironmentVariable('Path', 'User'); if (-not (($$p -split ';') -contains $$d)) { [Environment]::SetEnvironmentVariable('Path', (@($$p, $$d) | ? { $$_ }) -join ';', 'User') }"`
 
-  nsExec::Exec `powershell -NoProfile -NonInteractive -Command "${SERVERS} | Start-ScheduledTask"`
-
   WriteRegStr HKCU "${UNINSTALL}" DisplayName "${NAME}"
   WriteRegStr HKCU "${UNINSTALL}" DisplayIcon "${SHOWN}"
   WriteRegStr HKCU "${UNINSTALL}" DisplayVersion "${VERSION}"
@@ -117,12 +110,8 @@ Section
 SectionEnd
 
 ; What's the app's goes, and what's the user's stays: its data, in %LOCALAPPDATA%\<identifier>, is theirs and
-; their network's, as an app's is when it's uninstalled. A server this device is stays one of the network's, off, as
-; when it's shut down; it runs again once the app is installed again.
+; their network's, as an app's is when it's uninstalled.
 Section Uninstall
-  ; The app and a server it keeps running are stopped, and the task that starts the server as its user signs in
-  ; (`clients/cli/src/serving.rs`) goes, so nothing runs a program that's gone.
-  nsExec::Exec `powershell -NoProfile -NonInteractive -Command "${SERVERS} | % { Stop-ScheduledTask -InputObject $$_; Unregister-ScheduledTask -InputObject $$_ -Confirm:$$false }"`
   nsExec::Exec `taskkill /f /t /im ${COMMAND}.exe`
   Delete "$SMPROGRAMS\${NAME}.lnk"
   ; The shortcuts to the network's apps and the `one:` links the app keeps (`clients/app/src/shortcuts.rs`,

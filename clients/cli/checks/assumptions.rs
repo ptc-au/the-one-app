@@ -36,18 +36,6 @@ pub const ASSUMPTIONS: &[Assumption] = &[
         doc: "https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html",
         rules_out: "a Linux server outliving the `one serve run` that started it, whatever holds its input",
     },
-    Assumption {
-        id: "launchd-group",
-        says: "When a job's main process exits, launchd kills the rest of its process group, unless AbandonProcessGroup is set, which ours isn't.",
-        doc: "https://keith.github.io/xcode-man-pages/launchd.plist.5.html",
-        rules_out: "a Mac's server outliving the `one serve run` that started it",
-    },
-    Assumption {
-        id: "job-kill-on-close",
-        says: "A job object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE ends every process in it once its last handle closes, as it does when the process holding it ends.",
-        doc: "https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_limit_information",
-        rules_out: "a Windows server outliving the `one serve run` that started it (`system::contain`)",
-    },
 ];
 
 // Not assumed, so the code is right without it:

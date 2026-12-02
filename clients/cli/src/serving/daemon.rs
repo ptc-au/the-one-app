@@ -7,10 +7,9 @@ use super::*;
 /// stops, or when the system stops it, after the server has, and non-zero for the system to start it again. What it
 /// reported is told before it ends, a failure most of all.
 pub async fn run(client: Arc<Client>) -> Result<()> {
-    // A server keeps a file open for each database it holds, each connection and each log, and launchd gives a program
-    // it runs 256 (systemd 1024), which a server taking an update runs out of ("Too many open files", 19 Nov). So this
-    // takes as many as the system lets it, as Go's runtime does as it starts, and the server it runs inherits them: a
-    // limit in the LaunchAgent would be read only as it's loaded again, at the next login.
+    // A server keeps a file open for each database it holds, each connection and each log, and systemd gives a program
+    // it runs 1024, which a server taking an update runs out of ("Too many open files", 19 Nov). So this takes as many
+    // as the system lets it, as Go's runtime does as it starts, and the server it runs inherits them.
     #[cfg(unix)]
     rlimit::increase_nofile_limit(u64::MAX).context("couldn't raise how many files the server may open")?;
     let here = Here::of(&client::home()?);
@@ -123,12 +122,10 @@ pub(super) struct Launch {
     device: String,
 }
 
-/// A build of this server, started: the process, what it says, and on Windows the job object it's held in.
+/// A build of this server, started: the process and what it says.
 pub(super) struct Server {
     pub child: Child,
     pub said: UnboundedReceiver<Heard>,
-    #[cfg(windows)]
-    _contained: system::Contained,
 }
 
 impl Launch {
@@ -141,7 +138,7 @@ impl Launch {
             .env("ONE_SERVER_HOME", here.folder.join("home"))
             .env("ONE_ADDRESS", &self.address)
             .env("ONE_SUBJECT", &self.who)
-            // The `one` that runs it, which its services ask to have the system keep a program running (`OneCore.System`).
+            // The `one` that runs it, which an update replaces (`program`).
             .env("ONE_PROGRAM", &self.program)
             .env("ONE_DEVICE", &self.device)
             .env("ONE_NAME", client::name())
@@ -153,24 +150,9 @@ impl Launch {
         if standby {
             server.env("ONE_SERVER_STANDBY", "1");
         }
-        // Erlang's VM on Windows works local time out from its zone's rules itself, and misses daylight saving where it
-        // spans the new year, as in Australia, so its log ran an hour behind. Told its zone by its IANA name, as TZ is on
-        // Linux and a Mac, it finds no rules of its own by that name and asks Windows instead; Bun reads it as it is.
-        #[cfg(windows)]
-        if let Some(zone) = jiff::tz::TimeZone::try_system().ok().and_then(|zone| zone.iana_name().map(str::to_owned)) {
-            server.env("TZ", zone);
-        }
         let mut child = server.spawn().context("it couldn't be run")?;
-        // Everything it starts goes when it does, or when this does.
-        #[cfg(windows)]
-        let _contained = system::contain(&child)?;
         let said = listen(&mut child, self.log.clone())?;
-        Ok(Server {
-            child,
-            said,
-            #[cfg(windows)]
-            _contained,
-        })
+        Ok(Server { child, said })
     }
 }
 
@@ -309,8 +291,7 @@ pub(super) async fn within<T>(doing: &str, done: impl Future<Output = Result<T>>
     timeout(START, done).await.unwrap_or_else(|_| bail!("it didn't {doing} within {} s", START.as_secs()))
 }
 
-/// Once the system asks this program to stop: SIGTERM, as systemd and launchd stop a program. Task Scheduler ends a
-/// task's program outright.
+/// Once the system asks this program to stop: SIGTERM, as systemd stops a program.
 pub(super) async fn stopped() {
     #[cfg(unix)]
     if let Ok(mut terminate) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
@@ -340,16 +321,10 @@ pub(super) async fn stop(server: &mut Child, told: &Told) -> Result<()> {
     Ok(())
 }
 
-/// This program started again in its place, as the system started it, to run the pair the record says: on Windows,
-/// which replaces no running program, by ending for Task Scheduler to start it again at once (`system::again`).
-pub(super) fn again(#[cfg_attr(unix, expect(unused_variables))] here: &Here, program: &Path) -> anyhow::Error {
+/// This program started again in its place, as the system started it, to run the pair the record says.
+pub(super) fn again(_here: &Here, program: &Path) -> anyhow::Error {
     #[cfg(unix)]
     return std::os::unix::process::CommandExt::exec(std::process::Command::new(program).args(["serve", "run"])).into();
     #[cfg(not(unix))]
-    {
-        if let Ok(key) = here.key() {
-            system::again(&key);
-        }
-        anyhow::anyhow!("It ended to run {}, which Task Scheduler starts as it ends.", program.display())
-    }
+    anyhow::anyhow!("A network's servers run on Linux, so nothing runs {} here.", program.display())
 }

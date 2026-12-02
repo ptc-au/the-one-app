@@ -168,14 +168,13 @@ const TAKES_OVER: u64 = 6404;
 /// gone back from, as any start that fails is.
 ///
 /// Where the `one` changes with it, or the build is older than `TAKES_OVER`, the system starts both in the server's
-/// place: a program that ends to run a newer one ends what it started. So does Windows, where Windows Firewall keeps
-/// what its person allowed by the path the server's VM was started by (`Here::started`), which only one build has.
+/// place: a program that ends to run a newer one ends what it started.
 pub(super) async fn go(here: &Here, record: &mut Record, server: &mut Server, launch: &Launch, reports: &Reports) -> Result<()> {
     let mut going = None;
     *record = here.change(|record| going = record.go(now()))?;
     let Some(next) = going else { return Ok(()) };
     let current = record.current.clone().context("a build it's on")?;
-    if next.program != current.program || count(&next.build) < TAKES_OVER || cfg!(windows) {
+    if next.program != current.program || count(&next.build) < TAKES_OVER {
         println!("Taking {} with one {} by restarting", next.build, next.program);
         stop(&mut server.child, &record.told(ServerDaemonStatus::Stopping)).await?;
         if next.program != current.program {
