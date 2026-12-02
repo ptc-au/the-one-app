@@ -226,6 +226,10 @@ pub fn web() -> Result<reqwest::Client> {
 /// (`.timeout(CONNECT)`).
 const WEB_CONNECT: Duration = Duration::from_secs(15);
 
+/// How long a client that closes waits for a connection to a server still being made, before it ends without telling
+/// one what it kept, which it tells next time: `one serve run` waited 26 s to end once its server had stopped (2 Dec).
+const CLOSING: Duration = Duration::from_secs(1);
+
 fn hex(bytes: &[u8]) -> String {
     data_encoding::HEXLOWER.encode(bytes)
 }
@@ -594,16 +598,16 @@ impl Client {
 
     /// Ends the connection, if one was made, and tells the server. The goodbye leaves this machine at once. What
     /// else closing an endpoint waits for is a server that was tried and never answered, which QUIC gives three
-    /// seconds, so that isn't waited for.
+    /// seconds, so that isn't waited for, nor is a connection still being made, past `CLOSING`.
     pub async fn close(&self) {
-        // What's left to tell is told first, to a server this run reached.
+        // What's left to tell is told first, to a server this run reached, or kept for next time (`send_reports`).
         if let Some(telemetry) = self.telemetry.get() {
             telemetry.flush();
         }
-        if self.reach.lock().await.open.is_some() {
+        if timeout(CLOSING, self.reach.lock()).await.is_ok_and(|reach| reach.open.is_some()) {
             self.send_reports().await;
         }
-        if let Some(open) = self.reach.lock().await.open.take() {
+        if let Ok(Some(open)) = timeout(CLOSING, self.reach.lock()).await.map(|mut reach| reach.open.take()) {
             open.connection().close(0u32.into(), b"done");
             let _ = timeout(Duration::from_millis(100), self.link().endpoint.close()).await;
         }

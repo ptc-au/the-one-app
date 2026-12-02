@@ -19,7 +19,7 @@ pub async fn run(client: Arc<Client>) -> Result<()> {
     tokio::spawn(async move { watching.watch(true).await });
     let reports = Reports { client: client.clone(), server: here.key()? };
     let ran = serve(&client, &here, &reports).await;
-    reports.tell(true).await;
+    client.close().await;
     ran
 }
 
@@ -282,7 +282,7 @@ pub(super) async fn didnt_start(
         reports.update(from, &pair.build, began.map(since), Some(why), "went_back");
     }
     ensure!(verifying, failed);
-    reports.tell(true).await;
+    reports.client.close().await;
     Err(again(here, program))
 }
 

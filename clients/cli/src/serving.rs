@@ -89,7 +89,7 @@ const STOP: Duration = Duration::from_secs(20);
 const LAST: usize = 5;
 /// A server that ends without being asked `LOOP_ENDS` times within `LOOP` is in a crash loop.
 const LOOP_ENDS: usize = 3;
-/// How long what's reported has to reach a server as this program ends, before it's kept for next time.
+/// How long a ping that tells a server what's reported may take, before it's kept for next time.
 const TELLING: Duration = Duration::from_secs(5);
 
 impl Record {
@@ -136,17 +136,9 @@ impl Reports {
         self.report(record);
     }
 
-    /// Tells a server now what's reported: asking any server anything has the client tell it what's kept, and what
-    /// no server answers stays kept on the device for next time. Ending, it waits for that, within `TELLING`.
-    async fn tell(&self, ending: bool) {
-        let _ = timeout(TELLING, self.client.request("ping", json!({}))).await;
-        if ending {
-            let _ = timeout(TELLING, self.client.close()).await;
-        }
-    }
-
-    /// Tells a server what's reported meanwhile (`tell`), holding up nothing: a round trip to a server, which held up
-    /// telling systemd the server is ready by 450 ms (2 Dec).
+    /// Tells a server what's reported meanwhile, as asking any server anything has the client tell it what's kept,
+    /// holding up nothing: a round trip to a server, which held up telling systemd the server is ready by 450 ms
+    /// (2 Dec).
     fn tell_meanwhile(&self) {
         let client = self.client.clone();
         tokio::spawn(async move { timeout(TELLING, client.request("ping", json!({}))).await });

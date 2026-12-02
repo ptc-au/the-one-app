@@ -29,6 +29,8 @@ use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
 use opentelemetry_sdk::trace::{SdkTracer, SdkTracerProvider, SimpleSpanProcessor, SpanData, SpanProcessor};
 use serde_json::{Value, json};
 
+use tokio::time::timeout;
+
 use crate::{Client, build, name};
 
 /// What a client's exports are kept in until a server is told: a line of JSON each, `{"signal", "otlp"}` with the
@@ -36,6 +38,10 @@ use crate::{Client, build, name};
 /// no more.
 const REPORTS: &str = "reports";
 const REPORTS_MOST: u64 = 512 * 1024;
+
+/// How long telling a server what was kept may take before it's kept again for next time: a program that ends tells
+/// it as it closes, and `one serve run` waited 26 s to end once its server had stopped (2 Dec).
+const REPORTED: Duration = Duration::from_secs(1);
 
 /// How long a request takes before its span is kept though it was answered.
 const SLOW: Duration = Duration::from_secs(2);
@@ -315,7 +321,8 @@ impl Client {
     }
 
     /// Tells a server, in one batch, what this device's clients reported and kept (`report`), for the apps that
-    /// hear `measured`. What it can't tell is kept again for next time. Telling reports nothing itself.
+    /// hear `measured`. What it can't tell within `REPORTED`, as where the server it asks has just stopped, is kept
+    /// again for next time. Telling reports nothing itself.
     pub(crate) async fn send_reports(&self) {
         let _one = self.sending.lock().await;
         // The kept exports are this run's to tell once it has moved them: other clients keep theirs anew.
@@ -332,7 +339,7 @@ impl Client {
             .filter(|line| line["signal"].is_string())
             .collect();
         let notification = json!({"jsonrpc": "2.0", "method": MEASURED, "params": {"otlp": exports}});
-        if !exports.is_empty() && self.ask(notification.to_string().as_bytes()).await.is_err() {
+        if !exports.is_empty() && !matches!(timeout(REPORTED, self.ask(notification.to_string().as_bytes())).await, Ok(Ok(_))) {
             for export in &exports {
                 keep(&self.home, export);
             }
