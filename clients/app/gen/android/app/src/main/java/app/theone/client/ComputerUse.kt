@@ -42,7 +42,7 @@ import kotlin.math.sqrt
  * on a thread of its own, which waits here for Android to have done it.
  *
  * x and y are pixels of the screenshot, which is the screen scaled down to what a model sees unshrunk, as a
- * computer's is (`ComputerUse.Desktop`). Each action says what it did, or throws why it couldn't.
+ * computer's is (`computer_use_client`'s `desktop`). Each action says what it did, or throws why it couldn't.
  */
 class ComputerUse : AccessibilityService() {
   /**
