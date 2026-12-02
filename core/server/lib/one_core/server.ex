@@ -337,10 +337,20 @@ defmodule OneCore.Server do
   def handle(message), do: GenServer.cast(__MODULE__, {:handle, message})
 
   @doc "Whether `server` answers MCP's ping over this server's connection to it within `within` milliseconds."
-  def ping(server, within) do
+  def ping(server, within), do: pinged(server, within) == :answers
+
+  # `:answers`, `:silent` where nothing answered within `within`, as a machine that stalls keeps its connection to the
+  # relay for a while saying nothing, or `:refused` where it couldn't be reached at once, as a server whose build
+  # can't talk with this one refuses a new connection.
+  defp pinged(server, within) do
     ping = JSON.encode!(%{jsonrpc: "2.0", id: 0, method: "ping"})
     asking = Task.Supervisor.async_nolink(OneCore.Asks, fn -> ask(server, ping) end)
-    match?({:ok, {:ok, _}}, Task.yield(asking, within) || Task.shutdown(asking, :brutal_kill))
+
+    case Task.yield(asking, within) || Task.shutdown(asking, :brutal_kill) do
+      {:ok, {:ok, _}} -> :answers
+      nil -> :silent
+      _ -> :refused
+    end
   end
 
   @doc "Tells `server` to cancel the call it's running for what this server asked it as `request` (`request/3`)."
@@ -375,7 +385,8 @@ defmodule OneCore.Server do
   # QUIC sends it again, seconds after it's back. It's told again as soon as it answers the relay's ping, with the
   # usual deadline, so one that's only slow, as an overloaded laptop, isn't told over and over. Looking twice is
   # harmless. One that isn't ready hears nothing from here: one that connects again looks at everything then
-  # (`OneCore.Apps.reconnected/0`), and one that starts loads the latest.
+  # (`OneCore.Apps.reconnected/0`), and one that starts loads the latest. Nor does one that refuses at once: it isn't
+  # stalled, and asking it again only asked again many times a second (PTC, 2 Dec: James-X16's old Windows server).
   defp told(servers, notification, deadline \\ 1_000) do
     {answers, failed} = OneCore.Asks.each(servers, &ask(&1, notification), deadline)
     missed = Map.keys(failed) ++ for({server, answer} <- answers, not match?({:ok, _}, answer), do: server)
@@ -383,10 +394,12 @@ defmodule OneCore.Server do
   end
 
   defp told_again(server, notification) do
-    cond do
-      Servers.presence_again(server)["server_ready"] != true -> :ok
-      Servers.answers?(server, 5_000) -> told([server], notification, 8_000)
-      true -> told_again(server, notification)
+    if Servers.presence_again(server)["server_ready"] == true do
+      case pinged(server, 5_000) do
+        :answers -> told([server], notification, 8_000)
+        :silent -> told_again(server, notification)
+        :refused -> :ok
+      end
     end
   end
 
