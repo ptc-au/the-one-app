@@ -290,6 +290,15 @@ defmodule OneCore.App do
   - An app brings a program the same way, from its source in a folder of `server/bin/`, built for each kind of
     machine as `<kind>` beside it, which its code reads with `file/2` and writes out to run: the app `sandbox`
     brings its wall on Windows, `server/bin/wall/windows-x86_64`.
+  - What an app does on its person's own computer runs there as an MCP server over stdio, a build it publishes,
+    which the One App on that computer fetches, checks, starts as it's first asked and stops once it's unused: the
+    app asks it with `OneCore.Devices.ask!(call, device, "mcp", "call", %{server: build, tool: tool, arguments:
+    arguments})`, `build` being its `url`, `sha256` and `program` (in its `.tar.gz`). One that needs a permission of
+    the computer's system (a Mac's Calendars, Contacts, Reminders, Full Disk Access, Screen Recording,
+    Accessibility) is a small helper app of its own, with its own name, bundle id and icon, built and signed by
+    `tooling/mac-helper`, which starts itself again holding itself responsible (`responsibility_spawnattrs_setdisclaim`),
+    so the computer's person allows that helper alone, and never the One App, which every app would then have the use
+    of. The Apple apps' helpers (one-apps) and Computer Use's (`apps/computer-use/server/bin/helper`) are.
   - A git repo keeps a NIF's or program's source, not its builds: those are published as files at URLs, as Elixir's
     rustler_precompiled publishes a library's (a GitHub Release's files, say), and `server/checksums.json` names
     each by its path with its `url` and `sha256`, so the commit an app is installed or updated from pins exactly
