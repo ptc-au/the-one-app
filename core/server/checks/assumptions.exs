@@ -70,5 +70,11 @@
         "clock may jump either way without limit.",
     doc: "https://www.erlang.org/doc/apps/erts/time_correction.html",
     rules_out: "nothing: no bound on how far two machines' clocks run apart in speed is assumed"
+  },
+  %{
+    id: "jsonrpc-method-not-found",
+    says: "A JSON-RPC answer with error code -32601 says the method doesn't exist or isn't available, so nothing was done.",
+    doc: "https://www.jsonrpc.org/specification#error_object",
+    rules_out: "a run of a device that did a tool and answered -32601, which `OneCore.Server.Runs` would ask past"
   }
 ]

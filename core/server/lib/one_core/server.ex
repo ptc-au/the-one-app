@@ -11,6 +11,7 @@ defmodule OneCore.Server do
   use GenServer
   require Logger
   alias OneCore.{Builds, Edge, Iroh, Protocol, Servers}
+  alias OneCore.Server.Runs
   alias OpenTelemetryAPIExperimental.Histogram
   require Histogram
   alias OneCore.Call.State
@@ -72,15 +73,15 @@ defmodule OneCore.Server do
   `wake: false` it isn't, as for what's only asked of devices that are awake.
   """
   def ask_device(device, message, options \\ []) do
-    # The run watching this server, or else each of the device's runs connected to the network's relay, as the edge
-    # says (`OneCore.Servers.runs/1`), whichever server the call landed on.
+    # The run watching this server, then each of the device's runs connected to the network's relay, as the edge
+    # says (`OneCore.Servers.runs/1`), whichever server the call landed on, one at a time until one does it
+    # (`OneCore.Server.Runs`).
     ask = fn ->
       case endpoint() do
         {nif, endpoint} ->
-          Enum.reduce_while(Servers.runs(device), await(&nif.ask_client(endpoint, device, message, self(), &1)), fn
-            run, :unreachable -> {:cont, await(&nif.ask_run(endpoint, run, message, self(), &1))}
-            _run, outcome -> {:halt, outcome}
-          end)
+          runs = Enum.map(Servers.runs(device), fn run -> &nif.ask_run(endpoint, run, message, self(), &1) end)
+          asks = [&nif.ask_client(endpoint, device, message, self(), &1) | runs]
+          Enum.reduce_while(asks, :unreachable, &Runs.asked(await(&1), &2))
 
         nil ->
           :unreachable
@@ -143,12 +144,12 @@ defmodule OneCore.Server do
   end
 
   @doc """
-  The runs of clients connected to the network's relay where it runs here, by the device each is for, as
-  `%{device => [run]}`: none where it doesn't.
+  The devices connected to the network's relay where it runs here, each with the runs of its client a server asks
+  (`OneCore.Server.Runs.listed/1`), as `%{device => [run]}`: none where it doesn't.
   """
   def relay_devices do
     case endpoint() do
-      {nif, endpoint} -> Enum.group_by(nif.relay_devices(endpoint), &elem(&1, 0), &elem(&1, 1))
+      {nif, endpoint} -> Runs.listed(nif.relay_devices(endpoint))
       nil -> %{}
     end
   end

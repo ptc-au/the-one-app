@@ -527,13 +527,13 @@ fn relay_stop(reached: ResourceArc<Reached>) -> Atom {
     atoms::ok()
 }
 
-/// The runs of clients connected to the network's relay, where it runs here, each as the device it's for and its own
-/// key.
+/// The runs of clients connected to the network's relay, where it runs here, each as the device it's for, its own key,
+/// and whether it answers the device's own tools, where it says (`relay.rs`).
 #[rustler::nif(schedule = "DirtyIo")]
-fn relay_devices(reached: ResourceArc<Reached>) -> Vec<(String, String)> {
+fn relay_devices(reached: ResourceArc<Reached>) -> Vec<(String, String, Option<bool>)> {
     RUNTIME.block_on(async {
         let relay = reached.relay.lock().await;
-        let mut runs: Vec<(String, String)> = relay.iter().flat_map(|relay| relay.devices.lock().expect("no connection panics").values().cloned().collect::<Vec<_>>()).collect();
+        let mut runs: Vec<(String, String, Option<bool>)> = relay.iter().flat_map(|relay| relay.devices.lock().expect("no connection panics").values().cloned().collect::<Vec<_>>()).collect();
         runs.sort();
         runs.dedup();
         runs

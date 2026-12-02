@@ -7,5 +7,5 @@ Mix.install([{:explore, path: Path.join(root, "tooling/explore")}])
 Explore.require(
   root,
   ~w(core/server/lib/one_core/json.ex core/server/lib/one_core/protocol.ex core/server/lib/one_core/tools/definitions.ex core/server/lib/one_core/code_mode/run.ex
-     core/server/priv/sandbox/manifest.ex)
+     core/server/lib/one_core/server/runs.ex core/server/priv/sandbox/manifest.ex)
 )
