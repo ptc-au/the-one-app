@@ -1,7 +1,7 @@
 // Devices: everything that acts as whoever's looking, and the servers that run their apps. This device says whether an
 // update is ready for it, and is updated here; its page says its build under About. The servers take each
 // build by themselves, as the network's update says (`core/edge/updater/updater.ts`), which Software Update heads
-// them with, in Apple's words: up to date, updating, waiting for a quiet moment (Update Now), or failed (Try Again).
+// them with, in Apple's words: up to date, updating, or failed (Try Again).
 // A computer becomes a server and stops being one by the switch at the top ("Run your own server on this Mac"), the
 // one Onboarding's Your own server says is here; a server's services are switched on and off; and a device is
 // taken out, or this one signs out. Each server says whether it's ready, active and running, or why not, and an
@@ -37,7 +37,6 @@ interface NetworkUpdate {
   build: string | null
   done: number
   of: number
-  waiting_for: "quiet" | null
   held: { name?: string; why: string } | null
 }
 
@@ -166,7 +165,6 @@ const updates: Record<Exclude<ServerUpdateStatus, "up_to_date">, { step: string;
 function softwareUpdate(update: NetworkUpdate) {
   if (update.network_update_status === "up_to_date") return { text: "Up to date" }
   if (update.network_update_status === "held") return { text: `Update failed · ${update.held?.name ?? "A server"}: ${update.held?.why}`, action: "Try Again" }
-  if (update.waiting_for === "quiet") return { text: "Waiting for a quiet moment", action: "Update Now" }
   return { text: `Updating… ${update.done} of ${update.of}`, busy: true }
 }
 

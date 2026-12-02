@@ -785,8 +785,7 @@ defmodule OneCore.Tools.Definitions do
             description:
               "The network's update, as its updater says, if its edge has one: `network_update_status` (up_to_date, " <>
                 "preparing or restarting), the `build` it takes every server to, how many " <>
-                "are `done` `of` those taking part, what it's `waiting_for` (quiet: a lone server waits " <>
-                "for no calls a while, or Update Now), the servers that `went_back` from it and why, which the rest go on without, the servers `skipped` as asleep or gone (not one stopped on purpose), " <>
+                "are `done` `of` those taking part, the servers that `went_back` from it and why, which the rest go on without, the servers `skipped` as asleep or gone (not one stopped on purpose), " <>
                 "the newest build of each name (`latest`) and what servers take of each (`serving`, which an app's `one` that changed nothing a server runs leaves behind), " <>
                 "those connected and `behind` its build, and when each step was reached, in ms after the build was published (`timings`)"
           },
@@ -914,8 +913,7 @@ defmodule OneCore.Tools.Definitions do
       task_support: :optional,
       description: """
       Software Update's Update Now: has the network's update (`builds`' `network`) take every server to the latest build
-      released now, where a lone server waits for a quiet moment before it restarts, those that went back from it
-      too. It answers once the network is up to date, saying any server that went back from it and why. Servers take each build published by themselves, so it's needed only for those.
+      released now, those that went back from it too, and a server that waits for others to prepare it goes now. It answers once the network is up to date, saying any server that went back from it and why. Servers take each build published by themselves, so it's needed only for those.
       """,
       inputs: %{type: "object", properties: %{}},
       outputs: %{

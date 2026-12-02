@@ -232,8 +232,7 @@ defmodule OneCore.Release do
   What the network's updater says, `update`, as the relay tells every server: kept for whoever asks (`network/0`), told
   to the clients watching this server (`notifications/one/update`), and what this server is to do of it said to the
   program keeping it running: to prepare the latest pair, its build and
-  `one`, where it isn't on it or preparing it, and to go where it has checked the pair the network takes, now or once
-  it's quiet. `deploys_edge` says whether an app here deploys the network's edge (the hook `edge`), which is said at
+  `one`, where it isn't on it or preparing it, and to go where it has checked the pair the network takes. `deploys_edge` says whether an app here deploys the network's edge (the hook `edge`), which is said at
   the edge with the rest; `:deploy_edge` is given where this server is to deploy its build's edge, once until it says
   how that went (`edge_deployed/2`), and `:ok` otherwise.
   """
@@ -297,9 +296,6 @@ defmodule OneCore.Release do
       :go ->
         say("go")
 
-      :go_when_quiet ->
-        quiet()
-
       :nothing ->
         :ok
     end
@@ -309,7 +305,7 @@ defmodule OneCore.Release do
   What a server does as the network's update tells it `told` (`instructed/2`), with no I/O: given the pair it's taken
   to, `target` (`target/2`), what it is (`status/0`), the build it runs, `running`, and the pair it said `prepare` for
   already, `asked`. `{:prepare, from}`: say `prepare`, where the core's list has a pair other than `from` (`listed?/2`);
-  `:go`, or `:go_when_quiet`, on the pair it checked; or `:nothing`. What it guarantees the updater, which
+  `:go` on the pair it checked; or `:nothing`. What it guarantees the updater, which
   `core/edge/checks/update.ts` relies on, is checked in `core/server/checks/release.exs`.
   """
   def decide(told, target, status, running, asked) do
@@ -333,7 +329,10 @@ defmodule OneCore.Release do
     case told do
       "prepare" when from != nil and asked != target -> {:prepare, from}
       "go" when checked -> :go
-      "go_when_quiet" when checked -> :go_when_quiet
+      # An edge before 0.43 tells the network's last ready server to wait for no calls a while, which a busy network
+      # never has (PTC, 2 Dec: 1.5 h, while deploys failed): it goes as told to go. Once every network's edge is 0.43 or
+      # newer, this goes.
+      "go_when_quiet" when checked -> :go
       _ -> :nothing
     end
   end
@@ -485,7 +484,7 @@ defmodule OneCore.Release do
 
   @doc """
   The network's update, `update`, as a person reads it, in Software Update's words: "Up to date · 0.20.1",
-  "Updating… 2 of 4", "Waiting for a quiet moment", and after either, each server that went back and why: "surface didn't
+  "Updating… 2 of 4", and after either, each server that went back and why: "surface didn't
   update: why".
   """
   def software_update(nil), do: "This network's edge has no updater yet."
@@ -494,9 +493,8 @@ defmodule OneCore.Release do
     version = (update["build"] || "") |> String.split("+") |> hd()
 
     now =
-      case {update["network_update_status"], update["waiting_for"]} do
-        {"up_to_date", _} -> "Up to date · #{version}"
-        {_, "quiet"} -> "Waiting for a quiet moment · #{version}"
+      case update["network_update_status"] do
+        "up_to_date" -> "Up to date · #{version}"
         _ -> "Updating… #{update["done"]} of #{update["of"]}"
       end
 
@@ -511,51 +509,6 @@ defmodule OneCore.Release do
       [now | for(%{"name" => name, "why" => why} <- update["went_back"] || [], do: "#{name} didn't update: #{why}")] ++ edge,
       " · "
     )
-  end
-
-  # How long this server goes without a call before it's quiet enough to restart, as the one ready server, in
-  # milliseconds.
-  @quiet 120_000
-
-  @doc "A client called one of its tools, so it isn't quiet (`instructed/1`)."
-  def called do
-    case :persistent_term.get({__MODULE__, :called}, nil) do
-      nil ->
-        :persistent_term.put({__MODULE__, :called}, :atomics.new(1, signed: true))
-        called()
-
-      calls ->
-        :atomics.put(calls, 1, System.monotonic_time(:millisecond))
-    end
-  end
-
-  # Says go once nothing has called this server for `@quiet`, while it's still told to (`decide/5`, as `act/1` last
-  # decided it) and has the build checked: one waiting, which is all. Told to prepare a newer build meanwhile, it never
-  # goes on it once checked until it's told to again, as the updater lets another go once it says it's preparing it.
-  defp quiet do
-    if Process.whereis(OneCore.Release.Quiet) == nil do
-      Task.start(fn ->
-        Process.register(self(), OneCore.Release.Quiet)
-        waiting()
-      end)
-    end
-
-    :ok
-  end
-
-  defp waiting do
-    since =
-      case :persistent_term.get({__MODULE__, :called}, nil) do
-        nil -> @quiet
-        calls -> System.monotonic_time(:millisecond) - :atomics.get(calls, 1)
-      end
-
-    cond do
-      status()["server_update_status"] != "checked" -> :ok
-      not match?({_, :go_when_quiet}, :persistent_term.get({__MODULE__, :decided}, nil)) -> :ok
-      since >= @quiet -> say("go")
-      true -> receive(after: (@quiet - since -> waiting()))
-    end
   end
 
   @doc """

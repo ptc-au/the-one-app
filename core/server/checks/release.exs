@@ -8,7 +8,8 @@
 # `OneCore.Release.decide/5` is run, unchanged, for every instruction, update status, pair it checked, build it runs,
 # and pair it said `prepare` for already, with a few builds of the server and of its `one`. It must keep what the
 # network's update relies on of each server (the servers in `core/edge/checks/update.ts` keep these and no more):
-# - it goes, now or in a quiet moment, only as it's told to, and only on the pair it was told to take, checked;
+# - it goes only as it's told to (`go`, or an older edge's `go_when_quiet`), and only on the pair it was told to take,
+#   checked;
 # - it says `prepare` only as it's told to, only where it isn't on that pair and hasn't checked it, or one as new or
 #   newer in its build and its `one`, never while it's downloading or verifying, and once until it begins;
 # - told to prepare a pair it isn't on, with nothing under way, it says `prepare`, so it says it began at once.
@@ -66,8 +67,8 @@ why = fn {told, {build, program} = target, status, running, asked}, did ->
   prepares = match?({:prepare, _}, did)
 
   cond do
-    did in [:go, :go_when_quiet] and Atom.to_string(did) != told -> "goes, not told to"
-    did in [:go, :go_when_quiet] and not checked -> "goes on a pair it hasn't checked"
+    did == :go and told not in ["go", "go_when_quiet"] -> "goes, not told to"
+    did == :go and not checked -> "goes on a pair it hasn't checked"
     prepares and told != "prepare" -> "prepares, not told to"
     prepares and asked == target -> "says prepare again before it began"
     prepares and at in ~w(downloading verifying) -> "prepares while one is under way"

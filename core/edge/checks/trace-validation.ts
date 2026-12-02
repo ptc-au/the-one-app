@@ -120,7 +120,7 @@ for (const step of steps) {
   const preparing = after.servers.some((server) => server.prepared === undefined && server.ready === undefined);
   const due = alarmAt(after);
   if (after.network_update_status !== "up_to_date" && preparing && (due === null || due > step.now + PREPARING)) say("invariant", step, `preparing has no end within ${PREPARING / 60_000} min`);
-  if (after.network_update_status === "restarting" && after.waiting_for !== "quiet" && (due === null || due > step.now + Math.max(PREPARING, RESTARTING))) say("invariant", step, `restarting has no end within ${RESTARTING / 60_000} min`);
+  if (after.network_update_status === "restarting" && (due === null || due > step.now + Math.max(PREPARING, RESTARTING))) say("invariant", step, `restarting has no end within ${RESTARTING / 60_000} min`);
 }
 
 const first = steps[0]?.now;

@@ -132,7 +132,6 @@ defmodule OneCore.Mcp do
 
       {:ok, %{"method" => method, "id" => id} = request} ->
         params = Map.get(request, "params", %{})
-        if method == "tools/call", do: OneCore.Release.called()
         # What a call it asks for is cancelled by, and where its progress is told.
         Process.put(:"$one_request", %{
           request: {from, User.device(from, meta(params)), id},

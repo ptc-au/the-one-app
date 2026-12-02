@@ -64,7 +64,7 @@ export class NetworkUpdater extends DurableObject<Env> {
 
   /**
    * Whom each server acts for, as the edge sends calls by, which restarts only a server whose people have another
-   * (`covered` in `rules.ts`). Where the bucket doesn't answer, none is known, and none restarts but in a quiet moment.
+   * (`covered` in `rules.ts`). Where the bucket doesn't answer, none is known, and none restarts while another is still preparing.
    */
   async actsFor(presence: Record<string, Presence | null>): Promise<ActsFor> {
     try {

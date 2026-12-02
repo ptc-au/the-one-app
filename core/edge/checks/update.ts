@@ -14,9 +14,11 @@
 // After each step:
 // - one server restarts at a time;
 // - none is told to go while it's the last server answering for anyone it acts for, as the edge sends calls only to
-//   those (a quiet moment is the exception: nobody's calling), where one that hung counts until the relay could tell;
+//   those, while another is still preparing and it isn't asked to now (Update Now), where one that hung counts until the
+//   relay could tell; the edge holds calls while the last restarts;
 // - the update takes the newest build published;
-// - preparing ends within 10 minutes and restarting within 5, or it waits for a quiet moment;
+// - preparing ends within 10 minutes and restarting within 5, the last server's too, as it never waits for a quiet
+//   moment, which a busy network never has (PTC, 2 Dec);
 // - a server that hung holds none that's behind for longer than a server has to say it began (`ANSWER`);
 // and once nothing more can happen, every server that's on is up to date on the newest build, a failed one too.
 import { readFileSync } from "node:fs";
@@ -305,14 +307,14 @@ function machine(setup: Setup): Machine<World> {
               return says({ ...world, fails: world.fails - 1 }, key, { ...server, record, doing: undefined }, status, lost);
             });
         }
-        // Told to go on the pair it checked, now, or by itself once it has had no calls for a while (`decide/5`).
-        if (status === "checked" && server.record.next?.build === server.target && (server.told === "go" || server.told === "go_when_quiet"))
-          add(`${key} goes${server.told === "go_when_quiet" ? " in a quiet moment" : ""}`, (lost) => {
+        // Told to go on the pair it checked (`decide/5`).
+        if (status === "checked" && server.record.next?.build === server.target && server.told === "go")
+          add(`${key} goes`, (lost) => {
             const { record, status } = serve(server.record, world.now, { step: "go" });
             return says(world, key, { ...server, record, up: "going", answering: false, since: world.now, told: undefined }, status, lost);
           });
         // Or what it says of it arrives after its connection closed.
-        if (status === "checked" && server.record.next?.build === server.target && (server.told === "go" || server.told === "go_when_quiet")) {
+        if (status === "checked" && server.record.next?.build === server.target && server.told === "go") {
           const { record, status } = serve(server.record, world.now, { step: "go" });
           const gone = { ...server, record, up: "restarting" as const, answering: false, since: world.now, told: undefined };
           out.push([`${key} goes, and its connection closes before what it says arrives`, says(tell({ ...world, servers: { ...world.servers, [key]: gone } }, { seen: key }), key, gone, status, false)]);
@@ -406,13 +408,14 @@ function machine(setup: Setup): Machine<World> {
     always: (before, label, after) => {
       const restarting = keys.filter((key) => after.servers[key].since !== undefined);
       if (restarting.length > 1) return `${restarting.join(" and ")} restart at once`;
-      // Told to go as the updater decides it (a server it then loses is the environment's move), but in a quiet moment,
-      // when nobody's calling, which the server finds itself.
+      // Told to go as the updater decides it (a server it then loses is the environment's move).
       const told = (world: World, key: string) => instructions(world.updater, world.reported)[key] === "go";
       const went = keys.find((key) => !told(before, key) && told(after, key));
       // One that hung is cover only until the relay could tell, as one that stopped just after is.
       const telling = (key: string) => after.servers[key].hung !== undefined && after.servers[key].up === "running" && after.now < after.servers[key].hung! + DROPPED;
-      if (went)
+      // The last for someone goes once none is still preparing, or as it's asked to now.
+      const waits = after.updater.servers.some((server) => server.prepared === undefined && server.ready === undefined) && !after.updater.now;
+      if (went && waits)
         for (const whom of setup.actsFor[went])
           if (!keys.some((other) => other !== went && covers(other, whom) && (ready(after, other) || telling(other))))
             return `${went} was told to go while it was the last server answering for ${whom}`;
@@ -421,7 +424,7 @@ function machine(setup: Setup): Machine<World> {
       // With no restart under way, one that's behind and could take the build waits on one that hung only for as long
       // as one that's here has to say it began: one that hasn't joined the update, or has checked it and has cover. One
       // that went back waits for its own time to try again, one preparing for itself, and one that's the last for
-      // someone for a quiet moment, which it waits for once none is preparing, as one with cover goes first. What ends
+      // someone until none is preparing, as one with cover goes first. What ends
       // the wait is the updater's alarm, or the relay dropping the one that hung, which the updater hears (`seen`).
       const taking = (key: string) => state.servers.find((server) => server.key === key);
       const behind = keys.filter(
@@ -441,7 +444,7 @@ function machine(setup: Setup): Machine<World> {
         return `${behind.join(" and ")} wait${behind.length > 1 ? "" : "s"} for ${waited.join(" and ")}, which hung`;
       const preparing = state.servers.some((server) => server.prepared === undefined && server.ready === undefined);
       if (state.network_update_status !== "up_to_date" && preparing && (alarm === null || alarm > after.now + PREPARING)) return `preparing has no end within ${PREPARING / 60_000} min`;
-      if (state.network_update_status === "restarting" && state.waiting_for !== "quiet" && (alarm === null || alarm > after.now + Math.max(PREPARING, RESTARTING)))
+      if (state.network_update_status === "restarting" && (alarm === null || alarm > after.now + Math.max(PREPARING, RESTARTING)))
         return `restarting has no end within ${RESTARTING / 60_000} min`;
       return null;
     },
@@ -459,6 +462,8 @@ function machine(setup: Setup): Machine<World> {
 const PTC = { a: ["users/andre"], n: ["network"], y: ["groups/systems"] };
 
 export const machines: Machine<World>[] = [
+  // The network's one server, as PTC's is while its fallback is stopped: it's the last for everyone.
+  machine({ name: "the network's one server", actsFor: { n: ["network"] }, builds: 2, crashes: 1, loses: 0, fails: 1, alarms: 3 }),
   machine({ name: "two newer builds before an update ends", actsFor: PTC, builds: 2, crashes: 0, loses: 0, fails: 0, alarms: 4 }),
   machine({ name: "a newer build, and a server stopping at any step", actsFor: PTC, builds: 2, crashes: 1, loses: 0, fails: 0, alarms: 3, most: 30_000_000 }),
   machine({ name: "a newer build, and a report lost", actsFor: PTC, builds: 2, crashes: 0, loses: 1, fails: 0, alarms: 3 }),
