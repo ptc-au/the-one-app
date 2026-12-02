@@ -423,10 +423,10 @@ defmodule ChromeProfiles do
   # as its contents in the Vault, which keeps the last save until this one is whole, then when it was saved.
   defp save(call, name, session) do
     stage(call, session, "Quitting Chrome")
-    %{"size" => size} = Call.tool(call, "chrome", "quit", %{"session" => session})
+    %{"size" => size} = timed("chrome quit", fn -> Call.tool(call, "chrome", "quit", %{"session" => session}) end)
     stage(call, session, "Saving #{Float.round(size / 1_000_000, 1)} MB to your Vault")
-    vault(call).write_contents(call, @item <> name, "profile", &send_profile(call, session, &1)["size"])
-    vault(call).keep(call, @item <> name, %{"saved" => Integer.to_string(System.system_time(:millisecond))})
+    timed("vault write_contents", fn -> vault(call).write_contents(call, @item <> name, "profile", &timed("chrome send", fn -> send_profile(call, session, &1)["size"] end)) end)
+    timed("vault keep", fn -> vault(call).keep(call, @item <> name, %{"saved" => Integer.to_string(System.system_time(:millisecond))}) end)
   end
 
   # Chrome's `send` of the profile's tarball `quit` packed, by what the Vault hands over.
@@ -459,17 +459,25 @@ defmodule ChromeProfiles do
     forget(call, session)
   end
 
-  # Says what a save or a close is doing: to its caller, and in its note, for its person.
+  # Says what a save or a close is doing: to its caller, and in its note, for its person's screen. The Vault's row
+  # says Saving… from the step and not each stage, since each word to the Vault is a call to it, and a save said five.
   defp stage(call, session, text, changes \\ %{}) do
     Call.stage(call, text)
-    step(call, session, nil, Map.put(changes, "stage", text))
+    transition(call, session, nil, Map.put(changes, "stage", text))
+    Call.changed(call)
   end
 
   # Takes an update one step (`event`, by `@steps`) from the state its note is in, with `changes` to the note, and
   # gives the note. A `nil` event only changes the note.
   defp step(call, session, event, changes \\ %{}) do
-    note =
-      note(call, session, fn note ->
+    note = transition(call, session, event, changes)
+    shown(call, note)
+    Call.changed(call)
+    note
+  end
+
+  defp transition(call, session, event, changes) do
+    timed("note update", fn -> note(call, session, fn note ->
         was = note && note["state"]
 
         state =
@@ -483,11 +491,7 @@ defmodule ChromeProfiles do
         note = if event, do: Map.delete(note || %{}, "stage"), else: note || %{}
         note = Map.merge(note, changes) |> Map.merge(%{"state" => state, "at" => System.system_time(:millisecond)})
         if state in ~w(starting ready saving discarding) and event != "fail", do: Map.put(note, "why", nil), else: note
-      end)
-
-    shown(call, note)
-    Call.changed(call)
-    note
+      end) end)
   end
 
   # Which of the Vault's three states the profile is in, from its update's own, said only of a profile that's there,
@@ -500,12 +504,12 @@ defmodule ChromeProfiles do
         %{"state" => "failed"} -> {:needs_action, "Couldn't start its browser", %{label: "Try Again", tool: "update", inputs: %{profile: name}}}
         %{"state" => "ready", "why" => why} when why != nil -> {:needs_action, "Couldn't save", %{label: "Try Again", tool: "save", inputs: %{profile: name}}}
         %{"state" => "ready"} -> {:busy, "Updating", nil}
-        %{"state" => "saving"} -> {:busy, note["stage"] || "Saving…", nil}
+        %{"state" => "saving"} -> {:busy, "Saving…", nil}
         %{"state" => "discarding"} -> {:busy, "Closing…", nil}
         %{"state" => _starting} -> {:busy, "Starting…", nil}
       end
 
-    vault(call).state(call, @item <> name, state, message, action)
+    timed("vault state", fn -> vault(call).state(call, @item <> name, state, message, action) end)
   end
 
   defp shown(_call, _note), do: :ok
@@ -559,4 +563,7 @@ defmodule ChromeProfiles do
     :ok
   end
   defp at(session), do: "browsers/#{session}"
+
+  # One of a save's steps as a span in Telemetry, since the Vault and Artifact calls it makes have none of their own.
+  defp timed(name, fun), do: :otel_tracer.with_span(:opentelemetry.get_application_tracer(__MODULE__), "chrome-profiles " <> name, %{}, fn _span -> fun.() end)
 end
