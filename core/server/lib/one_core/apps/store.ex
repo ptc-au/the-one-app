@@ -132,11 +132,25 @@ defmodule OneCore.Apps.Store do
   defp after?(%{"number" => number, "code" => code}, %{"number" => number, "code" => code}), do: true
   defp after?(%{"number" => number}, %{"number" => listed}), do: number > listed
 
-  @doc "Copies every app's `latest` to its listing (`copy/1`) where it isn't yet, as a server starts."
-  def copy_all do
-    for "network/deployed/" <> rest <- Bucket.list("network/deployed/"),
-        [whose, name] = [Path.dirname(rest), Path.basename(rest)],
-        do: copy("#{whose}/apps/#{name}")
+  @doc """
+  Copies the `latest` of every app of `owners`, whom this server acts for, to its listing (`copy/1`) where it isn't
+  yet, as a server starts, and says in the log how many it copied of how many: each owner's apps are copied by
+  whichever of their servers starts first, as only those may write their listings.
+  """
+  def copy_all(owners) do
+    listings = for owner <- owners, blob <- Bucket.list("network/deployed/#{owner}/"), do: blob
+
+    copied =
+      for "network/deployed/" <> rest <- listings do
+        try do
+          copy("#{Path.dirname(rest)}/apps/#{Path.basename(rest)}")
+        rescue
+          error -> {:error, "#{rest}: #{Exception.message(error)}"}
+        end
+      end
+
+    failed = for {:error, why} <- copied, do: why
+    Logger.info("Listings of #{Enum.join(owners, ", ")}: #{length(listings) - length(failed)} of #{length(listings)} say their latest version#{if failed != [], do: "; not: " <> Enum.join(failed, "; ")}")
   end
 
   # How long `looked/1` keeps what it read: the five-minute look at what's installed (`OneCore.Apps`) reads anew.
