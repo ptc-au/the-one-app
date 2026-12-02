@@ -1,0 +1,6 @@
+{
+  "server/bin/helper/macos-aarch64": {
+    "sha256": "56157fa9bf3d35e4f2b3e0e1fc80e46d39ce321765793b8fc149f77ad2709c16",
+    "url": "https://github.com/ptc-au/the-one-app/releases/download/nifs-05f96003a33b/helper-20f4f1ea76caa7d0922b3ce3a465830079f3d8248be2cf927c5e319291ff7fc6-macos-aarch64"
+  }
+}
