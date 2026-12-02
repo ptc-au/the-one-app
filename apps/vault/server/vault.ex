@@ -1031,7 +1031,13 @@ defmodule Vault do
 
   @impl true
   # Settings asks it for whoever opens it, as it does every app's badge.
-  def call("badge", _inputs, call), do: %{count: Requests.waiting(call, Store.own(call))}
+  def call("badge", _inputs, call) do
+    %{count: Requests.waiting(call, Store.own(call))}
+  rescue
+    # Someone who hasn't set up their key has no Vault yet, so nothing in it waits for them: on PTC (2 Dec) the people
+    # who'd only used the web had none, and their badge failed every time it was asked.
+    refused in Call.Refused -> if refused.reason == "KEY_NOT_SET_UP", do: %{count: 0}, else: reraise(refused, __STACKTRACE__)
+  end
 
   # What a sign-in asks of the network's client, which only the Vault asks, for its person.
   def call(tool, inputs, %Call{caller: caller, app_artifact: caller} = call) when tool in ~w(oauth_client oauth_token),

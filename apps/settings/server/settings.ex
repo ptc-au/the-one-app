@@ -205,12 +205,9 @@ defmodule Settings do
       |> Enum.flat_map(&if(&1.badge, do: [{&1.app, &1.badge}], else: []))
       |> Enum.uniq()
 
-    {counts, failed_badges} = OneCore.Asks.each(badges, fn {app, badge} -> Call.tool(call, app, badge, %{})["count"] end)
-
-    if failed_badges != %{} do
-      names = Enum.uniq(for {{app, _badge}, _why} <- failed_badges, do: app)
-      raise "Couldn't read every section's badge (#{Enum.join(names, ", ")})."
-    end
+    # A section whose badge failed counts nothing, as its own call says in Telemetry: the others still show, where one
+    # section's failing hid them all (Vault's for people with no key, 69 times in the PTC demo on 2 Dec).
+    {counts, _failed} = OneCore.Asks.each(badges, fn {app, badge} -> Call.tool(call, app, badge, %{})["count"] end)
 
     %{count: counts |> Enum.map(&elem(&1, 1)) |> Enum.filter(&is_integer/1) |> Enum.sum()}
   end
