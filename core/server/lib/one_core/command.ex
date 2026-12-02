@@ -31,8 +31,6 @@ defmodule OneCore.Command do
             {:cd, folder} -> [cd: folder]
             {:each, _} -> [line: 16_384]
             {:in, _} -> []
-            # What told a Windows server's how it gave errors, which apps' code before 2 Dec still gives.
-            {:binary, _} -> []
           end)
       )
 
