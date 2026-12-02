@@ -216,6 +216,14 @@ async fn prepare() {
 
 /// The app was started again: its icon in the Dock or taskbar, which shows the launcher, or a `one:` link it opens.
 pub(crate) fn again(link: Option<String>) {
+    // An app shim's link opens as the One App's do.
+    #[cfg(target_os = "macos")]
+    if crate::app_shim::upstream().is_some() {
+        if let Some(link) = link {
+            crate::app_shim::home_link(&link);
+        }
+        return;
+    }
     tell(link.and_then(|link| crate::link(&link)).map_or(Told::Summon, Told::Open))
 }
 
@@ -462,7 +470,7 @@ fn starter() -> Option<windows::Win32::Foundation::HANDLE> {
 /// it was started from keeps it: an app opened from the Dock, the Start menu or a desktop's launcher says it to nowhere,
 /// so how one that stopped ended was never known (20 Nov). Started from a terminal or into a file, as a person or an
 /// agent reading it starts it, it's left there. Started again as it updates, it carries on in the same log.
-fn keep_log(home: &std::path::Path) {
+pub(crate) fn keep_log(home: &std::path::Path) {
     if !says_to_nowhere() {
         return;
     }
@@ -984,7 +992,7 @@ pub(crate) fn about() -> muda::AboutMetadata {
 /// All to Front, and every window open, which macOS lists itself).
 /// Its items are heard where the ring's are (`ring`).
 #[cfg(target_os = "macos")]
-fn menu() -> muda::Menu {
+pub(crate) fn menu() -> muda::Menu {
     use muda::accelerator::{Accelerator, Code, Modifiers};
     use muda::{Menu, MenuItem, PredefinedMenuItem, Submenu};
     let menu = Menu::new();

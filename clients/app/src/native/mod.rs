@@ -341,6 +341,16 @@ async fn window(started: Instant, entrypoint: &str, subject: Option<&str>, link:
     let options = options(&kind, entrypoint, subject, &name);
     let title_row = options.title_row;
     let on_event = events(&kind, &to, entrypoint, subject, link, &window, started);
+    // An app shim runs for as long as its app's window is open (`app_shim::KeepAlive`).
+    #[cfg(target_os = "macos")]
+    let on_event = {
+        let alive = matches!(kind, Kind::App(_) | Kind::Unopened(_)).then(crate::app_shim::KeepAlive::new);
+        let mut on_event = on_event;
+        move |event| {
+            let _alive = &alive;
+            on_event(event)
+        }
+    };
     let told = match &mut kind {
         Kind::Launcher(told, _) | Kind::MenuBarExtra(told) => told.take(),
         Kind::App(_) | Kind::Sheet(_) | Kind::Unopened(_) => None,
@@ -522,9 +532,7 @@ fn events(kind: &Kind, to: &UnboundedSender<Value>, entrypoint: &str, subject: O
                 let ms = took.as_secs_f64() * 1000.0;
                 let load = Load::now();
                 eprintln!("the launcher showed {ms:.1} ms after it was summoned, {load}");
-                if let Ok(views) = crate::views() {
-                    views.client.report(json!({"name": "one.client.native.summon.duration", "value": ms, "attributes": {"one.view": app, "one.system.busy": load.busy()}}));
-                }
+                crate::report(json!({"name": "one.client.native.summon.duration", "value": ms, "attributes": {"one.view": app, "one.system.busy": load.busy()}}));
                 visible(&shown, &to, true);
                 crate::memory::changed();
             }
@@ -533,16 +541,12 @@ fn events(kind: &Kind, to: &UnboundedSender<Value>, entrypoint: &str, subject: O
             // window's drawn again on a new device.
             Event::Hung(frame) => {
                 eprintln!("the GPU hung drawing {app}: {frame}");
-                if let Ok(views) = crate::views() {
-                    views.client.report(json!({"name": "one.client.native.gpu.hang", "error": "a frame wasn't done 2 s after it was given the GPU", "attributes": {"one.view": app, "one.gpu.frame": frame.to_string()}}));
-                }
+                crate::report(json!({"name": "one.client.native.gpu.hang", "error": "a frame wasn't done 2 s after it was given the GPU", "attributes": {"one.view": app, "one.gpu.frame": frame.to_string()}}));
             }
             // The GPU's device was lost, as a driver's reset does it, and the windows are drawn again on a new one.
             Event::Lost(why) => {
                 eprintln!("{why}");
-                if let Ok(views) = crate::views() {
-                    views.client.report(json!({"name": "one.client.native.gpu.lost", "error": why, "attributes": {"one.view": app}}));
-                }
+                crate::report(json!({"name": "one.client.native.gpu.lost", "error": why, "attributes": {"one.view": app}}));
             }
             Event::Frames(frames) => frames_reported(&app, &frames),
             // Its person knows how to go home now: the page says so to Home Screen, for every device.
@@ -592,9 +596,7 @@ fn events(kind: &Kind, to: &UnboundedSender<Value>, entrypoint: &str, subject: O
             Event::Blank(why) => opening::blank(&opening_view, &app, &why),
             Event::Crashed(why) => {
                 eprintln!("{entrypoint} crashed: {why}");
-                if let Ok(views) = crate::views() {
-                    views.client.report(json!({"name": "one.client.native.crash", "error": why, "attributes": {"one.view": app}}));
-                }
+                crate::report(json!({"name": "one.client.native.crash", "error": why, "attributes": {"one.view": app}}));
                 #[cfg(not(mobile))]
                 if launcher_page {
                     return replace_launcher(entrypoint.clone(), why, true, shown.get().copied());

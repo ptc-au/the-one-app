@@ -17,10 +17,15 @@ impl ::client::DeviceTools for Inspector {
                 Ok(native) => native,
                 Err(error) => return Ok(refused(&format!("no native window can open here: {error:#}"))),
             };
+            let (listed_to, listed) = tokio::sync::oneshot::channel();
+            native.run(move |windows| drop(listed_to.send(windows.list())));
+            #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+            let mut listed = listed.await.unwrap_or_default();
+            // On a Mac each app's window is in its app shim's process, which is asked too (`shims_windows`).
+            #[cfg(target_os = "macos")]
+            listed.extend(shims_windows().await);
             if tool == "windows" {
-                let (listed_to, listed) = tokio::sync::oneshot::channel();
-                native.run(move |windows| drop(listed_to.send(windows.list())));
-                let windows = json!({"device": ::client::name(), "windows": listed.await.unwrap_or_default()});
+                let windows = json!({"device": ::client::name(), "windows": listed});
                 return Ok(json!({"content": [{"type": "text", "text": windows.to_string()}], "structuredContent": windows}));
             }
             let mut request = match arguments {
@@ -28,6 +33,13 @@ impl ::client::DeviceTools for Inspector {
                 _ => Default::default(),
             };
             let window = request.remove("window").and_then(|window| window.as_u64());
+            let window = window.or_else(|| (listed.len() == 1).then(|| listed[0]["window"].as_u64()).flatten());
+            #[cfg(target_os = "macos")]
+            if let Some((to, id)) = window.and_then(shimmed) {
+                request.insert("window".into(), json!(id));
+                let asked = json!({"inspect": {"tool": tool, "arguments": request}});
+                return Ok(crate::hosts::ask_shim(&to, asked).await.unwrap_or_else(|error| refused(error.as_str().unwrap_or("its app didn't answer"))));
+            }
             request.remove("device");
             request.insert("v".into(), json!(renderer::inspect::VERSION));
             request.insert("id".into(), json!(1));
@@ -38,9 +50,8 @@ impl ::client::DeviceTools for Inspector {
             };
             let (answer_to, answer) = tokio::sync::oneshot::channel::<Value>();
             native.run(move |windows| {
-                let open: Vec<WindowId> = windows.list().iter().filter_map(|listed| listed["window"].as_u64()).collect();
                 let reply: renderer::Reply = Box::new(move |answered| drop(answer_to.send(answered)));
-                match window.or_else(|| (open.len() == 1).then(|| open[0])) {
+                match window {
                     Some(id) => windows.inspect(id, request, reply),
                     None => reply(renderer::inspect::answer(&request.id, Err(anyhow::anyhow!("Say which native window, by the `window` that `windows` lists: none or more than one is open here.")))),
                 }
@@ -73,6 +84,36 @@ impl ::client::DeviceTools for Inspector {
             })
         })
     }
+}
+
+/// A window of an app shim's, as the inspector names it here: its channel's number (`hosts::shims`) above its own id.
+#[cfg(target_os = "macos")]
+const SHIM: u32 = 32;
+
+/// Every app shim's windows, each named as the inspector names it here (`SHIM`).
+#[cfg(target_os = "macos")]
+async fn shims_windows() -> Vec<Value> {
+    if crate::app_shim::upstream().is_some() {
+        return Vec::new();
+    }
+    let mut all = Vec::new();
+    for (number, to) in crate::hosts::shims() {
+        let asked = json!({"inspect": {"tool": "windows", "arguments": {}}});
+        let Ok(answer) = crate::hosts::ask_shim(&to, asked).await else { continue };
+        for mut window in answer["structuredContent"]["windows"].as_array().cloned().unwrap_or_default() {
+            window["window"] = json!(number << SHIM | window["window"].as_u64().unwrap_or_default());
+            all.push(window);
+        }
+    }
+    all
+}
+
+/// The app shim whose window `window` is, and its own id for it, where it's one of an app shim's.
+#[cfg(target_os = "macos")]
+fn shimmed(window: u64) -> Option<(UnboundedSender<Value>, u64)> {
+    let number = window >> SHIM;
+    let to = crate::hosts::shims().into_iter().find(|(shim, _)| *shim == number && number != 0)?.1;
+    Some((to, window & ((1 << SHIM) - 1)))
 }
 
 /// A tool's result that says why it didn't.

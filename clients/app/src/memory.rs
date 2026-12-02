@@ -83,20 +83,19 @@ fn measure() {
             said(heap),
             said(Some(js)),
         );
-        let Ok(views) = crate::views() else { return };
         let attributes = json!({"one.state": state, "one.windows": shown.len(), "os.type": std::env::consts::OS});
         let records = [("one.client.memory", process), ("one.client.memory.surfaces", Some(surfaces)), ("one.client.memory.textures", Some(textures)), ("one.client.memory.gpu", gpu), ("one.client.memory.graphics", graphics), ("one.client.memory.heap", heap), ("one.client.memory.js", Some(js))];
         for (name, bytes) in records {
             if let Some(bytes) = bytes {
-                views.client.report(json!({"name": name, "value": mb(bytes), "attributes": attributes}));
+                crate::report(json!({"name": name, "value": mb(bytes), "attributes": attributes}));
             }
         }
-        views.client.report(json!({"name": "one.client.gpu.encoders", "value": encoders, "attributes": attributes}));
+        crate::report(json!({"name": "one.client.gpu.encoders", "value": encoders, "attributes": attributes}));
         if let Some(process) = process
             && mb(process.saturating_sub(surfaces)) > budget(state) as f64
         {
             let error = format!("the app holds {} MB {state} beside its windows' surfaces, over its {} MB budget", mb(process.saturating_sub(surfaces)), budget(state));
-            views.client.report(json!({"name": "one.client.memory.over", "error": error, "attributes": attributes}));
+            crate::report(json!({"name": "one.client.memory.over", "error": error, "attributes": attributes}));
         }
         // A page's JS holding a quarter of all it may, which is far more than a page holds, so a leak shows long before
         // a page runs out (`renderer::js::memory_limit`).
@@ -104,7 +103,7 @@ fn measure() {
         for window in all.iter().filter(|window| window["js"].as_u64().is_some_and(|js| js > limit / 4)) {
             let page = window["entrypoint"].as_str().unwrap_or_default();
             let error = format!("{page}'s JS holds {} MB, over a quarter of the {} MB a page may have", mb(window["js"].as_u64().unwrap_or(0)), mb(limit));
-            views.client.report(json!({"name": "one.client.memory.js.over", "error": error, "attributes": attributes}));
+            crate::report(json!({"name": "one.client.memory.js.over", "error": error, "attributes": attributes}));
         }
     });
 }

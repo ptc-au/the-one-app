@@ -124,12 +124,11 @@ pub(super) fn respond(
         let data = message["params"]["data"].clone();
         let app = state.lock().expect("nothing panics holding it").entrypoint.split('/').next().unwrap_or_default().to_owned();
         crate::spawn(async move {
-            let Ok(views) = crate::views() else { return };
             let error: String = data["message"].as_str().unwrap_or_default().chars().take(500).collect();
             let stack = data["stack"].as_str().unwrap_or_default();
             let mut maps = std::collections::HashMap::new();
             for file in renderer::js::stack_files(stack) {
-                if let Ok((_, map)) = views.file(&format!("{file}.map")).await {
+                if let Some(map) = crate::hosts::file(&format!("{file}.map")).await.ok().and_then(|map| BASE64.decode(map["body"].as_str()?.as_bytes()).ok()) {
                     maps.insert(file, map);
                 }
             }
@@ -139,7 +138,7 @@ pub(super) fn respond(
                 None => (data["file"].as_str().and_then(|file| Url::parse(file).ok()).map(|file| file.path().to_owned()), data["line"].clone()),
             };
             let stack = (!stack.is_empty()).then_some(stack);
-            views.client.report(json!({"name": "exception", "error": error, "attributes": {"code.file.path": path, "code.line.number": line, "exception.stacktrace": stack, "one.app": app}}));
+            crate::report(json!({"name": "exception", "error": error, "attributes": {"code.file.path": path, "code.line.number": line, "exception.stacktrace": stack, "one.app": app}}));
         });
         return None;
     }

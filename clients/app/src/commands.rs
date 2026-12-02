@@ -45,6 +45,11 @@ pub(crate) async fn request(view: String, method: String, params: Value) -> Resu
 /// tool it waited on (`waited`).
 #[cfg_attr(mobile, tauri::command)]
 pub(crate) fn waited(view: String, place: String, ms: u64) {
+    // An app shim's view asks through the One App, which knows what it waited on.
+    #[cfg(target_os = "macos")]
+    if let Some(upstream) = crate::app_shim::upstream() {
+        return upstream.tell("waited", json!({"view": view, "place": place, "ms": ms}));
+    }
     waited::waited(&view, &place, ms);
 }
 
@@ -64,6 +69,10 @@ pub(crate) async fn refresh(view: String) -> Result<(), String> {
 /// (`renderer::RUNTIME_VERSION`), which a page that needs a newer one asks of it.
 #[cfg_attr(mobile, tauri::command)]
 pub(crate) fn client() -> Result<Value, String> {
+    #[cfg(target_os = "macos")]
+    if let Some(upstream) = crate::app_shim::upstream() {
+        return upstream.client();
+    }
     let views = views()?;
     Ok(json!({
         "device": views.client.key(),
@@ -390,6 +399,11 @@ pub(crate) fn launcher_shown(shown: bool) {
 /// began to this, as the app's log says and Telemetry hears (`one.client.deploy.window`), whose budget is 500 ms. The
 /// deploy's start is the server's clock, as close to this device's as the internet's time keeps them.
 pub(crate) fn deployed(app: &str) {
+    // An app shim's window was drawn: the One App knows when its deploy began.
+    #[cfg(target_os = "macos")]
+    if let Some(upstream) = crate::app_shim::upstream() {
+        return upstream.tell("deployed", json!({"app": app}));
+    }
     let Ok(views) = views() else { return };
     let Some(began) = views.deploys.lock().expect("no view panics").remove(app) else { return };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |now| now.as_millis() as u64);
@@ -476,10 +490,16 @@ pub(crate) fn chose(theme: Option<Theme>) {
     app().shell.emit("theme", json!(theme));
 }
 
-/// Reports what the window's page saw go wrong (`Client::report`): what it showed its person, a page's error, an
-/// app that never drew.
+/// Tells Telemetry `record` (`Client::report`), once the client has opened: what a page saw go wrong (what it showed
+/// its person, a page's error, an app that never drew), and how the app's windows did. An app shim's goes by the One
+/// App's client.
 #[cfg_attr(mobile, tauri::command)]
-pub(crate) fn report(record: Value) -> Result<(), String> {
-    views()?.client.report(record);
-    Ok(())
+pub(crate) fn report(record: Value) {
+    #[cfg(target_os = "macos")]
+    if let Some(upstream) = crate::app_shim::upstream() {
+        return upstream.tell("report", json!({"record": record}));
+    }
+    if let Some(views) = opened_views() {
+        views.client.report(record);
+    }
 }

@@ -112,14 +112,13 @@ impl Opening {
             eprintln!("{app}'s open spanned the device's sleep, so it isn't told");
             return;
         }
-        let Ok(views) = crate::views() else { return };
         let live = opening.live.unwrap_or(ms);
-        views.client.report(json!({"name": "one.client.native.open", "took": live, "attributes": {"one.view": app, "one.steps": said.join(", ")}}));
+        crate::report(json!({"name": "one.client.native.open", "took": live, "attributes": {"one.view": app, "one.steps": said.join(", ")}}));
         let steps = opening.steps.into_iter().map(|(step, at, took, _server)| (step, took.unwrap_or(at))).chain([("ready".to_owned(), ms)]);
         for (step, ms) in steps {
             // What's said after its name, as how many files it read, isn't the step's.
             let step = step.split(',').next().unwrap_or_default();
-            views.client.report(json!({"name": "one.client.open.step", "value": ms, "attributes": {"one.view": app, "one.step": step}}));
+            crate::report(json!({"name": "one.client.open.step", "value": ms, "attributes": {"one.view": app, "one.step": step}}));
         }
     }
 }
@@ -132,15 +131,15 @@ impl Opening {
 pub(super) fn blank(view: &str, app: &str, why: &str) {
     let step = OPENING.lock().expect("nothing panics holding it").get(view).map_or("ready".to_owned(), |opening| opening.steps.last().map_or("asked".to_owned(), |(step, ..)| step.split(',').next().unwrap_or_default().to_owned()));
     eprintln!("{app}'s window is blank: {why}, its opening's last step {step}");
-    let Ok(views) = crate::views() else { return };
-    let (app, why) = (app.to_owned(), why.to_owned());
+    let (view, app, why) = (view.to_owned(), app.to_owned(), why.to_owned());
     crate::spawn(async move {
-        let pinged = tokio::time::timeout(std::time::Duration::from_secs(5), views.client.request("ping", json!({}))).await;
+        let ping = crate::hosts::command("native", "request", json!({"view": view, "method": "ping", "params": {}}));
+        let pinged = tokio::time::timeout(std::time::Duration::from_secs(5), ping).await;
         let server = pinged.ok().and_then(Result::ok).and_then(|pong| pong["_meta"]["io.modelcontextprotocol/serverInfo"]["version"].as_str().map(str::to_owned));
         let server = server.as_deref().unwrap_or("unknown");
         let error = format!("{why}, its opening's last step {step}; this app's build {}, its server's {server}", ::client::build());
         let attributes = json!({"one.view": app, "one.step": step, "one.server.version": server});
-        views.client.report(json!({"name": "one.client.native.blank", "error": error, "attributes": attributes}));
+        crate::report(json!({"name": "one.client.native.blank", "error": error, "attributes": attributes}));
     });
 }
 
@@ -156,18 +155,16 @@ pub(super) fn host_blank(why: String) {
         let server = pinged.ok().and_then(Result::ok).and_then(|pong| pong["_meta"]["io.modelcontextprotocol/serverInfo"]["version"].as_str().map(str::to_owned));
         let server = server.as_deref().unwrap_or("unknown");
         let error = format!("{why}; this app's build {}, its server's {server}", ::client::build());
-        views.client.report(json!({"name": "one.client.native.blank", "error": error, "attributes": {"one.view": "host", "one.server.version": server}}));
+        crate::report(json!({"name": "one.client.native.blank", "error": error, "attributes": {"one.view": "host", "one.server.version": server}}));
     });
 }
 
 /// Tells Telemetry an app's window didn't open, and why, as it's said in the window, where it could open one.
 pub(crate) fn reported(entrypoint: &str, started: Instant, why: &str) {
     eprintln!("{entrypoint} didn't open: {why}");
-    if let Ok(views) = crate::views() {
-        let app = entrypoint.split('/').next().unwrap_or_default();
-        let took = started.elapsed().as_millis() as u64;
-        views.client.report(json!({"name": "one.client.native.open", "took": took, "error": why, "attributes": {"one.view": app}}));
-    }
+    let app = entrypoint.split('/').next().unwrap_or_default();
+    let took = started.elapsed().as_millis() as u64;
+    crate::report(json!({"name": "one.client.native.open", "took": took, "error": why, "attributes": {"one.view": app}}));
 }
 
 /// Tells Telemetry how smoothly something moved on `app`'s window, and says it in the app's log: how many frames, their
@@ -202,10 +199,9 @@ pub(super) fn frames_reported(app: &str, frames: &renderer::platform::Frames) {
         ms(frames.submit),
         ms(frames.present),
     );
-    let Ok(views) = crate::views() else { return };
     let attributes = json!({"one.view": app, "one.motion": frames.kind, "one.display.hz": hz, "one.system.busy": load.busy()});
     if let Some(average) = load.average {
-        views.client.report(json!({"name": "system.cpu.load_average.1m", "value": average, "attributes": attributes}));
+        crate::report(json!({"name": "system.cpu.load_average.1m", "value": average, "attributes": attributes}));
     }
     let gpu = frames.gpu.map(|gpu| ("one.client.native.frame.gpu.p95", ms(gpu)));
     let blur = frames.blur.map(|blur| ("one.client.native.frame.gpu.blur.p95", ms(blur)));
@@ -223,11 +219,11 @@ pub(super) fn frames_reported(app: &str, frames: &renderer::platform::Frames) {
         [("one.client.native.frame.gap", ms(gap)), ("one.client.native.frame.gap.applied", ms(frame.applied)), ("one.client.native.frame.gap.turned", ms(frame.turned))]
     });
     for (name, value) in records.into_iter().chain(gpu).chain(blur).chain(gap) {
-        views.client.report(json!({"name": name, "value": value, "attributes": attributes}));
+        crate::report(json!({"name": name, "value": value, "attributes": attributes}));
     }
     // Where in a motion each long frame was, 0 the interval after its first frame.
     for at in &frames.long_at {
-        views.client.report(json!({"name": "one.client.native.frame.long.at", "value": at, "attributes": attributes}));
+        crate::report(json!({"name": "one.client.native.frame.long.at", "value": at, "attributes": attributes}));
     }
 }
 

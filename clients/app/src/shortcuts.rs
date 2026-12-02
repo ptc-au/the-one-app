@@ -382,9 +382,9 @@ mod device {
 
 /// A Mac's are app bundles in `~/Applications/<this app's name>/`, each with the app's name and icon, whose program is
 /// a clone of this one signed on its own (`unbundled`), which takes no room on APFS, told which app it is
-/// (`LSEnvironment`'s `ONE_APP`), as the program its window runs (`program`): macOS knows a process by its bundle, so
-/// it's the copy that gives an app its own
-/// Dock icon, Cmd-Tab entry and menu bar. A bundle already as it would be made is left as it is, and one whose program
+/// (`LSEnvironment`'s `ONE_APP`), and where the One App's program is (`program`): macOS knows a process by its bundle,
+/// so the copy, which draws its app's window itself (`app_shim`), gives an app its own Dock icon, Cmd-Tab entry and menu
+/// bar. A bundle already as it would be made is left as it is, and one whose program
 /// isn't this build's is made again, as this one is updated.
 #[cfg(target_os = "macos")]
 mod device {
@@ -661,6 +661,13 @@ pub fn dock(entrypoint: &str) {
 pub fn name(entrypoint: &str) -> Option<String> {
     let kept = KEPT.lock().expect("no keep panics");
     kept.iter().flatten().find(|shortcut| shortcut.entrypoint == entrypoint).map(|shortcut| shortcut.name.clone())
+}
+
+/// `entrypoint`'s app bundle on a Mac, where this device has made it (`device::keep`).
+#[cfg(target_os = "macos")]
+pub fn bundle(entrypoint: &str) -> Option<std::path::PathBuf> {
+    let name = name(entrypoint)?;
+    Some(device::bundle(&device::folder().ok()?, &titled(&name))).filter(|bundle| bundle.exists())
 }
 
 /// Where this user's data is (Linux's `~/.local/share`, Windows' roaming AppData), as Tauri said it.
