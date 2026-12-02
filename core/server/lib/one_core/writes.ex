@@ -125,15 +125,19 @@ defmodule OneCore.Writes do
         %{"status" => "done"} ->
           done(record["sealed"])
 
-        # Passed here by the server that holds it, as one whose call ends where what it needs is: taken over.
+        # Passed here by the server that holds it, as one whose call ends where what it needs is: taken over, keeping
+        # whose claim it was, which it's given back to where it doesn't run here after all (`answered/2`).
         %{"server" => server, "to" => ^me} when server == write.from ->
-          case Bucket.replace(path, JSON.encode!(%{record | "server" => me, "claim" => write.claim, "to" => nil}), tag) do
+          taken = %{record | "server" => me, "claim" => write.claim, "to" => nil}
+          taken = Map.put(taken, "from", %{"server" => server, "claim" => record["claim"]})
+
+          case Bucket.replace(path, JSON.encode!(taken), tag) do
             :ok -> :run
             :changed -> existing(path, write, asked, actor)
           end
 
         _running ->
-          awaited(path)
+          awaited(path, nil)
       end
     else
       :absent -> {:not_run, "That idempotency key is past its day: a client gives each write a key of its own"}
@@ -143,18 +147,23 @@ defmodule OneCore.Writes do
 
   # What the server running the write claimed at `path` answered it, `{:done, result}`, once it's done, or
   # `{:not_run, why}` where it isn't by `until`: a write is never said to have failed for being slow where it ran.
-  defp awaited(path, until \\ System.monotonic_time(:millisecond) + @awaited) do
+  # `mine` is the claim of the request that passed it on, if it's that one waiting: the server it passed it to gives
+  # it back, or lets it go where it claimed it first, where it didn't run it after all (`answered/2`), and then it's
+  # this request's again to run, `:ok`.
+  defp awaited(path, mine, until \\ System.monotonic_time(:millisecond) + @awaited) do
     with {:ok, data, _tag} <- Bucket.read(path),
-         %{"status" => "running", "server" => server} <- JSON.decode!(data) do
+         %{"status" => "running", "server" => server, "claim" => claim} when claim != mine <- JSON.decode!(data) do
       if System.monotonic_time(:millisecond) < until do
         Process.sleep(@looks)
-        awaited(path, until)
+        awaited(path, mine, until)
       else
         Logger.warning("A write asked again is still being done on #{Servers.name(server) || server}")
         {:not_run, taking_longer()}
       end
     else
       %{"status" => "done"} = record -> done(record["sealed"])
+      %{"status" => "running", "claim" => ^mine} -> :ok
+      _absent when mine != nil -> :ok
       _absent -> {:not_run, "That idempotency key is past its day: a client gives each write a key of its own"}
     end
   end
@@ -192,7 +201,7 @@ defmodule OneCore.Writes do
   """
   def kept do
     case held(&Map.put(&1, "to", nil)) do
-      {:not_held, path} -> awaited(path)
+      {:not_held, path} -> awaited(path, elem(State.current(), 1).write.claim)
       _held_or_none -> :ok
     end
   end
@@ -227,42 +236,64 @@ defmodule OneCore.Writes do
   # on to the server holding what it needs, which must not find it done.
   def answered(_write, {:ok, %{"resultType" => "task"}}), do: :ok
 
-  # One that didn't run because no server that runs it answered (`UNAVAILABLE`, `OneCore.Status`) is let go, as Stripe
-  # keeps no result for a request that never began executing: asked again with its key, it runs then. By now this
-  # request holds its claim with no server named to take it over (`kept/0`), so nothing else runs it meanwhile.
-  def answered(write, {:ok, %{isError: true, _meta: %{error: %{"code" => 14}}}}) do
-    with path when is_binary(path) <- path(write),
-         {:ok, data, _tag} <- Bucket.read(path),
-         %{"claim" => claim, "status" => "running", "to" => nil} when claim == write.claim <- Map.put_new(JSON.decode!(data), "to", nil) do
-      Bucket.remove(path)
-    end
-
-    :ok
-  end
+  # One that didn't run is let go, as Stripe keeps no result for a request that never began executing: no server that
+  # runs it answered (`UNAVAILABLE`, `OneCore.Status`), or it was passed here and this server would only pass it on
+  # again (`OneCore.Call`'s `:forwarding_loop`). It's let go before it's answered, so the server that passed it here
+  # finds its claim back as it hears that, and runs it itself or asks the next (`kept/0`).
+  def answered(write, {:ok, %{isError: true, _meta: %{error: %{"code" => 14}}}}), do: let_go(write)
+  def answered(write, {:error, :forwarding_loop, _why}), do: let_go(write)
 
   def answered(write, outcome) do
+    Task.Supervisor.start_child(OneCore.Asks, fn -> keep(write, outcome) end)
+    :ok
+  end
+
+  @doc "Keeps what the write this request ran answered, `outcome`, where it holds its claim, as `answered/2` does in the background."
+  def keep(write, outcome) do
     with path when is_binary(path) <- path(write) do
-      Task.Supervisor.start_child(OneCore.Asks, fn ->
-        claim = write.claim
+      claim = write.claim
 
-        Bucket.update(path, fn
-          nil ->
-            nil
+      Bucket.update(path, fn
+        nil ->
+          nil
 
-          was ->
-            case JSON.decode!(was) do
-              %{"claim" => ^claim, "status" => "running"} = record ->
-                JSON.encode!(Map.merge(record, %{"status" => "done", "sealed" => sealed(write, outcome)}))
+        was ->
+          case JSON.decode!(was) do
+            %{"claim" => ^claim, "status" => "running"} = record ->
+              JSON.encode!(Map.merge(record, %{"status" => "done", "sealed" => sealed(write, outcome)}))
 
-              _theirs ->
-                was
-            end
-        end)
+            _theirs ->
+              was
+          end
       end)
+    end
+  end
+
+  defp let_go(write) do
+    with path when is_binary(path) <- path(write),
+         {:ok, data, tag} <- Bucket.read(path) do
+      case let_go(JSON.decode!(data), write.claim) do
+        {:given_back, record} -> with :changed <- Bucket.replace(path, JSON.encode!(record), tag), do: let_go(write)
+        :removed -> Bucket.remove(path)
+        :kept -> :ok
+      end
     end
 
     :ok
   end
+
+  # What's left of the claim `record` where the request whose claim is `claim` didn't run its write: given back to the
+  # request it took it over from (`claim/4`), removed where it claimed it first, and kept as it is where it isn't this
+  # request's, is done, or names a server it's passed to, which may take it over.
+  defp let_go(%{"claim" => claim, "status" => "running"} = record, claim) do
+    case record do
+      %{"to" => to} when to != nil -> :kept
+      %{"from" => %{"server" => server, "claim" => theirs}} -> {:given_back, %{Map.delete(record, "from") | "server" => server, "claim" => theirs}}
+      _claimed_here -> :removed
+    end
+  end
+
+  defp let_go(_record, _claim), do: :kept
 
   defp sealed(%{to: nil}, _outcome), do: nil
 
