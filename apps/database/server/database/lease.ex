@@ -728,8 +728,19 @@ defmodule Database.Lease do
   end
 
   # Reads the log: following the server it names, or holding with the database opened if it names this one.
-  # `reached` is called once the bucket has answered its first read.
+  # `reached` is called once the bucket has answered its first read. It's a span, `database catch up`, of how long that
+  # took from the bucket and what it came to, so a server that takes a database over says how long it was out of it.
   defp look(data, reached \\ fn -> :ok end) do
+    tracer = :opentelemetry.get_application_tracer(__MODULE__)
+
+    :otel_tracer.with_span(tracer, "database catch up", %{attributes: %{"one.app" => app(data.artifact)}}, fn span ->
+      {state, _data} = result = read(data, reached)
+      :otel_span.set_attribute(span, "one.outcome", if(state == :holding, do: "hold", else: "follow"))
+      result
+    end)
+  end
+
+  defp read(data, reached) do
     snapshot = Log.snapshot(data.artifact)
     reached.()
     entries = Log.since(data.artifact, snapshot)

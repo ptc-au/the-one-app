@@ -4,6 +4,7 @@ defmodule Vault.Fetch do
   websites, and what the site says back has any secret blotted out. Nothing here raises what it sent or was sent:
   only which site it was, and what the site named as wrong.
   """
+  require OpenTelemetry.Tracer, as: Tracer
 
   @doc """
   Makes a web request with `{{<field>}}` filled in from `fields` wherever it's written: in the URL (percent-encoded,
@@ -45,7 +46,7 @@ defmodule Vault.Fetch do
     # A body that isn't text is sent as it is.
     body = request[:bytes] || body
 
-    case Req.request(
+    case traced(
            method: method,
            url: url,
            headers: headers,
@@ -68,6 +69,29 @@ defmodule Vault.Fetch do
 
       {:error, _unreached} ->
         raise "#{site} couldn't be reached."
+    end
+  end
+
+  # Sends it as a client span, OpenTelemetry's for an HTTP request: its method, the site it went to and what the site
+  # answered (`server.address`, `http.response.status_code`), never the URL's path or query, headers or body, which
+  # hold the secret and what was asked. A site that couldn't be reached is an error, as is an answer of 500 or more.
+  defp traced(options) do
+    method = options[:method] |> to_string() |> String.upcase()
+    attributes = %{"http.request.method" => method, "server.address" => URI.parse(options[:url]).host}
+
+    Tracer.with_span method, %{kind: :client, attributes: attributes} do
+      result = Req.request(options)
+
+      case result do
+        {:ok, response} ->
+          Tracer.set_attribute("http.response.status_code", response.status)
+          if response.status >= 500, do: Tracer.set_status(:error, "HTTP #{response.status}")
+
+        {:error, _unreached} ->
+          Tracer.set_status(:error, "unreachable")
+      end
+
+      result
     end
   end
 

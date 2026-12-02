@@ -488,9 +488,9 @@ defmodule Chrome.Browser do
 
     task =
       Task.async(fn ->
-        with chrome when is_binary(chrome) <- ensure_chrome(service),
-             %{} = node <- ensure_node(service),
-             :ok <- ensure_fonts(service),
+        with chrome when is_binary(chrome) <- timed("ensure chrome", fn -> ensure_chrome(service) end),
+             %{} = node <- timed("ensure node", fn -> ensure_node(service) end),
+             :ok <- timed("ensure fonts", fn -> ensure_fonts(service) end),
              {:ok, version} <- version(chrome),
              do: Map.merge(node, %{chrome: chrome, version: version})
       end)
@@ -614,7 +614,7 @@ defmodule Chrome.Browser do
 
           old ->
             try do
-              b = start(self(), session, url, user_data, ready, old, headed)
+              b = timed("start", fn -> start(self(), session, url, user_data, ready, old, headed) end)
               {:reply, {:ok, running(b)}, %{state | browsers: Map.put(state.browsers, session, b)}}
             rescue
               e -> {:reply, {:error, Exception.message(e)}, state}
@@ -1338,4 +1338,7 @@ defmodule Chrome.Browser do
 
   @impl GenServer
   def terminate(_reason, state), do: for({_, %{wall: port} = b} <- state.browsers, is_port(port), do: stop_saving_cookies(b, state.ready))
+
+  # One of its steps as a span, `chrome <step>`, since what it downloads and starts here is none of a call's own.
+  defp timed(step, fun), do: :otel_tracer.with_span(:opentelemetry.get_application_tracer(__MODULE__), "chrome " <> step, %{}, fn _span -> fun.() end)
 end
