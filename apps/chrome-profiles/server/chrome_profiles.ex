@@ -422,7 +422,7 @@ defmodule ChromeProfiles do
   # Saves a profile from its browser, saying each stage as it goes: Chrome quit and the user data dir packed, then sent
   # as its contents in the Vault, which keeps the last save until this one is whole, then when it was saved.
   defp save(call, name, session) do
-    stage(call, session, "Quitting Chrome")
+    Call.stage(call, "Quitting Chrome")
     %{"size" => size} = timed("chrome quit", fn -> Call.tool(call, "chrome", "quit", %{"session" => session}) end)
     stage(call, session, "Saving #{Float.round(size / 1_000_000, 1)} MB to your Vault")
     timed("vault write_contents", fn -> vault(call).write_contents(call, @item <> name, "profile", &timed("chrome send", fn -> send_profile(call, session, &1)["size"] end)) end)
@@ -443,7 +443,8 @@ defmodule ChromeProfiles do
       raise "#{name} has no browser #{if session == update_session(name), do: "your person is updating it in", else: "called #{session}"}"
     end
 
-    %{"state" => state} = step(call, session, event)
+    # A save's first word to its note is its first stage.
+    %{"state" => state} = step(call, session, event, if(event == "save", do: %{"stage" => "Quitting Chrome"}, else: %{}))
 
     try do
       if state == "saving", do: save(call, name, session)
@@ -557,9 +558,12 @@ defmodule ChromeProfiles do
 
   # A browser's note goes as it closes, and its profile is ready again.
   defp forget(call, session) do
-    note = note(call, session)
-    Artifact.remove(call.own, at(session))
-    with %{"profile" => name, "update" => until} when until != nil <- note, true <- name in profiles(call), do: vault(call).state(call, @item <> name, :ready)
+    with %{} = note <- note(call, session) do
+      Artifact.remove(call.own, at(session))
+      name = note["profile"]
+      if note["update"] != nil and name in profiles(call), do: vault(call).state(call, @item <> name, :ready)
+    end
+
     :ok
   end
   defp at(session), do: "browsers/#{session}"
