@@ -333,7 +333,10 @@ defmodule ChromeProfiles do
   def call("save_updates", _inputs, call) do
     now = System.system_time(:millisecond)
     lost = now - @lost_minutes * 60_000
+    # A profile deleted while its browser was open has nothing to save it to: its browser waits as it is.
     notes = notes(call)
+    kept = if notes == [], do: [], else: profiles(call)
+    notes = for {_session, note} = noted <- notes, note["profile"] in kept, do: noted
     saving = for {session, %{"state" => "saving"} = note} <- notes, do: {session, note}
     open = if saving == [], do: [], else: for(%{"session" => session} <- Call.tool(call, "chrome", "list", %{})["browsers"], do: session)
 
@@ -389,10 +392,9 @@ defmodule ChromeProfiles do
   # A browser on a profile is starting: it starts from the profile's last save, if it has one, which Chrome fetches
   # by the link and key handed it.
   def hook("chrome.starting", %{"session" => session}, call) do
-    if match?(%{"state" => "starting"}, note(call, session)), do: step(call, session, "opening")
-
-    with %{"profile" => name} <- note(call, session),
+    with %{"profile" => name} = note <- note(call, session),
          true <- name in profiles(call),
+         _ <- if(note["state"] == "starting", do: step(call, session, "opening")),
          %{} = user_data <- vault(call).read_contents(call, @item <> name, "profile", &Map.take(&1, ["link", "key"])) do
       %{"user_data" => user_data}
     else
@@ -445,8 +447,7 @@ defmodule ChromeProfiles do
 
     try do
       if state == "saving", do: save(call, name, session)
-      stage(call, session, "Closing its browser")
-      step(call, session, nil, %{"save" => false})
+      stage(call, session, "Closing its browser", %{"save" => false})
       Call.tool(call, "chrome", "close", %{"session" => session})
     rescue
       e ->
@@ -459,9 +460,9 @@ defmodule ChromeProfiles do
   end
 
   # Says what a save or a close is doing: to its caller, and in its note, for its person.
-  defp stage(call, session, text) do
+  defp stage(call, session, text, changes \\ %{}) do
     Call.stage(call, text)
-    step(call, session, nil, %{"stage" => text})
+    step(call, session, nil, Map.put(changes, "stage", text))
   end
 
   # Takes an update one step (`event`, by `@steps`) from the state its note is in, with `changes` to the note, and
@@ -489,7 +490,8 @@ defmodule ChromeProfiles do
     note
   end
 
-  # Which of the Vault's three states the profile is in, from its update's own: busy while its browser starts, is
+  # Which of the Vault's three states the profile is in, from its update's own, said only of a profile that's there,
+  # which whoever takes a step has found already: busy while its browser starts, is
   # open for its person, saves or closes; needs_action, with Try Again, where it couldn't start or couldn't save;
   # ready with no update. Its person isn't notified: they're in the update, which shows what went wrong.
   defp shown(call, %{"profile" => name, "update" => until} = note) when until != nil do
@@ -503,7 +505,7 @@ defmodule ChromeProfiles do
         %{"state" => _starting} -> {:busy, "Starting…", nil}
       end
 
-    if name in profiles(call), do: vault(call).state(call, @item <> name, state, message, action)
+    vault(call).state(call, @item <> name, state, message, action)
   end
 
   defp shown(_call, _note), do: :ok
