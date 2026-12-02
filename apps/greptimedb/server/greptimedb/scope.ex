@@ -47,9 +47,14 @@ defmodule GreptimeDB.Scope do
           do: view
 
     cond do
-      views == [] -> sql
-      Regex.match?(~r/\A\s*with\s/i, sql) -> "WITH " <> Enum.join(views, ", ") <> ", " <> Regex.replace(~r/\A\s*with\s/i, sql, "")
-      true -> "WITH " <> Enum.join(views, ", ") <> " " <> sql
+      views == [] ->
+        sql
+
+      Regex.match?(~r/\A\s*with\s/i, sql) ->
+        "WITH " <> Enum.join(views, ", ") <> ", " <> Regex.replace(~r/\A\s*with\s/i, sql, "")
+
+      true ->
+        "WITH " <> Enum.join(views, ", ") <> " " <> sql
     end
   end
 
@@ -58,8 +63,9 @@ defmodule GreptimeDB.Scope do
   through a view of this query's `nonce`.
   """
   def check!(steps, nonce) do
-    plan = Enum.find_value(steps, fn [step, plan | _] -> step == "initial_logical_plan" && plan end) ||
-      raise OneCore.Call.Refused, "GreptimeDB didn't plan that as one query"
+    plan =
+      Enum.find_value(steps, fn [step, plan | _] -> step == "initial_logical_plan" && plan end) ||
+        raise OneCore.Call.Refused, "GreptimeDB didn't plan that as one query"
 
     lines = String.split(plan, "\n")
     ours = ~s{Utf8("#{nonce}") = Utf8("#{nonce}")}
@@ -73,7 +79,8 @@ defmodule GreptimeDB.Scope do
         false
     end
 
-    for {_above, line} = pair <- Enum.zip([nil | lines], lines), String.starts_with?(String.trim_leading(line), "TableScan:"),
+    for {_above, line} = pair <- Enum.zip([nil | lines], lines),
+        String.starts_with?(String.trim_leading(line), "TableScan:"),
         not viewed?.(pair) do
       table = line |> String.trim_leading() |> String.replace_prefix("TableScan: ", "") |> String.split(" ") |> hd()
 
@@ -100,7 +107,12 @@ defmodule GreptimeDB.Scope do
 
       shown = if table == "opentelemetry_logs", do: shown ++ [~s{#{app} AS "log_attributes.one.app"}], else: shown
 
-      rows = Enum.reject([app && apps != [] && "#{app} IN (#{Enum.map_join(apps, ", ", &literal/1)})", mine], &(&1 in [nil, false]))
+      rows =
+        Enum.reject(
+          [app && apps != [] && "#{app} IN (#{Enum.map_join(apps, ", ", &literal/1)})", mine],
+          &(&1 in [nil, false])
+        )
+
       rows = if rows == [], do: ["false"], else: rows
 
       ~s{#{ident(table)} AS (SELECT #{Enum.join(shown, ", ")} FROM public.#{ident(table)} } <>
@@ -117,7 +129,9 @@ defmodule GreptimeDB.Scope do
 
   defp about("opentelemetry_logs", _columns) do
     get = fn json, key -> ~s{json_get_string(#{json}, '["#{key}"]')} end
-    {get.("log_attributes", "one.app"), coalesce([get.("log_attributes", "one.for"), get.("resource_attributes", "one.for")])}
+
+    {get.("log_attributes", "one.app"),
+     coalesce([get.("log_attributes", "one.for"), get.("resource_attributes", "one.for")])}
   end
 
   defp about(table, columns) do

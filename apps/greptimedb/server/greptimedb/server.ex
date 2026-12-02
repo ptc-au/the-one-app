@@ -161,11 +161,15 @@ defmodule GreptimeDB.Server do
   def running?(service), do: GenServer.call(service, :running?)
 
   @impl GenServer
-  # A server with GreptimeDB's metadata on its disk, as after a restart, starts it again where it's still the leader.
+  # A server with GreptimeDB's metadata on its disk, as after a restart, starts it again where it's still the leader,
+  # from the snapshot where there is one.
   def handle_info(:resume, state) do
-    if File.dir?(metadata()) and leader(context(), :resume, []),
-      do: started(state, nil),
-      else: {:noreply, state}
+    with true <- File.dir?(metadata()),
+         %{} = was <- leader(context(), :resumed, []) do
+      started(state, if(GreptimeDB.Leader.restore?(was), do: was["snapshot"]))
+    else
+      _ -> {:noreply, state}
+    end
   rescue
     error -> elect_failed(error, state)
   end
@@ -176,7 +180,7 @@ defmodule GreptimeDB.Server do
     with {:ok, _bucket} <- bucket() do
       me = OneCore.Service.server()
       was = leader(context(), :elect, [])
-      snapshot = if GreptimeDB.Leader.restore?(was, me, File.dir?(metadata())), do: was["snapshot"]
+      snapshot = if GreptimeDB.Leader.restore?(was), do: was["snapshot"]
 
       cond do
         not GreptimeDB.Leader.elected?(was, me) ->

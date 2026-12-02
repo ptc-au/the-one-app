@@ -58,7 +58,8 @@ defmodule GreptimeDB.Record do
   defp atom(name) do
     String.to_existing_atom(name)
   rescue
-    ArgumentError -> if :erlang.system_info(:atom_count) < :erlang.system_info(:atom_limit) - @room, do: String.to_atom(name)
+    ArgumentError ->
+      if :erlang.system_info(:atom_count) < :erlang.system_info(:atom_limit) - @room, do: String.to_atom(name)
   end
 
   # A span of what took a while, in the trace a client's says it's in, under the span it says, or else under the
@@ -75,7 +76,10 @@ defmodule GreptimeDB.Record do
 
     kind = if record["kind"] == "client", do: :client, else: :internal
     span = Tracer.start_span(parent, short(name), %{kind: kind, start_time: native(start), attributes: attributes})
-    if is_binary(record["error"]), do: OpenTelemetry.Span.set_status(span, OpenTelemetry.status(:error, short(record["error"])))
+
+    if is_binary(record["error"]),
+      do: OpenTelemetry.Span.set_status(span, OpenTelemetry.status(:error, short(record["error"])))
+
     OpenTelemetry.Span.end_span(span, native(ended))
   end
 

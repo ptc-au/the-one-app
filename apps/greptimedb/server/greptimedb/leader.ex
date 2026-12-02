@@ -41,12 +41,13 @@ defmodule GreptimeDB.Leader do
   def wait?(was, me), do: was != nil and was["leader"] not in [nil, me]
 
   @doc """
-  Whether `me`, elected over `was`, starts from the snapshot in it rather than from its own disk, which has
-  GreptimeDB's metadata or not (`on_disk`): unless it was the leader all along, what's on its disk may be older than
-  what another leader wrote since, and a server whose disk is new each time it starts (the Cloudflare fallback's) has
-  none.
+  Whether a server starts from the snapshot in `was` rather than from its own disk: wherever there is one. What's on
+  its disk may be older than what another leader wrote since, even where the blob names it, as it does a server that
+  was elected and started again before it took GreptimeDB up (2 Dec: one took up two days' old metadata so); and a
+  server whose disk is new each time it starts (the Cloudflare fallback's) has none. Its own disk is only for the
+  server that ran GreptimeDB before there was a snapshot (`resume/2`).
   """
-  def restore?(was, me, on_disk), do: was != nil and was["snapshot"] != nil and (was["leader"] != me or not on_disk)
+  def restore?(was), do: was != nil and was["snapshot"] != nil
 
   @doc """
   A server starting with GreptimeDB's metadata on its disk (as after a restart) taking it up again without being
@@ -57,4 +58,15 @@ defmodule GreptimeDB.Leader do
   def resume(nil, me), do: {true, elem(elect(nil, me), 1)}
   def resume(%{"leader" => me} = was, me), do: {true, was}
   def resume(was, _me), do: {false, was}
+
+  @doc """
+  The blob `was`, where `me` is still its leader (`resume/2` as `OneCore.Artifact.get_and_update/3` takes it, giving
+  what was there), and otherwise `false`: what a server starting again starts from.
+  """
+  def resumed(was, me) do
+    case resume(was, me) do
+      {true, now} -> {was || now, now}
+      {false, was} -> {false, was}
+    end
+  end
 end

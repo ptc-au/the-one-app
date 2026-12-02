@@ -72,8 +72,16 @@ end
 # b elected, then started from the snapshot it read, where it's still the leader.
 elected = fn _world ->
   was = Blob.get_and_update(&Leader.elect(&1, "b"))
-  snapshot = if Leader.restore?(was, "b", false), do: was["snapshot"]
+  snapshot = if Leader.restore?(was), do: was["snapshot"]
   if Leader.elected?(was, "b") and Blob.get_and_update(&Leader.resume(&1, "b")), do: {:started, snapshot}
+end
+
+# b, elected, started again before it took GreptimeDB up: it starts from the snapshot, not from its own disk.
+restarted = fn _world ->
+  case Blob.get_and_update(&Leader.resumed(&1, "b")) do
+    false -> nil
+    was -> {:started, if(Leader.restore?(was), do: was["snapshot"])}
+  end
 end
 
 # a, the one server that ran GreptimeDB before there was a blob, takes it up from its disk, and saves as it's ready.
@@ -124,5 +132,12 @@ Explore.main([
     requests: %{a: resumed, b: elected},
     crashes: 1,
     always: fn run -> always.(run) || from_nothing.(run) end
+  },
+  %{
+    name: "a server elected starts again before it took GreptimeDB up, as the one before still saves",
+    world: fn -> Blob.start(%{"leader" => "b", "snapshot" => "s1"}) end,
+    requests: %{a: leader, b: restarted},
+    crashes: 1,
+    always: always
   }
 ])
