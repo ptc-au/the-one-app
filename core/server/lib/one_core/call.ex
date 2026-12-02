@@ -625,7 +625,8 @@ defmodule OneCore.Call do
   defp deadline(server, again, within, opts) do
     kind = if(match?({_id, %{task: task}} when task != nil, State.current()), do: :task, else: if(again, do: :again, else: :once))
     missed = if opts[:breaker] == false, do: nil, else: Asks.missed(server)
-    Deadline.deadline(kind, Asks.within(missed, within, System.monotonic_time(:millisecond)), Writes.awaited())
+    now = System.monotonic_time(:millisecond)
+    Deadline.deadline(kind, Asks.within(missed, within, now), Deadline.left(State.until(), now, Writes.awaited()))
   end
 
   # Asks `server` within `deadline` (`deadline/4`): one the circuit breaker skips is asked nothing, as one that can't
@@ -633,11 +634,16 @@ defmodule OneCore.Call do
   # with no deadline too, which closes it.
   defp within(_server, _method, _params, :skip, _gone, _opts), do: :unreachable
 
+  defp within(server, _method, _params, 0, _gone, _opts),
+    do: raise(Status.Error, code: :deadline_exceeded, reason: "SERVER_LATE", message: "Its time ran out before #{Servers.name(server) || "another server"} could be asked, so it wasn't passed on.")
+
+  # What isn't a task says how long it's waited for (`_meta.timeout`), which the server asked gives what it passes on
+  # less its own share (`OneCore.Call.Deadline`).
   defp within(server, method, params, deadline, gone, opts) do
     response =
       if deadline == :infinity,
         do: request(server, method, params, opts),
-        else: request_within(server, method, params, deadline, gone, opts)
+        else: request_within(server, method, put_in(params, [:_meta, :timeout], deadline), deadline, gone, opts)
 
     Asks.noted(server, Deadline.heard(response), System.monotonic_time(:millisecond))
     response

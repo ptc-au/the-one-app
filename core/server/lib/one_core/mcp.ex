@@ -139,7 +139,8 @@ defmodule OneCore.Mcp do
           request: {from, User.device(from, meta(params)), id},
           ask: ask,
           client: client(from, meta(params)),
-          session: session(meta(params))
+          session: session(meta(params)),
+          until: until(meta(params))
         })
 
         version = meta(params)["io.modelcontextprotocol/protocolVersion"]
@@ -292,6 +293,15 @@ defmodule OneCore.Mcp do
     do: Map.filter(session, fn {key, number} -> is_binary(key) and is_integer(number) and number >= 0 end)
 
   defp session(_meta), do: %{}
+
+  # When this request's caller stops waiting for it, on this server's monotonic clock: as long after it came as its
+  # caller said it waits (`_meta.timeout`, in milliseconds, as gRPC's `grpc-timeout`), or as a write is waited for
+  # elsewhere where it said none (`OneCore.Writes.awaited/0`). A call it passes on has what's left of it
+  # (`OneCore.Call.Deadline.left/3`).
+  defp until(meta) do
+    timeout = with timeout when is_integer(timeout) and timeout >= 0 <- meta["timeout"], do: timeout, else: (_ -> OneCore.Writes.awaited())
+    System.monotonic_time(:millisecond) + timeout
+  end
 
   # Which client asked (`OneCore.Call.client/1`): the device it's from, whether it came in at the network's address
   # over the web, and the name and title its MCP client says it goes by in each request from MCP's 2026-07-28. A
@@ -1011,7 +1021,7 @@ defmodule OneCore.Mcp do
 
       _none ->
         asked = Process.get(:"$one_request", %{})
-        id = State.begin(asked |> Map.take([:request, :ask, :client, :session]) |> Map.put(:write, write))
+        id = State.begin(asked |> Map.take([:request, :ask, :client, :session, :until]) |> Map.put(:write, write))
 
         try do
           run.()

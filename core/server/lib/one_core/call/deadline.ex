@@ -11,7 +11,25 @@ defmodule OneCore.Call.Deadline do
   restarted (PTC, 1 Dec). So every call passed on ends by its deadline, but a task's, which nobody waits for. What's
   safe to ask again then goes to the next server; what isn't says it may or may not have been done, and isn't run
   again here.
+
+  A call's deadline goes down every hop, as gRPC propagates one: a server passing a call on gives the next what its
+  own caller has left to wait, less a share of its own (`left/3`), and says it in the request (`_meta.timeout`). So the
+  deepest server waiting is the first to give up, and says which server didn't answer, where each hop had the same
+  30 s, and the outermost gave up first, blaming the next server for what one further in didn't do (PTC, 2 Dec).
   """
+
+  # What a server keeps of its caller's time for itself, in milliseconds: to hear that the server it passed a call to
+  # didn't answer in time and tell its own caller so, before that one gives up on it.
+  @share 1_000
+  def share, do: @share
+
+  @doc """
+  How long, in milliseconds, a server has to wait for one it passes a call to, at `now`: what's left until its caller
+  stops waiting (`until`, `OneCore.Call.State.until/0`) less its own share, and at most `awaited`; `awaited` where
+  nobody waits (`nil`). `0` where nothing's left, so it isn't passed on.
+  """
+  def left(nil, _now, awaited), do: awaited
+  def left(until, now, awaited), do: min(awaited, max(until - now - @share, 0))
 
   @doc """
   The deadline, in milliseconds, of a call passed to a server, by its `kind`: `:task`, which nobody waits for, so

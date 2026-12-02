@@ -161,6 +161,14 @@ defmodule OneCore.Call.State do
   def session, do: Enum.find_value(Process.get(@stack, []), %{}, &get(&1)[:session])
 
   @doc """
+  When the caller of this process's call, or of the request this process answers, stops waiting for it, on this
+  server's monotonic clock in milliseconds (`OneCore.Call.Deadline.left/3`), or `nil` for what nobody waits for, as a
+  scheduled job.
+  """
+  def until,
+    do: Enum.find_value(Process.get(@stack, []), &get(&1)[:until]) || Process.get(:"$one_request", %{})[:until]
+
+  @doc """
   Says this process's call saw `key` at `number`: the call's caller is answered with it (`session/0`), unless it had
   seen a newer one. A call nobody asked for has nobody to answer it.
   """
