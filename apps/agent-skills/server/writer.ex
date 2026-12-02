@@ -46,6 +46,9 @@ defmodule AgentSkills.Writer do
   end
 
   defp sync(state) do
+    # One started by a version before Macs were written keeps its state through the update, which has no `sent`.
+    state = Map.put_new(state, :sent, %{})
+
     with [who | _] <- OneCore.Service.acts_for(),
          {:ok, network} <- network() do
       state = skills(who, network, state)
