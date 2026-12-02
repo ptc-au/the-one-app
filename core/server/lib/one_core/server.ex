@@ -10,7 +10,8 @@ defmodule OneCore.Server do
   """
   use GenServer
   require Logger
-  alias OneCore.{Builds, Edge, Iroh, Protocol, Servers}
+  alias OneCore.{Builds, Edge, Iroh, Protocol, Servers, Writes}
+  alias OneCore.Call.Deadline
   alias OneCore.Server.Runs
   alias OpenTelemetryAPIExperimental.Histogram
   require Histogram
@@ -214,6 +215,15 @@ defmodule OneCore.Server do
     meta = %{progressToken: id, protocol: Protocol.range(), version: Builds.build()}
     meta = Map.merge(meta, Map.new(:otel_propagator_text_map.inject([])))
     params = Map.update(params, :_meta, meta, &Map.merge(&1, meta))
+    # What's asked on behalf of a call says how long that call's caller has left to wait, as gRPC propagates a
+    # deadline (`OneCore.Call.Deadline`), so the server asked stops waiting for it then (`_meta.timeout`). What a call
+    # passes on says its own already (`OneCore.Call`), and what nobody waits for, as a scheduled job's, says none.
+    params =
+      with until when is_integer(until) <- State.until(),
+           now = System.monotonic_time(:millisecond),
+           do: put_in(params, [:_meta, :timeout], Map.get(params[:_meta], :timeout, Deadline.left(until, now, Writes.awaited()))),
+           else: (_ -> params)
+
     message = JSON.encode!(%{jsonrpc: "2.0", id: id, method: method, params: params})
 
     asked? = fn presence ->
