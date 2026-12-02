@@ -735,7 +735,8 @@ function RequestAlert(props: Shown) {
   const [typed, setTyped] = createSignal<Record<string, string>>({})
   const [problem, setProblem] = createSignal<string>()
   const [busy, setBusy] = createSignal(false)
-  const item = () => chosen() ?? fits()[0]?.name ?? ""
+  // Chosen, else the one named as the request is, else New Item: another that has the fields isn't the one asked for.
+  const item = () => chosen() ?? fits().find(named)?.name ?? ""
   const options = () => [...fits().map((item) => ({ value: item.name, label: item.name })), { value: "", label: "New Item" }]
   // Each request asked about starts with nothing chosen, and typed only what it came with.
   createEffect(
