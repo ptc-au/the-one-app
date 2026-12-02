@@ -203,7 +203,7 @@ pub fn configuration(field: &serde_json::Value, value: &Value) -> serde_json::Va
     let checked = field["spellcheck"] != false;
     let mut configuration = serde_json::json!({
         "viewId": 0,
-        "inputType": {"name": format!("TextInputType.{kind}"), "signed": null, "decimal": prop("inputmode") == "decimal"},
+        "inputType": {"name": format!("TextInputType.{kind}"), "signed": false, "decimal": prop("inputmode") == "decimal"},
         "inputAction": format!("TextInputAction.{}", field["action"].as_str().unwrap_or("done")),
         "obscureText": prop("type") == "password",
         "autocorrect": checked && field["autocorrect"] != false && !literal,
