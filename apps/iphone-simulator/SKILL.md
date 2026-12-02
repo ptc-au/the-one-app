@@ -9,7 +9,7 @@ metadata:
 ---
 
 A simulator is an iPhone in Xcode's iOS Simulator, the newest iPhone Pro on the newest iOS the Mac's Xcode has, with
-no window. `machines` lists the Macs that run them.
+no window, on your own Macs with the One App open. `machines` lists them.
 
 - `create` takes a `name` and what it's for (`description`), and boots it, which takes a minute or so. `list` shows
   yours, with each one's model, iOS version and state.
@@ -29,6 +29,6 @@ test what an untrusted app does.
 A simulator costs about 2 GB of memory while it runs. Stop it when you're done; one left running and unused for two
 hours is shut down on the hour. Yours are yours: nobody else sees them but the network's owner.
 
-A Mac runs simulators once its service is installed there: `install_service --app iphone-simulator --service
-IphoneSimulator.Simulator --server <key>`. It needs Apple silicon, macOS 15, Xcode 26 with an iOS runtime, and uv,
-and installs idb (Meta's iOS Simulator automation) the first time.
+A Mac runs simulators with Apple silicon, macOS 15, Xcode 26 with an iOS runtime, and uv, and installs idb (Meta's
+iOS Simulator automation) the first time. Where each is in its life is kept on a network server, once its service is
+installed there: `install_service --app iphone-simulator --service IphoneSimulator.Simulator --server <key>`.
