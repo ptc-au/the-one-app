@@ -1,0 +1,251 @@
+// Who's here, in the network: the one Durable Object (`Presence`) that knows when each of the network's servers and
+// devices was last here, and what each server says it is, which the edge's pieces and the network's servers ask
+// (`/relay/seen`, `relay.ts`).
+//
+// A server is here while it says what it is, every 15 s (`OneCore.Servers.Report`), which it does only while it does
+// real work (`OneCore.Liveness`), and a device while it's connected to the network's relay, as the server running that
+// says each time it says what it is (`devices`). Otherwise each was last seen when it last was. A server says what it
+// is as that changes too (`OneCore.Release`): its `server_membership`, whether it's one of the network's servers, and
+// its `server_daemon_status`, whether its program is starting, running or stopping. It's ready once it's active,
+// running and here.
+//
+// It names the server that runs the network's relay (`relay`, `OneCore.Tunnel`): one of the network's own servers,
+// the same while it's here, so whoever is connected to the relay stays, and another once it's gone.
+//
+// Servers are told when one of them comes or goes (`notifications/one/seen`), and the network's updater in the edge
+// (`updater/updater.ts`) is told what each server says of itself and as one comes or goes, and what it answers is told
+// to the network's servers through the edge's tunnel (`origin.ts`), and given each as it next says what it is.
+import { DurableObject } from "cloudflare:workers";
+import { hex, NETWORK } from "../ask.ts";
+import { notify } from "../origin.ts";
+import { servers as listed, reader } from "../presigner/presigner.ts";
+import type { Input, Reported } from "../updater/rules.ts";
+import type { Presence as Here, Protocol, ServerReadyReason, ServerStatus } from "./common.ts";
+
+/**
+ * How long a server may say nothing before it's taken as gone: it says what it is every 15 s
+ * (`OneCore.Servers.Report`).
+ */
+const SILENT = 45_000;
+/**
+ * What a server is told when one of the network's servers comes or goes (`moved`), or says what it is: to ask who's on
+ * again. Only one that came or went may have lost what it ran.
+ */
+const SEEN = JSON.stringify({ jsonrpc: "2.0", method: "notifications/one/seen", params: { moved: true } });
+const SAID = JSON.stringify({ jsonrpc: "2.0", method: "notifications/one/seen", params: { moved: false } });
+/**
+ * How long a server that isn't here is still starting or stopping as it said, in milliseconds: one says it's starting
+ * just before it's here, and one stopping to start again, to take an update, is starting again within a minute. Past
+ * that it's stopped.
+ */
+const STARTING = 60_000;
+const STOPPING = 60_000;
+/**
+ * How long a server isn't heard from before it's forgotten, as Consul reaps a node gone longer than its
+ * `reconnect_timeout`: a server whose machine was reinstalled with a new key never says it's leaving. One that comes
+ * back is known again as it says what it is, so forgetting loses nothing.
+ */
+const REAP = 24 * 60 * 60_000;
+
+/**
+ * Says `name` happened, with `attributes`, and `error` where it's a problem, in Telemetry as a span of its own, with
+ * ids of its own: lines the relay's Durable Object says at once without them, as one alarm judging two servers, would
+ * be taken as one (`apps/telemetry/edge/worker.ts`).
+ */
+function told(name: string, attributes: Record<string, string | number | boolean>, error?: string) {
+  const id = (bytes: number) => hex.encode(crypto.getRandomValues(new Uint8Array(bytes)));
+  const trace = id(16);
+  const at = Date.now();
+  console.log(JSON.stringify({ telemetry: { name, traceparent: `00-${trace}-${id(8)}-01`, parent: `00-${trace}-${id(8)}-01`, start: at, end: at, attributes, ...(error && { error }) } }));
+}
+export class Presence extends DurableObject<Env> {
+  /** When each server last said what it is, by its key, which is how it's here (`report`). */
+  heard = new Map<string, number>();
+  /** The devices connected to the network's relay, as the server running it last said. */
+  devices = new Set<string>();
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    ctx.blockConcurrencyWhile(async () => {
+      for (const [at, heard] of await ctx.storage.list<number>({ prefix: "heard " })) this.heard.set(at.slice("heard ".length), heard);
+      for (const device of (await ctx.storage.get<string[]>("devices")) ?? []) this.devices.add(device);
+    });
+  }
+
+  /**
+   * A server says what it is, `status`, its build, `version`, and the protocols it speaks, every `SILENT / 3` while it
+   * does real work, which is how it's here. The other servers are told where that changed. Gives its presence now,
+   * where the network's update is (`update`, the updater's last word to every server), and how many times a server has
+   * come or gone (`moved`), by which a server that missed being told looks again.
+   */
+  async report(key: string, version: string, protocol: Protocol | undefined, status?: ServerStatus, update?: Reported, devices?: string[]) {
+    const was = status && (await this.ctx.storage.get<ServerStatus>(`presence ${key}`));
+    const now = Date.now();
+    this.heard.set(key, now);
+    await this.ctx.storage.put({ [`heard ${key}`]: now, [`version ${key}`]: version, [`protocol ${key}`]: protocol ?? null, ...(status && { [`presence ${key}`]: status }) });
+    if (!(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(now + SILENT / 3);
+    // Starting, stopping, joining or leaving moves it, as coming or going does; saying the same again doesn't.
+    if (status && (was?.server_membership !== status.server_membership || was?.server_daemon_status !== status.server_daemon_status)) await this.seen(true);
+    await this.moved(key, true);
+    if (update) await this.updated({ reported: { key, ...update } });
+    const relay = await this.relay(key);
+    if (relay === key && devices) await this.connected(devices);
+    const [presence, said, moved] = await Promise.all([this.presence([key]), this.ctx.storage.get<string>("update"), this.ctx.storage.get<number>("moved")]);
+    return { presence: presence[key], update: said ?? null, moved: moved ?? 0, relay };
+  }
+
+  /**
+   * The server that runs the network's relay, as `key` says what it is: the one that ran it, while it's here and still
+   * one of the network's own, or else `key` where it is one, so a relay that's gone is run again by the next of the
+   * network's servers to say what it is, within 15 s. Whoever was connected to the relay before connects again.
+   */
+  async relay(key: string): Promise<string | null> {
+    const was = (await this.ctx.storage.get<string>("relay")) ?? null;
+    if (was && this.on(was) && was !== key) return was;
+    const own = await listed(reader(this.env), NETWORK);
+    if (was && this.on(was) && own.includes(was)) return was;
+    if (!own.includes(key)) return was && own.includes(was) && this.on(was) ? was : null;
+    if (was !== key) {
+      await this.ctx.storage.put("relay", key);
+      told("relay moved", { "one.server": key, ...(was && { "one.was": was }) });
+      if (was) await this.connected([]);
+    }
+    return key;
+  }
+
+  /** The devices connected to the network's relay are `devices`, as the server running it says: each that came or went moved. */
+  async connected(devices: string[]) {
+    const now = new Set(devices);
+    const moved = [...new Set([...this.devices, ...now])].filter((device) => this.devices.has(device) !== now.has(device));
+    if (!moved.length) return;
+    this.devices = now;
+    await this.ctx.storage.put("devices", [...now]);
+    for (const device of moved) await this.moved(device, false);
+  }
+
+  /**
+   * Tells the network's updater `input`, with every server's presence and build, tells every server what it answers
+   * they're to do, and gives its status. The relay goes on where the updater can't be reached, as one not deployed yet,
+   * and says so: what the updater missed it's told again as each server next says what it is.
+   */
+  async updated(input: Input): Promise<object | null> {
+    const keys = await this.reap([...(await this.ctx.storage.list({ prefix: "version " })).keys()].map((at) => at.slice("version ".length)));
+    const [presence, versions, said] = await Promise.all([
+      this.presence(keys),
+      this.versions(keys),
+      this.ctx.storage.get<ServerStatus>(keys.map((key) => `presence ${key}`)),
+    ]);
+    // With what each last said of its program, as one that's gone saying it was stopping stopped on purpose.
+    const servers = Object.fromEntries(
+      keys.map((key) => [key, presence[key] && { ...presence[key], version: versions[key], said_daemon_status: said.get(`presence ${key}`)?.server_daemon_status }]),
+    );
+    try {
+      // Disposed of as it's read, so the updater's call ends as it answers, as Cloudflare's RPC lifecycle has it.
+      using answered = await this.env.UPDATER.getByName("network").update(input, servers);
+      if (answered.broadcast) {
+        await this.ctx.storage.put("update", answered.broadcast);
+        this.ctx.waitUntil(notify(this.env, answered.broadcast));
+      }
+      return answered.status;
+    } catch (error) {
+      console.log(JSON.stringify({ telemetry: { start: Date.now(), end: Date.now(), attributes: { "one.updater": Object.keys(input)[0] }, error: `The network's updater wasn't told: ${error}` } }));
+      return null;
+    }
+  }
+
+  /** Forgets each of the servers `keys` not heard from in `REAP`, and gives the rest. */
+  async reap(keys: string[]): Promise<string[]> {
+    const [left, said] = await Promise.all([
+      this.ctx.storage.get<number>(keys.map((key) => `seen ${key}`)),
+      this.ctx.storage.get<ServerStatus>(keys.map((key) => `presence ${key}`)),
+    ]);
+    const heard = (key: string) => Math.max(left.get(`seen ${key}`) ?? 0, said.get(`presence ${key}`)?.at ?? 0, this.heard.get(key) ?? 0);
+    const gone = new Set(keys.filter((key) => !this.on(key) && Date.now() - heard(key) > REAP));
+    for (const key of gone) this.heard.delete(key);
+    for (let at = 0; at < gone.size; at += 32) {
+      await this.ctx.storage.delete([...gone].slice(at, at + 32).flatMap((key) => [`version ${key}`, `protocol ${key}`, `presence ${key}`, `seen ${key}`, `here ${key}`, `heard ${key}`]));
+    }
+    return keys.filter((key) => !gone.has(key));
+  }
+
+  /** The build each of `keys` that's a server said it is, by its key, leaving out one that never said. */
+  async versions(keys: string[]): Promise<Record<string, string>> {
+    return Object.fromEntries([...(await this.ctx.storage.get<string>(keys.map((key) => `version ${key}`)))].map(([at, version]) => [at.slice(8), version]));
+  }
+
+  /**
+   * A server came or went (`moved`) or said what it is: the network's servers are told, and one that missed it sees
+   * so as it next says what it is (`report`).
+   */
+  async seen(moved = true) {
+    if (moved) await this.ctx.storage.put("moved", ((await this.ctx.storage.get<number>("moved")) ?? 0) + 1);
+    this.ctx.waitUntil(notify(this.env, moved ? SEEN : SAID));
+  }
+
+  /**
+   * A server is starting, as the network's fallback server is from the moment it's started (`fallback/worker.ts`),
+   * before it can say so itself.
+   */
+  async starting(key: string) {
+    const was = await this.ctx.storage.get<ServerStatus>(`presence ${key}`);
+    await this.ctx.storage.put(`presence ${key}`, { server_membership: was?.server_membership ?? "active", server_daemon_status: "starting", at: Date.now() } satisfies ServerStatus);
+    if (was?.server_daemon_status !== "starting") await this.seen(true);
+  }
+
+  /** Whether each of `keys` is here, as the relay's `presence` says. */
+  async presence(keys: string[]): Promise<Record<string, Here | null>> {
+    const [left, said] = await Promise.all([
+      this.ctx.storage.get<number>(keys.map((key) => `seen ${key}`)),
+      this.ctx.storage.get<ServerStatus>(keys.map((key) => `presence ${key}`)),
+    ]);
+    const presence = (key: string): Here | null => {
+      const [connected, last_seen, status] = [this.on(key), left.get(`seen ${key}`), said.get(`presence ${key}`)];
+      if (!connected && last_seen === undefined && !status) return null;
+      const here: Here = { connected, ...(!connected && last_seen !== undefined && { last_seen }) };
+      if (!status) return here;
+      const { server_membership, server_daemon_status: daemon, at } = status;
+      const lasts = daemon === "starting" ? STARTING : daemon === "stopping" ? STOPPING : 0;
+      const server_daemon_status = connected || Date.now() - at < lasts ? daemon : "stopped";
+      const server_ready = server_membership === "active" && server_daemon_status === "running";
+      const server_ready_reason: ServerReadyReason | undefined = server_ready ? undefined
+        : server_daemon_status === "stopped" ? "stopped"
+        : server_membership === "joining" ? "joining"
+        : server_membership === "leaving" || server_daemon_status === "stopping" ? "draining"
+        : "starting";
+      return { ...here, server_membership, server_daemon_status, server_ready, ...(server_ready_reason && { server_ready_reason }) };
+    };
+    return Object.fromEntries(keys.map((key) => [key, presence(key)]));
+  }
+
+  /** Whether `device` is here: a server said what it is within `SILENT`, and a device is connected to the relay. */
+  on(device: string) {
+    const heard = this.heard.get(device);
+    if (heard !== undefined) return Date.now() - heard < SILENT;
+    return this.devices.has(device);
+  }
+
+  /**
+   * Keeps whether `device` is here as something changed (`on`). Once it's gone it was last seen `at`, and a server's
+   * coming or going is told to every server and the network's updater.
+   */
+  async moved(device: string, server: boolean, at = Date.now()) {
+    const here = this.on(device);
+    // Not known before this was kept: as it was before, a connection that comes is coming, and one that goes is going.
+    const was = (await this.ctx.storage.get<boolean>(`here ${device}`)) ?? !here;
+    if (here === was) return;
+    await this.ctx.storage.put({ [`here ${device}`]: here, ...(!here && { [`seen ${device}`]: at }) });
+    if (!server) return;
+    told("relay server here", { "one.server": device, "one.here": here });
+    await this.seen();
+    await this.updated({ seen: device });
+  }
+
+  /** Every `SILENT / 3` while a server is here: one that hasn't said what it is within `SILENT` has gone since it last did. */
+  async alarm() {
+    for (const [key, heard] of this.heard) if (Date.now() - heard >= SILENT) await this.moved(key, true, heard);
+    // With the server running the relay gone, nobody is connected to it.
+    const relay = await this.ctx.storage.get<string>("relay");
+    if (relay && !this.on(relay)) await this.connected([]);
+    if ([...this.heard.values()].some((heard) => Date.now() - heard < SILENT)) await this.ctx.storage.setAlarm(Date.now() + SILENT / 3);
+  }
+}

@@ -303,6 +303,21 @@ async fn ask_edge(url: &str, key: &SecretKey, content_type: &str, body: String) 
 /// How far this device's clock is from the edge's, in milliseconds, as the edge last said (`ask`).
 static SKEW: AtomicI64 = AtomicI64::new(0);
 
+impl Network {
+    /// Whether the endpoint whose key is `endpoint`, showing `token`, is one of the network's own, as its edge says
+    /// (`/relay/admits`), asked by `key`, one of the network's servers: the device it runs for, which is itself for a
+    /// server, or `None` where it isn't.
+    pub async fn admits(&self, key: &SecretKey, endpoint: &str, token: Option<&str>) -> Result<Option<String>> {
+        let url = format!("{}/relay/admits", self.address.trim_end_matches('/'));
+        let body = serde_json::json!({ "key": endpoint, "token": token }).to_string();
+        let (status, response) = ask(self, key, "/relay/admits", &body, || Ok(web()?.post(&url).timeout(CONNECT).body(body.clone()))).await?;
+        if !status.is_success() {
+            bail!("{}", response["detail"].as_str().unwrap_or("the edge refused"))
+        }
+        Ok(response["device"].as_str().map(str::to_owned))
+    }
+}
+
 fn millis(time: SystemTime) -> Result<i64> {
     Ok(time.duration_since(UNIX_EPOCH)?.as_millis().try_into()?)
 }

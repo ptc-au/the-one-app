@@ -1,11 +1,11 @@
-// What the relay's Worker (`worker.ts`) and the edge's side of it (`relay.ts`) both say: what a server says of itself,
-// and how the relay's Durable Object is reached. A Worker's main module exports only its handlers, so they're here.
-import type { Relay } from "./worker.ts";
+// What the edge (`relay.ts`, `presence.ts`) and the network's fallback server's Worker (`fallback/worker.ts`) both say:
+// what a server says of itself, and how the Durable Object of who's here is reached.
+import type { Presence as Here } from "./presence.ts";
 /** The protocols the edge speaks, and the cutoff for parts too old to say theirs (`core/protocol.json`). */
 import PROTOCOL_CONFIG from "../../protocol.json";
 
 /**
- * How long a call to the relay's Durable Object is tried again, in milliseconds. A deploy leaves the object on the
+ * How long a call to the Durable Object of who's here is tried again, in milliseconds. A deploy leaves the object on the
  * code before while it's busy, up to `max_delay` in `wrangler.jsonc`, and a Worker on either side of the deploy may
  * call it meanwhile, as Cloudflare says (Durable Objects' "Code updates"): a call the other doesn't take yet, or no
  * longer, fails until it's switched over. That's also what a reset or a broken connection to it fails with, which
@@ -51,15 +51,15 @@ export interface Presence {
   answered?: boolean;
 }
 
-/** Gives what `call` gives of the network's one relay, tried again for up to `SWITCH` where it fails. */
-export async function relay<T>(relays: DurableObjectNamespace<Relay>, call: (relay: DurableObjectStub<Relay>) => Promise<T>): Promise<T> {
+/** Gives what `call` gives of the network's one `Presence`, tried again for up to `SWITCH` where it fails. */
+export async function here<T>(presences: DurableObjectNamespace<Here>, call: (presence: DurableObjectStub<Here>) => Promise<T>): Promise<T> {
   const until = Date.now() + SWITCH;
   for (let wait = 250; ; wait = Math.min(wait * 2, 1_000)) {
     try {
-      return await call(relays.getByName("relay"));
+      return await call(presences.getByName("network"));
     } catch (error) {
       if ((error as { overloaded?: boolean }).overloaded || Date.now() + wait > until) throw error;
-      console.log(JSON.stringify({ relay: "tried again", error: String(error) }));
+      console.log(JSON.stringify({ presence: "tried again", error: String(error) }));
       await scheduler.wait(wait);
     }
   }

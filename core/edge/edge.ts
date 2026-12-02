@@ -2,8 +2,8 @@
 // to a piece here (`paths.json`), an app's part (`PARTS`, which `edge.js` makes from each app's `edge/package.json`),
 // or the web client's files, whose page answers any other page a browser goes to (an app's place, `/settings/vault/accounts`:
 // `pathOf` in clients/app/page/path.js). The pieces call each other as functions; an app's part is a Worker of its own, bound
-// here by `edge.js`, and bound in turn to `Network`, `Own` and `RelayEntrypoint`. The relay is a Worker of its own
-// (`relay/worker.ts`), which holds every server's and device's connection.
+// here by `edge.js`, and bound in turn to `Network`, `Own` and `RelayEntrypoint`. The network's servers are reached
+// through its tunnel (`origin.ts`), and its relay is run by one of them (`relay/relay.ts`).
 import PATHS from "./paths.json";
 import mcp from "./mcp/mcp.ts";
 import presigner from "./presigner/presigner.ts";
@@ -14,6 +14,7 @@ import { followCore } from "./updater/core.ts";
 export { Network, Own, Servers, Changes } from "./presigner/presigner.ts";
 export { RelayEntrypoint } from "./relay/relay.ts";
 export { NetworkUpdater } from "./updater/updater.ts";
+export { Presence } from "./relay/presence.ts";
 export { Seen } from "./mcp/seen.ts";
 
 /** What `edge.js` gives the edge beside what `wrangler.jsonc` says (`worker-configuration.d.ts`). */
@@ -29,8 +30,12 @@ declare global {
     ORIGIN: string;
     /** The network's tunnel's token, which its servers run their replicas of it with (`OneCore.Tunnel`). */
     TUNNEL_TOKEN: string;
-    /** The relay's Durable Object, in its own Worker (`relay/worker.ts`). */
-    RELAY: DurableObjectNamespace<import("./relay/worker.ts").Relay>;
+    /** Who's here (`relay/presence.ts`). */
+    PRESENCE: DurableObjectNamespace<import("./relay/presence.ts").Presence>;
+    /** Where the edge passes the network's relay on to: its relay tunnel's hostname, as `deploy.js` names it (`relay/relay.ts`). */
+    RELAY_ORIGIN: string;
+    /** The network's relay tunnel's token, which the server running the relay runs its connector with (`OneCore.Tunnel`). */
+    RELAY_TOKEN: string;
   }
 }
 

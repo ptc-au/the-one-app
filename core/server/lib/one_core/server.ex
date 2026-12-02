@@ -121,6 +121,27 @@ defmodule OneCore.Server do
   """
   def origin, do: :persistent_term.get({__MODULE__, :origin}, 0)
 
+  @doc "Starts the network's relay here, on `port` of the loopback, or any that's free with `0` (`OneCore.Tunnel`)."
+  def relay_start(port) do
+    case endpoint() do
+      {nif, endpoint} -> nif.relay_start(endpoint, port)
+      nil -> {:error, "This server isn't running"}
+    end
+  end
+
+  @doc "Stops the network's relay where it runs here."
+  def relay_stop do
+    with {nif, endpoint} <- endpoint(), do: nif.relay_stop(endpoint)
+  end
+
+  @doc "The devices connected to the network's relay where it runs here, by their keys: none where it doesn't."
+  def relay_devices do
+    case endpoint() do
+      {nif, endpoint} -> nif.relay_devices(endpoint)
+      nil -> []
+    end
+  end
+
   @doc "Gives this server's origin the network's origin secret, which it answers only requests that show (`OneCore.Tunnel`)."
   def admit(secret) do
     with {nif, endpoint} <- endpoint(), do: nif.admit(endpoint, secret)

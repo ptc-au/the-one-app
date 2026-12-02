@@ -19,7 +19,7 @@
 // record and certificate, as the name is on a zone of the account it's deployed to.
 //
 // That's the edge's Worker (`wrangler.jsonc`, `edge.ts`), with the web client's files (`clients/web`) as its assets,
-// the relay's (`relay/wrangler.jsonc`, `relay/worker.ts`), and each app's edge function: an app that has one holds an
+// the network's fallback server's (`fallback/`), and each app's edge function: an app that has one holds an
 // ordinary Worker in the folder `edge` of its own (`apps/<name>/edge`), with a `wrangler.jsonc` and a `package.json` that names the first part of each path it
 // answers (`"paths": ["mcp"]`). The edge's list of them is made here. A part is built in `target/edge-dev-<port>/<name>`
 // or `target/edge-deploy/<name>`, a copy as deep in the repo as the folder it's of, so nothing that building leaves behind
@@ -28,7 +28,8 @@
 //
 // - `OWN` writes and removes blobs of its app's own artifact for the network, where its app's servers read.
 // - `NETWORK` says who the network's servers are, and whether a key is one of the network's own.
-// - `RELAY` passes a call to a server and gives its answer, or tells every server something.
+// - `RELAY` passes a call to one of the network's servers and gives its answer, tells them something, and says who's
+//   here.
 //
 // A part whose `package.json` says `"who": true` is the one that signs people in: its Worker exports an entrypoint
 // `Who`, which the network's MCP endpoint asks who a request is from (`mcp/mcp.ts`), as every other part may, bound
@@ -210,16 +211,11 @@ const own = {
 };
 const full = tailed({
   ...own,
-  services: [...edge.services, ...workers.map(({ binding, worker }) => ({ binding, service: worker.name })), ...(who ? [who] : []).map(({ binding, service, entrypoint }) => ({ binding, service, entrypoint }))],
+  services: [...workers.map(({ binding, worker }) => ({ binding, service: worker.name })), ...(who ? [who] : []).map(({ binding, service, entrypoint }) => ({ binding, service, entrypoint }))],
 });
 await Bun.write(`${built}/edge.jsonc`, JSON.stringify(full, null, 2));
 const edgeConfig = relative(here, `${built}/edge.jsonc`);
 const partConfigs = workers.map(({ part }) => relative(here, `${part}/wrangler.jsonc`));
-// The relay, a Worker of its own (`relay/worker.ts`), which the edge passes its paths to.
-const relayWorker = (await import(`${here}/relay/wrangler.jsonc`)).default;
-const relayed = tailed({ ...relayWorker, main: relative(built, `${here}/relay/${relayWorker.main}`) });
-await Bun.write(`${built}/relay.jsonc`, JSON.stringify(relayed, null, 2));
-const relayConfig = relative(here, `${built}/relay.jsonc`);
 // The network's fallback server, a Worker of its own (`fallback/worker.ts`) with the image of the Container it starts
 // (`fallback/image/`), only deployed: a local network's servers are its developer's own.
 const fallbackWorker = (await import(`${here}/fallback/wrangler.jsonc`)).default;
@@ -275,10 +271,10 @@ const bundle = async (/** @type {string} */ out, /** @type {string} */ config, /
   return { at, shipped, d1 };
 };
 // Each Worker, with its config as written here, what it is, and the folder it's built from: the tail parts first, since
-// the rest name them as their tail consumers, then the relay, the other parts and the edge, and the fallback server,
-// which is bound to the edge and the relay, when it's built to be deployed.
+// the rest name them as their tail consumers, then the other parts and the edge, and the fallback server, which is
+// bound to the edge, when it's built to be deployed.
 const each = workers.map(({ part, worker, tail }, at) => [partConfigs[at], tail ? worker : tailed(worker), tail ? "tail" : "part", part]);
-const all = [...each.filter(([, , kind]) => kind === "tail"), [relayConfig, relayed, "relay", built], ...each.filter(([, , kind]) => kind === "part"), [edgeConfig, full, "edge", built]];
+const all = [...each.filter(([, , kind]) => kind === "tail"), ...each.filter(([, , kind]) => kind === "part"), [edgeConfig, full, "edge", built]];
 // A local network's edge runs its Workers as they're deployed, bundled as it starts, which takes a second or two
 // beside its migrations, where `wrangler dev` bundling them itself kept esbuild watching their source, about 110 MB
 // more. `--live` runs them from their source instead, which `wrangler dev` builds again as it's saved, for working on
@@ -291,7 +287,7 @@ if (what === "dev") {
     for (const [at, part] of workers.entries()) await migrate(part, partConfigs[at], ["--local", ...(kept >= 0 ? args.slice(kept, kept + 2) : [])]);
   })();
   const configs = live
-    ? [edgeConfig, relayConfig, ...partConfigs]
+    ? [edgeConfig, ...partConfigs]
     : (await Promise.all(all.map((worker) => bundle(built, ...worker)))).map(({ at }) => `${at}/wrangler.jsonc`).reverse();
   await migrated;
   process.exit(await wrangler("dev", ...configs.flatMap((config) => ["-c", config]), ...args));
@@ -307,7 +303,7 @@ const listed = [];
 const ship = async (/** @type {string} */ config, /** @type {any} */ worker, /** @type {string} */ kind, /** @type {string} */ from) => {
   const { at, shipped, d1 } = await bundle(out, config, worker, kind, from);
   // It's tagged with a hash of its bundle and config, as the build Wrangler would upload, so a deploy that changes
-  // nothing of it is told (the relay's, which ends every connection it holds, is skipped then).
+  // nothing of it is told.
   const hash = new Bun.CryptoHasher("sha256").update(JSON.stringify(shipped));
   for (const file of [...new Glob("**/*").scanSync(`${at}/bundle`)].sort()) hash.update(file).update(await Bun.file(`${at}/bundle/${file}`).bytes());
   // Its image is tagged by what it's built from, so it's built and pushed again only where that changed.
@@ -334,7 +330,6 @@ if (what === "build") process.exit(0);
 // which only it holds, such as the edge's keys to the bucket and an app's part's to an outside service, as a network's
 // first deploy needs them. A build never has them.
 if (existsSync(`${here}/secrets`)) cpSync(`${here}/secrets`, `${out}/workers/${edge.name}/secrets`);
-if (existsSync(`${here}/relay/secrets`)) cpSync(`${here}/relay/secrets`, `${out}/workers/${relayWorker.name}/secrets`);
 for (const { app, worker } of workers) if (existsSync(`${root}/apps/${app}/edge/secrets`)) cpSync(`${root}/apps/${app}/edge/secrets`, `${out}/workers/${worker.name}/secrets`);
 await $`bun install --frozen-lockfile`.cwd(out).quiet();
 process.exit(await Bun.spawn(["bun", "deploy.js", at.href, ...rest.slice(1)], { cwd: out, env: process.env, stdio: ["inherit", "inherit", "inherit"] }).exited);

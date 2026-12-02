@@ -38,8 +38,8 @@ console.log(`Deploying to ${zone.account.name}, the account of ${zone.name}`);
 
 /**
  * The Workers, in the order they're deployed, as `edge.js` built them: a Worker after the ones it's bound to, so the
- * tail parts first, which the rest name as their tail consumers, then the relay, the other parts and the edge.
- * @type {{version: string, workers: {name: string, kind: "tail" | "relay" | "part" | "edge", tag: string, d1: string[]}[]}}
+ * tail parts first, which the rest name as their tail consumers, then the other parts and the edge.
+ * @type {{version: string, workers: {name: string, kind: "tail" | "part" | "edge" | "fallback", tag: string, d1: string[]}[]}}
  */
 const built = await Bun.file(`${here}/workers.json`).json();
 /** The build the edge says it is, from the window page's `update.json` (`edge.js` writes it), or `null` where nothing answers. */
@@ -96,24 +96,26 @@ async function cloudflare(/** @type {string} */ path, /** @type {RequestInit} */
 }
 
 /**
- * The network's Cloudflare Tunnel, which every network server runs a replica of (`OneCore.Tunnel`), made where there's
- * none, and its hostname, a name of its own beside the address (`servers.<zone>` for a network at its zone's apex, else
- * `<its first label>-servers.<zone>`), under one label so the zone's certificate covers it. Gives the hostname and
- * the token a replica runs with, which the edge hands its servers (`/presigner/tunnel`).
+ * One of the network's Cloudflare Tunnels, `kind` (`network`, which every network server runs a replica of, or
+ * `relay`, which the one running the network's relay does: `OneCore.Tunnel`), made where there's none, and its
+ * hostname, a name of its own beside the address (`<kind>.<zone>` for a network at its zone's apex, else `<its first
+ * label>-<kind>.<zone>`), under one label so the zone's certificate covers it. Gives the hostname and the token a
+ * connector runs with, which the edge hands the network's servers (`/presigner/tunnel`).
  */
-async function tunnel() {
+async function tunnel(/** @type {string} */ kind) {
   const account = `/accounts/${zone.account.id}/cfd_tunnel`;
-  const name = `network-${at.hostname}`;
+  const name = `${kind}-${at.hostname}`;
   const secret = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
   const made = (await cloudflare(`${account}?name=${name}&is_deleted=false`))[0] ?? (await cloudflare(account, { method: "POST", body: JSON.stringify({ name, config_src: "local", tunnel_secret: secret }) }));
-  const host = at.hostname === zone.name ? `servers.${zone.name}` : `${at.hostname.split(".")[0]}-servers.${zone.name}`;
+  const host = at.hostname === zone.name ? `${kind}.${zone.name}` : `${at.hostname.split(".")[0]}-${kind}.${zone.name}`;
   const record = { type: "CNAME", name: host, content: `${made.id}.cfargotunnel.com`, proxied: true };
   const [kept] = await cloudflare(`/zones/${zone.id}/dns_records?name=${host}`);
   if (!kept) await cloudflare(`/zones/${zone.id}/dns_records`, { method: "POST", body: JSON.stringify(record) });
   else if (kept.content !== record.content || !kept.proxied) await cloudflare(`/zones/${zone.id}/dns_records/${kept.id}`, { method: "PUT", body: JSON.stringify(record) });
   return { host, token: await cloudflare(`${account}/${made.id}/token`) };
 }
-const network = await tunnel();
+const network = await tunnel("servers");
+const relay = await tunnel("relay");
 
 // The edge answers at the network's address, which Cloudflare attaches to it, making its DNS record and certificate,
 // and reaches the network's servers at its tunnel's (`origin.ts`).
@@ -121,7 +123,11 @@ const edge = built.workers.find(({ kind }) => kind === "edge");
 const edgeConfig = await Bun.file(`${here}/${config(edge.name)}`).json();
 await Bun.write(
   `${here}/${config(edge.name, "deployed.jsonc")}`,
-  JSON.stringify({ ...edgeConfig, vars: { ...edgeConfig.vars, ORIGIN: `https://${network.host}` }, routes: [{ pattern: at.hostname, custom_domain: true }] }, null, 2),
+  JSON.stringify(
+    { ...edgeConfig, vars: { ...edgeConfig.vars, ORIGIN: `https://${network.host}`, RELAY_ORIGIN: `https://${relay.host}` }, routes: [{ pattern: at.hostname, custom_domain: true }] },
+    null,
+    2,
+  ),
 );
 
 // A browser fetches the large files a tool answers with a link to, and sends one it's given, by R2's presigned links
@@ -139,10 +145,10 @@ const before = Object.fromEntries(await Promise.all(built.workers.map(async ({ n
 const deployed = [];
 const deploy = async (/** @type {string} */ name, /** @type {string} */ file, /** @type {string[]} */ ...more) => {
   // A Worker's secrets are kept between deploys; a network's first deploy is given them by a file `secrets` beside it,
-  // and the edge is given its tunnel's token each time, which is the same until the tunnel's made again.
+  // and the edge is given its tunnels' tokens each time, which are the same until a tunnel's made again.
   const kept = `${here}/workers/${name}/secrets`;
   const given = `${here}/workers/${name}/deploying.secrets`;
-  const secrets = (existsSync(kept) ? await Bun.file(kept).text() : "") + (name === edge.name ? `\nTUNNEL_TOKEN=${network.token}\n` : "");
+  const secrets = (existsSync(kept) ? await Bun.file(kept).text() : "") + (name === edge.name ? `\nTUNNEL_TOKEN=${network.token}\nRELAY_TOKEN=${relay.token}\n` : "");
   if (secrets.trim()) await Bun.write(given, secrets, { mode: 0o600 });
   const failed = await wrangler("deploy", "-c", config(name, file), ...(secrets.trim() ? ["--secrets-file", given] : []), ...more);
   rmSync(given, { force: true });
@@ -150,13 +156,11 @@ const deploy = async (/** @type {string} */ name, /** @type {string} */ file, /*
   deployed.push(name);
 };
 
-// The edge, the relay and the parts are bound to each other, and Cloudflare refuses a binding to a Worker that isn't
+// The edge and the parts are bound to each other, and Cloudflare refuses a binding to a Worker that isn't
 // there yet, so on an account that has no edge yet it's deployed first without its bindings to the others or its address.
 if (!before[edge.name]) await deploy(edge.name, "bare.jsonc");
 for (const { name, kind, tag, d1, image } of built.workers) {
   if (kind === "edge") await deploy(name, "deployed.jsonc");
-  // The relay is deployed only when what it runs changed: a deploy ends every connection it holds.
-  else if (kind === "relay" && before[name]?.tag === tag) console.log(`The relay is as deployed (${tag}), so it's left running`);
   else if (kind === "fallback") await fallback(name, tag, image);
   else await deploy(name, "wrangler.jsonc", "--tag", tag);
   // A part's D1 databases are made what they should be by their migrations, as Wrangler applies them, just after it's
@@ -220,6 +224,8 @@ if (!why) {
 }
 if (why) await back(`The edge at ${at.host} didn't deploy as ${built.version}: ${why}`);
 console.log(`The edge at ${at.host} is ${built.version}`);
+// The relay was a Worker of its own, `network-relay`, until the network's servers ran it (`relay/relay.ts`).
+if (await live("network-relay")) await wrangler("delete", "--name", "network-relay", "--force");
 
 /** Rolls each Worker deployed here back to the version it ran before, and ends saying `failed`. */
 async function back(/** @type {string} */ failed) {

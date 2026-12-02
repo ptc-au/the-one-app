@@ -1,12 +1,20 @@
 defmodule OneCore.Tunnel do
   @moduledoc """
-  A network server's connector to its network's Cloudflare Tunnel: `cloudflared`, run for as long as the server runs,
-  which passes what the network's edge sends its servers to this one's origin (`origin.rs` in `nif/one_core_iroh`).
-  Every network server runs one, a replica of the same tunnel, and Cloudflare sends each request to the closest that's
-  connected, and to another at once where that one goes (Cloudflare's "Deploy replicas"). The edge gives a network
-  server the tunnel's token as it asks (`/presigner/tunnel`), so a server that starts joins by itself, and a machine
-  keeps no secret for it. A server that isn't one of the network's own runs none: its person's computer takes no
-  calls.
+  A network server's connectors to its network's two Cloudflare Tunnels, each a `cloudflared` it runs.
+
+  The network's tunnel passes what the network's edge sends its servers to this one's origin (`origin.rs` in
+  `nif/one_core_iroh`). Every network server runs a connector of it, a replica of the same tunnel, and Cloudflare
+  sends each request to the closest that's connected, and to another at once where that one goes (Cloudflare's
+  "Deploy replicas").
+
+  The relay's tunnel passes the network's relay (`relay.rs`), which the edge passes `/relay` of the address on to.
+  Two endpoints meet on the same relay, and Cloudflare can't be told which replica a request goes to, so only one
+  server runs the relay and its connector at a time: the one the edge names as it answers what each server says it is
+  (`OneCore.Servers.say/0`), the one that ran it while it's here, and another of the network's servers once it's gone.
+
+  The edge gives a network server both tunnels' tokens as it asks (`/presigner/tunnel`), so a server that starts
+  joins by itself, and a machine keeps no secret for them. A server that isn't one of the network's own runs neither:
+  its person's computer takes no calls.
   """
   use GenServer
   require Logger
@@ -25,70 +33,99 @@ defmodule OneCore.Tunnel do
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
+  @doc "Runs the network's relay here, with `true`, or stops it, as the edge names the server that runs it."
+  def relay(here), do: GenServer.cast(__MODULE__, {:relay, here})
+
+  # Its state is the tunnels' tokens, once the edge gave them, the connectors it runs, by tunnel, and whether it's to
+  # run the relay.
   @impl true
   def init(nil) do
     if Application.get_env(:one_core, :address) && Servers.network?(Server.key()) && Server.origin() > 0,
-      do: {:ok, nil, {:continue, :run}},
+      do: {:ok, %{tokens: nil, network: nil, relay: nil, relays: false}, {:continue, :run}},
       else: :ignore
   end
 
   @impl true
-  def handle_continue(:run, nil), do: {:noreply, run()}
+  def handle_continue(:run, state), do: {:noreply, run(state)}
 
   @impl true
-  def handle_info({port, {:data, {_, line}}}, port) do
+  def handle_cast({:relay, relays}, state), do: {:noreply, run(%{state | relays: relays})}
+
+  @impl true
+  def handle_info({port, {:data, {_, line}}}, state) when is_port(port) do
     Logger.debug("cloudflared: #{line}")
-    {:noreply, port}
+    {:noreply, state}
   end
 
-  def handle_info({port, {:exit_status, status}}, port) do
-    Logger.warning("cloudflared ended (#{status}), so it's started again in #{div(@again, 1000)} s")
+  def handle_info({port, {:exit_status, status}}, state) do
+    tunnel = Enum.find([:network, :relay], &(state[&1] == port))
+    Logger.warning("cloudflared for the #{tunnel} tunnel ended (#{status}), so it's started again in #{div(@again, 1000)} s")
     Process.send_after(self(), :run, @again)
-    {:noreply, nil}
+    {:noreply, if(tunnel, do: %{state | tunnel => nil}, else: state)}
   end
 
-  def handle_info(:run, nil), do: {:noreply, run()}
-  def handle_info(_, state), do: {:noreply, state}
+  def handle_info(:run, state), do: {:noreply, run(state)}
+
+  # Brings what runs to what it's to: the network's connector always, and the relay with its connector while it's
+  # this server's. Where something fails it's tried again in `@again`.
+  defp run(state) do
+    state = %{state | tokens: state.tokens || tokens()}
+    state = %{state | network: state.network || connect(state.tokens["token"], Server.origin())}
+
+    cond do
+      state.relays and state.relay == nil ->
+        {:ok, port} = Server.relay_start(String.to_integer(System.get_env("ONE_RELAY_PORT", "0")))
+        Logger.info("This server runs the network's relay, on port #{port}")
+        %{state | relay: connect(state.tokens["relay"], port)}
+
+      not state.relays and state.relay != nil ->
+        if is_port(state.relay), do: Port.close(state.relay)
+        Server.relay_stop()
+        Logger.info("This server no longer runs the network's relay")
+        %{state | relay: nil}
+
+      true ->
+        state
+    end
+  rescue
+    error ->
+      Logger.warning("Couldn't run the network's tunnels, so they're tried again in #{div(@again, 1000)} s: #{Exception.message(error)}")
+      Process.send_after(self(), :run, @again)
+      state
+  end
+
+  # The tunnels' tokens and the origin secret, as the edge gives them to one of the network's servers, which the
+  # origin is given as they come.
+  defp tokens do
+    path = "/presigner/tunnel"
+    response = Edge.send!(method: :post, url: Application.fetch_env!(:one_core, :address) <> path, body: "", headers: Edge.signed(path, ""))
+    if response.status != 200, do: raise("the edge didn't give the tunnels' tokens (#{response.status}): #{inspect(response.body)}")
+    Server.admit(response.body["secret"])
+    response.body
+  end
+
+  # A network on this machine has no tunnel: its edge reaches the server's origin and relay itself, at the ports it
+  # gave them (`tooling/network`).
+  defp connect(token, port) do
+    if URI.parse(Application.fetch_env!(:one_core, :address)).host in ["localhost", "127.0.0.1"],
+      do: :local,
+      else: open(token, port)
+  end
 
   # A port's program isn't stopped as the server is, only its input closed, which cloudflared doesn't read: so `sh`
   # runs it and stops it as its input closes, or ends as it does. A replica left running after its server stopped
   # would still be sent requests, and answer each that nothing's there.
   @runs ~S(exec 3<&0; "$0" "$@" </dev/null & child=$!; { read _ <&3; kill $child; } & wait $child)
 
-  # A network on this machine has no tunnel: its edge reaches the server's origin itself (`tooling/network`).
-  defp run do
-    %{"token" => token, "secret" => secret} = tunnel()
-    Server.admit(secret)
-    if local?(), do: :local, else: connect(token)
-  rescue
-    error ->
-      Logger.warning("Couldn't run cloudflared, so it's tried again in #{div(@again, 1000)} s: #{Exception.message(error)}")
-      Process.send_after(self(), :run, @again)
-      nil
-  end
-
-  defp local?, do: URI.parse(Application.fetch_env!(:one_core, :address)).host in ["localhost", "127.0.0.1"]
-
-  defp connect(token) do
-    program = program()
-    url = "http://127.0.0.1:#{Server.origin()}"
-
+  defp open(token, port) do
     Port.open({:spawn_executable, System.find_executable("sh")}, [
       :binary,
       :exit_status,
       :stderr_to_stdout,
       line: 4096,
-      args: ["-c", @runs, program, "tunnel", "--no-autoupdate", "--loglevel", "warn", "run", "--url", url],
+      args: ["-c", @runs, program(), "tunnel", "--no-autoupdate", "--loglevel", "warn", "run", "--url", "http://127.0.0.1:#{port}"],
       env: [{~c"TUNNEL_TOKEN", String.to_charlist(token)}]
     ])
-  end
-
-  # The tunnel's token and the origin secret, as the edge gives them to one of the network's servers.
-  defp tunnel do
-    path = "/presigner/tunnel"
-    response = Edge.send!(method: :post, url: Application.fetch_env!(:one_core, :address) <> path, body: "", headers: Edge.signed(path, ""))
-    if response.status != 200, do: raise("the edge didn't give the tunnel's token (#{response.status}): #{inspect(response.body)}")
-    response.body
   end
 
   # cloudflared, kept in the server's home by its version, fetched once.

@@ -129,7 +129,7 @@ export default {
     if (pathname === "/presigner/tunnel" && request.method === "POST") {
       const lists = reader(env);
       if (!(await admits(lists, by, token)) || !(await servers(lists, NETWORK)).includes(by)) return problem(403, "Only the network's own servers run its tunnel");
-      return Response.json({ token: env.TUNNEL_TOKEN, secret: await secret(env) });
+      return Response.json({ token: env.TUNNEL_TOKEN, relay: env.RELAY_TOKEN, secret: await secret(env) });
     }
     return problem(404, "The presigner signs at /presigner/sign, reads at /presigner/read, writes at /presigner/write and lists servers at /presigner/servers, and gives a network server the tunnel at /presigner/tunnel");
   },

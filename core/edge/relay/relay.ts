@@ -9,13 +9,12 @@
 // Parts of the platform talk where the protocols they speak overlap (`OneCore.Protocol`): a server says the range it
 // speaks, and its build, as it says what it is, and a call from outside says the edge's (`origin.ts`).
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { verifiedKey, hex } from "../ask.ts";
-import { admits, reader } from "../presigner/presigner.ts";
+import { verifiedKey, hex, NETWORK } from "../ask.ts";
+import { admits, reader, servers } from "../presigner/presigner.ts";
 import { followCore } from "../updater/core.ts";
 import type { Input, Reported } from "../updater/rules.ts";
-import { relay as relayed, spoken, talk, SPEAKS, type Presence, type Protocol, type ServerDaemonStatus, type ServerMembership } from "./common.ts";
+import { here as asked, spoken, talk, SPEAKS, type Presence, type Protocol, type ServerDaemonStatus, type ServerMembership } from "./common.ts";
 import { forward, notify } from "../origin.ts";
-import type { Relay } from "./worker.ts";
 
 /** A W3C `traceparent`: its trace and span. */
 const TRACE = /^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/;
@@ -64,7 +63,11 @@ export default {
     if (url.pathname === "/relay/seen") return handleSeen(env, request, url);
     if (url.pathname === "/relay/update") return handleUpdate(env, request);
     if (url.pathname === "/relay/released") return handleReleased(env, request);
-    return env.RELAY_WORKER.fetch(request);
+    if (url.pathname === "/relay/admits") return handleAdmits(env, request);
+    // The relay itself, and iroh's probe of how far away it is, are the network server's that runs it, at the relay's
+    // tunnel (`OneCore.Tunnel`): passed on as they are, a WebSocket's frames too, which the edge doesn't touch.
+    if (url.pathname === "/relay" || url.pathname === "/ping") return fetch(new Request(`${env.RELAY_ORIGIN}${url.pathname}${url.search}`, request));
+    return refuse(404, "The relay is at /relay");
   },
 } satisfies ExportedHandler<Env>;
 
@@ -116,7 +119,7 @@ async function handleSeen(env: Env, request: Request, url: URL) {
   const { key } = admitted;
   if (request.method === "POST") {
     if (admitted.admitted.until !== undefined) return refuse(403, "Only a server says what it is");
-    const said = admitted.said as { server_membership?: ServerMembership; server_daemon_status?: ServerDaemonStatus; version?: unknown; protocol?: unknown } & Reported;
+    const said = admitted.said as { server_membership?: ServerMembership; server_daemon_status?: ServerDaemonStatus; version?: unknown; protocol?: unknown; devices?: unknown } & Reported;
     const version = typeof said.version === "string" ? said.version : undefined;
     const protocol = spoken(said.protocol);
     const status = MEMBERSHIPS.includes(said.server_membership!) && SAID.includes(said.server_daemon_status!)
@@ -128,15 +131,36 @@ async function handleSeen(env: Env, request: Request, url: URL) {
     };
     const error = !talk(protocol) ? `${key.slice(0, 8)} speaks protocol ${named(protocol)} and the edge ${named(SPEAKS)}, so the edge sends it nothing until one is updated` : undefined;
     if (!version) return refuse(400, `A server says its build, {"version": <it>}`);
-    const now = await relay(env, (relay) => relay.report(key, version, protocol, status, update));
+    const devices = Array.isArray(said.devices) ? said.devices.filter((device): device is string => typeof device === "string" && /^[0-9a-f]{64}$/.test(device)) : undefined;
+    const now = await relay(env, (relay) => relay.report(key, version, protocol, status, update, devices));
     const attributes = Object.fromEntries(Object.entries({ server: key.slice(0, 8), ...now.presence }).map(([name, value]) => [`one.${name}`, value]));
     console.log(JSON.stringify({ telemetry: { start: Date.now(), end: Date.now(), attributes, error } }));
     if (!status) return refuse(400, `A server says what it is with {"server_membership": ${MEMBERSHIPS.join("|")}, "server_daemon_status": ${SAID.join("|")}}`);
-    return Response.json({ update: now.update, moved: now.moved }, { headers: { "one-version": env.VERSION } });
+    return Response.json({ update: now.update, moved: now.moved, relay: now.relay }, { headers: { "one-version": env.VERSION } });
   }
   const keys = (url.searchParams.get("keys") ?? "").split(",").filter((key) => /^[0-9a-f]{64}$/.test(key));
   const here = await presence(env, keys.slice(0, 1000));
   return Response.json({ presence: here, protocol: SPEAKS }, { headers: { "one-version": env.VERSION } });
+}
+
+/**
+ * The network server running the relay asks whether an endpoint is one of the network's own, `{"key": <its key>,
+ * "token": <the token it showed>}`, as it connects (`relay.rs` in `one_core_iroh`), and is told the device it runs
+ * for, `{"device": <its key>}`, which is itself for a server, or `{"device": null}` for one the network doesn't know.
+ */
+async function handleAdmits(env: Env, request: Request) {
+  const admitted = await admit(env, request, await request.text());
+  if (admitted instanceof Response) return admitted;
+  const lists = reader(env);
+  if (!(await servers(lists, NETWORK)).includes(admitted.key)) return refuse(403, "Only the network's own servers run its relay");
+  const { key, token } = admitted.said as { key?: unknown; token?: unknown };
+  if (typeof key !== "string" || !/^[0-9a-f]{64}$/.test(key)) return refuse(400, `It asks of a key, {"key": <it>, "token": <the token it showed>}`);
+  const shown = typeof token === "string" ? token : null;
+  const its = await admits(lists, key, shown);
+  // A run of a client is on for the device it runs for, which its token names (the presigner checked it), and a server
+  // for itself.
+  const device = !its ? null : its.until === undefined ? key : (shown!.split(".")[1] ?? key);
+  return Response.json({ device });
 }
 
 /**
@@ -166,5 +190,5 @@ async function handleReleased(env: Env, request: Request) {
   return Response.json({ published: (await followCore(env)) ?? null }, { headers: { "one-version": env.VERSION } });
 }
 
-/** Gives what `call` gives of the network's one relay, as the relay's Worker reaches it (`worker.ts`). */
-const relay = <T,>(env: Env, call: (relay: DurableObjectStub<Relay>) => Promise<T>) => relayed(env.RELAY, call);
+/** Gives what `call` gives of the network's one `Presence` (`presence.ts`). */
+const relay = <T,>(env: Env, call: (presence: DurableObjectStub<import("./presence.ts").Presence>) => Promise<T>) => asked(env.PRESENCE, call);

@@ -22,7 +22,7 @@ use tokio::sync::{RwLock, broadcast, oneshot};
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 
 mod origin;
-mod outside;
+mod relay;
 
 mod atoms {
     rustler::atoms! { ok, ask, closed, connected, gone, stopped, unreachable }
@@ -48,6 +48,8 @@ struct Reached {
     aside: AssertUnwindSafe<Aside>,
     told: AssertUnwindSafe<broadcast::Sender<String>>,
     secret: AssertUnwindSafe<origin::Secret>,
+    network: AssertUnwindSafe<Option<Network>>,
+    relay: AssertUnwindSafe<tokio::sync::Mutex<Option<relay::Relay>>>,
 }
 
 /// How many of what a server tells its clients wait for a browser's stream that's behind (`origin::listen`); one further
@@ -167,8 +169,8 @@ fn said(message: &str) -> Result<String, String> {
 /// Opens the endpoint whose key is kept in `key_file`, and sends each message asked to `asked` as
 /// `{:ask, ask, from, message}`, where `from` is the key of whoever asked. With a `network`, its address and the token
 /// shown there, it's reached through the relay at that address too, and it opens its origin (`origin`), where its
-/// network's edge passes it what outsiders ask, whose `from` is `nil`. It gives the endpoint once it's connected to
-/// the relay: its address, as the JSON a client is told it in, the endpoint, and its origin's port, `0` with no network.
+/// network's edge passes it what outsiders ask, whose `from` is `nil`. It gives its address, as the JSON a client is
+/// told it in, the endpoint, and its origin's port, `0` with no network.
 /// The origin is on `origin`, or any free port with `0`, and answers nothing until it's given the secret (`admit/2`).
 #[rustler::nif(schedule = "DirtyIo")]
 fn start(
@@ -198,11 +200,10 @@ fn start(
         let aside = Aside::default();
         let (told, _) = broadcast::channel(TOLD);
         let secret = origin::Secret::default();
-        let origin = match network {
-            Some(network) => {
-                endpoint.online().await;
-                let listen = outside::listen(network, endpoint.secret_key().clone(), handler, aside.clone(), told.subscribe());
-                tokio::spawn(endpoint.closed().run_until(listen));
+        let origin = match network.clone() {
+            // It doesn't wait to reach the network's relay, which a network server runs (`relay`): the first to start
+            // runs it once it's said what it is.
+            Some(_) => {
                 origin::open(origin, handler, aside.clone(), told.clone(), secret.clone()).await.map_err(|error| error.to_string())?
             }
             None => 0,
@@ -234,6 +235,8 @@ fn start(
             aside: AssertUnwindSafe(aside),
             told: AssertUnwindSafe(told),
             secret: AssertUnwindSafe(secret),
+            network: AssertUnwindSafe(network),
+            relay: AssertUnwindSafe(tokio::sync::Mutex::default()),
         };
         Ok((ResourceArc::new(reached), address, origin))
     })
@@ -480,6 +483,46 @@ fn close(reached: ResourceArc<Reached>, within: u64) -> Atom {
 fn admit(reached: ResourceArc<Reached>, secret: String) -> Atom {
     *reached.secret.lock().expect("no request panics") = Some(secret);
     atoms::ok()
+}
+
+/// Starts the network's relay on `port` of the loopback, or any that's free with `0`, where it isn't running, and gives
+/// its port (`relay`), or why it couldn't. A server on no network has none.
+#[rustler::nif(schedule = "DirtyIo")]
+fn relay_start(reached: ResourceArc<Reached>, port: u16) -> Result<u16, String> {
+    RUNTIME.block_on(async {
+        let mut relay = reached.relay.lock().await;
+        if let Some(running) = relay.as_ref() {
+            return running.server.http_addr().map(|address| address.port()).ok_or_else(|| "the relay has no address".to_owned());
+        }
+        let network = reached.network.clone().ok_or("A server on no network runs no relay")?;
+        let (started, port) = relay::start(network, reached.endpoint.secret_key().clone(), port).await.map_err(|error| format!("{error:#}"))?;
+        *relay = Some(started);
+        Ok(port)
+    })
+}
+
+/// Stops the network's relay where it runs here: whoever is connected to it connects again, to the one that runs it next.
+#[rustler::nif(schedule = "DirtyIo")]
+fn relay_stop(reached: ResourceArc<Reached>) -> Atom {
+    RUNTIME.block_on(async {
+        if let Some(relay) = reached.relay.lock().await.take() {
+            let _ = relay.server.shutdown().await;
+        }
+    });
+    atoms::ok()
+}
+
+/// The devices connected to the network's relay, where it runs here, by their keys: each a device a run of its client
+/// is for, once however many runs are connected.
+#[rustler::nif(schedule = "DirtyIo")]
+fn relay_devices(reached: ResourceArc<Reached>) -> Vec<String> {
+    RUNTIME.block_on(async {
+        let relay = reached.relay.lock().await;
+        let mut devices: Vec<String> = relay.iter().flat_map(|relay| relay.devices.lock().expect("no connection panics").values().cloned().collect::<Vec<_>>()).collect();
+        devices.sort();
+        devices.dedup();
+        devices
+    })
 }
 
 /// Steps aside, or back: while aside, whoever connects or asks is refused, so they connect to and ask another

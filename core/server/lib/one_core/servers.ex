@@ -343,14 +343,15 @@ defmodule OneCore.Servers do
             "version" => build,
             "protocol" => Protocol.range(),
             "name" => Application.get_env(:one_core, :name),
-            "installed" => Application.get_env(:one_core, :installed, false)
+            "installed" => Application.get_env(:one_core, :installed, false),
+            # The devices connected to the network's relay, where it runs here, which is how each is here.
+            "devices" => Server.relay_devices()
           })
         )
 
       response = Edge.send!(method: :post, url: at <> path, body: body, headers: Edge.signed(path, body))
 
-      # An edge from before servers said what they are every 15 s answers 204, for one release.
-      if response.status in [200, 204] do
+      if response.status == 200 do
         heard(response.body)
         OneCore.Release.reported(build)
       else
@@ -366,8 +367,11 @@ defmodule OneCore.Servers do
   # What the edge answered as this server said what it is: where the network's update is, which it does as the
   # network's updater says (`notifications/one/update`) once it's new, and how many times a server has come or gone,
   # which has it look at who's here again where that's changed. The edge tells the network's servers both through its
-  # tunnel as they happen (`core/edge/origin.ts`), which reaches only one of them: the rest hear it here.
-  defp heard(%{"update" => update, "moved" => moved}) do
+  # tunnel as they happen (`core/edge/origin.ts`), which reaches only one of them: the rest hear it here. And which
+  # server runs the network's relay (`OneCore.Tunnel`).
+  defp heard(%{"update" => update, "moved" => moved} = said) do
+    GenServer.cast(OneCore.Tunnel, {:relay, said["relay"] == Server.key()})
+
     if is_binary(update) and update != :persistent_term.get({__MODULE__, :update}, nil) do
       :persistent_term.put({__MODULE__, :update}, update)
       Server.handle(update)

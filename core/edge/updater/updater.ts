@@ -10,7 +10,7 @@
 // hears nothing new from it has nothing to do.
 import { DurableObject } from "cloudflare:workers";
 import { changes } from "../presigner/presigner.ts";
-import { relay } from "../relay/common.ts";
+import { here } from "../relay/common.ts";
 import { digest, expire, hidden, initial, pseudonymous, said, statusOf, update, type ActsFor, type Input, type Presence, type Reported, type Said, type State } from "./rules.ts";
 
 export class NetworkUpdater extends DurableObject<Env> {
@@ -54,7 +54,7 @@ export class NetworkUpdater extends DurableObject<Env> {
       changed: expired.changed,
     });
     say(expired.said);
-    await relay(this.env.RELAY, (relay) => relay.updated(expired.due ? { now: true } : expired.changed ? { expired: true } : { status: true }));
+    await here(this.env.PRESENCE, (presence) => presence.updated(expired.due ? { now: true } : expired.changed ? { expired: true } : { status: true }));
   }
 
   async reported(): Promise<Record<string, Reported>> {

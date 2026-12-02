@@ -27,12 +27,23 @@ defmodule OneCore.Iroh do
   Opens the endpoint whose key is kept in `key_file`, and sends each message asked to `asked` as
   `{:ask, ask, from, message}`, where `from` is the key of whoever asked. With a `network`, `{address, token}`, it's
   reached through the relay at that address too, and opens its origin on the loopback, where the network's edge
-  passes it what outsiders ask (`OneCore.Tunnel`), whose `from` is `nil`, and it returns once it's connected to the
-  relay, so a server that says it's running is one the others know is on. Gives the endpoint, open while it's held,
+  passes it what outsiders ask (`OneCore.Tunnel`), whose `from` is `nil`. Gives the endpoint, open while it's held,
   its address as the JSON a client is told it in, and its origin's port, `0` with no network. The origin is on the
   port `origin`, or any that's free with `0`, and answers nothing until it's given the secret (`admit/2`).
   """
   def start(_key_file, _network, _origin, _handler), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc """
+  Starts the network's relay (n0's `iroh-relay`) on `port` of the loopback, or any that's free with `0`, where it
+  isn't running here: `{:ok, port}`, or `{:error, why}`.
+  """
+  def relay_start(_endpoint, _port), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Stops the network's relay where it runs here."
+  def relay_stop(_endpoint), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "The devices connected to the network's relay where it runs here, by their keys."
+  def relay_devices(_endpoint), do: :erlang.nif_error(:nif_not_loaded)
 
   @doc "Gives the endpoint's origin the network's origin secret, which it answers only requests that show (`OneCore.Tunnel`)."
   def admit(_endpoint, _secret), do: :erlang.nif_error(:nif_not_loaded)

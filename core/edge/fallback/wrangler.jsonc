@@ -15,8 +15,8 @@
   "durable_objects": {
     "bindings": [
       { "name": "FALLBACK", "class_name": "Fallback" },
-      // The relay's, which says who's here.
-      { "name": "RELAY", "class_name": "Relay", "script_name": "network-relay" }
+      // The edge's, which says who's here.
+      { "name": "PRESENCE", "class_name": "Presence", "script_name": "network-edge" }
     ]
   },
   // Who the network's servers are, as the edge says.

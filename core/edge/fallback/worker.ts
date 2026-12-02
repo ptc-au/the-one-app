@@ -22,13 +22,13 @@
 import { DurableObject } from "cloudflare:workers";
 import { hex } from "../ask.ts";
 import type { Network } from "../presigner/presigner.ts";
-import { relay, type Presence } from "../relay/common.ts";
-import type { Relay } from "../relay/worker.ts";
+import { here as asked, type Presence } from "../relay/common.ts";
+import type { Presence as Here } from "../relay/presence.ts";
 
 declare global {
   interface FallbackEnv {
     FALLBACK: DurableObjectNamespace<Fallback>;
-    RELAY: DurableObjectNamespace<Relay>;
+    PRESENCE: DurableObjectNamespace<Here>;
     NETWORK: Service<Network>;
     /** The network's address, which `deploy.js` gives it. */
     ADDRESS: string;
@@ -102,8 +102,8 @@ export class Fallback extends DurableObject<FallbackEnv> {
     const servers = (await this.env.NETWORK.servers()).filter((key) => key !== mine);
     let here: Record<string, Presence | null> = {};
     if (servers.length) {
-      // Disposed of once it's copied, so the relay's call ends as it answers.
-      using presence = await relay(this.env.RELAY, (relay) => relay.presence(servers));
+      // Disposed of once it's copied, so the call ends as it answers.
+      using presence = await asked(this.env.PRESENCE, (presence) => presence.presence(servers));
       here = Object.fromEntries(Object.entries(presence));
     }
     const ready = servers.some((key) => here[key]?.server_ready);
@@ -140,7 +140,7 @@ export class Fallback extends DurableObject<FallbackEnv> {
     await this.container.setInactivityTimeout(INACTIVE);
     await this.ctx.storage.delete("none");
     const key = await this.ctx.storage.get<string>("key");
-    if (key) await relay(this.env.RELAY, (relay) => relay.starting(key));
+    if (key) await asked(this.env.PRESENCE, (presence) => presence.starting(key));
     console.log(JSON.stringify({ fallback: "started", why, joined: !!identity }));
   }
 

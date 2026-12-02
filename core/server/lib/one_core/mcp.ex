@@ -117,10 +117,6 @@ defmodule OneCore.Mcp do
     case JSON.decode(message) do
       # MCP's ping is about this server and nobody else, so it's answered whoever asks, on whatever version, before
       # anyone is asked who they are, saying which build it is, while it does real work: so a call goes to another.
-      # The heartbeat of an edge from before servers said what they are every 15 s, for one release.
-      {:ok, %{"method" => "notifications/one/heartbeat"}} when from == nil ->
-        if OneCore.Liveness.working?(), do: ""
-
       {:ok, %{"method" => "ping", "id" => id}} ->
         if OneCore.Liveness.working?(),
           do:

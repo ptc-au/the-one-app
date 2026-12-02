@@ -7,7 +7,7 @@
 // after it publishes that, so a network's `latest` for a kind of machine moves once its installer is published, and a
 // client is never told of a build its network has no app of.
 import { networkApp } from "../presigner/presigner.ts";
-import { relay } from "../relay/common.ts";
+import { here } from "../relay/common.ts";
 
 const RELEASES = "https://github.com/ptc-au/the-one-app/releases/download/builds";
 /** The kinds of machine the core makes builds for, as `OneCore.Builds` names them. */
@@ -63,7 +63,7 @@ export async function followCore(env: Env): Promise<string | undefined> {
     }
   }
   const published = Object.values(serving).sort((a, b) => count(b) - count(a))[0];
-  if (published) await relay(env.RELAY, (relay) => relay.updated({ published, latest, serving }));
+  if (published) await here(env.PRESENCE, (presence) => presence.updated({ published, latest, serving }));
   return published;
 }
 
