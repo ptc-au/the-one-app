@@ -11,7 +11,7 @@ defmodule OneCore.Apps.Version.Compile do
   restarts compiles again only the apps whose code, or what they're compiled with, changed, and a server of another
   network on the machine, deployed the same app, compiles none of it.
   """
-  alias OneCore.{BuildCache, Builds, Nif, Server, Skills}
+  alias OneCore.{Bucket, BuildCache, Builds, Nif, Server, Servers, Skills}
   alias OneCore.App.Manifest
   alias OneCore.Apps.Version
   alias OneCore.Apps.Version.Checks
@@ -63,18 +63,76 @@ defmodule OneCore.Apps.Version.Compile do
     end)
   end
 
-  # What a version was compiled to, kept by its name and the Elixir and OTP it was compiled with, or else its files
-  # compiled together.
+  # What a version was compiled to, kept by its name and the Elixir and OTP it was compiled with, on this machine or
+  # else in the network's bucket, or else its files compiled together, then kept in both.
   defp compiled(under, sources, builds) do
-    cache =
-      BuildCache.path(["compiled", Version.code({under, System.version(), :erlang.system_info(:otp_release)})])
+    code = Version.code({under, System.version(), :erlang.system_info(:otp_release)})
+    cache = BuildCache.path(["compiled", code])
 
-    with :error <- kept(cache) do
-      with {:ok, modules, warnings, binaries, references} <- compile_files(under, sources, builds) do
-        keep(cache, binaries, references, warnings)
+    compiled =
+      with :error <- kept(cache),
+           :error <- fetched(cache, code),
+           {:ok, modules, warnings, binaries, references} <- compile_files(under, sources, builds) do
+        kept = %{
+          modules: Map.keys(binaries),
+          references: Map.new(references, fn {module, kind} -> {module, {kind, md5(module, kind)}} end),
+          warnings: warnings
+        }
+
+        keep(cache, binaries, kept)
         {:ok, modules, warnings}
       end
+
+    with {:ok, _modules, _warnings} <- compiled, do: share(cache, code)
+    compiled
+  end
+
+  # The network's servers keep what they compiled in its bucket too, under the same name as on a machine, where only
+  # they write (`network/`, the presigner's `allowed`), so a server whose disk is new, as the fallback's is at each
+  # start (`core/edge/fallback`), loads each app as one that compiled it does, rather than compiling every app
+  # again: 8 s on 4 CPUs, 95 s on 1 (27 Nov, 2 Dec). It's a remote cache, as Gradle's and Bazel's are, checked as
+  # what's kept on a machine is (`kept/1`).
+  defp shared(code), do: "network/compiled/#{code}"
+
+  defp fetched(cache, code) do
+    with true <- network?(),
+         {:ok, blob, _tag} <- Bucket.read(shared(code)),
+         %{binaries: binaries, kept: kept} <- :erlang.binary_to_term(blob) do
+      keep(cache, binaries, kept)
+      File.write!(Path.join(cache, "shared"), "")
+      kept(cache)
+    else
+      _ -> :error
     end
+  rescue
+    error ->
+      Logger.warning("What an app was compiled to wasn't read from the network's bucket, so it's compiled: #{Exception.message(error)}")
+      :error
+  end
+
+  # Each machine keeps it in the bucket once, which a file beside what it kept says (`shared`), whether it compiled it
+  # or kept it before the bucket did.
+  defp share(cache, code) do
+    marker = Path.join(cache, "shared")
+
+    if not File.exists?(marker) and network?() do
+      Task.start(fn ->
+        try do
+          kept = :erlang.binary_to_term(File.read!(Path.join(cache, "compiled")))
+          binaries = Map.new(kept.modules, &{&1, File.read!(Path.join(cache, "#{&1}.beam"))})
+          blob = :erlang.term_to_binary(%{binaries: binaries, kept: kept}, compressed: 6)
+          if Bucket.write(shared(code), blob) in [:ok, :exists], do: File.write!(marker, "")
+        rescue
+          error -> Logger.warning("What an app was compiled to wasn't kept in the network's bucket: #{Exception.message(error)}")
+        end
+      end)
+    end
+  end
+
+  # Whether this is one of the network's own servers, by its key, which its apps are loaded before it says.
+  defp network? do
+    {:ok, key} = OneCore.Iroh.key(Server.key_file())
+    Servers.network?(key)
   end
 
   # What's kept is loaded at once (`:code.atomic_load`), if each module it was compiled with is as it was then. A
@@ -109,17 +167,10 @@ defmodule OneCore.Apps.Version.Compile do
   # Written beside, then renamed into place, so what's kept is all there or not at all. Another server may keep the
   # same meanwhile, which is as good. What wasn't loaded for a month goes, a version's files kept here among it too
   # (`OneCore.Apps.Store.files/3`): its version, or the Elixir it was compiled with, is long gone.
-  defp keep(cache, binaries, references, warnings) do
+  defp keep(cache, binaries, kept) do
     writing = cache <> ".writing." <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
     File.mkdir_p!(writing)
     for {module, binary} <- binaries, do: File.write!(Path.join(writing, "#{module}.beam"), binary)
-
-    kept = %{
-      modules: Map.keys(binaries),
-      references: Map.new(references, fn {module, kind} -> {module, {kind, md5(module, kind)}} end),
-      warnings: warnings
-    }
-
     File.write!(Path.join(writing, "compiled"), :erlang.term_to_binary(kept))
     File.rm_rf!(cache)
     with {:error, _} <- File.rename(writing, cache), do: File.rm_rf!(writing)
