@@ -26,4 +26,16 @@ export const assumptions = [
     doc: "core/server/lib/one_core/liveness.ex",
     rulesOut: "a server that hung staying here and ready at the edge, and cover in the update, for good (`keepsHung` in `checks/update.ts` shows what breaks without it)",
   },
+  {
+    id: "tunnel-530",
+    says: "Cloudflare answers a request to a tunnel with no connected replica with error 1033, status 530.",
+    doc: "https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-1xxx-errors/error-1033/",
+    rulesOut: "calls finding no server without the fallback hearing of it (`checks/fallback.ts`: a call that finds none sets `unserved`)",
+  },
+  {
+    id: "presence-notices",
+    says: "A server that says nothing for 45 s is gone at `Presence`, which looks every 15 s (`relay/presence.ts`, `SILENT`), so one that went without a word is ready there for 60 s at most.",
+    doc: "core/edge/relay/presence.ts",
+    rulesOut: "a server that went without a word covering for the fallback for good (`NOTICED` in `checks/fallback.ts`)",
+  },
 ];

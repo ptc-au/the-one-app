@@ -6,8 +6,9 @@
 // the tunnel's hostname is on the internet like any other.
 //
 // Where no replica is connected, Cloudflare answers 530 (its error 1033): the network's fallback server is starting,
-// or none is on, and a call is held for one, tried again every `AGAIN`, until its time is up. The first time a call
-// finds none, `Presence` is told (`unserved`), which is what wakes the fallback server (`fallback/decide.ts`).
+// or none is on, and a call is held for one, tried again every `AGAIN`, until its time is up. Each time it finds none,
+// `Presence` is told (`unserved`), which is what wakes the fallback server (`fallback/decide.ts`), and how long calls
+// have found none is how a server that went without a word is taken as gone.
 import { hex } from "./ask.ts";
 import { SPEAKS, here } from "./relay/common.ts";
 
@@ -89,7 +90,7 @@ export async function forward(env: Env, message: string, hold = HOLD, signal?: A
       }
       // 530: no server is connected. 503: the one reached is stopping, or stepped aside.
       if (answer.status !== 530 && answer.status !== 503) return { why: `The network's servers answered ${answer.status}: ${(await answer.text()).slice(0, 200)}` };
-      if (answer.status === 530 && tries === 1 && hold > 0) await here(env.PRESENCE, (presence) => presence.unserved()).catch(() => {});
+      if (answer.status === 530 && hold > 0) await here(env.PRESENCE, (presence) => presence.unserved()).catch(() => {});
       why = STARTING;
     } catch (error) {
       if (signal?.aborted) return { why: "Whoever asked went away" };

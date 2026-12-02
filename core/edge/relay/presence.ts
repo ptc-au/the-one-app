@@ -22,6 +22,7 @@ import { servers as listed, reader } from "../presigner/presigner.ts";
 import type { Input, Reported } from "../updater/rules.ts";
 import { holder } from "./holder.ts";
 import type { Presence as Here, Protocol, ServerReadyReason, ServerStatus } from "./common.ts";
+import type { Unserved } from "../fallback/decide.ts";
 
 /**
  * How long a server may say nothing before it's taken as gone: it says what it is every 15 s
@@ -47,6 +48,8 @@ const STOPPING = 60_000;
  * back is known again as it says what it is, so forgetting loses nothing.
  */
 const REAP = 24 * 60 * 60_000;
+/** How long after a call found no server another that does is still the same span of it: a held call tries every 250 ms. */
+const STILL = 1_000;
 
 /**
  * Says `name` happened, with `attributes`, and `error` where it's a problem, in Telemetry as a span of its own, with
@@ -193,14 +196,19 @@ export class Presence extends DurableObject<Env> {
     if (was?.server_daemon_status !== "starting") await this.seen(true);
   }
 
-  /** A call found no server to take it (`origin.ts`), now: what wakes the network's fallback server (`fallback/decide.ts`). */
+  /**
+   * A call found no server to take it (`origin.ts`), now: what wakes the network's fallback server
+   * (`fallback/decide.ts`). Calls that find none one after another, as a held call tries again, are one span of it.
+   */
   async unserved() {
-    await this.ctx.storage.put("unserved", Date.now());
+    const now = Date.now();
+    const was = await this.ctx.storage.get<Unserved>("unserved");
+    await this.ctx.storage.put("unserved", { since: was && now - was.at < STILL ? was.since : now, at: now } satisfies Unserved);
   }
 
-  /** When a call last found no server to take it (`unserved`), in ms since 1970, or `null`. */
-  async lastUnserved(): Promise<number | null> {
-    return (await this.ctx.storage.get<number>("unserved")) ?? null;
+  /** When calls began to find no server, and when one last did (`unserved`), or `null`. */
+  async lastUnserved(): Promise<Unserved | null> {
+    return (await this.ctx.storage.get<Unserved>("unserved")) ?? null;
   }
 
   /** Whether each of `keys` is here, as the relay's `presence` says. */
