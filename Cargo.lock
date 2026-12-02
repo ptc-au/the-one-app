@@ -8098,10 +8098,6 @@ dependencies = [
 [[package]]
 name = "relay"
 version = "0.1.0"
-dependencies = [
- "uds_windows",
- "windows-sys 0.61.2",
-]
 
 [[package]]
 name = "reloadable-core"
