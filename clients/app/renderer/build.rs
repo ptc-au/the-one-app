@@ -65,6 +65,8 @@ fn text_input(ours: &[&str], plugin: &[&str]) {
         // The code scanner (`device.mm`): the camera, read through AVFoundation.
         println!("cargo::rustc-link-lib=framework=AVFoundation");
         println!("cargo::rustc-link-lib=framework=PhotosUI");
+        // How the phone is held (`device.mm`): CoreMotion's attitude.
+        println!("cargo::rustc-link-lib=framework=CoreMotion");
         println!("cargo::rustc-link-lib=icucore");
     } else {
         // std::wstring_convert, which Flutter's fml converts UTF-8 and UTF-16 with, is deprecated in C++17; and

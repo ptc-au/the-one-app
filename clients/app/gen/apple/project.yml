@@ -112,6 +112,7 @@ targets:
       - sdk: AVFoundation.framework
       - sdk: AVFAudio.framework
       - sdk: CoreGraphics.framework
+      - sdk: CoreMotion.framework
       - sdk: ImageIO.framework
       - sdk: Metal.framework
       - sdk: MetalKit.framework
