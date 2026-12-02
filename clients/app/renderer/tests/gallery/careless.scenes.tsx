@@ -139,6 +139,21 @@ const Careless = (props: { bounded: boolean }) => (
   </View>
 )
 
+// A careless page's interval that does more each time than its delay allows (2 Dec): on a loaded machine every timer
+// is one, its run outlasting its delay, so it's always due again. Its window must still draw, scroll and take input, a
+// timer due as it ran waiting for the next turn as a browser's next task does; while one turn ran every timer due, it
+// never ended, the window froze waiting on it and what the timer made piled up, 3.7 GB of the One App's launcher on a
+// Surface at full load. It changes nothing drawn, so its window comes to rest. The work is counted, not timed, so a
+// stepped clock (the headless renderer's) runs it once a frame and a real one (`animation.js --present`) back to back.
+const Ticking = () => {
+  let sum = 0
+  const timer = setInterval(() => {
+    for (let at = 0; at < 20_000; at++) sum = (sum * 31 + at) | 0
+  }, 1)
+  onCleanup(() => clearInterval(timer))
+  return <Careless bounded />
+}
+
 // A finger flings it, drags it past a nested box, pulls it down from its top; a wheel turns it, by notches as a mouse's
 // do and as a trackpad's fingers; its badges fade and its icons turn throughout.
 export default {
@@ -172,5 +187,12 @@ export default {
       "Wheel notches": { gesture: { trace: "traces/careless-wheel-notches.json" }, follow, holds: header },
       "Trackpad swipe and its momentum": { gesture: { trace: "traces/careless-trackpad.json" }, follow, holds: header },
     },
+  },
+  "Careless/On a computer, a timer slower than its delay": {
+    touch: false,
+    layout: "fullscreen",
+    size: [900, 640],
+    render: () => <Ticking />,
+    motions: { "Wheel notches": { gesture: { trace: "traces/careless-wheel-notches.json" }, follow, holds: header } },
   },
 } satisfies Scenes

@@ -1,7 +1,7 @@
 // The headless renderer process: here, or on `--ssh`'s device, and the scenes it lists and draws.
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
-import { checking, dark, env, FACES, glass, headless, out, root, slot, ssh } from "./options.js"
+import { built, checking, dark, env, FACES, glass, headless, out, present, root, slot, ssh } from "./options.js"
 import { verdict } from "./cache.js"
 import { stopped, work } from "./workers.js"
 import { COMPONENTS, library, pageFolder } from "./pages.js"
@@ -110,7 +110,14 @@ async function presented(at, folder, scene, played, taps) {
       // ShowWindow takes how it was started, and the console host's is hidden.
       `schtasks /Create /F /SC ONCE /ST 23:59 /TN ${name} /TR 'conhost.exe --headless cmd.exe /c "${run}\\run.cmd"' /IT | Out-Null`,
       `schtasks /Run /TN ${name} | Out-Null`,
-      "$null = $pipe.WaitForConnectionAsync().Wait(300000)",
+      // A window that never ends (its page's JS never letting its frames go, 2 Dec) is stopped, and says so.
+      "if (-not $pipe.WaitForConnectionAsync().Wait(300000)) {",
+      // It, and its task's console and shell, which hold its folder.
+      `  $held = Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq '${base}\\headless.exe' -or $_.CommandLine -like '*${run}\\run.cmd*' }`,
+      "  $held | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }",
+      "  $held | ForEach-Object { Wait-Process -Id $_.ProcessId -Timeout 10 -ErrorAction SilentlyContinue }",
+      `  Set-Content '${run}\\hung.txt' "its window hadn't ended in five minutes, so it was stopped"`,
+      "}",
       "$pipe.Dispose()",
       `schtasks /Delete /F /TN ${name} | Out-Null`,
     ].join("\r\n"),
@@ -118,7 +125,7 @@ async function presented(at, folder, scene, played, taps) {
   const sent = Bun.spawnSync(["sh", "-c", `tar -C "${staged}" -cf - . | ssh ${ssh} 'mkdir "${run}" && tar -xf - -C "${run}"'`], { stdout: "pipe", stderr: "pipe" })
   rmSync(staged, { recursive: true, force: true })
   if (sent.exitCode !== 0) return { stdout: "", stderr: sent.stderr.toString(), failed: true }
-  const task = `powershell -NoProfile -ExecutionPolicy Bypass -File "${run}\\wait.ps1" & type "${run}\\exit.txt" & type "${run}\\said.txt" & type "${run}\\err.txt" 1>&2 & rmdir /s /q "${run}"`
+  const task = `powershell -NoProfile -ExecutionPolicy Bypass -File "${run}\\wait.ps1" & type "${run}\\exit.txt" & type "${run}\\said.txt" & type "${run}\\err.txt" 1>&2 & type "${run}\\hung.txt" 1>&2 2>nul & rmdir /s /q "${run}"`
   const ran = Bun.spawn(["ssh", ssh, task], { stdout: "pipe", stderr: "pipe" })
   const [stdout, stderr] = await Promise.all([new Response(ran.stdout).text(), new Response(ran.stderr).text(), ran.exited])
   return saidThere(stdout, stderr)
@@ -189,11 +196,13 @@ function prepare(at, folder, scene, requests, seed) {
 }
 
 async function headlessRun(at, folder, { args, lines, env }) {
-  if (ssh) {
+  // With `--present`, the device's is the `window` example, which plays motions and lists no scenes: the gallery's are
+  // listed here, by this machine's.
+  if (ssh && !present) {
     const { stdout, stderr, failed } = await runThere(at, folder, args, lines)
     return { answers: stdout.split("\n").filter(Boolean).map((line) => JSON.parse(line)), said: stderr.trim(), failed }
   }
-  const { exitCode, stdout, stderr } = await work(headless, args, env)
+  const { exitCode, stdout, stderr } = await work(present ? built() : headless, args, env)
   return { answers: stdout.split("\n").filter(Boolean).map((line) => JSON.parse(line)), said: [stderr.trim(), stopped(exitCode)].filter(Boolean).join("\n"), failed: exitCode !== 0 }
 }
 
