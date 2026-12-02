@@ -20,6 +20,7 @@ import { hex, NETWORK } from "../ask.ts";
 import { notify } from "../origin.ts";
 import { servers as listed, reader } from "../presigner/presigner.ts";
 import type { Input, Reported } from "../updater/rules.ts";
+import { holder } from "./holder.ts";
 import type { Presence as Here, Protocol, ServerReadyReason, ServerStatus } from "./common.ts";
 
 /**
@@ -95,22 +96,18 @@ export class Presence extends DurableObject<Env> {
   }
 
   /**
-   * The server that runs the network's relay, as `key` says what it is: the one that ran it, while it's here and still
-   * one of the network's own, or else `key` where it is one, so a relay that's gone is run again by the next of the
-   * network's servers to say what it is, within 15 s. Whoever was connected to the relay before connects again.
+   * The server that runs the network's relay, as `key` says what it is (`holder.ts`), kept: a relay that's gone is run
+   * again by the next of the network's servers to say what it is, within 15 s, and whoever was connected to it before
+   * connects again.
    */
   async relay(key: string): Promise<string | null> {
     const was = (await this.ctx.storage.get<string>("relay")) ?? null;
-    if (was && this.on(was) && was !== key) return was;
-    const own = await listed(reader(this.env), NETWORK);
-    if (was && this.on(was) && own.includes(was)) return was;
-    if (!own.includes(key)) return was && own.includes(was) && this.on(was) ? was : null;
-    if (was !== key) {
-      await this.ctx.storage.put("relay", key);
-      told("relay moved", { "one.server": key, ...(was && { "one.was": was }) });
-      if (was) await this.connected([]);
-    }
-    return key;
+    const now = holder(was, key, (server) => this.on(server), await listed(reader(this.env), NETWORK));
+    if (now === null || now === was) return now;
+    await this.ctx.storage.put("relay", now);
+    told("relay moved", { "one.server": now, ...(was && { "one.was": was }) });
+    if (was) await this.connected([]);
+    return now;
   }
 
   /** The devices connected to the network's relay are `devices`, as the server running it says: each that came or went moved. */
