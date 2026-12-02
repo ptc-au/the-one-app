@@ -55,7 +55,6 @@ defmodule OneCore.Bucket.S3 do
   @impl true
   def write(address, key, data, id) do
     Prefetch.wrote(key)
-
     case put(address, %{write: key, id: id}, data) do
       %{status: 200} -> :ok
       %{status: 412} = refused -> if resent?(refused), do: :maybe, else: :exists
@@ -66,7 +65,6 @@ defmodule OneCore.Bucket.S3 do
   @impl true
   def replace(address, key, data, tag, id) do
     Prefetch.wrote(key)
-
     case put(address, %{replace: key, tag: tag, id: id}, data) do
       %{status: 200} -> :ok
       %{status: status} = refused when status in [404, 412] -> if resent?(refused), do: :maybe, else: :changed
@@ -133,7 +131,6 @@ defmodule OneCore.Bucket.S3 do
   @impl true
   def remove(address, key) do
     Prefetch.wrote(key)
-
     case request(address, %{remove: key}) do
       %{status: status} when status in [200, 204] -> :ok
       refused -> raise refusal(refused)
@@ -282,24 +279,12 @@ defmodule OneCore.Bucket.S3 do
 
   defp signed(address, ask, retry) do
     ask = JSON.encode!(ask)
-
-    request = [
-      method: :post,
-      url: address <> "/presigner/sign",
-      body: ask,
-      retry: retry,
-      receive_timeout: @signs_within
-    ]
+    request = [method: :post, url: address <> "/presigner/sign", body: ask, retry: retry, receive_timeout: @signs_within]
 
     case sent(request, "/presigner/sign") do
-      %{status: 200, body: %{"method" => _method} = signed} ->
-        signed
-
-      %{status: status} = refused when status in 400..499 ->
-        raise refused_by(address, status, Edge.detail(refused) || "it said nothing")
-
-      refused ->
-        raise refusal(refused)
+      %{status: 200, body: %{"method" => _method} = signed} -> signed
+      %{status: status} = refused when status in 400..499 -> raise refused_by(address, status, Edge.detail(refused) || "it said nothing")
+      refused -> raise refusal(refused)
     end
   end
 
@@ -328,9 +313,7 @@ defmodule OneCore.Bucket.S3 do
   # which `OneCore.Bucket` sends again, and the
   # bucket's own word for anything else. An S3 error's body is XML, of which its `Code` says what it was.
   defp refusal(%{status: status, body: body}) when status >= 500 or status == 409,
-    do: %OneCore.Edge.Unreachable{
-      message: "#{answered(status, body)}, so this server couldn't do what was asked. Try again in a moment."
-    }
+    do: %OneCore.Edge.Unreachable{message: "#{answered(status, body)}, so this server couldn't do what was asked. Try again in a moment."}
 
   defp refusal(%{status: status, body: body}), do: %RuntimeError{message: answered(status, body)}
 
