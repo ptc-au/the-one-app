@@ -289,7 +289,7 @@ async fn accept(endpoint: Endpoint, handler: LocalPid, clients: Clients, asks: A
                     // A stream ended unanswered is reset, so whoever asked knows it wasn't answered, and whether it
                     // was taken. One asked over a connection made before it stepped aside is refused, and whoever
                     // asked gives that connection up for another server's (`client::Reached::ask`).
-                    let Ok(_answering) = asks.try_read_owned() else { return drop(send.reset(client::REFUSED)) };
+                    let Ok(answering) = asks.try_read_owned() else { return drop(send.reset(client::REFUSED)) };
                     if aside.load(Ordering::Relaxed) {
                         return drop(send.reset(client::REFUSED));
                     }
@@ -308,10 +308,16 @@ async fn accept(endpoint: Endpoint, handler: LocalPid, clients: Clients, asks: A
                     // told the Elixir as the network's edge tells it of a client over the web.
                     let stopped = send.stopped();
                     tokio::pin!(stopped);
+                    // A server that stops waits for what it took only until whoever asked stops waiting for it
+                    // (`close`): past its deadline, it's answered if it can be, and waited for no more.
+                    let mut answering = Some(answering);
+                    let given_up = until(&message, started);
+                    tokio::pin!(given_up);
                     let (mut telling, mut there) = (token.is_some(), true);
                     let response = loop {
                         tokio::select! {
                             response = &mut response => break response,
+                            _ = &mut given_up, if answering.is_some() => answering = None,
                             _ = every.tick(), if telling => {
                                 let ran = started.elapsed().as_secs();
                                 let doing = stage.lock().expect("no answer panics").clone();
@@ -339,6 +345,16 @@ async fn accept(endpoint: Endpoint, handler: LocalPid, clients: Clients, asks: A
                 clients.remove(&from);
             }
         });
+    }
+}
+
+/// Returns once whoever asked `message`, which came at `came`, stops waiting for its answer: after its `_meta.timeout`,
+/// in milliseconds, as gRPC's `grpc-timeout` (`OneCore.Call.Deadline`), and never for one that says none.
+async fn until(message: &[u8], came: Instant) {
+    let timeout = serde_json::from_slice::<serde_json::Value>(message).ok().and_then(|request| request["params"]["_meta"]["timeout"].as_u64());
+    match timeout {
+        Some(timeout) => tokio::time::sleep_until(came + Duration::from_millis(timeout)).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -472,8 +488,8 @@ fn ask_client(reached: ResourceArc<Reached>, device: String, message: Binary, to
 const CLOSING: Duration = Duration::from_millis(300);
 
 /// Stops taking what's asked: whoever asks or connects from now on is refused, so they ask another server. Once
-/// every message taken is answered, or `within` milliseconds have passed, the endpoint closes, which whoever is
-/// connected hears at once. Gives how long each took, in milliseconds: answering what was taken, and closing.
+/// every message taken is answered or its caller has stopped waiting for it (`until`), or `within` milliseconds have
+/// passed, the endpoint closes, which whoever is connected hears at once. Gives how long each took, in milliseconds: answering what was taken, and closing.
 #[rustler::nif(schedule = "DirtyIo")]
 fn close(reached: ResourceArc<Reached>, within: u64) -> (u64, u64) {
     RUNTIME.block_on(async {
