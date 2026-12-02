@@ -134,6 +134,12 @@ const UNAUTHENTICATED = 16
 /** @type {Record<string, number>} */
 const seen = {}
 
+/// How long this page waits for a server's answer, in milliseconds, where a request says none: what an interactive
+/// client waits, as the app's client has it (`WAITS` in `core/client`).
+const WAITS = 30_000
+/// What it says of one that wasn't answered by then, `google.rpc.Status`'s DEADLINE_EXCEEDED.
+const DEADLINE = "The server didn't answer in time."
+
 /// Asks the network's servers `method`, as this browser's person. → its result. A browser that's no longer
 /// signed in goes to sign in again.
 /** @param {string} method @param {Record<string, any>} params @returns {Promise<any>} */
@@ -156,9 +162,16 @@ async function mcp(method, params = {}) {
     const headers = { "content-type": "application/json", traceparent: `00-${span.traceId}-${span.spanId}-01` }
     // It says which client it is, as MCP's 2026-07-28 has each request say, as the app's does (`say` in `core/client`).
     // And what this page has seen of each app's data, which a server answers no older than (`OneCore.Call.session/2`).
-    const said = { ...params, _meta: { "io.modelcontextprotocol/clientInfo": CLIENT, session: seen, ...params._meta } }
-    response = await fetch("/mcp", { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: said }) })
-  } catch {
+    // And how long it waits (`_meta.timeout`, in milliseconds, as gRPC's `grpc-timeout`), which a server that stops waits
+    // for it for no longer than, and which it gives up after: a request that says no more is waited for `WAITS`.
+    const said = { ...params, _meta: { "io.modelcontextprotocol/clientInfo": CLIENT, session: seen, timeout: WAITS, ...params._meta } }
+    response = await fetch("/mcp", { method: "POST", headers, signal: AbortSignal.timeout(said._meta.timeout), body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: said }) })
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "TimeoutError") {
+      ended(DEADLINE)
+      const status = { code: 4, message: DEADLINE, details: [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "CLIENT_TIMEOUT", domain: "client", metadata: {} }] }
+      throw Object.assign(new Error(DEADLINE), { code: -32000, data: status })
+    }
     answered(false)
     ended(OFFLINE)
     // Asked again by what asked it, as a page's `call` does: `UNAVAILABLE`, as `google.rpc.Status` says it (core/ui/src/status.ts).
