@@ -14,7 +14,7 @@
 // one message, so it's one export request.
 //
 // What's watched from outside is whether the network's servers answer: each call the edge passes on either reaches one
-// or says none of them answered (`core/edge/relay/relay.ts`). While none does, nothing on a server records or alerts,
+// or says none of them answered (`core/edge/origin.ts`). While none does, nothing on a server records or alerts,
 // so the Durable Object holds the outage, from the first request no server answered to the first a server answered or
 // a ready server said it's here, and keeps it then as a span of its own, `network unreachable`, that the first server
 // back sends on.
@@ -101,7 +101,7 @@ function span(item: TraceItem): Reach | undefined {
   const status = event && "response" in event ? event.response?.status : undefined;
   const record: LogLine = {};
   // A line with a `name` and ids of its own under another span is a span within what the Worker did, as each step of
-  // a call the edge passes on is (`core/edge/relay/relay.ts`).
+  // a call the edge passes on is (`core/edge/origin.ts`).
   const within: LogLine[] = [];
   // `wrangler dev` says which Worker it was before what was logged.
   for (const text of item.logs.flatMap(({ message }) => message).filter((text) => typeof text === "string" && text.startsWith('{"telemetry"'))) {

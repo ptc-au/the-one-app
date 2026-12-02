@@ -11,7 +11,7 @@ declare global {
     interface Env {
       ASSETS: Fetcher;
       NETWORK: { servers(of?: string): Promise<string[]> };
-      RELAY: { forward(servers: string[], message: string): Promise<{ server: string; answer: string } | null> };
+      RELAY: { forward(message: string): Promise<{ answer: string } | null> };
     }
   }
 }
@@ -31,7 +31,7 @@ const markdown = new MarkdownIt();
 async function sections(): Promise<Section[] | string> {
   const call = { name: "privacy_sections", arguments: {}, _meta: { link: "network/privacy" } };
   const message = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: call });
-  const reached = await env.RELAY.forward(await env.NETWORK.servers(), message);
+  const reached = await env.RELAY.forward(message);
   if (!reached) return "None of this network's servers answered.";
   type Result = { isError?: boolean; content?: { text?: string }[]; structuredContent?: { sections: Section[] } };
   const { result, error }: { result?: Result; error?: { message?: string } } = JSON.parse(reached.answer);

@@ -47,7 +47,7 @@ declare global {
       SERVERS: { add(key: string): Promise<void> };
       RELAY: {
         notify(message: string): Promise<void>;
-        forward(servers: string[], message: string): Promise<{ server: string; answer: string } | null>;
+        forward(message: string): Promise<{ answer: string } | null>;
         presence(keys: string[]): Promise<Record<string, { connected: boolean; last_seen?: number } | null>>;
       };
       /** The apps that use this network's passkeys and open its links (`vars` in `wrangler.jsonc`). */
