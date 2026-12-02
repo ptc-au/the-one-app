@@ -12,6 +12,8 @@ defmodule GreptimeDB.Server do
   """
   use GenServer
   @behaviour OneCore.Service
+  alias OpenTelemetryAPIExperimental.Histogram
+  require Histogram
 
   @version "v1.3.2"
   # GreptimeDB's release archives, by `uname`'s system and machine.
@@ -23,8 +25,8 @@ defmodule GreptimeDB.Server do
   }
   # How long the data is kept.
   @ttl "14d"
-  # The edge's minutes kept in the app's artifact are sent here this often, in milliseconds.
-  @edge_every 60_000
+  # How often the edge's minutes kept in the app's artifact are sent here, and GreptimeDB's size measured, in ms.
+  @every 60_000
   # Its config: caches and buffers capped to fit a 2-core, 4 GB server beside everything else, and every protocol off but
   # HTTP (OTLP and SQL), on 127.0.0.1.
   @config """
@@ -148,8 +150,11 @@ defmodule GreptimeDB.Server do
         args: ["-c", script, executable, Path.join(folder, "config.toml")]
       ])
 
+    for name <- [:"greptimedb.memory", :"greptimedb.disk"],
+        do: Histogram.create(name, %{unit: :By, advisory_params: %{explicit_bucket_boundaries: []}})
+
     send(self(), :ready?)
-    Process.send_after(self(), :edge, @edge_every)
+    Process.send_after(self(), :minute, @every)
     {:noreply, %{state | program: port, http: http}}
   end
 
@@ -168,12 +173,17 @@ defmodule GreptimeDB.Server do
     end
   end
 
-  def handle_info(:edge, state) do
-    Process.send_after(self(), :edge, @edge_every)
+  # Each minute: the edge's minutes sent on, and how much memory and disk GreptimeDB takes, as metrics of its own
+  # (`greptimedb.memory`, `greptimedb.disk`, in bytes), which are kept here with the rest.
+  def handle_info(:minute, state) do
+    Process.send_after(self(), :minute, @every)
     service = self()
 
-    if state.ready,
-      do: Task.start(fn -> for who <- Enum.take(OneCore.Service.acts_for(), 1), do: OneCore.Service.app(service, who, :edge) end)
+    if state.ready do
+      # Who it runs for is asked here, of this process: in the task it's of the task's.
+      for who <- Enum.take(OneCore.Service.acts_for(), 1), do: Task.start(fn -> OneCore.Service.app(service, who, :edge) end)
+      Task.start(fn -> measure(state.program, OneCore.Service.folder(service)) end)
+    end
 
     {:noreply, state}
   end
@@ -209,6 +219,17 @@ defmodule GreptimeDB.Server do
 
   @doc "Runs SQL, and gives each statement's columns and rows, and how long it took, as GreptimeDB's HTTP API says."
   def query(service, sql), do: sql(ready!(service), sql)
+
+  # GreptimeDB's resident memory, by `ps` of the program `sh` started, and its folder's size on disk, by `du`.
+  defp measure(port, folder) do
+    {:os_pid, shell} = Port.info(port, :os_pid)
+    {child, 0} = System.cmd("pgrep", ["-P", "#{shell}", "greptime"])
+    {rss, 0} = System.cmd("ps", ["-o", "rss=", "-p", String.trim(child)])
+    {du, 0} = System.cmd("du", ["-sk", Path.join(folder, "data")])
+
+    for {name, kib} <- [{:"greptimedb.memory", rss}, {:"greptimedb.disk", hd(String.split(du))}],
+        do: Histogram.record(name, String.to_integer(String.trim(kib)) * 1024, %{})
+  end
 
   defp ready!(service),
     do: GenServer.call(service, :ports) || raise(OneCore.Call.Refused, "GreptimeDB is still starting")

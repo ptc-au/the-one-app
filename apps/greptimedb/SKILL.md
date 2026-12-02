@@ -41,7 +41,8 @@ what's there.
   and `greptime_value`, each a minute's change. `one_tool_duration_milliseconds` (how long each tool took),
   `one_database_lease_moves_total`, `gen_ai_client_token_usage` (`gen_ai_token_type` `input` or `output`, by
   `gen_ai_request_model`) and `gen_ai_client_cost` (US dollars, where the endpoint says, as OpenRouter does).
-  `SHOW TABLES` lists them.
+  `greptimedb_memory_bytes` and `greptimedb_disk_bytes` are GreptimeDB's own resident memory and data on disk, measured
+  each minute. `SHOW TABLES` lists them.
 
 ## Questions
 
