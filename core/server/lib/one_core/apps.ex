@@ -435,11 +435,18 @@ defmodule OneCore.Apps do
     end
 
     for {artifact, number, {:ok, version}} <- loaded ++ newer, artifact in changed do
-      case Version.runs(version) do
-        :here -> Logger.info("#{artifact}: version #{number} runs here")
-        :sandbox -> Logger.info("#{artifact}: version #{number} runs here, in a sandbox")
-        :elsewhere -> Logger.info("#{artifact}: version #{number} is listed here, and runs on #{owner}'s own servers")
-      end
+      # Each says an app's version that runs here: a record, so when and where an app started is kept (`OneCore.Otlp`).
+      {runs, text} =
+        case Version.runs(version) do
+          :here -> {"here", "runs here"}
+          :sandbox -> {"sandbox", "runs here, in a sandbox"}
+          :elsewhere -> {"elsewhere", "is listed here, and runs on #{owner}'s own servers"}
+        end
+
+      Logger.info("#{artifact}: version #{number} #{text}",
+        record?: true,
+        attributes: %{"event.name" => "one.app.started", "one.app" => Path.basename(artifact), "one.version" => number, "one.runs" => runs}
+      )
     end
 
     if any do

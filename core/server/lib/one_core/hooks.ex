@@ -52,8 +52,10 @@ defmodule OneCore.Hooks do
   require Logger
   alias OneCore.{Cache, Apps}
   alias OneCore.Apps.Calls
+  alias OpenTelemetry.Span
   alias OpenTelemetryAPIExperimental.Counter
   require Counter
+  require OpenTelemetry.Tracer, as: Tracer
 
   # How long an app has to answer a hook, in milliseconds. A check is answered in well under a millisecond, and
   # the slowest answer is one whose app's server has just gone: finding that out and taking over from it
@@ -70,8 +72,14 @@ defmodule OneCore.Hooks do
   which may pass it on (`OneCore.Call`).
   """
   def within(%OneCore.Call{app: app} = call, hook, fun) do
+    {parent, span} = {Tracer.current_span_ctx(), Tracer.start_span("hook #{hook}", %{attributes: %{"one.app" => to_string(app), "one.hook" => to_string(hook)}})}
+    Tracer.set_current_span(span)
+    trace = OpenTelemetry.Ctx.get_current()
+
     task =
       Task.async(fn ->
+        OpenTelemetry.Ctx.attach(trace)
+
         try do
           {:returned, fun.(%{call | pid: self()})}
         catch
@@ -79,18 +87,34 @@ defmodule OneCore.Hooks do
         end
       end)
 
-    case Task.yield(task, @timeout) || Task.shutdown(task, :brutal_kill) do
-      {:ok, {:returned, result}} -> result
-      {:ok, {kind, reason, stacktrace}} -> :erlang.raise(kind, reason, stacktrace)
-      _ ->
-        # Said as a number too, by its app, whose not answering is the symptom (Telemetry's `unanswered` alert).
-        Counter.add(:"one.hook.timeouts", 1, %{"one.app" => to_string(app), "one.hook" => to_string(hook)})
-        raise OneCore.Status.Error,
-          code: :unavailable,
-          reason: "HOOK_TIMEOUT",
-          message: "#{app} didn't answer #{hook} within #{div(@timeout, 1000)} seconds"
+    try do
+      case Task.yield(task, @timeout) || Task.shutdown(task, :brutal_kill) do
+        {:ok, {:returned, result}} ->
+          result
+
+        {:ok, {kind, reason, stacktrace}} ->
+          Span.set_status(span, OpenTelemetry.status(:error, failed(kind, reason)))
+          :erlang.raise(kind, reason, stacktrace)
+
+        _ ->
+          # Said as a number too, by its app, whose not answering is the symptom (an `unanswered` alert).
+          Counter.add(:"one.hook.timeouts", 1, %{"one.app" => to_string(app), "one.hook" => to_string(hook)})
+          Span.set_status(span, OpenTelemetry.status(:error, "timeout"))
+
+          raise OneCore.Status.Error,
+            code: :unavailable,
+            reason: "HOOK_TIMEOUT",
+            message: "#{app} didn't answer #{hook} within #{div(@timeout, 1000)} seconds"
+      end
+    after
+      Span.end_span(span)
+      Tracer.set_current_span(parent)
     end
   end
+
+  # How a hook failed, as its span says it: never what it was given or what it said, which an exception's message may hold.
+  defp failed(:error, %{__struct__: module}), do: inspect(module)
+  defp failed(kind, _reason), do: to_string(kind)
 
   # How long a server keeps that something may be reached, or whose a device is, in milliseconds, where nothing told it
   # to invalidate it: how long a grant that's taken away may still be answered from a server that wasn't told.

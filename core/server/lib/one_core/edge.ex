@@ -6,6 +6,7 @@ defmodule OneCore.Edge do
   alias OneCore.{Iroh, Server}
   alias OneCore.Edge.Unreachable
   require Logger
+  require OpenTelemetry.Tracer, as: Tracer
 
   # The list this server is on: its owner's, whom it was started for.
   defp list, do: Application.get_env(:one_core, :owner, "network") <> "/"
@@ -36,7 +37,7 @@ defmodule OneCore.Edge do
     |> Keyword.update(:finch, @pool, &Keyword.merge(@pool, &1))
     |> Keyword.put(:retry_log_level, :info)
     |> Keyword.put(:adapter, if(resend, do: __MODULE__, else: Req.Finch))
-    |> Req.request!()
+    |> traced()
   rescue
     error in Req.TransportError ->
       host = URI.parse(to_string(request[:url])).host
@@ -53,6 +54,20 @@ defmodule OneCore.Edge do
       reraise Unreachable,
               "#{host} #{how}, so this server couldn't do what was asked. Check this server is online, then try again.",
               __STACKTRACE__
+  end
+
+  # Sends it as a client span, OpenTelemetry's for an HTTP request: its method, who it went to and what they answered
+  # (`server.address`, `http.response.status_code`), never its path, headers or body. An answer of 500 or more is an error.
+  defp traced(request) do
+    method = request |> Keyword.get(:method, :get) |> to_string() |> String.upcase()
+    attributes = %{"http.request.method" => method, "server.address" => URI.parse(to_string(request[:url])).host}
+
+    Tracer.with_span method, %{kind: :client, attributes: attributes} do
+      response = Req.request!(request)
+      Tracer.set_attribute("http.response.status_code", response.status)
+      if response.status >= 500, do: Tracer.set_status(:error, "HTTP #{response.status}")
+      response
+    end
   end
 
   @doc """
