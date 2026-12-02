@@ -182,7 +182,8 @@ defmodule AgentSkills.Writer do
   # written there by `script/2` as `write/3` writes them here.
   defp send_to_macs(who, network, state) do
     tar = tar(network, state.skills)
-    hash = :crypto.hash(:sha256, tar)
+    # Of what's in it, not the .tar.gz, which stamps each file with the time it's made.
+    hash = :crypto.hash(:sha256, :erlang.term_to_binary({network, state.skills}, [:deterministic]))
     now = System.monotonic_time(:millisecond)
 
     for key <- OneCore.Server.devices(),
