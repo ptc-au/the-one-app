@@ -13,7 +13,8 @@ defmodule OneCore.Servers do
   So a server acts for someone once both said so: they put it on their list, which is what gives it their blobs,
   and its owner chose them as a member, which is what has it run their apps on its machine.
 
-  An app's code runs with all of its machine's access, so which servers allow it is `OneCore.Apps.allows?/3`'s.
+  Only the network's own servers hold data and run apps (`network?/1`, `OneCore.Apps.runs?/1`): a server that acts for
+  a person is their computer's, and runs the services installed on it.
 
   What's read of this is cached (`OneCore.Cache`), so a call asks the bucket nothing, and read again once this server
   looks at someone (`reload/1`) or invalidates it all (`invalidate/0`).
@@ -37,29 +38,28 @@ defmodule OneCore.Servers do
   def own(whose), do: for(key <- listed(whose), whose in members(key), do: key)
 
   @doc """
+  Whether the server whose key is `key` is one of the network's own: on the network's list, and chosen to act for it,
+  as `one` installs a headless server for the network. Only those hold data and run apps' calls (`OneCore.Apps.runs?/1`).
+  """
+  def network?(key), do: key in own(@network)
+
+  @doc """
   Whether the server whose key is `key` acts for `who`, a user, a group or the network: for them, or for the network,
   which holds everyone, both ways: it's on their list, and it chose them (`acts_for/1`).
   """
   def acts_for?(key, who), do: Enum.any?(acts_for(key), &(&1 in [who, @network]))
 
   @doc """
-  Who a request that a server passed on runs by and for, as `OneCore.Mcp.Principal.asking/4` takes it: `said`, `{actor, subject}`, as the
-  server said them, where it acts for whoever asked's owner, or for the network (`acts_for`, who it acts for). Asked by
-  any other of the network's servers, a `question` is answered as asked by nobody, about its subject: its answer goes
-  only to that server, and a hook that validates answers the same whoever asked (`OneCore.Hooks` keeps it so). So a
-  group's server running a member's call for the group asks the network's apps about it, and nothing it passes on runs
-  as the member, whose own data it never reaches. `{:ok, {actor, subject}}`, or `{:error, why}`.
+  Who a request that a server passed on runs by and for, as `OneCore.Mcp.Principal.asking/4` takes it: `said`,
+  `{actor, subject}`, as the server said them, where it acts for whoever asked's owner, as a person's computer does for
+  them, or for the network, as the network's servers do for everyone (`acts_for`, who it acts for). `{:ok, {actor,
+  subject}}`, or `{:error, why}`.
   """
-  def believed(_acts_for, {_actor, subject}, _question) when not is_binary(subject), do: {:error, "A server says who it asks for too"}
+  def believed(_acts_for, {_actor, subject}) when not is_binary(subject), do: {:error, "A server says who it asks for too"}
 
-  def believed(acts_for, {actor, subject} = said, question) do
+  def believed(acts_for, {actor, subject} = said) do
     whose = OneCore.User.owner(actor || subject) || "network"
-
-    cond do
-      Enum.any?(acts_for, &(&1 in [whose, "network"])) -> {:ok, said}
-      question and acts_for != [] -> {:ok, {nil, subject}}
-      true -> {:error, "Only a server acting for #{whose} says it asks for them"}
-    end
+    if Enum.any?(acts_for, &(&1 in [whose, "network"])), do: {:ok, said}, else: {:error, "Only a server acting for #{whose} says it asks for them"}
   end
 
   @doc """

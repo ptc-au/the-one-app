@@ -10,9 +10,7 @@ defmodule OneCore.App do
   installed from a git repo also takes the repo's newer commits by itself, and an untrusted one offers them as its
   update (`apps`).
 
-  Its server code runs with all of its machine's access, on the narrowest server that's up and acts for whoever it's
-  installed for: their own, set up in Devices, else one of their group's, else the network's, as a call for them runs
-  (`OneCore.Apps.allows?/3`). A network is trusted, and its people aren't assumed to mean it harm: keeping apps apart
+  Its server code runs with all of its machine's access, on the network's own servers (`OneCore.Apps.runs?/1`). A network is trusted, and its people aren't assumed to mean it harm: keeping apps apart
   is the sandbox's, for an app nobody vouches for. Anyone deploys or installs one for themselves; for a group, a
   person or the network, their owners or an `installer` of them do (`permissions`), and anyone else asks them
   by the network's launcher, whose skill says how. While none of the servers it runs on is on, a call to it says so. Calls already running finish on the version they started on, and the next call

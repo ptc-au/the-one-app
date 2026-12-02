@@ -158,14 +158,14 @@ defmodule OneCore.Tools.Apps do
   defp requires(version), do: version.requires
 
   # Has a server that runs an app installed for `owner`, `trusted` or not, run this call, if this one doesn't, since
-  # what it deploys or installs runs there (`OneCore.Apps.runs?/3`).
+  # what it deploys or installs runs there (`OneCore.Apps.runs?/1`).
   defp runs(owner, trusted, forward) do
     cond do
       # A server behind the network builds nothing, as it would against what's older (`OneCore.Servers.behind?/0`).
-      Apps.runs?(owner, trusted) and OneCore.Servers.behind?() ->
+      Apps.runs?(trusted) and OneCore.Servers.behind?() ->
         forward.({:running, owner, trusted})
 
-      Apps.runs?(owner, trusted) ->
+      Apps.runs?(trusted) ->
         true
 
       true ->

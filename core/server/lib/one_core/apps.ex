@@ -10,10 +10,10 @@ defmodule OneCore.Apps do
   this: restarted, this adopts what's loaded rather than loading it again.
 
   A server looks in the bucket at what's installed for the network and for whoever it acts for when it starts, and at
-  what's installed for anyone else when it's first asked for them. Only a server that allows an app's code
-  (`allows?/3`) loads it (`loads?/1`), and runs a call of it where it acts for whose data the call keeps
-  (`runs?/3`): another knows it only by what it says of itself
-  (`OneCore.Apps.Version.Description`), which lists it, and passes every call to it on to one that runs it. It looks
+  what's installed for anyone else when it's first asked for them. Only one of the network's own servers runs an
+  app's calls (`runs?/1`); a person's computer loads the code of the apps whose services it runs (`loads?/1`), and
+  knows any other only by what it says of itself (`OneCore.Apps.Version.Description`), which lists it, and passes
+  every call to it on to a network server. It looks
   again when it's told to, when it's asked for an app it doesn't run, when it comes back (`reconnected/0`), and
   behind a request for someone it last looked at more than five minutes ago: the request runs on what the server has,
   and the look is for what it wasn't told. So nothing is read for someone nobody uses.
@@ -299,25 +299,19 @@ defmodule OneCore.Apps do
   end
 
   @doc """
-  Whether this server runs a call of an app installed for `at`, which is `trusted` or not, that keeps `whose` data,
-  `at`'s own by default: it allows the app's code (`allows?/3`) and acts for whose data it is
-  (`OneCore.Servers.here?/1`). Of the servers that do, one that's ready takes a call (`first?/3`).
+  Whether this server runs the calls, jobs and installs of an app that's `trusted` or not: it's one of the network's
+  own servers (`OneCore.Servers.network?/1`), which alone hold data and run apps, and an untrusted one runs only behind
+  the wall (`walled?/1`). A person's computer runs only the services installed on it (`OneCore.Service`), and passes
+  everything else on to a network server, as a server for a person or a group ran their apps before, and calls hopped
+  between them (PTC, 2 Dec).
   """
-  def runs?(at, trusted, whose \\ nil),
-    do: if(trusted, do: loads?(at), else: walled?(Server.key())) and Servers.here?(whose || at)
-
-  @doc "The keys of the servers acting for `whose`, narrowest first (`OneCore.Placement.covering/2`)."
-  def covering(whose), do: OneCore.Placement.covering(whose, &Servers.own/1)
+  def runs?(trusted), do: Servers.network?(Server.key()) and (trusted or walled?(Server.key()))
 
   @doc """
-  Whether the server whose key is `key` allows the code of an app installed for `at`, which is `trusted` or not: an
-  untrusted one runs on any whose machine has the sandbox's wall (`walled?/1`), and a trusted one with its machine's
-  access where it's the network's, or wherever a call for whoever it's installed for runs
-  (`OneCore.Servers.acts_for?/2`): their own server or the network's, one that's ready taking it (`first?/3`). A network is
-  trusted, and its people aren't assumed to mean it harm (PRIOR-ART's Trust): keeping their apps apart is the
-  sandbox's, for an app nobody vouches for.
+  The keys of the servers acting for `whose`, their own first, then the network's: where the services installed for
+  them run (`OneCore.Services`).
   """
-  def allows?(key, at, trusted), do: if(trusted, do: at == @network or Servers.acts_for?(key, at), else: walled?(key))
+  def covering(whose), do: Enum.uniq(Servers.own(whose) ++ Servers.own(@network))
 
   @doc """
   Whether the machine of the server whose key is `key` has the wall an untrusted app runs behind (`OneCore.Sandbox`):
@@ -327,41 +321,36 @@ defmodule OneCore.Apps do
   def walled?(key), do: Enum.any?(Servers.installed(key), &match?({@sandbox, _service}, &1))
 
   @doc """
-  Why the untrusted app `name`, keeping `whose` data, runs on none of the servers acting for them: none has the wall
-  (`walled?/1`), and each says what its machine lacks.
+  Why the untrusted app `name` runs on none of the network's servers: none has the wall (`walled?/1`), and each says
+  what its machine lacks.
   """
-  def unwalled(name, whose) do
-    lacks = for key <- covering(whose), {@sandbox, _service, why} <- Servers.lacking(key), do: "#{Servers.name(key) || key}: #{why}"
-    "#{name} is untrusted, and none of the servers that would run it for #{whose} has the sandbox it runs behind" <>
+  def unwalled(name) do
+    lacks = for key <- Servers.own(@network), {@sandbox, _service, why} <- Servers.lacking(key), do: "#{Servers.name(key) || key}: #{why}"
+    "#{name} is untrusted, and none of the network's servers has the sandbox it runs behind" <>
       if(lacks == [], do: ".", else: ": " <> Enum.join(lacks, "; ") <> ".")
   end
 
-  @doc "Whether this server loads the code of the apps installed for `owner`: it allows a trusted one's (`allows?/3`)."
+  @doc "Whether this server loads the code of the apps installed for `owner`: the network's, and those of whoever it acts for."
   def loads?(owner), do: owner == @network or Servers.here?(owner)
 
-  @doc """
-  The keys of the servers that run a call of an app installed for `at`, `trusted` or not, that keeps `whose` data,
-  `at`'s own by default: those acting for whose it is, narrowest first (`covering/1`), that allow
-  the app's code.
-  """
-  def servers(at, trusted \\ true, whose \\ nil),
-    do: Enum.filter(covering(whose || at), &allows?(&1, at, trusted))
+  @doc "The keys of the network's servers that run an app that's `trusted` or not (`runs?/1`)."
+  def servers(trusted \\ true), do: Enum.filter(Servers.own(@network), &(trusted or walled?(&1)))
 
   @doc """
   Who an app installed for `at`, which keeps each person's data apart (`own` is `:subject`) or not, runs for here, as
   its services do: whoever it was installed for, and where it keeps each person's apart, whoever this server is for,
-  its machine's people. Where it runs for each is `runs?/3`'s.
+  its machine's people.
   """
   def runs_for(at, own), do: [at | if(own == :subject, do: Servers.here(), else: [])]
 
   @doc """
-  The servers that take such a call (`servers/3`): this one, where it's one of them and ready, and otherwise each of
+  The servers that take such a call (`servers/1`): this one, where it's one of them and ready, and otherwise each of
   them that's ready (`OneCore.Placement.place/3`). One that's offline, overloaded, draining or starting takes nothing
   new. What a server knows of who's ready may be stale, and two servers may disagree, but a call passed on runs where
   it lands (`OneCore.Apps.Calls`), so it runs once.
   """
-  def takers(at, trusted, whose) do
-    servers = servers(at, trusted, whose)
+  def takers(trusted) do
+    servers = servers(trusted)
     OneCore.Placement.place(servers, OneCore.Placement.kept(ready(servers), stopped(servers), Server.key()), Server.key())
   end
 
@@ -384,8 +373,8 @@ defmodule OneCore.Apps do
     Enum.filter(keys, &(Servers.presence(&1)["server_ready_reason"] == "stopped" and (&1 != me or Server.up?())))
   end
 
-  @doc "Whether this server takes such a call (`takers/3`)."
-  def first?(at, trusted, whose), do: Server.key() in takers(at, trusted, whose)
+  @doc "Whether this server takes such a call (`takers/1`)."
+  def first?(trusted), do: Server.key() in takers(trusted)
 
   # Whose apps a server runs whether or not it's asked for them: the network's, those of whoever it acts for, and
   # the apps whose services it runs, which are installed for whoever's they are. Its owner installed those on its

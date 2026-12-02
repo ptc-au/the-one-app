@@ -3,8 +3,8 @@ defmodule OneCore.Apps.Calls do
   Calling an app: one of its tools, a function of it for a service of its own, its `hook/3` at a hook, its `webhook/2`
   for what another service sends it, or having its scheduled jobs called. A call runs on the version of the app that was
   latest when it began, and those of the apps it requires whose code runs inside it, which stay loaded until it ends
-  (`OneCore.Apps.run/3`). It runs on the narrowest server that's up of those that allow the app's code and act for whose
-  data it keeps (`OneCore.Apps.runs?/3`): this one, or one it's passed on to.
+  (`OneCore.Apps.run/3`). It runs on one of the network's own servers (`OneCore.Apps.runs?/1`): this one, or one it's
+  passed on to.
   """
   require Logger
   alias ExJsonSchema.Validator.Error
@@ -557,36 +557,35 @@ defmodule OneCore.Apps.Calls do
   end
 
   # What a function of an app is called with: who asked, who it runs for, and what was asked, to pass on. It runs on
-  # one that's ready of those that allow the app's code and act for whose data it keeps (`Apps.runs?/3`,
-  # `Apps.takers/3`): this one where it's ready, or one that it's passed on to, which runs it if it may, and passes it
+  # a network server that's ready (`Apps.runs?/1`, `Apps.takers/1`): this one where it's ready, or one that it's passed on to, which runs it if it may, and passes it
   # on no further. Ready is what the relay last said, which may be from before one froze or began to restart: where
   # none of those answers, this one runs it, as it may. One whose app waits here for this server's update, only described
   # (`OneCore.Apps.Store.loaded/2`), runs where it's loaded: passed on to this one, it says it would pass it on, so
   # whoever passed it asks the next.
-  defp called(at, name, versions, ask, {_actor, subject} = principal, forwarded, pin \\ nil) do
+  defp called(at, name, versions, ask, principal, forwarded, pin \\ nil) do
     call = new_call(at, name, versions, ask, principal, forwarded)
-    {trusted, whose} = {versions[name].trusted, whose(at, versions[name], subject)}
+    trusted = versions[name].trusted
 
     cond do
       pin != nil ->
-        pinned(call, ask, principal, Apps.servers(at, trusted, whose), pin)
+        pinned(call, ask, principal, Apps.servers(trusted), pin)
 
-      not Apps.runs?(at, trusted, whose) or Version.runs(versions[name]) == :elsewhere ->
-        servers = Apps.servers(at, trusted, whose)
-        if servers == [] and not trusted, do: raise(Apps.unwalled(name, whose))
+      not Apps.runs?(trusted) or Version.runs(versions[name]) == :elsewhere ->
+        servers = Apps.servers(trusted)
+        if servers == [] and not trusted, do: raise(Apps.unwalled(name))
         Call.run_elsewhere(call, servers)
 
-      forwarded != false or Apps.first?(at, trusted, whose) ->
+      forwarded != false or Apps.first?(trusted) ->
         call
 
       true ->
-        Call.forward(call, Apps.takers(at, trusted, whose))
+        Call.forward(call, Apps.takers(trusted))
         call
     end
   end
 
   # A call run by the server the person named, `pin`, by its machine's name (whatever its case) or its key, where it's
-  # one of those that run the app for whose data it keeps (`Apps.servers/3`): this one, or the one it's passed on to,
+  # one of those that run the app (`Apps.servers/1`): this one, or the one it's passed on to,
   # as a call is that this server doesn't run, which then runs it at once, so what it needs of other servers is as
   # asked of them from there. Not narrowest-first: that's what a person who names one doesn't want. A server that
   # doesn't run it for them is none that can be named, so naming one reaches nothing a call wouldn't.

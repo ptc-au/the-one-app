@@ -106,7 +106,7 @@ function same(one: unknown, other: unknown) {
 
 export default {
   async fetch(request, env) {
-    const { pathname, searchParams } = new URL(request.url);
+    const { pathname } = new URL(request.url);
     // A write's body is the blob, which isn't text: what's signed is its ask, which comes in a header, `one-ask`.
     const writing = pathname === "/presigner/write" && request.method === "PUT";
     const body = writing ? (request.headers.get("one-ask") ?? "") : await request.text();
@@ -119,9 +119,9 @@ export default {
     if (pathname === "/presigner/servers" && request.method === "GET") {
       const lists = reader(env);
       if (!(await admits(lists, by, token))) return problem(403, "This network doesn't know you");
-      // Whoever's servers are asked for, the ones acting for the network act for them too.
-      const acting = await Promise.all([servers(lists, searchParams.get("of")), servers(lists, NETWORK)]);
-      return Response.json({ servers: [...new Set(acting.flat())] });
+      // Only the network's own servers run apps, so whoever's are asked for, a client reaches those, in one hop
+      // (`OneCore.Apps.runs?/1`). A person's own servers run only the services installed on their machines.
+      return Response.json({ servers: await servers(lists, NETWORK) });
     }
     return problem(404, "The presigner signs at /presigner/sign, reads at /presigner/read, writes at /presigner/write and lists servers at /presigner/servers");
   },

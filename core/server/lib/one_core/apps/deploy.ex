@@ -502,7 +502,7 @@ defmodule OneCore.Apps.Deploy do
       for %{app: artifact, trusted: trusted, ui: ui} <- if(newest?(), do: deployed(), else: []),
           ui != code,
           whose = Store.whose(artifact),
-          Apps.runs?(whose, trusted),
+          Apps.runs?(trusted),
           do: {whose, artifact}
 
     # One server builds each one's apps again: four building the same apps at once wrote the same blobs at once,

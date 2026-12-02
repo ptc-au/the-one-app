@@ -17,10 +17,7 @@ defmodule OneCore.Mcp.Principal do
   @doc """
   Who a request is by and who it's for, its actor and its subject: `{:ok, {actor, subject}, forwarded}`, or
   `{:error, why}`. `from` is the key of whatever sent it, which its connection proved, or `nil` for what came in at
-  the network's address over the web. `said` is what the request says of itself, its `_meta`. `question` is whether
-  it asks an app's hook a question, one that validates or mutates, whose answer goes only to whoever asked: any of the
-  network's servers asks those as nobody, about whoever it's about, where only one acting for someone is believed
-  about what they asked for, or about what happened.
+  the network's address over the web. `said` is what the request says of itself, its `_meta`.
 
   - `actor` and `subject`, from a server acting for whoever asked, are who that server was asked by and for: it
     passes on what it was asked, and `forwarded` says so: `:to` from a server that couldn't run it, and `true` from
@@ -40,13 +37,13 @@ defmodule OneCore.Mcp.Principal do
   Otherwise it's from whoever's device `from` is. `relations` are what whoever asked is to be of whoever else it's
   for, any one of them.
   """
-  def asking(from, meta, question \\ false, relations \\ ["member"])
+  def asking(from, meta, relations \\ ["member"])
 
-  def asking(from, %{"actor" => actor} = meta, question, relations) when is_binary(actor) or is_nil(actor) do
+  def asking(from, %{"actor" => actor} = meta, relations) when is_binary(actor) or is_nil(actor) do
     said = {User.renamed(actor), User.renamed(meta["subject"])}
     acts_for = if is_binary(from), do: Servers.acts_for(from), else: []
 
-    with {:ok, {actor, subject}} <- Servers.believed(acts_for, said, question),
+    with {:ok, {actor, subject}} <- Servers.believed(acts_for, said),
          :ok <- if(actor, do: acts(actor, subject, relations), else: :ok),
          do: {:ok, {actor, subject}, if(meta["forwarded"] == "to", do: :to, else: meta["forwarded"] == true)}
   end
@@ -54,7 +51,7 @@ defmodule OneCore.Mcp.Principal do
   # A public webhook is from whoever its address leads to, and for them, as a sharing link's holder is from the link:
   # nobody's signed in at it, and it asks only for its own webhook (`OneCore.Mcp`'s `confined/2`, and
   # `OneCore.Apps.Webhooks` for whose it is).
-  def asking(_from, %{"webhook" => webhook}, _question, _relations) when is_binary(webhook) do
+  def asking(_from, %{"webhook" => webhook}, _relations) when is_binary(webhook) do
     case OneCore.Apps.Webhooks.named(webhook) do
       {:ok, owner, _app, _token} ->
         with :ok <- here(owner), do: {:ok, {owner, owner}, false}
@@ -64,7 +61,7 @@ defmodule OneCore.Mcp.Principal do
     end
   end
 
-  def asking(from, meta, _question, relations) do
+  def asking(from, meta, relations) do
     with {:ok, actor} <- by(from, meta),
          :ok <- here(actor),
          subject = User.renamed(Map.get(meta, "subject", actor)),

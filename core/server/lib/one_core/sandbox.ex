@@ -302,9 +302,9 @@ defmodule OneCore.Sandbox do
 
   defp op(op, _request, nil, _context), do: raise("#{op} is asked within a call, and that call has ended")
 
-  defp op("servers", %{"whose" => whose}, call, context) do
+  defp op("servers", %{"whose" => whose}, _call, context) do
     if whose != context.owner, do: raise("#{context.name} runs for #{context.owner} here, not #{inspect(whose)}")
-    Apps.servers(call.installed, false, whose)
+    Apps.servers(false)
   end
 
   defp op("version", %{"artifact" => artifact}, call, _context) do

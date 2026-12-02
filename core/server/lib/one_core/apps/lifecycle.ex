@@ -377,7 +377,7 @@ defmodule OneCore.Apps.Lifecycle do
   def required(owner) do
     for {name, version} <- Apps.versions([owner]),
         Requires.missing(owner, version.artifact, version.requires) != [],
-        Apps.runs?(owner, version.trusted),
+        Apps.runs?(version.trusted),
         reduce: {:ok, []} do
       {:ok, also} ->
         with {:ok, more} <- requirements(owner, name, version.artifact, nil), do: {:ok, also ++ more}
@@ -434,7 +434,7 @@ defmodule OneCore.Apps.Lifecycle do
   @doc """
   Settles every install and update whose task is over, for whoever this server acts for, and tells what an uninstall's
   outbox holds: as it starts, which loses what it ran before, and when a server came or went. An app's update is settled by the first of the servers that take
-  it (`OneCore.Servers.first?/1`, `OneCore.Apps.servers/2`), where each of them read every
+  it (`OneCore.Servers.first?/1`, `OneCore.Apps.servers/1`), where each of them read every
   app's, as many times as servers came and went in a release.
   """
   def settle do
@@ -442,7 +442,7 @@ defmodule OneCore.Apps.Lifecycle do
 
     for %{app: artifact, trusted: trusted} = app <- Deploy.deployed(),
         takes?(app),
-        Servers.first?(Apps.servers(Store.whose(artifact), trusted)),
+        Servers.first?(Apps.servers(trusted)),
         do: settled(artifact)
     :ok
   end
@@ -944,7 +944,7 @@ defmodule OneCore.Apps.Lifecycle do
   it's trusted. An app as everyone's deployed apps list it (`OneCore.Apps.Deploy.deployed/0`) says whether it's
   trusted, which isn't read again.
   """
-  def takes?(%{app: artifact, trusted: trusted}), do: Apps.runs?(Store.whose(artifact), trusted)
+  def takes?(%{trusted: trusted}), do: Apps.runs?(trusted)
   def takes?(artifact), do: takes?(%{app: artifact, trusted: Store.trusted?(artifact)})
 
   defp in_use?(artifact),

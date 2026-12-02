@@ -160,7 +160,6 @@ defmodule OneCore.Mcp do
                  Principal.asking(
                    from,
                    asking(method, meta(params)),
-                   question?(method, params),
                    relations(method, params)
                  ),
                :ok <- reloaded(meta(params)),
@@ -317,10 +316,6 @@ defmodule OneCore.Mcp do
 
   # Who a request is from and for, as it says. A task is only whoever started it's, so a client checking on one, or
   # answering or cancelling it, asks as themselves, whoever it runs for: that's what the task says, not the request.
-  # A hook that validates or mutates is asked a question, whose answer goes only to whoever asked
-  # (`OneCore.Mcp.Principal.asking/3`).
-  defp question?("hooks/call", %{"kind" => kind}), do: kind in ["validate", "mutate"]
-  defp question?(_method, _params), do: false
 
   # What whoever asked is to be of whoever else a request is for: their member, or for a tool of One Core's that
   # changes what's installed for them, their installer too (`OneCore.Mcp.Principal`), who lists their tools as a
@@ -654,12 +649,11 @@ defmodule OneCore.Mcp do
     is_map_key(properties, :for) or is_map_key(properties, "for")
   end
 
-  # Who acts for a write asked here (`OneCore.Writes.asked/5`, `OneCore.Apps.covering/1`): whether this server does for whose it is, and so keeps its key, and, for one asked
+  # Who acts for a write asked here (`OneCore.Writes.asked/5`, `OneCore.Apps.servers/1`): whether this server does for whose it is, and so keeps its key, and, for one asked
   # again, the servers that could have been asked it first, any of which may have run it.
-  defp acting(%{"idempotencyKey" => _} = meta, {actor, subject}) do
+  defp acting(%{"idempotencyKey" => _} = meta, {_actor, subject}) do
     owner = User.owner(subject)
-    owners = Enum.reject(Enum.uniq(Enum.map([actor, subject], &User.owner/1)), &is_nil/1)
-    asked = if meta["resent"] == true, do: Enum.uniq(Enum.flat_map(owners, &Apps.covering/1)), else: []
+    asked = if meta["resent"] == true, do: Apps.servers(), else: []
     %{here: owner != nil and Servers.here?(owner), asked: asked}
   end
 

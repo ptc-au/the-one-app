@@ -70,7 +70,7 @@ defmodule OneCore.Jobs do
   defp asked(clock, scheduled, at, now) do
     for {owner, name, jobs, trusted, _own} <- scheduled,
         Enum.any?(jobs, &(div(now, &1.every) > div(at, &1.every))),
-        Apps.runs?(owner, trusted) and Servers.first?(Apps.servers(owner, trusted, owner)) do
+        Apps.runs?(trusted) and Servers.first?(Apps.servers(trusted)) do
       Task.Supervisor.start_child(OneCore.Asks, fn -> Calls.schedule(owner, name, owner) end)
     end
 

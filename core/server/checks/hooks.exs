@@ -28,9 +28,6 @@ end
 defmodule OneCore.Servers do
   def back(_servers), do: nil
   def unanswered, do: "The server that runs this isn't answering right now."
-  # h2 acts for the network, so it passes on what it's asked for anyone.
-  def here, do: ["network"]
-  def believed(_acts_for, said, _question), do: {:ok, said}
 end
 
 defmodule OneCore.Writes do
@@ -45,6 +42,8 @@ defmodule OneCore.Call.State do
   def follow(_id), do: :ok
   def client, do: nil
   def session, do: %{}
+  # Nobody waits on it with a deadline of their own, as on a scheduled job.
+  def until, do: nil
 end
 
 defmodule OneCore.Artifact, do: defstruct([:prefix, :reached])

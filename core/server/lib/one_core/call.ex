@@ -435,8 +435,8 @@ defmodule OneCore.Call do
   def forward(%__MODULE__{} = call, owner), do: forward(call.request, {call.actor, call.subject}, call.forwarded, owner)
 
   @doc """
-  Has one of `servers`, the ones that run this call (`OneCore.Apps.servers/3`), run it, since this one doesn't
-  (`OneCore.Apps.runs?/3`). It ends here with that server's answer, or raises saying whose servers run it and that
+  Has one of `servers`, the ones that run this call (`OneCore.Apps.servers/1`), run it, since this one doesn't
+  (`OneCore.Apps.runs?/1`). It ends here with that server's answer, or raises saying whose servers run it and that
   none is on.
   """
   def run_elsewhere(%__MODULE__{pid: pid}, _servers) when pid != self(), do: raise(@not_own)
@@ -461,13 +461,13 @@ defmodule OneCore.Call do
   """
   def forward(ask, principal, forwarded, owner) do
     if forwarded, do: throw({__MODULE__, :forwarding_loop})
-    servers = OneCore.Apps.covering(owner) -- [Server.key()]
+    servers = OneCore.Apps.servers() -- [Server.key()]
     elsewhere(ask, principal, servers)
     why = Enum.map_join(servers, "; ", &Server.error_message(:unreachable, &1))
     raise Status.Error,
       code: :unavailable,
       reason: "NO_SERVER_ANSWERED",
-      message: Servers.unanswered() <> "\n\nNo server acting for #{owner} answered" <> if(why == "", do: ".", else: ": " <> why <> ".")
+      message: Servers.unanswered() <> "\n\nNone of the network's servers answered for #{owner}" <> if(why == "", do: ".", else: ": " <> why <> ".")
   end
 
   @doc """
@@ -494,10 +494,8 @@ defmodule OneCore.Call do
 
   If it didn't run there, `:no_response` means that server couldn't be reached just now, or went away after it was
   asked something that's safe to ask again; and `:forwarding_loop` that it answered, saying it would pass it on in
-  turn, or that it can't be asked from here: from a process other than the call's own (`pid`), or for whoever asked,
-  where this server doesn't act for them, so that server wouldn't believe it (`OneCore.Servers.believed/3`), as a
-  group's server running a member's call for the group doesn't; it's never asked. A server that stops answering after
-  it was asked anything else raises, since it may have run.
+  turn, or that it can't be asked from here, from a process other than the call's own (`pid`); it's never asked. A
+  server that stops answering after it was asked anything else raises, since it may have run.
 
   With `within`, in milliseconds, a server that hasn't answered within that long what's safe to ask again is taken
   as gone too: one that's there but stuck keeps the call open however long, saying it's still running it. What
@@ -517,16 +515,10 @@ defmodule OneCore.Call do
   def forward_to(%__MODULE__{pid: pid}, _server, _within, _gone) when pid != self(), do: :forwarding_loop
   def forward_to(%__MODULE__{forwarded: true}, _server, _within, _gone), do: throw({__MODULE__, :forwarding_loop})
 
-  def forward_to(%__MODULE__{} = call, server, within, gone) do
-    if match?({:ok, _}, Servers.believed(Servers.here(), {call.actor, call.subject}, false)),
-      do: passing_to(call, server, within, gone),
-      else: :forwarding_loop
-  end
-
-  defp passing_to(%__MODULE__{request: ask, subject: subject, actor: actor}, servers, :infinity, _gone) when is_list(servers),
+  def forward_to(%__MODULE__{request: ask, subject: subject, actor: actor}, servers, :infinity, _gone) when is_list(servers),
     do: ask_each(ask, {actor, subject}, servers, true)
 
-  defp passing_to(%__MODULE__{request: ask, subject: subject, actor: actor}, server, within, gone),
+  def forward_to(%__MODULE__{request: ask, subject: subject, actor: actor}, server, within, gone),
     do: asks(ask, {actor, subject}, server, true, within, [], gone)
 
   # How long what's safe to ask again waits for a server's answer before it's asked of the next as well: most are answered

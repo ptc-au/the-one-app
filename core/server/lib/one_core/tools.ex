@@ -11,13 +11,11 @@ defmodule OneCore.Tools do
   whether whoever asked may: an `editor` of an app deploys over it, a `viewer` reads its code and installs it, and
   so does a `member` of the group or the network it's whoever's or installed for, since what's in use is open to
   everyone it's in use for. An `installer` of a user, a group or the network adds apps for them, which an `owner`
-  is (a network's owner of each person in it), and only an `owner` removes them and says which servers act for them. An app is added only where a server
-  would run it (`OneCore.Apps.runs?/3`): one acting for them, theirs, a group's or the network's. A server is its owner's: who it was started for, and only their `owner` says
-  who else it acts for and what it runs. Nothing is asked about what's whoever's asked, which is what their name
+  is (a network's owner of each person in it), and only an `owner` removes them and says which servers act for them. An app is added by one of the
+  network's servers, which run every app (`OneCore.Apps.runs?/1`). Nothing is asked about what's whoever's asked, which is what their name
   starts. With no app validating `reach`, they're the network's first owner's alone.
 
-  What a tool changes is whoever's it is, so a server acting for them runs it: the one asked, or one it passes
-  the call on to.
+  A network server runs a tool: the one asked, or one it passes the call on to.
 
   What each says of itself is `OneCore.Tools.Definitions`, and what runs it the module of what it does:
   `OneCore.Tools.Agents`, `OneCore.Tools.Apps`, `OneCore.Tools.Servers` and `OneCore.Tools.Builds`.
@@ -59,7 +57,7 @@ defmodule OneCore.Tools do
         # To a server acting for someone, or with `{:running, owner, trusted}` to one that runs their apps, trusted or not.
         forward = fn
           {:running, owner, trusted} ->
-            servers = OneCore.Apps.servers(owner, trusted)
+            servers = OneCore.Apps.servers(trusted)
             Call.run_elsewhere(ask, principal, forwarded, {owner, servers}, "An app for #{owner}")
           owner -> Call.forward(ask, principal, forwarded, owner)
         end

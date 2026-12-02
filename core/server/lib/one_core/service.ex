@@ -225,7 +225,7 @@ defmodule OneCore.Service do
 
   @doc """
   Who the service that asks runs for on its server, each as `app/4` takes it, as the one rule has a call run
-  (`OneCore.Apps.runs?/3`): whoever its server acts for, of everyone its app was installed for, a user, a group or the
+  (`OneCore.Apps.runs?/1`): whoever its server acts for, of everyone its app was installed for, a user, a group or the
   network, and where it keeps each person's data apart, whoever the server is for. Whoever the server is for comes first, as its
   owner chose them, so a service that's for one of them at a time, its machine's person, takes the first.
   """
@@ -237,7 +237,7 @@ defmodule OneCore.Service do
       for at <- Apps.installed_for(app),
           {_name, %Version{artifact: ^app} = version} <- Apps.versions([at]),
           who <- Apps.runs_for(at, version.own),
-          Apps.runs?(at, version.trusted, who),
+          if(version.trusted, do: Apps.loads?(at), else: Apps.walled?(Server.key())) and Servers.here?(who),
           uniq: true,
           do: who
 
