@@ -19,7 +19,7 @@
 # builds nothing.
 #
 # What's built is what the network of the client this machine's `one` is, or the one in ONE_HOME, runs, and what it
-# says is latest, which is the core's release's. Linux or a Mac builds every server, from one set of NIFs
+# says is latest, which is the core's release's. Linux builds every server, which runs on Linux, from one set of NIFs
 # (`tooling/nifs`), so each ships its apps as the same files, and Linux builds Linux's `one` and Windows', with the
 # MSVC toolchain cargo-xwin downloads. A Mac's `one` needs
 # its system's frameworks: from Linux, it's built on a Mac (`tooling/on-mac`: GitHub's runner, or the owner's), from
