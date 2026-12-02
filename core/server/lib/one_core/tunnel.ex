@@ -12,6 +12,11 @@ defmodule OneCore.Tunnel do
   server runs the relay and its connector at a time: the one the edge names as it answers what each server says it is
   (`OneCore.Servers.say/0`), the one that ran it while it's here, and another of the network's servers once it's gone.
 
+  A server is a replica of the network's tunnel only while it takes calls: once it's up, its apps started, and while
+  it isn't aside (`OneCore.Servers.Aside`) or stopping. A replica is sent calls whatever it does with them, and
+  Cloudflare can't be told to try another, so one that held or refused them would stall every call it's the closest
+  replica for (as a rolling update would, server by server).
+
   The edge gives a network server both tunnels' tokens as it asks (`/presigner/tunnel`), so a server that starts
   joins by itself, and a machine keeps no secret for them. A server that isn't one of the network's own runs neither:
   its person's computer takes no calls.
@@ -36,20 +41,39 @@ defmodule OneCore.Tunnel do
   @doc "Runs the network's relay here, with `true`, or stops it, as the edge names the server that runs it."
   def relay(here), do: GenServer.cast(__MODULE__, {:relay, here})
 
+  @doc """
+  Leaves the network's tunnel as this server stops, before it takes nothing new: Cloudflare sends the next request to
+  another replica, and cloudflared finishes the ones it passed on.
+  """
+  def leave do
+    GenServer.call(__MODULE__, :leave, :timer.seconds(10))
+  catch
+    :exit, _ -> :ok
+  end
+
   # Its state is the tunnels' tokens, once the edge gave them, the connectors it runs, by tunnel, and whether it's to
   # run the relay.
   @impl true
   def init(nil) do
     if Application.get_env(:one_core, :address) && Servers.network?(Server.key()) && Server.origin() > 0,
-      do: {:ok, %{tokens: nil, network: nil, relay: nil, relays: false}, {:continue, :run}},
+      do: {:ok, %{tokens: nil, network: nil, relay: nil, relays: false, up: false, aside: Server.aside?()}, {:continue, :up}},
       else: :ignore
   end
 
+  # It joins once the server is up, which it waits for apart, as that's after this has started.
   @impl true
-  def handle_continue(:run, state), do: {:noreply, run(state)}
+  def handle_continue(:up, state) do
+    tunnel = self()
+    Task.start(fn -> Server.await_up() && send(tunnel, :up) end)
+    {:noreply, state}
+  end
 
   @impl true
   def handle_cast({:relay, relays}, state), do: {:noreply, run(%{state | relays: relays})}
+  def handle_cast({:aside, aside}, state), do: {:noreply, run(%{state | aside: aside})}
+
+  @impl true
+  def handle_call(:leave, _from, state), do: {:reply, :ok, run(%{state | up: false})}
 
   @impl true
   def handle_info({port, {:data, {_, line}}}, state) when is_port(port) do
@@ -65,12 +89,20 @@ defmodule OneCore.Tunnel do
   end
 
   def handle_info(:run, state), do: {:noreply, run(state)}
+  def handle_info(:up, state), do: {:noreply, run(%{state | up: true})}
 
-  # Brings what runs to what it's to: the network's connector always, and the relay with its connector while it's
-  # this server's. Where something fails it's tried again in `@again`.
+  # Brings what runs to what it's to: the network's connector while it takes calls, and the relay with its connector
+  # while it's this server's. Where something fails it's tried again in `@again`.
   defp run(state) do
     state = %{state | tokens: state.tokens || tokens()}
-    state = %{state | network: state.network || connect(state.tokens["token"], Server.origin())}
+    takes = state.up and not state.aside
+
+    state =
+      cond do
+        takes and state.network == nil -> %{state | network: connect(state.tokens["token"], Server.origin())}
+        not takes and state.network != nil -> %{state | network: disconnect(state.network)}
+        true -> state
+      end
 
     cond do
       state.relays and state.relay == nil ->
@@ -79,7 +111,7 @@ defmodule OneCore.Tunnel do
         %{state | relay: connect(state.tokens["relay"], port)}
 
       not state.relays and state.relay != nil ->
-        if is_port(state.relay), do: Port.close(state.relay)
+        disconnect(state.relay)
         Server.relay_stop()
         Logger.info("This server no longer runs the network's relay")
         %{state | relay: nil}
@@ -117,13 +149,22 @@ defmodule OneCore.Tunnel do
   # would still be sent requests, and answer each that nothing's there.
   @runs ~S(exec 3<&0; "$0" "$@" </dev/null & child=$!; { read _ <&3; kill $child; } & wait $child)
 
+  # Its input closed, `sh` stops cloudflared (`@runs`), which takes itself off the tunnel at once, so Cloudflare sends
+  # the next request to another replica, and finishes what it passed on within its grace period.
+  defp disconnect(:local), do: nil
+
+  defp disconnect(port) do
+    Port.close(port)
+    nil
+  end
+
   defp open(token, port) do
     Port.open({:spawn_executable, System.find_executable("sh")}, [
       :binary,
       :exit_status,
       :stderr_to_stdout,
       line: 4096,
-      args: ["-c", @runs, program(), "tunnel", "--no-autoupdate", "--loglevel", "warn", "run", "--url", "http://127.0.0.1:#{port}"],
+      args: ["-c", @runs, program(), "tunnel", "--no-autoupdate", "--loglevel", "warn", "--grace-period", "5s", "run", "--url", "http://127.0.0.1:#{port}"],
       env: [{~c"TUNNEL_TOKEN", String.to_charlist(token)}]
     ])
   end

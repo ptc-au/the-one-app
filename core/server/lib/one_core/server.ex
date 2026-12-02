@@ -250,6 +250,8 @@ defmodule OneCore.Server do
   """
   def aside(on) do
     :persistent_term.put({__MODULE__, :aside}, on)
+    # Aside, it's no replica of the network's tunnel, so the edge's calls reach another server (`OneCore.Tunnel`).
+    GenServer.cast(OneCore.Tunnel, {:aside, on})
 
     case endpoint() do
       {nif, endpoint} -> nif.aside(endpoint, on)

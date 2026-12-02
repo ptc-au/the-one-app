@@ -160,6 +160,7 @@ defmodule OneCore.Application do
   @impl true
   def prep_stop(state) do
     Release.told(%{"server_daemon_status" => "stopping"})
+    OneCore.Tunnel.leave()
     Server.close(:timer.seconds(15))
     state
   end
