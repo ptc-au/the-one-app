@@ -12,12 +12,14 @@ defmodule GreptimeDB.Server do
   which writes, and `reader`, read-only, which every query runs as.
 
   What's in the bucket is only read as GreptimeDB's metadata says (its tables, their regions), which it keeps on the
-  machine's disk, so each minute, and as it stops, the leader flushes every table's memtable to the bucket and saves
+  machine's disk, so each minute, and as its server says it's stopping, the leader flushes every table's memtable to the bucket and saves
   its metadata to the app's artifact (`GreptimeDB.save/3`), with GreptimeDB's own `greptime cli meta snapshot save`,
   of a copy of it, as GreptimeDB holds the lock on its own. A server elected after it restores that first
   (`greptime cli meta snapshot restore`), in place of what's on its disk, which may be older, and of its write-ahead
   log, which the bucket's data is newer than. What's lost with a leader that stops without saving is what was written
-  since it last flushed, up to a minute; and while none runs GreptimeDB, what's exported is dropped.
+  since it last flushed, up to a minute, as where its server stopped before that save was done: a save takes 2 to 5 s,
+  which held up every stop of its server, and was cut off at 5 s more often than not (2 Dec); and while none runs
+  GreptimeDB, what's exported is dropped.
 
   Its program is GreptimeDB's own release, downloaded once into the service's folder and checked against the
   release's SHA-256. Its config (`@config`) caps its caches and buffers to fit a server with
@@ -142,8 +144,10 @@ defmodule GreptimeDB.Server do
 
   @impl GenServer
   def init(_) do
-    # So it's told it's stopping (`terminate/2`), and saves GreptimeDB's metadata then.
+    # So its port and tasks ending are messages, and it hears its server say it's stopping, and saves GreptimeDB's
+    # metadata then, while the server answers what it took (`OneCore.Application.prep_stop/1`).
     Process.flag(:trap_exit, true)
+    Registry.register(OneCore.Waiting, :status, nil)
     send(self(), :resume)
     Process.send_after(self(), :minute, @every)
     # `task` is what's under way in a task of its own, so this process answers meanwhile: `{:prepare, ref, bucket}`,
@@ -264,9 +268,11 @@ defmodule GreptimeDB.Server do
   def handle_info({:EXIT, _from, _why}, state), do: {:noreply, state}
   def handle_info({:DOWN, _ref, :process, _task, _why}, state), do: {:noreply, state}
 
-  # Stopping, as its server does: its data flushed and metadata saved, as each minute.
-  @impl GenServer
-  def terminate(_why, state), do: if(state.ready, do: save(context(), state))
+  # Its server says it's stopping: its data flushed and metadata saved, as each minute, in a task, so whatever is done
+  # of it by the time the server has stopped is.
+  def handle_info(:status, state) do
+    if OneCore.Release.status()["server_daemon_status"] == "stopping", do: {:noreply, saving(state)}, else: {:noreply, state}
+  end
 
   # The bucket and its keys, from the network's Vault, read as the app for whoever it runs for here. Where there's
   # none, the service says so (`services`), and it's elected again in a minute.
