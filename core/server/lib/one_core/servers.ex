@@ -41,7 +41,7 @@ defmodule OneCore.Servers do
   Whether the server whose key is `key` is one of the network's own: on the network's list, and chosen to act for it,
   as `one` installs a headless server for the network. Only those hold data and run apps' calls (`OneCore.Apps.runs?/1`).
   """
-  def network?(key), do: key in own(@network)
+  def network?(key), do: key in listed(@network) and @network in members(key)
 
   @doc """
   Whether the server whose key is `key` acts for `who`, a user, a group or the network: for them, or for the network,
