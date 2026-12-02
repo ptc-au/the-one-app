@@ -11,7 +11,10 @@ defmodule OneCore.Writes do
   A server passing a call on passes its key on (`OneCore.Call`). The request that holds its claim names the server it
   passes it to (`passing/1`), which takes the claim over before it runs it, and takes it back once it gives up on that
   server (`kept/0`). Each is a replace on the condition that nothing changed it meanwhile, so of the two, only one runs
-  it: so a write passed to a server that's stuck is safe to run elsewhere, as one that only reads is. A request that
+  it: so a write passed to a server that's stuck is safe to run elsewhere, as one that only reads is. A claim whose
+  request didn't run it after all is given back, or released for the next to take, by a replace too, never removed:
+  the bucket removes on no condition, so a removal sent again that landed late would remove the next one's claim. And
+  a claim's write sent again that finds another's is decided by what that claim says, as one that found it at once. A request that
   doesn't hold it, as one asked again of the server running the first, passes nothing on, and waits for the one that
   does: the claim is the request's, by its `claim`, not its server's.
 
@@ -41,9 +44,12 @@ defmodule OneCore.Writes do
   # How long a call waits for the server running its write to answer it, in milliseconds, before it says it's still
   # being done there: well within the minute an MCP client waits for an answer (the TypeScript SDK's
   # `DEFAULT_REQUEST_TIMEOUT_MSEC`), past the few seconds a busy server takes. The bucket says nothing when a claim
-  # changes, so it's read again every `@looks`, as a client asks after a task (`OneCore.Tasks`).
+  # changes, so it's read again, as a client asks after a task (`OneCore.Tasks`): first after `@look`, each wait
+  # twice the last up to `@looks_most` (exponential backoff), until the waits add up to `@awaited`. It counts what it
+  # waited rather than reading a clock, so how long is liveness alone, and the model checker steps through it.
   @awaited 30_000
-  @looks 250
+  @look 250
+  @looks_most 2_000
 
   @doc """
   How long, in milliseconds, a write is waited for where another server runs it: one asked again waits this long for
@@ -108,7 +114,7 @@ defmodule OneCore.Writes do
     swept(subject)
 
     with :ok <- resendable(write),
-         :exists <- Bucket.write(path, JSON.encode!(record)) do
+         :exists <- written(path, record) do
       existing(path, write, asked, actor)
     else
       :ok -> :run
@@ -120,10 +126,18 @@ defmodule OneCore.Writes do
     with {:ok, data, tag} <- Bucket.read(path),
          %{"actor" => ^actor, "asked" => ^asked} = record <- JSON.decode!(data) do
       me = Server.key()
+      claim = write.claim
 
       case record do
         %{"status" => "done"} ->
           done(record["sealed"])
+
+        # Let go by a request that didn't run it (`answered/2`): it's this one's to take.
+        %{"status" => "released"} ->
+          case replaced(path, Map.merge(record, %{"server" => me, "claim" => claim, "status" => "running"}), tag) do
+            :ok -> :run
+            :changed -> existing(path, write, asked, actor)
+          end
 
         # Passed here by the server that holds it, as one whose call ends where what it needs is: taken over, keeping
         # whose claim it was, which it's given back to where it doesn't run here after all (`answered/2`).
@@ -131,13 +145,13 @@ defmodule OneCore.Writes do
           taken = %{record | "server" => me, "claim" => write.claim, "to" => nil}
           taken = Map.put(taken, "from", %{"server" => server, "claim" => record["claim"]})
 
-          case Bucket.replace(path, JSON.encode!(taken), tag) do
+          case replaced(path, taken, tag) do
             :ok -> :run
             :changed -> existing(path, write, asked, actor)
           end
 
         _running ->
-          awaited(path, nil)
+          with :ok <- awaited(path, nil), do: existing(path, write, asked, actor)
       end
     else
       :absent -> {:not_run, "That idempotency key is past its day: a client gives each write a key of its own"}
@@ -146,16 +160,17 @@ defmodule OneCore.Writes do
   end
 
   # What the server running the write claimed at `path` answered it, `{:done, result}`, once it's done, or
-  # `{:not_run, why}` where it isn't by `until`: a write is never said to have failed for being slow where it ran.
-  # `mine` is the claim of the request that passed it on, if it's that one waiting: the server it passed it to gives
-  # it back, or lets it go where it claimed it first, where it didn't run it after all (`answered/2`), and then it's
-  # this request's again to run, `:ok`.
-  defp awaited(path, mine, until \\ System.monotonic_time(:millisecond) + @awaited) do
+  # `{:not_run, why}` where it isn't once `@awaited` is waited: a write is never said to have failed for being slow
+  # where it ran. Where the request that claimed it lets it go, not having run it after all (`answered/2`), it's this
+  # request's to run, `:ok`: given back, where `mine` is the claim of the request that passed it on and it's that one
+  # waiting, or released.
+  defp awaited(path, mine, waited \\ 0) do
     with {:ok, data, _tag} <- Bucket.read(path),
          %{"status" => "running", "server" => server, "claim" => claim} when claim != mine <- JSON.decode!(data) do
-      if System.monotonic_time(:millisecond) < until do
-        Process.sleep(@looks)
-        awaited(path, mine, until)
+      if waited < @awaited do
+        wait = waited |> max(@look) |> min(@looks_most)
+        Process.sleep(wait)
+        awaited(path, mine, waited + wait)
       else
         Logger.warning("A write asked again is still being done on #{Servers.name(server) || server}")
         {:not_run, taking_longer()}
@@ -163,8 +178,8 @@ defmodule OneCore.Writes do
     else
       %{"status" => "done"} = record -> done(record["sealed"])
       %{"status" => "running", "claim" => ^mine} -> :ok
-      _absent when mine != nil -> :ok
-      _absent -> {:not_run, "That idempotency key is past its day: a client gives each write a key of its own"}
+      %{"status" => "released"} -> :ok
+      :absent -> {:not_run, "That idempotency key is past its day: a client gives each write a key of its own"}
     end
   end
 
@@ -217,7 +232,7 @@ defmodule OneCore.Writes do
 
       cond do
         record["claim"] != write.claim or record["status"] != "running" -> {:not_held, path}
-        Bucket.replace(path, JSON.encode!(change.(record)), tag) == :ok -> {:held, path}
+        replaced(path, change.(record), tag) == :ok -> {:held, path}
         true -> held(change)
       end
     else
@@ -253,7 +268,7 @@ defmodule OneCore.Writes do
     with path when is_binary(path) <- path(write) do
       claim = write.claim
 
-      Bucket.update(path, fn
+      kept(path, fn
         nil ->
           nil
 
@@ -269,31 +284,54 @@ defmodule OneCore.Writes do
     end
   end
 
+  # `Bucket.update/2`, read again where the bucket couldn't say whether its replace landed: `change` gives what's there
+  # where it did.
+  defp kept(path, change) do
+    Bucket.update(path, change)
+  rescue
+    Bucket.Ambiguous -> kept(path, change)
+  end
+
+  # A claim is changed only by a replace on the condition that it's the one read, a release too, never removed: the
+  # bucket removes on no condition (`checks/assumptions.exs`), so a removal sent again that landed late would remove
+  # the claim of the request that took it after.
   defp let_go(write) do
     with path when is_binary(path) <- path(write),
-         {:ok, data, tag} <- Bucket.read(path) do
-      case let_go(JSON.decode!(data), write.claim) do
-        {:given_back, record} -> with :changed <- Bucket.replace(path, JSON.encode!(record), tag), do: let_go(write)
-        :removed -> Bucket.remove(path)
-        :kept -> :ok
-      end
-    end
+         {:ok, data, tag} <- Bucket.read(path),
+         {:replace, record} <- let_go(JSON.decode!(data), write.claim),
+         :changed <- replaced(path, record, tag),
+         do: let_go(write)
 
     :ok
   end
 
   # What's left of the claim `record` where the request whose claim is `claim` didn't run its write: given back to the
-  # request it took it over from (`claim/4`), removed where it claimed it first, and kept as it is where it isn't this
-  # request's, is done, or names a server it's passed to, which may take it over.
+  # request it took it over from (`claim/4`), released where it claimed it first, for whichever request asks it next,
+  # and kept as it is where it isn't this request's, is done, or names a server it's passed to, which may take it over.
   defp let_go(%{"claim" => claim, "status" => "running"} = record, claim) do
     case record do
       %{"to" => to} when to != nil -> :kept
-      %{"from" => %{"server" => server, "claim" => theirs}} -> {:given_back, %{Map.delete(record, "from") | "server" => server, "claim" => theirs}}
-      _claimed_here -> :removed
+      %{"from" => %{"server" => server, "claim" => theirs}} -> {:replace, %{Map.delete(record, "from") | "server" => server, "claim" => theirs}}
+      _claimed_here -> {:replace, record |> Map.take(["actor", "asked"]) |> Map.put("status", "released")}
     end
   end
 
   defp let_go(_record, _claim), do: :kept
+
+  # A claim's write or replace that the bucket refused once it was sent again, finding another's there
+  # (`Bucket.Ambiguous`), is `:exists` or `:changed`, as one another's beat: whether this one landed first or not, the
+  # claim there is now another's, which is read again and decided by.
+  defp written(path, record) do
+    Bucket.write(path, JSON.encode!(record))
+  rescue
+    Bucket.Ambiguous -> :exists
+  end
+
+  defp replaced(path, record, tag) do
+    Bucket.replace(path, JSON.encode!(record), tag)
+  rescue
+    Bucket.Ambiguous -> :changed
+  end
 
   defp sealed(%{to: nil}, _outcome), do: nil
 

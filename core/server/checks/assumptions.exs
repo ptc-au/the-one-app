@@ -46,7 +46,9 @@
     id: "no-delete-condition",
     says: "R2's DeleteObject takes no condition.",
     doc: "https://developers.cloudflare.com/r2/api/s3/api/",
-    rules_out: "nothing: a removal can't be made only if a blob is unchanged, so only what nothing reads any more is removed"
+    rules_out:
+      "nothing: a removal can't be made only if a blob is unchanged, so only what nothing reads any more is removed, " <>
+        "and a blob that's let go, as a write's claim (`OneCore.Writes`), is replaced only over its ETag (`r2-conditional-put`)"
   },
   %{
     id: "rename-atomic",

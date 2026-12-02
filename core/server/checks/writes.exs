@@ -5,15 +5,17 @@
 # the key (an app's call passed to the server that takes it, `OneCore.Apps.Calls`) or after (a call passed on as its
 # tool runs, to the server that opens a Vault or holds a database's lease), as `OneCore.Call` passes one. h1 claims
 # the key and either runs it or would only pass it on again (`:forwarding_loop`), as a server that's starting or can't
-# open what it needs does; and h2 hears h1's answer, or gives up on it first, as it does on one that's late. It runs the
-# real `OneCore.Writes` over One Core's own `Bucket` and the model checker's bucket (`tooling/explore`). Of every run:
+# open what it needs does; and h2 hears h1's answer, or gives up on it first, as it does on one that's late. The bucket
+# may lose one ask a run, or its answer, or hold it up till later, or do it twice (`loses`). It runs the real
+# `OneCore.Writes` over One Core's own `Bucket` and the model checker's bucket (`tooling/explore`). Of every run:
 # - the client is answered by the write having run, never by h1's saying it would pass it on (`not refused`): on
 #   2 Dec, `vault_request` answered "This server would pass vault_request on in turn", kept as the write's answer by
 #   h1 and handed back by h2;
 # - it ran once, wherever (`once`);
-# - what it answered is kept under its key, so the client asking again is answered that (`kept`).
-# The code before (h1 keeps its refusal as the write's answer) and the mutant (h1 lets a claim it took over go, rather
-# than give it back) must be killed, or this check can't tell.
+# - what it answered is kept under its key, so the client asking again is answered that (`kept`);
+# - the client is never told the bucket didn't say whether it wrote the claim (`decided`): a claim's write sent again
+#   that finds a claim is decided by what that claim says.
+# The code before and each mutant must be killed, or this check can't tell.
 root = Path.expand("../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}])
 
@@ -48,6 +50,16 @@ Explore.require(
 
 alias OneCore.Writes
 
+writes = Path.join(root, "core/server/lib/one_core/writes.ex")
+source = File.read!(writes)
+Code.put_compiler_option(:ignore_module_conflict, true)
+
+# `OneCore.Writes` with `from` replaced by `to` in its code, which must be there.
+mutant = fn from, to ->
+  if not String.contains?(source, from), do: raise("#{inspect(from)} isn't in writes.ex any more")
+  String.replace(source, from, to)
+end
+
 key = "#{DateTime.to_unix(~U[2026-01-01 00:00:00Z], :millisecond)}-abcdefghijklmnop"
 path = "users/andre/writes/#{key}"
 tool = %{name: "request"}
@@ -55,16 +67,28 @@ inputs = %{"title" => "GreptimeDB bucket"}
 asked = {"users/andre", "users/andre"}
 write = fn server, claim -> %{key: key, subject: "users/andre", here: true, asked: [], resent: false, from: server, to: "phone", claim: claim} end
 
-# How h1 leaves a write it didn't run: the real way, the code before, and a mutant.
+# The code of `OneCore.Writes`: as it is, the code before, and mutants.
 rules = [
-  {"as now", &Writes.answered/2, false},
-  {"before: h1 keeps its refusal as the write's answer", &Writes.keep/2, true},
-  {"mutant: h1 lets a claim it took over go, rather than give it back",
-   fn write, _refused ->
-     with {:ok, data, _tag} <- OneCore.Bucket.read(path),
-          %{"claim" => claim} when claim == write.claim <- JSON.decode!(data),
-          do: OneCore.Bucket.remove(path)
-   end, true}
+  {"as now", source, false},
+  # ab3bbdbbd: a claim let go was removed, which a removal sent again could do after the next request claimed it, and
+  # a claim's write sent again that found another's raised `Bucket.Ambiguous`. It waited for a claim by the clock,
+  # which stands still here, so it waits as many looks as the code as it is does.
+  {"before: a claim let go is removed, and one sent again that finds another's raises",
+   elem(System.cmd("git", ["-C", root, "show", "ab3bbdbbd:core/server/lib/one_core/writes.ex"]), 0)
+   |> String.replace("until \\\\ System.monotonic_time(:millisecond) + @awaited", "until \\\\ 17")
+   |> String.replace("System.monotonic_time(:millisecond) < until", "until > 0")
+   |> String.replace("awaited(path, mine, until)", "awaited(path, mine, until - 1)"), true},
+  {"before: h1 keeps its refusal as the write's answer",
+   mutant.("def answered(write, {:error, :forwarding_loop, _why}), do: let_go(write)",
+     "def answered(write, {:error, :forwarding_loop, _why} = refused), do: keep(write, refused)"), true},
+  {"mutant: h1 releases a claim it took over, rather than give it back",
+   mutant.(~s[%{"from" => %{"server" => server, "claim" => theirs}} -> {:replace, %{Map.delete(record, "from") | "server" => server, "claim" => theirs}}], ""), true},
+  {"mutant: a claim's write sent again that finds another's raises",
+   mutant.("    Bucket.Ambiguous -> :exists\n", "    e in Bucket.Ambiguous -> reraise(e, __STACKTRACE__)\n"), true},
+  {"mutant: a claim let go is removed, as it was before",
+   source
+   |> String.replace(":changed <- replaced(path, record, tag),", ":changed <- if(record[\"status\"] == \"released\", do: Bucket.remove(path) && :ok, else: replaced(path, record, tag)),")
+   |> String.replace(~s[      %{"status" => "released"} -> :ok\n], ~s[      %{"status" => "released"} -> :ok\n      :absent when mine != nil -> :ok\n]), true}
 ]
 
 # A write that ran is noted, and what it answered kept (`Writes.answered/2` does that in the background).
@@ -89,7 +113,9 @@ answered = fn
   other -> other
 end
 
-check = fn {label, refused_by, killed?}, h1_runs, claims_first ->
+check = fn {label, code, killed?}, h1_runs, claims_first ->
+  Code.compile_string(code, writes)
+
   # h1 runs what h2 asks it, as the server it's passed to does, and answers.
   h1 = fn ->
     Process.put(:server, "h1")
@@ -100,8 +126,7 @@ check = fn {label, refused_by, killed?}, h1_runs, claims_first ->
         ran.("h1", Process.get(:write))
 
       :run ->
-        refused = {:error, :forwarding_loop, "This server would pass vault_request on in turn"}
-        refused_by.(Process.get(:write), refused)
+        Writes.answered(Process.get(:write), {:error, :forwarding_loop, "This server would pass vault_request on in turn"})
         :forwarding_loop
 
       other ->
@@ -143,10 +168,8 @@ check = fn {label, refused_by, killed?}, h1_runs, claims_first ->
     Explore.explore(%{
       name: label,
       world: world,
-      # The bucket loses nothing here: a claim's removal that lands late, after another request claimed the key, removes
-      # theirs, and a request waiting for a claim (`awaited`) looks for as long as its clock, which stands still in
-      # the model checker, says, so the two aren't explored yet.
       requests: %{h2: h2},
+      loses: 1,
       always: fn run ->
         times = :ets.lookup_element(:writes, :ran, 2)
         record = with data when is_binary(data) <- Explore.Bucket.get(path), do: JSON.decode!(data)
@@ -155,10 +178,8 @@ check = fn {label, refused_by, killed?}, h1_runs, claims_first ->
         cond do
           match?(%{"error" => %{"message" => "This server would pass" <> _}}, answer) -> "not refused: the client was told h1 would pass it on"
           times > 1 -> "once: it ran #{times} times"
-          # The bucket couldn't say whether a claim it was sent again landed (`OneCore.Bucket`'s `Ambiguous`), which the
-          # client is told: an error, not an answer that it ran.
-          match?({:raised, "The bucket didn't say whether" <> _}, run.results.h2) -> nil
-          answer != :ran and not match?(%{"result" => %{"ran" => _}}, answer) -> "not refused: the client was answered #{inspect(answer)}"
+          match?({:raised, "The bucket didn't say whether" <> _}, run.results.h2) -> "decided: #{elem(run.results.h2, 1)}"
+          answer != :ran and not match?(%{"result" => %{"ran" => _}}, answer) -> "answered: the client was answered #{inspect(answer)}, not that it ran"
           times != 1 -> "once: it ran #{times} times, and the client was answered that it ran"
           not match?(%{"status" => "done", "sealed" => _}, record) -> "kept: what it answered isn't kept under its key (#{inspect(record)})"
           true -> nil
@@ -171,7 +192,7 @@ check = fn {label, refused_by, killed?}, h1_runs, claims_first ->
 
   cond do
     killed? and not ok -> IO.puts("killed #{label} (#{how}): #{Enum.join(Map.keys(violated), "; ")}")
-    killed? -> IO.puts("ok     #{label} (#{how}): #{interleavings} interleavings, as it should be where h1 runs it")
+    killed? -> IO.puts("ok     #{label} (#{how}): #{interleavings} interleavings, not told from the code as it is in this scenario")
     ok -> IO.puts("ok     #{label} (#{how}): #{interleavings} interleavings")
     true -> nil
   end
