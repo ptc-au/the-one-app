@@ -76,7 +76,7 @@ use client::serve::{Said, ServerDaemonStatus, ServerMembership, ServerUpdateStat
 use client::{Client, target};
 
 /// The public half of the key the platform signs each build it publishes with, BUILD_SIGNING_KEY in `tooling/release`
-/// (in 1Password, "The One App build signing key").
+/// (`BUILD_SIGNING_KEY` in `.env.schema`).
 const KEY: &str = "3fd5f3516020dafc3690044ac56dceef578b1f162b72ec4687af2d764192d2f2";
 /// Where the core's latest builds are, for a new network's first server, which has no network to download from yet:
 /// a list for each kind of machine, `<target>.json`, as the network's `download` gives it, which `tooling/release`
