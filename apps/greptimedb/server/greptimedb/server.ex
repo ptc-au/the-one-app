@@ -1,13 +1,23 @@
 defmodule GreptimeDB.Server do
   @moduledoc """
-  GreptimeDB, standalone, on the one server it's installed on (`install_service`): the network's telemetry, which
-  every server, client and the edge send their OTLP to, and agents read in SQL. Its data is in a bucket of its own (the
+  GreptimeDB, standalone, on the one server elected to run it, the leader (`GreptimeDB.Leader`): the network's
+  telemetry, which every server, client and the edge send their OTLP to, and agents read in SQL. The service runs on
+  every network server that can run it (`lacks/0`), and starts GreptimeDB once it's elected (`elect/1`), or as it
+  starts where it was the leader before (`GreptimeDB.Leader.resume/2`). Its data is in a bucket of its own (the
   network's Vault item "GreptimeDB bucket", switched on for greptimedb: its S3 address `bucket`, `access_key_id` and
   `secret_access_key`, scoped to that bucket alone, as the network's own bucket's keys are the presigner's alone), kept
   for 14 days (`ttl` of the database `public`). The service's folder holds its write-ahead log, its tables' metadata
   and its cache. Nothing of it is reached from outside the machine: it listens on 127.0.0.1 only, on ports chosen as it
   starts, and everything reaches it through this service's functions, as one of two users made as it starts: `one`,
   which writes, and `reader`, read-only, which every query runs as.
+
+  What's in the bucket is only read as GreptimeDB's metadata says (its tables, their regions), which it keeps on the
+  machine's disk, so each minute, and as it stops, the leader flushes every table's memtable to the bucket and saves
+  its metadata to the app's artifact (`GreptimeDB.save/3`), with GreptimeDB's own `greptime cli meta snapshot save`,
+  of a copy of it, as GreptimeDB holds the lock on its own. A server elected after it restores that first
+  (`greptime cli meta snapshot restore`), in place of what's on its disk, which may be older, and of its write-ahead
+  log, which the bucket's data is newer than. What's lost with a leader that stops without saving is what was written
+  since it last flushed, up to a minute; and while none runs GreptimeDB, what's exported is dropped.
 
   Its program is GreptimeDB's own release, downloaded once into the service's folder and checked against the
   release's SHA-256. Its config (`@config`) caps its caches and buffers to fit a server with
@@ -16,6 +26,7 @@ defmodule GreptimeDB.Server do
   """
   use GenServer
   @behaviour OneCore.Service
+  require Logger
   alias OpenTelemetryAPIExperimental.Histogram
   require Histogram
 
@@ -27,8 +38,12 @@ defmodule GreptimeDB.Server do
   }
   # How long the data is kept.
   @ttl "14d"
-  # How often the edge's minutes kept in the app's artifact are sent here, and GreptimeDB's size measured, in ms.
+  # How often the edge's minutes kept in the app's artifact are sent here, GreptimeDB's size measured and its data
+  # flushed and metadata saved, in ms.
   @every 60_000
+  # How long a server elected in another's place waits before it starts GreptimeDB, in ms: that one may still be
+  # running it, writing to the same bucket, until it next tries to save, within `@every`, and finds it lost.
+  @handover 75_000
   # Its config: caches and buffers capped to fit a 2-core, 4 GB server beside everything else, and every protocol off but
   # HTTP (OTLP and SQL), on 127.0.0.1.
   @config """
@@ -120,28 +135,66 @@ defmodule GreptimeDB.Server do
   def needs,
     do:
       "Linux on x86-64 or arm64, with about 600 MB of memory and a few GB of disk for 14 days of the network's telemetry. " <>
-        "Install it on one server only: the network's own."
+        "It's on every network server that can run it, and runs GreptimeDB on one of them at a time."
 
-  @impl GenServer
-  def init(_) do
-    send(self(), :start)
-    Process.send_after(self(), :minute, @every)
-    {:ok, %{program: nil, http: nil, users: nil, ready: false}}
+  @impl OneCore.Service
+  def lacks do
+    {system, machine} = {uname("-s"), uname("-m")}
+    if not Map.has_key?(@releases, {system, machine}), do: "GreptimeDB has no release for #{system} on #{machine}"
   end
 
   @impl GenServer
-  # GreptimeDB is started once the network's Vault has its bucket, which is looked for each minute until it does.
-  def handle_info(:start, state) do
-    case bucket() do
-      {:ok, bucket} ->
-        OneCore.Service.lack(self(), nil)
-        {:noreply, start(state, bucket)}
+  def init(_) do
+    # So it's told it's stopping (`terminate/2`), and saves GreptimeDB's metadata then.
+    Process.flag(:trap_exit, true)
+    send(self(), :resume)
+    Process.send_after(self(), :minute, @every)
+    {:ok, %{program: nil, http: nil, users: nil, ready: false, leader: false}}
+  end
 
-      {:error, why} ->
-        OneCore.Service.lack(self(), "GreptimeDB has no bucket: #{why}")
-        Process.send_after(self(), :start, @every)
-        {:noreply, state}
+  @doc "Has GreptimeDB run here, as the leader, where it doesn't already. Called each minute by the job `elect`."
+  def elect(service), do: GenServer.call(service, :elect)
+
+  @doc "Whether GreptimeDB runs here, as the leader (`GreptimeDB.Leader`), or is starting to."
+  def running?(service), do: GenServer.call(service, :running?)
+
+  @impl GenServer
+  # A server with GreptimeDB's metadata on its disk, as after a restart, starts it again where it's still the leader.
+  def handle_info(:resume, state) do
+    if File.dir?(metadata()) and leader(:resume, []),
+      do: started(state, nil),
+      else: {:noreply, state}
+  rescue
+    error -> elect_failed(error, state)
+  end
+
+  # Elected: where another was the leader it waits for that one to find it lost (`@handover`), and then starts from
+  # the metadata that one last saved, where it's still the leader.
+  def handle_info(:elect, %{leader: false} = state) do
+    with {:ok, _bucket} <- bucket() do
+      me = OneCore.Service.server()
+      was = leader(:elect, [])
+      snapshot = if GreptimeDB.Leader.restore?(was, me, File.dir?(metadata())), do: was["snapshot"]
+
+      if GreptimeDB.Leader.wait?(was, me) do
+        Process.send_after(self(), {:handover, snapshot}, @handover)
+        {:noreply, %{state | leader: true}}
+      else
+        started(state, snapshot)
+      end
+    else
+      _lacks -> {:noreply, state}
     end
+  rescue
+    error -> elect_failed(error, state)
+  end
+
+  def handle_info(:elect, state), do: {:noreply, state}
+
+  def handle_info({:handover, snapshot}, state) do
+    if leader(:resume, []), do: started(state, snapshot), else: {:noreply, %{state | leader: false}}
+  rescue
+    error -> elect_failed(error, state)
   end
 
   def handle_info(:ready?, state) do
@@ -158,19 +211,30 @@ defmodule GreptimeDB.Server do
     end
   end
 
-  # Each minute: the edge's minutes sent on, and how much memory and disk GreptimeDB takes, as metrics of its own
-  # (`greptimedb.memory`, `greptimedb.disk`, in bytes), which are kept here with the rest.
+  # Each minute: its data flushed and metadata saved, the edge's minutes sent on, and how much memory and disk
+  # GreptimeDB takes, as metrics of its own (`greptimedb.memory`, `greptimedb.disk`, in bytes), which are kept here
+  # with the rest. A leader that finds another elected stops GreptimeDB there and then.
   def handle_info(:minute, state) do
     Process.send_after(self(), :minute, @every)
     service = self()
 
     if state.ready do
-      # Who it runs for is asked here, of this process: in the task it's of the task's.
-      for who <- Enum.take(OneCore.Service.acts_for(), 1), do: Task.start(fn -> OneCore.Service.app(service, who, :edge) end)
-      Task.start(fn -> measure(state.program, OneCore.Service.folder(service)) end)
-    end
+      case save(state) do
+        "lost" ->
+          Port.close(state.program)
+          {:noreply, %{state | program: nil, http: nil, users: nil, ready: false, leader: false}}
 
-    {:noreply, state}
+        _kept ->
+          # Who it runs for is asked here, of this process: in the task it's of the task's.
+          for who <- Enum.take(OneCore.Service.acts_for(), 1),
+              do: Task.start(fn -> OneCore.Service.app(service, who, :edge) end)
+
+          Task.start(fn -> measure(state.program, OneCore.Service.folder(service)) end)
+          {:noreply, state}
+      end
+    else
+      {:noreply, state}
+    end
   end
 
   # What GreptimeDB says is in its own log, in `data_home/logs` of the service's folder: said here, a warning of a write would
@@ -178,24 +242,61 @@ defmodule GreptimeDB.Server do
   def handle_info({port, {:data, _said}}, %{program: port} = state), do: {:noreply, state}
 
   def handle_info({port, {:exit_status, status}}, %{program: port} = state),
-    do: {:stop, {:shutdown, "GreptimeDB stopped with #{status}"}, state}
+    do: {:stop, {:shutdown, "GreptimeDB stopped with #{status}"}, %{state | ready: false}}
 
-  # The bucket and its keys, from the network's Vault, read as the app for whoever it runs for here.
+  # Its port, closed, and the tasks it starts, ended, as it traps exits.
+  def handle_info({:EXIT, _from, _why}, state), do: {:noreply, state}
+
+  # Stopping, as its server does: its data flushed and metadata saved, as each minute.
+  @impl GenServer
+  def terminate(_why, state), do: if(state.ready, do: save(state))
+
+  # The bucket and its keys, from the network's Vault, read as the app for whoever it runs for here. Where there's
+  # none, the service says so (`services`), and it's elected again in a minute.
   defp bucket do
     case Enum.take(OneCore.Service.acts_for(), 1) do
-      [who] -> {:ok, OneCore.Service.app(self(), who, :bucket)}
-      [] -> {:error, "greptimedb doesn't run for anyone on this server yet"}
+      [who] ->
+        bucket = OneCore.Service.app(self(), who, :bucket)
+        OneCore.Service.lack(self(), nil)
+        {:ok, bucket}
+
+      [] ->
+        {:error, "greptimedb doesn't run for anyone on this server yet"}
     end
   rescue
-    error -> {:error, Exception.message(error)}
+    error ->
+      OneCore.Service.lack(self(), "GreptimeDB has no bucket: #{Exception.message(error)}")
+      {:error, Exception.message(error)}
   end
 
-  defp start(state, bucket) do
+  # The app's function `function` of `GreptimeDB.Leader`'s blob, with this server and `arguments`.
+  defp leader(function, arguments) do
+    [who | _] = OneCore.Service.acts_for()
+    OneCore.Service.app(self(), who, function, [OneCore.Service.server() | arguments])
+  end
+
+  # GreptimeDB started as the leader, from `snapshot` (base64) where it's given, or else from what's on its disk.
+  defp started(state, snapshot) do
+    {:ok, bucket} = bucket()
+    {:noreply, start(%{state | leader: true}, bucket, snapshot && Base.decode64!(snapshot))}
+  end
+
+  # What it couldn't read or start, said, and left to the next election, in a minute.
+  defp elect_failed(error, state) do
+    Logger.warning("GreptimeDB didn't start: #{Exception.message(error)}")
+    {:noreply, %{state | leader: false}}
+  end
+
+  defp data_home, do: Path.join(OneCore.Service.folder(self()), "data_home")
+  defp metadata, do: Path.join(data_home(), "metadata")
+
+  defp start(state, bucket, snapshot) do
     folder = OneCore.Service.folder(self())
     executable = program(folder)
     [http, grpc] = free_ports(2)
-    data = Path.join(folder, "data_home")
+    data = data_home()
     File.mkdir_p!(data)
+    if snapshot, do: restore(executable, data, snapshot)
     %URI{path: "/" <> name} = address = URI.parse(bucket["bucket"])
 
     # Its two users, with passwords made now, in a file only this machine's user reads.
@@ -214,7 +315,8 @@ defmodule GreptimeDB.Server do
     # The shell ends as GreptimeDB does, with its status, so this process stops too and is started again; what watches
     # its input writes nowhere, as the port stays open while anything holds its output. It stops GreptimeDB (SIGTERM,
     # which it shuts down cleanly on) once its input closes, as it does when this process ends.
-    script = ~S{exec 3<&0; "$0" standalone start -c "$1" "$2" </dev/null & child=$!; (cat <&3; kill $child) >/dev/null 2>&1 & wait $child}
+    script =
+      ~S{exec 3<&0; "$0" standalone start -c "$1" "$2" </dev/null & child=$!; (cat <&3; kill $child) >/dev/null 2>&1 & wait $child}
 
     # The bucket's keys are given in its environment, as GreptimeDB reads its config there too, never in a file.
     storage = %{
@@ -247,8 +349,78 @@ defmodule GreptimeDB.Server do
     %{state | program: port, http: http, users: users}
   end
 
+  # GreptimeDB's metadata in `data` as `snapshot` has it, in place of what's there, and with no write-ahead log: what
+  # was in it before the bucket's data was flushed by another server is older than that data.
+  defp restore(executable, data, snapshot) do
+    for dir <- ["metadata", "wal"], do: File.rm_rf!(Path.join(data, dir))
+    File.write!(Path.join(data, "snapshot.metadata.fb"), snapshot)
+
+    snapshot!(executable, data, [
+      "restore",
+      "--store-addrs",
+      "raftengine://" <> Path.join(data, "metadata"),
+      "--file-path",
+      "snapshot.metadata.fb"
+    ])
+  end
+
+  # Every table's memtable flushed to the bucket, and GreptimeDB's metadata saved to the app's artifact, where this
+  # server is still the leader: `kept` or `lost`. Whether it is is looked at first, as a flush writes to the bucket,
+  # where another leader may be writing now. What failed is said, and tried again in a minute.
+  defp save(state) do
+    if leader(:resume, []), do: flushed(state), else: "lost"
+  rescue
+    error ->
+      Logger.warning("GreptimeDB's metadata wasn't saved: #{Exception.message(error)}")
+      "unsaved"
+  end
+
+  defp flushed(state) do
+    %{"results" => [%{"rows" => tables}]} =
+      sql(
+        state,
+        :one,
+        "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'"
+      )
+
+    if tables != [], do: sql(state, :one, Enum.map_join(tables, ";", fn [table] -> "ADMIN flush_table('#{table}')" end))
+
+    # A copy of it, as GreptimeDB holds the lock on it: what it last wrote is the end of the copy's log, which the
+    # snapshot tool reads up to.
+    data = data_home()
+    copy = Path.join(data, "metadata_copy")
+    File.rm_rf!(copy)
+    File.cp_r!(Path.join(data, "metadata"), copy)
+    File.rm!(Path.join(copy, "LOCK"))
+    File.rm_rf!(Path.join(data, "snapshot.metadata.fb"))
+    executable = program(OneCore.Service.folder(self()))
+    snapshot!(executable, data, ["save", "--store-addrs", "raftengine://" <> copy, "--file-path", "snapshot"])
+    snapshot = File.read!(Path.join(data, "snapshot.metadata.fb"))
+    leader(:save, [Base.encode64(snapshot)])
+  end
+
+  # GreptimeDB's own `greptime cli meta snapshot`, of its metadata (raft-engine, as standalone keeps it), its file
+  # in `data`, as the tool takes a file's path from where it runs.
+  defp snapshot!(executable, data, arguments) do
+    args = ["cli", "meta", "snapshot" | arguments] ++ ["--backend", "raft-engine-store"]
+
+    case System.cmd(executable, args, cd: data, stderr_to_stdout: true) do
+      {_said, 0} ->
+        :ok
+
+      {said, status} ->
+        raise "greptime cli meta snapshot #{hd(arguments)} stopped with #{status}: #{String.slice(said, -500, 500)}"
+    end
+  end
+
   @impl GenServer
   def handle_call(:ports, _from, state), do: {:reply, if(state.ready, do: state), state}
+  def handle_call(:running?, _from, state), do: {:reply, state.leader, state}
+
+  def handle_call(:elect, _from, state) do
+    if not state.leader, do: send(self(), :elect)
+    {:reply, nil, state}
+  end
 
   # GreptimeDB as the code before started it (its config, its users, where it keeps its data) isn't what this code
   # reads and writes, so it starts again in this code, as it does where its server starts on an older version and
@@ -294,7 +466,11 @@ defmodule GreptimeDB.Server do
       sql(state, :reader, sql)
     else
       %{"results" => [%{"rows" => columns}]} =
-        sql(state, :reader, "SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'public'")
+        sql(
+          state,
+          :reader,
+          "SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'public'"
+        )
 
       nonce = Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
       scoped = GreptimeDB.Scope.query(sql, Enum.map(columns, &List.to_tuple/1), apps, me, nonce)
@@ -357,12 +533,16 @@ defmodule GreptimeDB.Server do
     executable = Path.join([folder, name, "greptime"])
 
     if not File.exists?(executable) do
+      # Written to a file as it arrives, not held in memory: it's 180 MB, beside a server in 4 GB (the fallback's).
       url = "https://github.com/GreptimeTeam/greptimedb/releases/download/#{@version}/#{name}.tar.gz"
-      %{status: 200, body: archive} = Req.get!(url, decode_body: false, receive_timeout: 600_000)
-      got = Base.encode16(:crypto.hash(:sha256, archive), case: :lower)
+      archive = Path.join(folder, "#{name}.tar.gz")
+      %{status: 200} = Req.get!(url, decode_body: false, receive_timeout: 600_000, into: File.stream!(archive))
+      hash = archive |> File.stream!(1_048_576) |> Enum.reduce(:crypto.hash_init(:sha256), &:crypto.hash_update(&2, &1))
+      got = Base.encode16(:crypto.hash_final(hash), case: :lower)
       expected = release_sha256(name)
       if got != expected, do: raise("#{name}.tar.gz has SHA-256 #{got}, not #{expected}")
-      :ok = :erl_tar.extract({:binary, archive}, [:compressed, {:cwd, String.to_charlist(folder)}])
+      :ok = :erl_tar.extract(String.to_charlist(archive), [:compressed, {:cwd, String.to_charlist(folder)}])
+      File.rm!(archive)
     end
 
     executable
