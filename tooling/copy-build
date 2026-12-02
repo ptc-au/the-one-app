@@ -72,7 +72,8 @@ done | sort -k2,2n -k1,1nr -k3,3nr | cut -d' ' -f4- | while read -r there; do
          mkdir -p "$(dirname "$folder")" && cp -a --reflink=always "$from/$folder" "$folder" & copies+=($!)
        fi
      done
-     for copy in "${copies[@]}"; do wait "$copy" || exit 1; done' sh "$there" $folders 2>/dev/null; then
+     # Every copy is waited for, a failed one too, or what is still copying lands in the folders removed below.
+     failed=0 && for copy in "${copies[@]}"; do wait "$copy" || failed=1; done && exit $failed' sh "$there" $folders 2>/dev/null; then
     changed=$( { differs "$here"; git -C "$there" diff --no-renames --name-only -z "$(git rev-parse HEAD)"; } | tr '\0' '\n' | sort -u)
     git ls-files | grep -vxF -e "$changed" | while read -r file; do touch -h -r "$there/$file" "$file"; done
     # A folder's time too, which a build script that watches a folder (`cargo::rerun-if-changed=flutter`, the
