@@ -87,6 +87,8 @@ pub use pressure::Pressure;
 pub(crate) use pressure::Deadlines;
 #[cfg(target_os = "android")]
 use android::{Display, Handle, NativeWindow, appearance, clipboard, reduced_motion, text_size};
+#[cfg(target_vendor = "apple")]
+mod apple;
 #[cfg(target_os = "ios")]
 pub mod ios;
 #[cfg(target_os = "ios")]
@@ -236,6 +238,15 @@ impl crate::view::Device for Computer {
     }
     fn open_files(&mut self, accept: &[String], multiple: bool, chosen: Box<dyn FnOnce(Vec<std::path::PathBuf>) + Send>) -> bool {
         open_files(accept, multiple, chosen);
+        true
+    }
+    #[cfg(target_os = "macos")]
+    fn detects_text(&self) -> bool {
+        true
+    }
+    #[cfg(target_os = "macos")]
+    fn detect_text(&mut self, image: Vec<u8>, detected: Box<dyn FnOnce(Result<serde_json::Value, String>) + Send>) -> bool {
+        apple::detect_text(&image, detected);
         true
     }
 }

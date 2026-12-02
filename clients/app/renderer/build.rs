@@ -17,9 +17,9 @@ fn main() {
     shaders();
     println!("cargo::rerun-if-changed=flutter");
     match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
-        Ok("macos") => text_input(&["src/platform/mac/text_input.mm"], &["flutter/flutter/shell/platform/darwin/macos/framework/Source/FlutterTextInputPlugin.mm"]),
+        Ok("macos") => text_input(&["src/platform/mac/text_input.mm", "src/platform/apple/detect_text.mm"], &["flutter/flutter/shell/platform/darwin/macos/framework/Source/FlutterTextInputPlugin.mm"]),
         Ok("ios") => text_input(
-            &["src/platform/ios/text_input.mm", "src/platform/ios/device.mm"],
+            &["src/platform/ios/text_input.mm", "src/platform/ios/device.mm", "src/platform/apple/detect_text.mm"],
             &[
                 "flutter/flutter/shell/platform/darwin/ios/framework/Source/FlutterTextInputPlugin.mm",
                 "flutter/flutter/fml/platform/darwin/string_range_sanitization.mm",
@@ -47,6 +47,8 @@ fn text_input(ours: &[&str], plugin: &[&str]) {
         build.flag("-fobjc-arc");
         println!("cargo::rustc-link-lib=framework=Cocoa");
         println!("cargo::rustc-link-lib=framework=QuartzCore");
+        println!("cargo::rustc-link-lib=framework=Vision");
+        println!("cargo::rustc-link-lib=framework=ImageIO");
     } else if os == "ios" {
         // What the iOS plugin has of Flutter's engine that Swift makes there, and ICU's one call, which the system's
         // ICU answers (`src/platform/ios/include`).
@@ -57,6 +59,9 @@ fn text_input(ours: &[&str], plugin: &[&str]) {
         println!("cargo::rustc-link-lib=framework=UIKit");
         // The document scanner (`device.mm`): VisionKit's, and the photo library's picker where there's no scanner.
         println!("cargo::rustc-link-lib=framework=VisionKit");
+        // The text reader (`apple/detect_text.mm`): Vision's, over ImageIO's pictures.
+        println!("cargo::rustc-link-lib=framework=Vision");
+        println!("cargo::rustc-link-lib=framework=ImageIO");
         // The code scanner (`device.mm`): the camera, read through AVFoundation.
         println!("cargo::rustc-link-lib=framework=AVFoundation");
         println!("cargo::rustc-link-lib=framework=PhotosUI");

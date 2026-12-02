@@ -820,6 +820,15 @@ impl crate::view::Device for Device {
         unsafe { device_scans_code() }
     }
 
+    fn detects_text(&self) -> bool {
+        true
+    }
+
+    fn detect_text(&mut self, image: Vec<u8>, detected: Box<dyn FnOnce(Result<serde_json::Value, String>) + Send>) -> bool {
+        super::apple::detect_text(&image, detected);
+        true
+    }
+
     fn scan_code(&mut self, read: Box<dyn FnOnce(Result<Option<String>, i64>) + Send>) -> bool {
         // The scanner tells it once, as it closes, and a scanner that doesn't show tells nothing.
         let context = Box::into_raw(Box::new(read)) as *mut c_void;
