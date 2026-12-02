@@ -1,19 +1,24 @@
-//! Computer Use's native code in the app: a phone's own screen, which a server acting for its person uses through
-//! the app while it runs, as `computer-use_<action>` asked of the device (`client::DeviceTools`). On Android it's the
-//! app's accessibility service (`clients/app/gen/android/.../ComputerUse.kt`), which its person turns on in Settings
-//! → Accessibility. Elsewhere a device has none: a computer's screen is Computer Use's service on its server, and an
-//! iPhone lets no app use its screen.
+//! Computer Use's native code in the app: the screen of the device it runs on, which a server acting for its person
+//! uses through the app while it runs, as `computer-use_<tool>` asked of the device (`client::DeviceTools`). On a
+//! computer it's Cua Driver, which the app runs (`desktop`). On Android it's the app's accessibility service
+//! (`clients/app/gen/android/.../ComputerUse.kt`), which its person turns on in Settings → Accessibility. An iPhone
+//! lets no app use its screen.
 
 use std::sync::Arc;
 
 use client::DeviceTools;
 
-/// The tools of this device's own that Computer Use answers: on Android its screen, and elsewhere none.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod desktop;
+
+/// The tools of this device's own that Computer Use answers: its screen, where an app may use it.
 pub fn tools() -> Vec<Arc<dyn DeviceTools>> {
     #[cfg(target_os = "android")]
     return vec![Arc::new(android::Phone)];
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "ios")]
     return Vec::new();
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    return vec![Arc::new(desktop::Desktop::default())];
 }
 
 /// Whether this phone's person has turned Computer Use on, `{"on": bool}`, for Computer Use's page on the phone:

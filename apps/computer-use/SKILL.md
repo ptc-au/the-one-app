@@ -70,25 +70,20 @@ itself one window can't be aimed at.
 - On a Mac, `ctrl` with a letter, digit or punctuation is ⌘, as a shortcut means there (`ctrl+l`, `ctrl+c`,
   `ctrl+t`), and with anything else ⌃ (`ctrl+Tab`). `super`, `cmd` and `meta` are ⌘, `alt` is ⌥, and `control` is
   always ⌃ (`control+c` in Terminal).
-- A computer's own screen is live video too (`stream`, for a person's app). A Mac's goes through its helper, which
-  macOS may ask about once more, to let it capture the screen directly.
+- A computer's own screen is live video too (`stream`, for a person's app).
 - Windows and elements are a computer's own screen's only: another screen is used whole.
 
-Only the computer's person, the user its server is for, and the network's owner may use it. A computer gets it with
-`install_service --app computer-use --service ComputerUse.Desktop --server <key>`. The service runs Cua Driver
-(trycua/cua) in its person's session: on a Mac a launchd agent, on Linux a systemd user unit that starts with their
-desktop (an X11 or XWayland one), on Windows a scheduled task of theirs that starts as they log on. Until they're
-signed in to it, `screens` says Cua Driver isn't running there. On Windows it runs as their limited user, as their
-server does, so it can't use a window of a program run as administrator.
+Only the computer's person may use it. A computer is a screen while the One App is open on it, running or in the
+background: the app runs Cua Driver (trycua/cua) in its person's session, on Linux their X11 or XWayland desktop. On
+Windows it runs as their limited user, so it can't use a window of a program run as administrator.
 
-On a Mac it runs inside a small app, Computer Use for the One App, which macOS lets see the screen only with Screen
-Recording and use the mouse and keyboard only with Accessibility, which only the Mac's person can allow. `screens`
-says in the Mac's description which is missing, asking macOS nothing. The first time an action needs one, System
-Settings opens on the Mac where it's turned on, and the action says what's missing, with the link that opens it there.
-They allow it in System Settings → Privacy & Security → Screen & System Audio Recording, and → Accessibility, by
-turning on Computer Use for the One App in each. macOS keeps that
-through the app's updates and Cua Driver's, and asks again now and then for Screen Recording, as it does of every
-app that records the screen.
+On a Mac, macOS lets the One App see the screen only with Screen Recording and use the mouse and keyboard only with
+Accessibility, which only the Mac's person can allow. `screens` says in the Mac's description which is missing,
+asking macOS nothing. The first time an action needs one, System Settings opens on the Mac where it's turned on, and
+the action says what's missing, with the link that opens it there. They allow it in System Settings → Privacy &
+Security → Screen & System Audio Recording, and → Accessibility, by turning on The One App in each. macOS keeps that
+through the app's updates, and asks again now and then for Screen Recording, as it does of every app that records the
+screen.
 
 ## A person's own phone
 

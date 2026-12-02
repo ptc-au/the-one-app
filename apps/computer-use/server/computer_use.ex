@@ -2,7 +2,7 @@ defmodule ComputerUse do
   @moduledoc """
   Computer Use: an agent looks at a screen and acts on it, and its person watches.
 
-  Its own screens are computers' own (`ComputerUse.Desktop`, its service on a Mac, Linux or Windows desktop), and
+  Its own screens are computers' own (`ComputerUse.Desktop`, a Mac, Linux or Windows desktop where the One App is open), and
   Android phones' own, which their app answers for (`ComputerUse.Phone`). Other apps bring theirs: it offers the hook `screens`, which an app with screens hooks into
   (`computer-use.screens`): a hook that collects, answered with the app's list of the screens the caller may
   use, and why each of its machines that couldn't list its own couldn't, so lists from many apps sit side by side,
@@ -77,7 +77,7 @@ defmodule ComputerUse do
   def icon, do: "client/icon.svg"
 
   @impl true
-  def requires, do: %{"core" => ">= 0.34.604", "sign-in" => "to name a phone as its person knows it", "webrtc" => "to show a computer's screen live"}
+  def requires, do: %{"core" => ">= 0.38.5", "sign-in" => "to name a phone as its person knows it", "webrtc" => "to show a computer's screen live"}
 
   @impl true
   def offers do
