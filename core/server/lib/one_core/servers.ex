@@ -665,7 +665,8 @@ defmodule OneCore.Servers do
 
   @doc """
   Invalidates what's cached of the servers acting for `owner`: their list, and what each server on it acts for, has
-  installed and is called. The network's first owner, and who was renamed, are the network's.
+  installed and is called. The network's first owner, and who was renamed, are the network's, and whoever waits on
+  the network's list (`:listed`, as `OneCore.Tunnel` does) is told it may have changed.
   """
   def reload(owner) do
     Cache.invalidate(__MODULE__, {:listed, owner})
@@ -673,6 +674,8 @@ defmodule OneCore.Servers do
     servers = for key <- keys, what <- [{:members, key}, {:installed, key}, {:lacking, key}, {:name, key}], do: what
     Enum.each(if(owner == @network, do: [:first_owner, :renamed | servers], else: servers), &Cache.invalidate(__MODULE__, &1))
     reread(keys)
+    if owner == @network, do: Registry.dispatch(OneCore.Waiting, :listed, fn waiting -> for {process, _} <- waiting, do: send(process, :listed) end)
+    :ok
   end
 
   # What's cached of each server in `keys` is read again at once where the bucket is far away and kept, as `members`,

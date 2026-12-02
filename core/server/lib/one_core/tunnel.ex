@@ -19,7 +19,8 @@ defmodule OneCore.Tunnel do
 
   The edge gives a network server both tunnels' tokens as it asks (`/presigner/tunnel`), so a server that starts
   joins by itself, and a machine keeps no secret for them. A server that isn't one of the network's own runs neither:
-  its person's computer takes no calls.
+  its person's computer takes no calls. One added to the network's list joins as it hears so, and one taken off leaves
+  (PTC, 2 Dec: one added stayed out, and one taken off would have been sent calls, until each started again).
   """
   use GenServer
   require Logger
@@ -51,13 +52,17 @@ defmodule OneCore.Tunnel do
     :exit, _ -> :ok
   end
 
-  # Its state is the tunnels' tokens, once the edge gave them, the connectors it runs, by tunnel, whether it's to
-  # run the relay, and the timer of its next try (`again/1`).
+  # Its state is the tunnels' tokens, once the edge gave them, the connectors it runs, by tunnel, whether it's one of
+  # the network's own (`listed`), whether it's to run the relay, and the timer of its next try (`again/1`).
   @impl true
   def init(nil) do
-    if Application.get_env(:one_core, :address) && Servers.network?(Server.key()) && Server.origin() > 0,
-      do: {:ok, %{tokens: nil, network: nil, relay: nil, relays: false, up: false, aside: Server.aside?(), again: nil}, {:continue, :up}},
-      else: :ignore
+    if Application.get_env(:one_core, :address) && Server.origin() > 0 do
+      Registry.register(OneCore.Waiting, :listed, nil)
+      state = %{tokens: nil, listed: Servers.network?(Server.key()), network: nil, relay: nil, relays: false, up: false, aside: Server.aside?(), again: nil}
+      {:ok, state, {:continue, :up}}
+    else
+      :ignore
+    end
   end
 
   # It joins once the server is up, which it waits for apart, as that's after this has started.
@@ -89,12 +94,15 @@ defmodule OneCore.Tunnel do
 
   def handle_info(:run, state), do: {:noreply, run(%{state | again: nil})}
   def handle_info(:up, state), do: {:noreply, run(%{state | up: true})}
+  def handle_info(:listed, state), do: {:noreply, run(%{state | listed: Servers.network?(Server.key())})}
 
   # Brings what runs to what it's to: the network's connector while it takes calls, and the relay with its connector
   # while it's this server's. Where something fails it's tried again in `@again`.
+  defp run(%{listed: false, network: nil, relay: nil} = state), do: state
+
   defp run(state) do
-    state = %{state | tokens: state.tokens || tokens()}
-    takes = state.up and not state.aside
+    state = %{state | tokens: state.tokens || (state.listed && tokens())}
+    takes = state.up and not state.aside and state.listed
 
     state =
       cond do
@@ -104,12 +112,12 @@ defmodule OneCore.Tunnel do
       end
 
     cond do
-      state.relays and state.relay == nil ->
+      state.relays and state.listed and state.relay == nil ->
         {:ok, port} = Server.relay_start(String.to_integer(System.get_env("ONE_RELAY_PORT", "0")))
         Logger.info("This server runs the network's relay, on port #{port}")
         %{state | relay: connect(state.tokens["relay"], port)}
 
-      not state.relays and state.relay != nil ->
+      not (state.relays and state.listed) and state.relay != nil ->
         disconnect(state.relay)
         Server.relay_stop()
         Logger.info("This server no longer runs the network's relay")
