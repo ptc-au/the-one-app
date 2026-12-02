@@ -186,12 +186,7 @@ defmodule OneCore.Services do
   def folder(app, service), do: Path.join([Server.home(), "services", app, service])
 
   # The system this server runs on, as npm's `os` names it.
-  defp system do
-    case :os.type() do
-      {:win32, _} -> "win32"
-      {:unix, name} -> Atom.to_string(name)
-    end
-  end
+  defp system, do: :os.type() |> elem(1) |> Atom.to_string()
 
   defp runs_here(%{os: [_ | _] = os}, service) do
     if system() in os, do: :ok, else: {:error, "#{service} runs on #{Enum.join(os, ", ")}, and this server runs on #{system()}"}

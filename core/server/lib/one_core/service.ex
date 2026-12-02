@@ -19,8 +19,8 @@ defmodule OneCore.Service do
   @callback called() :: String.t()
 
   @doc """
-  The operating systems the service runs on, as npm's `os` field in package.json names them (`"darwin"`, `"linux"`,
-  `"win32"`). Left out, it runs on any. Settings shows it only on servers of these, and a server of another refuses it.
+  The operating systems the service runs on, as npm's `os` field in package.json names them (`"linux"`). Left out,
+  it runs on any. Settings shows it only on servers of these, and a server of another refuses it.
   """
   @callback os() :: [String.t()]
 

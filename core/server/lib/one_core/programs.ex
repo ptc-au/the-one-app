@@ -1,15 +1,13 @@
 defmodule OneCore.Programs do
   @moduledoc """
   The programs an installed server runs that its release names rather than carries, each as `{url, sha256}` of a zip
-  (`tooling/release`): Bun, which builds apps, on every machine, and Git, which reads apps' sources
-  (`OneCore.Apps.Git`), on Windows, as Linux and a Mac have their own and Windows doesn't. Each is downloaded the
-  first time it's needed and kept, unpacked whole, in the server's home, `<name>/<sha256>`, so an update downloads
+  (`tooling/release`): Bun, which builds apps. Each is downloaded the first time it's needed and kept, unpacked whole, in the server's home, `<name>/<sha256>`, so an update downloads
   none of its own. One started with `mix network` uses those on its PATH, as the rest of the repo does.
   """
   alias OneCore.Server
 
   @doc """
-  The path of the program `name`, `:bun` or `:git`: `{:ok, path}`, or `{:error, why}`, saying what to do where it
+  The path of the program `name`, `:bun`, or `:git`, which a server's machine has: `{:ok, path}`, or `{:error, why}`, saying what to do where it
   can't be found or downloaded.
   """
   def path(name) do
@@ -45,10 +43,8 @@ defmodule OneCore.Programs do
     end
   end
 
-  # The program in a zip unpacked, at its top or in a folder there: Bun's is in a folder of its own, and Git's
-  # commands are in `cmd`. Windows finds a program by its extension.
+  # The program in a zip unpacked, at its top or in a folder there, as Bun's is.
   defp program(folder, name) do
-    file = if match?({:win32, _}, :os.type()), do: name <> ".exe", else: name
-    List.first(Path.wildcard(Path.join(folder, file)) ++ Path.wildcard(Path.join([folder, "*", file])))
+    List.first(Path.wildcard(Path.join(folder, name)) ++ Path.wildcard(Path.join([folder, "*", name])))
   end
 end

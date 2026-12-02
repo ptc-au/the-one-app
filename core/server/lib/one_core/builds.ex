@@ -49,16 +49,10 @@ defmodule OneCore.Builds do
   defp series(%Version{major: major}), do: major
   defp series(nil), do: nil
 
-  @doc "The kind of machine this is, as builds are named, the same as a client names it: `linux-x86_64`, `macos-aarch64`."
+  @doc "The kind of machine this is, as builds are named, the same as a client names it: `linux-x86_64`."
   def target do
     [arch | _] = String.split(to_string(:erlang.system_info(:system_architecture)), "-")
-
-    case :os.type() do
-      {:unix, :darwin} -> "macos-" <> arch
-      {:unix, os} -> "#{os}-#{arch}"
-      # Windows' VM says only `win32`, and Erlang/OTP's one Windows build is x64's, which an ARM PC runs emulated.
-      {:win32, _} -> "windows-x86_64"
-    end
+    "linux-" <> arch
   end
 
   @doc """

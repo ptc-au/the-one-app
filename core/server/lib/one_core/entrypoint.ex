@@ -156,7 +156,7 @@ defmodule OneCore.Entrypoint do
   end
 
   defp checked(bun, builder, source, true) do
-    case Command.run([bun, Path.join(builder, "lint-app.js"), source], @timeout, env: runtime()) do
+    case Command.run([bun, Path.join(builder, "lint-app.js"), source], @timeout) do
       %{exit: 0, stdout: said} -> {:ok, String.trim(said)}
       %{stdout: said, stderr: errors} -> {:error, not_checked(said <> errors)}
     end
@@ -276,22 +276,9 @@ defmodule OneCore.Entrypoint do
   end
 
   defp run(bun, args, failed, folder) do
-    case Command.run([bun | args], @timeout, cd: folder, env: runtime()) do
+    case Command.run([bun | args], @timeout, cd: folder) do
       %{exit: 0} -> :ok
       %{stdout: said, stderr: errors} -> {:error, "#{failed}:\n#{String.trim(said <> errors)}"}
-    end
-  end
-
-  # The Solid compiler is a native Windows DLL Bun loads, which needs the Visual C++ runtime, and a PC may not have it:
-  # its DLLs are the Erlang VM's, beside it (`tooling/release`), so Bun looks in the VM's folder too.
-  defp runtime do
-    case :os.type() do
-      {:win32, _} ->
-        erts = Path.join([:code.root_dir(), "erts-#{:erlang.system_info(:version)}", "bin"])
-        [{"PATH", String.replace(erts, "/", "\\") <> ";" <> System.get_env("PATH", "")}]
-
-      _ ->
-        []
     end
   end
 end

@@ -243,6 +243,6 @@ defmodule OneCore.Nif do
     error in CompileError -> {:error, Exception.message(error)}
   end
 
-  # What the VM loads a library by, which it finds by the name without it: a DLL on Windows.
-  defp extension, do: if(match?({:win32, _}, :os.type()), do: ".dll", else: ".so")
+  # What the VM loads a library by, which it finds by the name without it.
+  defp extension, do: ".so"
 end

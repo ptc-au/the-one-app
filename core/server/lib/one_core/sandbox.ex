@@ -410,7 +410,7 @@ defmodule OneCore.Sandbox do
   # `{:ok, child, port, context}`, or `{:error, why}` with why it couldn't start or load.
   # What's asked waits for its child's answer, which it gives or fails within `@silent` of its start, or not at all
   # if it stops: a first call has it load, which compiles the app's code, and takes longer than the five seconds a
-  # call waits by default where a machine is slow (a Windows server's).
+  # call waits by default where a machine is slow.
   defp child(owner, version, required, files, ask) do
     key = key(version, required)
 
@@ -711,8 +711,7 @@ defmodule OneCore.Sandbox do
     folder
   end
 
-  # The emulator erlexec starts is named by the release (`tooling/release`): `<EMU>.smp` in the VM's bin folder. Windows'
-  # has the VM in `one-server.exe`, with its emulator beside it as a DLL.
+  # The emulator erlexec starts is named by the release (`tooling/release`): `<EMU>.smp` in the VM's bin folder.
   defp emulator(erts) do
     case Path.wildcard(Path.join(erts, "bin/*.smp")) do
       [emulator] -> Path.basename(emulator, ".smp")
