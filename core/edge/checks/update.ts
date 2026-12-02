@@ -473,7 +473,8 @@ export const machines: Machine<World>[] = [
   machine({ name: "Andre's two servers and a group's, one stopping", actsFor: { a: ["users/andre"], b: ["users/andre"], y: ["groups/systems"] }, builds: 1, crashes: 1, loses: 0, fails: 0, alarms: 4 }),
   machine({
     name: "servers that say they're running before their apps have started",
-    actsFor: { a: ["users/andre"], b: ["users/andre"] },
+    // A group's server too, which may still be preparing: only then is a server that's the last for someone held back.
+    actsFor: { a: ["users/andre"], b: ["users/andre"], y: ["groups/systems"] },
     builds: 1,
     crashes: 0,
     loses: 0,
