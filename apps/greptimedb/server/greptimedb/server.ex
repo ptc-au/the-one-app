@@ -138,8 +138,10 @@ defmodule GreptimeDB.Server do
 
     File.write!(Path.join(folder, "config.toml"), config)
 
-    # `exec` keeps one process; the shell before it waits on its input, and stops GreptimeDB once it closes.
-    script = ~s(exec 3<&0; "$0" standalone start -c "$1" </dev/null & child=$!; cat <&3 >/dev/null; kill $child; wait $child)
+    # The shell ends as GreptimeDB does, with its status, so this process stops too and is started again; what watches
+    # its input writes nowhere, as the port stays open while anything holds its output. It stops GreptimeDB (SIGTERM,
+    # which it shuts down cleanly on) once its input closes, as it does when this process ends.
+    script = ~S{exec 3<&0; "$0" standalone start -c "$1" </dev/null & child=$!; (cat <&3; kill $child) >/dev/null 2>&1 & wait $child}
 
     port =
       Port.open({:spawn_executable, System.find_executable("sh")}, [
