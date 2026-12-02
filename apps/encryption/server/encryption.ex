@@ -24,7 +24,7 @@ defmodule Encryption do
   @impl true
   def requires,
     do: %{
-      "core" => ">= 0.37.354",
+      "core" => ">= 0.38.0",
       "database" => "to keep when it last checked who holds your keys",
       "telemetry" => "to raise an alert while a server that acts for you is waiting for your key",
       "sign-in" => "to tell a device that can hold your key, an app's, from a browser or an assistant, which can't"
@@ -164,11 +164,11 @@ defmodule Encryption do
   defp whose(owner), do: whom(owner) <> "'s"
 
   @doc """
-  The keys of the servers that should hold an encrypted artifact's keys: those acting for whose it is, as scopes nest,
-  their own first, then the network's (`OneCore.Apps.covering/1`). They're who run its
-  calls, so one that lacks them can't, and one that holds them and isn't here has access it doesn't need.
+  The keys of the servers that should hold an encrypted artifact's keys: the network's own (`OneCore.Apps.servers/1`).
+  They're who run its calls, so one that lacks them can't, and one that holds them and isn't one has access it
+  doesn't need.
   """
-  def should(name), do: OneCore.Apps.covering(User.owner(name))
+  def should(_name), do: OneCore.Apps.servers()
 
   @doc """
   How each artifact encrypted for `owner` stands: its epoch, the servers that hold its keys, those that should and don't

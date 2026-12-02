@@ -82,7 +82,7 @@ defmodule Vault.Store do
     if call.subject == as.subject or call.server in servers do
       own(as)
     else
-      :no_response = Call.forward(call, Enum.filter(servers, &(&1 in OneCore.Apps.covering(call.subject))))
+      :no_response = Call.forward(call, servers)
       raise "#{as.subject}'s Vault can't be opened just now: none of the servers that open it answered."
     end
   end

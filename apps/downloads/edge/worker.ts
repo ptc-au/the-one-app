@@ -105,8 +105,7 @@ export default {
 /** Calls the tool `name` of the network's apps as whoever's signed in, as their device, and gives what it answered. */
 async function call<T>(signed: Signed, name: string, args: object): Promise<T> {
   const message = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args, _meta: { device: signed.device } } });
-  const servers = new Set([...(await env.NETWORK.servers(`${signed.who}/`)), ...(await env.NETWORK.servers())]);
-  const reached = await env.RELAY.forward([...servers], message);
+  const reached = await env.RELAY.forward(await env.NETWORK.servers(), message);
   if (!reached) throw new Error("None of this network's servers answered. Try again once one is on.");
   type Result = { isError?: boolean; content?: { text?: string }[]; structuredContent?: T };
   const { result, error }: { result?: Result; error?: { message?: string } } = JSON.parse(reached.answer);

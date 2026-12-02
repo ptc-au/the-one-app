@@ -820,7 +820,7 @@ defmodule Database.Lease do
   # Where the lease goes, of the servers that may hold it, where it's at `holder` (`OneCore.Placement.place/3`).
   # Said as what it's given or decides changes, as it's asked on every call a follower passes on.
   defp placed(data, holder) do
-    servers = opening(data, OneCore.Apps.servers(OneCore.User.owner(OneCore.Artifact.name(data.artifact))))
+    servers = opening(data, OneCore.Apps.servers())
     ready = OneCore.Placement.kept(OneCore.Apps.ready(servers), OneCore.Apps.stopped(servers), holder)
     placed = OneCore.Placement.place(servers, ready, holder)
     if Process.put({:placed, holder}, {servers, ready, placed}) != {servers, ready, placed}, do: said(data, :place, [servers, ready, holder], placed), else: placed

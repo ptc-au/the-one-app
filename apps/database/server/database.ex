@@ -9,7 +9,7 @@ defmodule Database do
   def icon, do: "icon.svg"
 
   @impl true
-  def requires, do: %{"core" => ">= 0.37.387"}
+  def requires, do: %{"core" => ">= 0.38.0"}
 
   require Logger
   alias Database.{Lease, Timers}
@@ -136,7 +136,7 @@ defmodule Database do
       # are they from a process the app started for its call, which passes nothing on (`Call.forward_to/4`).
       cannot_run = :forwarding_loop in [first, again]
       relayed = relay && Task.await(relay, :infinity)
-      others = if relay && not cannot_run && relayed != false, do: OneCore.Apps.servers(whose) -- [server, OneCore.Server.key()], else: []
+      others = if relay && not cannot_run && relayed != false, do: OneCore.Apps.servers() -- [server, OneCore.Server.key()], else: []
       if others != [], do: Call.forward(call, others)
 
       why =
@@ -175,7 +175,7 @@ defmodule Database do
         # overloaded isn't (`OneCore.Placement`), so it takes no lease that others would then come to it for: the call
         # goes to one of the servers that are ready, which takes it.
         :not_up ->
-          Call.forward(call, ready(whose))
+          Call.forward(call, ready())
 
           # None of them ran it. A server that's stopping answers what it took already
           # (`OneCore.Application.prep_stop/1`), and it handed its lease on as it began, for the servers that run what
@@ -194,7 +194,7 @@ defmodule Database do
         # the servers acting for whoever the database is, which takes the lease and runs it, and one passed on here is
         # answered as one this server would pass on again, so the server that passed it takes the lease (`Call.forward/2`).
         :failed ->
-          Call.forward(call, ready(whose))
+          Call.forward(call, ready())
           Logger.warning("#{app}'s database: this server's copy failed just now, so it handed its lease on, and no other server took it")
           unreachable(call)
       end
@@ -203,8 +203,8 @@ defmodule Database do
     end
   end
 
-  # The servers that may hold whose database's lease and are ready (`OneCore.Apps.ready/1`).
-  defp ready(whose), do: OneCore.Apps.ready(OneCore.Apps.servers(whose))
+  # The network's servers that may hold a database's lease and are ready (`OneCore.Apps.ready/1`).
+  defp ready, do: OneCore.Apps.ready(OneCore.Apps.servers())
 
   # What whoever asked is told of a call whose database couldn't be reached, by the name they know its app by.
   defp unreachable(call) do

@@ -22,7 +22,7 @@ defmodule ServerDebug do
   def icon, do: "icon.svg"
 
   @impl true
-  def requires, do: %{"core" => ">= 0.37.16"}
+  def requires, do: %{"core" => ">= 0.38.0"}
 
   @impl true
   def tools do
@@ -226,7 +226,7 @@ defmodule ServerDebug do
   @impl true
   def call(tool, inputs, %Call{} = call) when tool in ["load", "reset"] do
     owner!(call)
-    pin!(call, inputs["server"], Apps.servers(call.installed), "server-debug")
+    pin!(call, inputs["server"], Apps.servers(), "server-debug")
     on = Servers.name(Server.key()) || Server.key()
 
     modules = if tool == "load", do: load!(inputs, call, on), else: reset(call, on)
@@ -275,7 +275,7 @@ defmodule ServerDebug do
   # The server to look on: the one asked for, or else this one if it runs the app, or else one that does. Another
   # runs this call instead, and it ends here with its answer.
   defp on!(call, inputs, %{name: name, at: at, version: version}) do
-    servers = if version.trusted, do: Apps.servers(at), else: Apps.covering(at)
+    servers = Apps.servers(version.trusted)
 
     case inputs["server"] do
       nil ->
