@@ -30,7 +30,7 @@ defmodule OneCore.Liveness do
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
-  @doc "Whether this server answers its heartbeat and pings: it passed its last look, or its apps are starting."
+  @doc "Whether this server answers pings: it passed its last look, or its apps are starting."
   def working?, do: working?(passed(), now())
 
   @doc """

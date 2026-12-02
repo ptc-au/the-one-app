@@ -8,7 +8,7 @@
 # `OneCore.Release.decide/5` is run, unchanged, for every instruction, update status, pair it checked, build it runs,
 # and pair it said `prepare` for already, with a few builds of the server and of its `one`. It must keep what the
 # network's update relies on of each server (the servers in `core/edge/checks/update.ts` keep these and no more):
-# - it goes only as it's told to (`go`, or an older edge's `go_when_quiet`), and only on the pair it was told to take,
+# - it goes only as it's told to (`go`), and only on the pair it was told to take,
 #   checked;
 # - it says `prepare` only as it's told to, only where it isn't on that pair and hasn't checked it, or one as new or
 #   newer in its build and its `one`, never while it's downloading or verifying, and once until it begins;
@@ -27,7 +27,7 @@ alias OneCore.Release
 
 builds = [nil, "0.1.0+100.a", "0.1.0+101.b", "0.1.0+102.c"]
 programs = [nil, "0.1.0+49.p", "0.1.0+50.q", "0.1.0+51.r"]
-told = [false, nil, "prepare", "go", "go_when_quiet", "deploy_edge"]
+told = [false, nil, "prepare", "go", "deploy_edge"]
 statuses = ~w(up_to_date downloading checked verifying)
 targets = for program <- [nil, "0.1.0+50.q"], do: {"0.1.0+101.b", program}
 
@@ -39,7 +39,7 @@ targets = for program <- [nil, "0.1.0+50.q"], do: {"0.1.0+101.b", program}
 assumed? = fn {told, target, status, running, _asked} ->
   {at, program, next, next_program} = {status["server_update_status"], status["program"], status["next_build"], status["next_program"]}
 
-  told in [false, nil, "prepare", "go", "go_when_quiet", "deploy_edge"] and at in ~w(up_to_date downloading checked verifying) and
+  told in [false, nil, "prepare", "go", "deploy_edge"] and at in ~w(up_to_date downloading checked verifying) and
     (at == "downloading" or (at == "up_to_date") == (next == nil)) and
     (next == nil or OneCore.Builds.count(next) > OneCore.Builds.count(running) or
        (next == running and (at == "verifying" or (program != nil and OneCore.Builds.count(next_program) > OneCore.Builds.count(program))))) and
@@ -67,7 +67,7 @@ why = fn {told, {build, program} = target, status, running, asked}, did ->
   prepares = match?({:prepare, _}, did)
 
   cond do
-    did == :go and told not in ["go", "go_when_quiet"] -> "goes, not told to"
+    did == :go and told != "go" -> "goes, not told to"
     did == :go and not checked -> "goes on a pair it hasn't checked"
     prepares and told != "prepare" -> "prepares, not told to"
     prepares and asked == target -> "says prepare again before it began"

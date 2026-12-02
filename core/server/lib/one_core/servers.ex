@@ -348,8 +348,7 @@ defmodule OneCore.Servers do
 
       response = Edge.send!(method: :post, url: at <> path, body: body, headers: Edge.signed(path, body))
 
-      # An edge from before servers said what they are every 15 s answers 204 (PTC's, 0.38, on 2 Dec).
-      if response.status in [200, 204] do
+      if response.status == 200 do
         heard(response.body)
         OneCore.Release.reported(build)
       else

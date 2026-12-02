@@ -333,10 +333,6 @@ defmodule OneCore.Release do
     case told do
       "prepare" when from != nil and asked != target -> {:prepare, from}
       "go" when checked -> :go
-      # An edge before 0.43 tells the network's last ready server to wait for no calls a while, which a busy network
-      # never has (PTC, 2 Dec: 1.5 h, while deploys failed): it goes as told to go. Once every network's edge is 0.43 or
-      # newer, this goes.
-      "go_when_quiet" when checked -> :go
       _ -> :nothing
     end
   end
