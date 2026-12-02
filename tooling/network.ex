@@ -55,7 +55,10 @@ defmodule Mix.Tasks.Network do
   its own removal: nothing is asked of any app. With none left deciding, nobody does anything but the
   network's first owner, who puts it back.
 
-  `tooling/network`, at the root, starts a whole network with this.
+  Run by `one serve run`, which says so in `ONE_SERVER_STATUS`, it's told what it is and its start's reads on its
+  input, as a release is (`OneCore.Release.listen/0`).
+
+  `tooling/network`, at the root, starts a whole network with this, each server run by `one serve run`.
   """
   use Mix.Task
   require Logger
@@ -140,6 +143,14 @@ defmodule Mix.Tasks.Network do
     if file = System.get_env("ONE_OUTSIDE") do
       %{"rewrite" => rewrite} = file |> File.read!() |> JSON.decode!()
       Req.default_options(plugins: [&Network.Outside.attach(&1, rewrite)])
+    end
+
+    # Run by `one serve run`, as `tooling/network` runs it and a machine's system runs an installed server: it's told what
+    # it is, and its start's reads, on its input, and says on its output when it's running (`OneCore.Release`).
+    if status = System.get_env("ONE_SERVER_STATUS") do
+      Application.put_env(:one_core, :status, JSON.decode!(status))
+      Application.put_env(:one_core, :device, System.get_env("ONE_DEVICE"))
+      OneCore.Release.listen()
     end
 
     case Application.ensure_all_started(:one_core) do

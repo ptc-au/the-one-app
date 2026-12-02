@@ -18,6 +18,12 @@ running. A worktree's first build starts from a copy of the build of a worktree 
 differs, its own crates incrementally (`tooling/rustc-wrapper`, which this machine's `~/.cargo/config.toml` sets), and starts in about 45 s on the shared Linux machine. In it, a new folder starts in 35 to 45 s and a stopped one again in about 13, and a stop takes 1 s (1 Dec, a machine at load 40 to 55).
 Put the folder in your scratch folder. Without `start`, it runs in the foreground, as `docker compose up` does.
 
+On Linux each server is run by `one serve run`, as a live server's machine runs it, from `<folder>/<server>-device`
+(that machine's `one` home, whose record names this checkout's code as its build), and it's running once `one` says
+READY=1, as systemd waits for: so a change to what `one serve run` and the server say to each other, or to what a
+start reads, shows here first (2 Dec: a restart that hung on the live servers hangs here too). A checkout given to
+`--standby-from` has to be one from after that.
+
 ## The fastest loop
 
 - An app, One Core's Elixir, the UI library (`core/ui`) or any Rust changed: just call a tool, or reload the app's

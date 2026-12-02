@@ -8,11 +8,13 @@ config :one_core, build: build
 # A server installed on a machine is told where it is by the program that keeps it running (`one serve run`, in
 # `clients/cli/src/serving.rs`): its home, its network's address, and who it's for. The rest is the release's own: the
 # UI library's build, in `ui/`, and the programs it fetches the first time (`OneCore.Programs`): Bun, and on Windows Git.
-# `mix network` says all of this itself. Windows gives its paths with backslashes, which `Path.wildcard/2` reads as
+# `mix network` says all of this itself, `one serve run` running it or not (`tooling/network`). Windows gives its paths with backslashes, which `Path.wildcard/2` reads as
 # escapes, finding nothing under them: expanded, they're written with slashes, as Elixir's own paths are.
-if home = System.get_env("ONE_SERVER_HOME") do
+{home, root} = {System.get_env("ONE_SERVER_HOME"), System.get_env("RELEASE_ROOT")}
+
+if home && root do
   home = Path.expand(home)
-  root = Path.expand(System.fetch_env!("RELEASE_ROOT"))
+  root = Path.expand(root)
   address = System.fetch_env!("ONE_ADDRESS")
   # A program the release names, `{url, sha256}`, or `nil` for one it doesn't, as Git but on Windows.
   program = fn name ->

@@ -37,7 +37,12 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
     system::bound(&log)?;
     // The system runs it as this build says to, from its next start. Where it can't be rewritten, as one changed by
     // hand or an administrator's may not be, it runs as it was set up rather than not at all, and its log says why.
-    if let Err(error) = client::system::install(&kept(here, &key, &program, unit_env(who.clone(), env::var("PATH").ok()).await?)) {
+    // Only where the system started it: one started otherwise, as `tooling/network` starts its servers on a
+    // developer's machine, isn't the system's to run, and a unit written for it would be left there.
+    if started_by_system()
+        && let Err(error) =
+            client::system::install(&kept(here, &key, &program, unit_env(who.clone(), env::var("PATH").ok()).await?))
+    {
         eprintln!("Couldn't rewrite how the system runs it, so it runs as it was set up: {error:#}");
     }
 
@@ -111,6 +116,15 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
             }
         }
     }
+}
+
+/// Whether the system started this program, as it starts a unit: its parent is the service manager that says it's its
+/// manager (`MANAGERPID`, systemd.exec(5)), which whatever that program starts is told too.
+fn started_by_system() -> bool {
+    #[cfg(unix)]
+    return env::var("MANAGERPID").is_ok_and(|manager| manager == std::os::unix::process::parent_id().to_string());
+    #[cfg(not(unix))]
+    false
 }
 
 /// What every start of a build of this server is started with: the network's address, who it's for, the `one` running

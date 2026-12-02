@@ -91,8 +91,8 @@ defmodule OneCore.Application do
           Deploy.rebuild()
         end
 
-        # It's running once its apps have started, so it answers calls: an installed one says so to the program
-        # keeping it running, and one nothing keeps running, as a network being built runs one, is running then.
+        # It's running once its apps have started, so it answers calls: one a program keeps running says so to it
+        # (`OneCore.Release.served?/0`), and one nothing keeps running is running then.
         up = fn ->
           Apps.started()
           OneCore.Bucket.Prefetch.done()
@@ -112,7 +112,7 @@ defmodule OneCore.Application do
           Logger.info("This server's apps are started, #{OneCore.Start.done(%{"one.standby" => standby})}")
           OneCore.Hooks.observe("started", %{"server" => key}, {nil, OneCore.Servers.owner()})
 
-          if Application.get_env(:one_core, :installed, false),
+          if Release.served?(),
             do: Release.running(),
             else: Release.told(%{"server_daemon_status" => "running"})
 

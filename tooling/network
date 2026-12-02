@@ -402,21 +402,62 @@ start() {
   # its relay's port, where it runs the network's relay (`relay_port`).
   local origin=0 relay=0
   [[ $1 == server ]] && origin=$origin_port relay=$relay_port
-  (cd "$from/core/server" && ONE_ORIGIN_PORT=$origin ONE_RELAY_PORT=$relay ONE_PROGRAM=$program ONE_OUTSIDE=$folder/outside.json ONE_NO_COMPILE=1 exec elixir --sname "$(node_name "$1")" --cookie "$(cat "$folder/cookie")" -S \
-    mix network "$folder" "$1" --name "$1" "${reloading[@]}" "${as[@]}" "${at_address[@]}") \
-    >"$folder/$1.log" 2>&1 &
+  # Its build is this checkout's code, run by `mix network` from `bin/one_core`, as a release's is, which writes its
+  # node's PID, where a fault is made (the skill local-network's Faults). It's in the home of the `one` on its machine,
+  # `<server>-device`, whose `server/home` is the server's own, and whose record names it.
+  local device=$folder/$1-device build version
+  build=$("$from/tooling/version") version=$("$program" --version | cut -d' ' -f2)
+  mkdir -p "$device/server/builds/$build/bin" "$folder/$1"
+  ln -sfn "../../$1" "$device/server/home"
+  jq -n --arg address "${at_address[1]}" '{$address}' >"$device/network"
+  { jq --arg build "$build" --arg program "$version" '.current = {$build, $program}' "$device/server/state.json" ||
+    jq -n --arg build "$build" --arg program "$version" \
+      '{server_membership: "active", server_update_status: "up_to_date", current: {$build, $program}}'; } \
+    2>/dev/null >"$device/server/state.next" && mv "$device/server/state.next" "$device/server/state.json"
+  {
+    echo '#!/usr/bin/env bash'
+    printf 'echo $$ >%q\n' "$folder/$1.pid"
+    printf 'cd %q && exec elixir --sname %q --cookie "$(cat %q)" -S mix network ' "$from/core/server" "$(node_name "$1")" "$folder/cookie"
+    printf '%q ' "$folder" "$1" --name "$1" "${reloading[@]}" "${as[@]}" "${at_address[@]}"
+    echo
+  } >"$device/server/builds/$build/bin/one_core"
+  chmod +x "$device/server/builds/$build/bin/one_core"
+  local env=(ONE_HOME="$device" ONE_SUBJECT=network ONE_PROGRAM="$program" ONE_ORIGIN_PORT=$origin ONE_RELAY_PORT=$relay
+    ONE_OUTSIDE="$folder/outside.json" ONE_NO_COMPILE=1) ready
+  if [[ $(uname) == Linux ]]; then
+    # Where servers run, it's run by `one serve run`, as a machine's system runs an installed one
+    # (`clients/cli/src/serving/daemon.rs`), so what the two say to each other on its input and output, and its start's
+    # reads told it there (`OneCore.Bucket.Prefetch`), is what every live server's start runs. It's running once
+    # `one` tells systemd so (`sd_notify`'s READY=1, which a `Type=notify` unit waits for), heard here as systemd
+    # hears it, on a socket of the network's, in its log.
+    rm -f "$folder/$1.notify"
+    (cd "$from/core/server" && { python3 -c "$notified" "$folder/$1.notify" & } &&
+      exec env "${env[@]}" NOTIFY_SOCKET="$folder/$1.notify" "$program" serve run) >"$folder/$1.log" 2>&1 &
+    ready=^READY=1
+  else
+    # A Mac runs no server (`one serve run` says so), so there its build is run itself.
+    (exec env "${env[@]}" "$device/server/builds/$build/bin/one_core") >"$folder/$1.log" 2>&1 &
+    ready="A server is running"
+  fi
   started+=($!) names+=("$1")
-  # Its node's program, which a fault is made in (the skill local-network's Faults).
-  echo $! >"$folder/$1.pid"
-  if ! wait_for "A server is running" "$folder/$1.log"; then
-    approve=$(grep -o 'add_server --key [0-9a-f]*' "$folder/$1.log") || { cat "$folder/$1.log" >&2 && exit 1; }
+  if ! wait_for "$ready" "$folder/$1.log"; then
+    approve=$(grep -o -m1 'add_server --key [0-9a-f]*' "$folder/$1.log") || { cat "$folder/$1.log" >&2 && exit 1; }
     ONE_AS=owner ONE_SUBJECT=network ONE_HOME=$folder/client "$one" $approve
     # The one that stopped is no part of the network that's running: only the one started again is.
     wait "${started[-1]}" 2>/dev/null || true
+    kill -- "-${started[-1]}" 2>/dev/null || true
     unset 'started[-1]' 'names[-1]'
     start "$1"
   fi
 }
+# What a program systemd runs tells it (`sd_notify`), each message a line.
+notified='
+import socket, sys
+heard = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+heard.bind(sys.argv[1])
+while True:
+    print(heard.recv(4096).decode(), flush=True)
+'
 wait "$making_bucket" || { echo "FAILED: the network's bucket wasn't made" >&2 && exit 1; }
 say "starts the server"
 start server

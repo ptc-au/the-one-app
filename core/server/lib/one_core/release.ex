@@ -46,9 +46,7 @@ defmodule OneCore.Release do
   keeping a runtime with nothing in it that the network sees as gone.
   """
   def serve do
-    # What it's told is read as it starts, as the program tells it what its start reads (`OneCore.Bucket.Prefetch`).
-    OneCore.Bucket.Prefetch.start()
-    spawn_link(&read/0)
+    listen()
 
     case Application.ensure_all_started(:one_core, :permanent) do
       {:ok, _started} ->
@@ -63,6 +61,24 @@ defmodule OneCore.Release do
         System.halt(1)
     end
   end
+
+  @doc """
+  Reads what the program keeping this server running tells it, from before anything else starts, as that program tells
+  it what its start reads (`OneCore.Bucket.Prefetch`): a release's `serve/0`, and `mix network` run by `one serve run`,
+  as `tooling/network` runs it. From then on the server says what that program waits for (`served?/0`).
+  """
+  def listen do
+    :persistent_term.put({__MODULE__, :served}, true)
+    OneCore.Bucket.Prefetch.start()
+    spawn_link(&read/0)
+  end
+
+  @doc """
+  Whether a program keeps this server running (`listen/0`), which it says it's running to, and that the edge took
+  what it is (`reported/1`): `one serve run`, whether it runs a release or this checkout's code. Only one installed from
+  a release (`installed`) takes builds.
+  """
+  def served?, do: :persistent_term.get({__MODULE__, :served}, false)
 
   @doc """
   Reads what the program that started it tells it, a line at a time, until its input closes, and then stops the
@@ -227,7 +243,7 @@ defmodule OneCore.Release do
   (`OneCore.Servers.say/0`), as `build`: what it waits for to keep a build it started or loaded.
   """
   def reported(build) do
-    if Application.get_env(:one_core, :installed, false), do: say(%{"reported" => %{"build" => build}})
+    if served?(), do: say(%{"reported" => %{"build" => build}})
     :ok
   end
 
