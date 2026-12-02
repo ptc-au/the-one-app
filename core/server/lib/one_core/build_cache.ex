@@ -1,7 +1,7 @@
 defmodule OneCore.BuildCache do
   @moduledoc """
   The folder this machine's servers keep what they make or download from an app's files in, by its hash, as Mix and
-  Hex keep theirs: what an app's Elixir compiles to (`OneCore.Apps.Version.Compile`) and its files beside it
+  Hex keep theirs: what an app's Elixir compiles to and what it says of itself (`OneCore.Apps.Version.Compile`), its files beside it
   (`OneCore.Apps.Store.files/3`), what its app builds to and the UI library's build (`OneCore.Entrypoint`), and its
   precompiled NIFs (`OneCore.Apps.Precompiled`). It's every server's on the machine, so what one made, another, of
   any network, takes as it is. What wasn't taken for a month goes.

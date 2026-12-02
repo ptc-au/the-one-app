@@ -327,7 +327,7 @@ defmodule OneCore.Apps.Deploy do
 
   # A version's code, compiled and loaded here, or for an untrusted app only described, by its sandbox's VM.
   defp loaded(artifact, built, true),
-    do: LoadedVersion.load(artifact, Version.code(built), &Compile.compile(artifact, built, &1))
+    do: LoadedVersion.load(artifact, Version.code(built), &Compile.compile(artifact, fn -> built end, &1))
 
   defp loaded(artifact, built, false) do
     with {:ok, version} <- Sandbox.describe(artifact, built), do: {:ok, version, ""}

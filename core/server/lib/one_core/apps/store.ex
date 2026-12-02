@@ -478,7 +478,7 @@ defmodule OneCore.Apps.Store do
   server described it, which runs where it's loaded (`OneCore.Apps.Version.runs/1`), and never the version before it.
   """
   def loaded(artifact, code) do
-    case LoadedVersion.load(artifact, code, &Compile.compile(artifact, files(artifact, code), &1)) do
+    case LoadedVersion.load(artifact, code, &Compile.compile(artifact, fn -> files(artifact, code) end, &1)) do
       {:ok, version, _warnings} ->
         if why = Version.waiting(Path.basename(artifact), version) do
           LoadedVersion.release([version])

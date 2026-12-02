@@ -18,10 +18,42 @@ defmodule OneCore.Apps.Version.Compile do
   require Logger
 
   @doc """
-  Compiles the `files` of the app `artifact` under the name `under`, as `OneCore.Apps.LoadedVersion.load/3`
-  calls it: `{:ok, version, warnings, kept}`, where `warnings` are the compiler's, or `{:error, why}`.
+  Compiles the files of the app `artifact` under the name `under`, as `OneCore.Apps.LoadedVersion.load/3`
+  calls it: `{:ok, version, warnings, kept}`, where `warnings` are the compiler's, or `{:error, why}`. `files` gives
+  them, and is called only where they aren't cached on this machine (`cached/1`).
   """
   def compile(artifact, files, under) do
+    with :error <- cached(under), do: compile_version(artifact, files.(), under)
+  end
+
+  # What a version says of itself, and what its calls read of it, depend only on its files, which its name `under`
+  # says by their hash, and on the code of the build that reads them: so they're cached on this machine by that name,
+  # with the build, and a server that restarts loads what it compiled and its NIFs without reading, hashing or
+  # describing its files again (2 Dec: describing took 539 ms of CPU over 10 apps, reading and hashing their files
+  # 164). Another build's is described again, and cached for this one.
+  defp cached(under) do
+    with binary when binary != nil <- BuildCache.read(cache_path(under)),
+         %{build: build, nifs: nifs, version: version, warnings: warnings, kept: kept} <- :erlang.binary_to_term(binary),
+         true <- build == Builds.build(),
+         {:ok, _builds} <- nifs(under, nifs, kept.own),
+         {:ok, _modules, _warnings} <- kept(BuildCache.path(["compiled", compiled_code(under)])) do
+      {:ok, version, warnings, kept}
+    else
+      _ -> :error
+    end
+  rescue
+    _ -> :error
+  end
+
+  # Written apart, as it's for the next start, not this one.
+  defp cache(under, nifs, version, warnings, kept) do
+    entry = %{build: Builds.build(), nifs: nifs, version: version, warnings: warnings, kept: kept}
+    Task.start(fn -> BuildCache.write(cache_path(under), :erlang.term_to_binary(entry)) end)
+  end
+
+  defp cache_path(under), do: BuildCache.path(["described", Atom.to_string(under)])
+
+  defp compile_version(artifact, files, under) do
     name = Path.basename(artifact)
     {sources, rest} = Enum.split_with(files, fn {path, _} -> Version.server?(path) and Path.extname(path) == ".ex" end)
     {nifs, sources} = Enum.split_with(sources, fn {path, _} -> Path.dirname(path) == "server/nif" end)
@@ -40,7 +72,9 @@ defmodule OneCore.Apps.Version.Compile do
         own: Map.reject(rest, fn {path, _} -> Version.client?(path) end)
       }
 
-      {:ok, %{version | code: Version.code(files)}, warnings, kept}
+      version = %{version | code: Version.code(files)}
+      cache(under, nifs, version, warnings, kept)
+      {:ok, version, warnings, kept}
     end
   end
 
@@ -66,7 +100,7 @@ defmodule OneCore.Apps.Version.Compile do
   # What a version was compiled to, kept by its name and the Elixir and OTP it was compiled with, on this machine or
   # else in the network's bucket, or else its files compiled together, then kept in both.
   defp compiled(under, sources, builds) do
-    code = Version.code({under, System.version(), :erlang.system_info(:otp_release)})
+    code = compiled_code(under)
     cache = BuildCache.path(["compiled", code])
 
     compiled =
@@ -86,6 +120,8 @@ defmodule OneCore.Apps.Version.Compile do
     with {:ok, _modules, _warnings} <- compiled, do: share(cache, code)
     compiled
   end
+
+  defp compiled_code(under), do: Version.code({under, System.version(), :erlang.system_info(:otp_release)})
 
   # The network's servers keep what they compiled in its bucket too, under the same name as on a machine, where only
   # they write (`network/`, the presigner's `allowed`), so a server whose disk is new, as the fallback's is at each
