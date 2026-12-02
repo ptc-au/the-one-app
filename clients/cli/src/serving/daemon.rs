@@ -112,7 +112,9 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
                 let why = "The system stopped it";
                 here.change(|record| record.ended = Some(why.to_owned()))?;
                 reports.report(json!({"name": "one.server.stop", "attributes": {"one.server.stop.reason": why}}));
-                return stop(&mut server.child, &here.read()?.told(ServerDaemonStatus::Stopping)).await
+                // What it reported is told while the server stops, not after, which a stop waited a second more for.
+                let told = here.read()?.told(ServerDaemonStatus::Stopping);
+                return tokio::join!(stop(&mut server.child, &told), client.close()).0
             }
         }
     }
