@@ -49,7 +49,8 @@ defmodule OneCore.Application do
         {Server, handle: &answer/3, wake: &OneCore.Hooks.wake/1, covering: &Apps.covering/1, started: &Apps.built/0},
         # A network server's connector to the network's tunnel, which passes it what the edge sends servers.
         OneCore.Tunnel,
-        # A server behind its network steps aside until it's updated, and runs none of what follows meanwhile.
+        # A server behind its network steps aside until it's updated, and the fallback while another is ready, and runs
+        # none of what follows meanwhile.
         Servers.Aside,
         Servers.Aside.unless(Services),
         Servers.Aside.unless(Jobs),

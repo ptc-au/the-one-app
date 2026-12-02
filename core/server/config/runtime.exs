@@ -35,6 +35,9 @@ if home = System.get_env("ONE_SERVER_HOME") do
     status: JSON.decode!(System.get_env("ONE_SERVER_STATUS", "{}")),
     # Started beside the build it takes over from, which still runs (`OneCore.Release.take_over/0`).
     standby: System.get_env("ONE_SERVER_STANDBY") == "1",
+    # The network's Cloudflare fallback, which its Durable Object starts while no other server is on and which costs
+    # while it runs (`core/edge/fallback`): it steps aside while another is ready (`OneCore.Servers.Aside`).
+    fallback: System.get_env("ONE_FALLBACK") == "1",
     # A network being built has its person's commands say who they act as, which only it lets them (`OneCore.User`),
     # and it was one of those that installed this server.
     development: System.get_env("ONE_AS") != nil,

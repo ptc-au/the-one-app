@@ -14,8 +14,14 @@ defmodule OneCore.Servers.Aside do
   Surface started, so nothing answered for the network's apps (30 Nov, 06:13). One that stepped aside stays aside
   until it's on the network's build, which it starts again for, or no ready server is newer.
 
-  It looks as it starts, before its services and jobs do, and every `@every` after: a laptop that slept through
-  releases is behind once it wakes, without starting again.
+  The network's Cloudflare fallback (`core/edge/fallback`) steps aside too while another of the network's servers is
+  ready on a build as new as its own (`covered?/0`): calls and leases go to that one, so the fallback takes none, and
+  its Durable Object stops it once it has taken no call for a while (`core/edge/fallback/decide.ts`). It held its
+  leases and stayed a replica of the network's tunnel, and so took calls, for as long as it ran.
+
+  It looks as it starts, before its services and jobs do, every `@every` after, and as a server comes or goes: a
+  laptop that slept through releases is behind once it wakes, without starting again, and the fallback steps aside as
+  a server is back and back in as it goes.
   """
   use GenServer
   require Logger
@@ -45,7 +51,14 @@ defmodule OneCore.Servers.Aside do
     # Its supervisor is starting it, and starts what runs only while it isn't aside after it (`unless/1`).
     look(false)
     Process.send_after(self(), :look, @every)
+    Registry.register(OneCore.Waiting, :moved, nil)
     {:ok, nil}
+  end
+
+  @impl true
+  def handle_info(:moved, state) do
+    look(true)
+    {:noreply, state}
   end
 
   @impl true
@@ -61,9 +74,23 @@ defmodule OneCore.Servers.Aside do
   """
   def aside?(behind, was, update_status), do: behind and (was or update_status not in ~w(downloading checked verifying))
 
+  @doc "Whether this is the network's fallback, and another of its servers is ready on a build as new as its own."
+  def covered? do
+    if Application.get_env(:one_core, :fallback, false) do
+      mine = Builds.count(Builds.build())
+
+      (Servers.listed("network") -- [Server.key()])
+      |> Task.async_stream(&(Servers.ready?(&1) == true and Builds.count(Servers.build(&1)) >= mine), timeout: :infinity)
+      |> Enum.any?(&(&1 == {:ok, true}))
+    else
+      false
+    end
+  end
+
   defp look(started) do
     was = Server.aside?()
-    aside = aside?(Servers.behind?(), was, Release.status()["server_update_status"])
+    covered = covered?()
+    aside = covered or aside?(Servers.behind?(), was, Release.status()["server_update_status"])
     # Said each time, as the endpoint it's said to may have opened since.
     Server.aside(aside)
 
@@ -73,13 +100,15 @@ defmodule OneCore.Servers.Aside do
 
       aside ->
         Logger.info(
-          "This server steps aside while it's behind the network's build, on #{Builds.build()}: it takes no calls and runs no services or jobs until it's updated"
+          if covered,
+            do: "This fallback steps aside while another of the network's servers is ready: it takes no calls and runs no services or jobs meanwhile",
+            else: "This server steps aside while it's behind the network's build, on #{Builds.build()}: it takes no calls and runs no services or jobs until it's updated"
         )
 
         if started, do: for(id <- @work, do: Supervisor.terminate_child(OneCore.Supervisor, id))
 
       true ->
-        Logger.info("This server is back: no ready server runs a newer build than its #{Builds.build()}")
+        Logger.info("This server is back: no ready server runs a newer build than its #{Builds.build()}, or covers it")
         for id <- @work, do: Supervisor.restart_child(OneCore.Supervisor, id)
     end
   rescue

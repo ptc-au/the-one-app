@@ -79,7 +79,7 @@ async function handleSeen(env: Env, request: Request, url: URL) {
   const { key } = admitted;
   if (request.method === "POST") {
     if (admitted.admitted.until !== undefined) return refuse(403, "Only a server says what it is");
-    const said = admitted.said as { server_membership?: ServerMembership; server_daemon_status?: ServerDaemonStatus; version?: unknown; protocol?: unknown; devices?: unknown; last_call?: unknown; alarm?: unknown } & Reported;
+    const said = admitted.said as { server_membership?: ServerMembership; server_daemon_status?: ServerDaemonStatus; version?: unknown; protocol?: unknown; devices?: unknown; last_call?: unknown; alarm?: unknown; aside?: unknown } & Reported;
     const version = typeof said.version === "string" ? said.version : undefined;
     const protocol = spoken(said.protocol);
     const status = MEMBERSHIPS.includes(said.server_membership!) && SAID.includes(said.server_daemon_status!)
@@ -89,6 +89,7 @@ async function handleSeen(env: Env, request: Request, url: URL) {
           ...(typeof said.server_update_status === "string" && { server_update_status: said.server_update_status }),
           ...(Number.isSafeInteger(said.last_call) && { last_call: said.last_call as number }),
           ...(Number.isSafeInteger(said.alarm) && { alarm: said.alarm as number }),
+          ...(said.aside === true && { aside: true }),
           at: Date.now(),
         }
       : undefined;

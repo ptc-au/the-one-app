@@ -817,10 +817,10 @@ defmodule OneCore.Tools.Definitions do
                   enum: ["starting", "running", "stopping", "stopped"],
                   description: "Its program, which its machine keeps running: starting until it answers by its key"
                 },
-                server_ready: %{type: "boolean", description: "Whether it's sent calls: it's active and running"},
+                server_ready: %{type: "boolean", description: "Whether it's sent calls: it's active and running, and not aside"},
                 server_ready_reason: %{
                   type: ["string", "null"],
-                  enum: ["joining", "starting", "draining", "stopped", nil],
+                  enum: ["joining", "starting", "draining", "aside", "stopped", nil],
                   description: "Why it isn't ready"
                 },
                 connected: %{

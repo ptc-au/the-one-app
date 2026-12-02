@@ -78,6 +78,8 @@ export interface Presence {
   connected: boolean;
   server_membership?: string;
   server_ready?: boolean;
+  /** Why it isn't ready: `aside` for one running that stepped aside (`OneCore.Servers.Aside`), which takes updates still. */
+  server_ready_reason?: string;
   version?: string;
   /** Whether its program is starting, running or stopping, as it last said: one that's gone saying `stopping` stopped on purpose. */
   said_daemon_status?: string;
@@ -321,14 +323,17 @@ export function expire(was: State, reported: Record<string, Reported>, now: numb
   return { state, said: out, due, changed: JSON.stringify(state) !== JSON.stringify(was) };
 }
 
-/** Begins taking `build`: every server that's ready and not on its pair prepares it, and the rest are skipped. */
+/** Whether a server takes an update: it's ready, or aside, as one behind its network is until it's updated. */
+const updating = (here: Presence | null | undefined) => !!here?.server_ready || here?.server_ready_reason === "aside";
+
+/** Begins taking `build`: every server that's ready or aside and not on its pair prepares it, and the rest are skipped. */
 function begin(state: State, build: string, { presence, reported, now, said }: Heard) {
   const published = state.build === build && state.published ? state.published : now;
   const tries = state.build === build ? (state.tries ?? {}) : {};
   state.build = build;
   const known = Object.keys(reported).filter((key) => takes(key, presence, reported));
   const behind = known.filter((key) => !on(state, reported[key]));
-  const away = (key: string) => !presence[key]?.server_ready;
+  const away = (key: string) => !updating(presence[key]);
   const taking = behind.filter((key) => !away(key));
   const since: Record<string, number> = Object.fromEntries(taking.map((key) => [key, state.behind?.[key] ?? now]));
   // Where every one taking part has had its time already, as one behind trying again alone, none holds another, so
@@ -401,7 +406,7 @@ function step(state: State, heard: Heard) {
   if (slot && !slot.went && reported[slot.key]?.server_update_status === "downloading") slot = state.restarting = null;
   if (slot) {
     const here = presence[slot.key];
-    if (reported[slot.key]?.server_update_status === "verifying" || !here?.connected || !here.server_ready) {
+    if (reported[slot.key]?.server_update_status === "verifying" || !here?.connected || !updating(here)) {
       // Its time runs from when it was seen to go, not from when it was told: one that's slow to begin takes no less
       // time to be back.
       if (!slot.went && (reported[slot.key]?.server_update_status === "verifying" || !here?.connected)) Object.assign(slot, { went: true, until: now + RESTARTING });
@@ -425,7 +430,7 @@ function step(state: State, heard: Heard) {
       delete state.behind?.[server.key];
     }
     if (server.started === undefined && on(state, said)) server.started = at;
-    if (server.ready === undefined && on(state, said) && said.server_update_status === "up_to_date" && presence[server.key]?.server_ready) server.ready = at;
+    if (server.ready === undefined && on(state, said) && said.server_update_status === "up_to_date" && updating(presence[server.key])) server.ready = at;
     // Back on the pair it was on, saying why: it went back, or couldn't prepare. It's behind, and the rest go on.
     if (server.begun && server.ready === undefined && said.server_update_status === "up_to_date" && !on(state, said) && said.went_back)
       wentBack(state, server.key, said.name, said.went_back, now);
@@ -483,7 +488,7 @@ function catchUp(state: State, heard: Heard) {
       takes(key, presence, reported) &&
       !wentBack.has(key) &&
       !on(state, reported[key]) &&
-      presence[key]?.server_ready &&
+      updating(presence[key]) &&
       !state.servers.some((server) => server.key === key),
   );
   if (!state.build || !missed.length) return;

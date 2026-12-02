@@ -270,7 +270,15 @@ defmodule OneCore.Server do
   as if it were off, so whoever asks it asks another.
   """
   def aside(on) do
+    was = aside?()
     :persistent_term.put({__MODULE__, :aside}, on)
+
+    # The edge says it isn't ready while it's aside (`core/edge/relay/presence.ts`), told as it changes, and then
+    # what waits on who's ready here looks again: the leases it holds are handed on (`Database.Lease`).
+    if on != was do
+      Servers.say()
+      Servers.presence_again(:all, false)
+    end
     # Aside, it's no replica of the network's tunnel, so the edge's calls reach another server (`OneCore.Tunnel`).
     GenServer.cast(OneCore.Tunnel, {:aside, on})
 
@@ -294,9 +302,9 @@ defmodule OneCore.Server do
       presence["last_seen"] ->
         "#{named(server)} was last seen #{Servers.ago(presence["last_seen"])}"
 
-      # One that's ready on an older build than this one has stepped aside, or is restarting on the newer
+      # One aside, or ready, on an older build than this one is updating, or is restarting on the newer
       # (`OneCore.Servers.Aside`).
-      presence["server_ready"] && Builds.count(Servers.build(server)) < Builds.count(Builds.build()) ->
+      (presence["server_ready"] || presence["server_ready_reason"] == "aside") && Builds.count(Servers.build(server)) < Builds.count(Builds.build()) ->
         error_message(:updating, server)
 
       why = presence["server_ready_reason"] ->

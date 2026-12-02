@@ -10,7 +10,9 @@
 // server for `BLIP`, it's taken as gone, and a shorter blip of its network doesn't start the fallback. It starts for the network's timed jobs too, as nothing
 // else runs them while every server is off: at the next alarm one of them saw (a person's timer, `OneCore.Jobs`), and
 // every `WAKE` for the jobs that are due every so often, which run late meanwhile. It stops once it has taken no call
-// for `IDLE`, unless an alarm is due within it, or once another server has been ready for `COVERED`.
+// for `IDLE`, unless an alarm is due within it while no other server is ready to run it. Once another server is
+// ready, the fallback steps aside (`OneCore.Servers.Aside`): calls and leases go to that one, so it takes none, and
+// the same rule stops it.
 
 /** How often its Durable Object looks, in milliseconds. */
 export const LOOK = 2_000;
@@ -22,8 +24,6 @@ export const BLIP = 5_000;
 export const IDLE = 5 * 60_000;
 /** How often it starts, while it's stopped, for the jobs due every so often (an hour, the Backups app's). */
 export const WAKE = 60 * 60_000;
-/** How long another server has been ready before it stops. */
-export const COVERED = 10 * 60_000;
 
 /** What its Durable Object saw as it looked, times in ms since 1970. */
 export type Seen = {
@@ -45,8 +45,8 @@ export type Seen = {
 /** When calls began to find no server, one held after another, and when one last did, in ms since 1970. */
 export type Unserved = { since: number; at: number };
 
-/** What it keeps between looks: when it started, when another has been ready since, and when it last stopped. */
-export type Kept = { started: number | null; covered: number | null; slept: number | null };
+/** What it keeps between looks: when it started, and when it last stopped. */
+export type Kept = { started: number | null; slept: number | null };
 
 export type Do = "start" | "stop" | "nothing";
 
@@ -58,19 +58,18 @@ export function decide(seen: Seen, kept: Kept): { act: Do; kept: Kept; why: stri
   const gone = unserved !== null && now - unserved.at < LOOK && unserved.at - unserved.since >= BLIP;
   const ready = seen.ready && !gone;
   if (seen.running) {
-    const covered = ready ? (kept.covered ?? now) : null;
-    if (covered !== null && now - covered >= COVERED) return { act: "stop", kept: { started: null, covered: null, slept: now }, why: `another server has been ready for ${COVERED / 60_000} min` };
     // One that ran before its Durable Object kept when it started is taken as started now.
     const started = kept.started ?? now;
     const active = Math.max(seen.called ?? 0, started);
-    const soon = seen.alarms.some((alarm) => alarm > now && alarm - now < IDLE);
-    if (now - active >= IDLE && !soon) return { act: "stop", kept: { started: null, covered: null, slept: now }, why: `it has taken no call for ${IDLE / 60_000} min` };
-    return { act: "nothing", kept: { ...kept, started, covered }, why: "" };
+    // An alarm another server that's ready runs isn't the fallback's to wait for.
+    const soon = !ready && seen.alarms.some((alarm) => alarm > now && alarm - now < IDLE);
+    if (now - active >= IDLE && !soon) return { act: "stop", kept: { started: null, slept: now }, why: `it has taken no call for ${IDLE / 60_000} min` };
+    return { act: "nothing", kept: { ...kept, started }, why: "" };
   }
-  const nothing = { act: "nothing" as const, kept: { ...kept, started: null, covered: null }, why: "" };
+  const nothing = { act: "nothing" as const, kept: { ...kept, started: null }, why: "" };
   if (ready || seen.restarting) return nothing;
   const wanted = unserved !== null && unserved.at > slept && now - unserved.at < HOLD;
   const alarmed = seen.alarms.some((alarm) => alarm > slept && alarm <= now);
   const why = wanted ? "a call found no server to take it" : alarmed ? "an alarm is due" : now - slept >= WAKE ? "its timed jobs are due" : "";
-  return why ? { act: "start", kept: { started: now, covered: null, slept: kept.slept }, why } : nothing;
+  return why ? { act: "start", kept: { started: now, slept: kept.slept }, why } : nothing;
 }

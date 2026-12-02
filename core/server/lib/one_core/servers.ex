@@ -373,7 +373,9 @@ defmodule OneCore.Servers do
             # The runs of clients connected to the network's relay, where it runs here, which is how each device is here.
             "devices" => Server.relay_devices(),
             "last_call" => activity(1),
-            "alarm" => activity(2)
+            "alarm" => activity(2),
+            # Aside, it's not ready, so others place nothing on it (`OneCore.Servers.Aside`).
+            "aside" => Server.aside?()
           })
         )
 

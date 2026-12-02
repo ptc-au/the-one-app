@@ -27,7 +27,7 @@ export function spoken(said: unknown): Protocol | undefined {
 }
 export type ServerMembership = "inactive" | "joining" | "active" | "leaving";
 export type ServerDaemonStatus = "starting" | "running" | "stopping" | "stopped";
-export type ServerReadyReason = "joining" | "starting" | "draining" | "stopped";
+export type ServerReadyReason = "joining" | "starting" | "draining" | "aside" | "stopped";
 /** What a server last said it is (`/presence`), and when. */
 export interface ServerStatus {
   server_membership: ServerMembership;
@@ -37,6 +37,8 @@ export interface ServerStatus {
   /** When it last took a call, and when the next alarm it saw is due, in ms since 1970 (`OneCore.Servers.say/0`). */
   last_call?: number;
   alarm?: number;
+  /** Whether it stepped aside (`OneCore.Servers.Aside`), so it isn't ready though it runs. */
+  aside?: boolean;
   at: number;
 }
 

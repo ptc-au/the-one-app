@@ -100,7 +100,7 @@ export class Fallback extends DurableObject<FallbackEnv> {
     const unserved = await asked(this.env.PRESENCE, (presence) => presence.lastUnserved());
     // One that stopped to take an update, and isn't back yet, is back within seconds.
     const restarting = (key: string) => ["stopping", "starting"].includes(here[key]?.server_daemon_status ?? "") && here[key]?.server_update_status !== "up_to_date";
-    const kept: Kept = { started: (await storage.get<number>("started")) ?? null, covered: (await storage.get<number>("covered")) ?? null, slept: (await storage.get<number>("slept")) ?? null };
+    const kept: Kept = { started: (await storage.get<number>("started")) ?? null, slept: (await storage.get<number>("slept")) ?? null };
     const { act, kept: keep, why } = decide(
       {
         now: Date.now(),
@@ -129,7 +129,8 @@ export class Fallback extends DurableObject<FallbackEnv> {
       image: this.container.images.server,
       instance: INSTANCE,
       enableInternet: true,
-      env: { ONE_ADDRESS: this.env.ADDRESS, ...(identity && { ONE_IDENTITY: identity }) },
+      // It steps aside while another server is ready, so it takes no calls then and stops (`OneCore.Servers.Aside`).
+      env: { ONE_ADDRESS: this.env.ADDRESS, ONE_FALLBACK: "1", ...(identity && { ONE_IDENTITY: identity }) },
     });
     await this.container.setInactivityTimeout(INACTIVE);
     const key = await this.ctx.storage.get<string>("key");

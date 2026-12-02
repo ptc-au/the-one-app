@@ -222,12 +222,13 @@ export class Presence extends DurableObject<Env> {
       if (!connected && last_seen === undefined && !status) return null;
       const here: Here = { connected, ...(!connected && last_seen !== undefined && { last_seen }) };
       if (!status) return here;
-      const { server_membership, server_daemon_status: daemon, server_update_status, last_call, alarm, at } = status;
+      const { server_membership, server_daemon_status: daemon, server_update_status, last_call, alarm, aside, at } = status;
       const lasts = daemon === "starting" ? STARTING : daemon === "stopping" ? STOPPING : 0;
       const server_daemon_status = connected || Date.now() - at < lasts ? daemon : "stopped";
-      const server_ready = server_membership === "active" && server_daemon_status === "running";
+      const server_ready = server_membership === "active" && server_daemon_status === "running" && !aside;
       const server_ready_reason: ServerReadyReason | undefined = server_ready ? undefined
         : server_daemon_status === "stopped" ? "stopped"
+        : server_daemon_status === "running" && aside ? "aside"
         : server_membership === "joining" ? "joining"
         : server_membership === "leaving" || server_daemon_status === "stopping" ? "draining"
         : "starting";
