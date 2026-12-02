@@ -35,6 +35,11 @@ public final class NativeHost {
     private static androidx.activity.result.ActivityResultLauncher<androidx.activity.result.IntentSenderRequest> scanner;
     /** Without it (no Google Play services), images chosen from the device's own picker, which come back as `nativeScanned` does. */
     private static androidx.activity.result.ActivityResultLauncher<String> photos;
+    /** The system's Photo Picker, for one image or several, and the document picker likewise, which each come back as `nativeChosen` does. */
+    private static androidx.activity.result.ActivityResultLauncher<androidx.activity.result.PickVisualMediaRequest> photo;
+    private static androidx.activity.result.ActivityResultLauncher<androidx.activity.result.PickVisualMediaRequest> photoMany;
+    private static androidx.activity.result.ActivityResultLauncher<String[]> document;
+    private static androidx.activity.result.ActivityResultLauncher<String[]> documentMany;
     /** What dims what's under an app's view as the rail's line pulls it home (`moved`), under every app's view. */
     private static View dim;
 
@@ -50,6 +55,14 @@ public final class NativeHost {
                 new androidx.activity.result.contract.ActivityResultContracts.StartIntentSenderForResult(), NativeHost::scanned);
         photos = activity.registerForActivityResult(
                 new androidx.activity.result.contract.ActivityResultContracts.GetMultipleContents(), NativeHost::chosen);
+        photo = activity.registerForActivityResult(
+                new androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia(), uri -> copy(uri == null ? java.util.Collections.<android.net.Uri>emptyList() : java.util.Collections.singletonList(uri)));
+        photoMany = activity.registerForActivityResult(
+                new androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(), NativeHost::copy);
+        document = activity.registerForActivityResult(
+                new androidx.activity.result.contract.ActivityResultContracts.OpenDocument(), uri -> copy(uri == null ? java.util.Collections.<android.net.Uri>emptyList() : java.util.Collections.singletonList(uri)));
+        documentMany = activity.registerForActivityResult(
+                new androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments(), NativeHost::copy);
         nativeAttach(dark(activity), reduced(), activity.getResources().getConfiguration().fontScale);
     }
 
@@ -399,6 +412,79 @@ public final class NativeHost {
         nativeScanned(files.toString());
     }
 
+    /**
+     * The device's picker of files to open, of `accept`'s kinds (`.png`, `image/*`), one or `multiple`: the system's Photo
+     * Picker where every kind is an image, else the document picker. Rust hears what was chosen (`nativeChosen`).
+     */
+    static void files(org.json.JSONArray accept, boolean multiple) {
+        android.webkit.MimeTypeMap types = android.webkit.MimeTypeMap.getSingleton();
+        java.util.LinkedHashSet<String> mimes = new java.util.LinkedHashSet<>();
+        boolean images = accept.length() > 0;
+        for (int at = 0; at < accept.length(); at++) {
+            String kind = accept.optString(at).trim().toLowerCase(java.util.Locale.ROOT);
+            String mime = kind.startsWith(".") ? types.getMimeTypeFromExtension(kind.substring(1)) : kind;
+            if (mime == null || mime.isEmpty()) continue;
+            mimes.add(mime);
+            images &= mime.startsWith("image/");
+        }
+        if (images) {
+            androidx.activity.result.PickVisualMediaRequest request = new androidx.activity.result.PickVisualMediaRequest.Builder()
+                    .setMediaType(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly.INSTANCE).build();
+            (multiple ? photoMany : photo).launch(request);
+        } else {
+            (multiple ? documentMany : document).launch(mimes.isEmpty() ? new String[] {"*/*"} : mimes.toArray(new String[0]));
+        }
+    }
+
+    /**
+     * What was chosen, copied where Rust reads it, a file each in order and each with the name it has. A photo of a kind
+     * the receiving page may not know (a HEIC) is a JPEG, as the Photo Picker of iOS gives. Rust hears it when they're copied
+     * (`nativeChosen`), none if it was cancelled.
+     */
+    private static void copy(java.util.List<android.net.Uri> chosen) {
+        new Thread(() -> {
+            org.json.JSONArray files = new org.json.JSONArray();
+            java.io.File folder = new java.io.File(activity.getCacheDir(), "files/" + java.util.UUID.randomUUID());
+            android.content.ContentResolver resolver = activity.getContentResolver();
+            for (android.net.Uri uri : chosen) {
+                String name = null;
+                try (android.database.Cursor cursor = resolver.query(uri, new String[] {android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                    if (cursor != null && cursor.moveToFirst()) name = cursor.getString(0);
+                } catch (RuntimeException e) {
+                    android.util.Log.w("NativeHost", "a file has no name: " + e);
+                }
+                String mime = resolver.getType(uri);
+                if (name == null || name.isEmpty()) {
+                    String extension = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime);
+                    name = "file-" + (files.length() + 1) + (extension == null ? "" : "." + extension);
+                }
+                java.io.File directory = new java.io.File(folder, String.valueOf(files.length()));
+                directory.mkdirs();
+                boolean heic = mime != null && (mime.equals("image/heic") || mime.equals("image/heif"));
+                try {
+                    if (heic && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                        java.io.File file = new java.io.File(directory, (name.contains(".") ? name.substring(0, name.lastIndexOf('.')) : name) + ".jpg");
+                        android.graphics.Bitmap bitmap = android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(resolver, uri));
+                        try (java.io.OutputStream out = new java.io.FileOutputStream(file)) {
+                            bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out);
+                        }
+                        files.put(file.getPath());
+                    } else {
+                        java.io.File file = new java.io.File(directory, name);
+                        try (java.io.InputStream in = resolver.openInputStream(uri); java.io.OutputStream out = new java.io.FileOutputStream(file)) {
+                            byte[] buffer = new byte[8192];
+                            for (int read; (read = in.read(buffer)) > 0; ) out.write(buffer, 0, read);
+                        }
+                        files.put(file.getPath());
+                    }
+                } catch (java.io.IOException | RuntimeException e) {
+                    android.util.Log.w("NativeHost", name + " isn't given to its page: " + e);
+                }
+            }
+            nativeChosen(files.toString());
+        }).start();
+    }
+
     /** Images chosen from the picker, copied where Rust reads them: a file each, in the order chosen. */
     private static void chosen(java.util.List<android.net.Uri> images) {
         org.json.JSONArray files = new org.json.JSONArray();
@@ -479,6 +565,7 @@ public final class NativeHost {
     private static native void nativeAttach(boolean dark, boolean reduced, float fontScale);
     private static native void nativeMicrophone(boolean granted);
     private static native void nativeScanned(String files);
+    private static native void nativeChosen(String files);
     private static native void nativeCodeRead(String text, long error);
     private static native void nativeTextDetected(long key, String error, String texts);
     private static native void nativeTilted(double alpha, double beta, double gamma);

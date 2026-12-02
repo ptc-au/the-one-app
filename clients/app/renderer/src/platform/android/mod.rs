@@ -513,6 +513,21 @@ impl crate::view::Device for Device {
         java(|env, host| env.call_static_method(<&JClass>::from(host.as_obj()), "orientation", "(Z)Z", &[JValue::Bool(u8::from(on))])?.z()).unwrap_or(false)
     }
 
+    // The system's Photo Picker where every kind is an image, else its document picker.
+    fn open_files(&mut self, accept: &[String], multiple: bool, chosen: Box<dyn FnOnce(Vec<std::path::PathBuf>) + Send>) -> bool {
+        let mut waiting = CHOOSING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if waiting.is_some() {
+            return false;
+        }
+        *waiting = Some(chosen);
+        drop(waiting);
+        let shown = apply(&self.0, json!({"files": {"accept": accept, "multiple": multiple}}));
+        if !shown {
+            CHOOSING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        }
+        shown
+    }
+
     fn scan_documents(&mut self, scanned: Box<dyn FnOnce(Vec<std::path::PathBuf>) + Send>) -> bool {
         let mut waiting = SCANNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if waiting.is_some() {
@@ -568,6 +583,19 @@ pub extern "system" fn Java_app_theone_renderer_NativeHost_nativeCodeRead(mut en
     let text = if text.is_null() { None } else { env.get_string(&text).map(String::from).ok() };
     if let Some(read) = READING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
         read(if error != 0 { Err(error) } else { Ok(text) });
+    }
+}
+
+/// What waits for the picker of files to close (`nativeChosen`).
+static CHOOSING: Mutex<Option<Box<dyn FnOnce(Vec<std::path::PathBuf>) + Send>>> = Mutex::new(None);
+
+/// The picker of files closed: `files` is a JSON array of the paths of the files it gave, none if it was cancelled.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_theone_renderer_NativeHost_nativeChosen(mut env: JNIEnv, _: JClass, files: JString) {
+    let files: String = env.get_string(&files).map(Into::into).unwrap_or_default();
+    let files: Vec<std::path::PathBuf> = serde_json::from_str(&files).unwrap_or_default();
+    if let Some(chosen) = CHOOSING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+        chosen(files);
     }
 }
 

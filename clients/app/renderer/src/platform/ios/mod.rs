@@ -788,6 +788,7 @@ unsafe extern "C" {
     fn device_pick(view: *mut c_void, x: f64, y: f64, width: f64, height: f64, options: *const c_char, chosen: *const c_char, context: *mut c_void, node: i64, picked: extern "C" fn(*mut c_void, i64, *const c_char)) -> bool;
     fn device_share(view: *mut c_void, text: *const c_char) -> bool;
     fn device_scan(view: *mut c_void, context: *mut c_void, scanned: extern "C" fn(*mut c_void, *const c_char)) -> bool;
+    fn device_open_files(view: *mut c_void, accept: *const c_char, multiple: bool, context: *mut c_void, chosen: extern "C" fn(*mut c_void, *const c_char)) -> bool;
     fn device_scans() -> bool;
     fn device_scans_code() -> bool;
     fn device_scan_code(view: *mut c_void, context: *mut c_void, read: extern "C" fn(*mut c_void, i64, *const c_char)) -> bool;
@@ -849,15 +850,26 @@ impl crate::view::Device for Device {
     fn scan_documents(&mut self, scanned: Box<dyn FnOnce(Vec<std::path::PathBuf>) + Send>) -> bool {
         // The scanner tells it once, as it closes, and a scanner that doesn't show tells nothing.
         let context = Box::into_raw(Box::new(scanned)) as *mut c_void;
-        let shown = unsafe { device_scan(self.view as *mut c_void, context, scanned_told) };
+        let shown = unsafe { device_scan(self.view as *mut c_void, context, files_told) };
         if !shown {
-            drop(unsafe { Box::from_raw(context as *mut ScannedTold) });
+            drop(unsafe { Box::from_raw(context as *mut FilesTold) });
+        }
+        shown
+    }
+
+    fn open_files(&mut self, accept: &[String], multiple: bool, chosen: Box<dyn FnOnce(Vec<std::path::PathBuf>) + Send>) -> bool {
+        // The picker tells it once, as it closes, and one that doesn't show tells nothing.
+        let context = Box::into_raw(Box::new(chosen)) as *mut c_void;
+        let accept = cstring(&serde_json::json!(accept).to_string());
+        let shown = unsafe { device_open_files(self.view as *mut c_void, accept.as_ptr(), multiple, context, files_told) };
+        if !shown {
+            drop(unsafe { Box::from_raw(context as *mut FilesTold) });
         }
         shown
     }
 }
 
-type ScannedTold = Box<dyn FnOnce(Vec<std::path::PathBuf>) + Send>;
+type FilesTold = Box<dyn FnOnce(Vec<std::path::PathBuf>) + Send>;
 
 type CodeRead = Box<dyn FnOnce(Result<Option<String>, i64>) + Send>;
 
@@ -877,9 +889,10 @@ extern "C" fn code_read(context: *mut c_void, error: i64, text: *const c_char) {
     read(if error != 0 { Err(error) } else if text.is_null() { Ok(None) } else { Ok(Some(unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned())) });
 }
 
-/// The document scanner closed (`device_scan`), `files` the JSON array of the paths of the JPEG pages it scanned.
-extern "C" fn scanned_told(context: *mut c_void, files: *const c_char) {
-    let told = unsafe { Box::from_raw(context as *mut ScannedTold) };
+/// The document scanner or the picker of files closed (`device_scan`, `device_open_files`), `files` the JSON array of the
+/// paths of the files it gave.
+extern "C" fn files_told(context: *mut c_void, files: *const c_char) {
+    let told = unsafe { Box::from_raw(context as *mut FilesTold) };
     let files: Vec<std::path::PathBuf> = serde_json::from_slice(unsafe { CStr::from_ptr(files) }.to_bytes()).unwrap_or_default();
     told(files);
 }

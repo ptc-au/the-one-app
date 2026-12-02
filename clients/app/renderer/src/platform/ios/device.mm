@@ -8,6 +8,7 @@
 #import <CoreMotion/CoreMotion.h>
 #import <PhotosUI/PhotosUI.h>
 #import <UIKit/UIKit.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <VisionKit/VisionKit.h>
 
 typedef void (*DevicePicked)(void* context, int64_t node, const char* value);
@@ -72,13 +73,14 @@ extern "C" bool device_share(UIView* view, const char* text) {
   return true;
 }
 
-typedef void (*DeviceScanned)(void* context, const char* files);
+// What hears the files a scanner or a picker gave: a JSON array of their paths.
+typedef void (*DeviceFiles)(void* context, const char* files);
 
 // What shows a document scanner and hears what it scanned (`device_scan`): VisionKit's, which finds each page's edges,
 // takes it by itself and flattens it, as Notes' does.
 @interface OneScanner : NSObject <VNDocumentCameraViewControllerDelegate, UIImagePickerControllerDelegate, UINavigationControllerDelegate, PHPickerViewControllerDelegate>
 @property(nonatomic) void* context;
-@property(nonatomic) DeviceScanned scanned;
+@property(nonatomic) DeviceFiles scanned;
 @end
 
 // The scanner that's showing, which holds itself until it has said what was scanned.
@@ -161,7 +163,7 @@ extern "C" bool device_scans(void) {
 // The document scanner over `view`'s window: VisionKit's where there is one, else the camera's photo, else the photo
 // library's. What it scanned goes to `scanned` as a JSON array of the paths of JPEG files, once it's shown and closed.
 // → whether it showed.
-extern "C" bool device_scan(UIView* view, void* context, DeviceScanned scanned) {
+extern "C" bool device_scan(UIView* view, void* context, DeviceFiles scanned) {
   UIViewController* over = view.window.rootViewController;
   while (over.presentedViewController) over = over.presentedViewController;
   if (!over || scanning) return false;
@@ -189,6 +191,150 @@ extern "C" bool device_scan(UIView* view, void* context, DeviceScanned scanned) 
   }
   scanning = scanner;
   [over presentViewController:shown animated:YES completion:nil];
+  return true;
+}
+
+// What shows the picker of files to open and hears what was chosen (`device_open_files`): the photo library's where every kind
+// asked for is an image, which hands back each photo as it is in JPEG, PNG or WebP and a JPEG of any other (a HEIC), as
+// iOS's own picker does for a page; the Files app's for the rest, with a copy of each file.
+@interface OneFiles : NSObject <PHPickerViewControllerDelegate, UIDocumentPickerDelegate>
+@property(nonatomic) void* context;
+@property(nonatomic) DeviceFiles chosen;
+@end
+
+// The picker that's showing, which holds itself until it has said what was chosen.
+static OneFiles* choosing;
+
+@implementation OneFiles
+// Tells what was chosen as a JSON array of the paths of its files, none if it was cancelled.
+- (void)finish:(NSArray<NSString*>*)paths {
+  NSData* json = [NSJSONSerialization dataWithJSONObject:paths options:0 error:nil];
+  std::string told((const char*)json.bytes, json.length);
+  OneFiles* me = self;
+  choosing = nil;
+  me.chosen(me.context, told.c_str());
+}
+- (void)picker:(PHPickerViewController*)picker didFinishPicking:(NSArray<PHPickerResult*>*)results {
+  NSString* folder = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSUUID UUID].UUIDString];
+  NSMutableArray* loaded = [NSMutableArray array];
+  dispatch_group_t group = dispatch_group_create();
+  for (PHPickerResult* result in results) {
+    NSUInteger at = loaded.count;
+    [loaded addObject:[NSNull null]];
+    // A folder for each, so each keeps the name its photo has.
+    NSString* directory = [folder stringByAppendingPathComponent:[NSString stringWithFormat:@"%lu", (unsigned long)at]];
+    [[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:nil];
+    NSItemProvider* provider = result.itemProvider;
+    NSString* name = provider.suggestedName.length ? provider.suggestedName : @"Photo";
+    NSString* kept = nil;
+    for (NSString* identifier in provider.registeredTypeIdentifiers) {
+      UTType* type = [UTType typeWithIdentifier:identifier];
+      if ([type conformsToType:UTTypeJPEG] || [type conformsToType:UTTypePNG] || [type conformsToType:UTTypeWebP]) {
+        kept = identifier;
+        break;
+      }
+    }
+    dispatch_group_enter(group);
+    if (kept) {
+      NSString* path = [directory stringByAppendingPathComponent:[name stringByAppendingPathExtension:[UTType typeWithIdentifier:kept].preferredFilenameExtension]];
+      [provider loadFileRepresentationForTypeIdentifier:kept completionHandler:^(NSURL* url, NSError*) {
+        if (url && [[NSFileManager defaultManager] copyItemAtURL:url toURL:[NSURL fileURLWithPath:path] error:nil]) {
+          @synchronized(loaded) { loaded[at] = path; }
+        }
+        dispatch_group_leave(group);
+      }];
+    } else {
+      NSString* path = [directory stringByAppendingPathComponent:[name stringByAppendingPathExtension:@"jpg"]];
+      [provider loadObjectOfClass:[UIImage class] completionHandler:^(__kindof id<NSItemProviderReading> image, NSError*) {
+        if ([image isKindOfClass:[UIImage class]] && [UIImageJPEGRepresentation(image, 0.9) writeToFile:path atomically:YES]) {
+          @synchronized(loaded) { loaded[at] = path; }
+        }
+        dispatch_group_leave(group);
+      }];
+    }
+  }
+  [picker dismissViewControllerAnimated:YES completion:^{
+    dispatch_group_notify(group, dispatch_get_main_queue(), ^{
+      NSMutableArray<NSString*>* paths = [NSMutableArray array];
+      for (id path in loaded) if ([path isKindOfClass:[NSString class]]) [paths addObject:path];
+      [self finish:paths];
+    });
+  }];
+}
+- (void)documentPicker:(UIDocumentPickerViewController*)controller didPickDocumentsAtURLs:(NSArray<NSURL*>*)urls {
+  NSMutableArray<NSString*>* paths = [NSMutableArray array];
+  for (NSURL* url in urls) [paths addObject:url.path];
+  [self finish:paths];
+}
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController*)controller {
+  [self finish:@[]];
+}
+@end
+
+// Shows `controller` over the top-most one of `view`'s window, once the one that's coming or going (a sheet closing) has
+// finished, which UIKit refuses a presentation during.
+static void present(UIView* view, UIViewController* controller) {
+  UIViewController* over = view.window.rootViewController;
+  while (over.presentedViewController) over = over.presentedViewController;
+  id<UIViewControllerTransitionCoordinator> moving = over.transitionCoordinator;
+  if (!moving) {
+    [over presentViewController:controller animated:YES completion:nil];
+    return;
+  }
+  [moving animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext>) {
+    present(view, controller);
+  }];
+}
+
+// The picker of files to open over `view`'s window, of `accept` (a JSON array of what a page's `accept` lists: `.png`,
+// `image/*`, `application/pdf`; none for any), one or `multiple`. What was chosen goes to `chosen` as a JSON array of the
+// paths of files, once it's shown and closed. → whether it showed.
+extern "C" bool device_open_files(UIView* view, const char* accept, bool multiple, void* context, DeviceFiles chosen) {
+  if (!view.window.rootViewController || choosing) return false;
+  NSArray* kinds = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:accept length:strlen(accept)] options:0 error:nil];
+  NSMutableArray<UTType*>* types = [NSMutableArray array];
+  for (id kind in [kinds isKindOfClass:[NSArray class]] ? kinds : @[]) {
+    if (![kind isKindOfClass:[NSString class]]) continue;
+    NSString* text = [[kind stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]] lowercaseString];
+    UTType* type = nil;
+    if ([text hasPrefix:@"."]) {
+      type = [UTType typeWithFilenameExtension:[text substringFromIndex:1]];
+    } else if ([text isEqualToString:@"image/*"]) {
+      type = UTTypeImage;
+    } else if ([text isEqualToString:@"video/*"]) {
+      type = UTTypeMovie;
+    } else if ([text isEqualToString:@"audio/*"]) {
+      type = UTTypeAudio;
+    } else if ([text isEqualToString:@"text/*"]) {
+      type = UTTypeText;
+    } else if (![text hasSuffix:@"*"]) {
+      type = [UTType typeWithMIMEType:text];
+    }
+    if (type) [types addObject:type];
+  }
+  if (!types.count) [types addObject:UTTypeItem];
+  BOOL images = YES;
+  for (UTType* type in types) images = images && [type conformsToType:UTTypeImage];
+  OneFiles* files = [[OneFiles alloc] init];
+  files.context = context;
+  files.chosen = chosen;
+  UIViewController* shown;
+  if (images) {
+    PHPickerConfiguration* configuration = [[PHPickerConfiguration alloc] init];
+    configuration.filter = [PHPickerFilter imagesFilter];
+    configuration.selectionLimit = multiple ? 0 : 1;
+    configuration.selection = PHPickerConfigurationSelectionOrdered;
+    PHPickerViewController* library = [[PHPickerViewController alloc] initWithConfiguration:configuration];
+    library.delegate = files;
+    shown = library;
+  } else {
+    UIDocumentPickerViewController* documents = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types asCopy:YES];
+    documents.allowsMultipleSelection = multiple;
+    documents.delegate = files;
+    shown = documents;
+  }
+  choosing = files;
+  present(view, shown);
   return true;
 }
 

@@ -18,6 +18,7 @@
 		4343CC8EE1C9E8BD13C5DB0B /* Layout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71ADFA759954A4D218D3515B /* Layout.swift */; };
 		A71C0DE5C0DE5C0DE5C0DE52 /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A71C0DE5C0DE5C0DE5C0DE51 /* AVFoundation.framework */; };
 		48CE4B4E581692244B1B0493 /* VisionKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9843D45BA8A155C9641C2692 /* VisionKit.framework */; };
+		7D1A0C5E3B9F4A6E8C2D1F13 /* UniformTypeIdentifiers.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7D1A0C5E3B9F4A6E8C2D1F14 /* UniformTypeIdentifiers.framework */; };
 		7D1A0C5E3B9F4A6E8C2D1F03 /* ImageIO.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7D1A0C5E3B9F4A6E8C2D1F04 /* ImageIO.framework */; };
 		7D1A0C5E3B9F4A6E8C2D1F05 /* CoreMotion.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7D1A0C5E3B9F4A6E8C2D1F06 /* CoreMotion.framework */; };
 		7D1A0C5E3B9F4A6E8C2D1F01 /* Vision.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7D1A0C5E3B9F4A6E8C2D1F02 /* Vision.framework */; };
@@ -116,6 +117,7 @@
 		97D9F1D26756C56FDA23B0C6 /* shortcut.rs */ = {isa = PBXFileReference; path = shortcut.rs; sourceTree = "<group>"; };
 		A71C0DE5C0DE5C0DE5C0DE51 /* AVFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AVFoundation.framework; path = System/Library/Frameworks/AVFoundation.framework; sourceTree = SDKROOT; };
 		9843D45BA8A155C9641C2692 /* VisionKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = VisionKit.framework; path = System/Library/Frameworks/VisionKit.framework; sourceTree = SDKROOT; };
+		7D1A0C5E3B9F4A6E8C2D1F14 /* UniformTypeIdentifiers.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UniformTypeIdentifiers.framework; path = System/Library/Frameworks/UniformTypeIdentifiers.framework; sourceTree = SDKROOT; };
 		7D1A0C5E3B9F4A6E8C2D1F04 /* ImageIO.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = ImageIO.framework; path = System/Library/Frameworks/ImageIO.framework; sourceTree = SDKROOT; };
 		7D1A0C5E3B9F4A6E8C2D1F06 /* CoreMotion.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreMotion.framework; path = System/Library/Frameworks/CoreMotion.framework; sourceTree = SDKROOT; };
 		7D1A0C5E3B9F4A6E8C2D1F02 /* Vision.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Vision.framework; path = System/Library/Frameworks/Vision.framework; sourceTree = SDKROOT; };
@@ -170,6 +172,7 @@
 				618672DC8A5E0605441C9935 /* UIKit.framework in Frameworks */,
 				A71C0DE5C0DE5C0DE5C0DE52 /* AVFoundation.framework in Frameworks */,
 				48CE4B4E581692244B1B0493 /* VisionKit.framework in Frameworks */,
+				7D1A0C5E3B9F4A6E8C2D1F13 /* UniformTypeIdentifiers.framework in Frameworks */,
 				7D1A0C5E3B9F4A6E8C2D1F03 /* ImageIO.framework in Frameworks */,
 				7D1A0C5E3B9F4A6E8C2D1F05 /* CoreMotion.framework in Frameworks */,
 				7D1A0C5E3B9F4A6E8C2D1F01 /* Vision.framework in Frameworks */,
@@ -207,6 +210,7 @@
 				0E2B15F176E4B041AE33EEEA /* UIKit.framework */,
 				A71C0DE5C0DE5C0DE5C0DE51 /* AVFoundation.framework */,
 				9843D45BA8A155C9641C2692 /* VisionKit.framework */,
+				7D1A0C5E3B9F4A6E8C2D1F14 /* UniformTypeIdentifiers.framework */,
 				7D1A0C5E3B9F4A6E8C2D1F04 /* ImageIO.framework */,
 				7D1A0C5E3B9F4A6E8C2D1F06 /* CoreMotion.framework */,
 				7D1A0C5E3B9F4A6E8C2D1F02 /* Vision.framework */,

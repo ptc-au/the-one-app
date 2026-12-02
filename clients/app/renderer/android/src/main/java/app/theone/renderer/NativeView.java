@@ -109,6 +109,7 @@ public final class NativeView extends SurfaceView implements SurfaceHolder.Callb
             if (c.has("share")) NativeHost.share(c.getString("share"));
             if (c.has("haptic")) NativeHost.haptic(this, c.getString("haptic"));
             if (c.optBoolean("scan")) NativeHost.scan();
+            if (c.has("files")) NativeHost.files(c.getJSONObject("files").getJSONArray("accept"), c.getJSONObject("files").getBoolean("multiple"));
             if (c.optBoolean("scanCode")) NativeHost.scanCode();
             textInput(c.optString("method"), c.opt("args"));
         } catch (Exception e) {

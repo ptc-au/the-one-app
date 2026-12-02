@@ -273,7 +273,7 @@ impl Screen {
                         continue;
                     }
                     // The device's own picker of files, or its document scanner, whose choice comes back as the page's next
-                    // turn (`pump`). A device with none (a browser) leaves it to its client, which has the browser's own.
+                    // turn (`pump`). A browser, with none, leaves it to its client, which has its own.
                     if let (Some(id), Some(asked @ ("one/files" | "one/scan"))) = (message.get("id"), method.as_deref()) {
                         let accept: Vec<String> = message["params"]["accept"].as_array().into_iter().flatten().filter_map(|kind| kind.as_str().map(str::to_owned)).collect();
                         let (chosen, wake, key) = (self.chosen_files.clone(), self.wake.clone(), id.clone());
@@ -285,6 +285,13 @@ impl Screen {
                         });
                         let has = if asked == "one/scan" { self.device.scan_documents(done) } else { self.device.open_files(&accept, message["params"]["multiple"] == true, done) };
                         if has {
+                            continue;
+                        }
+                        // Any other device says it has none, which a page shows, as `scanDocuments` takes the picker instead.
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            let what = if asked == "one/scan" { "document scanner" } else { "file picker" };
+                            self.js.send("message", json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": format!("This device has no {what}")}}));
                             continue;
                         }
                     }
