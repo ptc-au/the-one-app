@@ -133,12 +133,12 @@ defmodule OneCore.Apps.Store do
   defp after?(%{"number" => number}, %{"number" => listed}), do: number > listed
 
   @doc """
-  Copies the `latest` of every app of `owners`, whom this server acts for, to its listing (`copy/1`) where it isn't
-  yet, as a server starts, and says in the log how many it copied of how many: each owner's apps are copied by
-  whichever of their servers starts first, as only those may write their listings.
+  Copies the `latest` of every app listed under each of `prefixes` of `network/deployed/` to its listing (`copy/1`)
+  where it isn't yet, as a server starts, and says in the log how many it copied of how many: a network's server
+  copies every app's, and another those of whoever it acts for (`<owner>/`), as only they may write them.
   """
-  def copy_all(owners) do
-    listings = for owner <- owners, blob <- Bucket.list("network/deployed/#{owner}/"), do: blob
+  def copy_all(prefixes) do
+    listings = for prefix <- prefixes, blob <- Bucket.list("network/deployed/#{prefix}"), do: blob
 
     copied =
       for "network/deployed/" <> rest <- listings do
@@ -150,7 +150,7 @@ defmodule OneCore.Apps.Store do
       end
 
     failed = for {:error, why} <- copied, do: why
-    Logger.info("Listings of #{Enum.join(owners, ", ")}: #{length(listings) - length(failed)} of #{length(listings)} say their latest version#{if failed != [], do: "; not: " <> Enum.join(failed, "; ")}")
+    Logger.warning("Listings under network/deployed/#{Enum.join(prefixes, ", ")}: #{length(listings) - length(failed)} of #{length(listings)} say their latest version#{if failed != [], do: "; not: " <> Enum.join(failed, "; ")}")
   end
 
   # How long `looked/1` keeps what it read: the five-minute look at what's installed (`OneCore.Apps`) reads anew.
