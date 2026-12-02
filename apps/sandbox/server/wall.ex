@@ -12,30 +12,15 @@ defmodule Sandbox.Wall do
 
   @impl OneCore.Service
   def needs do
-    "On Linux, bubblewrap (the package bubblewrap), which can make the namespaces a sandbox needs, and the user's " <>
-      "systemd (systemd-run --user), which limits its memory; on a Mac, its own sandbox-exec. " <>
-      "On Windows, its firewall isolating apps (it does unless a loopback exemption or a policy ends that), which keeps an " <>
-      "untrusted app from this machine's own ports."
+    "bubblewrap (the package bubblewrap), which can make the namespaces a sandbox needs, and the user's systemd " <>
+      "(systemd-run --user), which limits its memory."
   end
 
   @impl OneCore.Service
-  def lacks do
-    case :os.type() do
-      {:unix, :linux} -> linux()
-      {:unix, :darwin} -> if File.exists?("/usr/bin/sandbox-exec"), do: nil, else: "sandbox-exec isn't on this Mac"
-      {:win32, _} -> windows()
-      _ -> nil
-    end
-  end
+  def lacks, do: linux()
 
-  # Windows keeps an AppContainer from this machine's own ports by its firewall's isolation, which the wall tries
-  # (`wall --check`), as it does before each program it starts.
-  defp windows do
-    case OneCore.Command.run([Sandbox.wall(), "--check"], 30) do
-      %{exit: 0} -> nil
-      %{stdout: stdout} -> stdout |> String.trim() |> String.replace_prefix("The wall didn't start it: ", "")
-    end
-  end
+  @impl OneCore.Service
+  def os, do: ["linux"]
 
   # Where bubblewrap can't make a sandbox, as in a container whose host doesn't allow one inside it, or Ubuntu's AppArmor
   # when it isn't the distro's own bwrap, it says so when it's asked for one around a program that does nothing.

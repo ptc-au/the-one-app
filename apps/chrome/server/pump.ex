@@ -15,19 +15,8 @@ defmodule Chrome.Pump do
     Process.unlink(two)
     Process.exit(one, :kill)
     Process.exit(two, :kill)
-    close(a)
-    close(b)
-  end
-
-  @doc """
-  Closes a socket. Closing one of Windows' socket backend that's still connecting crashes OTP 29's `gen_tcp_socket`
-  (`handle_close` doesn't take `{:error, :enotsock}`, as the socket's gone already): the socket is closed either way,
-  so the caller carries on.
-  """
-  def close(socket) do
-    :gen_tcp.close(socket)
-  catch
-    :exit, _ -> :ok
+    :gen_tcp.close(a)
+    :gen_tcp.close(b)
   end
 
   defp copy(from, to, parent) do
@@ -58,7 +47,7 @@ defmodule Chrome.Pump do
           :go ->
             case connect(socket) do
               {:ok, upstream} -> join(client, upstream)
-              {:error, _} -> close(client)
+              {:error, _} -> :gen_tcp.close(client)
             end
         end
       end)
@@ -68,18 +57,9 @@ defmodule Chrome.Pump do
     accept(listener, socket)
   end
 
-  @doc """
-  Listens on the unix socket `socket`, for `Chrome.Gate` and every other that serves one. Windows' Erlang has unix sockets
-  only through its `socket` backend, where Unix has them in the default one (and the option goes first: later, it's
-  ignored): that's the one thing about the machine this is told by.
-  """
-  def listen_unix(socket), do: :gen_tcp.listen(0, backend() ++ [:binary, active: false, packet: :raw, ifaddr: {:local, to_charlist(socket)}])
+  @doc "Listens on the unix socket `socket`, for `Chrome.Gate` and every other that serves one."
+  def listen_unix(socket), do: :gen_tcp.listen(0, [:binary, active: false, packet: :raw, ifaddr: {:local, to_charlist(socket)}])
 
-  @doc "Connects to the unix socket `socket`, which a client of the `socket` backend must say has no address of its own."
-  def connect(socket) do
-    own = if backend() == [], do: [], else: [ifaddr: {:local, <<>>}]
-    :gen_tcp.connect({:local, to_charlist(socket)}, 0, backend() ++ own ++ [:binary, active: false, packet: :raw])
-  end
-
-  defp backend, do: if(match?({:win32, _}, :os.type()), do: [inet_backend: :socket], else: [])
+  @doc "Connects to the unix socket `socket`."
+  def connect(socket), do: :gen_tcp.connect({:local, to_charlist(socket)}, 0, [:binary, active: false, packet: :raw])
 end

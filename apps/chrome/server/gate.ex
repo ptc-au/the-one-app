@@ -53,7 +53,7 @@ defmodule Chrome.Gate do
       _ -> :gen_tcp.send(client, "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
     end
 
-    Chrome.Pump.close(client)
+    :gen_tcp.close(client)
   end
 
   # A request's head: what's read up to its blank line, and what came after it.

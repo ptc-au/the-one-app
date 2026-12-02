@@ -8,8 +8,7 @@ metadata:
   category: Admin
 ---
 
-An untrusted app runs behind this machine's own sandbox (bubblewrap on Linux, Seatbelt on a Mac, an AppContainer
-on Windows): it reaches only what One Core hands it, and the tools and hosts its `permissions/0` names. When one
+An untrusted app runs behind its server's own sandbox, bubblewrap: it reaches only what One Core hands it, and the tools and hosts its `permissions/0` names. When one
 can't reach something, it's that its permissions don't name it; deploying it trusted (`--trusted`), which only someone
 who may install for whoever it's for may do, runs it with its server's full access instead.
 
