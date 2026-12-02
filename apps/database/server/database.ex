@@ -171,23 +171,25 @@ defmodule Database do
           Logger.warning("#{app}'s database: #{holder} took its lease from this server and answers the network's relay, but didn't answer this server within #{waited} ms, and no other server could be asked, so this server doesn't take it back")
           unreachable(call)
 
-        # This server is stopping, or not one of its network's yet, or the relay says it isn't ready, as one it judges
-        # overloaded isn't (`OneCore.Placement`), so it takes no lease that others would then come to it for: the call
-        # goes to one of the servers that are ready, which takes it.
-        :not_up ->
+        # This server is stopping, and hands on what it holds, or isn't one of its network's yet, or the relay says it
+        # isn't ready, as one it judges overloaded isn't (`OneCore.Placement`), so it takes no lease that others would
+        # then come to it for: the call goes to one of the servers that are ready, which takes it.
+        why when why in [:not_up, :stopping] ->
           Call.forward(call, ready())
 
-          # None of them ran it. A server that's stopping answers what it took already
-          # (`OneCore.Application.prep_stop/1`), and it handed its lease on as it began, for the servers that run what
-          # comes next. This call is one it took, as when only this server holds a Vault's keys: it takes the lease
-          # back, for the call to run, and hands it on again as it stops (`Database.Lease.terminate/3`). One that's up
-          # takes it too, overloaded or not: none that's ready ran it, so it runs where it landed.
-          if OneCore.Release.status()["server_daemon_status"] == "stopping" or OneCore.Server.up?() do
-            with took when took != :ok <- ask(lease, {:take_over, server, :unrun}, :ok), do: unreachable(call)
-          else
-            held = if server, do: "#{holder} holds it and didn't answer", else: "nobody holds it"
-            Logger.warning("#{app}'s database: this server is starting, so it doesn't take its lease over, #{held}, and no other server took it")
-            unreachable(call)
+          # None of them ran it. One that's up takes it, overloaded or not: none that's ready ran it, so it runs where
+          # it landed. One that's stopping takes none (`Database.Lease`).
+          cond do
+            why == :stopping ->
+              unreachable(call)
+
+            OneCore.Server.up?() ->
+              with took when took != :ok <- ask(lease, {:take_over, server, :unrun}, :ok), do: unreachable(call)
+
+            true ->
+              held = if server, do: "#{holder} holds it and didn't answer", else: "nobody holds it"
+              Logger.warning("#{app}'s database: this server is starting, so it doesn't take its lease over, #{held}, and no other server took it")
+              unreachable(call)
           end
 
         # This server's own copy failed just now, and it handed the lease on: a call asked here is passed to another of

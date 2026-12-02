@@ -76,7 +76,10 @@ defmodule Database.Lease do
   does so as soon as it says it's stopping, not once its process stops: a server stopping answers what it took
   already, for up to 15 s (`OneCore.Application.prep_stop/1`), and takes nothing new, so every other server's call
   waited on a lease it held meanwhile, and Permissions' and Sign-in's hooks gave up at 10 s, as servers restarted for
-  an update (21 Nov). What it's still running is passed to whoever takes the lease.
+  an update (21 Nov). What it's still running is passed to whoever takes the lease, and it takes none back, not even
+  for a call it took before it said it's stopping that no other server ran: that call fails, as it would on a server
+  that had stopped. Taking them back had one stopping take the leases it had just handed on, and hand them on again
+  (2 Dec, Permissions' and Virtual Office's, as ptc-network-server restarted).
 
   A lease belongs to whichever server the others reach, whatever its machine, as a lease in Chubby or etcd lasts only
   while its holder answers: a holder frozen, asleep, or behind a firewall that keeps the others out, though it still
@@ -768,14 +771,13 @@ defmodule Database.Lease do
   end
 
   # Reads what was logged after the last entry it read, as the server it follows, `server`, didn't run a call passed on to
-  # it, `why`: `:unrun` where none of the others ran a call this one passed on, as this server is stopping, handed its
-  # lease on, and has a call it took before that still to run, or leaves the lease to another that didn't take it
-  # (`Database.transaction/3`), `:cannot_run` where it answered that it would pass
+  # it, `why`: `:unrun` where none of the others ran a call this one passed on, as it leaves the lease to another that
+  # didn't take it (`Database.transaction/3`), `:cannot_run` where it answered that it would pass
   # it on in turn, `:unanswered` where neither this server nor another it asked, the relay at the network's address among them, reached it, and `:alone` where this one
   # couldn't and had no other to ask, or `:relayed` where the relay at the network's address still reached it meanwhile (`Database.transaction/3`). If it handed the lease on,
   # this server takes it; if the log names nobody after it, this server takes it, unless it's `:relayed` and that server
   # took it from this one; and otherwise it has learnt who holds it now. Only what was logged after the last entry it
-  # read is read, which is one request. One that isn't up takes nothing, and says so. Gives `{answer, {state, looked}}`.
+  # read is read, which is one request. One that isn't up, or is stopping, takes nothing, and says so. Gives `{answer, {state, looked}}`.
   defp taken(data, server, why, reached) do
     entries = Log.since(data.artifact, data.number)
     reached.()
@@ -810,9 +812,16 @@ defmodule Database.Lease do
     end
   end
 
-  # Whether this server takes the lease, `true`, or why not, `:not_up`: it isn't up (`OneCore.Server.up?/0`), or the
-  # relay says it isn't ready, as one it judges overloaded isn't (`OneCore.Placement`).
-  defp takes(data), do: if(placed(data, nil) |> Enum.member?(data.server), do: true, else: :not_up)
+  # Whether this server takes the lease, `true`, or why not: `:stopping`, as it hands on what it holds, or `:not_up`,
+  # as it isn't up (`OneCore.Server.up?/0`), or the relay says it isn't ready, as one it judges overloaded isn't
+  # (`OneCore.Placement`).
+  defp takes(data) do
+    cond do
+      OneCore.Release.status()["server_daemon_status"] == "stopping" -> :stopping
+      placed(data, nil) |> Enum.member?(data.server) -> true
+      true -> :not_up
+    end
+  end
 
   # Whether this server hands the lease it holds on: it isn't ready, and another that may hold it is.
   defp yields?(data), do: not_kept?(data, data.server)

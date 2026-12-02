@@ -32,10 +32,10 @@ alias Database.{Log, Lease.Rules}
 
 # What `Rules.taken/7` is given from outside the log is the environment's choice, and the scenarios give it each
 # combination: why the server it follows didn't run a call (`Database.transaction/3`, `Database.Lease`'s `taken/4`),
-# whether this server takes (`takes/1`: it may not be up, or the relay may say it isn't ready), whether its copy just
-# failed, and whether that server is the one that last took the lease from it (`lost_to`).
+# whether this server takes (`takes/1`: it may not be up, the relay may say it isn't ready, or it may be stopping,
+# when it must take nothing, whatever the call), whether its copy just failed, and whether that server is the one that last took the lease from it (`lost_to`).
 whys = [:unanswered, :alone, :relayed, :cannot_run, :unready, :unrun]
-takes = [true, :not_up]
+takes = [true, :not_up, :stopping]
 givens = for why <- whys, takes <- takes, failed <- [false, true], lost_to <- [nil, "h1"], do: {why, takes, failed, lost_to}
 
 # `elixir apps/database/server/checks/lease.exs trace-validation [hours] [command]` is trace validation: it runs what
@@ -187,6 +187,7 @@ results =
         wrote == commit and run.results[:h1] == {:ok, :ok} and match?({:ok, {:hold, _}}, run.results[:h2]) -> "both servers hold the lease"
         run.results[:h1] == {:ok, :ok} and entry.(2) != wrote -> "h1's entry 2 was answered as logged and isn't: #{inspect(entry.(2))}"
         match?({:ok, {:hold, _}}, run.results[:h2]) and entry.(elem(elem(run.results[:h2], 1), 1)) != %{server: "h2"} -> "h2 holds the lease the log doesn't give it"
+        elem(given, 1) == :stopping and match?({:ok, {:hold, _}}, run.results[:h2]) -> "h2 is stopping and took the lease"
         true -> nil
       end
     end

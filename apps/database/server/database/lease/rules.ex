@@ -25,9 +25,11 @@ defmodule Database.Lease.Rules do
   What a server that follows `holder` does once that one didn't run a call passed to it, `why`, and it read what was
   logged after the last entry it read, `entries`: `:take` the lease, `{:follow, other}`, `:look` (the log names this
   one), or say why it takes nothing (`:not_up`, `:failed`, `:connected`), which, where the log names nobody, it takes
-  anyway where none of the others ran the call (`:unrun`). `takes` is `true`, or why it doesn't (`Database.Lease`'s
-  `takes/1`, `:not_up`, as it isn't ready), `failed` is its `failed?/1`, and `lost_to` the server that last took the
-  lease from this one. `why` is `:unready` where it didn't pass the call, as the holder isn't ready (`OneCore.Placement`).
+  anyway where none of the others ran the call (`:unrun`), unless it's stopping. `takes` is `true`, or why it doesn't
+  (`Database.Lease`'s `takes/1`): `:not_up`, as it isn't ready, or `:stopping`, as it's stopping and hands on what it
+  holds, so takes nothing, whatever it's still running (`OneCore.Application.prep_stop/1`).
+  `failed` is its `failed?/1`, and `lost_to` the server that last took the lease from this one. `why` is `:unready`
+  where it didn't pass the call, as the holder isn't ready (`OneCore.Placement`).
   """
   def taken(entries, holder, why, server, takes, failed, lost_to) do
     case List.last(entries) do
@@ -41,7 +43,7 @@ defmodule Database.Lease.Rules do
 
       free when free in [nil, %{server: nil}] ->
         cond do
-          takes != true and why != :unrun -> takes
+          takes != true and (why != :unrun or takes == :stopping) -> takes
           failed -> :failed
           true -> :take
         end
