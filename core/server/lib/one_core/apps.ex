@@ -403,9 +403,11 @@ defmodule OneCore.Apps do
   # Whose apps a server runs whether or not it's asked for them: the network's, those of whoever it acts for, and
   # the apps whose services it runs, which are installed for whoever's they are. Its owner installed those on its
   # machine, so they're loaded as it starts, before anything could say whose apps it runs.
+  # Each list it reads is read at once, each a trip to the bucket.
   defp here(key) do
-    services = for {app, _service} <- Servers.installed(key), do: Store.whose(app)
-    Enum.uniq([@network | Servers.acts_for(key)] ++ services)
+    services = Task.async(fn -> for {app, _service} <- Servers.installed(key), do: Store.whose(app) end)
+    Task.async_stream(Servers.members(key), &Servers.listed/1, timeout: :infinity) |> Stream.run()
+    Enum.uniq([@network | Servers.acts_for(key)] ++ Task.await(services, :infinity))
   end
 
   @doc """
@@ -546,9 +548,9 @@ defmodule OneCore.Apps do
 
   defp started(key, state) do
     try do
-      here = here(key)
-      # Every app's latest version is read from one list as what's installed is (`OneCore.Apps.Listings`). One not
-      # listed, or every one where the list couldn't be read, is read alone, as it's loaded.
+      # Every app's latest version is read from one list as whose apps run here and what's installed for them are
+      # (`OneCore.Apps.Listings`). One not listed, or every one where the list couldn't be read, is read alone, as
+      # it's loaded.
       listed =
         Task.async(fn ->
           OneCore.Start.step("start apps latest", fn ->
@@ -561,6 +563,8 @@ defmodule OneCore.Apps do
             end
           end)
         end)
+
+      here = OneCore.Start.step("start apps here", fn -> here(key) end)
 
       # What's installed for each is read at once, and every app of theirs is loaded beside the others, as one
       # owner's are: an app two of them have is loaded once, and taken over by each.
