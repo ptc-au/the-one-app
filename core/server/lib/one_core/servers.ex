@@ -188,9 +188,16 @@ defmodule OneCore.Servers do
   def behind? do
     mine = Builds.count(Builds.build())
 
-    # Each server's presence and build is a round trip, asked of all at once.
+    # Each server's presence and build is a round trip, every one asked at once: one after the other, they held up
+    # a start's first look (`OneCore.Servers.Aside`) by 490 ms on One's workspace server (2 Dec).
     (listed(@network) -- [Server.key()])
-    |> Task.async_stream(&(ready?(&1) == true and Builds.count(build(&1)) > mine), timeout: :infinity)
+    |> Task.async_stream(
+      fn key ->
+        build = Task.async(fn -> build(key) end)
+        ready?(key) == true and Builds.count(Task.await(build, :infinity)) > mine
+      end,
+      timeout: :infinity
+    )
     |> Enum.any?(&(&1 == {:ok, true}))
   end
 
