@@ -167,12 +167,16 @@ defmodule Vault.Items do
       else: raise("A field's name is letters, digits and _.")
   end
 
-  @doc "A site is a host's name, with its port if it has one: never a path, so a secret goes to all of it or none."
+  @doc """
+  A site is a host's name, with its port if it has one: never a path, so a secret goes to all of it or none. One given
+  as a URL (an S3 bucket's address) is its host and port.
+  """
   def hosts!(hosts) do
-    for host <- hosts do
-      if is_binary(host) and host =~ ~r/^[a-z0-9.-]+(:\d+)?$/,
-        do: host,
-        else: raise("A site is a host's name, like api.example.com.")
+    for site <- hosts do
+      case is_binary(site) && Regex.run(~r{^(?:[a-z][a-z0-9+.-]*://)?([a-z0-9.-]+(?::\d+)?)(?:[/?#]|$)}, site) do
+        [_, host] -> host
+        _ -> raise("A site is a host's name, like api.example.com.")
+      end
     end
   end
 

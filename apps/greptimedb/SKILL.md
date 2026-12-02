@@ -11,7 +11,7 @@ metadata:
 The network's telemetry is in GreptimeDB, on the one server its service runs on (`GreptimeDB.Server`, installed with
 `install_service`), with its data in a bucket of its own: the network's Vault item "GreptimeDB bucket", switched on
 for greptimedb, with the bucket's S3 address (`bucket`, `https://<account>.r2.cloudflarestorage.com/<name>`) and an
-`access_key_id` and `secret_access_key` for that bucket alone. Until it's there, `services` says GreptimeDB lacks it. Every server sends what its OpenTelemetry SDK gathered once a minute, each device what it gathered
+`access_key_id` and `secret_access_key` for that bucket alone, asked for with `vault_request` whose `hosts` is the bucket's host (`<account>.r2.cloudflarestorage.com`). Until it's there, `services` says GreptimeDB lacks it. Every server sends what its OpenTelemetry SDK gathered once a minute, each device what it gathered
 of itself (stamped `one.device` and `one.for`, as its request proved), and the edge a span for each request it handled,
 a minute at a time, even one that never reached a server. It's kept 14 days. It holds names, sizes, durations and
 outcomes, never what anyone wrote, was given or answered. Nothing of it is open outside that machine: it's read
