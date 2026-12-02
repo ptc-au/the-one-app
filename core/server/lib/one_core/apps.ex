@@ -178,6 +178,19 @@ defmodule OneCore.Apps do
     end)
   end
 
+  @doc """
+  Has this server run the apps `versions` names on those versions or newer, each by its number, as a call another
+  server passed on says it began on them (`OneCore.Call`): each app it has an older version of is synced first, for
+  everyone this server has looked at that it's installed for, as a deploy's `reload` would have it a moment later.
+  A version that couldn't be loaded leaves the one here, as any sync does.
+  """
+  def caught_up(versions) do
+    behind = for {artifact, number} <- versions, number > (number(artifact) || 0), do: artifact
+    only = Map.new(behind, &{&1, nil})
+    for owner <- Enum.uniq(Enum.flat_map(behind, &installed_for/1)), do: sync(owner, [], only)
+    :ok
+  end
+
   @doc "Everyone this server has looked at that the app `artifact` is installed for."
   def installed_for(artifact), do: ask({:installed_for, artifact})
 

@@ -429,10 +429,10 @@ defmodule OneCore.Call do
   def forward(%__MODULE__{pid: pid}, _owner) when pid != self(), do: raise(@not_own)
 
   def forward(%__MODULE__{forwarded: false} = call, servers) when is_list(servers),
-    do: ask_each(call.request, {call.actor, call.subject}, servers -- [Server.key()], "to")
+    do: ask_each(request(call), {call.actor, call.subject}, servers -- [Server.key()], "to")
 
   def forward(%__MODULE__{}, servers) when is_list(servers), do: throw({__MODULE__, :forwarding_loop})
-  def forward(%__MODULE__{} = call, owner), do: forward(call.request, {call.actor, call.subject}, call.forwarded, owner)
+  def forward(%__MODULE__{} = call, owner), do: forward(request(call), {call.actor, call.subject}, call.forwarded, owner)
 
   @doc """
   Has one of `servers`, the ones that run this call (`OneCore.Apps.servers/1`), run it, since this one doesn't
@@ -442,7 +442,7 @@ defmodule OneCore.Call do
   def run_elsewhere(%__MODULE__{pid: pid}, _servers) when pid != self(), do: raise(@not_own)
 
   def run_elsewhere(%__MODULE__{} = call, servers),
-    do: run_elsewhere(call.request, {call.actor, call.subject}, call.forwarded, {call.installed, servers}, call.app)
+    do: run_elsewhere(request(call), {call.actor, call.subject}, call.forwarded, {call.installed, servers}, call.app)
 
   @doc """
   Has one of `servers`, the ones that run the apps installed for `owner`, run what was asked of this one, `what`, as
@@ -515,11 +515,11 @@ defmodule OneCore.Call do
   def forward_to(%__MODULE__{pid: pid}, _server, _within, _gone) when pid != self(), do: :forwarding_loop
   def forward_to(%__MODULE__{forwarded: true}, _server, _within, _gone), do: throw({__MODULE__, :forwarding_loop})
 
-  def forward_to(%__MODULE__{request: ask, subject: subject, actor: actor}, servers, :infinity, _gone) when is_list(servers),
-    do: ask_each(ask, {actor, subject}, servers, true)
+  def forward_to(%__MODULE__{subject: subject, actor: actor} = call, servers, :infinity, _gone) when is_list(servers),
+    do: ask_each(request(call), {actor, subject}, servers, true)
 
-  def forward_to(%__MODULE__{request: ask, subject: subject, actor: actor}, server, within, gone),
-    do: asks(ask, {actor, subject}, server, true, within, [], gone)
+  def forward_to(%__MODULE__{subject: subject, actor: actor} = call, server, within, gone),
+    do: asks(request(call), {actor, subject}, server, true, within, [], gone)
 
   # How long what's safe to ask again waits for a server's answer before it's asked of the next as well: most are answered
   # within a second, and a server that's connected but stuck says it's still running it however long, as a busy one
@@ -657,6 +657,20 @@ defmodule OneCore.Call do
       {:done, result} -> throw({__MODULE__, {:forwarded, result}})
       {:not_run, why} -> throw({__MODULE__, {:not_run, why}})
     end
+  end
+
+  # What the call asks of the server it's passed to, saying the version of each app it runs on here (`_meta.versions`,
+  # each app's number), so that server runs it on none older (`OneCore.Apps.caught_up/1`): a service started again on
+  # its app's new version calls functions the version before didn't have, and another server may not have loaded the
+  # new one yet (2 Dec: "greptimedb has no function resumed" on both networks).
+  defp request(%__MODULE__{request: {method, params}} = call) do
+    artifacts = [call.app_artifact | for({_name, {artifact, _module}} <- call.loaded || %{}, do: artifact)]
+    versions =
+      for artifact <- artifacts, artifact != nil, number = Apps.number(artifact), is_integer(number),
+          into: %{},
+          do: {artifact, number}
+
+    {method, Map.update(params, :_meta, %{versions: versions}, &Map.put(&1, :versions, versions))}
   end
 
   defp passed({method, params}, {actor, subject}, forwarded) do

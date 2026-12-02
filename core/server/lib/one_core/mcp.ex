@@ -157,6 +157,7 @@ defmodule OneCore.Mcp do
                    relations(method, params)
                  ),
                :ok <- reloaded(meta(params)),
+               :ok <- caught_up(forwarded, meta(params)),
                {:ok, result} <- result(method, params, from, principal, forwarded) do
             JSON.encode!(%{jsonrpc: "2.0", id: id, result: complete(result, method, version)})
           else
@@ -277,6 +278,14 @@ defmodule OneCore.Mcp do
     do: Map.take(version, ["number", "code", "trusted"])
 
   defp deployed_version(_version), do: nil
+
+  # A call another server passed on runs here on the versions of its apps it began on there, or newer
+  # (`OneCore.Call`'s `_meta.versions`).
+  defp caught_up(forwarded, %{"versions" => %{} = versions}) when forwarded in [true, :to] do
+    Apps.caught_up(for {artifact, number} <- versions, is_binary(artifact) and is_integer(number), into: %{}, do: {artifact, number})
+  end
+
+  defp caught_up(_forwarded, _meta), do: :ok
 
   # What a request says of itself.
   defp meta(%{"_meta" => %{} = meta}), do: meta
