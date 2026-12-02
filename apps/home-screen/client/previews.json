@@ -1065,6 +1065,16 @@
   },
   "Launcher, swiped": {
     "like": "Launcher on a computer",
+    "repeats": [
+      { "putAway": true },
+      { "wait": 300 },
+      { "summon": true },
+      { "wait": 300 },
+      { "trace": "traces/mac-swipe-to-app-library.json" },
+      { "wait": 800 },
+      { "trace": "traces/mouse-wheel-down.json" },
+      { "wait": 800 }
+    ],
     "motions": {
       "Dragged to the App Library": {
         "from": {

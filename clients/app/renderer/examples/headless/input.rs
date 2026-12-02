@@ -168,7 +168,13 @@ pub(crate) fn input(windows: &mut Windows, id: renderer::platform::WindowId, req
             windows.run(0.0);
             Ok(json!({}))
         }
-        "memory" => Ok(windows.memory()),
+        // What the windows hold, and what the process does as the system counts it (its resident set): what the
+        // windows don't count, as a Mac's Metal objects that no autorelease pool let go of (2 Dec), shows only there.
+        "memory" => {
+            let mut memory = windows.memory();
+            memory["resident"] = memory_stats::memory_stats().map_or(0, |memory| memory.physical_mem).into();
+            Ok(memory)
+        }
         // The device's Back, as Android's Back key is (`Windows::back`): what's open over the page shuts, or the window
         // leaves; `went` is whether it took it.
         "back" => {

@@ -56,8 +56,10 @@ const HALF = Math.floor((OPENED + WARM) / 2)
 /// How much of what's held (`held`) each time may leave behind, at most: nothing of what's kept by node, as `counts` says; a
 /// buffer or an encoder in twenty, which the GPU's staging and command encoders reach late and by when a frame's done; and,
 /// of its JS heap, a kilobyte, as it grows about 200 bytes each time a dialog, a menu or a sheet is opened and shut (not a
-/// node: `counts.nodes` stays), so only a leak the size of a node's is one.
-const allowed = (name) => (name === "js bytes" ? 1024 : name.startsWith("gpu.") ? 0.05 : 0)
+/// node: `counts.nodes` stays), so only a leak the size of a node's is one; and of the process's resident memory, what
+/// nothing above counts (a Mac's Metal objects kept with no autorelease pool, 2 Dec: about 30 MB a second of frames),
+/// 256 KB, past what its allocator keeps of what was let go.
+const allowed = (name) => (name === "js bytes" ? 1024 : name === "resident bytes" ? 256 * 1024 : name.startsWith("gpu.") ? 0.05 : 0)
 
 /// What a window holds that a thing opened and shut again can leave behind, as `counts`, `memory` and `window` answer: every
 /// number of theirs that isn't the GPU's allocator's (which pads) or the device's own count of textures.
@@ -67,6 +69,7 @@ const held = (counts, memory, window) => ({
   "atlas bytes": memory?.result?.atlas,
   ...Object.fromEntries((memory?.result?.windows ?? []).flatMap((win) => win.renderers.flatMap((renderer, n) => Object.entries(renderer).map(([name, bytes]) => [`renderer ${n}.${name}`, bytes])))),
   "js bytes": window?.result?.js_bytes,
+  "resident bytes": memory?.result?.resident,
 })
 
 /// A scene that opens and shuts something (`repeats`, the steps of a check) does it OPENED times, and fails if anything it
