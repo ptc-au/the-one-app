@@ -363,10 +363,16 @@ const dueAt = (state: State, key: string) => (state.behind?.[key] ?? state.told!
 
 /**
  * Whether the server whose key is `key` takes builds: one installed with `one serve on` (one a developer runs from
- * source never does) that's one of the network's servers, or was when it was last seen, not one that left.
+ * source never does) that's one of the network's servers, or was when it was last seen, not one that left, on Linux.
+ * Servers run only on Linux, and no server build for a Mac or Windows is published any more, so one there from before
+ * can't take one (PTC, 2 Dec: James-X16, on Windows, was told to take each build and went back every 15 min).
  */
 function takes(key: string, presence: Record<string, Presence | null>, reported: Record<string, Reported>) {
-  return reported[key].installed !== false && !["leaving", "inactive"].includes(presence[key]?.server_membership ?? "");
+  return (
+    reported[key].installed !== false &&
+    !["leaving", "inactive"].includes(presence[key]?.server_membership ?? "") &&
+    !/\/(windows|macos)-/.test(reported[key].program_name ?? "")
+  );
 }
 
 /**
