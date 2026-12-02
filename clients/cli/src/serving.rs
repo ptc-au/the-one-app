@@ -205,8 +205,35 @@ mod system {
         format!("`journalctl --user -u {}`", client::system::name(SERVER, key))
     }
 
+    /// Returns once the system clock is synchronised, as the kernel says once a time service (chrony,
+    /// systemd-timesyncd) has set it: what `systemd-time-wait-sync` waits for before `time-sync.target`, which a
+    /// user's unit can't be ordered after. A machine starting with its hardware clock wrong (a PC that dual-boots
+    /// Windows keeps local time in it) runs hours off until then, and a server would stamp its telemetry, its leases
+    /// and its tokens' expiry with that (linux, 2 Dec: ten hours ahead for 19 s, 213 spans in the future). The kernel
+    /// tells nobody when it's synchronised without stepping the clock, so it's asked each second. Until then the unit
+    /// says why it's starting (`systemctl --user status`), and systemd starts it again if it's still waiting by
+    /// `TimeoutStartSec`.
+    pub async fn synchronised() {
+        // `adjtimex` with no modes only reads, as anyone may: TIME_ERROR while the clock isn't synchronised.
+        let waiting = || unsafe { libc::adjtimex(&mut std::mem::zeroed()) } == libc::TIME_ERROR;
+        if !waiting() {
+            return;
+        }
+        eprintln!("Waiting for the system clock to be synchronised (`timedatectl`) before the server starts.");
+        notify("STATUS=Waiting for the system clock to be synchronised").ok();
+        while waiting() {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+        notify("STATUS=").ok();
+    }
+
     /// Tells systemd the server is running, as `Type=notify` has it wait for.
     pub fn ready(_key: &str) -> Result<()> {
+        notify("READY=1")
+    }
+
+    /// Tells systemd something (`sd_notify`), where it runs this as a unit that's told.
+    fn notify(message: &str) -> Result<()> {
         use std::os::linux::net::SocketAddrExt;
         use std::os::unix::net::{SocketAddr, UnixDatagram};
         let Some(socket) = env::var_os("NOTIFY_SOCKET") else { return Ok(()) };
@@ -215,7 +242,7 @@ mod system {
             Some(name) => SocketAddr::from_abstract_name(name)?,
             None => SocketAddr::from_pathname(&*socket)?,
         };
-        UnixDatagram::unbound()?.send_to_addr(b"READY=1", &address)?;
+        UnixDatagram::unbound()?.send_to_addr(message.as_bytes(), &address)?;
         Ok(())
     }
 }
@@ -229,6 +256,7 @@ mod system {
     const NONE: &str = "A network's servers run on Linux: this device runs the One App, which its servers reach.";
     pub async fn start(_: &Here, _: &client::system::Program) -> Result<()> { bail!(NONE) }
     pub fn ready(_: &str) -> Result<()> { bail!(NONE) }
+    pub async fn synchronised() {}
     pub fn bound(_: &Path) -> Result<()> { bail!(NONE) }
     pub fn log(_: &Here, _: &str) -> String { NONE.to_owned() }
 }

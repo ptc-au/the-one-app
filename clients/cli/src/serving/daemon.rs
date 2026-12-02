@@ -12,6 +12,7 @@ pub async fn run(client: Arc<Client>) -> Result<()> {
     // as the system lets it, as Go's runtime does as it starts, and the server it runs inherits them.
     #[cfg(unix)]
     rlimit::increase_nofile_limit(u64::MAX).context("couldn't raise how many files the server may open")?;
+    system::synchronised().await;
     let here = Here::of(&client::home()?);
     // It answers its servers what's asked of this machine as a device (`client::DeviceTools`) while it runs.
     let watching = client.clone();

@@ -36,6 +36,12 @@ pub const ASSUMPTIONS: &[Assumption] = &[
         doc: "https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html",
         rules_out: "a Linux server outliving the `one serve run` that started it, whatever holds its input",
     },
+    Assumption {
+        id: "clock-synchronised",
+        says: "adjtimex() gives TIME_ERROR while the system clock isn't synchronised, and a time service (chrony, systemd-timesyncd) clears it once it has set the clock; anyone may read it.",
+        doc: "https://man7.org/linux/man-pages/man2/adjtimex.2.html",
+        rules_out: "a Linux server starting on a clock that boot read from a hardware clock hours off, before the machine's time service set it (`synchronised`)",
+    },
 ];
 
 // Not assumed, so the code is right without it:
