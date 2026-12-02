@@ -125,10 +125,7 @@ defmodule OneCore.Sandbox do
   # Kills what a port runs, the wall, and with it the program behind it, which goes with the wall everywhere.
   defp kill(port) do
     with {:os_pid, pid} <- Port.info(port, :os_pid) do
-      case :os.type() do
-        {:win32, _} -> Command.run(["taskkill", "/F", "/PID", to_string(pid)], 10)
-        _ -> Command.run(["kill", "-KILL", to_string(pid)], 10)
-      end
+      Command.run(["kill", "-KILL", to_string(pid)], 10)
     end
   end
 
@@ -290,7 +287,6 @@ defmodule OneCore.Sandbox do
     do: Servers.answers?(key, min(within, 5_000))
 
   defp op("ready", %{"key" => key}, _call, _context) when is_binary(key), do: Servers.ready?(key)
-  defp op("sleeps", %{"key" => key}, _call, _context) when is_binary(key), do: Servers.sleeps?(key)
   defp op("owner", %{"who" => who}, _call, _context) when is_binary(who), do: User.owner(who)
 
   # A job of its own that's due, which its schedule's keeper inside it fires, maybe after the schedule's call ended:
@@ -653,10 +649,7 @@ defmodule OneCore.Sandbox do
 
     policy = %{read: Enum.uniq([folder | List.wrap(cache)]), env: env, memory: @memory}
 
-    # The VM's own program, which on Windows is `one-server.exe` (the release's `erl.exe`, `tooling/release`), with the VM
-    # in it rather than started by it.
-    vm = if match?({:win32, _}, :os.type()), do: "bin/one-server.exe", else: "bin/erlexec"
-    walled(Path.join(erts, vm), arguments, policy)
+    walled(Path.join(erts, "bin/erlexec"), arguments, policy)
   rescue
     error in [File.Error, File.CopyError] -> {:error, "the folder its VM runs from couldn't be made: #{Exception.message(error)}"}
   end
@@ -708,14 +701,6 @@ defmodule OneCore.Sandbox do
         File.cp_r!(Path.join(app, kind), to, dereference_symlinks: true)
       end
 
-      # Windows' `erl.exe` finds its VM from its own path with `GetLongPathName`, which an AppContainer can't call (it
-      # can list no drive's root), unless an `erl.ini` beside it says where the VM is.
-      if match?({:win32, _}, :os.type()) do
-        escaped = &String.replace(Path.absname(&1), "/", "\\\\")
-        bindir = escaped.(Path.join(folder, "erts-#{version}/bin"))
-        File.write!(Path.join(bin, "erl.ini"), "[erlang]\r\nBindir=#{bindir}\r\nProgname=erl\r\nRootdir=#{escaped.(folder)}\r\n")
-      end
-
       # Another child that started as this one did made it first, and its folder is the same. An older release's go.
       case File.rename(part, folder) do
         :ok -> for old <- Path.wildcard(Path.join([Server.home(), "sandbox", "vm-*"])), old != folder, do: File.rm_rf(old)
@@ -742,7 +727,6 @@ defmodule OneCore.Sandbox do
     %{
       "key" => Server.key(),
       "up" => Server.up?(),
-      "sleeps" => Builds.sleeps?(),
       "status" => Map.take(Release.status(), ["server_membership", "server_daemon_status"]),
       "taking_longer" => Writes.taking_longer()
     }

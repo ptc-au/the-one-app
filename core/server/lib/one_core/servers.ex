@@ -203,9 +203,6 @@ defmodule OneCore.Servers do
   @doc "The build the server whose key is `key` says it runs (`OneCore.Builds.say/1`), `nil` where it says none."
   def build(key), do: said(key)["build"]
 
-  @doc "Whether the machine of the server whose key is `key` sleeps, as a laptop does, as it says (`OneCore.Builds.sleeps?/0`)."
-  def sleeps?(key), do: said(key)["sleeps"] == true
-
   @doc """
   Whether the server whose key is `key` is restarting to take an update, as it says (`OneCore.Builds.say/1`): read
   again, not as cached, as it says so just before it hands its databases' leases on (`OneCore.Release.told/1`).

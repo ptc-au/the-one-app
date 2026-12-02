@@ -40,7 +40,7 @@ defmodule OneCore.MixProject do
         one_core: fn ->
           [
             version: String.trim(elem(System.cmd(Path.expand("../../tooling/version", __DIR__), []), 0)),
-            include_executables_for: [:unix, :windows],
+            include_executables_for: [:unix],
             include_erts: System.get_env("ONE_ERTS") || true,
             cookie: "no-distribution"
           ]
