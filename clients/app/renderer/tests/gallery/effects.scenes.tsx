@@ -1,5 +1,5 @@
-import { createSignal } from "solid-js"
-import { Button, Image, type Scenes, styles, Text, tokens, View } from "ui"
+import { createSignal, onCleanup } from "solid-js"
+import { Button, deviceorientation, Image, type Scenes, styles, Text, tokens, View } from "ui"
 
 // A receipt, as the SVG a scan would be: a paper with lines on it, to blur, lean and put a band of light across.
 const receipt = `data:image/svg+xml,${encodeURIComponent(
@@ -76,6 +76,8 @@ const Roll = () => {
 
 const Paper = () => {
   const [tilt, setTilt] = createSignal(0)
+  // A phone's tilt leans it and moves the band; a computer, which says every angle `null`, has the buttons.
+  onCleanup(deviceorientation((held) => held.gamma !== null && setTilt(Math.max(-1, Math.min(1, held.gamma / 20)))))
   return (
     <View style={look.page}>
       <View style={look.row}>

@@ -208,6 +208,10 @@ impl Screen {
             );
             came = true;
         }
+        if let Some([alpha, beta, gamma]) = self.tilt.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+            self.js.send("message", json!({"jsonrpc": "2.0", "method": "notifications/one/device_orientation", "params": {"alpha": alpha, "beta": beta, "gamma": gamma, "absolute": false}}));
+            came = true;
+        }
         let mut cant = None;
         for child in self.frames.values_mut() {
             came |= child.screen.pump();
@@ -316,6 +320,26 @@ impl Screen {
                         if !image.is_some_and(|image| self.device.detect_text(image, done)) {
                             self.js.send("message", json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "The device couldn't read the text in this picture"}}));
                         }
+                        continue;
+                    }
+                    // How the device is held, from its motion sensor where it has one, told as it changes until the page stops it;
+                    // a device without says so, and the page is told once it has no angle, as a browser's is on a computer.
+                    if let (Some(id), Some("one/device-orientation")) = (message.get("id"), method.as_deref()) {
+                        let tilted = message["params"]["on"].as_bool().unwrap_or(false).then(|| {
+                            let (latest, wake) = (self.tilt.clone(), self.wake.clone());
+                            Box::new(move |angles: [f64; 3]| {
+                                *latest.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(angles);
+                                if let Some(wake) = &wake {
+                                    wake();
+                                }
+                            }) as Box<dyn Fn([f64; 3]) + Send + Sync>
+                        });
+                        let answer = if self.device.orientation(tilted) {
+                            json!({"jsonrpc": "2.0", "id": id, "result": {}})
+                        } else {
+                            json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "This device has no motion sensor"}})
+                        };
+                        self.js.send("message", answer);
                         continue;
                     }
                     // A haptic plays where the device has them, and a device without them says so, as a client does.

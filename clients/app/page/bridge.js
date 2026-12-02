@@ -23,6 +23,8 @@ export function fit() {
 }
 /** @param {View & { window?: Window }} view @param {Record<string, unknown>} message */
 export const post = (view, message) => (view.window ?? view.frame.contentWindow)?.postMessage({ jsonrpc: "2.0", ...message }, "*")
+/** What each page that asked for how the device is held is told it with (`deviceorientation`). @type {Map<View, (event: DeviceOrientationEvent) => void>} */
+const tilting = new Map()
 /// The page in an app's frame a message came from: one known by its window, or one saying its number from a frame of
 /// the page it was made for, which it's known by from then on.
 /** @param {MessageEventSource | null} source @param {any} data */
@@ -186,6 +188,22 @@ async function respond(view, method, params) {
   if (method === "one/haptic") {
     if (!HAPTICS.includes(params.kind)) throw new Error(`There's no haptic ${params.kind}`)
     await haptic(params.kind)
+    return {}
+  }
+  // How the device is held (`deviceorientation`), from this page's own motion events: no frame of another address is
+  // given them. A browser on a computer tells one event with no angles, which the app is told as it is; iOS's Safari
+  // asks its person first, which only a press may do, so a page that starts it from anything else is refused.
+  if (method === "one/device-orientation") {
+    const before = tilting.get(view)
+    if (before) removeEventListener("deviceorientation", before)
+    tilting.delete(view)
+    if (params.on !== true) return {}
+    if (typeof DeviceOrientationEvent === "undefined") throw new Error("This device has no motion sensor")
+    const permission = /** @type {{ requestPermission?: () => Promise<string> }} */ (DeviceOrientationEvent).requestPermission
+    if (permission && (await permission.call(DeviceOrientationEvent)) !== "granted") throw new Error("Motion is off for this page")
+    const tell = (/** @type {DeviceOrientationEvent} */ { alpha, beta, gamma, absolute }) => post(view, { method: "notifications/one/device_orientation", params: { alpha, beta, gamma, absolute } })
+    tilting.set(view, tell)
+    addEventListener("deviceorientation", tell)
     return {}
   }
   // A page's code scanner, a browser's camera (`clients/web/scan-code.js`), which a page's frame has no origin to ask for.

@@ -188,6 +188,12 @@ pub trait Device {
     fn detect_text(&mut self, _image: Vec<u8>, _detected: Box<dyn FnOnce(Result<Value, String>) + Send>) -> bool {
         false
     }
+    /// Starts telling `tilted` how the device is held, `[alpha, beta, gamma]` in degrees as the web's `deviceorientation`
+    /// event has them (CoreMotion's attitude, Android's rotation vector), as it changes and on a thread of its own, or
+    /// stops where it's given none (`deviceorientation` in the UI library). → whether it has a motion sensor.
+    fn orientation(&mut self, _tilted: Option<Box<dyn Fn([f64; 3]) + Send + Sync>>) -> bool {
+        false
+    }
     /// Whether it has a reader of text in pictures of the system's own: what its page is told
     /// (`deviceCapabilities.detectText`), so an app offers what needs it only where there's one.
     fn detects_text(&self) -> bool {
