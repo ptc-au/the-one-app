@@ -19,8 +19,9 @@ defmodule OneCore.Tunnel do
 
   The edge gives a network server both tunnels' tokens as it asks (`/presigner/tunnel`), so a server that starts
   joins by itself, and a machine keeps no secret for them. A server that isn't one of the network's own runs neither:
-  its person's computer takes no calls. One added to the network's list joins as it hears so, and one taken off leaves
-  (PTC, 2 Dec: one added stayed out, and one taken off would have been sent calls, until each started again).
+  its person's computer takes no calls. One added to the network's list joins as it hears so, once it runs the network's
+  apps, and one taken off leaves (PTC, 2 Dec: one added stayed out, and one taken off would have been sent calls, until
+  each started again).
   """
   use GenServer
   require Logger
@@ -94,7 +95,26 @@ defmodule OneCore.Tunnel do
 
   def handle_info(:run, state), do: {:noreply, run(%{state | again: nil})}
   def handle_info(:up, state), do: {:noreply, run(%{state | up: true})}
+  # One added to the network's list joins once it runs the network's apps, as it starts them as it hears so too
+  # (`OneCore.Apps.sync/1`): a call sent to it meanwhile waited for them (PTC, 2 Dec: 10.7 s, and a hook timed out).
+  # One taken off leaves at once.
+  def handle_info(:listed, %{listed: false} = state) do
+    if Servers.network?(Server.key()) do
+      tunnel = self()
+      Task.start(fn ->
+        try do
+          OneCore.Apps.sync("network")
+        after
+          send(tunnel, :synced)
+        end
+      end)
+    end
+
+    {:noreply, state}
+  end
+
   def handle_info(:listed, state), do: {:noreply, run(%{state | listed: Servers.network?(Server.key())})}
+  def handle_info(:synced, state), do: {:noreply, run(%{state | listed: Servers.network?(Server.key())})}
 
   # Brings what runs to what it's to: the network's connector while it takes calls, and the relay with its connector
   # while it's this server's. Where something fails it's tried again in `@again`.
