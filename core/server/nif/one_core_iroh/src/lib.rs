@@ -468,6 +468,9 @@ fn ask_client(reached: ResourceArc<Reached>, device: String, message: Binary, to
     atoms::ok()
 }
 
+/// How long a server that stops waits for its connections' peers to hear its endpoint close.
+const CLOSING: Duration = Duration::from_millis(300);
+
 /// Stops taking what's asked: whoever asks or connects from now on is refused, so they ask another server. Once
 /// every message taken is answered, or `within` milliseconds have passed, the endpoint closes, which whoever is
 /// connected hears at once. Gives how long each took, in milliseconds: answering what was taken, and closing.
@@ -477,7 +480,9 @@ fn close(reached: ResourceArc<Reached>, within: u64) -> (u64, u64) {
         let began = std::time::Instant::now();
         let _locked = tokio::time::timeout(Duration::from_millis(within), reached.asks.write()).await;
         let answered = began.elapsed();
-        reached.endpoint.close().await;
+        // Whoever is connected hears it close as it begins; it then waits for each connection's peer to say it heard,
+        // which for one that's gone is 3 s (iroh's `Endpoint::close`), and a release's take-over waited for that.
+        let _ = tokio::time::timeout(CLOSING, reached.endpoint.close()).await;
         (answered.as_millis() as u64, (began.elapsed() - answered).as_millis() as u64)
     })
 }
