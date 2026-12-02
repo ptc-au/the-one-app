@@ -266,17 +266,22 @@ defmodule SoftwareUpdate do
     # A deploy takes minutes, and a hook ten seconds at most, and so does reading its token from the Vault, which
     # waits while a server it needs restarts in the rollout that brought this build.
     Task.start(fn ->
-      # A deploy that raises or exits says why it failed, as one that went back does: left unsaid, the update waits out its ten minutes.
-      result =
-        try do
-          with {:ok, token} <- token(call), do: deploy(build, token)
-        rescue
-          error -> {:error, Exception.message(error)}
-        catch
-          :exit, reason -> {:error, Exception.format_exit(reason)}
-        end
+      # The edge asks again while a deploy runs (PTC, 2 Dec: 13 s after the first, for each of 41 builds), and a second
+      # deploy of the build empties the folder the first runs in, so both failed, though the edge reached the build.
+      # One runs at a time for a build, the name it's held under going when it ends, however it does; it says how it went.
+      if :global.register_name({__MODULE__, :edge, build}, self()) == :yes do
+        # A deploy that raises or exits says why it failed, as one that went back does: left unsaid, the update waits out its ten minutes.
+        result =
+          try do
+            with {:ok, token} <- token(call), do: deploy(build, token)
+          rescue
+            error -> {:error, Exception.message(error)}
+          catch
+            :exit, reason -> {:error, Exception.format_exit(reason)}
+          end
 
-      OneCore.Release.edge_deployed(build, result)
+        OneCore.Release.edge_deployed(build, result)
+      end
     end)
 
     :ok
@@ -319,8 +324,10 @@ defmodule SoftwareUpdate do
       else
         %{stdout: said, stderr: errors} ->
           said = said <> errors
-          Logger.error("The edge wasn't deployed: #{said}")
-          {:error, why(said)}
+          why = why(said)
+          # Its cause first, as a log keeps only the start of what it's given (1,020 characters).
+          Logger.error("The edge wasn't deployed: #{why}\n#{said}")
+          {:error, why}
       end
     else
       {:error, why} -> {:error, why}
