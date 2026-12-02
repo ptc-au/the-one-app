@@ -112,6 +112,7 @@ targets:
       - sdk: AVFoundation.framework
       - sdk: AVFAudio.framework
       - sdk: CoreGraphics.framework
+      - sdk: ImageIO.framework
       - sdk: Metal.framework
       - sdk: MetalKit.framework
       - sdk: PhotosUI.framework
@@ -119,6 +120,7 @@ targets:
       - sdk: Security.framework
       - sdk: SystemConfiguration.framework
       - sdk: UIKit.framework
+      - sdk: Vision.framework
       - sdk: VisionKit.framework
       - sdk: WebKit.framework
       # The system's ICU, which Flutter's text input plugin asks whether a character is an emoji (renderer/build.rs).
