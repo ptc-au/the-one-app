@@ -9,14 +9,22 @@
 //! (`OneCore.Servers.say/0`): a device is here while it's connected to the network's relay, and any of the network's
 //! servers reaches it there, by a run's key (`ask_run`). Each run says in what it shows whether it answers the
 //! device's own tools (`Network::shown`): the app does, and a `one` command run from a terminal doesn't.
+//!
+//! iroh-relay asks who someone is only as they connect, so a run's connection is closed as the token it showed ends:
+//! a client makes a new run with each token it renews, and closes the one before by then (`relink` in `auth.rs`), and
+//! a device removed from its network is given no new token, so it's here for an hour at most after that, where it
+//! stayed connected for as long as its connection lasted.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use client::Network;
 use iroh::SecretKey;
+use data_encoding::BASE64URL_NOPAD;
+use iroh_relay::server::clients::Clients;
 use iroh_relay::server::{Access, AccessControl, ClientRequest, ConnectionId, RelayConfig, Server, ServerConfig};
 
 /// The relay while it runs, and the devices connected to it, by each connection.
@@ -35,10 +43,12 @@ pub async fn start(network: Network, key: SecretKey, port: u16) -> Result<(Relay
     let devices = Devices::default();
     let mut relay = RelayConfig::new(SocketAddr::from(([127, 0, 0, 1], port)));
     relay.tls = None;
-    relay.access = Arc::new(Admit { network, key, devices: devices.clone() });
+    let clients = Arc::new(OnceLock::new());
+    relay.access = Arc::new(Admit { network, key, devices: devices.clone(), clients: clients.clone() });
     let mut config = ServerConfig::default();
     config.relay = Some(relay);
     let server = Server::spawn(config).await.context("the relay didn't start")?;
+    let _ = clients.set(server.relay_service().context("the relay has no service")?.clients().clone());
     let port = server.http_addr().context("the relay has no address")?.port();
     Ok((Relay { server, devices }, port))
 }
@@ -48,6 +58,8 @@ struct Admit {
     network: Network,
     key: SecretKey,
     devices: Devices,
+    /// Its connections, once it's started, to close one whose token ended.
+    clients: Arc<OnceLock<Clients>>,
 }
 
 impl std::fmt::Debug for Admit {
@@ -67,6 +79,16 @@ impl AccessControl for Admit {
                     let tools = token.as_deref().and_then(|token| token.split('.').nth(3)).map(|tools| tools == "tools");
                     self.devices.lock().expect("no connection panics").insert(request.connection_id(), (device, endpoint, tools));
                 }
+                // A server's token doesn't end.
+                if let Some(ends) = token.as_deref().and_then(ends) {
+                    let (clients, run, connection) = (self.clients.clone(), request.endpoint_id(), request.connection_id());
+                    tokio::spawn(async move {
+                        tokio::time::sleep(ends.duration_since(SystemTime::now()).unwrap_or_default()).await;
+                        if let Some(clients) = clients.get() {
+                            clients.disconnect(run, Some(connection));
+                        }
+                    });
+                }
                 Access::Allow
             }
             Ok(None) => Access::Deny { reason: Some("This network doesn't know you".to_owned()) },
@@ -77,4 +99,12 @@ impl AccessControl for Admit {
     fn on_disconnect(&self, _endpoint: iroh::EndpointId, connection: ConnectionId) {
         self.devices.lock().expect("no connection panics").remove(&connection);
     }
+}
+
+/// When the token a client's run shows ends, as it says (`until`, in its claims, its first part), which the edge
+/// checked as it admitted it: none for a server's.
+fn ends(shown: &str) -> Option<SystemTime> {
+    let claims = BASE64URL_NOPAD.decode(shown.split('.').next()?.as_bytes()).ok()?;
+    let until = serde_json::from_slice::<serde_json::Value>(&claims).ok()?["until"].as_u64()?;
+    Some(UNIX_EPOCH + Duration::from_millis(until))
 }
