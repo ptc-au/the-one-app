@@ -1,11 +1,12 @@
 defmodule RemoteShell do
   @moduledoc """
-  Remote Shell: commands and file transfers on the user's own devices, by name. Its service, `RemoteShell.Runner`, on
-  each device it's installed on, runs them as the user that device's server runs as, and logs each there.
+  Remote Shell: commands and file transfers on the user's own devices, by name. The `one` on each device runs them
+  (`apps/remote-shell/client/native`), as the person it runs as, and logs each there: a computer's app, and `one serve
+  run` on a headless server. It's asked each as a tool of the device's own (`OneCore.Server.ask_device/3`),
+  `remote-shell_<tool>`, while it's watching this server.
   """
   @behaviour OneCore.App
-  alias OneCore.{Artifact, Call, Service}
-  alias RemoteShell.Runner
+  alias OneCore.{Artifact, Call, Hooks, Server}
 
   # Downloaded blobs stay long enough for the caller to fetch their short-lived link, then are pruned on later calls.
   @download_ttl_ms 60 * 60 * 1000
@@ -14,7 +15,7 @@ defmodule RemoteShell do
   def icon, do: "icon.svg"
 
   @impl true
-  def requires, do: %{"core" => ">= 0.32.47"}
+  def requires, do: %{"core" => ">= 0.34.174"}
 
   @impl true
   def tools do
@@ -48,7 +49,7 @@ defmodule RemoteShell do
             device: %{
               type: "string",
               description:
-                "the device to run it on, by name, as `services` names it; else the one asked if it has Remote Shell, or the first that's up"
+                "the device to run it on, by its name; else the first of yours that answers"
             }
           }
         },
@@ -110,7 +111,7 @@ defmodule RemoteShell do
             device: %{
               type: "string",
               description:
-                "the device to download from, by name, as `services` names it; else the one asked if it has Remote Shell, or the first that's up"
+                "the device to download from, by its name; else the first of yours that answers"
             }
           }
         },
@@ -143,7 +144,7 @@ defmodule RemoteShell do
             device: %{
               type: "string",
               description:
-                "the device to upload to, by name, as `services` names it; else the one asked if it has Remote Shell, or the first that's up"
+                "the device to upload to, by its name; else the first of yours that answers"
             },
             mode: %{
               type: "string",
@@ -167,27 +168,22 @@ defmodule RemoteShell do
   @impl true
   def call("run", %{"command" => command} = inputs, call) do
     if String.trim(command) == "", do: raise(Call.Refused, "Give a command")
-    run = [command, inputs["dir"], Map.get(inputs, "timeout", 60), call.actor]
-    secrets = Map.get(inputs, "secrets", %{})
-    # Only with secrets is the runner asked with them, so one on a device that hasn't updated yet runs the rest.
-    run = if secrets == %{}, do: run, else: run ++ [redeemed(call, secrets)]
-    Service.call(call, Runner, :run, run, device(call, inputs["device"]))
+    run = %{command: command, dir: inputs["dir"], timeout: Map.get(inputs, "timeout", 60), secrets: redeemed(call, Map.get(inputs, "secrets", %{}))}
+    ask!(call, device(call, inputs["device"]), "run", run)
   end
 
   def call("copy", %{"from" => from, "to" => to}, call) do
     {from_device, from_path} = parse_spec(from)
     {to_device, to_path} = parse_spec(to)
-    from_server = online!(call, from_device)
-    to_server = online!(call, to_device)
-    from_name = Service.name(from_server) || from_device
-    to_name = Service.name(to_server) || to_device
+    from_server = device(call, from_device)
+    to_server = device(call, to_device)
 
     if from_server == to_server do
-      copied = unwrap!(Service.call(call, Runner, :copy_local, [from_path, to_path, call.actor], from_server))
+      copied = ask!(call, from_server, "copy_local", %{from: from_path, to: to_path})
 
       %{
-        from: "#{from_name}:#{copied["from"]}",
-        to: "#{to_name}:#{copied["to"]}",
+        from: "#{from_server.name}:#{copied["from"]}",
+        to: "#{to_server.name}:#{copied["to"]}",
         kind: copied["kind"],
         files: copied["files"],
         bytes: copied["bytes"]
@@ -196,15 +192,15 @@ defmodule RemoteShell do
       blob = "transfers/" <> Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
 
       try do
-        Call.stage(call, "Uploading from #{from_name}")
-        sent = unwrap!(Service.call(call, Runner, :send_file, [from_path, link(call.own, blob, :write), call.actor], from_server))
+        Call.stage(call, "Uploading from #{from_server.name}")
+        sent = ask!(call, from_server, "send_file", %{path: from_path, link: link(call.own, blob, :write)})
 
-        Call.stage(call, "Downloading to #{to_name}")
-        received = unwrap!(Service.call(call, Runner, :receive_file, [to_path, link(call.own, blob, :read), sent, call.actor], to_server))
+        Call.stage(call, "Downloading to #{to_server.name}")
+        received = ask!(call, to_server, "receive_file", %{path: to_path, link: link(call.own, blob, :read), meta: sent})
 
         %{
-          from: "#{from_name}:#{sent["path"]}",
-          to: "#{to_name}:#{received["path"]}",
+          from: "#{from_server.name}:#{sent["path"]}",
+          to: "#{to_server.name}:#{received["path"]}",
           kind: sent["kind"],
           files: sent["files"],
           bytes: sent["bytes"]
@@ -217,11 +213,11 @@ defmodule RemoteShell do
 
   def call("download", %{"path" => path} = inputs, call) do
     prune_downloads(call.own)
-    server = if inputs["device"], do: online!(call, inputs["device"]), else: nil
+    device = device(call, inputs["device"])
     blob = "downloads/#{System.system_time(:millisecond)}-#{Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)}"
 
     try do
-      sent = unwrap!(Service.call(call, Runner, :send_file, [path, link(call.own, blob, :write), call.actor], server))
+      sent = ask!(call, device, "send_file", %{path: path, link: link(call.own, blob, :write)})
       mime = if sent["kind"] == "folder", do: "application/gzip", else: MIME.from_path(sent["path"])
       {:file, mime, call.own, blob}
     rescue
@@ -241,13 +237,12 @@ defmodule RemoteShell do
         :absent -> raise Call.Refused, "The uploaded file #{upload} wasn't found. Send it with the upload tool first."
       end
 
-    mode = parse_mode(inputs["mode"])
-    server = if inputs["device"], do: online!(call, inputs["device"]), else: nil
+    device = device(call, inputs["device"])
 
     try do
-      meta = %{"kind" => "file", "name" => Path.basename(path), "mode" => mode}
-      received = unwrap!(Service.call(call, Runner, :receive_file, [path, link(call.own, upload, :read), meta, call.actor], server))
-      %{device: received["device"] || inputs["device"] || "device", path: received["path"], bytes: bytes}
+      meta = %{"kind" => "file", "name" => Path.basename(path), "mode" => parse_mode(inputs["mode"])}
+      received = ask!(call, device, "receive_file", %{path: path, link: link(call.own, upload, :read), meta: meta})
+      %{device: device.name, path: received["path"], bytes: bytes}
     after
       Artifact.remove(call.own, upload)
     end
@@ -263,31 +258,55 @@ defmodule RemoteShell do
     end
   end
 
-  # The server that is the device called `name`, or nil for none named: whichever runs Remote Shell then answers.
-  defp device(_call, nil), do: nil
-
-  defp device(call, name) do
-    servers = Service.servers(call, Runner)
-    called = &String.downcase(Service.name(&1) || "")
-
-    Enum.find(servers, &(called.(&1) == String.downcase(name))) ||
-      raise Call.Refused,
-            "No device called #{name} has Remote Shell. " <>
-              if(servers == [],
-                do: "None does yet: `install_service` runs RemoteShell.Runner on one.",
-                else: "It's on #{Enum.map_join(servers, ", ", &Service.name/1)}."
-              )
+  # The caller's devices with Remote Shell that are watching this server, each as `%{key, name, os}`, in the order
+  # they're listed: each is asked what it is, together, and one that doesn't answer in time, as a phone, has none.
+  defp devices(call) do
+    Server.devices()
+    |> Enum.filter(&(Hooks.whose(&1) == call.subject))
+    |> Task.async_stream(&{&1, ask(&1, "about", %{})}, timeout: 5_000, on_timeout: :kill_task)
+    |> Enum.flat_map(fn
+      {:ok, {key, {:ok, %{"name" => name, "os" => os}}}} -> [%{key: key, name: name, os: os}]
+      _ -> []
+    end)
   end
 
-  # Resolves `name` and refuses fast if it's currently offline, before any upload starts.
-  defp online!(call, name) do
-    server = device(call, name)
+  # The device called `name`, any case, or the first of the caller's that answers for none named.
+  defp device(call, name) do
+    devices = devices(call)
+    found = if name, do: Enum.find(devices, &(String.downcase(&1.name) == String.downcase(name))), else: List.first(devices)
 
-    if is_integer(Service.seen(server)) do
-      raise Call.Refused, "#{Service.name(server) || name} is off."
+    found ||
+      raise Call.Refused,
+            if(devices == [],
+              do: "None of your devices with the One App open, or `one` serving, answered.",
+              else: "None of your devices that answered is called #{name}: they're #{Enum.map_join(devices, ", ", & &1.name)}."
+            )
+  end
+
+  # What the device answers `tool` with, for whoever this call's actor is, which it logs.
+  defp ask!(call, device, tool, arguments) do
+    case ask(device.key, tool, Map.put(arguments, :by, call.actor)) do
+      {:ok, %{"error" => why}} -> raise Call.Refused, why
+      {:ok, result} -> result
+      {:error, why} -> raise Call.Refused, "#{device.name}: #{why}"
     end
+  end
 
-    server
+  defp ask(key, tool, arguments) do
+    request = JSON.encode!(%{jsonrpc: "2.0", id: 1, method: "tools/call", params: %{name: "remote-shell_" <> tool, arguments: arguments}})
+
+    case Server.ask_device(key, request, wake: false) do
+      {:ok, answer} ->
+        case JSON.decode(answer) do
+          {:ok, %{"result" => %{"structuredContent" => result}}} -> {:ok, result}
+          {:ok, %{"result" => %{"content" => [%{"text" => why} | _]}}} -> {:error, why}
+          {:ok, %{"error" => %{"message" => why}}} -> {:error, why}
+          _ -> {:error, "its `one` answered what isn't a tool's result"}
+        end
+
+      :unreachable -> {:error, "its `one` isn't running, or didn't answer"}
+      :stopped -> {:error, "its `one` went away before it answered, so it may or may not have done it"}
+    end
   end
 
   defp parse_spec(spec) do
@@ -316,9 +335,6 @@ defmodule RemoteShell do
   defp link(artifact, blob, mode) do
     artifact |> Artifact.link(blob, mode) |> JSON.encode!() |> JSON.decode!()
   end
-
-  defp unwrap!(%{"error" => why}), do: raise(Call.Refused, why)
-  defp unwrap!(result), do: result
 
   # Removes old temporary download blobs so they don't accumulate in the bucket.
   defp prune_downloads(own) do

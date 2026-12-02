@@ -8,13 +8,14 @@ metadata:
   category: Devices
 ---
 
-Run a shell command on one of your own devices with `run`; give `device`, a name `services` gives the servers
-running RemoteShell.Runner, to choose which, or it runs on the device asked if that has Remote Shell, and otherwise
-on the first that's up. It runs as the user that device's server runs as, in their home folder unless `dir` says,
-and reads no input. Every command and transfer is logged on the device it ran on.
+Run a shell command on one of your own devices with `run`; give `device`, the device's name, to choose which, or it
+runs on the first of yours that answers. A device answers while the One App runs on it (a computer's app keeps
+running with its windows closed), or `one serve run` does on a headless server. It runs as the person the One App
+runs as there, in their home folder unless `dir` says, and reads no input. Every command and transfer is logged on
+the device it ran on, in `remote-shell/ran.jsonl` in its One App's folder.
 
 A Linux or Mac device runs the command with `sh -c`. A Windows device runs it with `cmd.exe /c`, as OpenSSH's server
-does, in the logged-in session of the user the server runs as, so a window it opens is on their screen and it needs no
+does, in the logged-in session of the person the One App runs as, so a window it opens is on their screen and it needs no
 scheduled task: `run` waits and gives `exit`, `stdout` and `stderr` as on the others. For PowerShell, run it:
 `powershell -NoProfile -Command "Get-Process"`. Paths are Windows' (`C:\Users\me\x`), and what it prints has `\r\n`.
 
@@ -41,6 +42,5 @@ call keeps the file open), and `taskkill /F /PID <pid>` stops one; a call that t
 - `upload` sends a file from where you are to a device: the CLI takes `--file-from <local path>`, and MCP takes a
   `file` name from the `upload` tool (`app: "remote-shell"`).
 
-A device has Remote Shell once its service is installed there: `install_service --app remote-shell --service
-RemoteShell.Runner --server <key>`. It runs any command and copies any file for everyone that device's server acts for,
-so it's for a device whose server acts for you alone, or for people you'd hand a terminal to.
+Every device of yours with the One App on a computer has Remote Shell, with nothing to install, and only you can use
+it: a device answers only its own person.
