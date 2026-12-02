@@ -42,7 +42,8 @@ what's there.
   `one_database_lease_moves_total`, `gen_ai_client_token_usage` (`gen_ai_token_type` `input` or `output`, by
   `gen_ai_request_model`) and `gen_ai_client_cost` (US dollars, where the endpoint says, as OpenRouter does).
   `greptimedb_memory_bytes` and `greptimedb_disk_bytes` are GreptimeDB's own resident memory and data on disk, measured
-  each minute. `SHOW TABLES` lists them.
+  each minute. `SHOW TABLES` lists them: a metric's table is made the first time it's sent, so one nothing has
+  recorded yet (`gen_ai_client_*` until an app records what AI used) isn't there.
 
 ## Questions
 
