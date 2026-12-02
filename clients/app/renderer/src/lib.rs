@@ -25,6 +25,8 @@ pub mod tree;
 pub mod velocity;
 #[cfg(not(target_arch = "wasm32"))]
 mod turn;
+#[cfg(not(target_arch = "wasm32"))]
+mod resize;
 pub(crate) mod view;
 #[cfg(not(target_arch = "wasm32"))]
 mod video;

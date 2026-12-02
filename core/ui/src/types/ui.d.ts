@@ -738,6 +738,12 @@ export interface DetectedText {
  * doesn't leave it: a box a word, not a line or a block, in reading order. It rejects with a `NotSupportedError` where
  * `canDetectText()` is false. */
 export declare function detectText(image: Blob): Promise<DetectedText[]>
+/** A picture shrunk on the device before it goes up, so a phone's photo of a receipt, several MB, goes up as a few hundred
+ * KB: a JPEG upright (its EXIF orientation applied) whose long side is at most `maxWidthOrHeight` pixels (as
+ * browser-image-compression names it) at `quality` from 0 to 1 (as the canvas's `toBlob` does, 0.85 by default), named
+ * with `.jpg`. It never makes a picture larger: `image` itself comes back where it's no larger than that and its JPEG
+ * wouldn't be smaller, and where it's not a picture (a PDF). */
+export declare function resizeImage(image: File, options: { maxWidthOrHeight: number; quality?: number }): Promise<File>
 /** The device's own code scanner, from a press: it shows the camera and reads the first QR code it sees. → the code's text,
  * none where it was cancelled. It throws where the camera is refused (its status's reason is `CAMERA_REFUSED`) or there is none (`NO_CAMERA`). */
 export declare function scanCode(): Promise<string | undefined>

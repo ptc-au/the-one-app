@@ -579,6 +579,35 @@ export const detectText: typeof Page.detectText = async (image) => {
   if (!detects()) throw new DOMException("This device has no reader of the text in a picture.", "NotSupportedError")
   return (await ask<{ texts: Page.DetectedText[] }>("one/detect-text", { body: await base64(image) })).texts
 }
+/// `const small = await resizeImage(file, { maxWidthOrHeight: 1600 })`: a picture shrunk on the device before it goes up,
+/// as a phone's photo of a receipt (several MB) goes up as a few hundred KB. A browser's page does it with its own canvas
+/// (`createImageBitmap`, `OffscreenCanvas`, `convertToBlob`), a native one's host with the same result, from one code
+/// path in Rust. → a JPEG `File` upright (its EXIF orientation applied) with its long side at most `maxWidthOrHeight`
+/// (as browser-image-compression names it) and a `quality` from 0 to 1 (as the canvas's `toBlob` has it, 0.85 by default);
+/// `image` itself where it's no larger than that and a JPEG of it wouldn't be smaller, and where it's no picture (a PDF).
+export const resizeImage: typeof Page.resizeImage = async (image, { maxWidthOrHeight, quality = 0.85 }) => {
+  if (!image.type.startsWith("image/")) return image
+  const jpeg = typeof createImageBitmap === "function" ? await canvased(image, maxWidthOrHeight, quality) : await hosted(image, maxWidthOrHeight, quality)
+  return jpeg ? new File([jpeg], image.name.replace(/\.[^.]*$/, "") + ".jpg", { type: "image/jpeg" }) : image
+}
+const canvased = async (image: Blob, max: number, quality: number) => {
+  const bitmap = await createImageBitmap(image) // Upright: `imageOrientation` is `from-image` by default.
+  const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height))
+  const canvas = new OffscreenCanvas(Math.max(1, Math.round(bitmap.width * scale)), Math.max(1, Math.round(bitmap.height * scale)))
+  const context = canvas.getContext("2d")!
+  context.fillStyle = "white" // A JPEG has no transparency: the canvas would fill it black.
+  context.fillRect(0, 0, canvas.width, canvas.height)
+  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+  bitmap.close()
+  const jpeg = await canvas.convertToBlob({ type: "image/jpeg", quality })
+  return scale < 1 || jpeg.size < image.size ? jpeg : undefined
+}
+const hosted = async (image: Blob, maxWidthOrHeight: number, quality: number) => {
+  await greeted
+  // A native host's JS has the standard Base64 methods of `Uint8Array` in its engine, a thousand times quicker than `base64` above.
+  const { body } = await ask<{ body?: string }>("one/resize-image", { body: new Uint8Array(await image.arrayBuffer()).toBase64(), maxWidthOrHeight, quality })
+  return body === undefined ? undefined : new Blob([Uint8Array.fromBase64(body)])
+}
 /// `copy(url).then(() => setCopied(true))`: puts text on the device's clipboard, as a Copy button does, which its client
 /// does (`one/copy`): a page has none of its own.
 export const copy = async (text: string): Promise<void> => (await greeted, void (await ask("one/copy", { text })))

@@ -197,12 +197,12 @@ impl Screen {
             self.js.send("message", answer);
             came = true;
         }
-        let detected = std::mem::take(&mut *self.detected_text.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-        for (id, texts) in detected {
+        let answered = std::mem::take(&mut *self.answers.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        for (id, answer) in answered {
             self.js.send(
                 "message",
-                match texts {
-                    Ok(texts) => json!({"jsonrpc": "2.0", "id": id, "result": {"texts": texts}}),
+                match answer {
+                    Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
                     Err(message) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": message}}),
                 },
             );
@@ -317,9 +317,9 @@ impl Screen {
                     // like a picker's. A device with none leaves it to its client, which answers it has none.
                     if let (Some(id), Some("one/detect-text"), true) = (message.get("id"), method.as_deref(), self.device.detects_text()) {
                         let image = message["params"]["body"].as_str().and_then(|body| data_encoding::BASE64.decode(body.as_bytes()).ok());
-                        let (found, wake, key) = (self.detected_text.clone(), self.wake.clone(), id.clone());
+                        let (found, wake, key) = (self.answers.clone(), self.wake.clone(), id.clone());
                         let done = Box::new(move |texts: Result<Value, String>| {
-                            found.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((key, texts));
+                            found.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((key, texts.map(|texts| json!({"texts": texts}))));
                             if let Some(wake) = wake {
                                 wake();
                             }
@@ -347,6 +347,24 @@ impl Screen {
                             json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "This device has no motion sensor"}})
                         };
                         self.js.send("message", answer);
+                        continue;
+                    }
+                    // `resizeImage`, which a native page has no canvas for: on a thread of its own, answered as the page's next turn
+                    // (`pump`) like a picker's, the same on every system.
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if let (Some(id), Some("one/resize-image")) = (message.get("id"), method.as_deref()) {
+                        let params = &message["params"];
+                        let file = params["body"].as_str().and_then(|body| data_encoding::BASE64.decode(body.as_bytes()).ok());
+                        let (max, quality) = (params["maxWidthOrHeight"].as_u64().unwrap_or(0).clamp(1, 65535) as u32, (params["quality"].as_f64().unwrap_or(0.85) * 100.0).round().clamp(1.0, 100.0) as u8);
+                        let (answers, wake, key) = (self.answers.clone(), self.wake.clone(), id.clone());
+                        std::thread::spawn(move || {
+                            let resized = file.ok_or_else(|| "The picture isn't base64".to_string()).and_then(|file| crate::resize::resize_image(&file, max, quality));
+                            let answer = resized.map(|jpeg| jpeg.map_or_else(|| json!({}), |jpeg| json!({"body": data_encoding::BASE64.encode(&jpeg)})));
+                            answers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((key, answer));
+                            if let Some(wake) = wake {
+                                wake();
+                            }
+                        });
                         continue;
                     }
                     // A haptic plays where the device has them, and a device without them says so, as a client does.

@@ -125,8 +125,8 @@ pub struct Screen {
     chosen_files: Arc<std::sync::Mutex<Vec<(Value, Vec<std::path::PathBuf>)>>>,
     /// What the device's code scanner read, by what asked (`one/scan-code`): a code's text, none where it was cancelled, or its error's code.
     read_codes: Arc<std::sync::Mutex<Vec<(Value, Result<Option<String>, i64>)>>>,
-    /// The words the device's reader of text found in a picture, by what asked (`one/detect-text`), or why it couldn't.
-    detected_text: Arc<std::sync::Mutex<Vec<(Value, Result<Value, String>)>>>,
+    /// What a thread of its own answered a page's ask (`one/detect-text`, `one/resize-image`), by what asked, or why it couldn't.
+    answers: Arc<std::sync::Mutex<Vec<(Value, Result<Value, String>)>>>,
     /// How the device is held, its last reading `[alpha, beta, gamma]` in degrees, until it's told to the page (`one/device-orientation`).
     tilt: Arc<std::sync::Mutex<Option<[f64; 3]>>>,
     /// Each frame's page, by the frame's node, and the pages asked for that haven't come (`frames`); what makes one,
@@ -432,7 +432,7 @@ impl Screen {
             device: Box::new(()),
             chosen_files: Arc::default(),
             read_codes: Arc::default(),
-            detected_text: Arc::default(),
+            answers: Arc::default(),
             tilt: Arc::default(),
             scrolled: HashMap::new(),
             drag: None,
