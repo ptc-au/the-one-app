@@ -250,6 +250,12 @@ defmodule GreptimeDB.Server do
   @impl GenServer
   def handle_call(:ports, _from, state), do: {:reply, if(state.ready, do: state), state}
 
+  # GreptimeDB as the code before started it (its config, its users, where it keeps its data) isn't what this code
+  # reads and writes, so it starts again in this code, as it does where its server starts on an older version and
+  # takes the newer as it syncs (PTC, 2 Dec: every write and query failed on what version 4 had started).
+  @impl GenServer
+  def code_change(_old, _state, _extra), do: {:error, "GreptimeDB starts again in the new code"}
+
   @doc """
   Sends one OTLP export request, `otlp` in base64, of `signal` (`traces`, `metrics` or `logs`), to GreptimeDB, and
   says how it went: `ok`, `starting`, or what GreptimeDB answered. It raises nothing and logs nothing, since what it
