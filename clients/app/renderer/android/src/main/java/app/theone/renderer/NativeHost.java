@@ -289,6 +289,41 @@ public final class NativeHost {
                 });
     }
 
+    private static android.hardware.SensorEventListener tilting;
+
+    /**
+     * Starts or stops telling Rust how the phone is held (`nativeTilted`), as the web's `deviceorientation` event has it, in
+     * degrees: `beta` the top tipped back from flat (90 upright), `gamma` the right side down, `alpha` which way it faces from
+     * where it was. The game rotation vector, which has no compass in it, so it needs none calibrated and doesn't jump.
+     * → whether the phone has one.
+     */
+    static boolean orientation(boolean on) {
+        if (activity == null) return false;
+        android.hardware.SensorManager sensors = (android.hardware.SensorManager) activity.getSystemService(Context.SENSOR_SERVICE);
+        android.hardware.Sensor rotation = sensors.getDefaultSensor(android.hardware.Sensor.TYPE_GAME_ROTATION_VECTOR);
+        if (rotation == null) return false;
+        if (tilting != null) sensors.unregisterListener(tilting);
+        tilting = null;
+        if (!on) return true;
+        tilting = new android.hardware.SensorEventListener() {
+            private final float[] matrix = new float[9];
+            private final float[] angles = new float[3];
+
+            @Override
+            public void onSensorChanged(android.hardware.SensorEvent event) {
+                android.hardware.SensorManager.getRotationMatrixFromVector(matrix, event.values);
+                android.hardware.SensorManager.getOrientation(matrix, angles);
+                // Android's azimuth turns clockwise and its pitch is negative upright; the web's alpha turns counterclockwise.
+                nativeTilted((360 - Math.toDegrees(angles[0]) % 360) % 360, -Math.toDegrees(angles[1]), Math.toDegrees(angles[2]));
+            }
+
+            @Override
+            public void onAccuracyChanged(android.hardware.Sensor sensor, int accuracy) {}
+        };
+        sensors.registerListener(tilting, rotation, 1_000_000 / 60);
+        return true;
+    }
+
     private static final java.util.concurrent.ExecutorService reader = java.util.concurrent.Executors.newSingleThreadExecutor();
     private static com.google.mlkit.vision.text.TextRecognizer recognizer;
 
@@ -446,5 +481,6 @@ public final class NativeHost {
     private static native void nativeScanned(String files);
     private static native void nativeCodeRead(String text, long error);
     private static native void nativeTextDetected(long key, String error, String texts);
+    private static native void nativeTilted(double alpha, double beta, double gamma);
     private static native void nativeAppearance(boolean dark, boolean reduced, float fontScale);
 }
