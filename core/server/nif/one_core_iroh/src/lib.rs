@@ -18,9 +18,10 @@ use iroh::endpoint::{Connection, VarInt};
 use iroh::{Endpoint, EndpointAddr};
 use rustler::{Atom, Binary, Encoder, Env, LocalPid, NewBinary, OwnedEnv, Resource, ResourceArc, Term};
 use tokio::runtime::Runtime;
-use tokio::sync::{RwLock, mpsc, oneshot};
+use tokio::sync::{RwLock, broadcast, oneshot};
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 
+mod origin;
 mod outside;
 
 mod atoms {
@@ -34,8 +35,8 @@ static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| Runtime::new().expect("toki
 /// it was made to. Where the ones watching are is kept in the file `watching` beside its key too, so a server that
 /// starts again still tells them what changes. A server found gone leaves that address with no connection, and a
 /// connection that closed for want of anything to ask leaves nothing. `asks` is what's being answered (`Asks`), and
-/// `aside` whether the server has stepped aside (`aside/2`), and `told` what it tells the clients watching, which its
-/// connection to its network's edge says too, for the browsers listening there (`outside`).
+/// `aside` whether the server has stepped aside (`aside/2`), and `told` what it tells the clients watching, which the
+/// browsers listening through its network's edge hear too (`origin`).
 /// Nothing looks inside it after a panic, which is what Rustler needs to hear before it hands one to Elixir.
 struct Reached {
     endpoint: AssertUnwindSafe<Endpoint>,
@@ -45,11 +46,12 @@ struct Reached {
     servers: AssertUnwindSafe<Servers>,
     asks: AssertUnwindSafe<Asks>,
     aside: AssertUnwindSafe<Aside>,
-    told: AssertUnwindSafe<mpsc::Sender<String>>,
+    told: AssertUnwindSafe<broadcast::Sender<String>>,
+    secret: AssertUnwindSafe<origin::Secret>,
 }
 
-/// How many of what a server tells its clients wait for its connection to the edge while that's connecting again, a
-/// few seconds (`outside::EVERY`); more than that are dropped, as what a server says rarely comes faster.
+/// How many of what a server tells its clients wait for a browser's stream that's behind (`origin::listen`); one further
+/// behind misses them, as one that connects again does.
 const TOLD: usize = 64;
 
 /// What's being answered: each message holds it for reading while it is, and a server that's stopping holds it for
@@ -164,15 +166,17 @@ fn said(message: &str) -> Result<String, String> {
 
 /// Opens the endpoint whose key is kept in `key_file`, and sends each message asked to `asked` as
 /// `{:ask, ask, from, message}`, where `from` is the key of whoever asked. With a `network`, its address and the token
-/// shown there, it's reached through the relay at that address too, and hears what outsiders ask there, whose `from`
-/// is `nil`. It gives the endpoint once it's connected there, since until then the network's other servers know it as
-/// off and don't pass it what they're asked: its address, as the JSON a client is told it in, and the endpoint.
+/// shown there, it's reached through the relay at that address too, and it opens its origin (`origin`), where its
+/// network's edge passes it what outsiders ask, whose `from` is `nil`. It gives the endpoint once it's connected to
+/// the relay: its address, as the JSON a client is told it in, the endpoint, and its origin's port, `0` with no network.
+/// The origin is on `origin`, or any free port with `0`, and answers nothing until it's given the secret (`admit/2`).
 #[rustler::nif(schedule = "DirtyIo")]
 fn start(
     key_file: String,
     network: Option<(String, String)>,
+    origin: u16,
     handler: LocalPid,
-) -> Result<(ResourceArc<Reached>, String), String> {
+) -> Result<(ResourceArc<Reached>, String, u16), String> {
     RUNTIME.block_on(async {
         let network = network.map(|(address, token)| Network { address, token });
         let key = client::key(Path::new(&key_file)).map_err(|error| format!("{error:#}"))?;
@@ -192,14 +196,17 @@ fn start(
         }
         let address = client::address(&endpoint, network.as_ref()).map_err(|error| format!("{error:#}"))?;
         let aside = Aside::default();
-        let (told, telling) = mpsc::channel(TOLD);
-        if let Some(network) = network {
-            endpoint.online().await;
-            // It listens there while the endpoint is open: one closed, as the server closes it as it stops
-            // (`OneCore.Server`), leaves the relay to the next.
-            let listen = outside::listen(network, endpoint.secret_key().clone(), handler, aside.clone(), telling);
-            tokio::spawn(endpoint.closed().run_until(listen));
-        }
+        let (told, _) = broadcast::channel(TOLD);
+        let secret = origin::Secret::default();
+        let origin = match network {
+            Some(network) => {
+                endpoint.online().await;
+                let listen = outside::listen(network, endpoint.secret_key().clone(), handler, aside.clone(), told.subscribe());
+                tokio::spawn(endpoint.closed().run_until(listen));
+                origin::open(origin, handler, aside.clone(), told.clone(), secret.clone()).await.map_err(|error| error.to_string())?
+            }
+            None => 0,
+        };
         let address = serde_json::to_string(&address).map_err(|error| error.to_string())?;
         let clients = Clients::default();
         let asks = Asks::default();
@@ -226,8 +233,9 @@ fn start(
             asks: AssertUnwindSafe(asks),
             aside: AssertUnwindSafe(aside),
             told: AssertUnwindSafe(told),
+            secret: AssertUnwindSafe(secret),
         };
-        Ok((ResourceArc::new(reached), address))
+        Ok((ResourceArc::new(reached), address, origin))
     })
 }
 
@@ -370,10 +378,10 @@ fn watch(reached: ResourceArc<Reached>, client: String, address: Option<String>,
 
 /// Sends `message` to every client that's watching: over the connection it has open to this server, or else over
 /// one made to it for this. A client that can't be reached where it said has gone, and is told nothing more. The
-/// edge is told it too, for the browsers listening there; a server on no network has none.
+/// browsers listening through the edge are told it too (`origin`).
 #[rustler::nif]
 fn notify(reached: ResourceArc<Reached>, message: Binary) -> Atom {
-    let _ = reached.told.try_send(String::from_utf8_lossy(message.as_slice()).into_owned());
+    let _ = reached.told.send(String::from_utf8_lossy(message.as_slice()).into_owned());
     let message: Arc<[u8]> = message.as_slice().into();
     let watchers = reached.watchers.lock().expect("no connection panics").clone();
     for (key, watcher) in watchers {
@@ -467,10 +475,16 @@ fn close(reached: ResourceArc<Reached>, within: u64) -> Atom {
     atoms::ok()
 }
 
+/// Gives the origin the network's origin secret, which it answers only requests that show (`origin`).
+#[rustler::nif]
+fn admit(reached: ResourceArc<Reached>, secret: String) -> Atom {
+    *reached.secret.lock().expect("no request panics") = Some(secret);
+    atoms::ok()
+}
+
 /// Steps aside, or back: while aside, whoever connects or asks is refused, so they connect to and ask another
-/// server, and what the network's relay passes on from outsiders isn't answered, so it passes it to another, as it
-/// does for a server that's off. What the relay only tells it, which isn't answered, as where the network's update
-/// is, it still hears.
+/// server, and what the network's edge passes on from outsiders isn't answered, so its tunnel passes it to another, as
+/// it does for a server that's off. What the edge only tells it, which isn't answered, it still hears.
 #[rustler::nif]
 fn aside(reached: ResourceArc<Reached>, on: bool) -> Atom {
     reached.aside.store(on, Ordering::Relaxed);

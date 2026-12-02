@@ -11,7 +11,7 @@
 // It never replaces a newer build with an older one, as a server refuses to go back: it reads the build the edge says
 // it is first, and where that's newer than this build it says both and deploys nothing. `--allow-downgrade` goes back
 // on purpose.
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { $ } from "bun";
 
 const here = import.meta.dir;
@@ -87,10 +87,42 @@ async function live(/** @type {string} */ name) {
   return { version: active.version_id, percentage: active.percentage, tag: viewed.annotations?.["workers/tag"], build: bound?.text };
 }
 
-// The edge answers at the network's address, which Cloudflare attaches to it, making its DNS record and certificate.
+/** Asks Cloudflare's API at `path`, as `init` says, with the network's token, and gives its `result`, or throws why not. */
+async function cloudflare(/** @type {string} */ path, /** @type {RequestInit} */ init = {}) {
+  const answer = await fetch(`https://api.cloudflare.com/client/v4${path}`, { ...init, headers: { authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}`, "content-type": "application/json" } });
+  const said = await answer.json().catch(() => ({}));
+  if (!answer.ok || !said.success) throw new Error(`Cloudflare refused ${init.method ?? "GET"} ${path} (${answer.status}): ${JSON.stringify(said.errors ?? said)}, so nothing was deployed`);
+  return said.result;
+}
+
+/**
+ * The network's Cloudflare Tunnel, which every network server runs a replica of (`OneCore.Tunnel`), made where there's
+ * none, and its hostname, a name of its own beside the address (`servers.<zone>` for a network at its zone's apex, else
+ * `<its first label>-servers.<zone>`), under one label so the zone's certificate covers it. Gives the hostname and
+ * the token a replica runs with, which the edge hands its servers (`/presigner/tunnel`).
+ */
+async function tunnel() {
+  const account = `/accounts/${zone.account.id}/cfd_tunnel`;
+  const name = `network-${at.hostname}`;
+  const secret = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
+  const made = (await cloudflare(`${account}?name=${name}&is_deleted=false`))[0] ?? (await cloudflare(account, { method: "POST", body: JSON.stringify({ name, config_src: "local", tunnel_secret: secret }) }));
+  const host = at.hostname === zone.name ? `servers.${zone.name}` : `${at.hostname.split(".")[0]}-servers.${zone.name}`;
+  const record = { type: "CNAME", name: host, content: `${made.id}.cfargotunnel.com`, proxied: true };
+  const [kept] = await cloudflare(`/zones/${zone.id}/dns_records?name=${host}`);
+  if (!kept) await cloudflare(`/zones/${zone.id}/dns_records`, { method: "POST", body: JSON.stringify(record) });
+  else if (kept.content !== record.content || !kept.proxied) await cloudflare(`/zones/${zone.id}/dns_records/${kept.id}`, { method: "PUT", body: JSON.stringify(record) });
+  return { host, token: await cloudflare(`${account}/${made.id}/token`) };
+}
+const network = await tunnel();
+
+// The edge answers at the network's address, which Cloudflare attaches to it, making its DNS record and certificate,
+// and reaches the network's servers at its tunnel's (`origin.ts`).
 const edge = built.workers.find(({ kind }) => kind === "edge");
 const edgeConfig = await Bun.file(`${here}/${config(edge.name)}`).json();
-await Bun.write(`${here}/${config(edge.name, "deployed.jsonc")}`, JSON.stringify({ ...edgeConfig, routes: [{ pattern: at.hostname, custom_domain: true }] }, null, 2));
+await Bun.write(
+  `${here}/${config(edge.name, "deployed.jsonc")}`,
+  JSON.stringify({ ...edgeConfig, vars: { ...edgeConfig.vars, ORIGIN: `https://${network.host}` }, routes: [{ pattern: at.hostname, custom_domain: true }] }, null, 2),
+);
 
 // A browser fetches the large files a tool answers with a link to, and sends one it's given, by R2's presigned links
 // from the network's address (`clients/web/host.js`), which R2 allows only where the bucket says so (CORS). A network's
@@ -106,9 +138,14 @@ const before = Object.fromEntries(await Promise.all(built.workers.map(async ({ n
 /** The Workers deployed here, which are rolled back if the edge doesn't answer as its build. */
 const deployed = [];
 const deploy = async (/** @type {string} */ name, /** @type {string} */ file, /** @type {string[]} */ ...more) => {
-  // A Worker's secrets are kept between deploys; a network's first deploy is given them by a file `secrets` beside it.
-  const secrets = `workers/${name}/secrets`;
-  const failed = await wrangler("deploy", "-c", config(name, file), ...(existsSync(`${here}/${secrets}`) ? ["--secrets-file", secrets] : []), ...more);
+  // A Worker's secrets are kept between deploys; a network's first deploy is given them by a file `secrets` beside it,
+  // and the edge is given its tunnel's token each time, which is the same until the tunnel's made again.
+  const kept = `${here}/workers/${name}/secrets`;
+  const given = `${here}/workers/${name}/deploying.secrets`;
+  const secrets = (existsSync(kept) ? await Bun.file(kept).text() : "") + (name === edge.name ? `\nTUNNEL_TOKEN=${network.token}\n` : "");
+  if (secrets.trim()) await Bun.write(given, secrets, { mode: 0o600 });
+  const failed = await wrangler("deploy", "-c", config(name, file), ...(secrets.trim() ? ["--secrets-file", given] : []), ...more);
+  rmSync(given, { force: true });
   if (failed) await back(`${name} didn't deploy`);
   deployed.push(name);
 };

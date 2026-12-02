@@ -31,7 +31,8 @@
   ],
   // The relay's Worker, which the edge passes the relay's paths to (`relay/relay.ts`).
   "services": [{ "binding": "RELAY_WORKER", "service": "network-relay" }],
-  // Its secrets, which only it holds: BUCKET is the bucket's S3 address with the bucket's name as its path, and
-  // FIRST_SERVER is what the network's first server shows once. `wrangler dev` takes them from its environment.
-  "secrets": { "required": ["BUCKET", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY", "FIRST_SERVER"] }
+  // Its secrets, which only it holds: BUCKET is the bucket's S3 address with the bucket's name as its path,
+  // FIRST_SERVER is what the network's first server shows once, and TUNNEL_TOKEN the network's tunnel's, which
+  // `deploy.js` gives it (`origin.ts`). `wrangler dev` takes them from its environment.
+  "secrets": { "required": ["BUCKET", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY", "FIRST_SERVER", "TUNNEL_TOKEN"] }
 }

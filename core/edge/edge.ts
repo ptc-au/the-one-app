@@ -25,6 +25,10 @@ declare global {
     PARTS: Record<string, string>;
     /** The web client's files. */
     ASSETS: Fetcher;
+    /** Where the edge reaches the network's servers: its tunnel's hostname, as `deploy.js` names it (`origin.ts`). */
+    ORIGIN: string;
+    /** The network's tunnel's token, which its servers run their replicas of it with (`OneCore.Tunnel`). */
+    TUNNEL_TOKEN: string;
     /** The relay's Durable Object, in its own Worker (`relay/worker.ts`). */
     RELAY: DurableObjectNamespace<import("./relay/worker.ts").Relay>;
   }

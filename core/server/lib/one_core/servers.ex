@@ -154,9 +154,8 @@ defmodule OneCore.Servers do
   Whether the server whose key is `key` is ready, as the relay at the network's address says of every server and
   device: a map of whether it's `connected` there now, and if not when it was `last_seen`, in milliseconds since
   1970, and of a server its `server_membership` and `server_daemon_status`, as it says them (`report/0`), and from
-  those `server_ready` and, where it isn't, `server_ready_reason`: `joining`, `starting`, `draining`, `stopped`, or
-  `overloaded`, as the relay judges by how long it takes to answer its heartbeat (`core/edge/relay/detector.ts`).
-  `nil` where that isn't known: a network with no address, a relay that says none, or a key never seen. The relay
+  those `server_ready` and, where it isn't, `server_ready_reason`: `joining`, `starting`, `draining` or `stopped`.
+  A server is here while it says what it is (`Report`). `nil` where that isn't known: a network with no address, a relay that says none, or a key never seen. The relay
   tells servers when one comes or goes (`presence_again/2`), so one that isn't ready is asked nothing, and one that's
   starting or stopping is waited for only where it's the one to ask (`back/1`).
   """
@@ -171,20 +170,11 @@ defmodule OneCore.Servers do
   end
 
   @doc """
-  Whether the server whose key is `key` answers the relay at the network's address now: the relay pings it there, as
-  it does before it gives one an outsider's call, and it has `within` milliseconds to answer, at most the 5 seconds
-  it gives one an outsider's call. A connection that has gone quiet stays connected there for a while (`presence/1`),
-  as a machine that has just gone to sleep does, and this doesn't wait for that. `nil` where the network has no
-  address, or where the relay doesn't say (not a 200).
+  Whether the server whose key is `key` answers a ping within `within` milliseconds now, asked over this server's
+  connection to it: one that has just gone to sleep is still here at the edge for a while (`presence/1`), and this
+  doesn't wait for that.
   """
-  def answers?(key, within) do
-    if at = Application.get_env(:one_core, :address) do
-      path = "/relay/seen"
-      params = [keys: key, ping: 1, within: within]
-      response = Edge.send!(method: :get, url: at <> path, params: params, headers: Edge.signed(path, ""))
-      if response.status == 200, do: get_in(response.body, ["presence", key, "answered"]) == true
-    end
-  end
+  def answers?(key, within), do: Server.ping(key, within)
 
   @doc "Whether the server whose key is `key` is ready (`presence/1`): `nil` where that isn't known."
   def ready?(key), do: presence(key)["server_ready"]
@@ -327,7 +317,10 @@ defmodule OneCore.Servers do
   tells the network's updater, what its machine is called, and its build, by which the relay knows whether it talks
   with the edge. Where the edge can't be reached or doesn't take it, it's said again until it does (`Report`), as it is
   then, so that's no reason not to go on. Once it's taken, the program keeping this server running is told
-  (`OneCore.Release.reported/1`).
+  (`OneCore.Release.reported/1`). It's said each time this server passes its liveness check too, every 15 s
+  (`OneCore.Liveness`), which is how the edge knows it's here
+  (`core/edge/relay/worker.ts`), and the edge answers where the network's update is and how many times a server has
+  come or gone (`heard/1`).
   """
   def report do
     case Process.whereis(__MODULE__.Report) do
@@ -356,7 +349,9 @@ defmodule OneCore.Servers do
 
       response = Edge.send!(method: :post, url: at <> path, body: body, headers: Edge.signed(path, body))
 
-      if response.status == 204 do
+      # An edge from before servers said what they are every 15 s answers 204, for one release.
+      if response.status in [200, 204] do
+        heard(response.body)
         OneCore.Release.reported(build)
       else
         {:error, "the edge didn't take #{body}: #{inspect(response.body)}"}
@@ -368,12 +363,34 @@ defmodule OneCore.Servers do
     error in Edge.Unreachable -> {:error, Exception.message(error)}
   end
 
+  # What the edge answered as this server said what it is: where the network's update is, which it does as the
+  # network's updater says (`notifications/one/update`) once it's new, and how many times a server has come or gone,
+  # which has it look at who's here again where that's changed. The edge tells the network's servers both through its
+  # tunnel as they happen (`core/edge/origin.ts`), which reaches only one of them: the rest hear it here.
+  defp heard(%{"update" => update, "moved" => moved}) do
+    if is_binary(update) and update != :persistent_term.get({__MODULE__, :update}, nil) do
+      :persistent_term.put({__MODULE__, :update}, update)
+      Server.handle(update)
+    end
+
+    was = :persistent_term.get({__MODULE__, :moved}, nil)
+
+    if moved != was do
+      :persistent_term.put({__MODULE__, :moved}, moved)
+      if was != nil, do: presence_again(:all, true)
+    end
+  end
+
+  defp heard(_), do: :ok
+
   defmodule Report do
     @moduledoc """
     Says this server's status at the edge (`OneCore.Servers.report/0`), one at a time and never holding up what
     changed it: what asks while it's saying one is said once that's done, as the status is then, so the edge is told
     the latest, in order, never one that's gone. Where the edge doesn't take it, as one that's briefly unreachable or
-    being deployed, it's said again until it does: after a second, then twice as long each time, up to a minute.
+    being deployed, it's said again until it does: after a second, then twice as long each time, up to a minute. And
+    it's said each time this server passes its liveness check (`OneCore.Liveness`), which is how the edge knows it's
+    here: one that's stuck says nothing, and is gone there within 45 s (`SILENT` in `core/edge/relay/worker.ts`).
     """
     use GenServer
     require Logger

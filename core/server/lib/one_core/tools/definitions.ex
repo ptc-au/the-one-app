@@ -827,7 +827,7 @@ defmodule OneCore.Tools.Definitions do
                 connected: %{
                   type: "boolean",
                   description:
-                    "Whether it answers the edge's heartbeat now. A machine asleep, suspended or offline doesn't, and the edge can't tell which"
+                    "Whether it has said what it is at the edge within 45 s. A machine asleep, suspended or offline doesn't, and the edge can't tell which"
                 },
                 last_seen: %{
                   type: ["integer", "null"],

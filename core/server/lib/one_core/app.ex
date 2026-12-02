@@ -726,8 +726,8 @@ defmodule OneCore.App do
     `env.OWN.remove(name)` removes one: that's where the app's server-side code reads what this
     part has to tell it, as `call.own` of the app installed for the network. `env.NETWORK.servers(of)` gives the
     keys of the servers acting for a user, a group or the network, by their prefix (`users/alice/`).
-    `env.RELAY.forward(server, message)` passes one JSON-RPC message to a server and gives its answer, or `null` if
-    that server isn't up, and `env.RELAY.notify(message)` tells every server a notification.
+    `env.RELAY.forward(message)` passes one JSON-RPC message to one of the network's servers and gives its answer, or
+    `null` if none is up, and `env.RELAY.notify(message)` tells the network's servers a notification.
   - The app's server-side code asks it over the web, signing what it asks as its server does at the edge
     (`OneCore.Edge.signed/2`). `env.NETWORK.verifiedKey(url, headers, body)` gives the key that signed it, or `null`.
   - Its `package.json`'s packages are installed and its `build` script run where the edge is deployed from. A

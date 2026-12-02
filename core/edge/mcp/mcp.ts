@@ -1,19 +1,17 @@
 // The network's front door: its MCP endpoint over the web (`/mcp`, or in code mode `/mcp?code`), what tells an
 // assistant how to come in (`/llms.txt`), the skills of whoever signed in (`/skills/<path>`), the web client's apps'
 // files (`/apps`), the endpoint for whoever holds a sharing link (`/link/<link>`), and an app's webhooks, which anyone
-// a service shows one to asks (`/webhooks/<owner>/<app>/<token>`). Each call is passed through the relay to a server
-// acting for whoever it's from, which is told which device that is and decides whose it is itself.
+// a service shows one to asks (`/webhooks/<owner>/<app>/<token>`). Each call is passed to one of the network's servers
+// (`origin.ts`), which is told which device it's from and decides whose it is itself.
 //
 // One of the network's own devices signs what it asks with its key, which is checked here. Anyone else has signed in,
 // and who they are is the app's to say that signs people in: it's bound here as WHO, by `edge.js`, and asked
 // `who(request)` (`apps/sign-in/edge/worker.ts`). With no such app, only devices signing with their key come in.
-import { verifiedKey, unsigned, hex, NETWORK } from "../ask.ts";
+import { verifiedKey, unsigned, hex } from "../ask.ts";
 import { randomBytes } from "@noble/hashes/utils.js";
-import { reader, servers as acting } from "../presigner/presigner.ts";
-import { forward as relayed, keep, listen as listened, notify, step, type Forwarded } from "../relay/relay.ts";
+import { forward as relayed, listen as listened, type Forwarded } from "../origin.ts";
 import { newest } from "./seen.ts";
 import { Code, http, is, nobody, problem, status, type RpcError } from "../status.ts";
-import { routeOf } from "../relay/route.ts";
 import rules from "../../server/priv/rules.md";
 
 /** Who a request is from, as the app that signs people in says. */
@@ -133,11 +131,11 @@ async function skill(request: Request, env: Env, url: URL) {
   if (request.headers.has("one-key")) {
     const device = await verifiedKey(request, "");
     if (!device) return problem(401, "Sign what you ask with your key");
-    answer = await forward(env, read, { device }, [NETWORK]);
+    answer = await forward(env, read, { device });
   } else {
     const who = await signedIn(request, env);
     if ("refused" in who) return problem(401, "Sign in to read a skill");
-    answer = await forward(env, read, { device: who.device }, [`${who.who}/`, NETWORK]);
+    answer = await forward(env, read, { device: who.device });
   }
   if (answer.status !== 200) return answer;
   const response = await answer.json<{ result?: { contents: { text: string }[] }; error?: RpcError & { message: string } }>();
@@ -163,7 +161,7 @@ async function mcp(request: Request, env: Env, ctx: ExecutionContext) {
     const asked = routes(body);
     const page = asked && env.WHO && (await env.WHO.device(new URL(request.url).origin, device));
     if (asked && page) return router(env, asked, new URL(request.url).origin, page);
-    return forward(env, body, { device }, [NETWORK], request.headers, mode(new URL(request.url)), { signal: request.signal, ctx });
+    return forward(env, body, { device }, request.headers, mode(new URL(request.url)), { signal: request.signal, ctx });
   }
   // A browser or an assistant someone let in. One that's since become nobody's signs in, or is let in, again.
   const who = await signedIn(request, env);
@@ -174,7 +172,7 @@ async function mcp(request: Request, env: Env, ctx: ExecutionContext) {
   // What an assistant has seen is kept here, as it says none itself; a browser's page keeps its own.
   const seen = who.session ? undefined : env.SEEN.getByName(who.device);
   const said = seen ? withSeen(body, await seen.seen()) : body;
-  const answer = await forward(env, said, { device: who.device }, [`${who.who}/`, NETWORK], request.headers, mode(new URL(request.url)), { signal: request.signal, ctx });
+  const answer = await forward(env, said, { device: who.device }, request.headers, mode(new URL(request.url)), { signal: request.signal, ctx });
   if (seen) await sawIn(seen, answer);
   if (!(await nobodys(answer))) return withCookies(answer, who.cookies);
   if (who.challenge) return new Response(null, { status: 401, headers: { "www-authenticate": who.challenge } });
@@ -208,35 +206,18 @@ async function sawIn(seen: DurableObjectStub<import("./seen.ts").Seen>, answer: 
 }
 
 /**
- * How often a listening stream says something when its servers don't: Cloudflare ends a response that sends nothing
- * for 100 seconds.
- */
-const KEEP = 30_000;
-
-/**
- * What the servers acting for whoever signed in say unasked, as MCP's streamable HTTP has a GET of its endpoint
- * stream it: what each tells the clients watching it (`notifications/one/changed`), which a browser hears as the
- * app's client hears its servers (`clients/web/host.js`). The stream ends as the relay's connection does, and whoever
- * listens connects again, having missed what was said meanwhile.
+ * What the network's servers say unasked, as MCP's streamable HTTP has a GET of its endpoint stream it: what the
+ * server it reaches tells the clients watching it (`notifications/one/changed`), which a browser hears as the app's
+ * client hears its servers (`clients/web/host.js`). The stream ends as that server's does, and whoever listens
+ * connects again, having missed what was said meanwhile.
  */
 async function listen(request: Request, env: Env) {
   if (!request.headers.get("accept")?.includes("text/event-stream")) return new Response(null, { status: 405, headers: { allow: "POST" } });
   const who = await signedIn(request, env);
   if ("refused" in who) return who.refused;
-  const lists = reader(env);
-  const servers = [...new Set((await Promise.all([`${who.who}/`, NETWORK].map((of) => acting(lists, of)))).flat())];
-  const relay = await listened(env, servers);
-  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
-  const stream = writable.getWriter();
-  const encoder = new TextEncoder();
-  const send = (event: string) => stream.write(encoder.encode(event)).catch(() => relay.close(1000, "Its listener left"));
-  const keeping = setInterval(() => send(": still here\n\n"), KEEP);
-  relay.addEventListener("message", ({ data }) => send(`event: message\ndata: ${data}\n\n`));
-  // The stream is already closed where its client left first.
-  relay.addEventListener("close", () => (clearInterval(keeping), stream.close().catch(() => {})));
-  request.signal.addEventListener("abort", () => (clearInterval(keeping), relay.close(1000, "Its listener left")));
-  send(": listening\n\n");
-  return withCookies(new Response(readable, { headers: { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" } }), who.cookies);
+  const listening = await listened(env, request.signal);
+  if (!listening.ok || !listening.body) return refuse(503, "None of this network's servers is on. Try again in a minute.", Code.UNAVAILABLE, "NO_SERVER_ANSWERED");
+  return withCookies(new Response(listening.body, { headers: { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" } }), who.cookies);
 }
 
 /** Where the page an assistant shows asks the network itself (`pages`): its apps' address, then `/mcp`. */
@@ -268,7 +249,7 @@ async function pages(request: Request, env: Env, ctx: ExecutionContext) {
  * apps listed for them, which a link opens among. A device's `one mcp` asks for it here too (`mcp`).
  */
 async function router(env: Env, call: Call, origin: string, who: Who) {
-  const listing = await forward(env, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "resources/list", params: {} }), { device: who.device }, [`${who.who}/`, NETWORK]);
+  const listing = await forward(env, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "resources/list", params: {} }), { device: who.device });
   const listed = listing.status === 200 ? await listing.json<{ result?: { resources: { uri: string; mimeType?: string; _meta?: { category?: string } }[] } }>() : {};
   // Only what a link opens among: the apps' pages.
   const resources = (listed.result?.resources ?? []).filter(({ mimeType }) => mimeType === "text/html;profile=mcp-app").map(({ uri, mimeType, _meta }) => ({ uri, mimeType, _meta: { category: _meta?.category } }));
@@ -326,7 +307,7 @@ async function link(request: Request, env: Env, url: URL, ctx: ExecutionContext)
   const link = decodeURIComponent(url.pathname.slice("/link/".length));
   const of = LEADS_TO.exec(link)?.[0];
   if (!of) return refuse(404, "That isn't a sharing link", Code.NOT_FOUND, "NOT_A_SHARING_LINK");
-  return forward(env, await request.text(), { link }, [of, NETWORK], request.headers, undefined, { signal: request.signal, ctx });
+  return forward(env, await request.text(), { link }, request.headers, undefined, { signal: request.signal, ctx });
 }
 
 /** An app's name, as a webhook's address says it. */
@@ -341,10 +322,7 @@ const LIMIT = 1_048_576;
  * waiting past its own limit for one.
  */
 const WEBHOOK_WAIT = 10_000;
-/**
- * How long a webhook is held for a server to take it, in milliseconds, before it's kept for one instead (`keep` in
- * `relay/relay.ts`): within `WEBHOOK_WAIT`, with time to keep it.
- */
+/** How long a webhook is held for a server to take it, in milliseconds, where none is on: within `WEBHOOK_WAIT`. */
 const WEBHOOK_HOLD = 7_000;
 /** What's said of a webhook's address that isn't one. */
 const WEBHOOKS_ARE = "A webhook's address is /webhooks/<owner>/<app>/<token>, where owner is users/<name>, groups/<name> or network";
@@ -392,11 +370,10 @@ async function webhook(request: Request, env: Env, url: URL, ctx: ExecutionConte
     },
   });
   // A webhook not answered in time is given up on as a client that went is: the server running it is told, and stops.
-  // One no server took is kept for one and answered 202, but for a GET or a HEAD, which asks for an answer now.
+  // One no server took is answered 503, which a service sends again later, as Google's Pub/Sub does for 7 days.
   const signal = AbortSignal.timeout(WEBHOOK_WAIT);
   const gaveUp = new Promise<null>((done) => signal.addEventListener("abort", () => done(null), { once: true }));
-  const keeps = !["GET", "HEAD"].includes(request.method);
-  const answering = forward(env, message, { webhook: at }, [of, NETWORK], undefined, undefined, { signal, ctx, hold: WEBHOOK_HOLD, keep: keeps }).catch((error) => {
+  const answering = forward(env, message, { webhook: at }, undefined, undefined, { signal, hold: WEBHOOK_HOLD }).catch((error) => {
     // Never log the token: it's the secret in the webhook's address.
     console.log(JSON.stringify({ telemetry: { attributes: { "one.webhook": `${of}${app}` }, error: String(error) } }));
     return null;
@@ -421,20 +398,19 @@ const PROGRESS = 1_000;
 type Call = { id?: unknown; method?: unknown; params?: { _meta?: Record<string, unknown>; name?: unknown; uri?: unknown; taskId?: unknown } };
 
 /**
- * Passes one JSON-RPC message to a server acting for one of `of`, as from `from`, a device, a sharing link's holder
- * or a webhook, and answers what the server did. What's asked says who it's from, who it's for and which app's page asked
- * (a device's), the span it's under and what MCP has it say, and nothing else of itself. `headers` are the HTTP request's, if it's one, and
- * `client` its client's connection, whose going before its answer the servers are told, how long it's `hold` for a server
- * (`forward` in `relay/relay.ts`), and whether one no server took is kept for one (`keep`), and answered 202.
+ * Passes one JSON-RPC message to one of the network's servers, as from `from`, a device, a sharing link's holder or a
+ * webhook, and answers what the server did. What's asked says who it's from, who it's for and which app's page asked
+ * (a device's), the span it's under and what MCP has it say, and nothing else of itself. `headers` are the HTTP
+ * request's, if it's one, and `client` its client's connection, whose going before its answer the server hears as
+ * the request's (`origin.ts`), and how long it's `hold` for a server.
  */
 async function forward(
   env: Env,
   message: string,
   from: { device: string } | { link: string } | { webhook: string },
-  of: string[],
   headers?: Headers,
   mode?: string,
-  client?: { signal: AbortSignal; ctx: ExecutionContext; hold?: number; keep?: boolean },
+  client?: { signal: AbortSignal; ctx?: ExecutionContext; hold?: number },
 ) {
   let call: Call;
   try {
@@ -457,20 +433,7 @@ async function forward(
   const session = typeof meta.session === "object" && meta.session !== null ? meta.session : undefined;
   const forwardedMeta = { ...mcp, ...from, traceparent, ...(typeof subject === "string" && { subject }), ...(typeof app === "string" && { app }), ...(mode && { mode }), ...(session && { session }) };
   message = JSON.stringify({ ...call, params: { ...call.params, _meta: forwardedMeta } });
-  const lists = reader(env);
-  const looked = Date.now();
-  const servers = [...new Set((await Promise.all(of.map((of) => acting(lists, of)))).flat())];
-  step(traceparent, "servers acting", looked, { "one.servers": servers.length });
-  const forwarded = relayed(env, servers, message, client?.hold, routeOf(of[0], subject, call));
-  // A client that goes away before its answer is said to have, by the request's id: what a call does then is its own
-  // (`OneCore.Call.State.gone/1`). MCP's Streamable HTTP has a client cancel with `notifications/cancelled`, which is
-  // passed on as any message is.
-  if (client && "id" in call) {
-    const gone = { jsonrpc: "2.0", method: "notifications/one/gone", params: { requestId: call.id, _meta: forwardedMeta } };
-    const went = () => client.ctx.waitUntil(notify(env, JSON.stringify(gone)));
-    client.signal.addEventListener("abort", went, { once: true });
-    forwarded.finally(() => client.signal.removeEventListener("abort", went));
-  }
+  const forwarded = relayed(env, message, client?.hold, client?.signal);
   // A request with a progress token from a client that takes a stream is told every second that it's still running,
   // as MCP's streamable HTTP has it: once it's run that long, it's answered with a stream of its progress and then
   // its answer, however long it runs. One answered sooner is answered as any other.
@@ -478,10 +441,7 @@ async function forward(
   const streams = "id" in call && (typeof token === "string" || typeof token === "number") && headers?.get("accept")?.includes("text/event-stream");
   if (streams && (await Promise.race([forwarded.then(() => false), scheduler.wait(PROGRESS).then(() => true)]))) return streamed(forwarded, call.id, token);
   const reached = await forwarded;
-  if (!("answer" in reached)) {
-    if (client?.keep && !reached.server && (await keep(env, servers, message))) return new Response(null, { status: 202 });
-    return refuse(503, reached.why, Code.UNAVAILABLE, "NO_SERVER_ANSWERED");
-  }
+  if (!("answer" in reached)) return refuse(503, reached.why, Code.UNAVAILABLE, "NO_SERVER_ANSWERED");
   // A notification has no answer.
   if (reached.answer === "") return new Response(null, { status: 202 });
   // From MCP's 2026-07-28, a version or method a server doesn't have is said in the status too.
@@ -600,7 +560,7 @@ async function file(request: Request, env: Env, url: URL, ctx: ExecutionContext)
   // Its servers' answer, or what they said instead, as the page is answered: none answering is a 503 that says so,
   // not a page that isn't there.
   const ask = async <Result,>(method: string, params: object): Promise<Result | Response> => {
-    const answer = await forward(env, JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { ...params, ...meta } }), { device: who.device }, [`${who.who}/`, NETWORK]);
+    const answer = await forward(env, JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { ...params, ...meta } }), { device: who.device });
     const { result, error } = await answer.json<{ result?: Result; error?: { message?: string } }>().catch(() => ({}) as { result?: Result; error?: { message?: string } });
     if (answer.ok && result) return result;
     return failed(answer.ok ? 404 : answer.status, error?.message ?? `There's nothing at ${where}`);

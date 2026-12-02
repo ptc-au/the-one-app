@@ -117,6 +117,10 @@ defmodule OneCore.Mcp do
     case JSON.decode(message) do
       # MCP's ping is about this server and nobody else, so it's answered whoever asks, on whatever version, before
       # anyone is asked who they are, saying which build it is, while it does real work: so a call goes to another.
+      # The heartbeat of an edge from before servers said what they are every 15 s, for one release.
+      {:ok, %{"method" => "notifications/one/heartbeat"}} when from == nil ->
+        if OneCore.Liveness.working?(), do: ""
+
       {:ok, %{"method" => "ping", "id" => id}} ->
         if OneCore.Liveness.working?(),
           do:
@@ -125,11 +129,6 @@ defmodule OneCore.Mcp do
               id: id,
               result: %{_meta: %{"io.modelcontextprotocol/serverInfo" => server_info()}}
             })
-
-      # The relay's heartbeat, which it drops a server for not answering within 45 s (`SILENT` in
-      # `core/edge/relay/worker.ts`): answered while it does real work, so one that's stuck isn't ready or cover.
-      {:ok, %{"method" => "notifications/one/heartbeat"}} when from == nil ->
-        if OneCore.Liveness.working?(), do: ""
 
       {:ok, %{"method" => method, "id" => id} = request} ->
         params = Map.get(request, "params", %{})
@@ -207,8 +206,8 @@ defmodule OneCore.Mcp do
 
         ""
 
-      # The network's updater, through the relay at the network's address, saying where the network's update is and
-      # what each server is to do: only the edge says it.
+      # The network's updater, through the network's edge, saying where the network's update is and what each server
+      # is to do: only the edge says it, through its tunnel or as this server says what it is (`OneCore.Servers.say/0`).
       {:ok, %{"method" => "notifications/one/update", "params" => %{} = update}} when from == nil ->
         # Where this server is to deploy its build's edge, the apps that deploy it do (`OneCore.Release.edge/0`): only
         # on one of the network's own servers, which runs them, as a person's own server passing it on is refused.
@@ -219,12 +218,14 @@ defmodule OneCore.Mcp do
 
         ""
 
-      # What the network's own say of what servers keep: its edge (by its relay, or an app's edge function), this
+      # What the network's own say of what servers keep: its edge (through its tunnel, or an app's edge function), this
       # server itself, or another server of the network. A device tells servers nothing of it, so what one says is
-      # ignored.
+      # ignored. What the edge says reaches only the server its tunnel chose (`core/edge/origin.ts`), which tells the
+      # network's other servers what they keep too.
       {:ok, %{"method" => "notifications/one/" <> said} = notification}
       when said in ["seen", "invalidate", "reload", "changed"] ->
         if from == nil or Servers.acts_for(from) != [], do: told(said, notification["params"] || %{})
+        if from == nil and said == "invalidate", do: Server.notify_servers(["network"], said, Map.delete(notification["params"] || %{}, "owners"))
         ""
 
       # A client cancelling a call it asked for that isn't a task, by the request's id, as only it may.

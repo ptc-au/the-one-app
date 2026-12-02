@@ -115,6 +115,17 @@ defmodule OneCore.Server do
   @doc "The file this server's key is kept in."
   def key_file, do: Path.join(home(), "key")
 
+  @doc """
+  The port of this server's origin on the loopback, where its network's edge passes it what outsiders ask, through
+  the network's tunnel (`OneCore.Tunnel`): `0` for a server on no network, or none running.
+  """
+  def origin, do: :persistent_term.get({__MODULE__, :origin}, 0)
+
+  @doc "Gives this server's origin the network's origin secret, which it answers only requests that show (`OneCore.Tunnel`)."
+  def admit(secret) do
+    with {nif, endpoint} <- endpoint(), do: nif.admit(endpoint, secret)
+  end
+
   @doc "This server's key, or `nil` where no server is running."
   def key, do: elem(:persistent_term.get(__MODULE__, {nil, nil}), 0)
 
@@ -276,6 +287,19 @@ defmodule OneCore.Server do
   defp told("network"), do: Servers.all()
   defp told(owner), do: :persistent_term.get({__MODULE__, :covering}).(owner)
 
+  @doc """
+  Answers `message` as one the network's edge sent through its tunnel, whose answer nobody waits for: a notification
+  the edge said another way (`OneCore.Servers.say/0`).
+  """
+  def handle(message), do: GenServer.cast(__MODULE__, {:handle, message})
+
+  @doc "Whether `server` answers MCP's ping over this server's connection to it within `within` milliseconds."
+  def ping(server, within) do
+    ping = JSON.encode!(%{jsonrpc: "2.0", id: 0, method: "ping"})
+    asking = Task.Supervisor.async_nolink(OneCore.Asks, fn -> ask(server, ping) end)
+    match?({:ok, {:ok, _}}, Task.yield(asking, within) || Task.shutdown(asking, :brutal_kill))
+  end
+
   @doc "Tells `server` to cancel the call it's running for what this server asked it as `request` (`request/3`)."
   def cancel(server, request) do
     notification = %{jsonrpc: "2.0", method: "notifications/cancelled", params: %{requestId: request}}
@@ -303,8 +327,8 @@ defmodule OneCore.Server do
   end
 
   # Tells each of `servers`, and tells again, beside this, each that didn't take it within a second while the relay
-  # still says it's ready: a machine that stalls, frozen or too busy to answer, keeps its relay connection for up to
-  # 20 s of saying nothing (`EVERY` in `one_core_iroh/src/outside.rs`), and what it was sent meanwhile comes only once
+  # still says it's ready: a machine that stalls, frozen or too busy to answer, keeps its relay connection for a while
+  # of saying nothing, and what it was sent meanwhile comes only once
   # QUIC sends it again, seconds after it's back. It's told again as soon as it answers the relay's ping, with the
   # usual deadline, so one that's only slow, as an overloaded laptop, isn't told over and over. Looking twice is
   # harmless. One that isn't ready hears nothing from here: one that connects again looks at everything then
@@ -394,9 +418,12 @@ defmodule OneCore.Server do
     Process.flag(:trap_exit, true)
     network = if at = Application.get_env(:one_core, :address), do: {at, Edge.token()}
     nif = OneCore.Nif.build(Iroh)
-    {:ok, {endpoint, address}} = nif.start(key_file(), network, self())
+    # A network on this machine has no tunnel: its edge reaches the server at the port it's told (`tooling/network`).
+    origin = String.to_integer(System.get_env("ONE_ORIGIN_PORT", "0"))
+    {:ok, {endpoint, address, origin}} = nif.start(key_file(), network, origin, self())
     key = JSON.decode!(address)["id"]
     :persistent_term.put(__MODULE__, {key, {nif, endpoint}})
+    :persistent_term.put({__MODULE__, :origin}, origin)
     :persistent_term.put({__MODULE__, :wake}, options.wake)
     :persistent_term.put({__MODULE__, :covering}, options.covering)
     {:ok, machine} = :inet.gethostname()
@@ -421,6 +448,11 @@ defmodule OneCore.Server do
   end
 
   @impl true
+  def handle_cast({:handle, message}, server) do
+    Task.Supervisor.start_child(OneCore.Asks, fn -> server.handle.(message, nil, nil) end)
+    {:noreply, server}
+  end
+
   def handle_cast({:notify, notification}, server) do
     server.nif.notify(server.endpoint, notification)
     {:noreply, server}

@@ -22,8 +22,8 @@ export const assumptions = [
   },
   {
     id: "server-heartbeat-works",
-    says: "A server answers the relay's heartbeat only while its liveness check passes, which signs, reads servers' presence through the cache calls share, and asks its apps' process, each within 10 s, every 15 s; one that fails it for 5 minutes restarts (`OneCore.Liveness`).",
+    says: "A server says what it is at the edge, which is how it's here, only as its liveness check passes, which signs, reads servers' presence through the cache calls share, and asks its apps' process, each within 10 s, every 15 s; one that fails it for 5 minutes restarts (`OneCore.Liveness`).",
     doc: "core/server/lib/one_core/liveness.ex",
-    rulesOut: "a server that hung staying connected and ready at the relay, and cover in the update, for good (`keepsHung` in `checks/update.ts` shows what breaks without it)",
+    rulesOut: "a server that hung staying here and ready at the edge, and cover in the update, for good (`keepsHung` in `checks/update.ts` shows what breaks without it)",
   },
 ];

@@ -15,7 +15,11 @@ doctest = false
 anyhow.workspace = true
 client = { path = "../../../client" }
 data-encoding = "2"
+bytes = "1"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 iroh.workspace = true
 rustler = "0.39"
 serde_json.workspace = true

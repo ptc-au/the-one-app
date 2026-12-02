@@ -3,7 +3,7 @@
 // Durable Object (`Fallback`) starts it once the network has had no server ready for `GONE`, and stops it once another
 // has been ready for `COVERED`, keeping it on meanwhile, so the network's scheduled jobs (backups, the Board's
 // schedules, Google's subscriptions renewed) go on as its calls do. From the moment it's started, the relay holds calls
-// for it as for any server starting (`relay/relay.ts`).
+// for it as for any server starting (`origin.ts`).
 //
 // It's a server as any other is (`image/entrypoint.sh`): the first time, it joins the network as one whose owner adds it
 // at the network's address with a passkey, and it says the link and code for that in its log. Its disk is its image's
@@ -103,7 +103,7 @@ export class Fallback extends DurableObject<FallbackEnv> {
     let here: Record<string, Presence | null> = {};
     if (servers.length) {
       // Disposed of once it's copied, so the relay's call ends as it answers.
-      using presence = await relay(this.env.RELAY, (relay) => relay.ready(servers, 0));
+      using presence = await relay(this.env.RELAY, (relay) => relay.presence(servers));
       here = Object.fromEntries(Object.entries(presence));
     }
     const ready = servers.some((key) => here[key]?.server_ready);

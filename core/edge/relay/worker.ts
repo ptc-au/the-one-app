@@ -15,31 +15,22 @@
 // reaches it. It admits only the network's own, by asking the edge about each key once that key has proved itself
 // (`Network`, bound as NETWORK).
 //
-// A server holds one more connection here (`/relay/outside`), down which the edge passes it a call that came in at
-// the address over the web, and tells every server what a piece there has to say (`relay.ts`). Up it, besides its
-// answers, a server says what it tells the clients watching it (`notifications/one/changed`), which the relay passes
-// to each browser listening to that server, as the edge holds one's stream (`listen` in `relay.ts`).
-//
 // And it knows who's here: a device is connected while it's connected here, through any run of its client, and a
-// server while it's connected and answers, and otherwise each was last seen when it last was, which the Durable Object
-// keeps. A connection that says nothing for longer than iroh's pings allow has ended, as a machine that sleeps or loses
-// its network says nothing. But a server's iroh runs beside its Elixir, and answers iroh's pings while its Elixir is
-// stuck (the Surface on 22 Nov: connected for 9 h, answering nothing), so the relay asks each server too, over its
-// calls' connection, as a WebSocket server sends heartbeats: one that hasn't answered within `SILENT` is closed, and
-// gone until it answers again. A server says what it is as that changes (`OneCore.Release`), through the edge: its `server_membership`,
-// whether it's one of the network's servers, and its `server_daemon_status`, whether its program is starting, running
-// or stopping. It's ready once it's active and running, and connected. Servers are told when one of them comes or goes
+// server while it says what it is, every `REPORT` (`OneCore.Servers.Report`), which it does only while it does real
+// work (`OneCore.Liveness`), and otherwise each was last seen when it last was, which the Durable Object keeps. A
+// server says what it is as that changes too (`OneCore.Release`), through the edge: its `server_membership`, whether
+// it's one of the network's servers, and its `server_daemon_status`, whether its program is starting, running or
+// stopping. It's ready once it's active, running and here. Servers are told when one of them comes or goes
 // (`notifications/one/seen`), and the network's updater in the edge (`updater/updater.ts`, bound as UPDATER) is told
-// what each server says of itself and as one comes or goes, and what it answers is told to every server.
+// what each server says of itself and as one comes or goes, and what it answers is told to the network's servers
+// (`origin.ts`, by the edge's `Network.tell`), and given each as it next says what it is.
 import { DurableObject } from "cloudflare:workers";
 import { blake3 } from "@noble/hashes/blake3.js";
-import { verifiedKey, hex, signedBy } from "../ask.ts";
+import { hex, signedBy } from "../ask.ts";
 import type { Input, Reported } from "../updater/rules.ts";
 import type { NetworkUpdater } from "../updater/updater.ts";
 import type { Network } from "../presigner/presigner.ts";
-import { relay, spoken, talk, type Presence, type Protocol, type ServerReadyReason, type ServerStatus } from "./common.ts";
-import type { Kept } from "./route.ts";
-import { answered as heard, asks, overloaded, SLO, type Heartbeat } from "./detector.ts";
+import { relay, type Presence, type Protocol, type ServerReadyReason, type ServerStatus } from "./common.ts";
 
 /** Its bindings to the edge's Worker, typed (`worker-configuration.d.ts` has them untyped). */
 declare global {
@@ -61,19 +52,16 @@ const CLIENT_TO_RELAY_DATAGRAM = 4;
 const CLIENT_TO_RELAY_DATAGRAM_BATCH = 5;
 const PING = 9;
 const PONG = 10;
-/** How long an endpoint may say nothing before it's taken as gone: iroh pings its relay every 15 seconds. */
+/**
+ * How long an endpoint may say nothing before it's taken as gone: iroh pings its relay every 15 seconds, and a server
+ * says what it is every 15 (`OneCore.Servers.Report`).
+ */
 const SILENT = 45_000;
 /**
  * How often an endpoint's key is asked about again while it's connected, in milliseconds: one taken off its list is
  * refused by the presigner on its next request, so what stays open meanwhile is only its connection here.
  */
 const READMITTED = 60_000;
-/**
- * What the relay asks each server every `SILENT / 3`, over its calls' connection, which its Elixir answers (with
- * nothing, as it does every notification, by the call it came with): a notification, so a server that has stepped
- * aside, which answers no request, answers it too.
- */
-const HEARTBEAT = JSON.stringify({ call: "heartbeat", message: JSON.stringify({ jsonrpc: "2.0", method: "notifications/one/heartbeat" }) });
 /**
  * What a server is told when one of the network's servers comes or goes (`moved`), or says what it is: to ask who's on
  * again. Only one that came or went may have lost what it ran.
@@ -93,19 +81,6 @@ const STOPPING = 60_000;
  * back is known again as it says what it is, so forgetting loses nothing.
  */
 const REAP = 24 * 60 * 60_000;
-/**
- * How many webhooks no server took the relay keeps, and how many bytes of them, at most (`keep`): a service whose
- * webhook is refused sends it again later, as Google's Pub/Sub does for 7 days, and one that doesn't loses it.
- */
-const KEPT = 1_000;
-const KEPT_BYTES = 256 * 1_048_576;
-/**
- * How long a kept webhook sent to a server waits for its answer before it's sent again, to a server that's here then, in
- * milliseconds: one that left, or stepped aside, which answers nothing, never answers it. A webhook is given 10 s to
- * answer (`WEBHOOK_WAIT` in `mcp/mcp.ts`), so one that's answered isn't sent twice.
- */
-const RESEND = 60_000;
-
 /** An endpoint joined to the relay: the connection its datagrams are passed over, and when its token expires. */
 interface Joined {
   relay: WebSocket;
@@ -113,25 +88,11 @@ interface Joined {
   key: string;
 }
 
-/** What a connection to the Durable Object is: an endpoint's, a server's for outsiders' calls, one call's, or a browser's listening to servers. */
+/** What a connection to the Durable Object is: an endpoint's, for its device, and whether it's a server's. */
 interface Attachment {
   key?: string;
   device?: string;
   server?: boolean;
-  outside?: string;
-  /**
-   * When a server's calls' connection opened, its heartbeats (`HEARTBEAT`, `detector.ts`), and whether the servers were
-   * last told it's `overloaded`.
-   */
-  since?: number;
-  asked?: number;
-  answered?: number;
-  took?: number;
-  overloaded?: boolean;
-  call?: string;
-  to?: string;
-  /** The servers a browser listens to, by their keys. */
-  listen?: string[];
 }
 
 const utf8 = new TextEncoder();
@@ -156,17 +117,9 @@ export default {
     if (url.pathname === "/ping") return new Response(null, { status: 200 });
     if (request.headers.get("upgrade") !== "websocket") return refuse(url.pathname.startsWith("/relay") ? 426 : 404, "The relay is a WebSocket at /relay");
     if (url.pathname === "/relay") return endpoint(env, request, url);
-    if (url.pathname === "/relay/outside") return outside(env, request);
     return refuse(404, "The relay is at /relay");
   },
 } satisfies ExportedHandler<RelayEnv>;
-
-/** A server connects to hear outsiders' calls, signing its request with its key. */
-async function outside(env: RelayEnv, request: Request) {
-  const key = await verifiedKey(request, "");
-  if (!key || !(await env.NETWORK.admits(key, request.headers.get("one-token")))) return refuse(403, "This network doesn't know you");
-  return relay(env.RELAY, (relay) => relay.fetch(`https://relay/outside?key=${key}`, { headers: { upgrade: "websocket" } }));
-}
 
 /** An iroh endpoint connects: it's sent a challenge, and is nobody until it signs it. */
 function endpoint(env: RelayEnv, request: Request, url: URL) {
@@ -254,39 +207,37 @@ async function join(env: RelayEnv, ours: WebSocket, challenge: Uint8Array, token
 const open = (connections: WebSocket[]) => connections.find((connection) => connection.readyState === WebSocket.OPEN);
 
 export class Relay extends DurableObject<RelayEnv> {
+  /** When each server last said what it is, by its key, which is how it's here (`report`). */
+  heard = new Map<string, number>();
+
   constructor(ctx: DurableObjectState, env: RelayEnv) {
     super(ctx, env);
     console.log(JSON.stringify({ relay: "woke", connections: ctx.getWebSockets().length }));
-    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS webhooks (id TEXT PRIMARY KEY, servers TEXT NOT NULL, message TEXT NOT NULL, kept INTEGER NOT NULL, sent_to TEXT, sent INTEGER)");
+    // What it kept before servers took their calls through the network's tunnel (`origin.ts`).
+    ctx.storage.sql.exec("DROP TABLE IF EXISTS webhooks");
     ctx.blockConcurrencyWhile(async () => {
-      // Its heartbeats go on as it wakes, as an alarm set by code before them never was.
-      (await ctx.storage.getAlarm()) ?? (await ctx.storage.setAlarm(Date.now()));
-      // A deploy of the relay ends every connection it held, and nothing says so to the code after it: each that was
-      // here and has no connection now left just now, and a server is coming back (`coming` in `relay.ts`), as each
-      // connects again within seconds.
+      for (const [at, heard] of await ctx.storage.list<number>({ prefix: "heard " })) this.heard.set(at.slice("heard ".length), heard);
+      // A deploy of the relay ends every connection it held, and nothing says so to the code after it: each device
+      // that was here and has no connection now left just now, as each connects again within seconds.
       const now = Date.now();
       const gone = [...(await ctx.storage.list<boolean>({ prefix: "here " }))]
-        .filter(([at, here]) => here && !ctx.getWebSockets(`on ${at.slice("here ".length)}`).length && !ctx.getWebSockets(`outside ${at.slice("here ".length)}`).length)
+        .filter(([at, here]) => here && !this.heard.has(at.slice("here ".length)) && !ctx.getWebSockets(`on ${at.slice("here ".length)}`).length)
         .map(([at]) => at.slice("here ".length));
       for (let at = 0; at < gone.length; at += 64) {
         await ctx.storage.put(Object.fromEntries(gone.slice(at, at + 64).flatMap((device) => [[`here ${device}`, false], [`seen ${device}`, now]])));
       }
+      // The servers that are here are looked at again as their time to say what they are runs out.
+      if (this.heard.size && !(await ctx.storage.getAlarm())) await ctx.storage.setAlarm(now + SILENT / 3);
     });
   }
 
   async fetch(request: Request) {
-    const url = new URL(request.url);
-    if (url.pathname === "/endpoint") return await this.endpoint(url.searchParams);
-    if (url.pathname === "/outside") return this.server(url.searchParams.get("key")!);
-    if (url.pathname === "/notify") return this.notify(await request.text());
-    if (url.pathname === "/listen") return this.listen(url.searchParams.get("servers")?.split(",") ?? []);
-    return this.call(url.searchParams.get("to") ?? "");
+    return await this.endpoint(new URL(request.url).searchParams);
   }
 
   /**
    * An endpoint that proved its key is joined: what it sends another comes over this connection, and what another
-   * sends it goes back over it. One that connects again has left its old connection behind. It's connected for its
-   * `device`, and a `server` that comes is told to the others.
+   * sends it goes back over it. One that connects again has left its old connection behind.
    */
   async endpoint(params: URLSearchParams) {
     const [key, device, server] = [params.get("key"), params.get("device"), params.has("server")];
@@ -294,21 +245,28 @@ export class Relay extends DurableObject<RelayEnv> {
     const [theirs, ours] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(ours, [`endpoint ${key}`, `on ${device}`]);
     ours.serializeAttachment({ key, device, server });
-    await this.moved(device!, server);
+    if (!server) await this.moved(device!, false);
     return new Response(null, { status: 101, webSocket: theirs });
   }
 
   /**
-   * A server says what it is, `status`, its build, `version`, and the protocols it speaks. The other servers are told.
-   * Gives its presence now.
+   * A server says what it is, `status`, its build, `version`, and the protocols it speaks, every `SILENT / 3` while it
+   * does real work, which is how it's here. The other servers are told where that changed. Gives its presence now,
+   * where the network's update is (`update`, the updater's last word to every server), and how many times a server has
+   * come or gone (`moved`), by which a server that missed being told looks again.
    */
   async report(key: string, version: string, protocol: Protocol | undefined, status?: ServerStatus, update?: Reported) {
     const was = status && (await this.ctx.storage.get<ServerStatus>(`presence ${key}`));
-    await this.ctx.storage.put({ [`version ${key}`]: version, [`protocol ${key}`]: protocol ?? null, ...(status && { [`presence ${key}`]: status }) });
+    const now = Date.now();
+    this.heard.set(key, now);
+    await this.ctx.storage.put({ [`heard ${key}`]: now, [`version ${key}`]: version, [`protocol ${key}`]: protocol ?? null, ...(status && { [`presence ${key}`]: status }) });
+    if (!(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(now + SILENT / 3);
     // Starting, stopping, joining or leaving moves it, as coming or going does; saying the same again doesn't.
-    if (status) this.seen(was?.server_membership !== status.server_membership || was?.server_daemon_status !== status.server_daemon_status);
+    if (status && (was?.server_membership !== status.server_membership || was?.server_daemon_status !== status.server_daemon_status)) await this.seen(true);
+    await this.moved(key, true);
     if (update) await this.updated({ reported: { key, ...update } });
-    return (await this.presence([key]))[key];
+    const [presence, said, moved] = await Promise.all([this.presence([key]), this.ctx.storage.get<string>("update"), this.ctx.storage.get<number>("moved")]);
+    return { presence: presence[key], update: said ?? null, moved: moved ?? 0 };
   }
 
   /**
@@ -330,7 +288,10 @@ export class Relay extends DurableObject<RelayEnv> {
     try {
       // Disposed of as it's read, so the updater's call ends as it answers, as Cloudflare's RPC lifecycle has it.
       using answered = await this.env.UPDATER.getByName("network").update(input, servers);
-      if (answered.broadcast) this.notify(answered.broadcast);
+      if (answered.broadcast) {
+        await this.ctx.storage.put("update", answered.broadcast);
+        this.ctx.waitUntil(this.env.NETWORK.tell(answered.broadcast));
+      }
       return answered.status;
     } catch (error) {
       console.log(JSON.stringify({ telemetry: { start: Date.now(), end: Date.now(), attributes: { "one.updater": Object.keys(input)[0] }, error: `The network's updater wasn't told: ${error}` } }));
@@ -344,32 +305,13 @@ export class Relay extends DurableObject<RelayEnv> {
       this.ctx.storage.get<number>(keys.map((key) => `seen ${key}`)),
       this.ctx.storage.get<ServerStatus>(keys.map((key) => `presence ${key}`)),
     ]);
-    const heard = (key: string) => Math.max(left.get(`seen ${key}`) ?? 0, said.get(`presence ${key}`)?.at ?? 0);
+    const heard = (key: string) => Math.max(left.get(`seen ${key}`) ?? 0, said.get(`presence ${key}`)?.at ?? 0, this.heard.get(key) ?? 0);
     const gone = new Set(keys.filter((key) => !this.on(key) && Date.now() - heard(key) > REAP));
+    for (const key of gone) this.heard.delete(key);
     for (let at = 0; at < gone.size; at += 32) {
-      await this.ctx.storage.delete([...gone].slice(at, at + 32).flatMap((key) => [`version ${key}`, `protocol ${key}`, `presence ${key}`, `seen ${key}`, `here ${key}`]));
+      await this.ctx.storage.delete([...gone].slice(at, at + 32).flatMap((key) => [`version ${key}`, `protocol ${key}`, `presence ${key}`, `seen ${key}`, `here ${key}`, `heard ${key}`]));
     }
     return keys.filter((key) => !gone.has(key));
-  }
-
-  /** The protocols each of `keys` that's a server speaks (`spoken`), by its key, leaving out one that never said what it is. */
-  /**
-   * What the edge needs to pass a call to one of `keys`, in one call: the protocols each speaks, whether each is here,
-   * and the server that last ran a call of `route` (`route.ts`), if one did.
-   */
-  async route(keys: string[], route?: string) {
-    const [protocols, presence, ran] = await Promise.all([this.protocols(keys), this.presence(keys), route ? this.ctx.storage.get<Kept>(`route ${route}`) : undefined]);
-    return { protocols, presence, ran };
-  }
-
-  /** Keeps where a call of `route` ran, and whether that server was slow (`route.ts`). */
-  async ran(route: string, kept: Kept) {
-    await this.ctx.storage.put(`route ${route}`, kept);
-  }
-
-  async protocols(keys: string[]): Promise<Record<string, Protocol | undefined>> {
-    const [versions, said] = await Promise.all([this.versions(keys), this.ctx.storage.get<Protocol | null>(keys.map((key) => `protocol ${key}`))]);
-    return Object.fromEntries(Object.keys(versions).map((key) => [key, spoken(said.get(`protocol ${key}`))]));
   }
 
   /** The build each of `keys` that's a server said it is, by its key, leaving out one that never said. */
@@ -377,22 +319,13 @@ export class Relay extends DurableObject<RelayEnv> {
     return Object.fromEntries([...(await this.ctx.storage.get<string>(keys.map((key) => `version ${key}`)))].map(([at, version]) => [at.slice(8), version]));
   }
 
-  /** Who's waiting for a server to come or go (`ready`), each woken as one does (`seen`). */
-  waiting = new Set<() => void>();
-
   /**
-   * A server came or went (`moved`) or said what it is: every server is told, whoever waits for one to be ready looks
-   * again, and the webhooks kept for one are sent.
+   * A server came or went (`moved`) or said what it is: the network's servers are told, and one that missed it sees
+   * so as it next says what it is (`report`).
    */
-  seen(moved = true) {
-    this.notify(moved ? SEEN : SAID);
-    this.wake();
-  }
-
-  /** Whoever waits for a server (`ready`, `next`) looks again, and the webhooks kept for one are sent. */
-  wake() {
-    for (const wake of this.waiting) wake();
-    this.ctx.waitUntil(this.deliver());
+  async seen(moved = true) {
+    if (moved) await this.ctx.storage.put("moved", ((await this.ctx.storage.get<number>("moved")) ?? 0) + 1);
+    this.ctx.waitUntil(this.env.NETWORK.tell(moved ? SEEN : SAID));
   }
 
   /**
@@ -402,75 +335,7 @@ export class Relay extends DurableObject<RelayEnv> {
   async starting(key: string) {
     const was = await this.ctx.storage.get<ServerStatus>(`presence ${key}`);
     await this.ctx.storage.put(`presence ${key}`, { server_membership: was?.server_membership ?? "active", server_daemon_status: "starting", at: Date.now() } satisfies ServerStatus);
-    this.seen(was?.server_daemon_status !== "starting");
-  }
-
-  /**
-   * Keeps `message`, a webhook no server took, until one of `servers` is ready and answers it (`deliver`): whether it
-   * was kept, which it isn't where `KEPT` webhooks or `KEPT_BYTES` are kept already.
-   */
-  keep(servers: string[], message: string): boolean {
-    const { sql } = this.ctx.storage;
-    const [{ count, bytes }] = sql.exec<{ count: number; bytes: number }>("SELECT count(*) AS count, coalesce(sum(length(message)), 0) AS bytes FROM webhooks").toArray();
-    if (count >= KEPT || bytes + message.length > KEPT_BYTES) return false;
-    sql.exec("INSERT INTO webhooks (id, servers, message, kept) VALUES (?, ?, ?, ?)", `webhook ${crypto.randomUUID()}`, servers.join(","), message, Date.now());
-    this.ctx.waitUntil(this.deliver());
-    return true;
-  }
-
-  /**
-   * Sends each kept webhook, oldest first, to one of its servers that's ready and talks with the edge, unless one it was
-   * sent to is here and has had less than `RESEND` to answer. Its answer, by its id, has it forgotten (`webSocketMessage`).
-   */
-  async deliver() {
-    const { sql } = this.ctx.storage;
-    const kept = sql.exec<{ id: string; servers: string; sent_to: string | null; sent: number | null }>("SELECT id, servers, sent_to, sent FROM webhooks ORDER BY kept").toArray();
-    const waiting = kept.filter(({ sent_to, sent }) => !sent_to || !this.on(sent_to) || Date.now() - sent! >= RESEND);
-    if (!waiting.length) return;
-    const keys = [...new Set(waiting.flatMap(({ servers }) => servers.split(",")))];
-    const [presence, protocols] = await Promise.all([this.presence(keys), this.protocols(keys)]);
-    for (const { id, servers } of waiting) {
-      const to = servers.split(",").find((key) => presence[key]?.server_ready && talk(protocols[key]) && open(this.ctx.getWebSockets(`outside ${key}`)));
-      if (!to) continue;
-      const [{ message }] = sql.exec<{ message: string }>("SELECT message FROM webhooks WHERE id = ?", id).toArray();
-      open(this.ctx.getWebSockets(`outside ${to}`))!.send(JSON.stringify({ call: id, message }));
-      sql.exec("UPDATE webhooks SET sent_to = ?, sent = ? WHERE id = ?", to, Date.now(), id);
-    }
-  }
-
-  /**
-   * Gives `presence` of `keys` once one of them is ready, or after `within` milliseconds, as a call to a network
-   * whose server is restarting waits for it to be back (`relay.ts`'s `forward`). With none, it's `presence` now.
-   * Waiting here costs the object its time awake, which a restart is the only reason to.
-   *
-   * A call that `tried` servers that were ready and didn't answer waits for another: one of `keys` that's ready and
-   * wasn't one of them, or was and since wasn't ready or connected again. Each call held for one is woken only then, rather than
-   * as anything moves, and asks nothing more for it: on PTC (30 Nov, 04:16 to 04:20 UTC), as servers restarted onto a
-   * build, about 1,400 held calls were each woken by every server's saying it was starting, stopping or answering,
-   * and each asked the relay what's here and pinged every server again at once, which overloaded it ("Durable Object
-   * is overloaded", about 7,000 times in 5 minutes).
-   */
-  async ready(keys: string[], within: number, tried?: { servers: string[]; at: number }) {
-    const until = Date.now() + within;
-    // A server it tried is waited for again once it wasn't ready meanwhile, or its calls' connection is newer than the try.
-    const wasnt = new Set<string>();
-    const anew = (key: string) =>
-      !tried?.servers.includes(key) || wasnt.has(key) || (open(this.ctx.getWebSockets(`outside ${key}`))?.deserializeAttachment() as Attachment | null)?.since! > tried.at;
-    for (;;) {
-      const here = await this.presence(keys);
-      for (const key of keys) if (!here[key]?.server_ready) wasnt.add(key);
-      const left = until - Date.now();
-      if (left <= 0 || keys.some((key) => here[key]?.server_ready && anew(key))) return here;
-      await new Promise<void>((resolve) => {
-        const wake = () => {
-          clearTimeout(timer);
-          this.waiting.delete(wake);
-          resolve();
-        };
-        const timer = setTimeout(wake, left);
-        this.waiting.add(wake);
-      });
-    }
+    if (was?.server_daemon_status !== "starting") await this.seen(true);
   }
 
   /** Whether each of `keys` is here, as the relay's `presence` says. */
@@ -487,10 +352,8 @@ export class Relay extends DurableObject<RelayEnv> {
       const { server_membership, server_daemon_status: daemon, at } = status;
       const lasts = daemon === "starting" ? STARTING : daemon === "stopping" ? STOPPING : 0;
       const server_daemon_status = connected || Date.now() - at < lasts ? daemon : "stopped";
-      const running = server_membership === "active" && server_daemon_status === "running";
-      const server_ready = running && !this.overloaded(key);
+      const server_ready = server_membership === "active" && server_daemon_status === "running";
       const server_ready_reason: ServerReadyReason | undefined = server_ready ? undefined
-        : running ? "overloaded"
         : server_daemon_status === "stopped" ? "stopped"
         : server_membership === "joining" ? "joining"
         : server_membership === "leaving" || server_daemon_status === "stopping" ? "draining"
@@ -500,40 +363,14 @@ export class Relay extends DurableObject<RelayEnv> {
     return Object.fromEntries(keys.map((key) => [key, presence(key)]));
   }
 
-  /** Whether the server whose key is `key` is overloaded, by the heartbeats of its open calls' connection (`detector.ts`). */
-  overloaded(key: string) {
-    const heartbeat: Heartbeat | null = open(this.ctx.getWebSockets(`outside ${key}`))?.deserializeAttachment();
-    return !!heartbeat && overloaded(heartbeat, Date.now());
-  }
-
   /**
-   * Judges the server whose calls' connection is `ws` by its heartbeats (`detector.ts`), and where that changed, tells
-   * every server, as being overloaded makes it not ready, and says so in Telemetry, whose alert tells the network's
-   * owner of a server that keeps missing it.
-   */
-  judge(ws: WebSocket) {
-    const attachment: Attachment = ws.deserializeAttachment() ?? {};
-    const now = overloaded(attachment, Date.now());
-    if (now === !!attachment.overloaded || !attachment.outside) return;
-    ws.serializeAttachment({ ...attachment, overloaded: now });
-    const took = attachment.answered !== undefined && attachment.asked !== undefined && attachment.answered >= attachment.asked ? attachment.took : Date.now() - attachment.asked!;
-    const server = attachment.outside.slice(0, 8);
-    const why = `${server} is overloaded: it was late twice in a row answering the relay's heartbeat (the last took ${Math.round((took ?? 0) / 1000)} s, past its ${SLO / 1000} s), so it's sent no new work until it answers within that`;
-    told("relay server overloaded", { "one.server": attachment.outside, "one.overloaded": now, "one.took": took ?? 0 }, now ? why : undefined);
-    this.seen(false);
-  }
-
-  /**
-   * Whether `device` is here, leaving out the connection `leaving`: it has a connection here, and a server's has
-   * answered the relay's heartbeat within `SILENT` too.
+   * Whether `device` is here, leaving out the connection `leaving`: a server said what it is within `SILENT`, and a
+   * device has a connection here.
    */
   on(device: string, leaving?: WebSocket) {
-    const endpoints = this.ctx.getWebSockets(`on ${device}`).filter((ws) => ws !== leaving);
-    if (!endpoints.some((ws) => (ws.deserializeAttachment() as Attachment | null)?.server)) return endpoints.length > 0;
-    return this.ctx.getWebSockets(`outside ${device}`).some((ws) => {
-      const { answered }: Attachment = ws.deserializeAttachment() ?? {};
-      return ws !== leaving && ws.readyState === WebSocket.OPEN && answered !== undefined && Date.now() - answered < SILENT;
-    });
+    const heard = this.heard.get(device);
+    if (heard !== undefined) return Date.now() - heard < SILENT;
+    return this.ctx.getWebSockets(`on ${device}`).some((ws) => ws !== leaving);
   }
 
   /**
@@ -547,113 +384,19 @@ export class Relay extends DurableObject<RelayEnv> {
     if (here === was) return;
     await this.ctx.storage.put({ [`here ${device}`]: here, ...(!here && { [`seen ${device}`]: at }) });
     if (!server) return;
-    // Telemetry's alert tells the network's owner of a server gone for a while (`Telemetry.Alerts`).
     told("relay server here", { "one.server": device, "one.here": here });
-    this.seen();
+    await this.seen();
     await this.updated({ seen: device });
   }
 
-  /**
-   * Every `SILENT / 3` while a server is connected for calls: each server's connection that hasn't answered the
-   * heartbeat within `SILENT` is closed, and its server gone since it last did; the rest are asked again.
-   */
+  /** Every `SILENT / 3` while a server is here: one that hasn't said what it is within `SILENT` has gone since it last did. */
   async alarm() {
-    let open = false;
-    // A kept webhook sent to a server that hasn't answered it within `RESEND` is sent again.
-    this.ctx.waitUntil(this.deliver());
-    for (const ws of this.ctx.getWebSockets()) {
-      const attachment: Attachment = ws.deserializeAttachment() ?? {};
-      const { outside, since = Date.now(), answered } = attachment;
-      if (!outside || ws.readyState !== WebSocket.OPEN) continue;
-      // One opened by code before heartbeats is asked as if it had just opened.
-      if (attachment.since === undefined) ws.serializeAttachment({ ...attachment, since });
-      if (Date.now() - (answered ?? since) < SILENT) {
-        if (asks(attachment)) (ws.send(HEARTBEAT), ws.serializeAttachment({ ...attachment, since, asked: Date.now() }));
-        else this.judge(ws);
-        open = true;
-        continue;
-      }
-      ws.close(1001, "It didn't answer");
-      await this.moved(outside, true, answered ?? since, ws);
-    }
-    if (open) await this.ctx.storage.setAlarm(Date.now() + SILENT / 3);
-  }
-
-  /** A server connects to hear outsiders' calls, which the Worker admitted by its key. */
-  server(key: string) {
-    for (const before of this.ctx.getWebSockets(`outside ${key}`)) before.close(1000, "It connected again");
-    const [theirs, ours] = Object.values(new WebSocketPair());
-    this.ctx.acceptWebSocket(ours, [`outside ${key}`]);
-    ours.serializeAttachment({ outside: key, since: Date.now() });
-    // It's told where the network's update is as it connects, as what it missed while it was away, and says again
-    // what it is in turn (`OneCore.Release.instructed/2`).
-    // And it's asked whether it answers at once, as it's here only once it has.
-    const told = this.updated({ status: true }).then(async (status) => {
-      if (ours.readyState === WebSocket.OPEN) (ours.send(HEARTBEAT), ours.serializeAttachment({ ...ours.deserializeAttachment(), asked: Date.now() }));
-      if (!(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(Date.now() + SILENT / 3);
-      const said = { jsonrpc: "2.0", method: "notifications/one/update", params: status };
-      if (status && ours.readyState === WebSocket.OPEN) ours.send(JSON.stringify({ message: JSON.stringify(said) }));
-    });
-    this.ctx.waitUntil(told);
-    return new Response(null, { status: 101, webSocket: theirs });
-  }
-
-  /**
-   * Says `message` to every server that's here. Each takes it as a call, whose answer nothing waits for. A connection
-   * that has closed is listed until the relay hears so, as one a server that's starting again left behind is.
-   */
-  notify(message: string) {
-    for (const server of this.ctx.getWebSockets()) {
-      if (server.deserializeAttachment()?.outside && server.readyState === WebSocket.OPEN) server.send(JSON.stringify({ message }));
-    }
-    return new Response(null, { status: 204 });
-  }
-
-  /** A piece here connects to pass calls to the server `to`, one at a time, and waits on the connection for each answer. */
-  call(to: string) {
-    if (!this.ctx.getWebSockets(`outside ${to}`).length) return refuse(404, "That server isn't here");
-    const call = crypto.randomUUID();
-    const [theirs, ours] = Object.values(new WebSocketPair());
-    this.ctx.acceptWebSocket(ours, [`call ${call}`]);
-    ours.serializeAttachment({ call, to });
-    return new Response(null, { status: 101, webSocket: theirs });
-  }
-
-  /** The edge listens for a browser to what `servers` tell their clients, each passed on as it's said (`webSocketMessage`). */
-  listen(servers: string[]) {
-    const [theirs, ours] = Object.values(new WebSocketPair());
-    this.ctx.acceptWebSocket(ours, ["listen"]);
-    ours.serializeAttachment({ listen: servers });
-    return new Response(null, { status: 101, webSocket: theirs });
+    for (const [key, heard] of this.heard) if (Date.now() - heard >= SILENT) await this.moved(key, true, heard);
+    if ([...this.heard.values()].some((heard) => Date.now() - heard < SILENT)) await this.ctx.storage.setAlarm(Date.now() + SILENT / 3);
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
     const attachment: Attachment = ws.deserializeAttachment() ?? {};
-    if (attachment.call) {
-      const server = open(this.ctx.getWebSockets(`outside ${attachment.to}`));
-      if (!server) return ws.close(1011, "That server left");
-      return server.send(JSON.stringify({ call: attachment.call, message }));
-    }
-    if (attachment.outside) {
-      const { call, answer, notify } = JSON.parse(message as string);
-      if (call === "heartbeat") {
-        ws.serializeAttachment({ ...attachment, ...heard(attachment, Date.now()) });
-        this.judge(ws);
-        // A server that connected again, whose first answer this is, may be what a call waits for.
-        if (attachment.answered === undefined) this.wake();
-        return this.moved(attachment.outside, true);
-      }
-      if (typeof notify === "string") {
-        for (const listening of this.ctx.getWebSockets("listen")) {
-          if ((listening.deserializeAttachment() as Attachment)?.listen?.includes(attachment.outside) && listening.readyState === WebSocket.OPEN) listening.send(notify);
-        }
-        return;
-      }
-      // A kept webhook is answered once: whatever the server answers, it's no longer kept.
-      if (typeof call === "string" && call.startsWith("webhook ")) return void this.ctx.storage.sql.exec("DELETE FROM webhooks WHERE id = ?", call);
-      open(this.ctx.getWebSockets(`call ${call}`))?.send(answer);
-      return;
-    }
     if (!attachment.key) return;
     // The key it's for becomes the key it's from, and the rest is passed on untouched. With nobody there it's
     // dropped, as a network drops a packet, and QUIC sends again.
@@ -668,14 +411,9 @@ export class Relay extends DurableObject<RelayEnv> {
   }
 
   async webSocketClose(ws: WebSocket) {
-    const { outside, device, server }: Attachment = ws.deserializeAttachment() ?? {};
-    // A device's or server's connection ends, so it may have gone.
-    if (device ?? outside) await this.moved((device ?? outside)!, !!(server || outside), Date.now(), ws);
-    // A server that left answers nothing, so the calls waiting on it are told.
-    if (!outside || this.ctx.getWebSockets(`outside ${outside}`).some((other) => other !== ws)) return;
-    for (const waiting of this.ctx.getWebSockets()) {
-      if (waiting.deserializeAttachment()?.to === outside) waiting.close(1011, "That server left");
-    }
+    const { device, server }: Attachment = ws.deserializeAttachment() ?? {};
+    // A device's connection ends, so it may have gone.
+    if (device && !server) await this.moved(device, false, Date.now(), ws);
   }
 
   webSocketError(ws: WebSocket) {

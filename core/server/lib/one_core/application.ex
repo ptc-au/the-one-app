@@ -41,12 +41,14 @@ defmodule OneCore.Application do
       # started beside the build it takes over from, which still does (`OneCore.Release.take_over/0`), only once that
       # one has stopped, and its apps meanwhile, so what's slow of a start is done while that one still answers.
       serving = [
-        # Whether it does real work, so it answers pings and the relay's heartbeat only while it does.
+        # Whether it does real work, so it answers pings and says it's here only while it does.
         OneCore.Liveness,
         # A message is answered once the server is up, its apps there and running, since they say whose a device is
         # and hold its leases: so whoever asks while it starts waits for it, and isn't told the server can't be
         # reached, that their device isn't signed in, or that it's starting.
         {Server, handle: &answer/3, wake: &OneCore.Hooks.wake/1, covering: &Apps.covering/1, started: &Apps.built/0},
+        # A network server's connector to the network's tunnel, which passes it what the edge sends servers.
+        OneCore.Tunnel,
         # A server behind its network steps aside until it's updated, and runs none of what follows meanwhile.
         Servers.Aside,
         Servers.Aside.unless(Services),

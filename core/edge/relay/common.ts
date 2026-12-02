@@ -27,7 +27,7 @@ export function spoken(said: unknown): Protocol | undefined {
 }
 export type ServerMembership = "inactive" | "joining" | "active" | "leaving";
 export type ServerDaemonStatus = "starting" | "running" | "stopping" | "stopped";
-export type ServerReadyReason = "joining" | "starting" | "draining" | "stopped" | "overloaded";
+export type ServerReadyReason = "joining" | "starting" | "draining" | "stopped";
 /** What a server last said it is (`/relay/seen`), and when. */
 export interface ServerStatus {
   server_membership: ServerMembership;
@@ -38,7 +38,7 @@ export interface ServerStatus {
 /**
  * Whether a server or a device is here: `connected` now, or when it was `last_seen` (ms since 1970). A server's
  * `server_membership` and `server_daemon_status` too, the daemon stopped once it's gone, and from those whether it's
- * `server_ready`, active, running and keeping up with its heartbeats (`detector.ts`), or the reason it isn't.
+ * `server_ready`, active, running and here, or the reason it isn't.
  */
 export interface Presence {
   connected: boolean;

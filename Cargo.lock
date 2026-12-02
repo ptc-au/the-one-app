@@ -6785,9 +6785,13 @@ name = "one_core_iroh"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bytes",
  "client",
  "data-encoding",
  "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "iroh",
  "rustler",
  "serde_json",

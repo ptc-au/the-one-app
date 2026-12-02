@@ -1,0 +1,108 @@
+// How the edge reaches its network's servers: through the network's Cloudflare Tunnel, of which every network server
+// runs a replica (`OneCore.Tunnel`), at the tunnel's own hostname (`ORIGIN`, which `deploy.js` names). Cloudflare sends
+// each request to the closest replica that's connected, and to another at once where one goes (its "Deploy replicas"),
+// which is how a call reaches a server that's on: the edge picks none. A server answers only what carries the
+// network's origin secret (`secret`), which only the edge and the network's servers know (`/presigner/tunnel`), as
+// the tunnel's hostname is on the internet like any other.
+//
+// Where no replica is connected, Cloudflare answers 530 (its error 1033): the network's fallback server is starting,
+// or none is on, and a call is held for one, tried again every `AGAIN`, until its time is up.
+import { hex } from "./ask.ts";
+import { SPEAKS } from "./relay/common.ts";
+
+/** A W3C `traceparent`: its trace and span. */
+const TRACE = /^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/;
+
+/**
+ * How long a call is held for a server to take it, in milliseconds, where none is connected: a server restarting onto a
+ * build is back in 7 to 24 s (PTC, 23 Nov), and an MCP client waits 30 s for an answer (Claude's): it's told the
+ * network is starting within that, rather than seeing its own timeout.
+ */
+export const HOLD = 25_000;
+/** How often a held call is tried again, in milliseconds. */
+const AGAIN = 1_000;
+/** What a caller is told where no server took a call. */
+const STARTING = "This network's servers are starting, or none is on. Try again in a minute.";
+
+/** What came of a call passed to a server: its `answer`, empty for a notification, or `why` none was given. */
+export type Forwarded = { answer: string } | { why: string };
+
+/**
+ * Says a span of what the edge did for the call whose span is `parent`, a `traceparent`, called `name`, from `start`
+ * to now, which Telemetry's Tail Worker keeps under it (`apps/telemetry/edge/worker.ts`). With no parent, nothing.
+ */
+export function step(parent: string | undefined, name: string, start: number, attributes: Record<string, string | number | boolean> = {}, error?: string) {
+  const trace = TRACE.exec(parent ?? "")?.[1];
+  if (!trace) return;
+  const traceparent = `00-${trace}-${hex.encode(crypto.getRandomValues(new Uint8Array(8)))}-01`;
+  console.log(JSON.stringify({ telemetry: { name, traceparent, parent, start, end: Date.now(), attributes, ...(error && { error }) } }));
+}
+
+/** The header the origin secret is shown in. */
+const SECRET = "one-origin";
+
+/**
+ * The network's origin secret, which a server checks each request from the edge for: from the tunnel's token, which
+ * only the edge and the network's servers have, so nothing more is kept for it.
+ */
+export async function secret(env: Env): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`one-origin\n${env.TUNNEL_TOKEN}`));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** Asks the network's servers at `path`, as `init` says, with the origin secret. */
+async function origin(env: Env, path: string, init: RequestInit = {}) {
+  const headers = new Headers(init.headers);
+  headers.set(SECRET, await secret(env));
+  return fetch(`${env.ORIGIN}${path}`, { ...init, headers });
+}
+
+/** `message` as the edge passes it to a server: saying the edge's protocol and build. */
+function stamped(env: Env, message: string) {
+  const call = JSON.parse(message);
+  return JSON.stringify({ ...call, params: { ...call.params, _meta: { ...call.params?._meta, protocol: SPEAKS, version: env.VERSION } } });
+}
+
+/**
+ * Passes an outsider's `message` to one of the network's servers and gives its answer, holding it for up to `hold`
+ * milliseconds where none is connected, or the one it reached was stopping. `signal` is its caller's, whose going
+ * the server hears as the request's (`origin.rs`), and stops it waiting.
+ */
+export async function forward(env: Env, message: string, hold = HOLD, signal?: AbortSignal): Promise<Forwarded> {
+  const start = Date.now();
+  const until = start + hold;
+  const body = stamped(env, message);
+  const parent: string | undefined = JSON.parse(body).params?._meta?.traceparent;
+  for (let tries = 1; ; tries++) {
+    let why: string;
+    try {
+      const answer = await origin(env, "/server/call", { method: "POST", body, signal });
+      if (answer.ok) {
+        const answered = answer.status === 202 ? "" : await answer.text();
+        step(parent, "origin call", start, { "one.tries": tries, "one.bytes": answered.length });
+        return { answer: answered };
+      }
+      // 530: no server is connected. 503: the one reached is stopping, or stepped aside.
+      if (answer.status !== 530 && answer.status !== 503) return { why: `The network's servers answered ${answer.status}: ${(await answer.text()).slice(0, 200)}` };
+      why = STARTING;
+    } catch (error) {
+      if (signal?.aborted) return { why: "Whoever asked went away" };
+      why = `The network's servers couldn't be reached: ${error}`;
+    }
+    if (Date.now() + AGAIN > until) {
+      step(parent, "origin call", start, { "one.tries": tries }, why);
+      return { why };
+    }
+    await scheduler.wait(AGAIN);
+  }
+}
+
+/** Tells the network's servers `message`, a JSON-RPC notification: the one it reaches tells the others (`OneCore.Mcp`). */
+export async function notify(env: Env, message: string): Promise<void> {
+  await forward(env, message, 0).catch(() => {});
+}
+
+/** The stream of what the server it reaches tells the clients watching it (`notifications/one/changed`), as server-sent events. */
+export async function listen(env: Env, signal: AbortSignal): Promise<Response> {
+  return origin(env, "/server/listen", { signal, headers: { accept: "text/event-stream" } });
+}

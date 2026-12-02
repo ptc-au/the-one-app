@@ -4,20 +4,21 @@ defmodule OneCore.Liveness do
   its network's edge, as every bucket read and presence check does (`OneCore.Edge.signed/2`), reads whether each of
   the network's servers is ready as a call does, through the cache every call shares (`OneCore.Servers.presence/1`),
   and asks its apps' process (`OneCore.Apps`), which every call goes through, each within `@deadline`. A part that
-  raises has done what it could, as one whose edge can't be reached does, and only one that doesn't finish fails. It answers the relay's heartbeat and an MCP ping (`OneCore.Mcp`) only while that passes, so one that's
-  stuck is pinged in vain, which sends a call to another server, and dropped by the relay within a minute, so it isn't
-  ready or anyone's cover in the network's update until it passes again. One that fails it for `@restart` restarts:
+  raises has done what it could, as one whose edge can't be reached does, and only one that doesn't finish fails. It
+  says what it is at the edge (`OneCore.Servers.Report`) and answers an MCP ping (`OneCore.Mcp`) only while that
+  passes, so one that's stuck is pinged in vain, and gone at the edge within a minute, so it isn't ready or anyone's
+  cover in the network's update until it passes again. One that fails it for `@restart` restarts:
   the system starts its server again, as the app's GPU watchdog has its app start again.
 
   PTC's systems server answered pings for hours while every process that signed a request waited for one another in a
-  cache (30 Nov): the relay's ping and heartbeat touch none of what calls need, so it was ready, cover for the others
+  cache (30 Nov): the relay's ping and heartbeat then touched none of what calls need, so it was ready, cover for the others
   in every update, and asked by every server, ~100 times a minute, in vain.
   """
   use GenServer
   require Logger
   alias OneCore.{Apps, Edge, Servers}
 
-  # How often it looks, and how long each look has, in milliseconds: the relay asks for a heartbeat every 15 s, and a
+  # How often it looks, and how long each look has, in milliseconds: a server says what it is every 15 s, and a
   # server under load took 3 s at most to answer a ping (PTC, 30 Nov).
   @every 15_000
   @deadline 10_000
@@ -63,15 +64,17 @@ defmodule OneCore.Liveness do
 
     case probe() do
       :ok ->
-        if failed, do: Logger.info("This server passes its liveness check again, so it answers the relay and pings")
+        if failed, do: Logger.info("This server passes its liveness check again, so it says it's here and answers pings")
         pass()
+        # Saying what it is at the edge is how it's here (`OneCore.Servers.Report`), so it says so each time it passes.
+        Servers.report()
         {:noreply, nil}
 
       {:error, why} ->
         if !failed,
           do:
             Logger.warning(
-              "This server failed its liveness check, so it answers no ping or heartbeat and the network sends it nothing until it passes: #{why}"
+              "This server failed its liveness check, so it answers no ping, isn't here at the edge, and the network sends it nothing until it passes: #{why}"
             )
 
         if restart?(passed(), now()) do

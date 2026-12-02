@@ -49,8 +49,8 @@ Exactly two rules hold at runtime:
 
 - Parts talk where the protocols they speak overlap (`OneCore.Protocol`, `core/protocol.json`), whatever their
   versions. A server refuses a request of a part that speaks none it does (`OneCore.Mcp`), saying why; a server asks
-  one like that nothing, as if it were off; the relay passes the edge's calls only to servers that speak one it does
-  (`core/edge/relay/relay.ts`), apart from whether they're ready. What updates a part that's behind, `tools/list`,
+  one like that nothing, as if it were off; the edge says its protocol in each call it passes to a server
+  (`core/edge/origin.ts`), which refuses one it doesn't speak. What updates a part that's behind, `tools/list`,
   `builds`, `download`, `update` and its task's `tasks/get`, is answered whatever it speaks, so a client of any
   version can always update. `one builds` says each part's `protocol`, the `edge_protocol`, each device's
   `last_seen`, whether each server is `connected` now (if not, its update as it last said it is under `last_said`, as of its

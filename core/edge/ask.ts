@@ -1,6 +1,5 @@
 // How a piece of the edge knows which key is asking: a server or client signs what it asks with its key (Ed25519,
-// the key it's reached by). The server signs the same bytes in `core/server/lib/one_core/edge.ex`, and its NIF in
-// `core/server/nif/one_core_iroh/src/outside.rs`.
+// the key it's reached by). The server signs the same bytes in `core/server/lib/one_core/edge.ex`.
 
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import { problem } from "./status.ts";

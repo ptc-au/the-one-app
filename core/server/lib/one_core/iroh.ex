@@ -26,11 +26,16 @@ defmodule OneCore.Iroh do
   @doc """
   Opens the endpoint whose key is kept in `key_file`, and sends each message asked to `asked` as
   `{:ask, ask, from, message}`, where `from` is the key of whoever asked. With a `network`, `{address, token}`, it's
-  reached through the relay at that address too, and hears what outsiders ask there, whose `from` is `nil`, and it
-  returns once it's connected there, so a server that says it's running is one the others know is on. Gives the
-  endpoint, open while it's held, and its address as the JSON a client is told it in.
+  reached through the relay at that address too, and opens its origin on the loopback, where the network's edge
+  passes it what outsiders ask (`OneCore.Tunnel`), whose `from` is `nil`, and it returns once it's connected to the
+  relay, so a server that says it's running is one the others know is on. Gives the endpoint, open while it's held,
+  its address as the JSON a client is told it in, and its origin's port, `0` with no network. The origin is on the
+  port `origin`, or any that's free with `0`, and answers nothing until it's given the secret (`admit/2`).
   """
-  def start(_key_file, _network, _handler), do: :erlang.nif_error(:nif_not_loaded)
+  def start(_key_file, _network, _origin, _handler), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Gives the endpoint's origin the network's origin secret, which it answers only requests that show (`OneCore.Tunnel`)."
+  def admit(_endpoint, _secret), do: :erlang.nif_error(:nif_not_loaded)
 
   @doc """
   Keeps where the client whose key is `client` says a server reaches it while it wants to hear what changes:
@@ -64,8 +69,8 @@ defmodule OneCore.Iroh do
 
   @doc """
   Steps aside, with `true`, or back: while aside, whoever connects or asks is refused, so they ask another server, and
-  what outsiders ask through the relay isn't answered, so the relay asks another; what the relay only tells it still
-  reaches it.
+  what outsiders ask through the edge isn't answered, so the network's tunnel passes it to another; what the edge
+  only tells it still reaches it.
   """
   def aside(_endpoint, _on), do: :erlang.nif_error(:nif_not_loaded)
 

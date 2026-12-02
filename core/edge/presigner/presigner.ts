@@ -10,6 +10,7 @@
 // lately, and runs no app code. An app's part is given only `Network` or `Own`: nothing but an ask signed by a
 // server's key reaches the rest.
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
+import { notify, secret } from "../origin.ts";
 import { AwsClient } from "aws4fetch";
 import { verifiedKey, unsigned, isKey, signedBy, NETWORK } from "../ask.ts";
 import { problem } from "../status.ts";
@@ -123,7 +124,14 @@ export default {
       // (`OneCore.Apps.runs?/1`). A person's own servers run only the services installed on their machines.
       return Response.json({ servers: await servers(lists, NETWORK) });
     }
-    return problem(404, "The presigner signs at /presigner/sign, reads at /presigner/read, writes at /presigner/write and lists servers at /presigner/servers");
+    // One of the network's own servers asks for the tunnel's token as it starts, to run its replica of it
+    // (`OneCore.Tunnel`), and the secret its origin checks the edge's requests by (`origin.ts`).
+    if (pathname === "/presigner/tunnel" && request.method === "POST") {
+      const lists = reader(env);
+      if (!(await admits(lists, by, token)) || !(await servers(lists, NETWORK)).includes(by)) return problem(403, "Only the network's own servers run its tunnel");
+      return Response.json({ token: env.TUNNEL_TOKEN, secret: await secret(env) });
+    }
+    return problem(404, "The presigner signs at /presigner/sign, reads at /presigner/read, writes at /presigner/write and lists servers at /presigner/servers, and gives a network server the tunnel at /presigner/tunnel");
   },
 } satisfies ExportedHandler<Env>;
 
@@ -149,6 +157,11 @@ export class Network extends WorkerEntrypoint<Env> {
     if (got.status === 404) throw new Error("This network has no list of owners yet, so no one can add a server to it. An owner on one of its servers makes the list: `one permissions share --artifact network --relation owner --who users/<name>`.");
     if (!got.ok) throw new Error(`The network's bucket answered ${got.status} when asked who its owners are.`);
     return got.json();
+  }
+
+  /** Tells the network's servers `message`, a JSON-RPC notification (`origin.ts`), for the relay's Worker. */
+  tell(message: string): Promise<void> {
+    return notify(this.env, message);
   }
 
   /** Where the bucket is, as R2 says (`oc`, `apac`, `wnam`, ...), or `null` where it's up to R2. */
