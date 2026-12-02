@@ -8,7 +8,10 @@
 //! in its own pixels, and `window` reads and acts on one window, counting from that window's own screenshot.
 //!
 //! macOS asks for Screen Recording and Accessibility in the name of the program responsible for whoever uses them,
-//! which for a program the app starts is the app: so it's the One App that the Mac's person allows, once.
+//! which for a program the app starts is the app. So on a Mac each of Computer Use's programs is started through its
+//! own helper app, Computer Use for the One App (`server/bin/helper`, published as `server/checksums.json` names it),
+//! which holds itself responsible: the Mac's person allows Computer Use, not the One App, which every app it runs
+//! would then have the use of.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -100,11 +103,11 @@ impl Desktop {
         }
         let folder = client::home()?.join("computer-use");
         let driver = driver(&folder).await?;
-        let mut command = Command::new(driver);
+        let mut command = started(&driver).await?;
         command.arg("mcp");
-        // On a Mac it runs itself, so macOS holds the app responsible, not Cua Driver's own app.
+        // On a Mac it runs itself, so macOS holds Computer Use's helper responsible, not Cua Driver's own app.
         if cfg!(target_os = "macos") {
-            command.args(["--direct", "--embedded", "--host-bundle-id", "app.theone.client"]);
+            command.args(["--direct", "--embedded", "--host-bundle-id", "app.theone.computer-use"]);
         }
         // Its own state, apart from any other Cua Driver on the computer, and neither telemetry nor update checks.
         command.env("CUA_DRIVER_RS_HOME", folder.join("cua-driver-home"));
@@ -180,6 +183,45 @@ async fn driver(folder: &std::path::Path) -> Result<PathBuf> {
     Ok(program)
 }
 
+/// A command that starts `program`: on a Mac, through Computer Use's helper app, as it's published, fetched and checked
+/// by its SHA-256 into a folder named for it; the one before goes.
+async fn started(program: &std::path::Path) -> Result<Command> {
+    if !cfg!(target_os = "macos") {
+        return Ok(Command::new(program));
+    }
+    let published: Value = serde_json::from_str(include_str!("../../../server/checksums.json"))?;
+    let build = &published["server/bin/helper/macos-aarch64"];
+    let (Some(url), Some(sha)) = (build["url"].as_str(), build["sha256"].as_str()) else { bail!("Computer Use's helper isn't published") };
+    let folder = client::home()?.join("computer-use");
+    let within = folder.join(format!("helper-{sha}"));
+    if !within.exists() {
+        std::fs::create_dir_all(&folder)?;
+        let body = client::web()?.get(url).send().await?.error_for_status()?.bytes().await?;
+        let got: String = <sha2::Sha256 as sha2::Digest>::digest(&body).iter().map(|b| format!("{b:02x}")).collect();
+        if got != sha {
+            bail!("{url} isn't Computer Use's helper: its SHA-256 isn't {sha}");
+        }
+        let writing = within.with_extension("writing");
+        let _ = std::fs::remove_dir_all(&writing);
+        std::fs::create_dir_all(&writing)?;
+        std::fs::write(writing.join("helper.tar.gz"), &body)?;
+        let unpacked = Command::new("tar").arg("-xzf").arg("helper.tar.gz").current_dir(&writing).output().await?;
+        if !unpacked.status.success() {
+            bail!("couldn't unpack Computer Use's helper: {}", String::from_utf8_lossy(&unpacked.stderr).trim());
+        }
+        std::fs::remove_file(writing.join("helper.tar.gz"))?;
+        std::fs::rename(&writing, &within)?;
+    }
+    for other in std::fs::read_dir(&folder)?.flatten() {
+        if other.file_name().to_string_lossy().starts_with("helper-") && other.path() != within {
+            let _ = std::fs::remove_dir_all(other.path());
+        }
+    }
+    let mut command = Command::new(within.join("Computer Use for the One App.app/Contents/MacOS/helper"));
+    command.arg(program);
+    Ok(command)
+}
+
 /// Streams the screen as WebRTC video to the app whose SDP offer `request` has, with the ICE servers to use and
 /// WebRTC's sender for each kind of machine: this computer's, which answers it and carries on by itself until the app
 /// goes. Gives the SDP answer.
@@ -213,7 +255,7 @@ async fn stream(request: &Value) -> Result<String> {
     config["iceServers"] = request["iceServers"].clone();
     let file = folder.join(format!("stream-{}.json", std::process::id()));
     std::fs::write(&file, config.to_string())?;
-    let ran = tokio::time::timeout(Duration::from_secs(30), Command::new(&program).arg(&file).output()).await;
+    let ran = tokio::time::timeout(Duration::from_secs(30), started(&program).await?.arg(&file).output()).await;
     let _ = std::fs::remove_file(&file);
     let ran = ran.context("the sender didn't answer in 30 s")??;
     let answer = String::from_utf8_lossy(&ran.stdout).into_owned();

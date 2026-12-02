@@ -77,12 +77,13 @@ Only the computer's person may use it. A computer is a screen while the One App 
 background: the app runs Cua Driver (trycua/cua) in its person's session, on Linux their X11 or XWayland desktop. On
 Windows it runs as their limited user, so it can't use a window of a program run as administrator.
 
-On a Mac, macOS lets the One App see the screen only with Screen Recording and use the mouse and keyboard only with
-Accessibility, which only the Mac's person can allow. `screens` says in the Mac's description which is missing,
+On a Mac, Computer Use runs as an app of its own, Computer Use for the One App, which the One App starts, so a
+permission given to it isn't the One App's, or any other app's. macOS lets it see the screen only with Screen
+Recording and use the mouse and keyboard only with Accessibility, which only the Mac's person can allow. `screens` says in the Mac's description which is missing,
 asking macOS nothing. The first time an action needs one, System Settings opens on the Mac where it's turned on, and
 the action says what's missing, with the link that opens it there. They allow it in System Settings → Privacy &
-Security → Screen & System Audio Recording, and → Accessibility, by turning on The One App in each. macOS keeps that
-through the app's updates, and asks again now and then for Screen Recording, as it does of every app that records the
+Security → Screen & System Audio Recording, and → Accessibility, by turning on Computer Use for the One App in each. macOS
+keeps that through its updates, and asks again now and then for Screen Recording, as it does of every app that records the
 screen.
 
 ## A person's own phone

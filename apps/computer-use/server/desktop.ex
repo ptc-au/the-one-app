@@ -40,7 +40,7 @@ defmodule ComputerUse.Desktop do
         Map.merge(screen, %{
           "description" =>
             "#{name}'s own screen, as its person sees it" <>
-              if(status["missing"] == [], do: "", else: "; macOS doesn't allow #{Enum.join(status["missing"], " or ")} for the One App yet"),
+              if(status["missing"] == [], do: "", else: "; macOS doesn't allow #{Enum.join(status["missing"], " or ")} for Computer Use for the One App yet"),
           "width" => status["width"],
           "height" => status["height"]
         })
@@ -309,10 +309,10 @@ defmodule ComputerUse.Desktop do
 
         how =
           if match?({:ok, %{}}, opened) and not match?({:ok, %{"error" => _}}, opened),
-            do: "#{where} is open on the Mac: they turn on The One App there, then try again.",
-            else: "On the Mac, they open #{where} and turn on The One App, then try again."
+            do: "#{where} is open on the Mac: they turn on Computer Use for the One App there, then try again.",
+            else: "On the Mac, they open #{where} and turn on Computer Use for the One App, then try again."
 
-        raise OneCore.Call.Refused, "macOS doesn't let the One App #{@uses[permission]} yet, and only the Mac's person can allow it. " <> how
+        raise OneCore.Call.Refused, "macOS doesn't let Computer Use #{@uses[permission]} yet, and only the Mac's person can allow it. " <> how
 
       action == "type" and device.os == "macos" and Devices.ask!(call, device, "computer-use", "secure_input", %{}) == true ->
         raise OneCore.Call.Refused, "A password field has the focus on the Mac. Its person types passwords and codes themselves."
