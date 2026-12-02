@@ -240,7 +240,7 @@ defmodule SoftwareUpdate do
   # Your devices that run the One App, by name: apps, not the assistants and browsers signed in beside them, and not
   # a server's own, which `tooling/release` builds for whatever this says (`OneCore.Builds.say/1`).
   defp devices(call) do
-    servers = server_devices()
+    servers = server_devices(call)
 
     for(%{"kind" => "app"} = device <- Call.tool(call, "sign-in", "devices", %{})["devices"],
         device["id"] not in servers,
@@ -248,10 +248,11 @@ defmodule SoftwareUpdate do
     |> Enum.sort_by(&String.downcase(&1["name"]))
   end
 
-  # The devices the network's servers are on, each one's own `one` (`OneCore.Builds.say/1`), read as `one builds`
-  # reads them.
-  defp server_devices do
-    for {:ok, said, _tag} <- Bucket.read_all(for key <- Servers.all(), do: "servers/#{key}/build"),
+  # The devices the servers acting for the caller and the network are on, each one's own `one`
+  # (`OneCore.Builds.say/1`), read as `one builds` reads them. A machine that was a server once, as every Mac and PC
+  # was before 2 Dec, is a device like any other once it's off every list.
+  defp server_devices(call) do
+    for {:ok, said, _tag} <- Bucket.read_all(for key <- OneCore.Apps.covering(call.subject), do: "servers/#{key}/build"),
         device = JSON.decode!(said)["device"],
         is_binary(device),
         do: device
