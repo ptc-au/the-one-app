@@ -187,18 +187,28 @@ defmodule OneCore.Servers do
   """
   def behind? do
     mine = Builds.count(Builds.build())
+    others = listed(@network) -- [Server.key()]
+    # Each server's build is a read of the bucket, all asked at once, beside who's ready, which the edge says of them
+    # all in one request: a request each waited its turn at the edge, behind this server's own report as it starts, and
+    # the builds read after them, so they held up a start's first look (`OneCore.Servers.Aside`) by 0.4 to 2 s (2 Dec).
+    asking = Task.async(fn -> ready(others) end)
+    reading = for key <- others, do: Task.async(fn -> {key, build(key)} end)
+    [ready | builds] = Task.await_many([asking | reading], :infinity)
+    Enum.any?(builds, fn {key, build} -> ready[key] == true and Builds.count(build) > mine end)
+  end
 
-    # Each server's presence and build is a round trip, every one asked at once: one after the other, they held up
-    # a start's first look (`OneCore.Servers.Aside`) by 490 ms on One's workspace server (2 Dec).
-    (listed(@network) -- [Server.key()])
-    |> Task.async_stream(
-      fn key ->
-        build = Task.async(fn -> build(key) end)
-        ready?(key) == true and Builds.count(Task.await(build, :infinity)) > mine
-      end,
-      timeout: :infinity
-    )
-    |> Enum.any?(&(&1 == {:ok, true}))
+  # Whether each of `keys` is ready, as `ready?/1` says, asked of the edge in one request, as it is now.
+  defp ready([]), do: %{}
+
+  defp ready(keys) do
+    if at = Application.get_env(:one_core, :address) do
+      path = "/presence"
+      response = Edge.send!(method: :get, url: at <> path, params: [keys: Enum.join(keys, ",")], headers: Edge.signed(path, ""))
+      presence = if response.status == 200, do: response.body["presence"] || %{}, else: %{}
+      Map.new(keys, &{&1, presence[&1]["server_ready"]})
+    else
+      %{}
+    end
   end
 
   @doc """
