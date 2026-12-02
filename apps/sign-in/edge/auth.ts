@@ -644,6 +644,8 @@ const devices = () => ({
       return { response: Response.json(refused, { status: 401 }) };
     }
     if (url.pathname !== TOKEN) return;
+    // Which device is waiting, so one that asks too often is known by its span.
+    console.log(JSON.stringify({ telemetry: { attributes: { "one.device": key } } }));
     // A device is no OAuth client, so it's answered as Better Auth answers a device of its own, which takes JSON.
     return { request: new Request(new URL(DEVICE_TOKEN, url.origin), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(form) }) };
   },
