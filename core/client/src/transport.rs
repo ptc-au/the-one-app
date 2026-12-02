@@ -29,10 +29,7 @@ pub const LIMIT: usize = 64 << 20;
 /// packet that's lost to be sent again.
 pub const CONNECT: Duration = Duration::from_secs(3);
 
-/// How long a server that's there takes, at most, to say so. Nothing is sent over a connection that's asked nothing,
-/// so a server that has gone is found out by asking it, and this soon. A server taken for gone that wasn't is only
-/// asked again over a new connection, or has its lease taken by a standby, and neither loses anything. A server
-/// running what it was asked says so this often too, as MCP's progress notifications, on the request's stream.
+/// How often a server running what it was asked says so, as MCP's progress notifications, on the request's stream.
 pub const THERE: Duration = Duration::from_secs(1);
 
 /// What a server ends a stream with when it doesn't answer what was asked on it: `REFUSED` where it took nothing of
@@ -46,25 +43,8 @@ pub const STOPPED: VarInt = VarInt::from_u32(2);
 /// answer, and what's asked next goes over one that does; a new one starts on the paths iroh remembers for that server
 /// (`Reached::connect`), which it forgets only a minute after the last connection to it closed, and one of those may
 /// have stopped answering one way since. So a connection lasts that long too, and a server asked something at least
-/// once a minute is always asked over one that knows. Keeping it open has something said over it every `THERE`,
-/// through the relay too where that's one of its paths.
+/// once a minute is always asked over one that knows.
 const IDLE: Duration = Duration::from_secs(60);
-
-/// How long one path of a connection lasts once nothing arrives over it, a direct one that stopped answering, as when
-/// a laptop changes networks or wakes: iroh abandons it, and the connection goes on over another, the relay if
-/// that's all there is, with what was sent over that path sent again there. Each path is said something every
-/// `THERE` (iroh's default is 15 s, and 5 s between).
-const MOVES: Duration = Duration::from_secs(2);
-
-/// How long a connection lasts once nothing arrives over it, which is how a server that went away while it ran a
-/// call, or before it answered one just sent, is found out: both ends send a QUIC keep-alive every `THERE`, which
-/// the other's QUIC acknowledges at once, and one that's running a call says so every `THERE` too. So a few of
-/// those missed in a row is a machine that's gone, and whatever was asked of it is asked elsewhere this soon after
-/// it went. QUIC takes the shorter of the two sides' `SILENT`. Whoever opens a connection closes it once it's
-/// `IDLE`, and one opened by a server that stopped lasts this long on the other side. Meanwhile iroh sends what it
-/// has for that server only where that connection was, so a server that starts again listens on the port it did
-/// (`one_core_iroh`'s `start`).
-const SILENT: Duration = Duration::from_secs(4);
 
 /// An endpoint holding `key`. It reaches others, and is reached, by key: straight to the addresses it's told and the
 /// ones it finds, and otherwise through the relay at its network's address, which is also the only thing it times.
@@ -85,12 +65,13 @@ pub async fn endpoint(key: SecretKey, network: Option<&Network>, port: u16) -> R
     Endpoint::builder(presets::Minimal)
         .secret_key(key)
         .alpns(vec![ALPN.to_vec()])
+        // How soon a server that went away is found out is iroh's: a QUIC keep-alive every 5 s on the connection and
+        // each of its paths, a path given up for another (the relay, where that's all there is) once nothing arrived
+        // over it for 15 s, and the connection once nothing did for 30 s, QUIC's usual idle timeout. Ours were 1 s,
+        // 2 s and 4 s, and a Mac too busy to read its sockets that often (2 Dec, load 27) dropped a server that
+        // answered in 227 ms. A call whose server stopped answering is asked of another meanwhile (`rpc::HEDGE`).
         .transport_config(
             QuicTransportConfig::builder()
-                .max_idle_timeout(Some(SILENT.try_into()?))
-                .keep_alive_interval(THERE)
-                .default_path_keep_alive_interval(THERE)
-                .default_path_max_idle_timeout(MOVES)
                 // The Android emulator's network drops a batch of UDP datagrams sent as one (GSO) without an error, so
                 // a direct path there passes its handshake and pings but no answer of any size: a phone's datagrams
                 // go one at a time, which its radio's speed doesn't notice.
@@ -274,14 +255,13 @@ impl Reached {
     }
 
     /// Asks the server one message, and gives its answer, handing `notified` each notification the server sends
-    /// about it first, as MCP has a server send them before its response: one a line, with the response last. A
-    /// server that hasn't answered anything lately is first asked whether it's there. One running a request that
-    /// carries a `progressToken` sends a progress notification every `THERE` while it runs, which keeps the
-    /// connection from being `IDLE` or `SILENT` however long it takes. One that goes silent, or ends the stream
-    /// without an answer, is gone: what's asked over this connection from now on is asked elsewhere, while what was
-    /// asked already is still answered.
+    /// about it first, as MCP has a server send them before its response: one a line, with the response last. One
+    /// running a request that carries a `progressToken` sends a progress notification every `THERE` while it runs,
+    /// which keeps the connection from being `IDLE` however long it takes. One whose connection closes, as QUIC's
+    /// idle timeout closes it once the server goes silent, or that ends the stream without an answer, is gone: what's
+    /// asked over this connection from now on is asked elsewhere, while what was asked already is still answered.
     pub async fn ask(&self, message: &[u8], mut notified: impl FnMut(&[u8])) -> Result<Vec<u8>, RequestError> {
-        if !self.open() || (self.received.lock().expect("no ask panics").elapsed() > THERE && !self.there().await) {
+        if !self.open() {
             return Err(RequestError::Unreachable);
         }
         let _asking = Asking::new(&self.asking);
@@ -310,21 +290,6 @@ impl Reached {
             }
             scanned = read.len();
         }
-    }
-
-    /// Whether the server is there: an empty message, which a server answers at once with nothing. One that doesn't
-    /// in time is gone, and so is this connection to it. It has as long as a path that stopped answering takes to
-    /// be given up for another (`MOVES`), and then to answer: a connection whose direct path broke is still there.
-    async fn there(&self) -> bool {
-        let probe = async { self.send(b"").await?.read_to_end(LIMIT).await.ok() };
-        let there = timeout(MOVES + THERE, probe).await.is_ok_and(|response| response.is_some());
-        if there {
-            *self.received.lock().expect("no ask panics") = Instant::now();
-        } else {
-            self.gone.store(true, Ordering::Relaxed);
-            self.connection.close(0u32.into(), b"gone");
-        }
-        there
     }
 
     async fn send(&self, message: &[u8]) -> Option<RecvStream> {

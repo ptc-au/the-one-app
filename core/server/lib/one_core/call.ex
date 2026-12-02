@@ -619,7 +619,8 @@ defmodule OneCore.Call do
 
   # The deadline of a call passed to `server` (`OneCore.Call.Deadline`), `again` whether it's safe to ask again, of
   # its caller's `within`. A task is waited for however long it takes: nobody waits on it, so a server that's slow to
-  # finish isn't one that's stuck, which a connection that goes silent says (`SILENT`, `core/client/src/transport.rs`).
+  # finish isn't one that's stuck, which a connection that goes silent says (QUIC's idle timeout, `endpoint` in
+  # `core/client/src/transport.rs`).
   # Anything else has as long as a write asked again waits for the server running it (`OneCore.Writes`), well within
   # what an MCP client waits. With `breaker: false` in `opts`, the breaker's left out (`ask_each/5`).
   defp deadline(server, again, within, opts) do

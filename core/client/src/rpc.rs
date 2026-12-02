@@ -148,6 +148,11 @@ pub(crate) fn unanswered() -> Status {
     Status::new(code::UNAVAILABLE, "NETWORK_UNREACHABLE", UNANSWERED)
 }
 
+/// Whether `why` is that no server could be reached (`unanswered`).
+fn unreached(why: &anyhow::Error) -> bool {
+    why.downcast_ref::<Status>().is_some_and(|status| status.details.iter().any(|detail| detail["reason"] == "NETWORK_UNREACHABLE"))
+}
+
 /// How long a request waits for its server's answer before it's asked of another server too, the first answer of the
 /// two being its answer, as gRPC's hedging policy and "The Tail at Scale" hedge what's safe to ask twice: a read, and
 /// a write by its idempotency key (`idempotent`). Most are answered within a second, and a server that's connected but
@@ -321,16 +326,17 @@ impl Client {
             (Ok(response), None) => Ok(self.task_opened(said.as_ref(), response)),
             (response, _) => response,
         };
-        // Refused for being behind, it's behind; answered what only a server it talks with answers, it isn't.
-        self.moved(|now| {
-            now.with(match &response {
-                Err(_) => Connection::Offline,
-                Ok(response) if !updates(&message) => left_behind(response).map_or(Connection::Online, Connection::Behind),
-                Ok(_) => match now.connection() {
-                    Connection::Behind(why) => Connection::Behind(why),
-                    _ => Connection::Online,
-                },
-            })
+        // Refused for being behind, it's behind; answered what only a server it talks with answers, it isn't. It's
+        // offline when no server could be reached, not when one call wasn't answered: a server that went away while it
+        // ran one (`SERVER_STOPPED`) leaves a client that was online so, as the next call reaches another.
+        self.moved(|now| match &response {
+            Err(why) if !unreached(why) && now.connection().answers() => None,
+            Err(_) => now.with(Connection::Offline),
+            Ok(response) if !updates(&message) => now.with(left_behind(response).map_or(Connection::Online, Connection::Behind)),
+            Ok(_) => now.with(match now.connection() {
+                Connection::Behind(why) => Connection::Behind(why),
+                _ => Connection::Online,
+            }),
         });
         if let Some(mut span) = span {
             use opentelemetry::trace::{Span, Status};
