@@ -87,9 +87,11 @@ defmodule OneCore.Release do
 
         read()
 
+      # Once the server has stopped, the runtime ends at once: the applications it started with took 3.6 s more to
+      # stop (2 Dec, a release's take-over waiting on them), and what they'd still send of its telemetry didn't arrive.
       _closed ->
-        System.stop()
-        Process.sleep(:infinity)
+        Application.stop(:one_core)
+        System.halt(0)
     end
   end
 
