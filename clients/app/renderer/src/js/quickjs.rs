@@ -238,14 +238,14 @@ impl Sandbox {
         self.settle();
     }
 
-    /// When its next timer is due, in ms from now on its clock, if it has one.
+    /// When its next timer is due, on its clock, if it has one.
     fn due(&self) -> Option<f64> {
         let due: f64 = block_on(self.context.with(|ctx| -> rquickjs::Result<f64> {
             let host = self.host.clone().restore(&ctx)?;
             host.get::<_, Function>("due")?.call(())
         }))
         .ok()?;
-        due.is_finite().then_some(due - self.clock.now())
+        due.is_finite().then_some(due)
     }
 
     /// Each of its timers: when it's due, in ms from now (`in`), and how often an interval runs (`every`).
@@ -513,10 +513,16 @@ impl Thread {
             // How many turns in a row have thrown, and whether this one ran anything: one that only collected says nothing.
             let (mut failing, mut worked) = (0, false);
             loop {
-                // A timer due now runs now, its clock paused or not.
+                // A timer due as the turn starts runs now, its clock paused or not, and those it sets that are due by
+                // then too (a paused clock's `setTimeout(0)`). One that comes due as they run waits for the next turn,
+                // after what it's posted and the calls that came meanwhile, as a browser's next task does: on a busy
+                // machine, a timer that takes longer than its delay was always due again, so the turn never ended,
+                // nothing it changed reached its window, which waited for it, and what it made piled up (2 Dec, the
+                // launcher at 3.7 GB on a loaded Surface, its window frozen).
                 let firing = crate::platform::on_cpu();
+                let turn = time.now();
                 // One that throws runs again next turn, never in a loop here: one that can't clear itself spins nothing.
-                while sandbox.due().is_some_and(|due| due <= 0.0) {
+                while sandbox.due().is_some_and(|due| due <= turn) {
                     (collect, worked) = (true, true);
                     sandbox.fire();
                     threw.extend(sandbox.threw());
@@ -547,13 +553,13 @@ impl Thread {
                     posts.posted.extend(threw.drain(..).map(|error: anyhow::Error| Posted::Threw(format!("{error:#}"))));
                     posts.ran += std::mem::take(&mut ran);
                     posts.script += std::mem::take(&mut spent);
-                    posts.due = due.map(|due| now + due);
+                    posts.due = due;
                     (posts.timers, posts.turned, posts.framing) = (timers, now, framing);
                 });
                 // Its next timer, by the real time, unless its clock is paused, or what it dropped collected once it's
                 // been still a while: not while its clock is paused, when no time passes for it however long it waits
                 // on a busy machine, so what a frame's JS costs doesn't depend on how loaded that is.
-                let timer = due.filter(|_| !time.paused()).map(|due| Duration::from_secs_f64(due.max(0.0) / 1000.0));
+                let timer = due.filter(|_| !time.paused()).map(|due| Duration::from_secs_f64((due - now).max(0.0) / 1000.0));
                 let still = collect.then_some(IDLE).filter(|_| !time.paused());
                 let first = match timer.into_iter().chain(still).min() {
                     Some(wait) => match queue.recv_timeout(wait) {
