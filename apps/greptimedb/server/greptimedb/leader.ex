@@ -15,9 +15,16 @@ defmodule GreptimeDB.Leader do
 
   @doc """
   The server `me` elected, for `OneCore.Artifact.get_and_update/3`: what was there (`was`, nil for nothing), and the
-  blob naming `me` the leader, with the snapshot that was there.
+  blob naming `me` the leader, with the snapshot that was there. Not over another leader that hasn't saved a snapshot
+  yet, as one that has just taken up GreptimeDB from its own disk (`resume/2`): a server elected then would start with
+  none, and the tables it made would take the bucket's data of theirs for their own, by the same numbers. That one
+  saves within a minute, and this is asked again in one.
   """
+  def elect(%{"leader" => leader, "snapshot" => nil} = was, me) when leader != me, do: {was, was}
   def elect(was, me), do: {was, %{"leader" => me, "snapshot" => was && was["snapshot"]}}
+
+  @doc "Whether `me` was elected over `was` (`elect/2`)."
+  def elected?(was, me), do: not match?(%{"leader" => leader, "snapshot" => nil} when leader != me, was)
 
   @doc """
   `snapshot` saved by `me`, for `OneCore.Artifact.get_and_update/3`: `"kept"` with the blob naming `me` and that

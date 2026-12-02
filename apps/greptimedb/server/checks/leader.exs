@@ -18,10 +18,10 @@ alias GreptimeDB.Leader
 
 defmodule Blob do
   # The blob, and every write that landed, in order, in a table each run makes afresh.
-  def start do
+  def start(blob) do
     if :ets.whereis(:blob) != :undefined, do: :ets.delete(:blob)
     :ets.new(:blob, [:named_table, :public])
-    :ets.insert(:blob, {:blob, %{"leader" => "a", "snapshot" => "s0"}, 0})
+    :ets.insert(:blob, [{:blob, blob, 0}, {:first, blob}])
     :ets.insert(:blob, {:writes, []})
   end
 
@@ -56,6 +56,7 @@ defmodule Blob do
   end
 
   def writes, do: :ets.lookup_element(:blob, :writes, 2)
+  def first, do: :ets.lookup_element(:blob, :first, 2)
 end
 
 # a's minute, twice: still the leader? Then a flush, and its snapshot saved.
@@ -72,7 +73,24 @@ end
 elected = fn _world ->
   was = Blob.get_and_update(&Leader.elect(&1, "b"))
   snapshot = if Leader.restore?(was, "b", false), do: was["snapshot"]
-  if Blob.get_and_update(&Leader.resume(&1, "b")), do: {:started, snapshot}
+  if Leader.elected?(was, "b") and Blob.get_and_update(&Leader.resume(&1, "b")), do: {:started, snapshot}
+end
+
+# a, the one server that ran GreptimeDB before there was a blob, takes it up from its disk, and saves as it's ready.
+resumed = fn _world ->
+  if Blob.get_and_update(&Leader.resume(&1, "a")) do
+    Explore.step("flush")
+    Blob.get_and_update(&Leader.save(&1, "a", "s1"))
+  end
+end
+
+# b never starts with no snapshot once a took GreptimeDB up from its disk, which has the only metadata there is.
+from_nothing = fn run ->
+  resumed = Enum.any?(Blob.writes(), &(&1["leader"] == "a"))
+  started_first = match?([%{"leader" => "b"} | _], Blob.writes())
+
+  if resumed and not started_first and run.results[:b] == {:ok, {:started, nil}},
+    do: "b started with no snapshot after a took it up from its disk: #{inspect(Blob.writes())}"
 end
 
 always = fn run ->
@@ -84,7 +102,7 @@ always = fn run ->
       "a's write landed after b was elected: #{inspect(writes)}"
 
     match?({:ok, {:started, _}}, run.results[:b]) and
-        elem(run.results[:b], 1) != {:started, List.last([%{"snapshot" => "s0"} | before])["snapshot"]} ->
+        elem(run.results[:b], 1) != {:started, (List.last([Blob.first() | before]) || %{})["snapshot"]} ->
       "b started from #{inspect(elem(run.results[:b], 1))}, not what a last saved: #{inspect(writes)}"
 
     true ->
@@ -95,9 +113,16 @@ end
 Explore.main([
   %{
     name: "a leader saving each minute as another is elected",
-    world: fn -> Blob.start() end,
+    world: fn -> Blob.start(%{"leader" => "a", "snapshot" => "s0"}) end,
     requests: %{a: leader, b: elected},
     crashes: 1,
     always: always
+  },
+  %{
+    name: "the server that ran it before leaders were elected takes it up as another is elected",
+    world: fn -> Blob.start(nil) end,
+    requests: %{a: resumed, b: elected},
+    crashes: 1,
+    always: fn run -> always.(run) || from_nothing.(run) end
   }
 ])
