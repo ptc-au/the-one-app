@@ -7,6 +7,8 @@ members = ["core/client", "core/server/nif/*", "clients/cli", "clients/cli/check
 # `cdylib` too) as a phone's system takes them (`cargo tauri`), which writes 650 MB. `one`, which a computer runs, builds
 # the app as an `rlib`.
 default-members = ["core/client", "core/server/nif/*", "clients/cli", "clients/cli/checks/record-wasm", "clients/one", "clients/app/renderer", "clients/app/renderer/icu4x/crates/*", "clients/web/renderer", "apps/*/server/nif/*", "apps/*/server/bin/*", "apps/*/client/native"]
+# Programs of apps' that aren't Rust: Computer Use's helper app for a Mac is Swift (`tooling/mac-helper`).
+exclude = ["apps/computer-use/server/bin/helper"]
 
 [workspace.package]
 version = "0.1.0"
