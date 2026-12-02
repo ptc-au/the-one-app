@@ -18,8 +18,14 @@ pub enum Heard {
     Answered(Result<(), NotApproved>),
 }
 
+/// The longest a device waits between asks while its code is still pending: RFC 8628 §3.5 has a device wait at least the
+/// `interval` the edge gave and lets it wait longer, as a code left for hours is asked about 120 times an hour, not 720.
+const PENDING_AT_MOST: Duration = Duration::from_secs(30);
+
 /// What a device that waits `interval` between asks does with an answer: whether the edge agreed and what it said, or
-/// none, as where a phone was offline for a moment, which it asks again.
+/// none, as where a phone was offline for a moment, which it asks again. A code still pending is asked about half again
+/// as late each time, up to `PENDING_AT_MOST`, so a person who approves within a minute is let in within seconds and
+/// one who leaves it waiting costs the edge little.
 pub fn heard(interval: Duration, answer: Option<(bool, &Value)>) -> Heard {
     let Some((given, response)) = answer else { return Heard::Again(interval) };
     match response["error"].as_str() {
@@ -30,7 +36,8 @@ pub fn heard(interval: Duration, answer: Option<(bool, &Value)>) -> Heard {
         // an ask is answered with how it ended, so asking again, as after an answer that was lost, finds none. A device
         // that is told so asks whether it's in (`admit`), which says if it was approved, as it does for any end.
         Some("expired_token" | "invalid_grant") => Heard::Answered(Err(NotApproved::Expired)),
-        // Still waiting, or an answer that isn't one, which is asked again.
+        Some("authorization_pending") => Heard::Again((interval + interval / 2).clamp(interval, PENDING_AT_MOST.max(interval))),
+        // An answer that isn't one, which is asked again.
         _ => Heard::Again(interval),
     }
 }
