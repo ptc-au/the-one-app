@@ -90,8 +90,8 @@ export interface Look {
   borderBottomEndRadius: Radius
   /** A shadow token, or CSS's own as data has it, in a dynamic style: `0 10px 30px #00000024`. */
   boxShadow: Of<"shadow"> | "none" | string
-  /** A gradient, as CSS's `background-image`: `linear-gradient(…)` or `radial-gradient(…)`, its colours hex,
-   * `rgba()` or `transparent`. */
+  /** A gradient, as CSS's `background-image`: `linear-gradient(…)`, `radial-gradient(…)` or `conic-gradient(…)`, its
+   * colours hex, `rgba()` or `transparent`. */
   backgroundImage: string
   backdropFilter: Of<"material"> | "none"
   /** A type style: size, line height, weight, tracking and figures together. */

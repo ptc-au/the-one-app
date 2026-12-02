@@ -279,6 +279,14 @@ export default {
       <View style={look.layered("radial-gradient(80% 80% at 80% 100%, #f08a5d, #f08a5d00 60%), linear-gradient(160deg, #4b1d63, #9b3c74 60%, #e2754f)")} />
     </View>
   ),
+  // A turn round its middle, as CSS's `conic-gradient()`: from an angle, at a place, its stops angles or parts of the
+  // turn; a foil's, and a repeat of one colour.
+  "Styling/Gradients conic": () => (
+    <View style={look.cases}>
+      <View style={look.layered("conic-gradient(#ff6a2b, #f2384b, #6d7cf2, #3ac7a5, #ff6a2b)")} />
+      <View style={look.layered("conic-gradient(from 90deg at 25% 75%, #1c1c1e 0deg, #1c1c1e 90deg, #f6c9a8 90deg 180deg, #1c1c1e 180deg)")} />
+    </View>
+  ),
   "Styling/Faded as one": {
     render: () => <Faded />,
     checks: { "What's over another in a faded group hides it": [{ expect: { contrast: { of: { role: "img", name: "Over" }, least: 3, most: 6 } } }] },

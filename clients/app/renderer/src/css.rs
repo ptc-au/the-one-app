@@ -1,8 +1,8 @@
 //! CSS's own values, as a style gives them as text, the way React Native takes them: a colour (`#f80`, `rgba(0,0,0,.2)`,
 //! `transparent`), a `boxShadow` (`0 10px 30px rgba(0,0,0,.14), inset 0 0 0 1px #3a3a3c`) and a
 //! `backgroundImage` (`linear-gradient(145deg, #ffb340, #ff6a2b 55%, #f2384b)`, `radial-gradient(120% 90% at 50% 100%,
-//! …)`, `radial-gradient(closest-side, …)`, or several of them, the first on top), with gradients drawn here, the same
-//! on every host.
+//! …)`, `radial-gradient(closest-side, …)`, `conic-gradient(from 90deg at 50% 50%, …)`, or several of them, the first
+//! on top), with gradients drawn here, the same on every host.
 
 use crate::geometry::Rgba;
 use crate::tokens::Shadow;
@@ -98,8 +98,8 @@ pub fn shadows(text: &str) -> Vec<Shadow> {
         .collect()
 }
 
-/// A gradient, as CSS's `linear-gradient()` and `radial-gradient()` draw one: its colours along it, each at where it
-/// is (0 to 1, where CSS's say), the rest spread between, as CSS spreads them.
+/// A gradient, as CSS's `linear-gradient()`, `radial-gradient()` and `conic-gradient()` draw one: its colours along it,
+/// each at where it is (0 to 1, where CSS's say), the rest spread between, as CSS spreads them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gradient {
     pub shape: Shape,
@@ -142,12 +142,14 @@ impl Tint {
     }
 }
 
-/// Which way it goes: a line at an angle (degrees, `0deg` up, as CSS's), or an ellipse, its radii a part of the box's
-/// width and height and its middle where it is in it, or reaching its nearest sides (`closest-side`).
+/// Which way it goes: a line at an angle (degrees, `0deg` up, as CSS's), an ellipse, its radii a part of the box's
+/// width and height and its middle where it is in it, or reaching its nearest sides (`closest-side`), or a turn round
+/// its middle (`conic-gradient`), clockwise from `from` degrees, its stops at a part of the turn.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shape {
     Linear { angle: f32 },
     Radial { radii: Option<(f32, f32)>, middle: (f32, f32) },
+    Conic { from: f32, middle: (f32, f32) },
 }
 
 /// A part of the box: `50%`, or a keyword (`left`, `center`, `bottom`).
@@ -160,9 +162,9 @@ fn part(word: &str) -> Option<f32> {
     }
 }
 
-/// A `backgroundImage`'s gradients, the first drawn on top, as CSS layers them: each `linear-gradient(…)` or
-/// `radial-gradient(…)` of its list. Read as one, three of them were a radial gradient with all their stops, which drew
-/// rings across a desktop's picture and a dark corner (Andre's Mac, 23 Nov).
+/// A `backgroundImage`'s gradients, the first drawn on top, as CSS layers them: each `linear-gradient(…)`,
+/// `radial-gradient(…)` or `conic-gradient(…)` of its list. Read as one, three of them were a radial gradient with all
+/// their stops, which drew rings across a desktop's picture and a dark corner (Andre's Mac, 23 Nov).
 pub fn gradients(text: &str) -> Vec<Gradient> {
     split(text).into_iter().filter_map(Gradient::of).collect()
 }
@@ -188,18 +190,35 @@ pub fn draw(layers: &[Gradient], width: f32, height: f32, width_px: u32, height_
 }
 
 impl Gradient {
-    /// One `linear-gradient(…)` or `radial-gradient(…)`.
+    /// One `linear-gradient(…)`, `radial-gradient(…)` or `conic-gradient(…)`.
     fn of(text: &str) -> Option<Gradient> {
         let text = text.trim();
-        let (radial, inner) = match text.strip_prefix("linear-gradient(") {
-            Some(inner) => (false, inner),
-            None => (true, text.strip_prefix("radial-gradient(")?),
+        let (kind, inner) = if let Some(inner) = text.strip_prefix("linear-gradient(") {
+            ('l', inner)
+        } else if let Some(inner) = text.strip_prefix("radial-gradient(") {
+            ('r', inner)
+        } else {
+            ('c', text.strip_prefix("conic-gradient(")?)
         };
         let parts = split(inner.strip_suffix(')')?);
         let first = words(parts.first()?);
         // Its shape first, where it's said: what isn't a colour.
         let said = Tint::of(parts.first()?).is_none() && Tint::of(first.first()?).is_none();
-        let shape = if radial {
+        let shape = if kind == 'c' {
+            // `from 90deg at 25% 75%`: where it starts, and its middle.
+            let (mut from, mut middle) = (0.0, (0.5, 0.5));
+            if said {
+                let at = first.iter().position(|word| *word == "at");
+                if let ["from", angle] = first[..at.unwrap_or(first.len())] {
+                    from = angle.strip_suffix("deg")?.parse().ok()?;
+                }
+                if let Some(at) = at {
+                    let place = &first[at + 1..];
+                    middle = (part(place.first()?)?, place.get(1).and_then(|y| part(y)).unwrap_or(0.5));
+                }
+            }
+            Shape::Conic { from, middle }
+        } else if kind == 'r' {
             let (mut radii, mut middle) = (None, (0.5, 0.5));
             if said {
                 let at = first.iter().position(|word| *word == "at");
@@ -229,11 +248,15 @@ impl Gradient {
         };
         let stops = parts[usize::from(said)..]
             .iter()
-            .filter_map(|stop| {
+            .flat_map(|stop| {
                 let stop = words(stop);
-                let tint = Tint::of(stop.first()?).or_else(|| Tint::of(&stop.join(" ")))?;
-                let at = if stop.first().is_some_and(|first| first.starts_with("color-mix(")) || stop.len() < 2 { None } else { stop.last().and_then(|at| part(at)) };
-                Some((tint, at))
+                let Some(tint) = stop.first().and_then(|first| Tint::of(first)).or_else(|| Tint::of(&stop.join(" "))) else { return Vec::new() };
+                // A turn's stops are angles (`90deg`) or a part of it, as CSS's.
+                let place = |at: &str| if kind == 'c' { at.strip_suffix("deg").and_then(|angle| angle.parse::<f32>().ok()).map(|angle| angle / 360.0).or_else(|| part(at)) } else { part(at) };
+                // A colour says where it starts and, as CSS has it, where it ends: `#f6c9a8 90deg 180deg` is two stops.
+                let mut at: Vec<f32> = if stop.first().is_some_and(|first| first.starts_with("color-mix(")) { Vec::new() } else { stop.iter().skip(1).rev().map_while(|at| place(at)).take(2).collect() };
+                at.reverse();
+                if at.is_empty() { vec![(tint, None)] } else { at.into_iter().map(|at| (tint, Some(at))).collect() }
             })
             .collect::<Vec<_>>();
         (stops.len() >= 2).then_some(Gradient { shape, stops })
@@ -295,6 +318,11 @@ impl Gradient {
                 let (cx, cy) = (middle.0 * width, middle.1 * height);
                 let (rx, ry) = radii.map_or((cx.min(width - cx), cy.min(height - cy)), |(x, y)| (x * width, y * height));
                 (((x - cx) / rx.max(f32::EPSILON)).powi(2) + ((y - cy) / ry.max(f32::EPSILON)).powi(2)).sqrt()
+            }
+            // Clockwise from `from`, `0deg` up, a whole turn 0 to 1.
+            Shape::Conic { from, middle } => {
+                let angle = (x - middle.0 * width).atan2(-(y - middle.1 * height)).to_degrees();
+                (angle - from).rem_euclid(360.0) / 360.0
             }
         }
     }

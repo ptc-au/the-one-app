@@ -29,8 +29,8 @@ use crate::tree::Node;
 #[derive(Clone, Debug)]
 pub struct Look {
     pub background: Option<Hsla>,
-    /// The gradients over its background, the first on top (`backgroundImage`, CSS's `linear-gradient()` and
-    /// `radial-gradient()`).
+    /// The gradients over its background, the first on top (`backgroundImage`, CSS's `linear-gradient()`,
+    /// `radial-gradient()` and `conic-gradient()`).
     pub background_image: Vec<crate::css::Gradient>,
     pub border_color: Hsla,
     pub borders: Edges<f32>,

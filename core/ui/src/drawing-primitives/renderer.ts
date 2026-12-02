@@ -595,7 +595,8 @@ export interface Properties {
   boxShadow: Ref | "none" | string
   /** A gradient over its background, as CSS's `background-image` and React Native's `experimental_backgroundImage`:
    * `linear-gradient(145deg, #ffb340, #ff6a2b 55%, #f2384b)`, `radial-gradient(120% 90% at 50% 100%, …)` or
-   * `radial-gradient(closest-side, …)`, each colour hex, `rgba()` or `transparent`. */
+   * `radial-gradient(closest-side, …)` or `conic-gradient(from 90deg at 50% 50%, …)`, each colour hex, `rgba()` or
+   * `transparent`. */
   backgroundImage: string
   /** A material token: what's behind it shows through, blurred, under its background. */
   backdropFilter: Ref | "none"
