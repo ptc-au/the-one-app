@@ -127,10 +127,15 @@ export class Presence extends DurableObject<Env> {
   /**
    * Tells the network's updater `input`, with every server's presence and build, tells every server what it answers
    * they're to do, and gives its status. The relay goes on where the updater can't be reached, as one not deployed yet,
-   * and says so: what the updater missed it's told again as each server next says what it is.
+   * and says so: what the updater missed it's told again as each server next says what it is. Only the network's own
+   * servers take its update: another, as a person's own server from before servers ran only on the network's Linux
+   * machines, is on a machine no newer build runs on (PTC, 2 Dec: James-X16, on Windows, was told to take each build
+   * and went back every 15 min).
    */
   async updated(input: Input): Promise<object | null> {
-    const keys = await this.reap([...(await this.ctx.storage.list({ prefix: "version " })).keys()].map((at) => at.slice("version ".length)));
+    const own = await listed(reader(this.env), NETWORK);
+    if ("reported" in input && !own.includes(input.reported.key)) input = { status: true };
+    const keys = (await this.reap([...(await this.ctx.storage.list({ prefix: "version " })).keys()].map((at) => at.slice("version ".length)))).filter((key) => own.includes(key));
     const [presence, versions, said] = await Promise.all([
       this.presence(keys),
       this.versions(keys),
