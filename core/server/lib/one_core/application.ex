@@ -171,18 +171,19 @@ defmodule OneCore.Application do
   def prep_stop(state) do
     told = :timer.tc(fn -> Release.told(%{"server_daemon_status" => "stopping"}) end, :millisecond) |> elem(0)
     left = :timer.tc(&OneCore.Tunnel.leave/0, :millisecond) |> elem(0)
-    drained = :timer.tc(fn -> Server.close(:timer.seconds(15)) end, :millisecond) |> elem(0)
-    :persistent_term.put({__MODULE__, :stopping}, {System.monotonic_time(:millisecond), told, left, drained})
+    {answered, closed} = Server.close(:timer.seconds(15))
+    :persistent_term.put({__MODULE__, :stopping}, {System.monotonic_time(:millisecond), told, left, answered, closed})
     state
   end
 
   # How long it took to stop, step by step, in its log: whoever ends up waiting on it is the next build taking over.
   @impl true
   def stop(_state) do
-    with {at, told, left, drained} <- :persistent_term.get({__MODULE__, :stopping}, nil) do
+    with {at, told, left, answered, closed} <- :persistent_term.get({__MODULE__, :stopping}, nil) do
       Logger.info(
         "This server stopped: said it's stopping in #{told} ms, left the tunnel in #{left} ms, answered what it took in " <>
-          "#{drained} ms, and its processes stopped in #{System.monotonic_time(:millisecond) - at} ms"
+          "#{answered} ms, closed its endpoint in #{closed} ms, and its processes stopped in " <>
+          "#{System.monotonic_time(:millisecond) - at} ms"
       )
     end
   end

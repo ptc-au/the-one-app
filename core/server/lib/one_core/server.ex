@@ -255,12 +255,13 @@ defmodule OneCore.Server do
 
   @doc """
   Stops taking what's asked, as a server does while it stops: whoever asks it or connects to it is refused, so they
-  ask another, and what it took already is answered, for up to `within` milliseconds. Then its endpoint closes.
+  ask another, and what it took already is answered, for up to `within` milliseconds. Then its endpoint closes. Gives
+  how long each took, in milliseconds.
   """
   def close(within) do
     case endpoint() do
       {nif, endpoint} -> nif.close(endpoint, within)
-      nil -> :ok
+      nil -> {0, 0}
     end
   end
 

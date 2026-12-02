@@ -470,14 +470,16 @@ fn ask_client(reached: ResourceArc<Reached>, device: String, message: Binary, to
 
 /// Stops taking what's asked: whoever asks or connects from now on is refused, so they ask another server. Once
 /// every message taken is answered, or `within` milliseconds have passed, the endpoint closes, which whoever is
-/// connected hears at once.
+/// connected hears at once. Gives how long each took, in milliseconds: answering what was taken, and closing.
 #[rustler::nif(schedule = "DirtyIo")]
-fn close(reached: ResourceArc<Reached>, within: u64) -> Atom {
+fn close(reached: ResourceArc<Reached>, within: u64) -> (u64, u64) {
     RUNTIME.block_on(async {
+        let began = std::time::Instant::now();
         let _locked = tokio::time::timeout(Duration::from_millis(within), reached.asks.write()).await;
+        let answered = began.elapsed();
         reached.endpoint.close().await;
-    });
-    atoms::ok()
+        (answered.as_millis() as u64, (began.elapsed() - answered).as_millis() as u64)
+    })
 }
 
 /// Gives the origin the network's origin secret, which it answers only requests that show (`origin`).
