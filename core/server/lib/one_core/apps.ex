@@ -541,7 +541,7 @@ defmodule OneCore.Apps do
     Task.start(fn -> for owner <- LoadedVersion.owners() -- here, do: sync(owner) end)
     # The tunnel looks again at whether it's on the network's list, which may have changed as the apps started.
     OneCore.Tunnel.synced()
-    {:noreply, %{state | listed: Servers.network?(key)}}
+    {:noreply, %{state | listed: OneCore.Start.step("start apps listed", fn -> Servers.network?(key) end)}}
   end
 
   defp started(key, state) do
@@ -551,6 +551,7 @@ defmodule OneCore.Apps do
       # What's installed for each is read at once, and every app of theirs is loaded beside the others, as one
       # owner's are: an app two of them have is loaded once, and taken over by each.
       reads =
+        OneCore.Start.step("start apps installed", fn ->
         here
         |> Task.async_stream(
           fn owner ->
@@ -563,11 +564,12 @@ defmodule OneCore.Apps do
           timeout: :infinity
         )
         |> Enum.zip_with(here, fn {:ok, read}, owner -> {owner, read} end)
+        end)
 
       looking =
         Enum.uniq(for {_owner, {:ok, {_ms, installed}}} <- reads, artifact <- Map.values(installed), do: artifact)
 
-      {loading, newer} = :timer.tc(fn -> Store.newer(looking, %{}) end, :millisecond)
+      {loading, newer} = :timer.tc(fn -> OneCore.Start.step("start apps loaded", fn -> Store.newer(looking, %{}) end) end, :millisecond)
 
       state =
         for {owner, read} <- reads, reduce: state do

@@ -606,10 +606,12 @@ defmodule OneCore.Servers do
     Bucket.Refused -> false
   end
 
-  # Whether the server `key` is on `owner`'s list, where it chose someone before and the list is there; `:unknown` where
-  # it hasn't, or either couldn't be read. Not through the cache (`members/1`, `listed/1`), which starts with the server's
-  # processes, after this.
-  defp chose_and_listed?(key, owner) do
+  @doc """
+  Whether the server `key` is on `owner`'s list, where it chose someone before and the list is there; `:unknown` where
+  it hasn't, or either couldn't be read. It only reads, so it's asked beside what says who `owner` is now, as a server
+  starts. Not through the cache (`members/1`, `listed/1`), which starts with the server's processes, after this.
+  """
+  def chose_and_listed?(key, owner) do
     read = fn blob -> try(do: Bucket.read(blob), rescue: (_ -> :unknown)) end
 
     with [{:ok, _chose, _}, {:ok, keys, _}] <-

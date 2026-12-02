@@ -139,16 +139,20 @@ defmodule OneCore.Application do
   @lookup_max 30_000
 
   defp joined?(key, owner, wait \\ @lookup) do
+    # Whether it's on their list already, as one that starts again is, is read beside who they are now: the two are a
+    # round trip to the bucket each.
+    listed = Task.async(fn -> Servers.chose_and_listed?(key, owner) end)
+
     # One started for someone renamed since is theirs by their new name (`OneCore.Renames`), read as it starts, before
     # what caches it runs.
-    owner =
+    now =
       with {:ok, json, _tag} <- OneCore.Bucket.read(OneCore.User.renames_blob()),
            now when is_binary(now) <- JSON.decode!(json)[owner],
            do: now,
            else: (_ -> owner)
 
-    Application.put_env(:one_core, :owner, owner)
-    Servers.joined?(key, owner)
+    Application.put_env(:one_core, :owner, now)
+    (now == owner and Task.await(listed, :infinity) == true) or Servers.joined?(key, now)
   rescue
     unreachable in OneCore.Edge.Unreachable ->
       Logger.warning("Waiting to reach the network's edge, to start: #{Exception.message(unreachable)}")
