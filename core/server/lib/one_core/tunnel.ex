@@ -44,6 +44,9 @@ defmodule OneCore.Tunnel do
   @doc "Runs the network's relay here, with `true`, or stops it, as the edge names the server that runs it."
   def relay(here), do: GenServer.cast(__MODULE__, {:relay, here})
 
+  @doc "Joins the network's tunnel if this server is on the network's list, once it runs the network's apps."
+  def synced, do: GenServer.cast(__MODULE__, :synced)
+
   @doc """
   Leaves the network's tunnel as this server stops, before it takes nothing new: Cloudflare sends the next request to
   another replica, and cloudflared finishes the ones it passed on.
@@ -89,6 +92,7 @@ defmodule OneCore.Tunnel do
   end
 
   @impl true
+  def handle_cast(:synced, state), do: {:noreply, run(%{state | listed: Servers.network?(Server.key())})}
   def handle_cast({:relay, relays}, state), do: {:noreply, run(%{state | relays: relays})}
   def handle_cast({:aside, aside}, state), do: {:noreply, run(%{state | aside: aside})}
 
@@ -113,27 +117,10 @@ defmodule OneCore.Tunnel do
 
   def handle_info(:run, state), do: {:noreply, run(%{state | again: nil})}
   def handle_info(:up, state), do: {:noreply, run(%{state | up: true})}
-  # One added to the network's list joins once it runs the network's apps, as it starts them as it hears so too
-  # (`OneCore.Apps.sync/1`): a call sent to it meanwhile waited for them (PTC, 2 Dec: 10.7 s, and a hook timed out).
-  # One taken off leaves at once.
-  def handle_info(:listed, %{listed: false} = state) do
-    if Servers.network?(Server.key()) do
-      tunnel = self()
-
-      Task.start(fn ->
-        try do
-          OneCore.Apps.sync("network")
-        after
-          send(tunnel, :synced)
-        end
-      end)
-    end
-
-    {:noreply, state}
-  end
-
+  # One added to the network's list joins once it runs the network's apps, which `OneCore.Apps` tells it as it has
+  # started them (`synced/0`). One taken off leaves at once.
+  def handle_info(:listed, %{listed: false} = state), do: {:noreply, state}
   def handle_info(:listed, state), do: {:noreply, run(%{state | listed: Servers.network?(Server.key())})}
-  def handle_info(:synced, state), do: {:noreply, run(%{state | listed: Servers.network?(Server.key())})}
 
   # Brings what runs to what it's to: the network's connector while it takes calls, and the relay with its connector
   # while it's this server's. Where something fails it's tried again in `@again`.

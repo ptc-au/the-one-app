@@ -507,7 +507,10 @@ defmodule OneCore.Apps do
     # What this server is changing, and the network's update, are told to the clients watching (`built/0`).
     Registry.register(OneCore.Waiting, :status, nil)
     Registry.register(OneCore.Waiting, :network, nil)
-    {:ok, %{installed: %{}, reloaded: %{}, running: %{}, latest: %{}, described: %{}, syncs: %{}}, {:continue, :start}}
+    Registry.register(OneCore.Waiting, :listed, nil)
+
+    {:ok, %{installed: %{}, reloaded: %{}, running: %{}, latest: %{}, described: %{}, syncs: %{}, listed: false},
+     {:continue, :start}}
   end
 
   @impl true
@@ -523,7 +526,9 @@ defmodule OneCore.Apps do
     # Whoever else something loaded here is installed for, this looked at before it restarted: they're looked at
     # again beside this, as reading what's installed for them may call an app, and what's theirs is adopted.
     Task.start(fn -> for owner <- LoadedVersion.owners() -- here, do: sync(owner) end)
-    {:noreply, state}
+    # The tunnel looks again at whether it's on the network's list, which may have changed as the apps started.
+    OneCore.Tunnel.synced()
+    {:noreply, %{state | listed: Servers.network?(key)}}
   end
 
   defp started(key, state) do
@@ -702,6 +707,25 @@ defmodule OneCore.Apps do
   def handle_info(changed, state) when changed in [:status, :network] do
     built()
     {:noreply, state}
+  end
+
+  # A server added to the network's list starts the network's apps as it hears so, and then tells the network's tunnel
+  # it takes calls (`OneCore.Tunnel.synced/0`), as a call sent to it meanwhile waited for them (PTC, 2 Dec: 10.7 s,
+  # and a hook timed out).
+  def handle_info(:listed, state) do
+    listed = Servers.network?(Server.key())
+
+    if listed and not state.listed do
+      Task.start(fn ->
+        try do
+          sync(@network)
+        after
+          OneCore.Tunnel.synced()
+        end
+      end)
+    end
+
+    {:noreply, %{state | listed: listed}}
   end
 
   def handle_info({ref, any}, state) when is_reference(ref) do
