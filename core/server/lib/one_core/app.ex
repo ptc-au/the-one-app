@@ -289,7 +289,7 @@ defmodule OneCore.App do
     The app `database` brings `Sqlite`.
   - An app brings a program the same way, from its source in a folder of `server/bin/`, built for each kind of
     machine as `<kind>` beside it, which its code reads with `file/2` and writes out to run: the app `sandbox`
-    brings its wall on Windows, `server/bin/wall/windows-x86_64`.
+    brings its relay, `server/bin/relay/linux-x86_64`.
   - What an app does on its person's own computer runs there as an MCP server over stdio, a build it publishes,
     which the One App on that computer fetches, checks, starts as it's first asked and stops once it's unused: the
     app asks it with `OneCore.Devices.ask!(call, device, "mcp", "call", %{server: build, tool: tool, arguments:
