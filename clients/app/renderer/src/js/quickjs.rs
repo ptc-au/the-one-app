@@ -120,7 +120,6 @@ struct Sandbox {
     posted: Rc<RefCell<Vec<Posted>>>,
     /// Promises rejected with nothing to handle them yet, and why, as QuickJS tells of them.
     rejected: Rc<RefCell<Vec<(Persistent<Value<'static>>, Persistent<Value<'static>>)>>>,
-    clock: Clock,
     /// Whether it's been warned it holds near all the memory it may have (`collect`).
     warned: std::cell::Cell<bool>,
     /// What it threw since this was last taken (`threw`): what a call into it threw, and what threw past a timer, a
@@ -135,8 +134,9 @@ struct Sandbox {
 impl Sandbox {
     /// Starts the module at `page`, which a page's `<script type="module">` names, running it until it waits on
     /// something. It and its imports are read by `files`, each compiled once and kept in `cache`.
-    /// QuickJS stops what it runs, as an uncatchable error, once `stop` is set: its window closed.
-    fn start(page: &Url, files: Files, cache: Option<PathBuf>, clock: Clock, touch: bool, stop: Arc<AtomicBool>) -> anyhow::Result<Sandbox> {
+    /// QuickJS stops what it runs, as an uncatchable error, once `stop` is set (its window closed), or once the turn
+    /// that began at `turn` has run for `RUNAWAY`.
+    fn start(page: &Url, files: Files, cache: Option<PathBuf>, clock: Clock, touch: bool, stop: Arc<AtomicBool>, turn: Arc<Mutex<Option<Instant>>>) -> anyhow::Result<Sandbox> {
         let began = Instant::now();
         let loads: Rc<RefCell<Loads>> = Rc::default();
         let runtime = AsyncRuntime::new()?;
@@ -149,7 +149,7 @@ impl Sandbox {
             runtime.set_max_stack_size(STACK).await;
             let components = Arc::new(Mutex::new(HashSet::new()));
             runtime.set_loader(Resolve { components: components.clone() }, Modules { files, cache, components, styled: HashSet::new(), loads: loads.clone() }).await;
-            runtime.set_interrupt_handler(Some(Box::new(move || stop.load(Ordering::Relaxed)))).await;
+            runtime.set_interrupt_handler(Some(Box::new(move || stop.load(Ordering::Relaxed) || ran_away(&turn)))).await;
             // QuickJS tells of a rejected promise with no handler as it's rejected, and again if one is added after.
             runtime
                 .set_host_promise_rejection_tracker(Some(Box::new(move |ctx, promise, reason, handled| {
@@ -206,7 +206,7 @@ impl Sandbox {
             drop(loads);
             Ok((Persistent::save(&ctx, host), Persistent::save(&ctx, started), said))
         }))?;
-        let sandbox = Sandbox { host, context, runtime, posted, rejected, clock, warned: std::cell::Cell::new(false), threw, nodes, limit: std::cell::Cell::new(memory_limit()) };
+        let sandbox = Sandbox { host, context, runtime, posted, rejected, warned: std::cell::Cell::new(false), threw, nodes, limit: std::cell::Cell::new(memory_limit()) };
         let running = Instant::now();
         sandbox.settle();
         eprintln!("{page}'s JS started in {} ms: {said}, then ran until it waited in {} ms", began.elapsed().as_millis(), running.elapsed().as_millis());
@@ -454,6 +454,8 @@ struct Shared {
     waiting: AtomicBool,
     /// Its window closed: what's running stops.
     stop: Arc<AtomicBool>,
+    /// When the turn it's running began, while it runs one (`RUNAWAY`).
+    turn: Arc<Mutex<Option<Instant>>>,
     /// The bytes its JS held as it was last collected.
     memory: std::sync::atomic::AtomicUsize,
     /// With a seed (`Thread::seed`), a xorshift's state for which calls that came together it runs a turn apart.
@@ -480,6 +482,17 @@ struct Posts {
     script: Duration,
 }
 
+/// The longest a turn of its JS may run before it's stopped and its page crashes, as a browser stops a page's script
+/// that hasn't ended (Firefox's `dom.max_script_run_time`, 10 s): a promise that resolves another forever runs its
+/// jobs without end, its window waiting on the turn and what each job made piling up (2 Dec: the launcher, 2.7 GB on a
+/// Surface, in `Sandbox::send`'s jobs). Its error says the JS it was in.
+const RUNAWAY: Duration = Duration::from_secs(10);
+
+/// Whether the turn that began at `turn` has run for `RUNAWAY`.
+fn ran_away(turn: &Mutex<Option<Instant>>) -> bool {
+    turn.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some_and(|began| began.elapsed() >= RUNAWAY)
+}
+
 /// How long its JS is still before what it dropped is collected: a pause in scrolling or typing, as a browser's idle
 /// time is.
 const IDLE: Duration = Duration::from_millis(250);
@@ -504,7 +517,7 @@ impl Thread {
                 }
             }
             let _ended = Ended(on.clone());
-            let sandbox = match Sandbox::start(&page, files, cache, time.clone(), touch, on.stop.clone()) {
+            let sandbox = match Sandbox::start(&page, files, cache, time.clone(), touch, on.stop.clone(), on.turn.clone()) {
                 Ok(sandbox) => sandbox,
                 Err(error) => return on.post(|posts| posts.started = Some(Err(format!("{error:#}")))),
             };
@@ -512,6 +525,7 @@ impl Thread {
             let (mut threw, mut ran, mut collect, mut spent) = (Vec::new(), 0, true, Duration::ZERO);
             // How many turns in a row have thrown, and whether this one ran anything: one that only collected says nothing.
             let (mut failing, mut worked) = (0, false);
+            *on.turn.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now());
             loop {
                 // A timer due as the turn starts runs now, its clock paused or not, and those it sets that are due by
                 // then too (a paused clock's `setTimeout(0)`). One that comes due as they run waits for the next turn,
@@ -537,7 +551,10 @@ impl Thread {
                 if std::mem::take(&mut worked) {
                     failing = if threw.is_empty() { 0 } else { failing + 1 };
                 }
-                if let Some(why) = crashed(&threw, failing) {
+                let why = crashed(&threw, failing).or_else(|| {
+                    ran_away(&on.turn).then(|| format!("its JS ran for {} s without ending its turn: {}", RUNAWAY.as_secs(), threw.last().map_or_else(String::new, |error| format!("{error:#}"))))
+                });
+                if let Some(why) = why {
                     eprintln!("{page}'s JS crashed: {why}");
                     return on.post(|posts| {
                         posts.posted.extend(threw.drain(..).map(|error| Posted::Threw(format!("{error:#}"))));
@@ -561,6 +578,7 @@ impl Thread {
                 // on a busy machine, so what a frame's JS costs doesn't depend on how loaded that is.
                 let timer = due.filter(|_| !time.paused()).map(|due| Duration::from_secs_f64((due - now).max(0.0) / 1000.0));
                 let still = collect.then_some(IDLE).filter(|_| !time.paused());
+                *on.turn.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
                 let first = match timer.into_iter().chain(still).min() {
                     Some(wait) => match queue.recv_timeout(wait) {
                         Ok(call) => Some(call),
@@ -581,6 +599,7 @@ impl Thread {
                     },
                 };
                 collect |= first.is_some();
+                *on.turn.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now());
                 let running = crate::platform::on_cpu();
                 // Every call that's come runs in this turn, and what they changed goes back as one batch; with a seed,
                 // one that came with others now and then waits for a turn of its own, as a busy device's thread
