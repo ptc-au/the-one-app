@@ -110,6 +110,10 @@ impl Screen {
         }
         self.tell_room(size);
         self.paint_frames(at, scale, text, atlas);
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.video_frames(atlas) {
+            self.pictures.decoded += 1;
+        }
         let started = crate::platform::on_cpu();
         self.cost.script += self.js.script();
         // A frame that changes nothing paints nothing: the scene drawn last is kept.
@@ -212,6 +216,8 @@ impl Screen {
             tip: self.tip,
             fetched: self.fetched.len(),
             decoded: self.pictures.decoded,
+            #[cfg(not(target_arch = "wasm32"))]
+            videos: self.videos.values().map(crate::video::Video::copied).sum(),
             frames: self.frames.iter().map(|(id, child)| (*id, child.screen.frame)).collect(),
         };
         // What changed since (`changed`), as a node held by a finger that's moved, is drawn, though nothing else did.
@@ -831,6 +837,9 @@ pub(super) struct Seen {
     tip: Option<Tip>,
     fetched: usize,
     decoded: u64,
+    /// How many of its videos' frames are in their tiles: one more draws the window again, what's kept as it was.
+    #[cfg(not(target_arch = "wasm32"))]
+    videos: u64,
     /// Each frame's page's frame, as it was drawn.
     frames: std::collections::BTreeMap<Id, u64>,
 }

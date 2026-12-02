@@ -87,14 +87,23 @@ impl Screen {
             frames |= frame;
             told.extend(events.into_iter().map(|(name, told)| (*id, name, told)));
         }
-        if frames {
-            self.pictures.decoded += 1;
-        }
         let came = frames || !told.is_empty();
         for (id, name, told) in told {
             self.tell(id, name, told);
         }
         came
+    }
+
+    /// Each video's frame that came since, written into the tile it's drawn from as the window is about to paint: what's
+    /// kept of the window (`layers`) draws that tile, so it shows the new frame as it is, and only a video whose tile
+    /// is another has what's kept painted again. A frame came in cleared every layer, the whole window painted for
+    /// each of a live screen's frames (2 Dec). → whether a video's tile is another.
+    pub(super) fn video_frames(&mut self, atlas: &crate::render::atlas::Atlas) -> bool {
+        let mut other = false;
+        for (id, video) in &mut self.videos {
+            other |= video.refresh(*id, atlas).unwrap_or(false);
+        }
+        other
     }
 
     /// The video connected and drawn under `at`, sending what's done on it, and where on its screen `at` is.

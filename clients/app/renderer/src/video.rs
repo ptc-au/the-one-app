@@ -55,7 +55,9 @@ pub(crate) struct Video {
     pub drawn: Option<Bounds<f32>>,
     /// It's been in its page, so it's closed once it's out of it (`Screen::sync_videos`).
     pub shown: bool,
+    /// How many frames have been written into its tile, and the tile, as it was last drawn.
     copied: u64,
+    tile: Option<AtlasTile>,
 }
 
 impl Drop for Video {
@@ -131,8 +133,9 @@ impl Video {
     /// Its latest frame, in its tile of the atlas, written there as it came, and its size, drawn in `content`.
     pub fn tile(&mut self, id: crate::tree::Id, content: Bounds<f32>, atlas: &Atlas) -> Option<(AtlasTile, Size<u32>)> {
         self.drawn = Some(content);
-        let shared = lock(&self.shared);
-        let (size, bgra) = shared.frame.as_ref()?;
+        let mut shared = lock(&self.shared);
+        let came = shared.came;
+        let (size, bgra) = shared.frame.as_mut()?;
         let size = *size;
         if size.width == 0 || size.height == 0 {
             return None;
@@ -150,15 +153,32 @@ impl Video {
                 Ok(Some((padded, std::borrow::Cow::Owned(vec![0; (size.width as usize + 2) * (size.height as usize + 2) * 4]))))
             })
             .ok()??;
-        if new || self.copied != shared.came {
-            self.copied = shared.came;
-            atlas.write(
-                &tile,
-                Size { width: DevicePixels(size.width as i32), height: DevicePixels(size.height as i32) },
-                bgra.clone(),
-            );
+        // The frame's bytes go to the GPU's upload as they are, not copied: a tile made again before the next frame
+        // comes shows nothing until it does, a frame's time at most.
+        if (new || self.copied != came) && !bgra.is_empty() {
+            self.copied = came;
+            atlas.write(&tile, Size { width: DevicePixels(size.width as i32), height: DevicePixels(size.height as i32) }, std::mem::take(bgra));
         }
+        self.tile = Some(tile.clone());
         Some((tile, size))
+    }
+
+    /// Writes a frame that came since it was drawn into the tile it's drawn from, so what's kept of its window, which
+    /// draws that tile, shows it. → nothing where none came, else whether its tile is another now (its first, its
+    /// size changed, or its atlas let the last go), which what's kept doesn't draw.
+    pub fn refresh(&mut self, id: crate::tree::Id, atlas: &Atlas) -> Option<bool> {
+        if lock(&self.shared).came == self.copied {
+            return None;
+        }
+        let Some(drawn) = self.drawn else { return Some(true) };
+        let before = self.tile.clone();
+        let after = self.tile(id, drawn, atlas).map(|(tile, _)| tile);
+        Some(after != before)
+    }
+
+    /// How many of its frames have been written into its tile: a frame that drew one more draws the window again.
+    pub fn copied(&self) -> u64 {
+        self.copied
     }
 
     /// Where `at`, in the window, is on its screen, in its video's pixels, where it's drawn there as big as fits, in
