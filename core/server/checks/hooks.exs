@@ -48,6 +48,15 @@ end
 
 defmodule OneCore.Artifact, do: defstruct([:prefix, :reached])
 defmodule OpenTelemetry.Ctx, do: (def get_current, do: nil; def attach(_ctx), do: :ok)
+defmodule OpenTelemetry, do: def(status(_code, _message), do: nil)
+defmodule OpenTelemetry.Span, do: (def set_status(_span, _status), do: :ok; def end_span(_span), do: :ok)
+
+defmodule OpenTelemetry.Tracer do
+  def current_span_ctx, do: nil
+  def start_span(_name, _options), do: nil
+  def set_current_span(_span), do: nil
+end
+
 defmodule OpenTelemetryAPIExperimental.Counter, do: defmacro(add(_name, _amount, _attributes), do: :ok)
 
 Explore.require(root, ~w(core/server/lib/one_core/asks.ex core/server/lib/one_core/call/deadline.ex core/server/lib/one_core/call.ex core/server/lib/one_core/hooks.ex))

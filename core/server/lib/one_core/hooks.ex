@@ -93,7 +93,8 @@ defmodule OneCore.Hooks do
           result
 
         {:ok, {kind, reason, stacktrace}} ->
-          Span.set_status(span, OpenTelemetry.status(:error, failed(kind, reason)))
+          # A call another server ran ends the hook with a throw (`OneCore.Call.forward_to/4`): it answered, so it's no error.
+          if kind != :throw, do: Span.set_status(span, OpenTelemetry.status(:error, failed(kind, reason)))
           :erlang.raise(kind, reason, stacktrace)
 
         _ ->
