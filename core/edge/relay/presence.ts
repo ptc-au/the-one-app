@@ -203,7 +203,7 @@ export class Presence extends DurableObject<Env> {
       if (!connected && last_seen === undefined && !status) return null;
       const here: Here = { connected, ...(!connected && last_seen !== undefined && { last_seen }) };
       if (!status) return here;
-      const { server_membership, server_daemon_status: daemon, at } = status;
+      const { server_membership, server_daemon_status: daemon, server_update_status, at } = status;
       const lasts = daemon === "starting" ? STARTING : daemon === "stopping" ? STOPPING : 0;
       const server_daemon_status = connected || Date.now() - at < lasts ? daemon : "stopped";
       const server_ready = server_membership === "active" && server_daemon_status === "running";
@@ -212,7 +212,7 @@ export class Presence extends DurableObject<Env> {
         : server_membership === "joining" ? "joining"
         : server_membership === "leaving" || server_daemon_status === "stopping" ? "draining"
         : "starting";
-      return { ...here, server_membership, server_daemon_status, server_ready, ...(server_ready_reason && { server_ready_reason }) };
+      return { ...here, server_membership, server_daemon_status, server_update_status, server_ready, ...(server_ready_reason && { server_ready_reason }) };
     };
     return Object.fromEntries(keys.map((key) => [key, presence(key)]));
   }

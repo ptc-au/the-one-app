@@ -15,10 +15,11 @@ const TRACE = /^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/;
 
 /**
  * How long a call is held for a server to take it, in milliseconds, where none is connected: a server restarting onto a
- * build is back in 7 to 24 s (PTC, 23 Nov), and an MCP client waits 30 s for an answer (Claude's): it's told the
- * network is starting within that, rather than seeing its own timeout.
+ * build is back in 7 to 24 s (PTC, 23 Nov), the network's fallback server is ready about 11 s after it starts, which it
+ * does within 5 s of the last server stopping for good (`fallback/worker.ts`), and an MCP client waits 30 s for an
+ * answer (Claude's): it's told the network is starting just within that, rather than seeing its own timeout.
  */
-export const HOLD = 25_000;
+export const HOLD = 28_000;
 /** How often a held call is tried again, in milliseconds. */
 const AGAIN = 1_000;
 /** What a caller is told where no server took a call. */

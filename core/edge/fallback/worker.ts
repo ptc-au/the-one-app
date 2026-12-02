@@ -2,8 +2,8 @@
 // in a Cloudflare Container, for when none of the others is on, as when the one machine they run on is off. Its
 // Durable Object (`Fallback`) starts it once the network has had no server ready for `GONE`, and stops it once another
 // has been ready for `COVERED`, keeping it on meanwhile, so the network's scheduled jobs (backups, the Board's
-// schedules, Google's subscriptions renewed) go on as its calls do. From the moment it's started, the relay holds calls
-// for it as for any server starting (`origin.ts`).
+// schedules, Google's subscriptions renewed) go on as its calls do. It's a replica of the network's tunnel as any network server
+// is (`OneCore.Tunnel`), so the edge's calls reach it once it's on, and the edge holds calls meanwhile (`origin.ts`).
 //
 // It's a server as any other is (`image/entrypoint.sh`): the first time, it joins the network as one whose owner adds it
 // at the network's address with a passkey, and it says the link and code for that in its log. Its disk is its image's
@@ -15,8 +15,8 @@
 // call a server answers asks the bucket, which a container on another continent waited a round trip for each time
 // (San Jose to Oceania, 27 Nov: calls took 4 to 15 times as long as on the network's other servers).
 //
-// It looks every `LOOK` while it's off, by its alarm, as the relay, which knows the moment the last server stops, can't
-// tell it: the relay is deployed before it, and on every network, where it's only on one whose account runs Containers.
+// It looks every `LOOK` while it's off, by its alarm, at who's here as the edge says (`relay/presence.ts`), which is
+// deployed on every network, where this is only on one whose account runs Containers.
 // It looks every minute too, as the Worker's cron says, which starts the alarm and is also what keeps the container on:
 // Cloudflare stops one whose Durable Object hasn't been asked anything for its inactivity timeout.
 import { DurableObject } from "cloudflare:workers";
@@ -36,8 +36,9 @@ declare global {
 }
 
 /**
- * How long the network has had no server ready before it starts: a server restarting, to take an update, is back in
- * 7 to 24 s (PTC, 23 Nov), and the relay holds calls meanwhile, as it does while this starts.
+ * How long the network has had no server ready before it starts, where one may be restarting: a server restarting, to
+ * take an update, is back in 7 to 24 s (PTC, 23 Nov), and the edge holds calls meanwhile, as it does while this starts
+ * (`origin.ts`). Where every one stopped for good, it starts at once.
  */
 const GONE = 30_000;
 /** How often it looks while it's off, in milliseconds, so it starts within this of `GONE`. */
@@ -125,7 +126,10 @@ export class Fallback extends DurableObject<FallbackEnv> {
     const left = servers.map((key) => (here[key]?.connected ? now : (here[key]?.last_seen ?? 0)));
     const none = (await storage.get<number>("none")) ?? Math.max(0, ...left);
     await storage.put("none", none);
-    if (now - none < GONE) return;
+    // One that stopped with no update under way stopped for good, as its machine shut down or its service was
+    // stopped: it isn't back in seconds, as one restarting onto a build is, so it isn't waited for.
+    const forGood = (key: string) => ["stopping", "stopped"].includes(here[key]?.server_daemon_status ?? "") && here[key]?.server_update_status === "up_to_date";
+    if (now - none < GONE && !(servers.length && servers.every(forGood))) return;
     await this.start(servers.length ? `none of its ${servers.length} servers has been ready since ${new Date(none).toISOString()}` : "it has no other server");
   }
 

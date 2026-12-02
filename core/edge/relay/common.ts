@@ -32,6 +32,8 @@ export type ServerReadyReason = "joining" | "starting" | "draining" | "stopped";
 export interface ServerStatus {
   server_membership: ServerMembership;
   server_daemon_status: ServerDaemonStatus;
+  /** Where its update is (`OneCore.Release`): `up_to_date` for one that stops with none under way, for good. */
+  server_update_status?: string;
   at: number;
 }
 
@@ -45,6 +47,7 @@ export interface Presence {
   last_seen?: number;
   server_membership?: ServerMembership;
   server_daemon_status?: ServerDaemonStatus;
+  server_update_status?: string;
   server_ready?: boolean;
   server_ready_reason?: ServerReadyReason;
   /** Whether it answered a ping within `REACH`, where `/relay/seen` was asked to ping it. */

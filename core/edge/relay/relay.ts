@@ -123,7 +123,12 @@ async function handleSeen(env: Env, request: Request, url: URL) {
     const version = typeof said.version === "string" ? said.version : undefined;
     const protocol = spoken(said.protocol);
     const status = MEMBERSHIPS.includes(said.server_membership!) && SAID.includes(said.server_daemon_status!)
-      ? { server_membership: said.server_membership!, server_daemon_status: said.server_daemon_status!, at: Date.now() }
+      ? {
+          server_membership: said.server_membership!,
+          server_daemon_status: said.server_daemon_status!,
+          ...(typeof said.server_update_status === "string" && { server_update_status: said.server_update_status }),
+          at: Date.now(),
+        }
       : undefined;
     const update: Reported = {
       version,
