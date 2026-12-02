@@ -51,13 +51,25 @@ export function createScreens(props: { owners: Owner[] }) {
   createEffect(laid, ({ owners, screens, fit }) => home.send({ type: "laid", owners, screens, fit }))
   /// The App Library is a screen of the page's like any app's, `home-screen_library` at /home-screen/library, and the Home
   /// screenfuls are `home-screen_pages` at `/`: a link, reload or Back to one shows it, and showing one by hand, as the
-  /// pager or the library button does, navigates to it, so its address says it and Back goes back.
+  /// pager or the library button does, navigates to it, so its address says it and Back goes back. Where it navigated
+  /// comes back here a pass later (`sent`), by when the pages may have moved on: that isn't followed, or the two chased
+  /// each other a pass apart without end once an owner's pages came in under the App Library (2 Dec: the launcher's JS
+  /// turn never ended). Nor is the address followed again as the screens change, but once they're laid where it came
+  /// before them (`owed`): after that, where the pages are is what's so, and the address follows it.
+  const sent: string[] = []
+  let owed = false
   createEffect(
-    () => (link(), { wanted: toolInput("home-screen_pages").name === "home-screen_library", screens: laid().screens }),
-    ({ wanted, screens }) => {
+    () => (link(), { name: toolInput("home-screen_pages").name, screens: laid().screens }),
+    ({ name, screens }, was) => {
+      const echo = sent.indexOf(name)
+      if (echo >= 0) return void sent.splice(0, echo + 1)
+      // The screens alone changed: the address didn't, nor was it followed again.
+      if (was && name === was.name && screens !== was.screens && !owed) return
       const { owner, screen } = home.getSnapshot().context.at
       const library = screens[owner]?.indexOf("library") ?? -1
-      if (library < 0 || wanted === (screen === library)) return
+      owed = library < 0
+      const wanted = name === "home-screen_library"
+      if (owed || wanted === (screen === library)) return
       home.send(wanted ? { type: "link", screen: library } : { type: "go", screen: library - 1 })
     },
   )
@@ -69,7 +81,12 @@ export function createScreens(props: { owners: Owner[] }) {
   }
   createEffect(
     () => library(),
-    (now) => navigate(now ? "home-screen_library" : "home-screen_pages"),
+    (now) => {
+      const name = now ? "home-screen_library" : "home-screen_pages"
+      if (toolInput("home-screen_pages").name === name) return
+      sent.push(name)
+      navigate(name)
+    },
     { defer: true },
   )
   return { owned, editBar, editBarGoing, overview, overviewGoing, pages, screens, homes, laid, library, kindOf }
