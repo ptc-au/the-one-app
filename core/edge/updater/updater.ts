@@ -3,7 +3,7 @@
 // (Tailscale, CockroachDB's rolling upgrades). Nobody runs `one update`: releasing a build is all. What it decides,
 // and when, is `rules.ts`'s: this keeps what it decides and does what that says.
 //
-// It hears only through the relay's Durable Object, which calls it: a build released (`core.ts`) or Update Now (`/relay/update`), what each server says of itself as it changes (`/relay/seen`), and a
+// It hears only through the relay's Durable Object, which calls it: a build released (`core.ts`) or Update Now (`/relay/update`), what each server says of itself as it changes (`/presence`), and a
 // server coming or going there. Each time it's given who's here (`Presence`), and answers with what it is, and what
 // every server is to do, which the relay tells them all (`notifications/one/update`). So it decides only as it's
 // told something, and its alarm only marks what didn't finish in time, and when one behind tries again: a server that

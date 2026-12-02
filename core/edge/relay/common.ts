@@ -28,7 +28,7 @@ export function spoken(said: unknown): Protocol | undefined {
 export type ServerMembership = "inactive" | "joining" | "active" | "leaving";
 export type ServerDaemonStatus = "starting" | "running" | "stopping" | "stopped";
 export type ServerReadyReason = "joining" | "starting" | "draining" | "stopped";
-/** What a server last said it is (`/relay/seen`), and when. */
+/** What a server last said it is (`/presence`), and when. */
 export interface ServerStatus {
   server_membership: ServerMembership;
   server_daemon_status: ServerDaemonStatus;
@@ -50,7 +50,7 @@ export interface Presence {
   server_update_status?: string;
   server_ready?: boolean;
   server_ready_reason?: ServerReadyReason;
-  /** Whether it answered a ping within `REACH`, where `/relay/seen` was asked to ping it. */
+  /** Whether it answered a ping within `REACH`, where `/presence` was asked to ping it. */
   answered?: boolean;
 }
 
@@ -68,3 +68,9 @@ export async function here<T>(presences: DurableObjectNamespace<Here>, call: (pr
   }
 }
 
+/** Whether each of `keys`, servers' and devices', is here (`Presence`), or `null` for one never seen. */
+export async function presence(env: Env, keys: string[]): Promise<Record<string, Presence | null>> {
+  // Disposed of once it's copied, so the relay's call ends as it answers. Its own keys are copied, not its disposer.
+  using presence = await here(env.PRESENCE, (presence) => presence.presence(keys));
+  return Object.fromEntries(Object.entries(presence));
+}

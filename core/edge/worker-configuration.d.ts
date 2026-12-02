@@ -7,8 +7,6 @@ interface __BaseEnv_Env {
 	FIRST_SERVER: string;
 	UPDATER: DurableObjectNamespace<import("./edge").NetworkUpdater>;
 	CHANGES: DurableObjectNamespace<import("./edge").Changes>;
-	RELAY: DurableObjectNamespace /* Relay from network-relay */;
-	RELAY_WORKER: Fetcher /* network-relay */;
 }
 declare namespace Cloudflare {
 	interface GlobalProps {

@@ -14,8 +14,7 @@ declare global {
     /** Its bindings: its page's files, and what the edge gives every app's part (`core/edge/edge.js`). */
     interface Env {
       ASSETS: Fetcher;
-      NETWORK: { servers(of?: string): Promise<string[]> };
-      RELAY: { forward(message: string): Promise<{ answer: string } | null> };
+      NETWORK: { servers(of?: string): Promise<string[]>; forward(message: string): Promise<{ answer: string } | null> };
     }
   }
 }
@@ -72,7 +71,7 @@ async function callback(params: URLSearchParams, asked: { again?: boolean; open?
   // a link, and the Vault's tool checks it's the one it gave.
   const call = { name: "vault_oauth_callback", arguments: inputs, _meta: { link: `${owner}/${state}` } };
   const message = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: call });
-  const reached = await env.RELAY.forward(message);
+  const reached = await env.NETWORK.forward(message);
   if (!reached) return { problem: "None of this network's servers answered. Start the sign-in again once one is on." };
   type Result = { isError?: boolean; content?: { text?: string }[]; structuredContent?: Record<string, unknown> };
   const { result, error }: { result?: Result; error?: { message?: string } } = JSON.parse(reached.answer);

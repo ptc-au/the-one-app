@@ -729,14 +729,15 @@ defmodule OneCore.App do
   - It answers every request at the address whose path starts with one of those (`/hello/...`), for the whole
     network. It isn't deployed with the app: whoever deploys the network's edge deploys it with that
     (`core/edge/edge.js`), so it's for the apps a network is set up with.
-  - It keeps what it needs in storage of its own, which its `wrangler.jsonc` binds, and is given three bindings
+  - It keeps what it needs in storage of its own, which its `wrangler.jsonc` binds, and is given two bindings
     besides. `env.OWN.write(name, data)` writes a blob of the app's own artifact for the network, only if
     there's none, `env.OWN.update(name, change)` changes one in one step as `OneCore.Artifact.update/3` does, and
     `env.OWN.remove(name)` removes one: that's where the app's server-side code reads what this
     part has to tell it, as `call.own` of the app installed for the network. `env.NETWORK.servers(of)` gives the
     keys of the servers acting for a user, a group or the network, by their prefix (`users/alice/`).
-    `env.RELAY.forward(message)` passes one JSON-RPC message to one of the network's servers and gives its answer, or
-    `null` if none is up, and `env.RELAY.notify(message)` tells the network's servers a notification.
+    `env.NETWORK.forward(message)` passes one JSON-RPC message to one of the network's servers and gives its answer,
+    or `null` if none is up, `env.NETWORK.notify(message)` tells the network's servers a notification, and
+    `env.NETWORK.presence(keys)` says whether each is here.
   - The app's server-side code asks it over the web, signing what it asks as its server does at the edge
     (`OneCore.Edge.signed/2`). `env.NETWORK.verifiedKey(url, headers, body)` gives the key that signed it, or `null`.
   - Its `package.json`'s packages are installed and its `build` script run where the edge is deployed from. A

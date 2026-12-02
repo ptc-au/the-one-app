@@ -10,8 +10,7 @@ import type { Run, Scenario } from "../../../../tooling/explore/explore.ts";
 
 /** The Worker's bindings, which each world sets its database in. */
 const env: Record<string, unknown> = {
-  NETWORK: { owners: async () => ["users/alice"], verifiedKey: async (_url: string, _headers: unknown, body: string) => new URLSearchParams(body).get("client_id"), servers: async () => [] },
-  RELAY: { notify: async () => {}, presence: async () => ({ [Symbol.dispose]: () => {} }) },
+  NETWORK: { owners: async () => ["users/alice"], verifiedKey: async (_url: string, _headers: unknown, body: string) => new URLSearchParams(body).get("client_id"), servers: async () => [], notify: async () => {}, presence: async () => ({ [Symbol.dispose]: () => {} }) },
 };
 Bun.plugin({
   name: "cloudflare:workers",

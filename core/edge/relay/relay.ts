@@ -1,23 +1,16 @@
-// The edge's side of the relay (`worker.ts`, a Worker of its own, which holds every device's connection): it says who's
-// here, and an app's part reaches the network's servers through `RelayEntrypoint` (`origin.ts`), which `edge.js` binds
-// it to as RELAY. It reaches the relay's Durable Object by its binding RELAY, and the relay's Worker by RELAY_WORKER,
-// to which it passes the relay's own paths.
+// The edge's side of the network's relay, which one of the network's servers runs (`OneCore.Tunnel`): it says who's
+// here (`Presence`), whom the relay admits (`/relay/admits`), and passes the relay's own paths on to its tunnel.
 //
-// A server says what it is here every 15 s and as that changes (`/relay/seen`), and Update Now (`/relay/update`) and a
+// A server says what it is here every 15 s and as that changes (`/presence`), and Update Now (`/relay/update`) and a
 // build published (`/relay/released`) are told to the network's updater (`updater/updater.ts`).
 //
 // Parts of the platform talk where the protocols they speak overlap (`OneCore.Protocol`): a server says the range it
 // speaks, and its build, as it says what it is, and a call from outside says the edge's (`origin.ts`).
-import { WorkerEntrypoint } from "cloudflare:workers";
-import { verifiedKey, hex, NETWORK } from "../ask.ts";
+import { verifiedKey, NETWORK } from "../ask.ts";
 import { admits, reader, servers } from "../presigner/presigner.ts";
 import { followCore } from "../updater/core.ts";
 import type { Input, Reported } from "../updater/rules.ts";
-import { here as asked, spoken, talk, SPEAKS, type Presence, type Protocol, type ServerDaemonStatus, type ServerMembership } from "./common.ts";
-import { forward, notify } from "../origin.ts";
-
-/** A W3C `traceparent`: its trace and span. */
-const TRACE = /^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/;
+import { here as asked, presence, spoken, talk, SPEAKS, type Presence, type Protocol, type ServerDaemonStatus, type ServerMembership } from "./common.ts";
 
 /** What a range is, said: `1`, `1 to 2`, or `none`. */
 const named = (protocol: Protocol | undefined) => (!protocol ? "none" : protocol.oldest === protocol.newest ? `${protocol.oldest}` : `${protocol.oldest} to ${protocol.newest}`);
@@ -60,7 +53,8 @@ async function admit(env: Env, request: Request, body: string) {
 export default {
   async fetch(request: Request, env: Env) {
     const url = new URL(request.url);
-    if (url.pathname === "/relay/seen") return handleSeen(env, request, url);
+    // `/relay/seen` is what clients and servers from before 2 Dec ask it as.
+    if (url.pathname === "/presence" || url.pathname === "/relay/seen") return handleSeen(env, request, url);
     if (url.pathname === "/relay/update") return handleUpdate(env, request);
     if (url.pathname === "/relay/released") return handleReleased(env, request);
     if (url.pathname === "/relay/admits") return handleAdmits(env, request);
@@ -71,40 +65,6 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
-/** Whether each of `keys`, servers' and devices', is here (`Presence`), or `null` for one never seen. */
-export async function presence(env: Env, keys: string[]): Promise<Record<string, Presence | null>> {
-  // Disposed of once it's copied, so the relay's call ends as it answers. Its own keys are copied, not its disposer.
-  using presence = await relay(env, (relay) => relay.presence(keys));
-  return Object.fromEntries(Object.entries(presence));
-}
-
-/**
- * The network's servers, for an app's part (`RELAY`): `forward`, `notify` and `presence`. A call it forwards is a span of
- * its own, under the part's, which the server's is under in turn (W3C's Trace Context), from here to the answer: the
- * call lives on past it while its connections close, which isn't the call's.
- */
-export class RelayEntrypoint extends WorkerEntrypoint<Env> {
-  async forward(message: string) {
-    const start = Date.now();
-    const call = JSON.parse(message);
-    const parent: string | undefined = call.params?._meta?.traceparent;
-    const traceparent = `00-${TRACE.exec(parent ?? "")?.[1] ?? hex.encode(crypto.getRandomValues(new Uint8Array(16)))}-${hex.encode(crypto.getRandomValues(new Uint8Array(8)))}-01`;
-    try {
-      const forwarded = await forward(this.env, JSON.stringify({ ...call, params: { ...call.params, _meta: { ...call.params?._meta, traceparent } } }));
-      return "answer" in forwarded ? forwarded : null;
-    } finally {
-      console.log(JSON.stringify({ telemetry: { traceparent, parent, start, end: Date.now() } }));
-    }
-  }
-
-  notify(message: string) {
-    return notify(this.env, message);
-  }
-
-  presence(keys: string[]) {
-    return presence(this.env, keys);
-  }
-}
 
 /**
  * A server or a device of the network's asks who's here, of the keys it names: `?keys=<key>,<key>`, and is told

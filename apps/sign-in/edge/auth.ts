@@ -42,14 +42,12 @@ declare global {
         servers(of?: string): Promise<string[]>;
         admits(key: string, token: string | null): Promise<{ until?: number } | null>;
         owners(): Promise<string[]>;
-      };
-      /** Puts a server on the network's list, as the network's owner approved (`core/edge/presigner`'s `Servers`). */
-      SERVERS: { add(key: string): Promise<void> };
-      RELAY: {
         notify(message: string): Promise<void>;
         forward(message: string): Promise<{ answer: string } | null>;
         presence(keys: string[]): Promise<Record<string, { connected: boolean; last_seen?: number } | null>>;
       };
+      /** Puts a server on the network's list, as the network's owner approved (`core/edge/presigner`'s `Servers`). */
+      SERVERS: { add(key: string): Promise<void> };
       /** The apps that use this network's passkeys and open its links (`vars` in `wrangler.jsonc`). */
       APPLE_APPS: string[];
       ANDROID_APPS: string[];
@@ -275,7 +273,7 @@ async function replaced(session: { token: string }, ctx: GenericEndpointContext 
  * nothing for longer than ten seconds (`OneCore.Hooks`).
  */
 async function gone() {
-  waitUntil(env.RELAY.notify(JSON.stringify({ jsonrpc: "2.0", method: "notifications/one/invalidate", params: { hooks: ["device"] } })));
+  waitUntil(env.NETWORK.notify(JSON.stringify({ jsonrpc: "2.0", method: "notifications/one/invalidate", params: { hooks: ["device"] } })));
 }
 
 /**
@@ -1489,7 +1487,7 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
       adapter.findMany<Passkey>({ model: "passkey", where: mine }),
     ]);
     // Whether an app is connected to the relay, which says when it was last seen otherwise.
-    using presence = await env.RELAY.presence(devices.filter(({ kind }) => kind === "app").map(({ id }) => id));
+    using presence = await env.NETWORK.presence(devices.filter(({ kind }) => kind === "app").map(({ id }) => id));
     const when = (id: string) => {
       const here = presence[id];
       return here ? { connected: here.connected, ...(here.last_seen && { last_seen: new Date(here.last_seen) }) } : {};

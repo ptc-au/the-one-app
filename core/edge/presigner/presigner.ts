@@ -10,9 +10,13 @@
 // lately, and runs no app code. An app's part is given only `Network` or `Own`: nothing but an ask signed by a
 // server's key reaches the rest.
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
-import { notify, secret } from "../origin.ts";
+import { forward, notify, secret } from "../origin.ts";
+import { presence } from "../relay/common.ts";
 import { AwsClient } from "aws4fetch";
-import { verifiedKey, unsigned, isKey, signedBy, NETWORK } from "../ask.ts";
+import { verifiedKey, unsigned, isKey, signedBy, hex, NETWORK } from "../ask.ts";
+
+/** A W3C `traceparent`: its trace and span. */
+const TRACE = /^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/;
 import { problem } from "../status.ts";
 
 /** How long a signed request works for, in seconds. */
@@ -140,7 +144,7 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
-/** Who the network's own are, for an app's part. */
+/** The network's servers, for an app's part: who they are, a call passed to one, what's told them, and who's here. */
 export class Network extends WorkerEntrypoint<Env> {
   /** The keys of the servers that act for a user or group, by its prefix, or for the network, with none. */
   servers(of: string | null = NETWORK): Promise<string[]> {
@@ -164,9 +168,32 @@ export class Network extends WorkerEntrypoint<Env> {
     return got.json();
   }
 
-  /** Tells the network's servers `message`, a JSON-RPC notification (`origin.ts`), for the relay's Worker. */
-  tell(message: string): Promise<void> {
+  /**
+   * Passes a call to one of the network's servers and gives its answer, or `null` where none answered. It's a span of
+   * its own, under the part's, which the server's is under in turn (W3C's Trace Context), from here to the answer: the
+   * call lives on past it while its connections close, which isn't the call's.
+   */
+  async forward(message: string) {
+    const start = Date.now();
+    const call = JSON.parse(message);
+    const parent: string | undefined = call.params?._meta?.traceparent;
+    const traceparent = `00-${TRACE.exec(parent ?? "")?.[1] ?? hex.encode(crypto.getRandomValues(new Uint8Array(16)))}-${hex.encode(crypto.getRandomValues(new Uint8Array(8)))}-01`;
+    try {
+      const forwarded = await forward(this.env, JSON.stringify({ ...call, params: { ...call.params, _meta: { ...call.params?._meta, traceparent } } }));
+      return "answer" in forwarded ? forwarded : null;
+    } finally {
+      console.log(JSON.stringify({ telemetry: { traceparent, parent, start, end: Date.now() } }));
+    }
+  }
+
+  /** Tells the network's servers `message`, a JSON-RPC notification (`origin.ts`). */
+  notify(message: string): Promise<void> {
     return notify(this.env, message);
+  }
+
+  /** Whether each of `keys`, servers' and devices', is here (`Presence`), or `null` for one never seen. */
+  presence(keys: string[]) {
+    return presence(this.env, keys);
   }
 
   /** Where the bucket is, as R2 says (`oc`, `apac`, `wnam`, ...), or `null` where it's up to R2. */

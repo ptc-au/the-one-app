@@ -27,9 +27,8 @@
 // rewrites what a local network's edge runs from. It's given three bindings to the edge beside its own:
 //
 // - `OWN` writes and removes blobs of its app's own artifact for the network, where its app's servers read.
-// - `NETWORK` says who the network's servers are, and whether a key is one of the network's own.
-// - `RELAY` passes a call to one of the network's servers and gives its answer, tells them something, and says who's
-//   here.
+// - `NETWORK` says who the network's servers are, and whether a key is one of the network's own, passes a call to one
+//   of them and gives its answer, tells them something, and says who's here.
 //
 // A part whose `package.json` says `"who": true` is the one that signs people in: its Worker exports an entrypoint
 // `Who`, which the network's MCP endpoint asks who a request is from (`mcp/mcp.ts`), as every other part may, bound
@@ -200,7 +199,6 @@ for (const config of new Glob("*/edge/wrangler.jsonc").scanSync(`${root}/apps`))
     ...(worker.services ?? []),
     { binding: "OWN", service: edge.name, entrypoint: "Own", props: { app } },
     { binding: "NETWORK", service: edge.name, entrypoint: "Network" },
-    { binding: "RELAY", service: edge.name, entrypoint: "RelayEntrypoint" },
   ];
   workers.push({ app, binding, part, worker, tail: about.tail === true });
 }

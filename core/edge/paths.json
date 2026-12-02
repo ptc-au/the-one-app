@@ -1,6 +1,7 @@
 {
   "relay": "relay",
   "ping": "relay",
+  "presence": "relay",
   "presigner": "presigner",
   "mcp": "mcp",
   "llms.txt": "mcp",

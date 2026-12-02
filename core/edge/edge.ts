@@ -2,7 +2,7 @@
 // to a piece here (`paths.json`), an app's part (`PARTS`, which `edge.js` makes from each app's `edge/package.json`),
 // or the web client's files, whose page answers any other page a browser goes to (an app's place, `/settings/vault/accounts`:
 // `pathOf` in clients/app/page/path.js). The pieces call each other as functions; an app's part is a Worker of its own, bound
-// here by `edge.js`, and bound in turn to `Network`, `Own` and `RelayEntrypoint`. The network's servers are reached
+// here by `edge.js`, and bound in turn to `Network` and `Own`. The network's servers are reached
 // through its tunnel (`origin.ts`), and its relay is run by one of them (`relay/relay.ts`).
 import PATHS from "./paths.json";
 import mcp from "./mcp/mcp.ts";
@@ -12,7 +12,6 @@ import web, { browsing, page as clientPage } from "./web/web.ts";
 import { followCore } from "./updater/core.ts";
 
 export { Network, Own, Servers, Changes } from "./presigner/presigner.ts";
-export { RelayEntrypoint } from "./relay/relay.ts";
 export { NetworkUpdater } from "./updater/updater.ts";
 export { Presence } from "./relay/presence.ts";
 export { Seen } from "./mcp/seen.ts";

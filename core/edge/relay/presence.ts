@@ -1,6 +1,6 @@
 // Who's here, in the network: the one Durable Object (`Presence`) that knows when each of the network's servers and
 // devices was last here, and what each server says it is, which the edge's pieces and the network's servers ask
-// (`/relay/seen`, `relay.ts`).
+// (`/presence`, `relay.ts`).
 //
 // A server is here while it says what it is, every 15 s (`OneCore.Servers.Report`), which it does only while it does
 // real work (`OneCore.Liveness`), and a device while it's connected to the network's relay, as the server running that
