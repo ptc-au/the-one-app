@@ -51,12 +51,12 @@ defmodule OneCore.Tunnel do
     :exit, _ -> :ok
   end
 
-  # Its state is the tunnels' tokens, once the edge gave them, the connectors it runs, by tunnel, and whether it's to
-  # run the relay.
+  # Its state is the tunnels' tokens, once the edge gave them, the connectors it runs, by tunnel, whether it's to
+  # run the relay, and the timer of its next try (`again/1`).
   @impl true
   def init(nil) do
     if Application.get_env(:one_core, :address) && Servers.network?(Server.key()) && Server.origin() > 0,
-      do: {:ok, %{tokens: nil, network: nil, relay: nil, relays: false, up: false, aside: Server.aside?()}, {:continue, :up}},
+      do: {:ok, %{tokens: nil, network: nil, relay: nil, relays: false, up: false, aside: Server.aside?(), again: nil}, {:continue, :up}},
       else: :ignore
   end
 
@@ -84,11 +84,10 @@ defmodule OneCore.Tunnel do
   def handle_info({port, {:exit_status, status}}, state) do
     tunnel = Enum.find([:network, :relay], &(state[&1] == port))
     Logger.warning("cloudflared for the #{tunnel} tunnel ended (#{status}), so it's started again in #{div(@again, 1000)} s")
-    Process.send_after(self(), :run, @again)
-    {:noreply, if(tunnel, do: %{state | tunnel => nil}, else: state)}
+    {:noreply, again(if(tunnel, do: %{state | tunnel => nil}, else: state))}
   end
 
-  def handle_info(:run, state), do: {:noreply, run(state)}
+  def handle_info(:run, state), do: {:noreply, run(%{state | again: nil})}
   def handle_info(:up, state), do: {:noreply, run(%{state | up: true})}
 
   # Brings what runs to what it's to: the network's connector while it takes calls, and the relay with its connector
@@ -122,9 +121,13 @@ defmodule OneCore.Tunnel do
   rescue
     error ->
       Logger.warning("Couldn't run the network's tunnels, so they're tried again in #{div(@again, 1000)} s: #{Exception.message(error)}")
-      Process.send_after(self(), :run, @again)
-      state
+      again(state)
   end
+
+  # Tries again in `@again`, once: each report that moves it runs it too, and a timer for each that failed added up to
+  # a try every second (PTC, 2 Dec, under an edge with no tunnels).
+  defp again(%{again: nil} = state), do: %{state | again: Process.send_after(self(), :run, @again)}
+  defp again(state), do: state
 
   # The tunnels' tokens and the origin secret, as the edge gives them to one of the network's servers, which the
   # origin is given as they come.
