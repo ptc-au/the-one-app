@@ -29,11 +29,11 @@ behind. `tooling/testflight` is how a build is finished; this is what it and the
   `signingStyle` `manual`, the certificate and each target's profile by name, works (`tooling/testflight`).
 - The team is X96JC3HCV7, the owner's own (Individual), which signs the One App (`app.theone.client`) and The PTC
   App. Its Apple Development identity, for a development build on the owner's phone, is in a keychain of its own on
-  the Mac, `ptc-build`, not the login keychain, whose password is the 1Password item "Mac build keychain (ptc-build)"
-  in the `ptc-nosudo` vault, and on the Mac in `~/.config/ptc/build-keychain-pw`. Its Apple Distribution identity,
-  for TestFlight, and its Developer ID Application identity, which `tooling/release` signs a Mac's server and app
-  with, are each a .p12 in 1Password ("Apple Distribution identity", "Developer ID Application identity", each with
-  its "... password" item, in `ptc-nosudo`), the Developer ID one in the repo's GitHub secrets too
+  the Mac, `ptc-build`, not the login keychain, whose password is `MAC_BUILD_KEYCHAIN_PASSWORD` in `.env.schema`
+  (Infisical `the-one-app`, env `prod`), and on the Mac in `~/.config/ptc/build-keychain-pw`. Its Apple Distribution
+  identity, for TestFlight, and its Developer ID Application identity, which `tooling/release` signs a Mac's server
+  and app with, are each base64-encoded `.p12` secrets in `.env.schema` (`APPLE_DISTRIBUTION_P12_B64`,
+  `DEVELOPER_ID_P12`, with their passwords beside them), the Developer ID one in the repo's GitHub secrets too
   (`DEVELOPER_ID_P12`, `DEVELOPER_ID_P12_PASSWORD`), and on no Mac. The public repo's runs sign nothing for the App
   Store: `tooling/testflight` signs on Linux.
 - The team's App Store Connect API key (Admin, `R49QVKSHMK`; its item is in Agent Memory) makes App IDs

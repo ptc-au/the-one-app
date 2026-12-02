@@ -40,6 +40,7 @@
 // tail consumer, so it hears what each did.
 import { createPrivateKey, generateKeyPairSync, sign } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, relative, resolve } from "node:path";
 import { $, Glob } from "bun";
 
@@ -51,16 +52,32 @@ if (what === "build" && !rest[0]) throw new Error("bun edge.js build <folder>: a
 if (what === "deploy" && !rest[0]) throw new Error("bun edge.js deploy https://<address>: a deploy is to a network, by its address");
 const at = what === "deploy" ? new URL(rest[0]) : null;
 if (at && (at.protocol !== "https:" || at.pathname !== "/")) throw new Error("A network's address is https://<name>, with no path");
-// Each network's edge is in its own Cloudflare account, which only its own token reaches: the field `api_token` of the
-// 1Password item "Cloudflare edge deploy" tagged `vault/<its host>`, which `tooling/vault-sync` puts in the network's
-// Vault for Software Update, or CLOUDFLARE_API_TOKEN.
+// Each network's edge is in its own Cloudflare account, which only its own token reaches: `CLOUDFLARE_API_TOKEN`
+// resolved from that network's repo `.env.schema` via `varlock`, or set in the environment.
 if (at && !process.env.CLOUDFLARE_API_TOKEN) {
-  const about = `the 1Password item "Cloudflare edge deploy" tagged vault/${at.hostname}`;
-  const items = await $`op item list --tags ${`vault/${at.hostname}`} --format json`.quiet().nothrow();
-  if (items.exitCode !== 0) throw new Error(`No Cloudflare token: set CLOUDFLARE_API_TOKEN, or sign in to 1Password (\`op\`) to read ${about}`);
-  const item = JSON.parse(items.text()).find((/** @type {{title: string}} */ item) => item.title === "Cloudflare edge deploy");
-  if (!item) throw new Error(`No Cloudflare token for ${at.hostname}: there's no ${about}, and CLOUDFLARE_API_TOKEN isn't set`);
-  process.env.CLOUDFLARE_API_TOKEN = (await $`op read ${`op://${item.vault.id}/${item.id}/api_token`}`.quiet()).text().trim();
+  const repos = (await $`${root}/tooling/networks`.quiet()).text().trim().split("\n").filter(Boolean);
+  let repo = null;
+  for (const r of repos) {
+    const addr = (await $`git -C ${r} show origin/main:app/address`.quiet().nothrow()).text().trim();
+    if (addr === at.origin) { repo = r; break; }
+  }
+  if (!repo) throw new Error(`No Cloudflare token for ${at.hostname}: set CLOUDFLARE_API_TOKEN, or keep that network's repo with a .env.schema`);
+  let schemaPath = `${repo}/.env.schema`;
+  let tmpSchema = null;
+  if (!existsSync(schemaPath)) {
+    const fromGit = await $`git -C ${repo} show origin/main:.env.schema`.quiet().nothrow();
+    if (fromGit.exitCode !== 0) throw new Error(`No Cloudflare token for ${at.hostname}: no .env.schema in ${repo} or origin/main`);
+    tmpSchema = `${tmpdir()}/edge-schema-${process.pid}.env.schema`;
+    await Bun.write(tmpSchema, fromGit.text());
+    schemaPath = tmpSchema;
+  }
+  try {
+    const res = await $`varlock printenv --path ${schemaPath} CLOUDFLARE_API_TOKEN`.quiet().nothrow();
+    if (res.exitCode !== 0) throw new Error(`No Cloudflare token for ${at.hostname}: \`varlock printenv --path ${schemaPath} CLOUDFLARE_API_TOKEN\` failed (${res.stderr.toString().trim()})`);
+    process.env.CLOUDFLARE_API_TOKEN = res.text().trim();
+  } finally {
+    if (tmpSchema) rmSync(tmpSchema, { force: true });
+  }
 }
 
 /** The first part of each path a piece of the edge answers (`edge.ts`). The web client's files are the rest. */
@@ -133,10 +150,10 @@ if (what !== "pages") {
 // version, the lowest build of the app it runs on (`clients/app/page/update.json`), and each file's SHA-256. As
 // Tauri's updater and Sparkle do, the app takes it only with `update.json.sig`, the platform's Ed25519 signature of
 // `update.json`, whose public half it has built in, so neither whoever runs the network's edge nor anything in front
-// of it can give the app a page of their own. PAGE_SIGNING_KEY is its private half, a PKCS#8 DER in base64 (in
-// 1Password, "The One App page signing key"), read from there when the variable isn't set; without a key a build or
-// deploy refuses, as an unsigned page is one apps refuse. A local network's edge signs with a key made as it starts,
-// whose public half no app has, so no app takes its page, as reading the platform's from 1Password took 1.2 s of it.
+// of it can give the app a page of their own. PAGE_SIGNING_KEY is its private half, a PKCS#8 DER in base64 (resolved
+// from `.env.schema` via `varlock` when unset); without a key a build or deploy refuses, as an unsigned page is one
+// apps refuse. A local network's edge signs with a key made as it starts, whose public half no app has, so no app
+// takes its page.
 const version = (await $`sh ${root}/tooling/version`.text()).trim();
 {
   const files = {};
@@ -149,7 +166,7 @@ const version = (await $`sh ${root}/tooling/version`.text()).trim();
   await Bun.write(`${web}/page/update.json`, said);
   const key = dev && !process.env.PAGE_SIGNING_KEY
     ? generateKeyPairSync("ed25519").privateKey
-    : createPrivateKey({ key: Buffer.from(process.env.PAGE_SIGNING_KEY || (await $`op read ${"op://van-tonder-nosudo/The One App page signing key/credential"}`.text()).trim(), "base64"), format: "der", type: "pkcs8" });
+    : createPrivateKey({ key: Buffer.from(process.env.PAGE_SIGNING_KEY || (await $`varlock printenv --path ${root} PAGE_SIGNING_KEY`.text()).trim(), "base64"), format: "der", type: "pkcs8" });
   await Bun.write(`${web}/page/update.json.sig`, sign(null, said, key).toString("base64"));
 }
 

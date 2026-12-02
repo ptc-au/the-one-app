@@ -36,7 +36,7 @@
 # build number is the commit's count of commits (`tooling/version`).
 set -euo pipefail
 
-# The team that signs the One App, and its App Store Connect API key, an Admin's, whose .p8 is in 1Password.
+# The team that signs the One App, and its App Store Connect API key, an Admin's, whose .p8 is in `.env.schema`.
 team=X96JC3HCV7
 key_id=R49QVKSHMK
 issuer=2dac44a7-07fb-45f2-85a8-e7f63345f838
@@ -47,7 +47,7 @@ milestone=
 network=$(cd "$1" && pwd)
 cd "$(dirname "$0")/.."
 [[ $(uname) != Linux ]] || exec > >(while IFS= read -r line; do printf '%4ds %s\n' "$SECONDS" "$line"; done) 2>&1
-ASC_KEY=$(op document get "PTC Builds App Store Connect API key (key $key_id)" --vault ptc-nosudo) || exit 1
+ASC_KEY=$(varlock printenv --path . ASC_API_KEY_P8) || exit 1
 export ASC_KEY key_id issuer
 work=$(umask 077 && mktemp -d) && trap 'rm -rf "$work"' EXIT
 
@@ -278,8 +278,8 @@ for extension_bundle in (bundle / "PlugIns").glob("*.appex"):
 PYTHON
 
 # Signed by rcodesign, the one `mise.toml` names: the extension first, then the app around it.
-op document get "Apple Distribution identity" --vault ptc-nosudo --out-file "$work/distribution.p12" >/dev/null
-op read -n "op://ptc-nosudo/Apple Distribution identity password/password" >"$work/distribution.password"
+varlock printenv --path . APPLE_DISTRIBUTION_P12_B64 | base64 -d >"$work/distribution.p12"
+varlock printenv --path . APPLE_DISTRIBUTION_PASSWORD >"$work/distribution.password"
 rcodesign=$(mise which rcodesign)
 sign() {
   "$rcodesign" sign --p12-file "$work/distribution.p12" --p12-password-file "$work/distribution.password" "$@" >"$work/signing" 2>&1 ||

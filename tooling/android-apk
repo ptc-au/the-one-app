@@ -17,8 +17,8 @@
 #
 # These go in with apktool. Its address (`address`) goes in as its `assets/network`, read as the app starts (`bundled`
 # in core/client). It's aligned and signed with the platform's Android release key, which signs every network's APK
-# and each update after, as Android takes an update only signed as the app it replaces ("The One App Android release
-# keystore" in 1Password's `ptc-nosudo`, its password beside it; `ANDROID_KEYS` in apps/sign-in/edge/wrangler.jsonc names
+# and each update after, as Android takes an update only signed as the app it replaces (`ANDROID_KEYSTORE_B64` and
+# `ANDROID_KEYSTORE_PASSWORD` in `.env.schema`, resolved via `varlock`; `ANDROID_KEYS` in apps/sign-in/edge/wrangler.jsonc names
 # it), or with the keystore given, whose password is ANDROID_KEYSTORE_PASSWORD (the Android SDK's debug keystore's is
 # `android`):
 #
@@ -36,8 +36,8 @@ if [[ -n ${4:-} ]]; then
   keystore=$4
 else
   keystore=$work/release.p12
-  op document get "The One App Android release keystore" --vault ptc-nosudo --out-file "$keystore" >/dev/null
-  ANDROID_KEYSTORE_PASSWORD=$(op read -n "op://ptc-nosudo/The One App Android release keystore password/password")
+  varlock printenv --path "$root" ANDROID_KEYSTORE_B64 | base64 -d >"$keystore"
+  ANDROID_KEYSTORE_PASSWORD=$(varlock printenv --path "$root" ANDROID_KEYSTORE_PASSWORD)
 fi
 export ANDROID_KEYSTORE_PASSWORD
 
