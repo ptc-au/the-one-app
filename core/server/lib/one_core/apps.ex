@@ -246,7 +246,9 @@ defmodule OneCore.Apps do
   it finds its stale pages.
   """
   def built do
-    telling(fn -> Server.tell("changed", %{library: OneCore.Entrypoint.library().code, apps: %{}, tools: ["builds"]}) end)
+    telling(fn ->
+      Server.tell("changed", %{library: OneCore.Entrypoint.library().code, apps: %{}, tools: ["builds"]})
+    end)
   end
 
   defp telling(tell) do
@@ -325,7 +327,11 @@ defmodule OneCore.Apps do
   what its machine lacks.
   """
   def unwalled(name) do
-    lacks = for key <- Servers.own(@network), {@sandbox, _service, why} <- Servers.lacking(key), do: "#{Servers.name(key) || key}: #{why}"
+    lacks =
+      for key <- Servers.own(@network),
+          {@sandbox, _service, why} <- Servers.lacking(key),
+          do: "#{Servers.name(key) || key}: #{why}"
+
     "#{name} is untrusted, and none of the network's servers has the sandbox it runs behind" <>
       if(lacks == [], do: ".", else: ": " <> Enum.join(lacks, "; ") <> ".")
   end
@@ -351,7 +357,12 @@ defmodule OneCore.Apps do
   """
   def takers(trusted) do
     servers = servers(trusted)
-    OneCore.Placement.place(servers, OneCore.Placement.kept(ready(servers), stopped(servers), Server.key()), Server.key())
+
+    OneCore.Placement.place(
+      servers,
+      OneCore.Placement.kept(ready(servers), stopped(servers), Server.key()),
+      Server.key()
+    )
   end
 
   @doc """
@@ -422,7 +433,12 @@ defmodule OneCore.Apps do
     runs = loads?(owner)
     {latest, here} = ask({:latest, runs})
     looked = Enum.uniq(Map.values(installed)) -- (known ++ here)
-    {looked, told} = if only == :all, do: {looked, %{}}, else: {Enum.filter(looked, &is_map_key(only, &1)), Map.reject(only, &is_nil(elem(&1, 1)))}
+
+    {looked, told} =
+      if only == :all,
+        do: {looked, %{}},
+        else: {Enum.filter(looked, &is_map_key(only, &1)), Map.reject(only, &is_nil(elem(&1, 1)))}
+
     newer = Store.newer(looked, latest, runs, told)
     {changed, any} = ask({:looked, owner, runs, installed, loaded ++ newer, Map.keys(latest) ++ here})
     # A process waiting for a sync, as one whose own code brought the newer version in does, can't follow until it ends.
@@ -445,7 +461,12 @@ defmodule OneCore.Apps do
 
       Logger.info("#{artifact}: version #{number} #{text}",
         record?: true,
-        attributes: %{"event.name" => "one.app.started", "one.app" => Path.basename(artifact), "one.version" => number, "one.runs" => runs}
+        attributes: %{
+          "event.name" => "one.app.started",
+          "one.app" => Path.basename(artifact),
+          "one.version" => number,
+          "one.runs" => runs
+        }
       )
     end
 
@@ -497,55 +518,67 @@ defmodule OneCore.Apps do
     # someone's apps, or everyone's, if it couldn't say whose apps run here. A bucket that didn't answer has
     # this server look again once it does (`OneCore.Bucket`). What's loaded already is adopted, not loaded again.
     {here, state} =
-      try do
-        here = here(key)
-
-        # What's installed for each is read at once, and every app of theirs is loaded beside the others, as one
-        # owner's are: an app two of them have is loaded once, and taken over by each.
-        reads =
-          here
-          |> Task.async_stream(
-            fn owner ->
-              try do
-                {:ok, :timer.tc(fn -> Installed.running(owner) end, :millisecond)}
-              rescue
-                unanswered -> {:error, unanswered}
-              end
-            end,
-            timeout: :infinity
-          )
-          |> Enum.zip_with(here, fn {:ok, read}, owner -> {owner, read} end)
-
-        looking = Enum.uniq(for {_owner, {:ok, {_ms, installed}}} <- reads, artifact <- Map.values(installed), do: artifact)
-        {loading, newer} = :timer.tc(fn -> Store.newer(looking, %{}) end, :millisecond)
-
-        state =
-          for {owner, read} <- reads, reduce: state do
-            state ->
-              with {:ok, {read, installed}} <- read do
-                try do
-                  mine = for {artifact, _number, _loaded} = version <- newer, artifact in Map.values(installed), do: version
-                  {state, _changed, _any} = took_over(state, owner, true, installed, mine)
-                  Logger.info("#{owner}'s #{map_size(installed)} apps started here: what's installed read in #{read} ms, the apps loaded in #{loading} ms")
-                  state
-                rescue
-                  unanswered -> unstarted(state, owner, unanswered)
-                end
-              else
-                {:error, unanswered} -> unstarted(state, owner, unanswered)
-              end
-          end
-
-        LoadedVersion.release(for {_artifact, _number, {:ok, version}} <- newer, do: version)
-        {here, state}
-      rescue
-        unanswered -> {[], unstarted(state, "everyone", unanswered)}
-      end
+      OneCore.Start.step("start apps", fn -> started(key, state) end)
 
     # Whoever else something loaded here is installed for, this looked at before it restarted: they're looked at
     # again beside this, as reading what's installed for them may call an app, and what's theirs is adopted.
     Task.start(fn -> for owner <- LoadedVersion.owners() -- here, do: sync(owner) end)
     {:noreply, state}
+  end
+
+  defp started(key, state) do
+    try do
+      here = here(key)
+
+      # What's installed for each is read at once, and every app of theirs is loaded beside the others, as one
+      # owner's are: an app two of them have is loaded once, and taken over by each.
+      reads =
+        here
+        |> Task.async_stream(
+          fn owner ->
+            try do
+              {:ok, :timer.tc(fn -> Installed.running(owner) end, :millisecond)}
+            rescue
+              unanswered -> {:error, unanswered}
+            end
+          end,
+          timeout: :infinity
+        )
+        |> Enum.zip_with(here, fn {:ok, read}, owner -> {owner, read} end)
+
+      looking =
+        Enum.uniq(for {_owner, {:ok, {_ms, installed}}} <- reads, artifact <- Map.values(installed), do: artifact)
+
+      {loading, newer} = :timer.tc(fn -> Store.newer(looking, %{}) end, :millisecond)
+
+      state =
+        for {owner, read} <- reads, reduce: state do
+          state ->
+            with {:ok, {read, installed}} <- read do
+              try do
+                mine =
+                  for {artifact, _number, _loaded} = version <- newer, artifact in Map.values(installed), do: version
+
+                {state, _changed, _any} = took_over(state, owner, true, installed, mine)
+
+                Logger.info(
+                  "#{owner}'s #{map_size(installed)} apps started here: what's installed read in #{read} ms, the apps loaded in #{loading} ms"
+                )
+
+                state
+              rescue
+                unanswered -> unstarted(state, owner, unanswered)
+              end
+            else
+              {:error, unanswered} -> unstarted(state, owner, unanswered)
+            end
+        end
+
+      LoadedVersion.release(for {_artifact, _number, {:ok, version}} <- newer, do: version)
+      {here, state}
+    rescue
+      unanswered -> {[], unstarted(state, "everyone", unanswered)}
+    end
   end
 
   defp unstarted(state, whose, unanswered) do
@@ -574,7 +607,9 @@ defmodule OneCore.Apps do
   def handle_call(:syncing, _from, state), do: {:reply, Map.keys(state.syncs), state}
 
   def handle_call(:waiting, _from, state) do
-    waiting = for {_owner, sync} <- state.syncs, {pid, _tag} <- sync.waiting ++ elem(sync.next || {[], [], []}, 0), do: pid
+    waiting =
+      for {_owner, sync} <- state.syncs, {pid, _tag} <- sync.waiting ++ elem(sync.next || {[], [], []}, 0), do: pid
+
     {:reply, waiting, state}
   end
 
@@ -586,7 +621,9 @@ defmodule OneCore.Apps do
     gone =
       for artifact <- Map.values(installed), artifact in here, not is_map_key(state.running, artifact), do: artifact
 
-    state = if gone != [] and state.syncs[owner].next == nil, do: put_in(state.syncs[owner].next, {[], [], :all}), else: state
+    state =
+      if gone != [] and state.syncs[owner].next == nil, do: put_in(state.syncs[owner].next, {[], [], :all}), else: state
+
     {:reply, {changed, any}, state}
   end
 
@@ -604,7 +641,9 @@ defmodule OneCore.Apps do
   def handle_call(:refresh, _from, state), do: {:reply, :ok, %{state | reloaded: %{}}}
   def handle_call(:installed, _from, state), do: {:reply, state.installed, state}
   def handle_call({:version, artifact}, _from, state), do: {:reply, loaded(state.running[artifact]), state}
-  def handle_call({:number, artifact}, _from, state), do: {:reply, state.latest[artifact] || state.described[artifact], state}
+
+  def handle_call({:number, artifact}, _from, state),
+    do: {:reply, state.latest[artifact] || state.described[artifact], state}
 
   def handle_call({:installed_for, artifact}, _from, state) do
     {:reply, for({owner, installed} <- state.installed, artifact in Map.values(installed), do: owner), state}

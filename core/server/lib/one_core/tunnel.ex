@@ -25,6 +25,7 @@ defmodule OneCore.Tunnel do
   """
   use GenServer
   require Logger
+  require OpenTelemetry.Tracer, as: Tracer
   alias OneCore.{Edge, Server, Servers}
 
   # The cloudflared it runs, for each kind of machine a network server is, with its SHA-256, from Cloudflare's
@@ -59,7 +60,19 @@ defmodule OneCore.Tunnel do
   def init(nil) do
     if Application.get_env(:one_core, :address) && Server.origin() > 0 do
       Registry.register(OneCore.Waiting, :listed, nil)
-      state = %{tokens: nil, listed: Servers.network?(Server.key()), network: nil, relay: nil, relays: false, up: false, aside: Server.aside?(), again: nil}
+
+      state = %{
+        tokens: nil,
+        listed: Servers.network?(Server.key()),
+        network: nil,
+        relay: nil,
+        relays: false,
+        up: false,
+        aside: Server.aside?(),
+        again: nil,
+        connecting: %{}
+      }
+
       {:ok, state, {:continue, :up}}
     else
       :ignore
@@ -84,12 +97,16 @@ defmodule OneCore.Tunnel do
   @impl true
   def handle_info({port, {:data, {_, line}}}, state) when is_port(port) do
     Logger.debug("cloudflared: #{line}")
-    {:noreply, state}
+    {:noreply, connected(state, port, line)}
   end
 
   def handle_info({port, {:exit_status, status}}, state) do
     tunnel = Enum.find([:network, :relay], &(state[&1] == port))
-    Logger.warning("cloudflared for the #{tunnel} tunnel ended (#{status}), so it's started again in #{div(@again, 1000)} s")
+
+    Logger.warning(
+      "cloudflared for the #{tunnel} tunnel ended (#{status}), so it's started again in #{div(@again, 1000)} s"
+    )
+
     {:noreply, again(if(tunnel, do: %{state | tunnel => nil}, else: state))}
   end
 
@@ -101,6 +118,7 @@ defmodule OneCore.Tunnel do
   def handle_info(:listed, %{listed: false} = state) do
     if Servers.network?(Server.key()) do
       tunnel = self()
+
       Task.start(fn ->
         try do
           OneCore.Apps.sync("network")
@@ -126,16 +144,21 @@ defmodule OneCore.Tunnel do
 
     state =
       cond do
-        takes and state.network == nil -> %{state | network: connect(state.tokens["token"], Server.origin())}
-        not takes and state.network != nil -> %{state | network: disconnect(state.network)}
-        true -> state
+        takes and state.network == nil ->
+          connecting(%{state | network: connect(state.tokens["token"], Server.origin())}, :network)
+
+        not takes and state.network != nil ->
+          %{state | network: disconnect(state.network)}
+
+        true ->
+          state
       end
 
     cond do
       state.relays and state.listed and state.relay == nil ->
         {:ok, port} = Server.relay_start(String.to_integer(System.get_env("ONE_RELAY_PORT", "0")))
         Logger.info("This server runs the network's relay, on port #{port}")
-        %{state | relay: connect(state.tokens["relay"], port)}
+        connecting(%{state | relay: connect(state.tokens["relay"], port)}, :relay)
 
       not (state.relays and state.listed) and state.relay != nil ->
         disconnect(state.relay)
@@ -148,8 +171,33 @@ defmodule OneCore.Tunnel do
     end
   rescue
     error ->
-      Logger.warning("Couldn't run the network's tunnels, so they're tried again in #{div(@again, 1000)} s: #{Exception.message(error)}")
+      Logger.warning(
+        "Couldn't run the network's tunnels, so they're tried again in #{div(@again, 1000)} s: #{Exception.message(error)}"
+      )
+
       again(state)
+  end
+
+  # How long a connector took to connect, as the span `tunnel connect`: from when it's started until cloudflared says
+  # it registered its first connection to Cloudflare.
+  defp connecting(state, tunnel) do
+    case Map.fetch!(state, tunnel) do
+      port when is_port(port) ->
+        span = Tracer.start_span(:otel_ctx.new(), "tunnel connect", %{attributes: %{"one.tunnel" => tunnel}})
+        put_in(state.connecting[port], span)
+
+      _local ->
+        state
+    end
+  end
+
+  defp connected(state, port, line) do
+    with %{^port => span} <- state.connecting, true <- String.contains?(line, "Registered tunnel connection") do
+      OpenTelemetry.Span.end_span(span)
+      %{state | connecting: Map.delete(state.connecting, port)}
+    else
+      _ -> state
+    end
   end
 
   # Tries again in `@again`, once: each report that moves it runs it too, and a timer for each that failed added up to
@@ -161,8 +209,18 @@ defmodule OneCore.Tunnel do
   # origin is given as they come.
   defp tokens do
     path = "/presigner/tunnel"
-    response = Edge.send!(method: :post, url: Application.fetch_env!(:one_core, :address) <> path, body: "", headers: Edge.signed(path, ""))
-    if response.status != 200, do: raise("the edge didn't give the tunnels' tokens (#{response.status}): #{inspect(response.body)}")
+
+    response =
+      Edge.send!(
+        method: :post,
+        url: Application.fetch_env!(:one_core, :address) <> path,
+        body: "",
+        headers: Edge.signed(path, "")
+      )
+
+    if response.status != 200,
+      do: raise("the edge didn't give the tunnels' tokens (#{response.status}): #{inspect(response.body)}")
+
     Server.admit(response.body["secret"])
     response.body
   end
@@ -195,7 +253,20 @@ defmodule OneCore.Tunnel do
       :exit_status,
       :stderr_to_stdout,
       line: 4096,
-      args: ["-c", @runs, program(), "tunnel", "--no-autoupdate", "--loglevel", "warn", "--grace-period", "5s", "run", "--url", "http://127.0.0.1:#{port}"],
+      args: [
+        "-c",
+        @runs,
+        program(),
+        "tunnel",
+        "--no-autoupdate",
+        "--loglevel",
+        "info",
+        "--grace-period",
+        "5s",
+        "run",
+        "--url",
+        "http://127.0.0.1:#{port}"
+      ],
       env: [{~c"TUNNEL_TOKEN", String.to_charlist(token)}]
     ])
   end
@@ -209,7 +280,10 @@ defmodule OneCore.Tunnel do
     unless File.exists?(path) do
       url = "https://github.com/cloudflare/cloudflared/releases/download/#{@version}/#{name}"
       body = Req.get!(url, retry: :transient).body
-      if Base.encode16(:crypto.hash(:sha256, body), case: :lower) != sha256, do: raise("#{url} isn't the cloudflared it should be")
+
+      if Base.encode16(:crypto.hash(:sha256, body), case: :lower) != sha256,
+        do: raise("#{url} isn't the cloudflared it should be")
+
       File.mkdir_p!(Path.dirname(path))
       File.write!(path <> ".part", body)
       File.chmod!(path <> ".part", 0o755)

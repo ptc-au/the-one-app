@@ -20,6 +20,8 @@ defmodule OneCore.Application do
     OneCore.Cache.table()
     # When each target this server asks last missed its deadline (`OneCore.Asks`), which this process keeps too.
     OneCore.Asks.table()
+    # How long each step of its start took (`OneCore.Start`), which this process keeps too.
+    OneCore.Start.table()
 
     # A server that couldn't reach the bucket may have missed being told something meanwhile: once it can, it looks again.
     OneCore.Bucket.Fuse.install(&Apps.reconnected/0)
@@ -27,7 +29,7 @@ defmodule OneCore.Application do
     Calendar.put_time_zone_database(Tz.TimeZoneDatabase)
     {:ok, key} = Iroh.key(Server.key_file())
 
-    if joined?(key, Application.get_env(:one_core, :owner, "network")) do
+    if OneCore.Start.step("start joined", fn -> joined?(key, Application.get_env(:one_core, :owner, "network")) end) do
       # What state each call is in, which this process, the application's, keeps.
       OneCore.Call.State.table()
       # What everyone has deployed (`OneCore.Apps.Deploy.deployed/0`), which this process keeps too.
@@ -69,7 +71,7 @@ defmodule OneCore.Application do
           # What tells an app's events once the call that kept them has answered (`OneCore.Events.Sender`).
           {Registry, keys: :unique, name: OneCore.Events.Sender.Registry},
           {DynamicSupervisor, name: OneCore.Events.Sender.Supervisor}
-        ] ++ if(standby, do: [Apps], else: [Servers.Report, Apps | serving])
+        ] ++ Enum.map(if(standby, do: [Apps], else: [Servers.Report, Apps | serving]), &OneCore.Start.child/1)
 
       with {:ok, _supervisor} = started <-
              Supervisor.start_link(children, strategy: :one_for_one, name: OneCore.Supervisor) do
@@ -92,15 +94,19 @@ defmodule OneCore.Application do
           Apps.started()
 
           if standby do
-            Release.take_over()
-            for child <- [Servers.Report | serving], do: {:ok, _} = Supervisor.start_child(OneCore.Supervisor, child)
+            OneCore.Start.step("start standby", &Release.take_over/0)
+
+            for child <- [Servers.Report | serving],
+                do: {:ok, _} = Supervisor.start_child(OneCore.Supervisor, OneCore.Start.child(child))
           end
 
-          Logger.info("This server's apps are started, #{elem(:erlang.statistics(:wall_clock), 0)} ms after the runtime began")
+          Logger.info("This server's apps are started, #{OneCore.Start.done(%{"one.standby" => standby})}")
           OneCore.Hooks.observe("started", %{"server" => key}, {nil, OneCore.Servers.owner()})
+
           if Application.get_env(:one_core, :installed, false),
             do: Release.running(),
             else: Release.told(%{"server_daemon_status" => "running"})
+
           # A new network's first server makes it, once it's running (`OneCore.Apps.Lifecycle.found/1`).
           if owner = Application.get_env(:one_core, :first_owner) do
             with {:error, why} <- OneCore.Apps.Lifecycle.found("users/" <> owner),
