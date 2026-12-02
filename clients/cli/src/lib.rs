@@ -129,8 +129,15 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
         ["mcp", ..] => "mcp",
         _ => "cli",
     };
-    // A server's machine answers what's asked of the device it is, as a computer's app does: Remote Shell's runner.
-    let tools = if service == "server" { remote_shell_client::tools() } else { Vec::new() };
+    // A server's machine answers what's asked of the device it is, as a computer's app does: Remote Shell's runner
+    // and its meter.
+    let tools = if service == "server" {
+        let mut tools = remote_shell_client::tools();
+        tools.push(Arc::new(client::load::Load));
+        tools
+    } else {
+        Vec::new()
+    };
     let client = Client::open(client::home()?, service, resolvers(), tools).await?;
     // A server runs whether or not its device is signed in, as a new network's first server's isn't until its owner
     // has joined: the network knows a server by its own key. So is one made for whoever `ONE_SUBJECT` names, as a

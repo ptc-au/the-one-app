@@ -267,6 +267,9 @@ async fn open(home: std::path::PathBuf) -> anyhow::Result<Arc<Client>> {
         // The MCP servers an app runs on a computer of its person's, as an app's helper for a Mac is.
         #[cfg(not(mobile))]
         tools.push(Arc::new(::client::stdio::Programs::default()));
+        // How busy the computer is (Device Activity).
+        #[cfg(not(mobile))]
+        tools.push(Arc::new(::client::load::Load));
         // A native window's inspector, which is this program's own.
         tools.push(Arc::new(native::Inspector));
         Client::open(home, "app", cli::resolvers(), tools).await
