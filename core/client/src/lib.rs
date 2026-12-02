@@ -212,7 +212,11 @@ static WITHOUT_WINDOW: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock
 /// What asks over the web: the presigner at a network's address, the bucket by a link, and the core's release, whose
 /// builds every update downloads. Its TLS is the one iroh reaches the relay with.
 pub fn web() -> Result<reqwest::Client> {
-    let tls = iroh::tls::CaTlsConfig::default().client_config(iroh::tls::default_provider())?;
+    let mut tls = iroh::tls::CaTlsConfig::default().client_config(iroh::tls::default_provider())?;
+    // HTTP/2 where the site speaks it, as the network's edge does, so what's asked at once shares one connection: a
+    // server's start asks the presigner up to 16 things at once (`serving/prefetch.rs`), each over a TLS connection
+    // of its own on HTTP/1.1. reqwest offers neither by itself with a TLS config it's given.
+    tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(reqwest::Client::builder().tls_backend_preconfigured(tls).connect_timeout(WEB_CONNECT).build()?)
 }
 
