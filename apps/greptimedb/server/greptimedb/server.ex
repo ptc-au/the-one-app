@@ -41,9 +41,6 @@ defmodule GreptimeDB.Server do
   # How often the edge's minutes kept in the app's artifact are sent here, GreptimeDB's size measured and its data
   # flushed and metadata saved, in ms.
   @every 60_000
-  # How long a server elected in another's place waits before it starts GreptimeDB, in ms: that one may still be
-  # running it, writing to the same bucket, until it next tries to save, within `@every`, and finds it lost.
-  @handover 75_000
   # Its config: caches and buffers capped to fit a 2-core, 4 GB server beside everything else, and every protocol off but
   # HTTP (OTLP and SQL), on 127.0.0.1.
   @config """
@@ -162,11 +159,11 @@ defmodule GreptimeDB.Server do
 
   @impl GenServer
   # A server with GreptimeDB's metadata on its disk, as after a restart, starts it again where it's still the leader,
-  # from the snapshot where there is one.
+  # from the snapshot where there is one, once the wait its election set is over.
   def handle_info(:resume, state) do
     with true <- File.dir?(metadata()),
-         %{} = was <- leader(context(), :resumed, []) do
-      started(state, if(GreptimeDB.Leader.restore?(was), do: was["snapshot"]))
+         %{} = blob <- leader(context(), :resumed, []) do
+      waited(state, blob)
     else
       _ -> {:noreply, state}
     end
@@ -174,25 +171,13 @@ defmodule GreptimeDB.Server do
     error -> elect_failed(error, state)
   end
 
-  # Elected: where another was the leader it waits for that one to find it lost (`@handover`), and then starts from
-  # the metadata that one last saved, where it's still the leader.
+  # Elected: where another was the leader it waits for that one to find it lost (`GreptimeDB.Leader.waits/3`), and
+  # then starts from the metadata that one last saved, where it's still the leader.
   def handle_info(:elect, %{leader: false} = state) do
-    with {:ok, _bucket} <- bucket() do
-      me = OneCore.Service.server()
-      was = leader(context(), :elect, [])
-      snapshot = if GreptimeDB.Leader.restore?(was), do: was["snapshot"]
-
-      cond do
-        not GreptimeDB.Leader.elected?(was, me) ->
-          {:noreply, state}
-
-        GreptimeDB.Leader.wait?(was, me) ->
-          Process.send_after(self(), {:handover, snapshot}, @handover)
-          {:noreply, %{state | leader: true}}
-
-        true ->
-          started(state, snapshot)
-      end
+    with {:ok, _bucket} <- bucket(),
+         blob = leader(context(), :elect, [System.os_time(:millisecond)]),
+         true <- blob["leader"] == OneCore.Service.server() do
+      waited(state, blob)
     else
       _lacks -> {:noreply, state}
     end
@@ -339,6 +324,20 @@ defmodule GreptimeDB.Server do
 
       {:error, _lacks} ->
         {:noreply, %{state | leader: false}}
+    end
+  end
+
+  # The leader named in `blob` starts GreptimeDB from its snapshot, once the wait its election set is over.
+  defp waited(state, blob) do
+    snapshot = if GreptimeDB.Leader.restore?(blob), do: blob["snapshot"]
+
+    case GreptimeDB.Leader.waits(blob, OneCore.Service.server(), System.os_time(:millisecond)) do
+      0 ->
+        started(state, snapshot)
+
+      wait ->
+        Process.send_after(self(), {:handover, snapshot}, wait)
+        {:noreply, %{state | leader: true}}
     end
   end
 

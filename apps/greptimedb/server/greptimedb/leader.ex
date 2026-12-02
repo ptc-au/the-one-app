@@ -3,7 +3,8 @@ defmodule GreptimeDB.Leader do
   @moduledoc """
   Which server runs GreptimeDB, the leader, as leader election over one blob of the app's artifact (`metadata`): who the
   leader is (`leader`, its server's key) and GreptimeDB's metadata as that leader last saved it (`snapshot`, as
-  GreptimeDB's own `greptime cli meta snapshot save` makes it, in base64). It's only ever changed by a conditional
+  GreptimeDB's own `greptime cli meta snapshot save` makes it, in base64), and until when a leader elected in another's
+  place waits before it starts (`until`, `waits/3`). It's only ever changed by a conditional
   write (`OneCore.Artifact.get_and_update/3`), so of two servers that change it at once, one write lands and the other
   is given what landed to decide again: the blob is the fencing, as GreptimeDB has none of its own.
 
@@ -13,32 +14,47 @@ defmodule GreptimeDB.Leader do
   so they're checked alone (`apps/greptimedb/server/checks/leader.exs`).
   """
 
-  @doc """
-  The server `me` elected, for `OneCore.Artifact.get_and_update/3`: what was there (`was`, nil for nothing), and the
-  blob naming `me` the leader, with the snapshot that was there. Not over another leader that hasn't saved a snapshot
-  yet, as one that has just taken up GreptimeDB from its own disk (`resume/2`): a server elected then would start with
-  none, and the tables it made would take the bucket's data of theirs for their own, by the same numbers. That one
-  saves within a minute, and this is asked again in one.
-  """
-  def elect(%{"leader" => leader, "snapshot" => nil} = was, me) when leader != me, do: {was, was}
-  def elect(was, me), do: {was, %{"leader" => me, "snapshot" => was && was["snapshot"]}}
+  # How long a server elected in another's place waits before it starts GreptimeDB, in ms: that one may still be
+  # running it, writing to the same bucket, until it next looks whether it's still the leader, within a minute
+  # (`GreptimeDB.Server`), and finds it lost.
+  @handover 75_000
 
-  @doc "Whether `me` was elected over `was` (`elect/2`)."
-  def elected?(was, me), do: not match?(%{"leader" => leader, "snapshot" => nil} when leader != me, was)
+  @doc """
+  The server `me` elected at `now` (ms since the epoch), for `OneCore.Artifact.get_and_update/3`: the blob naming `me`
+  the leader, with the snapshot that was there, both what it writes and what it gives. Elected in another's place, the
+  blob says until when it waits (`until`, `waits/3`), so a server that starts again meanwhile waits out the rest. Not
+  over another leader that hasn't saved a snapshot yet, as one that has just taken up GreptimeDB from its own disk
+  (`resume/2`), where it gives that leader's blob, changing nothing: a server elected then would start with none, and
+  the tables it made would take the bucket's data of theirs for their own, by the same numbers. That one saves within a
+  minute, and this is asked again in one.
+  """
+  def elect(%{"leader" => leader, "snapshot" => nil} = was, me, _now) when leader != me, do: {was, was}
+  def elect(%{"leader" => me} = was, me, _now), do: {was, was}
+
+  def elect(was, me, now) do
+    blob = %{
+      "leader" => me,
+      "snapshot" => was && was["snapshot"],
+      "until" => if(was && was["leader"], do: now + @handover)
+    }
+
+    {blob, blob}
+  end
 
   @doc """
   `snapshot` saved by `me`, for `OneCore.Artifact.get_and_update/3`: `"kept"` with the blob naming `me` and that
   snapshot, where it still names `me`, and otherwise `"lost"`, changing nothing.
   """
-  def save(%{"leader" => me}, me, snapshot), do: {"kept", %{"leader" => me, "snapshot" => snapshot}}
+  def save(%{"leader" => me} = was, me, snapshot), do: {"kept", %{was | "snapshot" => snapshot}}
   def save(was, _me, _snapshot), do: {"lost", was}
 
   @doc """
-  Whether `me`, just elected over `was`, waits before starting GreptimeDB: where another server was the leader, it
-  may still be running GreptimeDB, writing to the same bucket, until it next tries to save and finds it lost, within a
-  minute (`GreptimeDB.Server`).
+  How long the leader `me`, in the blob `now` names, waits at `time` before it starts GreptimeDB, in ms: until the
+  `until` its election wrote (`elect/3`), where another server was the leader before it, as that one may still run
+  GreptimeDB; 0 where it doesn't wait.
   """
-  def wait?(was, me), do: was != nil and was["leader"] not in [nil, me]
+  def waits(%{"leader" => me, "until" => until}, me, time) when is_integer(until), do: max(until - time, 0)
+  def waits(_now, _me, _time), do: 0
 
   @doc """
   Whether a server starts from the snapshot in `was` rather than from its own disk: wherever there is one. What's on
@@ -55,7 +71,7 @@ defmodule GreptimeDB.Leader do
   where there's no blob yet, as before leaders were elected, when the metadata was on the one server that ran it; and
   otherwise `false`, changing nothing.
   """
-  def resume(nil, me), do: {true, elem(elect(nil, me), 1)}
+  def resume(nil, me), do: {true, %{"leader" => me, "snapshot" => nil}}
   def resume(%{"leader" => me} = was, me), do: {true, was}
   def resume(was, _me), do: {false, was}
 

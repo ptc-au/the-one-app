@@ -2,15 +2,19 @@
 #
 # Server a is the leader, and saves GreptimeDB's metadata twice, as it does each minute (`GreptimeDB.Server`): it looks
 # whether it's still the leader, flushes, and saves (`GreptimeDB.Leader.resume/2`, `save/3`). Meanwhile server b is
-# elected (`elect/2`), as the server holding the database lease is, and starts from the snapshot it read, where it's
+# elected (`elect/3`), as the server holding the database lease is, and starts from the snapshot it read, where it's
 # still the leader then. Each change is a conditional write of the one blob, as `OneCore.Artifact.get_and_update/3`
 # makes it (`conditional-writes`, `core/server/checks/assumptions.exs`), and either server may stop at any step. After
 # each interleaving, the invariants: once b's election landed, nothing a wrote did, so a deposed leader never overwrites
 # the metadata; and b started from the snapshot a last saved before it.
 #
+# And b, elected in a's place and started again within its wait, still waits it out: it doesn't start GreptimeDB within a
+# minute of its election, how often a looks whether it's still the leader (`GreptimeDB.Leader.waits/3`).
+#
 # Not checked, because no model can: that a stops GreptimeDB before b starts its own. GreptimeDB has no fencing of its
-# writes to the bucket, so that rests on time, `@handover` against how often a leader looks (`GreptimeDB.Server`), which
-# no doc bounds (`monotonic-clock`, `apps/database/server/checks/assumptions.exs`).
+# writes to the bucket, so that rests on time, the wait against how often a leader looks (`GreptimeDB.Server`), which
+# no doc bounds (`monotonic-clock`, `apps/database/server/checks/assumptions.exs`); and the wait's end is b's wall clock,
+# read again as it starts again, which NTP may step.
 root = Path.expand("../../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:exqlite, "~> 0.43"}])
 Code.require_file("apps/greptimedb/server/greptimedb/leader.ex", root)
@@ -69,11 +73,31 @@ leader = fn _world ->
   end
 end
 
-# b elected, then started from the snapshot it read, where it's still the leader.
+# The model checker's time, in ms since the epoch (`Explore.time/2`).
+now = fn -> Explore.time(:system, :millisecond) end
+
+# b elected, then started from the snapshot it named, where it's still the leader.
 elected = fn _world ->
-  was = Blob.get_and_update(&Leader.elect(&1, "b"))
-  snapshot = if Leader.restore?(was), do: was["snapshot"]
-  if Leader.elected?(was, "b") and Blob.get_and_update(&Leader.resume(&1, "b")), do: {:started, snapshot}
+  blob = Blob.get_and_update(&Leader.elect(&1, "b", now.()))
+  snapshot = if Leader.restore?(blob), do: blob["snapshot"]
+  if blob["leader"] == "b" and Blob.get_and_update(&Leader.resume(&1, "b")), do: {:started, snapshot}
+end
+
+# b elected in a's place, and started again 10 s later, within its wait (`GreptimeDB.Server`): it starts GreptimeDB
+# once the wait the blob says is over, as it would have had it not started again. Its result is when it starts, and when
+# it was elected.
+elected_restarted = fn _world ->
+  elected_at = now.()
+  blob = Blob.get_and_update(&Leader.elect(&1, "b", elected_at))
+
+  if blob["leader"] == "b" do
+    Explore.jump(10_000)
+
+    case Blob.get_and_update(&Leader.resumed(&1, "b")) do
+      false -> nil
+      blob -> {:starts_at, now.() + Leader.waits(blob, "b", now.()), elected_at}
+    end
+  end
 end
 
 # b, elected, started again before it took GreptimeDB up: it starts from the snapshot, not from its own disk.
@@ -106,6 +130,9 @@ always = fn run ->
   {before, after_elected} = Enum.split_while(writes, &(&1["leader"] != "b"))
 
   cond do
+    raised = Enum.find(Map.values(run.results), &match?({:raised, _}, &1)) ->
+      "a request raised: #{inspect(raised)}"
+
     Enum.any?(after_elected, &(&1["leader"] == "a")) ->
       "a's write landed after b was elected: #{inspect(writes)}"
 
@@ -114,6 +141,18 @@ always = fn run ->
       "b started from #{inspect(elem(run.results[:b], 1))}, not what a last saved: #{inspect(writes)}"
 
     true ->
+      nil
+  end
+end
+
+# A server elected in a's place doesn't start GreptimeDB within a minute of its election, how often a looks whether it's
+# still the leader, however it starts again meanwhile, so a has stopped its own first.
+waits_out = fn run ->
+  case run.results[:b] do
+    {:ok, {:starts_at, at, elected_at}} when at - elected_at < 60_000 ->
+      "b starts GreptimeDB #{at - elected_at} ms after its election, while a may still run it: #{inspect(Blob.writes())}"
+
+    _ ->
       nil
   end
 end
@@ -139,5 +178,11 @@ Explore.main([
     requests: %{a: leader, b: restarted},
     crashes: 1,
     always: always
+  },
+  %{
+    name: "a server elected in another's place starts again within its wait",
+    world: fn -> Blob.start(%{"leader" => "a", "snapshot" => "s0"}) end,
+    requests: %{a: leader, b: elected_restarted},
+    always: fn run -> always.(run) || waits_out.(run) end
   }
 ])

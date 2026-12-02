@@ -172,13 +172,19 @@ defmodule GreptimeDB do
   def bucket(call), do: Call.app(call, "vault").values(call, "GreptimeDB bucket")
 
   @doc """
-  The server `me` elected leader (`GreptimeDB.Leader.elect/2`), giving who was and the metadata they saved: what
-  `GreptimeDB.Server` starts from. Called by it.
+  The server `me` elected leader at `now` (`GreptimeDB.Leader.elect/3`), giving the blob it named: who leads, the
+  metadata saved last and until when the leader waits, what `GreptimeDB.Server` starts from. Called by it.
   """
-  def elect(call, me), do: change(call, &Leader.elect(&1, me))
+  def elect(call, me, now), do: change(call, &Leader.elect(&1, me, now))
 
   @doc "Whether the server `me` is the leader still, or the first (`GreptimeDB.Leader.resume/2`). Called by `GreptimeDB.Server`."
   def resume(call, me), do: change(call, &Leader.resume(&1, me))
+
+  @doc """
+  The blob, where the server `me`, starting again, is the leader still, or the first, and otherwise `false`
+  (`GreptimeDB.Leader.resumed/2`). Called by `GreptimeDB.Server`.
+  """
+  def resumed(call, me), do: change(call, &Leader.resumed(&1, me))
 
   @doc """
   GreptimeDB's metadata, `snapshot`, saved by the server `me` where it's still the leader: `kept`, or `lost`
