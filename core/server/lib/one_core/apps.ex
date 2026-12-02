@@ -21,7 +21,7 @@ defmodule OneCore.Apps do
   use GenServer
   require Logger
   alias OneCore.{Call, Hooks, Iroh, Jobs, Server, Servers, Services, Skills, User}
-  alias OneCore.Apps.{Installed, LoadedVersion, Store, Version}
+  alias OneCore.Apps.{Installed, Listings, LoadedVersion, Store, Version}
 
   @network "network"
   # The app whose services say which servers can run untrusted apps (`walled?/1`): the network's, which One Core asks
@@ -539,8 +539,6 @@ defmodule OneCore.Apps do
     # Whoever else something loaded here is installed for, this looked at before it restarted: they're looked at
     # again beside this, as reading what's installed for them may call an app, and what's theirs is adopted.
     Task.start(fn -> for owner <- LoadedVersion.owners() -- here, do: sync(owner) end)
-    # Each app's listing says its latest version from now on, which the next build reads every app's from (`Store.copy/1`).
-    Task.start(fn -> Store.copy_all(if(Servers.network?(key), do: [""], else: Enum.map(Servers.acts_for(key), &(&1 <> "/")))) end)
     # The tunnel looks again at whether it's on the network's list, which may have changed as the apps started.
     OneCore.Tunnel.synced()
     {:noreply, %{state | listed: OneCore.Start.step("start apps listed", fn -> Servers.network?(key) end)}}
@@ -549,6 +547,20 @@ defmodule OneCore.Apps do
   defp started(key, state) do
     try do
       here = here(key)
+      # Every app's latest version is read from one list as what's installed is (`OneCore.Apps.Listings`). One not
+      # listed, or every one where the list couldn't be read, is read alone, as it's loaded.
+      listed =
+        Task.async(fn ->
+          OneCore.Start.step("start apps latest", fn ->
+            try do
+              Listings.latest()
+            rescue
+              unanswered ->
+                Logger.warning("Every app's latest version is read alone: #{Exception.message(unanswered)}")
+                %{}
+            end
+          end)
+        end)
 
       # What's installed for each is read at once, and every app of theirs is loaded beside the others, as one
       # owner's are: an app two of them have is loaded once, and taken over by each.
@@ -571,7 +583,10 @@ defmodule OneCore.Apps do
       looking =
         Enum.uniq(for {_owner, {:ok, {_ms, installed}}} <- reads, artifact <- Map.values(installed), do: artifact)
 
-      {loading, newer} = :timer.tc(fn -> OneCore.Start.step("start apps loaded", fn -> Store.newer(looking, %{}) end) end, :millisecond)
+      listed = Task.await(listed, :infinity)
+
+      {loading, newer} =
+        :timer.tc(fn -> OneCore.Start.step("start apps loaded", fn -> Store.newer(looking, %{}, true, listed) end) end, :millisecond)
 
       state =
         for {owner, read} <- reads, reduce: state do

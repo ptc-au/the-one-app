@@ -2,8 +2,9 @@ defmodule OneCore.Apps.Store do
   @moduledoc """
   An app as the bucket keeps it. An app is an artifact whose blobs are code, and it's whoever's deployed it:
   `<theirs>/apps/<name>`. Each set of files deployed is kept at `code/<its hash>/`, and where the server built
-  some of them (an app), the files as they were deployed are kept at `source/<the same hash>/`. Its `latest` says
-  which set it runs now, with that version's number. A deploy replaces `latest` only if it's unchanged, so two
+  some of them (an app), the files as they were deployed are kept at `source/<the same hash>/`. Its latest version,
+  which set it runs now with that version's number, is its listing among every app deployed (`listing/1`), and a copy
+  of it is kept beside its files as `latest` (`record/1`). A deploy replaces the listing only if it's unchanged, so two
   deploys at once can't both be the app's next version, and first writes the version it replaces to
   `versions/<number>`, with when; only the last few versions, and those replaced in the last week, keep their files
   (`prune/1`). Each deploy's set is its own
@@ -15,12 +16,12 @@ defmodule OneCore.Apps.Store do
   is built right for: the one it was built against, or a newer one that builds the same from its source
   (`built/1`). What a set of files says of itself once loaded is
   kept at `described/<its hash>`, for the servers that don't load it (`described/2`). A deploy writes a set, and
-  what it describes, before it swaps `latest`, which is what commits it (`keep/8`): one that stops before leaves a set
+  what it describes, before it swaps the listing, which is what commits it (`keep/8`): one that stops before leaves a set
   no version names, which `prune/1` sweeps.
   """
   require Logger
   alias OneCore.{Bucket, BuildCache, Cache, Entrypoint}
-  alias OneCore.Apps.{LoadedVersion, Version}
+  alias OneCore.Apps.{Listings, LoadedVersion, Version}
   alias OneCore.Apps.Version.{Compile, Description}
 
   @doc "Whose the app `artifact` is: a user, a group or the network."
@@ -82,11 +83,11 @@ defmodule OneCore.Apps.Store do
   `nil` if there's no such app.
   """
   def latest(artifact) do
-    with {:ok, latest, tag} <- Bucket.read("#{artifact}/latest"),
-         %{"number" => number, "code" => code} = JSON.decode!(latest) do
+    with {:ok, listed, tag} <- Bucket.read(listing(artifact)),
+         %{"number" => number, "code" => code} <- Listings.decoded(listed) do
       {number, code, tag}
     else
-      :absent -> nil
+      _ -> nil
     end
   end
 
@@ -95,25 +96,34 @@ defmodule OneCore.Apps.Store do
   from a git repo, `from`. Empty if there's no such app.
   """
   def about(artifact) do
-    with {:ok, latest, _tag} <- Bucket.read("#{artifact}/latest"), do: JSON.decode!(latest), else: (_ -> %{})
+    with {:ok, listed, _tag} <- Bucket.read(listing(artifact)), %{} = version <- Listings.decoded(listed), do: version, else: (_ -> %{})
   end
 
   @doc """
-  The blob that lists the app `artifact` among every app deployed, `network/deployed/<whose>/<name>`: one prefix for
-  every app, which a server lists at once. It says the app's latest version too, as `latest` does (`copy/1`).
+  The blob that lists the app `artifact` among every app deployed, `network/deployed/<whose>/<name>`, which says its
+  latest version (`latest/1`): one prefix for every app's, which a server lists at once, with each blob's tag, rather
+  than reading a blob for each app (`OneCore.Apps.Listings`). It's what a deploy commits.
   """
   def listing(artifact), do: "network/deployed/#{whose(artifact)}/#{Path.basename(artifact)}"
 
   @doc """
-  Has the app `artifact`'s listing (`listing/1`) say what its `latest` says, as each change of `latest` does: so a
-  server reads every app's latest version from one list of one prefix, with each blob's tag, rather than a blob for
-  each app. A listing only moves forward, to a later number, or for the same version to what `latest` says of it
-  now, so a server behind, whose `latest` is older, never takes one back.
+  The app's own record of its latest version, `latest` among its files, written after its listing changes
+  (`recorded/2`): it goes where its files go, aside with them when the app is deleted and back when it's restored
+  (`copy/1`), and the servers of builds before 0.42.37 read it.
+  """
+  def record(artifact), do: "#{artifact}/latest"
+
+  defp recorded(artifact, listed), do: Bucket.update(record(artifact), fn _was -> listed end)
+
+  @doc """
+  Has the app `artifact`'s listing (`listing/1`) say what its own record says (`record/1`), as an app restored is
+  listed again. A listing only moves forward, to a later number, or for the same version to what the record says of
+  it now, so a record that's behind, as an older server's, never takes one back.
   """
   def copy(artifact) do
     Bucket.update(listing(artifact), fn listed ->
-      with {:ok, latest, _tag} <- Bucket.read("#{artifact}/latest"),
-           true <- after?(JSON.decode!(latest), listed && decoded(listed)) do
+      with {:ok, latest, _tag} <- Bucket.read(record(artifact)),
+           true <- after?(JSON.decode!(latest), listed && Listings.decoded(listed)) do
         latest
       else
         _ -> listed
@@ -121,37 +131,9 @@ defmodule OneCore.Apps.Store do
     end)
   end
 
-  defp decoded(listed) do
-    case JSON.decode(listed) do
-      {:ok, %{"number" => _, "code" => _} = version} -> version
-      _ -> nil
-    end
-  end
-
   defp after?(_latest, nil), do: true
   defp after?(%{"number" => number, "code" => code}, %{"number" => number, "code" => code}), do: true
   defp after?(%{"number" => number}, %{"number" => listed}), do: number > listed
-
-  @doc """
-  Copies the `latest` of every app listed under each of `prefixes` of `network/deployed/` to its listing (`copy/1`)
-  where it isn't yet, as a server starts, and says in the log how many it copied of how many: a network's server
-  copies every app's, and another those of whoever it acts for (`<owner>/`), as only they may write them.
-  """
-  def copy_all(prefixes) do
-    listings = for prefix <- prefixes, blob <- Bucket.list("network/deployed/#{prefix}"), do: blob
-
-    copied =
-      for "network/deployed/" <> rest <- listings do
-        try do
-          copy("#{Path.dirname(rest)}/apps/#{Path.basename(rest)}")
-        rescue
-          error -> {:error, "#{rest}: #{Exception.message(error)}"}
-        end
-      end
-
-    failed = for {:error, why} <- copied, do: why
-    Logger.warning("Listings under network/deployed/#{Enum.join(prefixes, ", ")}: #{length(listings) - length(failed)} of #{length(listings)} say their latest version#{if failed != [], do: "; not: " <> Enum.join(failed, "; ")}")
-  end
 
   # How long `looked/1` keeps what it read: the five-minute look at what's installed (`OneCore.Apps`) reads anew.
   @looked :timer.minutes(1)
@@ -255,9 +237,9 @@ defmodule OneCore.Apps.Store do
 
     wrote =
       with {_before, _code, tag} <- was do
-        Bucket.replace("#{artifact}/latest", next, tag)
+        Bucket.replace(listing(artifact), next, tag)
       else
-        nil -> Bucket.write("#{artifact}/latest", next)
+        nil -> Bucket.update(listing(artifact), &if(&1 && Listings.decoded(&1), do: {:error, :deployed}, else: next))
       end
 
     # Another deploy of this app got there first, or a prune began since this one read `latest`, and whoever asked
@@ -265,7 +247,7 @@ defmodule OneCore.Apps.Store do
     if wrote == :ok do
       forget([artifact])
       Task.Supervisor.start_child(OneCore.Asks, fn ->
-        copy(artifact)
+        recorded(artifact, next)
         prune(artifact)
       end)
       {:ok, number}
@@ -280,11 +262,11 @@ defmodule OneCore.Apps.Store do
   it was read isn't undone. No version is made, so no server loads or reads anything. `:ok`, or not where it changed.
   """
   def built(artifact) do
-    with {:ok, latest, tag} <- Bucket.read("#{artifact}/latest") do
-      with :ok <- Bucket.replace("#{artifact}/latest", JSON.encode!(Map.put(JSON.decode!(latest), "ui", Entrypoint.library().code)), tag),
-           do: copy(artifact)
+    with {:ok, listed, tag} <- Bucket.read(listing(artifact)), %{} = version <- Listings.decoded(listed) do
+      built = JSON.encode!(Map.put(version, "ui", Entrypoint.library().code))
+      with :ok <- Bucket.replace(listing(artifact), built, tag), do: recorded(artifact, built)
     else
-      :absent -> :absent
+      _ -> :absent
     end
   end
 
@@ -309,8 +291,7 @@ defmodule OneCore.Apps.Store do
   `latest` changed meanwhile removes nothing: the deploy that changed it prunes after.
   """
   def prune(artifact) do
-    with {:ok, json, tag} <- Bucket.read("#{artifact}/latest") do
-      latest = JSON.decode!(json)
+    with {:ok, json, tag} <- Bucket.read(listing(artifact)), %{} = latest <- Listings.decoded(json) do
       history = Bucket.list("#{artifact}/versions/")
       replaced = Enum.zip_with(history, Bucket.read_all(history), fn blob, {:ok, text, _tag} -> {blob, replaced(text)} end)
       week_ago = System.os_time(:second) - @kept_for
@@ -332,15 +313,15 @@ defmodule OneCore.Apps.Store do
 
       counted = JSON.encode!(Map.update(latest, "pruned", 1, &(&1 + 1)))
 
-      if gone != [] and Bucket.replace("#{artifact}/latest", counted, tag) == :ok do
-        copy(artifact)
+      if gone != [] and Bucket.replace(listing(artifact), counted, tag) == :ok do
+        recorded(artifact, counted)
         Stream.run(Task.async_stream(gone, &Bucket.remove/1, max_concurrency: 16, timeout: :infinity))
         length(gone)
       else
         0
       end
     else
-      :absent -> 0
+      _ -> 0
     end
   end
 

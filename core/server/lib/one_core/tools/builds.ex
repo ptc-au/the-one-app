@@ -125,10 +125,10 @@ defmodule OneCore.Tools.Builds do
   defp waiting(owner) do
     running = Apps.running(owner)
     apps = for {name, %{"app" => app}} <- Installed.read(owner), is_binary(app) and not is_map_key(running, name), do: {name, app}
-    latest = Bucket.read_all(Enum.map(apps, fn {_name, app} -> app <> "/latest" end))
+    latest = Bucket.read_all(Enum.map(apps, fn {_name, app} -> Store.listing(app) end))
 
     for {{name, app}, latest} <- Enum.zip(apps, latest),
-        about = with({:ok, json, _tag} <- latest, do: JSON.decode!(json), else: (_ -> %{})),
+        about = with({:ok, json, _tag} <- latest, %{} = about <- OneCore.Apps.Listings.decoded(json), do: about, else: (_ -> %{})),
         %{state: state, why: why} when state != :runs <- [Store.platform(name, app, about)],
         do: %{name: name, state: state, why: why}
   end

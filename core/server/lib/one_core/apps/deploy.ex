@@ -15,8 +15,6 @@ defmodule OneCore.Apps.Deploy do
 
   @network "network"
   @looks_after :timer.minutes(5)
-  # What each owner has deployed, as the network keeps it: `deployed/<owner>/<name>`.
-  @deployed "network/deployed/"
   @outputs "Each tool gives its outputs beside its inputs: a JSON Schema of the object it answers, which the skill " <>
              "building-apps says how to write."
   # What an app is for, as its skill's `metadata` says (`OneCore.App`): one of these.
@@ -80,7 +78,6 @@ defmodule OneCore.Apps.Deploy do
              _ = stage.("Keeping it in the bucket"),
              # Its files, what it describes and that it's listed are written first, and none is read until `latest`
              # names them.
-             :ok <- step("listed", fn -> listed(artifact) end),
              {:ok, number} <- step("keep", fn -> Store.keep(artifact, name, version, built, files, from, trusted, was) end),
              :ok <- committed(owner, name, %{"number" => number, "code" => version.code, "trusted" => trusted}, version, install, began) do
           warnings = Enum.join(Enum.reject([warnings, styling | untasked(name, version, built)], &(&1 == "")), "\n")
@@ -342,8 +339,8 @@ defmodule OneCore.Apps.Deploy do
   not anyone has it now. One that was removed, by the app that keeps what's deleted, has no latest version, and
   isn't listed.
 
-  Which apps are listed is the network's blobs `deployed/<whose>/<name>`, and what each says is read from its
-  `latest`, as that version described itself (`OneCore.Apps.Store.described/2`): so it's never older than what
+  Which apps are listed, and their latest versions, are the network's blobs `deployed/<whose>/<name>`
+  (`OneCore.Apps.Listings`), and what each says is read as that version described itself (`OneCore.Apps.Store.described/2`): so it's never older than what
   runs. It's three trips to the bucket with a request for each app, and changes only when someone deploys, so
   it's kept: read again behind a request once it's five minutes old, as `OneCore.Apps` looks at what's installed,
   and for the apps this server deploys or is told have changed, read again alone (`forget/1`), and all of it as
@@ -381,34 +378,25 @@ defmodule OneCore.Apps.Deploy do
   end
 
   defp read_deployed do
-    named =
-      for blob <- Bucket.list(@deployed),
-          [owner, name] <- [Regex.run(~r{^#{@deployed}(.+)/([^/]+)$}, blob, capture: :all_but_first)],
-          do: "#{owner}/apps/#{name}"
-
-    deployed = listings(named)
+    deployed = Enum.sort_by(described(Enum.to_list(OneCore.Apps.Listings.latest())), & &1.app)
     :ets.insert(__MODULE__, {:deployed, deployed, System.monotonic_time(:millisecond)})
     deployed
   end
 
   # What each of the apps `named` that has a latest version says of it (`deployed/0`).
   defp listings(named) do
-    abouts =
-      named
-      |> Task.async_stream(&{&1, Store.looked(&1)}, max_concurrency: 16, timeout: :infinity)
-      |> Enum.flat_map(fn {:ok, {artifact, about}} -> if about == %{}, do: [], else: [{artifact, about}] end)
+    named
+    |> Task.async_stream(&{&1, Store.looked(&1)}, max_concurrency: 16, timeout: :infinity)
+    |> Enum.flat_map(fn {:ok, {artifact, about}} -> if about == %{}, do: [], else: [{artifact, about}] end)
+    |> described()
+  end
 
+  defp described(abouts) do
     described = Bucket.read_all(for {artifact, about} <- abouts, do: "#{artifact}/described/#{about["code"]}")
 
     for {{artifact, about}, {:ok, description, _tag}} <- Enum.zip(abouts, described),
         {:ok, listing} <- [Version.listed(artifact, description)],
         do: Map.merge(listing, %{app: artifact, trusted: Store.trusted?(about), repo: Store.repo(about["from"]), ui: about["ui"]})
-  end
-
-  # The app `artifact` is among what everyone has deployed, under whose it is: a person who deploys the network's
-  # app lists the network's. Written before its version is kept, it lists nothing until one is.
-  defp listed(artifact) do
-    with :exists <- Bucket.write(Store.listing(artifact), artifact), do: :ok
   end
 
   @doc "Makes the table that keeps what everyone has deployed (`deployed/0`), which the process calling it holds."
