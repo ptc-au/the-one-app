@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds and publishes an app's helper app for a Mac: a small macOS app of the app's own, whose source is a folder of
-# its `server/bin/` (`main.swift` and its `Info.plist`, which names it), that its service runs there so macOS asks
-# its person for a permission in the helper's name and keeps what they allow it (Computer Use's). It's built on the
+# its `server/bin/` (`main.swift` and its `Info.plist`, which names it), that the One App on the Mac runs as an MCP
+# server over stdio (`mcp_call`), so macOS asks its person for a permission in the helper's name and keeps what they
+# allow it (the Apple apps'). It's built on the
 # Mac `ssh mac` reaches, with the app's icon (`client/icon.svg`, or `icon.png` or `icon.svg` beside its SKILL.md) made
 # a helper's (`tooling/helper-icon`), and signed here with the owner's Developer ID (`tooling/developer-id-sign`), so
 # macOS keeps what's allowed through every build of it: an app that isn't signed by a developer is known by its build,
