@@ -132,7 +132,9 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
     // A server's machine answers what's asked of the device it is, as a computer's app does: Remote Shell's runner
     // and its meter.
     let tools = if service == "server" {
+        #[allow(unused_mut)]
         let mut tools = remote_shell_client::tools();
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         tools.push(Arc::new(client::load::Load));
         tools
     } else {
