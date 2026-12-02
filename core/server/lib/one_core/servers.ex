@@ -27,10 +27,10 @@ defmodule OneCore.Servers do
   @doc "The keys of the servers on `owner`'s list, the first first."
   def listed(owner), do: cached({:listed, owner}, fn -> read("#{owner}/servers", []) end)
 
-  @doc "The keys of the servers that are up, of every server there is by its own blobs (`ready?/1`)."
-  def up, do: Enum.filter(all(), &(ready?(&1) == true))
-
-  @doc "The keys of every server there is, by its own blobs."
+  @doc """
+  The keys of every server there ever was, by its own blobs, which stay once it's gone: to count only those that
+  are here, use `listed/1` or `ready?/1`.
+  """
   def all,
     do: cached(:all, fn -> for blob <- Bucket.list("servers/"), [key, "members"] <- [Path.split(Path.relative_to(blob, "servers"))], do: key end)
 
@@ -187,7 +187,7 @@ defmodule OneCore.Servers do
   """
   def behind? do
     mine = Builds.count(Builds.build())
-    Enum.any?(all() -- [Server.key()], &(ready?(&1) == true and Builds.count(build(&1)) > mine))
+    Enum.any?(listed(@network) -- [Server.key()], &(ready?(&1) == true and Builds.count(build(&1)) > mine))
   end
 
   @doc """
