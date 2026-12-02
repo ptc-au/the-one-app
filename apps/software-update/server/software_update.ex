@@ -288,8 +288,15 @@ defmodule SoftwareUpdate do
     :throw, {OneCore.Call, :forwarding_loop} -> {:setup, "#{OneCore.Servers.name(call.server) || "This server"} doesn't open the network's Vault"}
   end
 
+  # Why a deploy failed, from what it said: the error Bun says it threw, as its last line is only Bun's version (PTC, 2
+  # Dec: "Bun v1.4.4 (Linux x64)" where its token couldn't make a tunnel), or else its last line.
+  defp why(said) do
+    lines = said |> String.trim() |> String.split("\n")
+    Enum.find_value(Enum.reverse(lines), List.last(lines), &with("error: " <> why <- String.trim_leading(&1), do: why, else: (_ -> nil)))
+  end
+
   # Deploys this server's build of the edge from a copy of its own, where Bun installs Wrangler, to the network's
-  # address: `:ok`, or `{:error, why}`, the end of what it said.
+  # address: `:ok`, or `{:error, why}`, the error it said (`why/1`).
   defp deploy(build, token) do
     with ^build <- OneCore.Builds.build(),
          from when is_binary(from) <- OneCore.Release.edge(),
@@ -310,7 +317,7 @@ defmodule SoftwareUpdate do
         %{stdout: said, stderr: errors} ->
           said = said <> errors
           Logger.error("The edge wasn't deployed: #{said}")
-          {:error, said |> String.trim() |> String.split("\n") |> List.last()}
+          {:error, why(said)}
       end
     else
       {:error, why} -> {:error, why}

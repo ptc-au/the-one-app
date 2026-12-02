@@ -114,8 +114,11 @@ async function tunnel(/** @type {string} */ kind) {
   else if (kept.content !== record.content || !kept.proxied) await cloudflare(`/zones/${zone.id}/dns_records/${kept.id}`, { method: "PUT", body: JSON.stringify(record) });
   return { host, token: await cloudflare(`${account}/${made.id}/token`) };
 }
-const network = await tunnel("servers");
-const relay = await tunnel("relay");
+// A token made before the network's servers ran its tunnels can't make one: what it needs is said, as only its owner
+// can give it that (PTC's, 2 Dec).
+const [network, relay] = await Promise.all([tunnel("servers"), tunnel("relay")]).catch((/** @type {Error} */ error) => {
+  throw new Error(`${error.message}. The network's Cloudflare token needs Account › Cloudflare Tunnel › Edit and Zone › DNS › Edit`);
+});
 
 // The edge answers at the network's address, which Cloudflare attaches to it, making its DNS record and certificate,
 // and reaches the network's servers at its tunnel's (`origin.ts`).
