@@ -15,7 +15,7 @@ defmodule RemoteShell do
   def icon, do: "icon.svg"
 
   @impl true
-  def requires, do: %{"core" => ">= 0.38.2"}
+  def requires, do: %{"core" => ">= 0.38.5"}
 
   @impl true
   def tools do
