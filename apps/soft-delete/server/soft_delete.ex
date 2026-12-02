@@ -63,7 +63,7 @@ defmodule SoftDelete do
   def own, do: :installed
 
   @impl true
-  def requires, do: %{"core" => ">= 0.37.184", "database" => "to keep what you deleted for 30 days", "sign-in" => "to tell an agent's delete from yours"}
+  def requires, do: %{"core" => ">= 0.42.36", "database" => "to keep what you deleted for 30 days", "sign-in" => "to tell an agent's delete from yours"}
 
   # Recently Deleted is a section of Settings.
   @impl true
@@ -590,8 +590,13 @@ defmodule SoftDelete do
     end
   end
 
+  # An app's listing says its latest version (`OneCore.Apps.Store.listing/1`), so it goes as the app does, and comes
+  # back from the version it keeps with it, `latest`, under the name it's restored as.
   defp moved_aside(record, id) do
-    for {name, n} <- Enum.with_index(record["artifacts"]), do: Bucket.move(name <> "/", aside(record, id, n))
+    for {name, n} <- Enum.with_index(record["artifacts"]) do
+      Bucket.move(name <> "/", aside(record, id, n))
+      if name =~ @app, do: Bucket.remove(listing(name))
+    end
   end
 
   # Puts what's aside back where its record says, and then it's active: its record goes.
@@ -600,7 +605,9 @@ defmodule SoftDelete do
 
     for {name, n} <- Enum.with_index(record["artifacts"]), do: Bucket.move(aside(record, id, n), record["as"][name] <> "/")
 
-    relisted(record["artifacts"])
+    restored = for name <- record["artifacts"], do: record["as"][name]
+    for name <- restored, name =~ @app, do: OneCore.Apps.Store.copy(name)
+    relisted(restored)
     Artifact.remove(call.own, "items/" <> id)
     notify(call, record, "active")
     record
@@ -635,9 +642,7 @@ defmodule SoftDelete do
     Enum.find_value(Stream.iterate(from, &(&1 + 1)), &if(not taken?("#{base}-#{&1}"), do: "#{base}-#{&1}"))
   end
 
-  # An app's listing in the App Store's Marketplace, which shows it only while it has a latest version: so it's kept while it's
-  # deleted, for `restore`, and goes when it's purged.
-  defp listing(app), do: "network/deployed/#{User.owner(app)}/#{Path.basename(app)}"
+  defp listing(app), do: OneCore.Apps.Store.listing(app)
 
   # Servers look again at what's deployed, so an app deleted or restored leaves the Marketplace or is back in it at once.
   defp relisted(names) do
