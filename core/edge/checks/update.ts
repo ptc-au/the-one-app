@@ -4,11 +4,12 @@
 // that change it (`clients/cli/src/serving/record.rs`, built for WebAssembly by `clients/cli/checks/record-wasm`), told
 // what to do as `OneCore.Release.decide/5` tells it, while the environment publishes newer builds before an update ends, as
 // PTC's did every 4 to 5 minutes on 30 Nov, stops a server at any step, hangs any server (it answers nothing and does
-// nothing again, as PTC's systems server did for hours on 30 Nov), loses a server's report, fails a server's update, and
+// nothing again, as PTC's systems server did for hours on 30 Nov), loses a server's report, which it says again as it
+// passes its liveness check every 15 s, fails a server's update, and
 // lets time pass to whenever the updater's alarm is due, each bound by its assumptions (`assumptions.ts`,
 // `clients/cli/checks/assumptions.rs`). A server that hung stays connected and ready at the relay until it hasn't answered
 // the relay's heartbeat for `SILENT`, which it answers only while its liveness check passes (`OneCore.Liveness`), and
-// then restarts itself. What a server says of itself is a request of its own (`/relay/seen`), apart from its connection
+// then restarts itself. What a server says of itself is a request of its own (`/presence`), apart from its connection
 // to the relay, so it may arrive while the relay has it as gone: as its connection closes, and as a build it started
 // says it's verifying, then running, before its connection opens (on 30 Nov, at each restart).
 // After each step:
@@ -319,6 +320,16 @@ function machine(setup: Setup): Machine<World> {
           const gone = { ...server, record, up: "restarting" as const, answering: false, since: world.now, told: undefined };
           out.push([`${key} goes, and its connection closes before what it says arrives`, says(tell({ ...world, servers: { ...world.servers, [key]: gone } }, { seen: key }), key, gone, status, false)]);
         }
+        // It says what it is again each time it passes its liveness check, every 15 s once its apps have started
+        // (`OneCore.Liveness`), so a report that was lost is said again. Where the edge has what it'd say, that changes
+        // nothing, so it's a move only where it hasn't.
+        if (server.answering) {
+          const { status } = serve(server.record, world.now, { step: "status" });
+          const was = world.reported[key] as Record<string, unknown> | undefined;
+          const now = { version: server.build, ...status } as Record<string, unknown>;
+          if (!was || Object.keys(now).some((field) => JSON.stringify(now[field]) !== JSON.stringify(was[field])))
+            add(`${key} says what it is again, as it passes its liveness check`, (lost) => says(world, key, server, status, lost));
+        }
         if (!server.answering) out.push([`${key}'s apps have started`, { ...world, servers: { ...world.servers, [key]: { ...server, answering: true } } }]);
       }
       if (server.up === "going") out.push([`${key}'s connection closes as it restarts`, tell({ ...world, servers: { ...world.servers, [key]: { ...server, up: "restarting" } } }, { seen: key })]);
@@ -463,7 +474,7 @@ const PTC = { a: ["users/andre"], n: ["network"], y: ["groups/systems"] };
 
 export const machines: Machine<World>[] = [
   // The network's one server, as PTC's is while its fallback is stopped: it's the last for everyone.
-  machine({ name: "the network's one server", actsFor: { n: ["network"] }, builds: 2, crashes: 1, loses: 0, fails: 1, alarms: 3 }),
+  machine({ name: "the network's one server", actsFor: { n: ["network"] }, builds: 2, crashes: 1, loses: 1, fails: 1, alarms: 3 }),
   machine({ name: "two newer builds before an update ends", actsFor: PTC, builds: 2, crashes: 0, loses: 0, fails: 0, alarms: 4 }),
   machine({ name: "a newer build, and a server stopping at any step", actsFor: PTC, builds: 2, crashes: 1, loses: 0, fails: 0, alarms: 3, most: 30_000_000 }),
   machine({ name: "a newer build, and a report lost", actsFor: PTC, builds: 2, crashes: 0, loses: 1, fails: 0, alarms: 3 }),

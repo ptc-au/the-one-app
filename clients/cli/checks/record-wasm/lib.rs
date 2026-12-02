@@ -38,6 +38,8 @@ enum Step {
     Checked,
     Stayed { why: String },
     Go,
+    /// Changes nothing: what the server says of itself again, as it passes its liveness check.
+    Status,
 }
 
 /// `len` bytes for the request, which `step` frees.
@@ -72,6 +74,7 @@ pub unsafe extern "C" fn step(at: *mut u8, len: usize) -> u64 {
         Step::Checked => json!(record.checked()),
         Step::Stayed { why } => pair(record.stayed(&why)).into(),
         Step::Go => pair(record.go(now)).into(),
+        Step::Status => Value::Null,
     };
     let status = record.status(serve::ServerDaemonStatus::Running, format!("{}/wasm32", record::PROGRAM));
     let answer = serde_json::to_vec(&json!({"record": record, "gave": gave, "status": status})).expect("an answer");
