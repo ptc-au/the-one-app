@@ -10,7 +10,7 @@ defmodule ChromeProfiles do
   `send` and the link `chrome.starting` hands it, a chunk at a time, so a profile of any size is saved and never passes
   through a tool's result. Nor through a hook, which has seconds: a browser starts from a link to it that `chrome.starting`
   hands Chrome, and it's saved by `save`, which quits the browser's Chrome (Chrome's `quit`), sends what it packed,
-  then closes it, and says each step as it goes. Nothing answers with a profile or its key. Beside it the item keeps when it was last saved: nothing of what's in the
+  then closes it, and says each step as it goes. Nothing answers with a profile or its key. The Vault says when it was kept, which is when it was last saved: nothing of what's in the
   profile is read out of it, so nothing lists its history or extensions.
 
   Which browser is on which profile is a note in its person's own artifact of the app's, `browsers/<session>`, written as
@@ -240,16 +240,10 @@ defmodule ChromeProfiles do
           into: %{},
           do: {note["profile"], %{session: session, until: until, state: note["state"], stage: note["stage"], why: note["why"]}}
 
+    # When it was saved is when the Vault kept its contents, which one never saved has none of yet.
     profiles =
-      for name <- profiles(call) do
-        fields = vault(call).values(call, @item <> name)
-
-        # One never saved has nothing to show yet.
-        %{
-          profile: name,
-          saved: if(fields["saved"] in [nil, ""], do: nil, else: String.to_integer(fields["saved"])),
-          updating: updating[name]
-        }
+      for %{name: @item <> name, contents: contents} <- vault(call).items(call) do
+        %{profile: name, saved: with(%{at: at} <- contents["profile"], do: at * 1000), updating: updating[name]}
       end
 
     %{profiles: profiles}
@@ -420,13 +414,12 @@ defmodule ChromeProfiles do
   end
 
   # Saves a profile from its browser, saying each stage as it goes: Chrome quit and the user data dir packed, then sent
-  # as its contents in the Vault, which keeps the last save until this one is whole, then when it was saved.
+  # as its contents in the Vault, which keeps the last save until this one is whole.
   defp save(call, name, session) do
     Call.stage(call, "Quitting Chrome")
     %{"size" => size} = timed("chrome quit", fn -> Call.tool(call, "chrome", "quit", %{"session" => session}) end)
     stage(call, session, "Saving #{Float.round(size / 1_000_000, 1)} MB to your Vault")
     timed("vault write_contents", fn -> vault(call).write_contents(call, @item <> name, "profile", &timed("chrome send", fn -> send_profile(call, session, &1)["size"] end)) end)
-    timed("vault keep", fn -> vault(call).keep(call, @item <> name, %{"saved" => Integer.to_string(System.system_time(:millisecond))}) end)
   end
 
   # Chrome's `send` of the profile's tarball `quit` packed, by what the Vault hands over.
