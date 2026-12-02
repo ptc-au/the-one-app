@@ -431,6 +431,7 @@ defmodule Chrome.Browser do
     Process.send_after(self(), :idle, :timer.minutes(10))
     Process.send_after(self(), :quiet, div(@quiet, 4))
     # Chrome and Node are fetched in the background: a browser asked for while they're coming waits for them.
+    Process.send_after(self(), :updated, :timer.hours(24))
     {:ok, %{ready: nil, waiting: [], browsers: %{}}, {:continue, :prepare}}
   end
 
@@ -484,7 +485,6 @@ defmodule Chrome.Browser do
 
   defp prepare(state) do
     service = self()
-    Process.send_after(service, :updated, :timer.hours(24))
 
     task =
       Task.async(fn ->
@@ -499,11 +499,21 @@ defmodule Chrome.Browser do
   end
 
   @impl GenServer
-  def handle_info(:updated, state), do: {:noreply, if(state.ready, do: state, else: prepare(state))}
+  def handle_info(:updated, state) do
+    Process.send_after(self(), :updated, :timer.hours(24))
+    {:noreply, if(state.ready, do: state, else: prepare(state))}
+  end
 
   def handle_info({ref, result}, %{ready: %Task{ref: ref}} = state) do
     Process.demonitor(ref, [:flush])
-    for ask <- state.waiting, do: send(self(), {:again, ask})
+    # Those waiting for a setup that failed are told why; the next open to come tries it again.
+    for {from, _ask} = waiting <- state.waiting do
+      case result do
+        {:error, why} -> GenServer.reply(from, {:error, why})
+        _ -> send(self(), {:again, waiting})
+      end
+    end
+
     {:noreply, %{state | ready: result, waiting: []}, {:continue, :self_test}}
   end
 
@@ -592,8 +602,9 @@ defmodule Chrome.Browser do
       %Task{} ->
         {:noreply, %{state | waiting: [{from, ask} | state.waiting]}}
 
-      {:error, why} ->
-        {:reply, {:error, why}, state}
+      # A setup that failed (nodejs.org not reached) is tried again by the next open, which waits for it.
+      {:error, _} ->
+        {:noreply, %{prepare(state) | waiting: [{from, ask}]}}
 
       ready ->
         case state.browsers[session] do
