@@ -244,6 +244,13 @@ end
 defmodule OneCore.Hooks.Told do
 end
 
+# OpenTelemetry's tracer, which `Vault.Fetch` records its requests with: nothing here is traced.
+defmodule OpenTelemetry.Tracer do
+  defmacro with_span(_name, _options, do: block), do: block
+  def set_attribute(_name, _value), do: :ok
+  def set_status(_code, _message), do: :ok
+end
+
 # The outside service's token address (`assumptions.exs`): a refresh token it gave is good once, and one sent again ends
 # the one that's good now (RFC 9700 4.14.2), and a code is good once (RFC 6749 4.1.2); what it says is the model
 # checker's ask, which the internet may lose.
