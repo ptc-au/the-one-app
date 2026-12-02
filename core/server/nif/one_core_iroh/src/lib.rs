@@ -45,6 +45,7 @@ struct Reached {
     watching: AssertUnwindSafe<PathBuf>,
     servers: AssertUnwindSafe<Servers>,
     asks: AssertUnwindSafe<Asks>,
+    running: AssertUnwindSafe<Running>,
     aside: AssertUnwindSafe<Aside>,
     told: AssertUnwindSafe<broadcast::Sender<String>>,
     secret: AssertUnwindSafe<origin::Secret>,
@@ -60,6 +61,10 @@ const TOLD: usize = 64;
 /// What's being answered: each message holds it for reading while it is, and a server that's stopping holds it for
 /// writing, so it takes nothing new.
 type Asks = Arc<RwLock<()>>;
+
+/// What's being answered, each by a number of its own: its method and tool, and when it came, so a server that stops
+/// says what it left unanswered (`close`).
+type Running = Arc<Mutex<HashMap<u64, (String, Instant)>>>;
 
 /// Whether the server has stepped aside, as one behind its network does until it's updated (`OneCore.Servers.Aside`):
 /// it takes nothing, as if it were off, so whoever asks it asks another.
@@ -211,8 +216,8 @@ fn start(
         };
         let address = serde_json::to_string(&address).map_err(|error| error.to_string())?;
         let clients = Clients::default();
-        let asks = Asks::default();
-        tokio::spawn(accept(endpoint.clone(), handler, clients.clone(), asks.clone(), aside.clone()));
+        let (asks, running) = (Asks::default(), Running::default());
+        tokio::spawn(accept(endpoint.clone(), handler, clients.clone(), asks.clone(), running.clone(), aside.clone()));
         let watching = Path::new(&key_file).with_file_name("watching");
         // A server that has watched no one has no file, and one that can't be read or parsed watches no one again until its clients say so.
         let stored = std::fs::read(&watching).ok();
@@ -233,6 +238,7 @@ fn start(
             watching: AssertUnwindSafe(watching),
             servers: AssertUnwindSafe(Mutex::default()),
             asks: AssertUnwindSafe(asks),
+            running: AssertUnwindSafe(running),
             aside: AssertUnwindSafe(aside),
             told: AssertUnwindSafe(told),
             secret: AssertUnwindSafe(secret),
@@ -264,20 +270,20 @@ async fn ask(
     reply_receiver.await.map_err(|_| client::STOPPED)
 }
 
-async fn accept(endpoint: Endpoint, handler: LocalPid, clients: Clients, asks: Asks, aside: Aside) {
+async fn accept(endpoint: Endpoint, handler: LocalPid, clients: Clients, asks: Asks, running: Running, aside: Aside) {
     while let Some(incoming) = endpoint.accept().await {
         // A server that's stopping, or has stepped aside, takes no new connection, so whoever connects reaches another.
         if asks.try_read().is_err() || aside.load(Ordering::Relaxed) {
             incoming.refuse();
             continue;
         }
-        let (clients, asks, aside) = (clients.clone(), asks.clone(), aside.clone());
+        let (clients, asks, running, aside) = (clients.clone(), asks.clone(), running.clone(), aside.clone());
         tokio::spawn(async move {
             let Ok(connection) = incoming.await else { return };
             let from = connection.remote_id().to_string();
             clients.lock().expect("no connection panics").insert(from.clone(), connection.clone());
             while let Ok((mut send, mut receive)) = connection.accept_bi().await {
-                let (from, asks, aside) = (from.clone(), asks.clone(), aside.clone());
+                let (from, asks, running, aside) = (from.clone(), asks.clone(), running.clone(), aside.clone());
                 tokio::spawn(async move {
                     let Ok(message) = receive.read_to_end(client::LIMIT).await else { return };
                     // Whoever asks nothing only asks whether this server is there, which this says, while it's
@@ -293,6 +299,7 @@ async fn accept(endpoint: Endpoint, handler: LocalPid, clients: Clients, asks: A
                     if aside.load(Ordering::Relaxed) {
                         return drop(send.reset(client::REFUSED));
                     }
+                    let _running = Answering::new(&running, &message);
                     let stage = Arc::new(Mutex::new(None));
                     let response = ask(&handler, Some(&from), &message, stage.clone());
                     tokio::pin!(response);
@@ -345,6 +352,26 @@ async fn accept(endpoint: Endpoint, handler: LocalPid, clients: Clients, asks: A
                 clients.remove(&from);
             }
         });
+    }
+}
+
+/// A message being answered, in `Running` until it's dropped.
+struct Answering(Running, u64);
+
+impl Answering {
+    fn new(running: &Running, message: &[u8]) -> Answering {
+        static NUMBERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let number = NUMBERS.fetch_add(1, Ordering::Relaxed);
+        let request = serde_json::from_slice::<serde_json::Value>(message).unwrap_or_default();
+        let named = [&request["method"], &request["params"]["name"]].iter().filter_map(|said| said.as_str()).collect::<Vec<_>>().join(" ");
+        running.lock().expect("no answer panics").insert(number, (named, Instant::now()));
+        Answering(running.clone(), number)
+    }
+}
+
+impl Drop for Answering {
+    fn drop(&mut self) {
+        self.0.lock().expect("no answer panics").remove(&self.1);
     }
 }
 
@@ -489,17 +516,23 @@ const CLOSING: Duration = Duration::from_millis(300);
 
 /// Stops taking what's asked: whoever asks or connects from now on is refused, so they ask another server. Once
 /// every message taken is answered or its caller has stopped waiting for it (`until`), or `within` milliseconds have
-/// passed, the endpoint closes, which whoever is connected hears at once. Gives how long each took, in milliseconds: answering what was taken, and closing.
+/// passed, the endpoint closes, which whoever is connected hears at once. Gives how long each took, in milliseconds:
+/// answering what was taken, and closing; and what it hadn't answered as it closed, each as its method and tool, and
+/// how long it had run, in milliseconds.
 #[rustler::nif(schedule = "DirtyIo")]
-fn close(reached: ResourceArc<Reached>, within: u64) -> (u64, u64) {
+fn close(reached: ResourceArc<Reached>, within: u64) -> (u64, u64, Vec<(String, u64)>) {
     RUNTIME.block_on(async {
         let began = std::time::Instant::now();
-        let _locked = tokio::time::timeout(Duration::from_millis(within), reached.asks.write()).await;
+        let locked = tokio::time::timeout(Duration::from_millis(within), reached.asks.write()).await;
         let answered = began.elapsed();
+        let running = reached.running.lock().expect("no answer panics");
+        let left: Vec<(String, u64)> = running.values().map(|(named, came)| (named.clone(), came.elapsed().as_millis() as u64)).collect();
+        drop(running);
         // Whoever is connected hears it close as it begins; it then waits for each connection's peer to say it heard,
         // which for one that's gone is 3 s (iroh's `Endpoint::close`), and a release's take-over waited for that.
         let _ = tokio::time::timeout(CLOSING, reached.endpoint.close()).await;
-        (answered.as_millis() as u64, (began.elapsed() - answered).as_millis() as u64)
+        drop(locked);
+        (answered.as_millis() as u64, (began.elapsed() - answered).as_millis() as u64, left)
     })
 }
 

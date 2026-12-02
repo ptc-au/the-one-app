@@ -83,7 +83,9 @@ defmodule OneCore.Iroh do
 
   @doc """
   Stops taking what's asked: whoever asks or connects from now on is refused, so they ask another server. Once
-  every message taken is answered, or `within` milliseconds have passed, the endpoint closes.
+  every message taken is answered or its caller has stopped waiting for it (`_meta.timeout`), or `within`
+  milliseconds have passed, the endpoint closes. Gives `{answered, closed, unanswered}`: how long each took, in
+  milliseconds, and what it hadn't answered as it closed, each `{method_and_tool, ran}`.
   """
   def close(_endpoint, _within), do: :erlang.nif_error(:nif_not_loaded)
 
