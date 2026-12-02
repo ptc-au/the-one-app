@@ -98,6 +98,47 @@ defmodule OneCore.Apps.Store do
     with {:ok, latest, _tag} <- Bucket.read("#{artifact}/latest"), do: JSON.decode!(latest), else: (_ -> %{})
   end
 
+  @doc """
+  The blob that lists the app `artifact` among every app deployed, `network/deployed/<whose>/<name>`: one prefix for
+  every app, which a server lists at once. It says the app's latest version too, as `latest` does (`copy/1`).
+  """
+  def listing(artifact), do: "network/deployed/#{whose(artifact)}/#{Path.basename(artifact)}"
+
+  @doc """
+  Has the app `artifact`'s listing (`listing/1`) say what its `latest` says, as each change of `latest` does: so a
+  server reads every app's latest version from one list of one prefix, with each blob's tag, rather than a blob for
+  each app. A listing only moves forward, to a later number, or for the same version to what `latest` says of it
+  now, so a server behind, whose `latest` is older, never takes one back.
+  """
+  def copy(artifact) do
+    Bucket.update(listing(artifact), fn listed ->
+      with {:ok, latest, _tag} <- Bucket.read("#{artifact}/latest"),
+           true <- after?(JSON.decode!(latest), listed && decoded(listed)) do
+        latest
+      else
+        _ -> listed
+      end
+    end)
+  end
+
+  defp decoded(listed) do
+    case JSON.decode(listed) do
+      {:ok, %{"number" => _, "code" => _} = version} -> version
+      _ -> nil
+    end
+  end
+
+  defp after?(_latest, nil), do: true
+  defp after?(%{"number" => number, "code" => code}, %{"number" => number, "code" => code}), do: true
+  defp after?(%{"number" => number}, %{"number" => listed}), do: number > listed
+
+  @doc "Copies every app's `latest` to its listing (`copy/1`) where it isn't yet, as a server starts."
+  def copy_all do
+    for "network/deployed/" <> rest <- Bucket.list("network/deployed/"),
+        [whose, name] = [Path.dirname(rest), Path.basename(rest)],
+        do: copy("#{whose}/apps/#{name}")
+  end
+
   # How long `looked/1` keeps what it read: the five-minute look at what's installed (`OneCore.Apps`) reads anew.
   @looked :timer.minutes(1)
 
@@ -209,7 +250,10 @@ defmodule OneCore.Apps.Store do
     # for this one hasn't seen it. What's pruned is nobody's to wait for.
     if wrote == :ok do
       forget([artifact])
-      Task.Supervisor.start_child(OneCore.Asks, fn -> prune(artifact) end)
+      Task.Supervisor.start_child(OneCore.Asks, fn ->
+        copy(artifact)
+        prune(artifact)
+      end)
       {:ok, number}
     else
       {:error, "#{name} was deployed by someone else just now. Look at it, and do this again."}
@@ -223,7 +267,8 @@ defmodule OneCore.Apps.Store do
   """
   def built(artifact) do
     with {:ok, latest, tag} <- Bucket.read("#{artifact}/latest") do
-      Bucket.replace("#{artifact}/latest", JSON.encode!(Map.put(JSON.decode!(latest), "ui", Entrypoint.library().code)), tag)
+      with :ok <- Bucket.replace("#{artifact}/latest", JSON.encode!(Map.put(JSON.decode!(latest), "ui", Entrypoint.library().code)), tag),
+           do: copy(artifact)
     else
       :absent -> :absent
     end
@@ -274,6 +319,7 @@ defmodule OneCore.Apps.Store do
       counted = JSON.encode!(Map.update(latest, "pruned", 1, &(&1 + 1)))
 
       if gone != [] and Bucket.replace("#{artifact}/latest", counted, tag) == :ok do
+        copy(artifact)
         Stream.run(Task.async_stream(gone, &Bucket.remove/1, max_concurrency: 16, timeout: :infinity))
         length(gone)
       else

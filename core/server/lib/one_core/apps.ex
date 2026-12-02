@@ -539,6 +539,8 @@ defmodule OneCore.Apps do
     # Whoever else something loaded here is installed for, this looked at before it restarted: they're looked at
     # again beside this, as reading what's installed for them may call an app, and what's theirs is adopted.
     Task.start(fn -> for owner <- LoadedVersion.owners() -- here, do: sync(owner) end)
+    # Each app's listing says its latest version from now on, which the next build reads every app's from (`Store.copy/1`).
+    Task.start(&Store.copy_all/0)
     # The tunnel looks again at whether it's on the network's list, which may have changed as the apps started.
     OneCore.Tunnel.synced()
     {:noreply, %{state | listed: OneCore.Start.step("start apps listed", fn -> Servers.network?(key) end)}}

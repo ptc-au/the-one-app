@@ -408,8 +408,7 @@ defmodule OneCore.Apps.Deploy do
   # The app `artifact` is among what everyone has deployed, under whose it is: a person who deploys the network's
   # app lists the network's. Written before its version is kept, it lists nothing until one is.
   defp listed(artifact) do
-    blob = "#{@deployed}#{Store.whose(artifact)}/#{Path.basename(artifact)}"
-    with :exists <- Bucket.write(blob, artifact), do: :ok
+    with :exists <- Bucket.write(Store.listing(artifact), artifact), do: :ok
   end
 
   @doc "Makes the table that keeps what everyone has deployed (`deployed/0`), which the process calling it holds."
