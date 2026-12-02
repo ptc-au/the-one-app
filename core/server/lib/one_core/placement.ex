@@ -29,6 +29,16 @@ defmodule OneCore.Placement do
   end
 
   @doc """
+  The servers to place among (`place/3`): those `ready`, and `at` too where the relay says only that it's `stopped`
+  (`OneCore.Apps.stopped/1`), as it says of a server whose connection to it dropped, though it's running and answers
+  others directly. Where it is now isn't moved from for that: it's asked, and moved from once it doesn't answer, as
+  `Database.Lease` takes a lease from a holder that doesn't. Every lease moved at once before: the relay Worker hit
+  Cloudflare's CPU limit and dropped ptc-network-server's connection, which then handed every lease it held to a
+  laptop (PTC, 2 Dec).
+  """
+  def kept(ready, stopped, at), do: if(at in stopped and at not in ready, do: ready ++ [at], else: ready)
+
+  @doc """
   The servers that may take what's `whose`, a user, a group or the network, narrowest first, as `own` gives each list's
   (`OneCore.Servers.own/1`): their own, then the network's. Those are the servers the bucket lets write what's theirs
   (`core/edge/presigner`). A group's servers aren't its members': a person's data goes only where they or the network

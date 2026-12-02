@@ -362,7 +362,7 @@ defmodule OneCore.Apps do
   """
   def takers(at, trusted, whose) do
     servers = servers(at, trusted, whose)
-    OneCore.Placement.place(servers, ready(servers), Server.key())
+    OneCore.Placement.place(servers, OneCore.Placement.kept(ready(servers), stopped(servers), Server.key()), Server.key())
   end
 
   @doc """
@@ -372,6 +372,16 @@ defmodule OneCore.Apps do
   def ready(keys) do
     me = Server.key()
     Enum.filter(keys, &if(&1 == me, do: Server.up?() and Servers.ready?(me) != false, else: Servers.ready?(&1) == true))
+  end
+
+  @doc """
+  Which of the servers whose keys are `keys` the relay says only are stopped (`OneCore.Servers.presence/1`): ones it
+  has no connection to, whether they're off or only its connection dropped, which it can't tell apart. This one while
+  it's up, as it knows it's running.
+  """
+  def stopped(keys) do
+    me = Server.key()
+    Enum.filter(keys, &(Servers.presence(&1)["server_ready_reason"] == "stopped" and (&1 != me or Server.up?())))
   end
 
   @doc "Whether this server takes such a call (`takers/3`)."
