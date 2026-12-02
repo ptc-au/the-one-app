@@ -304,7 +304,7 @@ defmodule Vault do
             hosts: hosts,
             if_unmodified_since: %{
               type: "integer",
-              description: "Seconds since 1970: refuses, as HTTP's If-Unmodified-Since does, where the item changed after it and its value isn't the one given"
+              description: "Seconds since 1970: refuses, as HTTP's If-Unmodified-Since does, where the item changed after it and the field holds another value"
             }
           },
           required: ["item", "field", "value"]
@@ -1131,7 +1131,9 @@ defmodule Vault do
         found && Items.holds?(found, field, value, secret, hosts) ->
           :ok
 
-        found && is_integer(inputs["if_unmodified_since"]) && found["changed"] > inputs["if_unmodified_since"] ->
+        # Only a field that's there is replaced: one the item lacks is added whenever the item changed.
+        found && is_integer(inputs["if_unmodified_since"]) && Items.field(found, field) &&
+            found["changed"] > inputs["if_unmodified_since"] ->
           raise "#{name} was changed in the Vault after #{inputs["if_unmodified_since"]}, so #{field} isn't replaced."
 
         true ->
