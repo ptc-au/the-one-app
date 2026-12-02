@@ -485,10 +485,14 @@ defmodule OneCore.Server do
     {:ok, machine} = :inet.gethostname()
     name = Application.get_env(:one_core, :name) || to_string(machine)
     owner = Application.get_env(:one_core, :owner, "network")
-    OneCore.Start.step("start said", fn -> Servers.started(key, address, name, owner) end)
-    # The servers that answer for whom it's for (the network's too) look again at who acts for them: one that cached
-    # them before this one said it's theirs, as a group's server's first start, otherwise took it for nobody's.
-    OneCore.Start.step("start told", fn -> notify_servers([owner]) end)
+    # What it is is said beside the rest of its start, which waited for the bucket's writes (2 Dec: 0.4 to 0.75 s):
+    # whoever reaches it by an address it said before still does, through the network's relay. Then the servers that
+    # answer for whom it's for (the network's too) look again at who acts for them: one that cached them before this
+    # one said it's theirs, as a group's server's first start, otherwise took it for nobody's.
+    Task.start(fn ->
+      Servers.started(key, address, name, owner)
+      notify_servers([owner])
+    end)
     # The clients that were watching before it stopped may have missed something meanwhile, a new build of its
     # apps among them, so they're told to ask again.
     options.started.()
