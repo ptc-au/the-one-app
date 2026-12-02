@@ -564,24 +564,33 @@ defmodule OneCore.Apps do
           end)
         end)
 
+      installed = fn owner ->
+        try do
+          {:ok, :timer.tc(fn -> Installed.running(owner) end, :millisecond)}
+        rescue
+          unanswered -> {:error, unanswered}
+        end
+      end
+
+      # Whose apps ran here when it last started, as kept in its home: their lists of servers, and what's installed for
+      # them, are read beside who it runs apps for now, each a trip to the bucket, and taken only for whoever it still
+      # runs apps for.
+      last = Path.join(Server.home(), "here")
+      before = with {:ok, binary} <- File.read(last), [_ | _] = owners <- :erlang.binary_to_term(binary), do: owners, else: (_ -> [])
+      early = Map.new(before, &{&1, Task.async(fn -> installed.(&1) end)})
+      Task.start(fn -> Task.async_stream(before, &Servers.listed/1, timeout: :infinity) |> Stream.run() end)
       here = OneCore.Start.step("start apps here", fn -> here(key) end)
+      if here != before, do: File.write(last, :erlang.term_to_binary(here))
+      Enum.each(Map.drop(early, here), fn {_owner, task} -> Task.shutdown(task, :brutal_kill) end)
 
       # What's installed for each is read at once, and every app of theirs is loaded beside the others, as one
       # owner's are: an app two of them have is loaded once, and taken over by each.
       reads =
         OneCore.Start.step("start apps installed", fn ->
-        here
-        |> Task.async_stream(
-          fn owner ->
-            try do
-              {:ok, :timer.tc(fn -> Installed.running(owner) end, :millisecond)}
-            rescue
-              unanswered -> {:error, unanswered}
-            end
-          end,
-          timeout: :infinity
-        )
-        |> Enum.zip_with(here, fn {:ok, read}, owner -> {owner, read} end)
+          here
+          |> Enum.map(&(early[&1] || Task.async(fn -> installed.(&1) end)))
+          |> Task.await_many(:infinity)
+          |> then(&Enum.zip(here, &1))
         end)
 
       looking =
