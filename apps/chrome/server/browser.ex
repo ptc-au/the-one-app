@@ -34,6 +34,9 @@ defmodule Chrome.Browser do
   # What a browser may hold in memory, as a medium container's was.
   @memory 4 * 1024 * 1024 * 1024
   @mcp "@playwright/mcp@0.0.85"
+  # How long a request to a browser's MCP server may take. Playwright's own wait to connect to Chrome is as long
+  # (`--cdp-timeout`, 30 s unless it's said), so it never gives up on a Chrome that's slow to start before the call does.
+  @request 120_000
   # How long a browser may go unused before it's stopped: its folder, so its profile, stays.
   @idle :timer.hours(2)
   # Chrome's profile is `Local State` and `Default`, without its caches, and its cookies as DevTools gives them
@@ -258,7 +261,7 @@ defmodule Chrome.Browser do
     %{mcp_port: port} = GenServer.call(service, {:use, session}) || raise "#{session} isn't running"
 
     response =
-      Req.post!("http://127.0.0.1:#{port}/mcp", headers: headers, body: body, retry: false, decode_body: false, receive_timeout: 120_000)
+      Req.post!("http://127.0.0.1:#{port}/mcp", headers: headers, body: body, retry: false, decode_body: false, receive_timeout: @request)
 
     %{
       "status" => response.status,
@@ -1004,7 +1007,7 @@ defmodule Chrome.Browser do
     process =
       Port.open({:spawn_executable, node}, [
         :binary, :exit_status, :stderr_to_stdout,
-        args: [cli, "--port", "#{port}", "--host", "127.0.0.1", "--cdp-endpoint", "http://127.0.0.1:#{cdp}", "--shared-browser-context", "--output-dir", output],
+        args: [cli, "--port", "#{port}", "--host", "127.0.0.1", "--cdp-endpoint", "http://127.0.0.1:#{cdp}", "--cdp-timeout", "#{@request}", "--shared-browser-context", "--output-dir", output],
         env: [{~c"HOME", String.to_charlist(home)}]
       ])
 
