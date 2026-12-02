@@ -240,13 +240,16 @@ impl crate::view::Device for Computer {
         open_files(accept, multiple, chosen);
         true
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn detects_text(&self) -> bool {
         true
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn detect_text(&mut self, image: Vec<u8>, detected: Box<dyn FnOnce(Result<serde_json::Value, String>) + Send>) -> bool {
+        #[cfg(target_os = "macos")]
         apple::detect_text(&image, detected);
+        #[cfg(target_os = "windows")]
+        windows::detect_text(image, detected);
         true
     }
 }

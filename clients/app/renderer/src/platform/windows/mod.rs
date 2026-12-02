@@ -2,11 +2,13 @@
 //! swap chain, and the windows' thread's message loop, which also runs the jobs the rest of the program
 //! sends it.
 
+mod detect_text;
 mod keyboard;
 mod window;
 
 use std::sync::mpsc;
 
+pub use detect_text::detect_text;
 pub use window::{Display, Handle, NativeWindow};
 use windows::Win32::Foundation::{HANDLE, LPARAM, WPARAM};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
