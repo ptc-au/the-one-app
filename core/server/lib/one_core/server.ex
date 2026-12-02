@@ -476,7 +476,7 @@ defmodule OneCore.Server do
     nif = OneCore.Nif.build(Iroh)
     # A network on this machine has no tunnel: its edge reaches the server at the port it's told (`tooling/network`).
     origin = String.to_integer(System.get_env("ONE_ORIGIN_PORT", "0"))
-    {:ok, {endpoint, address, origin}} = nif.start(key_file(), network, origin, self())
+    {:ok, {endpoint, address, origin}} = OneCore.Start.step("start endpoint", fn -> nif.start(key_file(), network, origin, self()) end)
     key = JSON.decode!(address)["id"]
     :persistent_term.put(__MODULE__, {key, {nif, endpoint}})
     :persistent_term.put({__MODULE__, :origin}, origin)
@@ -485,10 +485,10 @@ defmodule OneCore.Server do
     {:ok, machine} = :inet.gethostname()
     name = Application.get_env(:one_core, :name) || to_string(machine)
     owner = Application.get_env(:one_core, :owner, "network")
-    Servers.started(key, address, name, owner)
+    OneCore.Start.step("start said", fn -> Servers.started(key, address, name, owner) end)
     # The servers that answer for whom it's for (the network's too) look again at who acts for them: one that cached
     # them before this one said it's theirs, as a group's server's first start, otherwise took it for nobody's.
-    notify_servers([owner])
+    OneCore.Start.step("start told", fn -> notify_servers([owner]) end)
     # The clients that were watching before it stopped may have missed something meanwhile, a new build of its
     # apps among them, so they're told to ask again.
     options.started.()

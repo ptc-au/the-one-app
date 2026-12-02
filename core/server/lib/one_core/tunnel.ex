@@ -63,7 +63,7 @@ defmodule OneCore.Tunnel do
 
       state = %{
         tokens: nil,
-        listed: Servers.network?(Server.key()),
+        listed: false,
         network: nil,
         relay: nil,
         relays: false,
@@ -79,12 +79,13 @@ defmodule OneCore.Tunnel do
     end
   end
 
-  # It joins once the server is up, which it waits for apart, as that's after this has started.
+  # It joins once the server is up, which it waits for apart, as that's after this has started; and whether it's one
+  # of the network's own is read here, not as it starts, which the server's start waited for.
   @impl true
   def handle_continue(:up, state) do
     tunnel = self()
     Task.start(fn -> Server.await_up() && send(tunnel, :up) end)
-    {:noreply, state}
+    {:noreply, %{state | listed: Servers.network?(Server.key())}}
   end
 
   @impl true

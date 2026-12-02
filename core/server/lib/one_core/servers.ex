@@ -187,7 +187,11 @@ defmodule OneCore.Servers do
   """
   def behind? do
     mine = Builds.count(Builds.build())
-    Enum.any?(listed(@network) -- [Server.key()], &(ready?(&1) == true and Builds.count(build(&1)) > mine))
+
+    # Each server's presence and build is a round trip, asked of all at once.
+    (listed(@network) -- [Server.key()])
+    |> Task.async_stream(&(ready?(&1) == true and Builds.count(build(&1)) > mine), timeout: :infinity)
+    |> Enum.any?(&(&1 == {:ok, true}))
   end
 
   @doc """
@@ -602,7 +606,10 @@ defmodule OneCore.Servers do
     |> Task.async_stream(& &1.(), timeout: :infinity)
     |> Stream.run()
 
-    invalidate()
+    # Only what it wrote is read again: what else it read of the network, as one on standby did while it loaded its
+    # apps, is as it was, and reading it all again held each step of its start after this (2 Dec: 1.2 s).
+    for what <- [:all, {:members, key}, {:name, key}, {:build, key}], do: Cache.invalidate(__MODULE__, what)
+    listed_again()
   end
 
   @doc """
