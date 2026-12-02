@@ -39,11 +39,20 @@ defmodule OneCore.Iroh do
   """
   def relay_start(_endpoint, _port), do: :erlang.nif_error(:nif_not_loaded)
 
+  @doc "Returns once the endpoint is connected to its network's relay, or after `within` milliseconds: whether it is."
+  def online(_endpoint, _within), do: :erlang.nif_error(:nif_not_loaded)
+
   @doc "Stops the network's relay where it runs here."
   def relay_stop(_endpoint), do: :erlang.nif_error(:nif_not_loaded)
 
-  @doc "The devices connected to the network's relay where it runs here, by their keys."
+  @doc "The runs of clients connected to the network's relay where it runs here, each `{device, run}`, by their keys."
   def relay_devices(_endpoint), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc """
+  Asks the run of a client whose key is `run` one message, through the network's relay, and sends `to` the message
+  `{reference, outcome}`, as `ask_client/5` does.
+  """
+  def ask_run(_endpoint, _run, _message, _to, _reference), do: :erlang.nif_error(:nif_not_loaded)
 
   @doc "Gives the endpoint's origin the network's origin secret, which it answers only requests that show (`OneCore.Tunnel`)."
   def admit(_endpoint, _secret), do: :erlang.nif_error(:nif_not_loaded)

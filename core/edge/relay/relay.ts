@@ -136,12 +136,17 @@ async function handleSeen(env: Env, request: Request, url: URL) {
     };
     const error = !talk(protocol) ? `${key.slice(0, 8)} speaks protocol ${named(protocol)} and the edge ${named(SPEAKS)}, so the edge sends it nothing until one is updated` : undefined;
     if (!version) return refuse(400, `A server says its build, {"version": <it>}`);
-    const devices = Array.isArray(said.devices) ? said.devices.filter((device): device is string => typeof device === "string" && /^[0-9a-f]{64}$/.test(device)) : undefined;
+    // The runs of clients connected to the relay, by the device each is for, where it runs on this server.
+    const key64 = (key: unknown): key is string => typeof key === "string" && /^[0-9a-f]{64}$/.test(key);
+    const devices =
+      said.devices && typeof said.devices === "object" && !Array.isArray(said.devices)
+        ? Object.fromEntries(Object.entries(said.devices).filter(([device, runs]) => key64(device) && Array.isArray(runs) && runs.every(key64)) as [string, string[]][])
+        : undefined;
     const now = await relay(env, (relay) => relay.report(key, version, protocol, status, update, devices));
     const attributes = Object.fromEntries(Object.entries({ server: key.slice(0, 8), ...now.presence }).map(([name, value]) => [`one.${name}`, value]));
     console.log(JSON.stringify({ telemetry: { start: Date.now(), end: Date.now(), attributes, error } }));
     if (!status) return refuse(400, `A server says what it is with {"server_membership": ${MEMBERSHIPS.join("|")}, "server_daemon_status": ${SAID.join("|")}}`);
-    return Response.json({ update: now.update, moved: now.moved, relay: now.relay }, { headers: { "one-version": env.VERSION } });
+    return Response.json({ update: now.update, moved: now.moved, relay: now.relay, devices: now.devices }, { headers: { "one-version": env.VERSION } });
   }
   const keys = (url.searchParams.get("keys") ?? "").split(",").filter((key) => /^[0-9a-f]{64}$/.test(key));
   const here = await presence(env, keys.slice(0, 1000));

@@ -5,8 +5,9 @@
 //! holding the TLS, and has no QUIC address discovery, which needs UDP that a tunnel doesn't carry.
 //!
 //! It admits only the network's own, as the edge says of each key and the token it shows (`/relay/admits`), and keeps
-//! which devices are connected, which the server says at the edge as it says what it is (`OneCore.Servers.say/0`): a
-//! device is here while it's connected to the network's relay.
+//! which devices are connected, by which runs of their clients, which the server says at the edge as it says what it is
+//! (`OneCore.Servers.say/0`): a device is here while it's connected to the network's relay, and any of the network's
+//! servers reaches it there, by a run's key (`ask_run`).
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -23,8 +24,8 @@ pub struct Relay {
     pub devices: Devices,
 }
 
-/// The device each connection that's a device's run of its client is for.
-pub type Devices = Arc<Mutex<HashMap<ConnectionId, String>>>;
+/// The device each connection that's a device's run of its client is for, and that run's key.
+pub type Devices = Arc<Mutex<HashMap<ConnectionId, (String, String)>>>;
 
 /// Starts the relay on `port` of the loopback, or any free one with `0`, admitting whom `network`'s edge admits, as
 /// the server whose key is `key` asks it. Gives it and its port.
@@ -60,7 +61,7 @@ impl AccessControl for Admit {
             Ok(Some(device)) => {
                 // A server is for itself, and isn't a device.
                 if device != endpoint {
-                    self.devices.lock().expect("no connection panics").insert(request.connection_id(), device);
+                    self.devices.lock().expect("no connection panics").insert(request.connection_id(), (device, endpoint));
                 }
                 Access::Allow
             }

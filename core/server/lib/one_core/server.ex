@@ -42,12 +42,12 @@ defmodule OneCore.Server do
   end
 
   @doc """
-  The devices whose app is watching this server, by their keys: each is reached by `ask_device/3` while it runs.
-  None with no server started.
+  The devices whose app is watching this server or is connected to the network's relay, by their keys: each is reached
+  by `ask_device/3` while it runs, from any of the network's servers. None with no server started.
   """
   def devices do
     case endpoint() do
-      {nif, endpoint} -> nif.devices(endpoint)
+      {nif, endpoint} -> Enum.uniq(nif.devices(endpoint) ++ Map.keys(Servers.runs()))
       nil -> []
     end
   end
@@ -72,10 +72,18 @@ defmodule OneCore.Server do
   `wake: false` it isn't, as for what's only asked of devices that are awake.
   """
   def ask_device(device, message, options \\ []) do
+    # The run watching this server, or else each of the device's runs connected to the network's relay, as the edge
+    # says (`OneCore.Servers.runs/1`), whichever server the call landed on.
     ask = fn ->
       case endpoint() do
-        {nif, endpoint} -> await(&nif.ask_client(endpoint, device, message, self(), &1))
-        nil -> :unreachable
+        {nif, endpoint} ->
+          Enum.reduce_while(Servers.runs(device), await(&nif.ask_client(endpoint, device, message, self(), &1)), fn
+            run, :unreachable -> {:cont, await(&nif.ask_run(endpoint, run, message, self(), &1))}
+            _run, outcome -> {:halt, outcome}
+          end)
+
+        nil ->
+          :unreachable
       end
     end
 
@@ -134,11 +142,22 @@ defmodule OneCore.Server do
     with {nif, endpoint} <- endpoint(), do: nif.relay_stop(endpoint)
   end
 
-  @doc "The devices connected to the network's relay where it runs here, by their keys: none where it doesn't."
+  @doc """
+  The runs of clients connected to the network's relay where it runs here, by the device each is for, as
+  `%{device => [run]}`: none where it doesn't.
+  """
   def relay_devices do
     case endpoint() do
-      {nif, endpoint} -> nif.relay_devices(endpoint)
-      nil -> []
+      {nif, endpoint} -> Enum.group_by(nif.relay_devices(endpoint), &elem(&1, 0), &elem(&1, 1))
+      nil -> %{}
+    end
+  end
+
+  @doc "Returns once this server is reached through its network's relay, or after `within` milliseconds: whether it is."
+  def online(within) do
+    case endpoint() do
+      {nif, endpoint} -> nif.online(endpoint, within)
+      nil -> false
     end
   end
 

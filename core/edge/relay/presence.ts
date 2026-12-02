@@ -62,14 +62,14 @@ function told(name: string, attributes: Record<string, string | number | boolean
 export class Presence extends DurableObject<Env> {
   /** When each server last said what it is, by its key, which is how it's here (`report`). */
   heard = new Map<string, number>();
-  /** The devices connected to the network's relay, as the server running it last said. */
-  devices = new Set<string>();
+  /** The runs of clients connected to the network's relay, by the device each is for, as the server running it last said. */
+  devices = new Map<string, string[]>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
       for (const [at, heard] of await ctx.storage.list<number>({ prefix: "heard " })) this.heard.set(at.slice("heard ".length), heard);
-      for (const device of (await ctx.storage.get<string[]>("devices")) ?? []) this.devices.add(device);
+      this.devices = new Map(Object.entries((await ctx.storage.get<Record<string, string[]>>("devices")) ?? {}));
     });
   }
 
@@ -79,7 +79,7 @@ export class Presence extends DurableObject<Env> {
    * where the network's update is (`update`, the updater's last word to every server), and how many times a server has
    * come or gone (`moved`), by which a server that missed being told looks again.
    */
-  async report(key: string, version: string, protocol: Protocol | undefined, status?: ServerStatus, update?: Reported, devices?: string[]) {
+  async report(key: string, version: string, protocol: Protocol | undefined, status?: ServerStatus, update?: Reported, devices?: Record<string, string[]>) {
     const was = status && (await this.ctx.storage.get<ServerStatus>(`presence ${key}`));
     const now = Date.now();
     this.heard.set(key, now);
@@ -92,7 +92,7 @@ export class Presence extends DurableObject<Env> {
     const relay = await this.relay(key);
     if (relay === key && devices) await this.connected(devices);
     const [presence, said, moved] = await Promise.all([this.presence([key]), this.ctx.storage.get<string>("update"), this.ctx.storage.get<number>("moved")]);
-    return { presence: presence[key], update: said ?? null, moved: moved ?? 0, relay };
+    return { presence: presence[key], update: said ?? null, moved: moved ?? 0, relay, devices: Object.fromEntries(this.devices) };
   }
 
   /**
@@ -106,17 +106,21 @@ export class Presence extends DurableObject<Env> {
     if (now === null || now === was) return now;
     await this.ctx.storage.put("relay", now);
     told("relay moved", { "one.server": now, ...(was && { "one.was": was }) });
-    if (was) await this.connected([]);
+    if (was) await this.connected({});
     return now;
   }
 
-  /** The devices connected to the network's relay are `devices`, as the server running it says: each that came or went moved. */
-  async connected(devices: string[]) {
-    const now = new Set(devices);
-    const moved = [...new Set([...this.devices, ...now])].filter((device) => this.devices.has(device) !== now.has(device));
-    if (!moved.length) return;
+  /**
+   * The runs of clients connected to the network's relay are `devices`, by the device each is for, as the server running
+   * it says: each device that came or went moved.
+   */
+  async connected(devices: Record<string, string[]>) {
+    const now = new Map(Object.entries(devices));
+    const moved = [...new Set([...this.devices.keys(), ...now.keys()])].filter((device) => this.devices.has(device) !== now.has(device));
+    const same = !moved.length && [...now].every(([device, runs]) => JSON.stringify(runs) === JSON.stringify(this.devices.get(device)));
+    if (same) return;
     this.devices = now;
-    await this.ctx.storage.put("devices", [...now]);
+    await this.ctx.storage.put("devices", devices);
     for (const device of moved) await this.moved(device, false);
   }
 
@@ -242,7 +246,7 @@ export class Presence extends DurableObject<Env> {
     for (const [key, heard] of this.heard) if (Date.now() - heard >= SILENT) await this.moved(key, true, heard);
     // With the server running the relay gone, nobody is connected to it.
     const relay = await this.ctx.storage.get<string>("relay");
-    if (relay && !this.on(relay)) await this.connected([]);
+    if (relay && !this.on(relay)) await this.connected({});
     if ([...this.heard.values()].some((heard) => Date.now() - heard < SILENT)) await this.ctx.storage.setAlarm(Date.now() + SILENT / 3);
   }
 }

@@ -344,7 +344,7 @@ defmodule OneCore.Servers do
             "protocol" => Protocol.range(),
             "name" => Application.get_env(:one_core, :name),
             "installed" => Application.get_env(:one_core, :installed, false),
-            # The devices connected to the network's relay, where it runs here, which is how each is here.
+            # The runs of clients connected to the network's relay, where it runs here, which is how each device is here.
             "devices" => Server.relay_devices()
           })
         )
@@ -372,6 +372,7 @@ defmodule OneCore.Servers do
   # server runs the network's relay (`OneCore.Tunnel`).
   defp heard(%{"update" => update, "moved" => moved} = said) do
     GenServer.cast(OneCore.Tunnel, {:relay, said["relay"] == Server.key()})
+    if is_map(said["devices"]), do: :persistent_term.put({__MODULE__, :runs}, said["devices"])
 
     if is_binary(update) and update != :persistent_term.get({__MODULE__, :update}, nil) do
       :persistent_term.put({__MODULE__, :update}, update)
@@ -387,6 +388,15 @@ defmodule OneCore.Servers do
   end
 
   defp heard(_), do: :ok
+
+  @doc """
+  The runs of clients connected to the network's relay, by the device each is for, as the edge last said
+  (`%{device => [run]}`): how a device's app is reached from whichever of the network's servers a call landed on.
+  """
+  def runs, do: :persistent_term.get({__MODULE__, :runs}, %{})
+
+  @doc "The runs of `device`'s client connected to the network's relay, by their keys (`runs/0`)."
+  def runs(device), do: Map.get(runs(), device, [])
 
   defmodule Report do
     @moduledoc """

@@ -51,6 +51,7 @@ struct Reached {
     secret: AssertUnwindSafe<origin::Secret>,
     network: AssertUnwindSafe<Option<Network>>,
     relay: AssertUnwindSafe<tokio::sync::Mutex<Option<relay::Relay>>>,
+    runs: AssertUnwindSafe<Mutex<HashMap<String, Watcher>>>,
 }
 
 /// How many of what a server tells its clients wait for a browser's stream that's behind (`origin::listen`); one further
@@ -240,6 +241,7 @@ fn start(
             secret: AssertUnwindSafe(secret),
             network: AssertUnwindSafe(network),
             relay: AssertUnwindSafe(tokio::sync::Mutex::default()),
+            runs: AssertUnwindSafe(Mutex::default()),
         };
         Ok((ResourceArc::new(reached), address, origin))
     })
@@ -500,8 +502,18 @@ fn relay_start(reached: ResourceArc<Reached>, port: u16) -> Result<u16, String> 
         let network = reached.network.clone().ok_or("A server on no network runs no relay")?;
         let (started, port) = relay::start(network, reached.endpoint.secret_key().clone(), port).await.map_err(|error| format!("{error:#}"))?;
         *relay = Some(started);
+        // Its own endpoint, and every other on this machine, tried the relay before it ran and waits to try again:
+        // told the network changed, it connects now.
+        reached.endpoint.network_change().await;
         Ok(port)
     })
+}
+
+/// Returns once the endpoint is connected to its network's relay, or after `within` milliseconds: whether it is. A
+/// server on no network has no relay, and is.
+#[rustler::nif(schedule = "DirtyIo")]
+fn online(reached: ResourceArc<Reached>, within: u64) -> bool {
+    reached.network.is_none() || RUNTIME.block_on(async { tokio::time::timeout(Duration::from_millis(within), reached.endpoint.online()).await.is_ok() })
 }
 
 /// Stops the network's relay where it runs here: whoever is connected to it connects again, to the one that runs it next.
@@ -515,17 +527,63 @@ fn relay_stop(reached: ResourceArc<Reached>) -> Atom {
     atoms::ok()
 }
 
-/// The devices connected to the network's relay, where it runs here, by their keys: each a device a run of its client
-/// is for, once however many runs are connected.
+/// The runs of clients connected to the network's relay, where it runs here, each as the device it's for and its own
+/// key.
 #[rustler::nif(schedule = "DirtyIo")]
-fn relay_devices(reached: ResourceArc<Reached>) -> Vec<String> {
+fn relay_devices(reached: ResourceArc<Reached>) -> Vec<(String, String)> {
     RUNTIME.block_on(async {
         let relay = reached.relay.lock().await;
-        let mut devices: Vec<String> = relay.iter().flat_map(|relay| relay.devices.lock().expect("no connection panics").values().cloned().collect::<Vec<_>>()).collect();
-        devices.sort();
-        devices.dedup();
-        devices
+        let mut runs: Vec<(String, String)> = relay.iter().flat_map(|relay| relay.devices.lock().expect("no connection panics").values().cloned().collect::<Vec<_>>()).collect();
+        runs.sort();
+        runs.dedup();
+        runs
     })
+}
+
+/// Asks the run of a client whose key is `run` one message, through the network's relay, over the connection this
+/// server has made to it, or one it makes now, and sends `to` the message `{reference, outcome}`, as `ask_client`
+/// does: a device's app is reached so by whichever of the network's servers a call landed on, as the edge says which
+/// runs are connected to the relay (`OneCore.Servers`).
+#[rustler::nif]
+fn ask_run(reached: ResourceArc<Reached>, run: String, message: Binary, to: LocalPid, reference: Term) -> Atom {
+    let message = message.as_slice().to_vec();
+    let reference = Reference::keep(reference);
+    RUNTIME.spawn(async move {
+        let watcher = {
+            let relay = reached.network.as_ref().and_then(|network| network.address.parse::<iroh::RelayUrl>().ok());
+            let id = run.parse::<iroh::EndpointId>().ok();
+            let mut runs = reached.runs.lock().expect("no connection panics");
+            match (id, relay) {
+                (Some(id), Some(relay)) => Some(
+                    runs.entry(run.clone())
+                        .or_insert_with(|| Watcher { address: EndpointAddr::new(id).with_relay_url(relay), device: None, open: Arc::default() })
+                        .clone(),
+                ),
+                _ => None,
+            }
+        };
+        let open = match &watcher {
+            Some(watcher) => watcher.reached(&reached.endpoint).await,
+            None => None,
+        };
+        if open.is_none() {
+            reached.runs.lock().expect("no connection panics").remove(&run);
+        }
+        let response = match open {
+            Some(open) => open.ask(&message, |_| {}).await,
+            None => Err(RequestError::Unreachable),
+        };
+        reference.send(&to, |env| match response {
+            Ok(response) => {
+                let mut binary = NewBinary::new(env, response.len());
+                binary.as_mut_slice().copy_from_slice(&response);
+                (atoms::ok(), Binary::from(binary)).encode(env)
+            }
+            Err(RequestError::Stopped) => atoms::stopped().encode(env),
+            Err(RequestError::Unreachable) => atoms::unreachable().encode(env),
+        });
+    });
+    atoms::ok()
 }
 
 /// Steps aside, or back: while aside, whoever connects or asks is refused, so they connect to and ask another
