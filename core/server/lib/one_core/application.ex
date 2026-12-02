@@ -20,8 +20,10 @@ defmodule OneCore.Application do
     OneCore.Cache.table()
     # When each target this server asks last missed its deadline (`OneCore.Asks`), which this process keeps too.
     OneCore.Asks.table()
-    # How long each step of its start took (`OneCore.Start`), which this process keeps too.
+    # How long each step of its start took (`OneCore.Start`), which this process keeps too, and when it last took a
+    # call and its next alarm is due (`OneCore.Servers.activity/0`).
     OneCore.Start.table()
+    OneCore.Servers.activity()
 
     # A server that couldn't reach the bucket may have missed being told something meanwhile: once it can, it looks again.
     OneCore.Bucket.Fuse.install(&Apps.reconnected/0)

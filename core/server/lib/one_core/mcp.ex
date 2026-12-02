@@ -448,6 +448,8 @@ defmodule OneCore.Mcp do
   end
 
   defp result("tools/call", %{"name" => name} = params, from, principal, forwarded) do
+    OneCore.Servers.called()
+
     with {:ok, principal, params} <- whose(name, params, principal, forwarded),
          {:ok, caller} <- caller(name, meta(params), principal, from) do
       {_actor, subject} = principal

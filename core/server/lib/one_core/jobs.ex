@@ -93,13 +93,10 @@ defmodule OneCore.Jobs do
   # as for a server whose start the presigner hasn't heard of, they're looked for again the next minute.
   # An app with several alarms due is asked once.
   defp alarmed(now) do
-    due =
-      for whose <- looked_at(),
-          key <- Bucket.list(whose <> "/alarms/"),
-          {at, name, due} = alarm(whose, key),
-          due <= now,
-          uniq: true,
-          do: {at, name, whose}
+    alarms = for whose <- looked_at(), key <- Bucket.list(whose <> "/alarms/"), do: {whose, alarm(whose, key)}
+    due = for {whose, {at, name, due}} <- alarms, due <= now, uniq: true, do: {at, name, whose}
+    # When the next is due, which it says at the edge, where the network's fallback server is woken for it.
+    Servers.alarm(Enum.min(for({_whose, {_at, _name, due}} <- alarms, due > now, do: due), fn -> 0 end))
 
     for {at, name, whose} <- due do
       Task.Supervisor.start_child(OneCore.Asks, fn -> Calls.schedule(at, name, whose) end)

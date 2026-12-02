@@ -333,6 +333,31 @@ defmodule OneCore.Servers do
   end
 
   @doc false
+  # When it last took a call (`called/0`) and when the next alarm it saw is due (`alarm/1`), in milliseconds since
+  # 1970, kept where a call notes it without copying anything (`:atomics`), which this process, the application's,
+  # makes as it starts.
+  def activity, do: :persistent_term.put({__MODULE__, :activity}, :atomics.new(2, signed: false))
+
+  @doc """
+  Notes that this server took a call now, which it says at the edge (`say/0`): the network's fallback server sleeps
+  once it has taken none for a while (`core/edge/fallback/decide.ts`).
+  """
+  def called, do: :atomics.put(:persistent_term.get({__MODULE__, :activity}), 1, System.os_time(:millisecond))
+
+  @doc """
+  Notes when the next alarm of whoever's alarms it looks at is due, in seconds since 1970, or 0 for none
+  (`OneCore.Jobs`), which it says at the edge (`say/0`): the network's fallback server is woken for it as it sleeps.
+  """
+  def alarm(due), do: :atomics.put(:persistent_term.get({__MODULE__, :activity}), 2, due * 1000)
+
+  defp activity(at) do
+    case :atomics.get(:persistent_term.get({__MODULE__, :activity}), at) do
+      0 -> nil
+      ms -> ms
+    end
+  end
+
+  @doc false
   def say do
     if at = Application.get_env(:one_core, :address) do
       path = "/presence"
@@ -346,7 +371,9 @@ defmodule OneCore.Servers do
             "name" => Application.get_env(:one_core, :name),
             "installed" => Application.get_env(:one_core, :installed, false),
             # The runs of clients connected to the network's relay, where it runs here, which is how each device is here.
-            "devices" => Server.relay_devices()
+            "devices" => Server.relay_devices(),
+            "last_call" => activity(1),
+            "alarm" => activity(2)
           })
         )
 
