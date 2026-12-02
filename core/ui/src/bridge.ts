@@ -136,8 +136,9 @@ interface Context {
   /** MCP Apps' own: the tool an assistant shows the page for. */
   toolInfo?: { tool?: { name?: string } }
   /** MCP Apps' own: whether a finger points at it, and a mouse hovers; and ours, whether it has a document scanner of
-   * the system's own (`canScan`), and whether it has a camera that reads a QR code (`canScanCode`). */
-  deviceCapabilities?: { touch?: boolean; hover?: boolean; scan?: boolean; code?: boolean }
+   * the system's own (`canScan`), whether it has a camera that reads a QR code (`canScanCode`), and whether it reads
+   * the text in a picture (`canDetectText`). */
+  deviceCapabilities?: { touch?: boolean; hover?: boolean; scan?: boolean; code?: boolean; detectText?: boolean }
   /** Ours: the device's system, as User-Agent Client Hints' `platform` names it (`os()`). */
   os?: string
   /** Whether its window is on screen, as a computer's launcher put away isn't: the DOM's `visibilityState`. */
@@ -194,6 +195,7 @@ class PressureObserving {
 // (a screen in its loading fallback) is drawn for a finger too.
 const [fingered, setFingered] = createSignal(navigator.maxTouchPoints > 0)
 const [scans, setScans] = createSignal(false)
+const [detects, setDetects] = createSignal(false)
 // A browser says its own system (User-Agent Client Hints', or Safari's `platform`, which says iPhone or Mac); a native
 // host says its device's in its context.
 const [system, setSystem] = createSignal<string>(
@@ -209,6 +211,7 @@ function dress(context?: Context) {
   if (context?.deviceCapabilities && "touch" in context.deviceCapabilities) setFingered(context.deviceCapabilities.touch === true)
   if (context?.deviceCapabilities && "scan" in context.deviceCapabilities) setScans(context.deviceCapabilities.scan === true)
   if (context?.deviceCapabilities && "code" in context.deviceCapabilities) setReads(context.deviceCapabilities.code === true)
+  if (context?.deviceCapabilities && "detectText" in context.deviceCapabilities) setDetects(context.deviceCapabilities.detectText === true)
   if (context?.os) setSystem(context.os)
   if (context && "titled" in context) setTitled(context.titled === true)
   if (context?.connection) setConnected(context.connection)
@@ -497,12 +500,14 @@ export function back(): void {
 
 /** Sends a file the page chose where the network keeps it: the host takes it as base64, the
  * only way a file crosses its JSON channel. */
-export const upload: typeof Page.upload = async (file) => {
+/** A file's bytes in base64, the only way one crosses a host's JSON channel. */
+const base64 = async (file: Blob) => {
   const bytes = new Uint8Array(await file.arrayBuffer())
   let binary = ""
   for (let at = 0; at < bytes.length; at += 0x8000) binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000))
-  return (await greeted, (await ask<{ upload: string }>("one/upload", { body: btoa(binary) })).upload)
+  return btoa(binary)
 }
+export const upload: typeof Page.upload = async (file) => (await greeted, (await ask<{ upload: string }>("one/upload", { body: await base64(file) })).upload)
 /// `await call("notes_attach", { note: 4, name: file.name, type: file.type, upload: await upload(file) })`:
 /// sends a file that's too large to go in a call straight to where the network keeps it, for a tool of this app's
 /// app. → the name that tool takes for it, in the input its app says is an upload.
@@ -533,6 +538,19 @@ export const scanDocuments: typeof Page.scanDocuments = async () => {
 export const scanCode: typeof Page.scanCode = async () => {
   await greeted
   return (await ask<{ text?: string }>("one/scan-code", {})).text
+}
+/// `<Show when={canDetectText()}>`: whether the device has a reader of the text in a picture of its own, free and on the
+/// device (`detectText`): an iPhone's and a Mac's Vision, Android's ML Kit and Windows' OCR, as its host says. A Linux
+/// computer and a browser have none.
+export const canDetectText: typeof Page.canDetectText = () => detects()
+/// `const words = await detectText(file)`: where each word of `image` is, as the web's `TextDetector` (WICG Shape
+/// Detection) answers, but a word each rather than a block, and read by the device's own reader, so it costs nothing and
+/// the picture doesn't leave it. → each word's `rawValue` and its `boundingBox`, in the picture's own pixels as it's shown
+/// (its orientation applied), in reading order. It rejects with a `NotSupportedError` where `canDetectText()` is false.
+export const detectText: typeof Page.detectText = async (image) => {
+  await greeted
+  if (!detects()) throw new DOMException("This device has no reader of the text in a picture.", "NotSupportedError")
+  return (await ask<{ texts: Page.DetectedText[] }>("one/detect-text", { body: await base64(image) })).texts
 }
 /// `copy(url).then(() => setCopied(true))`: puts text on the device's clipboard, as a Copy button does, which its client
 /// does (`one/copy`): a page has none of its own.

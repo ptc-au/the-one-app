@@ -180,6 +180,19 @@ pub trait Device {
     fn scan_code(&mut self, _read: Box<dyn FnOnce(Result<Option<String>, i64>) + Send>) -> bool {
         false
     }
+    /// Finds where each word of a picture is, with the device's own reader of text (Vision's, ML Kit's, Windows' OCR), and
+    /// tells `detected` the words as `detectText` in the UI library answers them, a JSON array of `{rawValue,
+    /// boundingBox: {x, y, width, height}}` in reading order, in the picture's own pixels with its orientation applied, or
+    /// why it couldn't, on a thread of its own. `image` is the picture's file, in any format the system reads. → whether
+    /// it has one.
+    fn detect_text(&mut self, _image: Vec<u8>, _detected: Box<dyn FnOnce(Result<Value, String>) + Send>) -> bool {
+        false
+    }
+    /// Whether it has a reader of text in pictures of the system's own: what its page is told
+    /// (`deviceCapabilities.detectText`), so an app offers what needs it only where there's one.
+    fn detects_text(&self) -> bool {
+        false
+    }
     /// Whether it has a camera that reads QR codes: what its page is told (`deviceCapabilities.code`), so an app offers Scan Code only where
     /// there's one.
     fn reads_codes(&self) -> bool {

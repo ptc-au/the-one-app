@@ -728,6 +728,16 @@ export declare function pickFiles(options?: { accept?: string[]; multiple?: bool
  * as many in a row as its person likes. → a JPEG file a page, in order, none where it was cancelled. A device without
  * one takes a photo, or asks for image files as `pickFiles` does. */
 export declare function scanDocuments(): Promise<File[]>
+/** One word the device's reader found in a picture, as the web's `TextDetector` (WICG Shape Detection) names it: its
+ * text, and its box in the picture's own pixels as it's shown, its orientation applied. */
+export interface DetectedText {
+  rawValue: string
+  boundingBox: { x: number; y: number; width: number; height: number }
+}
+/** Where each word of `image` is, found by the device's own reader, on the device, so it costs nothing and the picture
+ * doesn't leave it: a box a word, not a line or a block, in reading order. It rejects with a `NotSupportedError` where
+ * `canDetectText()` is false. */
+export declare function detectText(image: Blob): Promise<DetectedText[]>
 /** The device's own code scanner, from a press: it shows the camera and reads the first QR code it sees. → the code's text,
  * none where it was cancelled. It throws where the camera is refused (its status's reason is `CAMERA_REFUSED`) or there is none (`NO_CAMERA`). */
 export declare function scanCode(): Promise<string | undefined>
@@ -898,6 +908,9 @@ export declare function touch(): boolean
 /** Whether the device has a document scanner of its own (VisionKit's, ML Kit's), which `scanDocuments` shows: a
  * computer and a browser have none. */
 export declare function canScan(): boolean
+/** Whether the device has a reader of the text in a picture of its own, which `detectText` uses: an iPhone's and a Mac's
+ * Vision, Android's ML Kit and Windows' OCR. A Linux computer and a browser have none. */
+export declare function canDetectText(): boolean
 /** Whether the device has a camera that reads a QR code, which `scanCode` shows: an iPhone's, Android's and a browser's
  * where the computer has a webcam. */
 export declare function canScanCode(): boolean

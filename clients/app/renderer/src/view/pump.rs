@@ -70,6 +70,7 @@ impl Screen {
         answer["result"]["hostContext"]["safeAreaInsets"] = self.safe_area();
         answer["result"]["hostContext"]["visible"] = json!(self.visible);
         answer["result"]["hostContext"]["deviceCapabilities"]["scan"] = json!(self.device.scans());
+        answer["result"]["hostContext"]["deviceCapabilities"]["detectText"] = json!(self.device.detects_text());
         // The device's system, named as the web's User-Agent Client Hints name it (`navigator.userAgentData.platform`),
         // so a page's menus and swipes are the device's own (`os()`), unless its client said one (a test's phone). A
         // browser's page reads its browser's.
@@ -196,6 +197,17 @@ impl Screen {
             self.js.send("message", answer);
             came = true;
         }
+        let detected = std::mem::take(&mut *self.detected_text.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        for (id, texts) in detected {
+            self.js.send(
+                "message",
+                match texts {
+                    Ok(texts) => json!({"jsonrpc": "2.0", "id": id, "result": {"texts": texts}}),
+                    Err(message) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": message}}),
+                },
+            );
+            came = true;
+        }
         let mut cant = None;
         for child in self.frames.values_mut() {
             came |= child.screen.pump();
@@ -287,6 +299,22 @@ impl Screen {
                         });
                         if !self.device.scan_code(done) {
                             self.js.send("message", json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "This device has no camera", "data": scan_status(5, "NO_CAMERA", "This device has no camera")}}));
+                        }
+                        continue;
+                    }
+                    // The device's own reader of the text in a picture, whose answer comes back as the page's next turn (`pump`)
+                    // like a picker's. A device with none leaves it to its client, which answers it has none.
+                    if let (Some(id), Some("one/detect-text"), true) = (message.get("id"), method.as_deref(), self.device.detects_text()) {
+                        let image = message["params"]["body"].as_str().and_then(|body| data_encoding::BASE64.decode(body.as_bytes()).ok());
+                        let (found, wake, key) = (self.detected_text.clone(), self.wake.clone(), id.clone());
+                        let done = Box::new(move |texts: Result<Value, String>| {
+                            found.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((key, texts));
+                            if let Some(wake) = wake {
+                                wake();
+                            }
+                        });
+                        if !image.is_some_and(|image| self.device.detect_text(image, done)) {
+                            self.js.send("message", json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "The device couldn't read the text in this picture"}}));
                         }
                         continue;
                     }
