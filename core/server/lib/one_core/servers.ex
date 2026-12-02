@@ -666,7 +666,7 @@ defmodule OneCore.Servers do
   @doc """
   Invalidates what's cached of the servers acting for `owner`: their list, and what each server on it acts for, has
   installed and is called. The network's first owner, and who was renamed, are the network's, and whoever waits on
-  the network's list (`:listed`, as `OneCore.Tunnel` does) is told it may have changed.
+  the network's list (`:listed`, as `OneCore.Tunnel` does) is told it may have changed, as `invalidate/0` tells them.
   """
   def reload(owner) do
     Cache.invalidate(__MODULE__, {:listed, owner})
@@ -674,7 +674,7 @@ defmodule OneCore.Servers do
     servers = for key <- keys, what <- [{:members, key}, {:installed, key}, {:lacking, key}, {:name, key}], do: what
     Enum.each(if(owner == @network, do: [:first_owner, :renamed | servers], else: servers), &Cache.invalidate(__MODULE__, &1))
     reread(keys)
-    if owner == @network, do: Registry.dispatch(OneCore.Waiting, :listed, fn waiting -> for {process, _} <- waiting, do: send(process, :listed) end)
+    if owner == @network, do: listed_again()
     :ok
   end
 
@@ -701,8 +701,16 @@ defmodule OneCore.Servers do
   defp pairs(services), do: for([app, name] <- services, do: {app, name})
   defp triples(lacking), do: for([app, name, why] <- lacking, do: {app, name, why})
 
-  @doc "Invalidates everything cached here, so that it's read again when next asked for."
-  def invalidate, do: Cache.invalidate(__MODULE__)
+  @doc """
+  Invalidates everything cached here, so that it's read again when next asked for, and tells whoever waits on the
+  network's list that it may have changed: this server adds and takes off servers itself, and isn't told it.
+  """
+  def invalidate do
+    Cache.invalidate(__MODULE__)
+    listed_again()
+  end
+
+  defp listed_again, do: Registry.dispatch(OneCore.Waiting, :listed, fn waiting -> for {process, _} <- waiting, do: send(process, :listed) end)
 
   @doc "What `read` gives for `what`, cached until it's invalidated."
   def cached(what, read), do: Cache.fetch(__MODULE__, what, fn -> {:commit, read.()} end)

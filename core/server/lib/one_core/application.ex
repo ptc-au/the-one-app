@@ -59,8 +59,9 @@ defmodule OneCore.Application do
       # held before it stopped among them. `Servers.Report` says so as it starts, before them.
       #
       # `OneCore.Waiting` is who waits for something to happen, by what: `:seen`, another server coming or going
-      # (`OneCore.Servers.back/1`), `:status`, what this one is changing (`OneCore.Release.await/1`), and
-      # `{:watching, device}`, a device's app watching again once it was woken (`OneCore.Server.ask_device/3`).
+      # (`OneCore.Servers.back/1`), `:status`, what this one is changing (`OneCore.Release.await/1`),
+      # `{:watching, device}`, a device's app watching again once it was woken (`OneCore.Server.ask_device/3`), and
+      # `:listed`, the network's list of servers that may have changed (`OneCore.Tunnel`).
       children =
         [
           {Registry, keys: :duplicate, name: OneCore.Waiting},
