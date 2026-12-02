@@ -357,6 +357,8 @@ async function webhook(request: Request, env: Env, url: URL, ctx: ExecutionConte
     id: 1,
     method: "webhooks/http",
     params: {
+      // The edge gives up on it then (`WEBHOOK_WAIT`), so a server that stops waits for it no longer.
+      _meta: { timeout: WEBHOOK_WAIT },
       app,
       webhook: at,
       request: {
@@ -431,7 +433,10 @@ async function forward(
   const mcp = Object.fromEntries(Object.entries(meta).filter(([key]) => key.startsWith(MCP) || key === "progressToken"));
   // What the client has seen of each app's data, which a server answers no older than (`OneCore.Call.session/2`).
   const session = typeof meta.session === "object" && meta.session !== null ? meta.session : undefined;
-  const forwardedMeta = { ...mcp, ...from, traceparent, ...(typeof subject === "string" && { subject }), ...(typeof app === "string" && { app }), ...(mode && { mode }), ...(session && { session }) };
+  // How long the client says it waits (`_meta.timeout`, in milliseconds, as gRPC's `grpc-timeout`), which a server that
+  // stops waits for it for no longer than (`OneCore.Mcp`). One that says none is waited for as a server's default has it.
+  const timeout = typeof meta.timeout === "number" && Number.isInteger(meta.timeout) && meta.timeout >= 0 ? meta.timeout : undefined
+  const forwardedMeta = { ...mcp, ...from, traceparent, ...(timeout !== undefined && { timeout }), ...(typeof subject === "string" && { subject }), ...(typeof app === "string" && { app }), ...(mode && { mode }), ...(session && { session }) };
   message = JSON.stringify({ ...call, params: { ...call.params, _meta: forwardedMeta } });
   const forwarded = relayed(env, message, client?.hold, client?.signal);
   // A request with a progress token from a client that takes a stream is told every second that it's still running,
