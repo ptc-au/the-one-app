@@ -95,6 +95,7 @@ defmodule OneCore.Application do
         # keeping it running, and one nothing keeps running, as a network being built runs one, is running then.
         up = fn ->
           Apps.started()
+          OneCore.Bucket.Prefetch.done()
 
           if standby do
             # What its first look after taking over reads, whether it's behind (`Servers.Aside`), is read while the build

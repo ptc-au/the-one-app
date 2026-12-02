@@ -171,6 +171,8 @@ mod builds;
 mod daemon;
 mod here;
 mod membership;
+#[cfg(unix)]
+mod prefetch;
 mod record;
 mod update;
 

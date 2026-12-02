@@ -151,7 +151,19 @@ impl Launch {
         if standby {
             server.env("ONE_SERVER_STANDBY", "1");
         }
+        // What its last start read of the bucket is asked again as it boots, and told it on its input
+        // (`prefetch`), where it kept what that was.
+        #[cfg(unix)]
+        let asks = prefetch::asks(&here.folder.join("home"));
+        #[cfg(unix)]
+        if !asks.is_empty() {
+            server.env("ONE_PREFETCH", "1");
+        }
         let mut child = server.spawn().context("it couldn't be run")?;
+        #[cfg(unix)]
+        if !asks.is_empty() {
+            prefetch::start(&child, &here.folder.join("home"), &self.address, &self.who, asks)?;
+        }
         let said = listen(&mut child, self.log.clone())?;
         Ok(Server { child, said })
     }

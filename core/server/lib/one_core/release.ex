@@ -46,8 +46,11 @@ defmodule OneCore.Release do
   keeping a runtime with nothing in it that the network sees as gone.
   """
   def serve do
+    OneCore.Bucket.Prefetch.start()
+
     case Application.ensure_all_started(:one_core, :permanent) do
       {:ok, _started} ->
+        OneCore.Bucket.Prefetch.await_input()
         read()
 
       {:error, {:one_core, {{:not_joined, key}, _start}}} ->

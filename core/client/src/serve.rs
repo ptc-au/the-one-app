@@ -78,6 +78,11 @@ pub struct Status {
 pub enum Told {
     /// Say the latest builds for this kind of machine (`Said::Latest`, `Said::NoLatest`).
     Latest { latest: String },
+    /// The first line on its input where it's started with `ONE_PREFETCH`: the asks of the presigner its last start
+    /// made, which the program is asking again as it starts it (`OneCore.Bucket.Prefetch`), each told once next.
+    Prefetching { prefetching: Vec<String> },
+    /// What the presigner answered one of them, told as it answers.
+    Prefetched { prefetched: Prefetched },
     /// What it is now.
     Status(Status),
     /// Take over from the build it was started beside on standby, which has stopped (`Said::Standby`): always `true`.
@@ -130,4 +135,21 @@ impl std::fmt::Display for Told {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         f.write_str(&serde_json::to_string(self).map_err(|_| std::fmt::Error)?)
     }
+}
+
+/// What the presigner answered an ask the program made for the server as it started it (`Told::Prefetched`): the
+/// ask, a read or a list as the server sends it to `/presigner/read`, and the response, where it's what the bucket
+/// said of the blob (200 or 404), or none where it's anything else, which the server then asks itself.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Prefetched {
+    pub ask: String,
+    pub response: Option<PrefetchedResponse>,
+}
+
+/// A response, with its body in base64, as a line of JSON holds only text.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct PrefetchedResponse {
+    pub status: u16,
+    pub headers: std::collections::BTreeMap<String, String>,
+    pub body: String,
 }

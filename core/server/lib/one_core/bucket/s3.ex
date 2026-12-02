@@ -15,6 +15,7 @@ defmodule OneCore.Bucket.S3 do
   @behaviour OneCore.Bucket
   import SweetXml, only: [sigil_x: 2, parse: 1, xpath: 2, xpath: 3]
   alias OneCore.{Cache, Edge}
+  alias OneCore.Bucket.Prefetch
 
   @impl true
   def read(address, key) do
@@ -53,6 +54,7 @@ defmodule OneCore.Bucket.S3 do
 
   @impl true
   def write(address, key, data, id) do
+    Prefetch.wrote(key)
     case put(address, %{write: key, id: id}, data) do
       %{status: 200} -> :ok
       %{status: 412} = refused -> if resent?(refused), do: :maybe, else: :exists
@@ -62,6 +64,7 @@ defmodule OneCore.Bucket.S3 do
 
   @impl true
   def replace(address, key, data, tag, id) do
+    Prefetch.wrote(key)
     case put(address, %{replace: key, tag: tag, id: id}, data) do
       %{status: 200} -> :ok
       %{status: status} = refused when status in [404, 412] -> if resent?(refused), do: :maybe, else: :changed
@@ -127,6 +130,7 @@ defmodule OneCore.Bucket.S3 do
 
   @impl true
   def remove(address, key) do
+    Prefetch.wrote(key)
     case request(address, %{remove: key}) do
       %{status: status} when status in [200, 204] -> :ok
       refused -> raise refusal(refused)
@@ -162,22 +166,27 @@ defmodule OneCore.Bucket.S3 do
 
   # Has the presigner send `ask`, a read or a list, and gives what the bucket answered. What the presigner says
   # itself, why it won't, is JSON, and is raised.
+  # As the server starts, the program keeping it running may have asked it already (`OneCore.Bucket.Prefetch`).
   defp send_request(address, ask) do
     ask = JSON.encode!(ask)
 
     response =
-      sent(
-        [
-          method: :post,
-          url: address <> "/presigner/read",
-          body: ask,
-          retry: :transient,
-          decode_body: false,
-          compressed: false,
-          receive_timeout: @reads_within
-        ],
-        "/presigner/read"
-      )
+      with :ask <- Prefetch.take(ask) do
+        sent(
+          [
+            method: :post,
+            url: address <> "/presigner/read",
+            body: ask,
+            retry: :transient,
+            decode_body: false,
+            compressed: false,
+            receive_timeout: @reads_within
+          ],
+          "/presigner/read"
+        )
+      else
+        {:ok, response} -> response
+      end
 
     case Req.Response.get_header(response, "content-type") do
       ["application/problem+json" <> _] -> raise refused_by(address, response.status, Edge.detail(response))
