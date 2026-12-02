@@ -162,7 +162,7 @@ defmodule OneCore.Servers do
   def presence(key) do
     if at = Application.get_env(:one_core, :address) do
       cached({:presence, key}, fn ->
-        path = "/relay/seen"
+        path = "/presence"
         response = Edge.send!(method: :get, url: at <> path, params: [keys: key], headers: Edge.signed(path, ""))
         if response.status == 200, do: get_in(response.body, ["presence", key])
       end)
@@ -274,7 +274,7 @@ defmodule OneCore.Servers do
   """
   def edge(keys \\ []) do
     if at = Application.get_env(:one_core, :address) do
-      path = "/relay/seen"
+      path = "/presence"
       params = [keys: Enum.join(keys, ",")]
       response = Edge.send!(method: :get, url: at <> path, params: params, headers: Edge.signed(path, ""))
       build = List.first(Req.Response.get_header(response, "one-version"))
@@ -331,7 +331,7 @@ defmodule OneCore.Servers do
   @doc false
   def say do
     if at = Application.get_env(:one_core, :address) do
-      path = "/relay/seen"
+      path = "/presence"
       build = Builds.build()
 
       body =

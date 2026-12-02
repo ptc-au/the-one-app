@@ -69,13 +69,13 @@ impl Network {
     }
 
     /// Which of `servers`, by their keys, the relay at the address says are ready (`server_ready`: on, joined and keeping
-    /// up with its heartbeats), as `/relay/seen` says of them: a server that's stuck still answers a handshake, which
+    /// up with its heartbeats), as `/presence` says of them: a server that's stuck still answers a handshake, which
     /// only the relay's heartbeat tells apart from one that's keeping up.
     pub(crate) async fn ready(&self, key: &SecretKey, servers: &[EndpointId]) -> Result<Vec<EndpointId>> {
-        let url = format!("{}/relay/seen", self.address.trim_end_matches('/'));
+        let url = format!("{}/presence", self.address.trim_end_matches('/'));
         let keys = servers.iter().map(ToString::to_string).collect::<Vec<_>>().join(",");
         let (status, response) =
-            ask(self, key, "/relay/seen", "", || Ok(web()?.get(&url).timeout(CONNECT).query(&[("keys", keys.as_str())]))).await?;
+            ask(self, key, "/presence", "", || Ok(web()?.get(&url).timeout(CONNECT).query(&[("keys", keys.as_str())]))).await?;
         if !status.is_success() {
             bail!("{}", response["detail"].as_str().unwrap_or("the relay refused"))
         }
