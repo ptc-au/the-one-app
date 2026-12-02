@@ -486,6 +486,26 @@ impl crate::view::Device for Device {
         shown
     }
 
+    // Google Play services' text recognizer (ML Kit's), which the app's build brings (gen/android's build.gradle.kts).
+    fn detects_text(&self) -> bool {
+        true
+    }
+
+    fn detect_text(&mut self, image: Vec<u8>, detected: Box<dyn FnOnce(Result<Value, String>) + Send>) -> bool {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let key = i64::from(NEXT.fetch_add(1, Ordering::Relaxed));
+        DETECTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((key, detected));
+        let started = java(|env, host| {
+            let image = env.byte_array_from_slice(&image)?;
+            env.call_static_method(<&JClass>::from(host.as_obj()), "detectText", "([BJ)V", &[JValue::Object(&image), JValue::Long(key)]).map(drop)
+        })
+        .is_some();
+        if !started {
+            DETECTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(waiting, _)| *waiting != key);
+        }
+        started
+    }
+
     fn scan_documents(&mut self, scanned: Box<dyn FnOnce(Vec<std::path::PathBuf>) + Send>) -> bool {
         let mut waiting = SCANNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if waiting.is_some() {
@@ -499,6 +519,25 @@ impl crate::view::Device for Device {
         }
         shown
     }
+}
+
+/// What waits for the text recognizer to read a picture, by the key it was given (`nativeTextDetected`).
+static DETECTING: Mutex<Vec<(i64, Box<dyn FnOnce(Result<Value, String>) + Send>)>> = Mutex::new(Vec::new());
+
+/// The text recognizer read picture `key`: `texts` is the JSON array of the words it found, null where it couldn't, and
+/// `error` why.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_theone_renderer_NativeHost_nativeTextDetected(mut env: JNIEnv, _: JClass, key: jlong, error: JString, texts: JString) {
+    let mut text = |text: JString| if text.is_null() { None } else { env.get_string(&text).map(String::from).ok() };
+    let (error, texts) = (text(error), text(texts));
+    let mut waiting = DETECTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(at) = waiting.iter().position(|(waiting, _)| *waiting == key) else { return };
+    let (_, detected) = waiting.remove(at);
+    drop(waiting);
+    detected(match (error, texts) {
+        (None, Some(texts)) => serde_json::from_str(&texts).map_err(|error| error.to_string()),
+        (error, _) => Err(error.unwrap_or_else(|| "The text reader failed".into())),
+    });
 }
 
 /// What waits for the code scanner to close (`nativeCodeRead`).

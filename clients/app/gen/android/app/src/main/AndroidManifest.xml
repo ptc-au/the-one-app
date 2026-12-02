@@ -119,6 +119,9 @@
             <!-- DEEP LINK PLUGIN. AUTO-GENERATED. DO NOT REMOVE. -->
         </activity>
 
+        <!-- Fetches the text recognizer's model (`detectText`) as the app installs, through Google Play services. -->
+        <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="ocr" />
+
         <!-- What Android says of an update the app installs (Updates.kt). -->
         <receiver android:name=".Installed" android:exported="false" />
 

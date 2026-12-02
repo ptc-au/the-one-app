@@ -289,6 +289,69 @@ public final class NativeHost {
                 });
     }
 
+    private static final java.util.concurrent.ExecutorService reader = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private static com.google.mlkit.vision.text.TextRecognizer recognizer;
+
+    /**
+     * Where each word of the picture `image` (a file's bytes) is, by Google's text recognizer (ML Kit's, Play services' own
+     * model, so the app stays small): a JSON array of `{rawValue, boundingBox: {x, y, width, height}}` an element a word, in
+     * the picture's own pixels as it's shown, its EXIF orientation applied. Rust hears it, or why not, as `key` was
+     * given (`nativeTextDetected`).
+     */
+    static void detectText(byte[] image, long key) {
+        reader.execute(() -> {
+            try {
+                android.graphics.Bitmap bitmap = upright(image);
+                if (bitmap == null) {
+                    nativeTextDetected(key, "That isn't a picture the device reads", null);
+                    return;
+                }
+                if (recognizer == null) recognizer = com.google.mlkit.vision.text.TextRecognition.getClient(com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS);
+                recognizer.process(com.google.mlkit.vision.common.InputImage.fromBitmap(bitmap, 0))
+                        .addOnSuccessListener(reader, text -> {
+                            try {
+                                org.json.JSONArray words = new org.json.JSONArray();
+                                for (com.google.mlkit.vision.text.Text.TextBlock block : text.getTextBlocks()) {
+                                    for (com.google.mlkit.vision.text.Text.Line line : block.getLines()) {
+                                        for (com.google.mlkit.vision.text.Text.Element element : line.getElements()) {
+                                            android.graphics.Rect box = element.getBoundingBox();
+                                            if (box == null) continue;
+                                            words.put(new org.json.JSONObject().put("rawValue", element.getText()).put("boundingBox",
+                                                    new org.json.JSONObject().put("x", box.left).put("y", box.top).put("width", box.width()).put("height", box.height())));
+                                        }
+                                    }
+                                }
+                                nativeTextDetected(key, null, words.toString());
+                            } catch (org.json.JSONException e) {
+                                nativeTextDetected(key, e.toString(), null);
+                            }
+                        })
+                        .addOnFailureListener(reader, failure -> nativeTextDetected(key, String.valueOf(failure.getMessage()), null));
+            } catch (RuntimeException | java.io.IOException e) {
+                nativeTextDetected(key, e.toString(), null);
+            }
+        });
+    }
+
+    /** The picture as it's shown: decoded, and turned and flipped as its EXIF orientation says, which `BitmapFactory` leaves. */
+    private static android.graphics.Bitmap upright(byte[] image) throws java.io.IOException {
+        android.graphics.Bitmap bitmap = android.graphics.BitmapFactory.decodeByteArray(image, 0, image.length);
+        if (bitmap == null) return null;
+        int orientation = new android.media.ExifInterface(new java.io.ByteArrayInputStream(image)).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL);
+        android.graphics.Matrix matrix = new android.graphics.Matrix();
+        switch (orientation) {
+            case android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL: matrix.setScale(-1, 1); break;
+            case android.media.ExifInterface.ORIENTATION_ROTATE_180: matrix.setRotate(180); break;
+            case android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL: matrix.setScale(1, -1); break;
+            case android.media.ExifInterface.ORIENTATION_TRANSPOSE: matrix.setRotate(90); matrix.postScale(-1, 1); break;
+            case android.media.ExifInterface.ORIENTATION_ROTATE_90: matrix.setRotate(90); break;
+            case android.media.ExifInterface.ORIENTATION_TRANSVERSE: matrix.setRotate(-90); matrix.postScale(-1, 1); break;
+            case android.media.ExifInterface.ORIENTATION_ROTATE_270: matrix.setRotate(-90); break;
+            default: return bitmap;
+        }
+        return android.graphics.Bitmap.createBitmap(bitmap, 0, 0, bitmap.getWidth(), bitmap.getHeight(), matrix, true);
+    }
+
     private static void scanned(androidx.activity.result.ActivityResult result) {
         org.json.JSONArray files = new org.json.JSONArray();
         if (result.getResultCode() == android.app.Activity.RESULT_OK) {
@@ -382,5 +445,6 @@ public final class NativeHost {
     private static native void nativeMicrophone(boolean granted);
     private static native void nativeScanned(String files);
     private static native void nativeCodeRead(String text, long error);
+    private static native void nativeTextDetected(long key, String error, String texts);
     private static native void nativeAppearance(boolean dark, boolean reduced, float fontScale);
 }
