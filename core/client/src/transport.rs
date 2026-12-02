@@ -327,11 +327,12 @@ pub(crate) struct Link {
 }
 
 impl Link {
-    /// A new run's link for the device with the key `device`, on its `network`.
-    pub(crate) async fn run(device: &SecretKey, network: Option<Network>, who: Option<String>) -> Result<Self> {
+    /// A new run's link for the device with the key `device`, on its `network`, which says whether the run answers the
+    /// device's own `tools` (`Network::shown`).
+    pub(crate) async fn run(device: &SecretKey, network: Option<Network>, who: Option<String>, tools: bool) -> Result<Self> {
         let key = SecretKey::generate();
         let attestation = hex(&device.sign(format!("one/run/1\n{}", key.public()).as_bytes()).to_bytes());
-        let shown = network.as_ref().map(|network| network.shown(device, &attestation));
+        let shown = network.as_ref().map(|network| network.shown(device, &attestation, tools));
         let endpoint = endpoint(key, shown.as_ref(), 0).await?;
         Ok(Self { endpoint, network, who, attestation })
     }

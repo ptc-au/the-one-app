@@ -40,9 +40,12 @@ impl Network {
     }
 
     /// What a run of the client on the device with the key `device` shows the relay here, which `attestation` is the
-    /// device's word for: the device's token, the device's key and the attestation, joined by dots.
-    pub(crate) fn shown(&self, device: &SecretKey, attestation: &str) -> Self {
-        Self { address: self.address.clone(), token: format!("{}.{}.{attestation}", self.token, device.public()) }
+    /// device's word for: the device's token, the device's key, the attestation, and whether the run answers the
+    /// device's own tools (`DeviceTools`), `tools` or `none`, joined by dots. A server asking the device asks only its
+    /// runs that do, never a `one` command run from a terminal, which answers none (`relay.rs` in `one_core_iroh`).
+    pub(crate) fn shown(&self, device: &SecretKey, attestation: &str, tools: bool) -> Self {
+        let tools = if tools { "tools" } else { "none" };
+        Self { address: self.address.clone(), token: format!("{}.{}.{attestation}.{tools}", self.token, device.public()) }
     }
 
     /// The servers acting for `of`, a user's or a group's prefix, as the presigner at the address says: the ones on their
@@ -670,7 +673,7 @@ impl Client {
     async fn relink(&self, config: &NetworkConfig) -> Result<()> {
         let token = config.token.clone().context("this device was given no token")?;
         let network = Network { address: config.address.clone(), token };
-        let new = Link::run(&self.key, Some(network), config.who.clone()).await?;
+        let new = Link::run(&self.key, Some(network), config.who.clone(), !self.tools.is_empty()).await?;
         accept(new.endpoint.clone(), self.me.clone());
         let old = std::mem::replace(&mut *self.link.write().expect("no renewal panics"), new).endpoint;
         self.reach.lock().await.open = None;

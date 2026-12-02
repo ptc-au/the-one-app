@@ -537,7 +537,7 @@ impl Client {
                 None => (None, None, State::Opening { connection }),
             },
         };
-        let link = Link::run(&key, network, who).await?;
+        let link = Link::run(&key, network, who, !tools.is_empty()).await?;
         let says = [("as", "ONE_AS"), ("link", "ONE_LINK"), ("subject", "ONE_SUBJECT"), ("server", "ONE_SERVER")];
         let says = says.into_iter().filter_map(|(says, variable)| Some((says, env::var(variable).ok()?))).collect();
         let notifications = broadcast::channel(16).0;
