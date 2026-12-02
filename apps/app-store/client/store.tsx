@@ -376,7 +376,7 @@ function Where(props: { market: Market; all: Owners; owner: Owner; listed: Liste
   return <Row heading={props.owner.name} text={text()} end={end()} />
 }
 
-/// What's failed of an app for an owner, on the app's page: installing it, or its update. Why is for Telemetry and the agents (`apps`), not a person.
+/// What's failed of an app for an owner, on the app's page: installing it, or its update. Why is for the network's telemetry and the agents (`apps`), not a person.
 function Failed(props: { all: Owners; owner: Owner; listed: Listed }) {
   const done = () => props.owner.installs.find((install) => install.app === props.listed.app)
   const busy = () => working() === `${props.owner.who}|${props.listed.app}|retry`

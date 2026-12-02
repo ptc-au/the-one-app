@@ -40,16 +40,21 @@ givens = for why <- whys, takes <- takes, failed <- [false, true], lost_to <- [n
 
 # `elixir apps/database/server/checks/lease.exs trace-validation [hours] [command]` is trace validation: it runs what
 # live servers said each rule was given and decided instead (`database lease <rule>`, `Database.Lease`'s `said/4`), read
-# from Telemetry with that network's command (`one` if left out, `ptc` for PTC's), through the same `Rules`, and says,
+# from its telemetry in GreptimeDB with that network's command (`one` if left out, `ptc` for PTC's), through the same `Rules`, and says,
 # with each trace's id: each rule that decided otherwise here; each log entry two servers read as naming different
 # servers, which the bucket's conditional writes rule out (`conditional-writes` in
 # `core/server/checks/assumptions.exs`), as only they keep two servers from both holding the lease; and each value the
 # scenarios here never give a rule, where they model the environment too narrowly.
 trace_validation = fn hours, command ->
-  {out, 0} = System.cmd(command, ["telemetry", "spans", "--name", "database lease", "--hours", hours])
-  spans = JSON.decode!(out)["spans"]
-  # A network whose Telemetry is older than its spans' events (0.37.306) says none.
-  if Enum.any?(spans, &(not is_map_key(&1, "events"))), do: raise("#{command}'s Telemetry gives no span events yet: it's older than 0.37.306")
+  sql = ~s|SELECT trace_id, "resource_attributes.host.name", "resource_attributes.service.version", span_events FROM opentelemetry_traces WHERE span_name = 'database lease' AND timestamp > now() - INTERVAL '#{hours} hours' ORDER BY timestamp|
+  {out, 0} = System.cmd(command, ["greptimedb", "sql", "--sql", sql])
+  # Each span from the network's telemetry in GreptimeDB (the skill `greptimedb`), as `trace`, `server` (its machine's
+  # name), `attributes` and `events`, each at its time in milliseconds since 1970.
+  at = fn time -> time |> String.slice(0, 26) |> NaiveDateTime.from_iso8601!() |> DateTime.from_naive!("Etc/UTC") |> DateTime.to_unix(:millisecond) end
+
+  spans =
+    for [trace, server, version, events] <- hd(JSON.decode!(out)["results"])["rows"],
+        do: %{"trace" => trace, "server" => server, "attributes" => %{"service.version" => version}, "events" => Enum.map(events, &Map.put(&1, "at", at.(&1["time"])))}
   plain = fn
     %{server: _} = entry -> Map.delete(entry, :number)
     {number, %{server: _} = entry} -> {number, Map.delete(entry, :number)}

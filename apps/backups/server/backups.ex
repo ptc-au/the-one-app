@@ -12,6 +12,7 @@ defmodule Backups do
   @behaviour OneCore.App
   alias Backups.{Disk, Run}
   alias OneCore.{Call, Service}
+  require Logger
 
   @schema [
     """
@@ -68,8 +69,7 @@ defmodule Backups do
       "core" => ">= 0.37.184",
       "database" => "to keep where and when you back up",
       "vault" => "to keep your storage's keys",
-      "notifications" => "to tell you when a backup couldn't be made",
-      "telemetry" => "to raise an alert when a backup couldn't be made"
+      "notifications" => "to tell you when a backup couldn't be made"
     }
   end
 
@@ -457,7 +457,7 @@ defmodule Backups do
   # overdue while not backing up now.
   defp needs?(state, overdue), do: state in ["failed", "changed"] or (overdue and state != "backing_up")
 
-  # Says how each destination stands where a person hears of it: to Telemetry, whose `backup` alert fires on it, and
+  # Says how each destination stands: in a record of its telemetry (`OneCore.Otlp`), and where a person hears of it,
   # to the network's owner, told once when it starts to need them, and again only after it's backed up.
   defp stand(call) do
     standing = transaction(call, &standing/1)
@@ -480,7 +480,8 @@ defmodule Backups do
         }
       end
 
-    if records != [], do: Call.tool(call, "telemetry", "record", %{"records" => records})
+    for %{"name" => name, "attributes" => attributes} <- records,
+        do: Logger.info(name, record?: true, attributes: Map.put(attributes, "event.name", name))
 
     for %{needs: true, told: nil} = destination <- standing do
       tell(call, destination)
@@ -640,7 +641,7 @@ defmodule Backups do
           do: query(db, "delete from #{table} where destination = ?", [destination["id"]])
     end)
 
-    Call.tool(call, "telemetry", "record", %{"records" => [%{"name" => "one.backup", "attributes" => %{"one.destination" => name, "one.outcome" => "removed"}}]})
+    Logger.info("one.backup", record?: true, attributes: %{"event.name" => "one.backup", "one.destination" => name, "one.outcome" => "removed"})
 
     %{destination: name}
   end

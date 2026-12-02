@@ -359,15 +359,15 @@ async function created() {
   setStage({ stage: "created", by: named.find((device) => device.device === from)?.name, on: named.map((device) => device.name) })
 }
 
-/// Tells Telemetry what went wrong here. A report that can't be made has no other way to be told.
+/// Tells the network's telemetry what went wrong here (GreptimeDB's `record`). A report that can't be made has no other way to be told.
 const report = (name: string, error: unknown, attributes: Record<string, string> = {}) =>
-  tool("telemetry_record", { records: [{ name, attributes, error: error instanceof Error ? error.message : String(error) }] }).catch(() => {})
+  tool("greptimedb_record", { records: [{ name, attributes, error: error instanceof Error ? error.message : String(error) }] }).catch(() => {})
 
 /// Names as a sentence says them: "A", "A and B", "A, B and C".
 const listed = (names: string[]) => (names.length < 3 ? names.join(" and ") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`)
 
 /// What a browser said when a passkey wasn't made or used, in the page's words, with what to do. Its own words go to
-/// Telemetry, as they help whoever looks into it and nobody here: Safari's NotAllowedError says only that "the user
+/// the network's telemetry, as they help whoever looks into it and nobody here: Safari's NotAllowedError says only that "the user
 /// agent or the platform" didn't allow it. What this network's sign-in says (`edge/auth.ts`) is said as it is.
 async function plainly(as: "make" | "use", error: { code?: string; message?: string }) {
   const browser = !error.code || /^(ERROR_|AUTH_CANCELLED|UNKNOWN_ERROR)/.test(error.code)

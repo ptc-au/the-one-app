@@ -1,5 +1,5 @@
-// Each span the edge holds is kept in the bucket once: `bun tooling/explore/explore.ts apps/telemetry/edge/checks/alarm.ts`,
-// after `bun install` in `apps/telemetry/edge`.
+// Each span the edge holds is kept in the bucket once: `bun tooling/explore/explore.ts apps/greptimedb/edge/checks/alarm.ts`,
+// after `bun install` in `apps/greptimedb/edge`.
 //
 // It runs the real `Batch` Durable Object over a fake for its storage, where each call is a step, and the bucket's
 // conditional write (`OWN.write`), which the network may lose, or its answer, hold up or land twice. Its alarm runs as

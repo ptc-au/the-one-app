@@ -36,11 +36,12 @@ type Step = {
 };
 
 const [hours, command] = [Number(process.argv[2] ?? 1), process.argv[3] ?? "one"];
-const answer = Bun.spawnSync([command, "telemetry", "spans", "--name", "network update", "--hours", String(hours)], { stderr: "inherit" });
-if (answer.exitCode !== 0) throw new Error(`${command} telemetry spans --name "network update" failed`);
-const spans = JSON.parse(answer.stdout.toString()).spans as { trace: string; events?: { name: string; attributes: Record<string, string> }[] }[];
-// A network whose Telemetry is older than its spans' events (0.37.306) says none.
-if (spans.some((span) => !("events" in span))) throw new Error(`${command}'s Telemetry gives no span events yet: it's older than 0.37.306`);
+// Its spans, from the network's telemetry in GreptimeDB (the skill `greptimedb`), each with its events.
+const sql = `SELECT trace_id, span_events FROM opentelemetry_traces WHERE span_name = 'network update' AND timestamp > now() - INTERVAL '${hours} hours' ORDER BY timestamp`;
+const answer = Bun.spawnSync([command, "greptimedb", "sql", "--sql", sql], { stderr: "inherit" });
+if (answer.exitCode !== 0) throw new Error(`${command} greptimedb sql failed`);
+const rows = JSON.parse(answer.stdout.toString()).results[0].rows as [string, { name: string; attributes: Record<string, string> }[]][];
+const spans = rows.map(([trace, events]) => ({ trace, events }));
 const steps: Step[] = spans
   .flatMap((span) =>
     (span.events ?? [])

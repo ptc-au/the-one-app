@@ -205,7 +205,7 @@ defmodule Settings do
       |> Enum.flat_map(&if(&1.badge, do: [{&1.app, &1.badge}], else: []))
       |> Enum.uniq()
 
-    # A section whose badge failed counts nothing, as its own call says in Telemetry: the others still show, where one
+    # A section whose badge failed counts nothing, as its own call says in the network's telemetry: the others still show, where one
     # section's failing hid them all (Vault's for people with no key, 69 times in the PTC demo on 2 Dec).
     {counts, _failed} = OneCore.Asks.each(badges, fn {app, badge} -> Call.tool(call, app, badge, %{})["count"] end)
 

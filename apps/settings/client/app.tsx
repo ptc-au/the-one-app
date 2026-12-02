@@ -46,7 +46,7 @@ interface App {
   required_by?: string[]
 }
 
-/// What an update says to a person. Why one failed is for Telemetry and the agents (`apps`), never a person's screen.
+/// What an update says to a person. Why one failed is for the network's telemetry and the agents (`apps`), never a person's screen.
 const updateText = (update: Update) => (update.state === "failed" ? "This update can't be installed yet" : "Update ready")
 
 /// Whether an app has an update to take: not one whose updates can't be checked (`unchecked`), as a private repo's

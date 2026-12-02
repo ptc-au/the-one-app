@@ -247,7 +247,7 @@ defmodule OneCore.App.Manifest do
      `device`'s key and `who` it's of, as its request proved, and what its OpenTelemetry SDK exported, `otlp`: each a
      `signal` (`traces`, `metrics` or `logs`) and its export request in OTLP's protobuf, in base64. What went wrong
      or was slow there, kept on the device until a server could be told. A client from before 0.23.48 says
-     `records` instead, each as Telemetry's tool `record` takes one, with the `time` it was made, in milliseconds
+     `records` instead, each as GreptimeDB's tool `record` takes one, with the `time` it was made, in milliseconds
      since 1970.
      """},
     {"exported", :observe,
@@ -318,8 +318,8 @@ defmodule OneCore.App.Manifest do
     {"started", :observe,
      """
      This server started: its apps are running and it answers. It's observed by the apps installed for the network,
-     and it's about the `server`'s key. An app that watches every server from its start, as Telemetry hears its
-     warnings, begins here.
+     and it's about the `server`'s key. An app that watches every server from its start, as an app that keeps
+     telemetry hears its warnings, begins here.
      """}
   ]
 

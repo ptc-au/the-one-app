@@ -63,7 +63,7 @@ The checks, each with how long it took alone on four:
 - Sign-in's edge (`apps/sign-in/edge`, after `bun install` there): `bun tooling/explore/explore.ts
   apps/sign-in/edge/checks/qr.ts`, about a minute. What ran live is checked against what they ran (trace validation): `bun
   apps/sign-in/edge/checks/trace-validation.ts 24` reads a day of the sign-in edge's requests, calls from other Workers and cron
-  jobs from Telemetry (each says its statements, `one.statements`) and says which requests, and which two that ran at
+  jobs from the network's telemetry in GreptimeDB (each says its statements, `one.statements`) and says which requests, and which two that ran at
   once on a table, the checks never ran alike: add a scenario for each that matters.
 - Whether a database's next log entry is surely absent, as a write of it signed lands whenever the bucket's clock takes
   it: `bun tooling/explore/explore.ts core/edge/checks/absent.ts` (after `bun install` in `core/edge`), a few seconds.
@@ -81,7 +81,7 @@ The checks, each with how long it took alone on four:
   load, right, stale or changing, and one that follows it looking at the log before it passes a call to one that would
   have handed it on.
   What ran live is checked against them (trace validation): `elixir apps/database/server/checks/lease.exs trace-validation 24` reads a day of
-  each server's lease decisions (`database lease <rule>`) from Telemetry and runs each through `Rules` again, saying
+  each server's lease decisions (`database lease <rule>`) from the network's telemetry in GreptimeDB and runs each through `Rules` again, saying
   each decided otherwise, each log entry two servers read as naming different servers (which conditional writes rule
   out), and each value no scenario gives an invariant.
 - The network's update (`core/edge/updater/rules.ts`): `bun tooling/explore/states.ts core/edge/checks/update.ts`,
@@ -116,11 +116,8 @@ The checks, each with how long it took alone on four:
   lose a report or fail an update at any step: `bun tooling/explore/states.ts core/edge/checks/update.ts`, about 6
   minutes, each of its threads holding about 450 MB.
 - One Core's pure modules: `elixir core/server/checks/pure.exs`, a second.
-- Telemetry's pipeline, each export kept, counted and read once however late it lands or how often a write is tried:
-  `elixir apps/telemetry/server/checks/buffer.exs` (a server's buffer, a second), `alerts.exs` (what Alerts reads, a
-  few seconds), `prune.exs` (two prunes folding an hour as an export lands late, about five minutes), and the
-  edge's minute, `bun tooling/explore/explore.ts apps/telemetry/edge/checks/alarm.ts` after `bun install` in
-  `apps/telemetry/edge`, a few seconds.
+- The edge's minute of spans, each kept once in the bucket: `bun tooling/explore/explore.ts
+  apps/greptimedb/edge/checks/alarm.ts` after `bun install` in `apps/greptimedb/edge`, a few seconds.
 
 An Elixir check installs the model checker as a Mix package (`Mix.install([{:explore, path: …"tooling/explore"}])`; another
 repo's check installs it from git, as `Explore`'s doc says) and loads only the files it runs, over the model

@@ -1,6 +1,6 @@
-defmodule Telemetry.Record do
+defmodule GreptimeDB.Record do
   @moduledoc """
-  Records, as Telemetry's tool `record` takes them, put through OpenTelemetry's API on this server, so its SDK exports
+  Records, as the tool `record` takes them, put through OpenTelemetry's API on this server, so its SDK exports
   them with the rest (`OneCore.Otlp`): an app that runs in its own VM records this way, where one that runs in the
   server's calls the API itself. Each is
   - with a `value`, a number: a histogram's, by its name and attributes, as `gen_ai.client.token.usage` is;

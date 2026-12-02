@@ -80,7 +80,7 @@ defmodule OneCore.App do
     and the message is what the caller is told: its first paragraph in plain words, for the person whose screen shows
     it, then after a blank line what an agent needs, such as which tool to call next
     (`raise OneCore.Call.Refused, "You have no note called \#{name}.\\n\\nThe tool list lists them."`). A refusal isn't
-    an error in Telemetry. To fail saying why, as a service it asked failing, `raise "..."` in the same words.
+    an error in the network's telemetry. To fail saying why, as a service it asked failing, `raise "..."` in the same words.
     Anything else raised is a fault, which a person is told only went wrong. Where asking again can help, as a
     device it needs being asleep, raise `OneCore.Status.Error` with a canonical code and a reason of the app's
     (`raise OneCore.Status.Error, code: :unavailable, reason: "MAC_ASLEEP", message: "..."`), and a page's `call`
@@ -321,10 +321,10 @@ defmodule OneCore.App do
     the app whose jobs they are, on every server, each time one of them is due, with the jobs and a function
     that makes a job's call on the server it's called on: `fire.(job)`. It's what has one server call it once.
 
-  What an app does shows in Telemetry, where it's installed, in Settings and to agents through its tools. Every tool
+  What an app does shows in the network's telemetry (GreptimeDB), where it's installed, in Settings and to agents through its tools. Every tool
   call is a span there already, with whose it was, how long it took and how it ended, and so is every warning, error
   and crash said to `Logger`: Logger's info and debug aren't kept, so they can say more. An app records more by
-  calling Telemetry' tool `record`, whose skill says how. Whoever may deploy it looks into it as it runs on a server
+  calling GreptimeDB's tool `record` (`OneCore.Call.tool(call, "greptimedb", "record", ...)`), whose skill says how. Whoever may deploy it looks into it as it runs on a server
   with `server-debug`, where it's added: its Logger output at every level, its processes and a trace of a function,
   of their own calls. `sensitive/0`, if an app gives `true`, says what it's given and keeps are secrets, as
   Vault's are, and nothing looks into it.

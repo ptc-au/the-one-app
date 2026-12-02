@@ -130,9 +130,9 @@
             "lacks": {}
           },
           {
-            "app": "telemetry",
-            "service": "collector",
-            "called": "Telemetry Collector",
+            "app": "greptimedb",
+            "service": "GreptimeDB.Server",
+            "called": "GreptimeDB",
             "servers": [
               "srv1",
               "srv2"

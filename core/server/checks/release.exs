@@ -1,7 +1,7 @@
 # What a server does as the network's update tells it, for every way it can be: `elixir core/server/checks/release.exs`.
 # `elixir core/server/checks/release.exs trace-validation [hours] [command]` is trace validation: it runs what live
 # servers said they were given and decided instead (`server update decide`, `OneCore.Release`'s `said_decision/2`), read
-# from Telemetry with that network's command (`one` if left out, `ptc` for PTC's), through the same `decide/5` and the
+# from its telemetry in GreptimeDB with that network's command (`one` if left out, `ptc` for PTC's), through the same `decide/5` and the
 # same invariants, and says each it decided otherwise here, each that violated an invariant, and each given what `one
 # serve` guarantees it never says (`assumed?` below), which the check's cases leave out.
 #
@@ -78,10 +78,15 @@ why = fn {told, {build, program} = target, status, running, asked}, did ->
 end
 
 trace_validation = fn hours, command ->
-  {out, 0} = System.cmd(command, ["telemetry", "spans", "--name", "server update", "--hours", hours])
-  spans = JSON.decode!(out)["spans"]
-  # A network whose Telemetry is older than its spans' events (0.37.306) says none.
-  if Enum.any?(spans, &(not is_map_key(&1, "events"))), do: raise("#{command}'s Telemetry gives no span events yet: it's older than 0.37.306")
+  sql = ~s|SELECT trace_id, "resource_attributes.host.name", "resource_attributes.service.version", span_events FROM opentelemetry_traces WHERE span_name = 'server update' AND timestamp > now() - INTERVAL '#{hours} hours' ORDER BY timestamp|
+  {out, 0} = System.cmd(command, ["greptimedb", "sql", "--sql", sql])
+  # Each span from the network's telemetry in GreptimeDB (the skill `greptimedb`), as `trace`, `server` (its machine's
+  # name), `attributes` and `events`, each at its time in milliseconds since 1970.
+  at = fn time -> time |> String.slice(0, 26) |> NaiveDateTime.from_iso8601!() |> DateTime.from_naive!("Etc/UTC") |> DateTime.to_unix(:millisecond) end
+
+  spans =
+    for [trace, server, version, events] <- hd(JSON.decode!(out)["results"])["rows"],
+        do: %{"trace" => trace, "server" => server, "attributes" => %{"service.version" => version}, "events" => Enum.map(events, &Map.put(&1, "at", at.(&1["time"])))}
   pair = fn list -> with [build, program] <- list, do: {build, program} end
 
   given =

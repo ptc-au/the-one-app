@@ -12,8 +12,8 @@ const request = new AsyncLocalStorage<Said[]>();
 
 /**
  * Runs `handle`, then says each statement it ran in its telemetry line as `one.statements`. What isn't a request, a call
- * from another Worker or a cron trigger, is `name`d, as Telemetry keeps only a request's span or a named one where
- * nothing failed (`apps/telemetry/edge/worker.ts`).
+ * from another Worker or a cron trigger, is `name`d, as the edge's telemetry keeps only a request's span or a named one where
+ * nothing failed (`apps/greptimedb/edge/worker.ts`).
  */
 export async function said<T>(handle: () => Promise<T>, name?: string): Promise<T> {
   const statements: Said[] = [];

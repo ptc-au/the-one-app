@@ -15,6 +15,7 @@ defmodule Encryption do
   @behaviour OneCore.App
   alias Encryption.Keys
   alias OneCore.{Artifact, Call, Server, Servers, User}
+  require Logger
 
   # Every device's key is kept with it, and the Vault and notifications use it.
   @impl true
@@ -26,11 +27,10 @@ defmodule Encryption do
     do: %{
       "core" => ">= 0.38.0",
       "database" => "to keep when it last checked who holds your keys",
-      "telemetry" => "to raise an alert while a server that acts for you is waiting for your key",
       "sign-in" => "to tell a device that can hold your key, an app's, from a browser or an assistant, which can't"
     }
 
-  # Whether each server that should hold what's encrypted for someone does, said to Telemetry (`check`).
+  # Whether each server that should hold what's encrypted for someone does, said in its telemetry (`check`).
   @impl true
   def jobs, do: [%{tool: "check", every: 600}]
 
@@ -112,7 +112,7 @@ defmodule Encryption do
         others = Enum.filter(held, &(&1 in should)) -- [call.server]
         if others != [], do: :no_response = Call.forward(call, others)
         waiting(call, should, held)
-        # Nothing failed: it can't run until a passkey hands the key over, so it isn't an error to Telemetry.
+        # Nothing failed: it can't run until a passkey hands the key over, so it isn't an error.
         {said, own?} = unopened(call, name, should, held)
         raise Call.Refused, message: said, code: :failed_precondition, reason: if(own?, do: "KEY_NOT_SET_UP", else: "NO_SERVER_OPENS_KEY")
     end
@@ -429,8 +429,9 @@ defmodule Encryption do
       %{
         name: "check",
         description: """
-        Says to Telemetry how what's encrypted for you stands, as the clock does every 10 minutes: an alert is open
-        while a server that acts for you is waiting for your key, or one that doesn't holds it. For the network, its
+        Says in the network's telemetry how what's encrypted for you stands, as the clock does every 10 minutes: a
+        record `one.encryption.access` for each artifact, `incomplete` while a server that acts for you is waiting for
+        your key, or one that doesn't holds it. For the network, its
         owners are notified once when a server starts waiting (`sign-in`'s `check`). Answers as `key`'s `access`.
         """,
         inputs: %{type: "object", properties: %{}},
@@ -549,7 +550,7 @@ defmodule Encryption do
     }
   end
 
-  # Each artifact as a record Telemetry keeps, whose alert is open while it says what's missing (`Telemetry.Alerts`).
+  # Each artifact as a record of the network's telemetry (`OneCore.Otlp`), saying what's missing.
   def call("check", _inputs, call) do
     access = access(call.subject)
 
@@ -560,7 +561,8 @@ defmodule Encryption do
         %{"name" => "one.encryption.access", "attributes" => Map.reject(attributes, &match?({_, ""}, &1))}
       end
 
-    if records != [], do: Call.tool(call, "telemetry", "record", %{"records" => records})
+    for %{"name" => name, "attributes" => attributes} <- records,
+        do: Logger.info(name, record?: true, attributes: Map.put(attributes, "event.name", name))
     # The network's owners are told once when a server starts waiting for its key, by Sign-In, whose Sign In & Security
     # hands it over, so its notification opens there.
     if call.subject == "network", do: Call.tool(call, "sign-in", "check", %{})

@@ -3,7 +3,7 @@
 //
 //   bun apps/sign-in/edge/checks/trace-validation.ts [hours, 1 if left out, up to 24]
 //
-// with `one` signed in to the network. It reads the spans with Telemetry's `spans` tool, then says:
+// with `one` signed in to the network. It reads the spans from GreptimeDB in SQL (`one greptimedb sql`), then says:
 // - for each request, whether the checks ran a request that said the same statements, in the same order, changing rows
 //   where it did: one they never ran is a path no scenario covers, or code the checks' environment doesn't run alike.
 //   One that only reads matters only beside one that changes what it reads, but it's covered the same way, so a pair of
@@ -54,15 +54,15 @@ for (const log of logs) {
 // What ran live.
 const hours = Number(process.argv[2] ?? 1);
 const live: Request[] = [];
-// Requests to it, calls from other Workers (`Who`) and its cron jobs (`traced.ts`).
-for (const name of ["POST /sign-in", "GET /sign-in", "Who/", "cron sign-in"]) {
-  const answer = Bun.spawnSync(["one", "telemetry", "spans", "--name", name, "--hours", String(hours)], { stderr: "inherit" });
-  if (answer.exitCode !== 0) throw new Error(`one telemetry spans --name "${name}" failed`);
-  for (const span of JSON.parse(answer.stdout.toString()).spans as { name: string; start: number; attributes: Record<string, string> }[])
-    if (span.attributes["one.statements"]) {
-      const statements = flat(JSON.parse(span.attributes["one.statements"])).filter((s) => kept(s.sql));
-      if (statements.length) live.push({ name: span.name, at: span.start, statements });
-    }
+// Requests to it, calls from other Workers (`Who`) and its cron jobs (`traced.ts`), from the network's telemetry in
+// GreptimeDB (the skill `greptimedb`), whose span attributes are columns of their own.
+const named = ["POST /sign-in", "GET /sign-in", "Who/", "cron sign-in"].map((name) => `span_name LIKE '${name}%'`).join(" OR ");
+const sql = `SELECT span_name, timestamp, "span_attributes.one.statements" FROM opentelemetry_traces WHERE (${named}) AND "span_attributes.one.statements" IS NOT NULL AND timestamp > now() - INTERVAL '${hours} hours' ORDER BY timestamp`;
+const answer = Bun.spawnSync(["one", "greptimedb", "sql", "--sql", sql], { stderr: "inherit" });
+if (answer.exitCode !== 0) throw new Error("one greptimedb sql failed");
+for (const [name, start, said] of JSON.parse(answer.stdout.toString()).results[0].rows as [string, number, string][]) {
+  const statements = flat(JSON.parse(said)).filter((s) => kept(s.sql));
+  if (statements.length) live.push({ name, at: Math.round(start / 1e6), statements });
 }
 
 // Each request: did the checks run one like it?

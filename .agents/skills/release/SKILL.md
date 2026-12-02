@@ -57,8 +57,8 @@ Exactly two rules hold at runtime:
   `last_seen`), and `why` a server doesn't talk.
 - An app runs on a server on its `requires`' `"core" => ">= 0.16.0"` or newer (`OneCore.Apps.Version.platform/1`,
   worked out from the two versions, never kept): `runs`, or `waiting_for_server` on an older one (deploying it there
-  is refused, saying so). `one apps` and `one builds` say which, and a server that can't run one says why in
-  telemetry.
+  is refused, saying so). `one apps` and `one builds` say which, and a server that can't run one says why in the
+  network's telemetry (the skill `greptimedb`).
 
 ## Order
 

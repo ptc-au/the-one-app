@@ -1,6 +1,6 @@
 ---
 name: server-debug
-description: Read when an app you deploy misbehaves on a live server and Telemetry's warnings and errors don't say why, to read its debug logs, see its processes or trace a function as it runs, or to try a change to One Core's own code on one server without a release.
+description: Read when an app you deploy misbehaves on a live server and the network's telemetry (warnings and errors in GreptimeDB) doesn't say why, to read its debug logs, see its processes or trace a function as it runs, or to try a change to One Core's own code on one server without a release.
 metadata:
   title: "Server Debug"
   subtitle: "Look inside a running app"
@@ -9,10 +9,10 @@ metadata:
 ---
 
 Erlang's own ways of looking into a running app, for a server nothing attaches to as a node: Logger, observer_cli's
-process list and `:recon_trace`. Start with Telemetry (`errors`, `trace`): it keeps every call's span and every
+process list and `:recon_trace`. Start with the network's telemetry in SQL (the skill `greptimedb`): it keeps every call's span and every
 warning and error. Reach for these when that isn't enough.
 
-- `logs` follows what the app says to `Logger`, every level from debug up, which Telemetry doesn't keep. The first
+- `logs` follows what the app says to `Logger`, every level from debug up, which the network's telemetry doesn't keep. The first
   call starts following (`minutes`, `lines`) and answers what's said within `wait` seconds; call the app, then
   `logs` again for what it said. `stop` ends it early. Each call waits 25 seconds at most, so any MCP client's
   timeout holds.
@@ -45,7 +45,7 @@ alone, as IEx's `r/1` does in a node: the next call to them there runs your code
 
 `reset` loads the release's own version of every module that differs, and a restart of the server does the same.
 A module `load` added that the release hasn't stays loaded, unused, until a restart. Each `load` and `reset` is a
-warning in Telemetry (`errors`), saying who, which modules and which server.
+warning in the network's telemetry, saying who, which modules and which server.
 
 Only the network's owners may. It refuses, loading nothing:
 

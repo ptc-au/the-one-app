@@ -34,8 +34,8 @@ Its words:
   `store`, which nothing but a holder of the key can fill in. No agent or server hands a key over, and a device only to one its person named by scanning its code.
 - Every server that acts for whose it is should hold their key for it, since any of them may run its calls, and no
   other should. `key`'s `access` says, for each artifact encrypted for someone, its `epoch`, which servers hold it,
-  which are waiting for it (`missing`) and which hold it and no longer act for them (`extra`), and Telemetry has an
-  alert open while that's so (`check`, every 10 minutes). Sign In & Security shows a row for each key servers are
+  which are waiting for it (`missing`) and which hold it and no longer act for them (`extra`), and it keeps a
+  `one.encryption.access` record in the network's telemetry, `incomplete` while that's so (`check`, every 10 minutes). Sign In & Security shows a row for each key servers are
   waiting for, with Use Passkey, and the network's owners are notified once when a server starts waiting
   (`sign-in`'s `check`, which `check` calls). A job of someone's own that no server can open the key for is refused, not
   failed, and they are notified the same way, once; it runs again once their passkey hands the key over. A call that no

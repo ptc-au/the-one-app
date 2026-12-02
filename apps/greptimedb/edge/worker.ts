@@ -1,6 +1,6 @@
-// Telemetry's edge function: the Tail Worker of the network's other Workers (`core/edge/edge.js`). Each request
+// GreptimeDB's edge function: the Tail Worker of the network's other Workers (`core/edge/edge.js`). Each request
 // one of them handled for the network becomes a span, kept with what servers recorded, so a request that failed or
-// hung at the edge, and one that never reached a server, is in Telemetry too. A span has the request's route, status,
+// hung at the edge, and one that never reached a server, is in the network's telemetry too. A span has the request's route, status,
 // duration and outcome, and what the Worker said of it in a line of its own, `{"telemetry": …}`: its `traceparent`,
 // which a server it reached carried on, the `parent` it came in with, `attributes` such as `one.server`, an
 // `error`, and the `start` and `end` of what it did, where that's less than the Worker's whole run. A line with a
@@ -9,15 +9,15 @@
 //
 // Each span is made with OpenTelemetry's own SDK, with the trace and span ids the Worker said it carried on, and is
 // gathered a minute at a time in a Durable Object as OTLP's protobuf, which OpenTelemetry's own serializer writes. A
-// minute is kept as one blob of Telemetry's own artifact for the network, `otlp/<day>/<hour>/<to>-edge-<bytes>.traces`,
-// as a server's export is (`Telemetry.Store`): protobuf's messages one after another are one message, so it's one
-// export request.
+// minute is kept as one blob of the app's own artifact for the network, `otlp/<day>/<hour>/<to>-edge-<bytes>.traces`,
+// which a server sends on to GreptimeDB each minute (`GreptimeDB.edge/1`): protobuf's messages one after another are
+// one message, so it's one export request.
 //
 // What's watched from outside is whether the network's servers answer: each call the edge passes on either reaches one
 // or says none of them answered (`core/edge/relay/relay.ts`). While none does, nothing on a server records or alerts,
 // so the Durable Object holds the outage, from the first request no server answered to the first a server answered or
 // a ready server said it's here, and keeps it then as a span of its own, `network unreachable`, that the first server
-// back reads (`Telemetry.Alerts`, the `server` alert).
+// back sends on.
 import { DurableObject, env } from "cloudflare:workers";
 import { bytesToHex, randomBytes } from "@noble/hashes/utils.js";
 import { ROOT_CONTEXT, SpanKind, SpanStatusCode, trace, type Context } from "@opentelemetry/api";
