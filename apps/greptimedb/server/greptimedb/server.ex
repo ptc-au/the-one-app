@@ -23,9 +23,7 @@ defmodule GreptimeDB.Server do
   # GreptimeDB's release archives, by `uname`'s system and machine.
   @releases %{
     {"Linux", "x86_64"} => "linux-amd64",
-    {"Linux", "aarch64"} => "linux-arm64",
-    {"Darwin", "arm64"} => "darwin-arm64",
-    {"Darwin", "x86_64"} => "darwin-amd64"
+    {"Linux", "aarch64"} => "linux-arm64"
   }
   # How long the data is kept.
   @ttl "14d"
@@ -116,12 +114,12 @@ defmodule GreptimeDB.Server do
   def called, do: "GreptimeDB"
 
   @impl OneCore.Service
-  def os, do: ["linux", "darwin"]
+  def os, do: ["linux"]
 
   @impl OneCore.Service
   def needs,
     do:
-      "Linux or macOS on x86-64 or arm64, with about 600 MB of memory and a few GB of disk for 14 days of the network's telemetry. " <>
+      "Linux on x86-64 or arm64, with about 600 MB of memory and a few GB of disk for 14 days of the network's telemetry. " <>
         "Install it on one server only: the network's own."
 
   @impl GenServer

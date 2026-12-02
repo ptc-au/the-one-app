@@ -5,10 +5,9 @@ defmodule AndroidEmulator.Emulator do
   reaches each at its console's port (`emulator-<port>`). What each is, its name, whose it is and what it's for, is a
   file beside its AVD, `<id>.json`, and when it was last used is a file's time, `used/<id>`.
 
-  The emulator's own network gives a phone's apps this machine's 127.0.0.1 at 10.0.2.2, with no way not to. So on
-  Linux each runs in a network of its own (pasta), reaching the internet as this machine does but nothing on its
-  127.0.0.1, which takes in only the phone's console and adb ports. A Mac has nothing like pasta: there a phone's
-  apps reach the Mac's 127.0.0.1.
+  The emulator's own network gives a phone's apps this machine's 127.0.0.1 at 10.0.2.2, with no way not to. So each
+  runs in a network of its own (pasta), reaching the internet as this machine does but nothing on its 127.0.0.1,
+  which takes in only the phone's console and adb ports.
 
   Each emulator is in one state, which changes only as `@steps` says, and every app watching is told as it does:
   `stopped`, `starting` (its `step`: `preparing` the SDK, then `booting` Android), `running`, `stopping` (it saves
@@ -69,31 +68,22 @@ defmodule AndroidEmulator.Emulator do
   def called, do: "Android Emulator's emulators"
 
   @impl OneCore.Service
-  def os, do: ["linux", "darwin"]
+  def os, do: ["linux"]
 
   @impl OneCore.Service
   def needs do
-    "A Linux x86 machine with KVM (/dev/kvm) and pasta (the passt package), or a Mac, with Java. It runs " <>
+    "A Linux x86 machine with KVM (/dev/kvm) and pasta (the passt package), and Java. It runs " <>
       "Android emulators as the user this server runs as, about 2 GB of memory and a CPU or two each while they " <>
       "run. It uses the Android SDK where ANDROID_HOME or ~/Android/Sdk has one, and otherwise installs Google's " <>
       "command-line tools, emulator and an Android 16 system image in its own folder, accepting Google's SDK " <>
-      "licences, the first time it's used (a few GB). On Linux each phone has a network of its own, reaching the " <>
-      "internet but nothing on this machine; on a Mac its apps reach the Mac's 127.0.0.1."
+      "licences, the first time it's used (a few GB). Each phone has a network of its own, reaching the " <>
+      "internet but nothing on this machine."
   end
 
   @impl GenServer
   def init(_) do
-    case :os.type() do
-      {:unix, :darwin} ->
-        :ok
-
-      {:unix, :linux} ->
-        File.exists?("/dev/kvm") || raise "Android's emulator needs KVM here (/dev/kvm)"
-        System.find_executable("pasta") || raise "Android's emulator needs pasta here (the passt package), for a network of its own"
-
-      _ ->
-        raise "Android's emulator runs on Linux and Macs"
-    end
+    File.exists?("/dev/kvm") || raise "Android's emulator needs KVM here (/dev/kvm)"
+    System.find_executable("pasta") || raise "Android's emulator needs pasta here (the passt package), for a network of its own"
 
     {:ok, %__MODULE__{}, {:continue, :watch}}
   end
@@ -268,24 +258,18 @@ defmodule AndroidEmulator.Emulator do
         ["-gpu", "swiftshader_indirect", "-accel", "on", "-memory", "#{@memory_mb}", "-cores", "#{@cores}"] ++
         if(saved, do: [], else: ["-no-snapshot-load"])
 
-    # On Linux: in a network of its own, and in a scope of the user's systemd, so it outlives this server's
+    # In a network of its own, and in a scope of the user's systemd, so it outlives this server's
     # restarts, which stop everything in the server's own, and what it starts in its network (its own adb server,
     # netsimd) is stopped with it. Its runtime folder is its own, for its own netsimd (its
     # radios): one an emulator in another network started is unreachable from this one, and a phone that waits for
     # it never starts. It asks this machine's resolvers, not a stub on its 127.0.0.53.
+    runtime = Path.join([OneCore.Service.folder(service), "run", id])
+    File.mkdir_p!(runtime)
+
     command =
-      case :os.type() do
-        {:unix, :linux} ->
-          runtime = Path.join([OneCore.Service.folder(service), "run", id])
-          File.mkdir_p!(runtime)
-
-          ["systemd-run", "--user", "--scope", "--unit", scope(id), "--quiet", "--collect", "--", "env", "XDG_RUNTIME_DIR=#{runtime}"] ++
-            ["pasta", "--config-net", "--no-map-gw", "-T", "none", "-U", "none", "-u", "none", "-t", "127.0.0.1/#{port}-#{port + 1}", "--quiet", "--"] ++
-            emulator ++ dns()
-
-        _ ->
-          emulator
-      end
+      ["systemd-run", "--user", "--scope", "--unit", scope(id), "--quiet", "--collect", "--", "env", "XDG_RUNTIME_DIR=#{runtime}"] ++
+        ["pasta", "--config-net", "--no-map-gw", "-T", "none", "-U", "none", "-u", "none", "-t", "127.0.0.1/#{port}-#{port + 1}", "--quiet", "--"] ++
+        emulator ++ dns()
 
     # Started in the background with what it says in its log; it's in a session of its own already, as everything
     # Erlang starts is.
@@ -455,9 +439,8 @@ defmodule AndroidEmulator.Emulator do
 
   # Google's command-line tools, unpacked as the SDK keeps them, in cmdline-tools/latest.
   defp cmdline_tools(service, sdk) do
-    os = if match?({:unix, :darwin}, :os.type()), do: "mac", else: "linux"
     zip = Path.join(OneCore.Service.folder(service), "cmdline-tools.zip")
-    url = "https://dl.google.com/android/repository/commandlinetools-#{os}-#{@cmdline_tools}_latest.zip"
+    url = "https://dl.google.com/android/repository/commandlinetools-linux-#{@cmdline_tools}_latest.zip"
     Req.get!(url, into: File.stream!(zip), receive_timeout: 600_000)
     unpacked = Path.join(sdk, "cmdline-tools.unpacking")
     File.rm_rf!(unpacked)
@@ -478,7 +461,7 @@ defmodule AndroidEmulator.Emulator do
   # WebRTC's sender for this kind of machine, downloaded the first time, and checked.
   defp sender(service, senders) do
     [arch | _] = String.split(to_string(:erlang.system_info(:system_architecture)), "-")
-    kind = if match?({:unix, :darwin}, :os.type()), do: "macos-" <> arch, else: "linux-" <> arch
+    kind = "linux-" <> arch
     %{"url" => url, "sha256" => sha256} = senders[kind] || raise "WebRTC has no sender for #{kind}"
     file = Path.join(OneCore.Service.folder(service), "stream-#{sha256}")
     downloaded(url, sha256, file)
@@ -503,8 +486,8 @@ defmodule AndroidEmulator.Emulator do
     end
   end
 
-  # Each running emulator here, by its AVD: its processes (the emulator's, and on Linux its pasta and scope), which
-  # of them is the emulator itself (QEMU, which the SDK's `emulator` becomes), and its console port.
+  # Each running emulator here, by its AVD: which of its processes (the emulator's, its pasta and scope) is the
+  # emulator itself (QEMU, which the SDK's `emulator` becomes), and its console port.
   defp processes do
     %{exit: 0, stdout: ps} = OneCore.Command.run(["ps", "-axo", "pid=,args="], 10)
 
@@ -515,11 +498,10 @@ defmodule AndroidEmulator.Emulator do
         id != nil,
         reduce: %{} do
       running ->
-        pid = String.to_integer(pid)
         port = with port when port != nil <- after_flag(args, "-port"), do: String.to_integer(port)
-        emulator = if Path.basename(program) =~ ~r/^(qemu-system|emulator)/, do: pid
-        was = Map.get(running, id, %{pids: [], port: nil, emulator: nil})
-        Map.put(running, id, %{pids: [pid | was.pids], port: was.port || port, emulator: was.emulator || emulator})
+        emulator = if Path.basename(program) =~ ~r/^(qemu-system|emulator)/, do: String.to_integer(pid)
+        was = Map.get(running, id, %{port: nil, emulator: nil})
+        Map.put(running, id, %{port: was.port || port, emulator: was.emulator || emulator})
     end
   end
 
@@ -532,14 +514,8 @@ defmodule AndroidEmulator.Emulator do
   defp derived(service, id, _processes),
     do: if(File.exists?(Path.join(avd_home(service), id <> ".stopping")), do: "stopping", else: "running")
 
-  # Ends an emulator at once, keeping nothing: on Linux its scope, with everything it started; on a Mac its
-  # processes, by their PIDs.
-  defp kill(id) do
-    case :os.type() do
-      {:unix, :linux} -> OneCore.Command.run(["systemctl", "--user", "kill", "--signal=KILL", scope(id) <> ".scope"], 30)
-      _ -> with %{pids: pids} <- processes()[id], do: OneCore.Command.run(["kill", "-KILL" | Enum.map(pids, &to_string/1)], 30)
-    end
-  end
+  # Ends an emulator at once, keeping nothing: its scope, with everything it started.
+  defp kill(id), do: OneCore.Command.run(["systemctl", "--user", "kill", "--signal=KILL", scope(id) <> ".scope"], 30)
 
   defp scope(id), do: "android-emulator-#{id}"
 

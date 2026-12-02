@@ -21,12 +21,10 @@ one of the user's machines, with no window. `machines` lists the machines that r
 - `stop` saves what it was doing, and `start` carries on from there in seconds. `remove` deletes it and everything
   on it.
 
-On Linux a phone has a network of its own: it reaches the internet but nothing on its machine, not even its
-127.0.0.1. On a Mac the emulator's own network gives its apps the Mac's 127.0.0.1 at 10.0.2.2, and nothing can stop
-that: install only apps the user trusts there.
+A phone has a network of its own: it reaches the internet but nothing on its machine, not even its 127.0.0.1.
 
 An emulator costs about 2 GB of memory and a CPU or two while it runs. Stop it when you're done; one left running and
 unused for two hours is stopped on the hour. Yours are yours: nobody else sees them but the network's owner.
 
 A machine runs emulators once its service is installed there: `install_service --app android-emulator --service
-AndroidEmulator.Emulator --server <key>`. It needs KVM and pasta on Linux, or a Mac, and Java.
+AndroidEmulator.Emulator --server <key>`. It needs a Linux machine with KVM, pasta and Java.

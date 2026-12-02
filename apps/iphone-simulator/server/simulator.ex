@@ -45,7 +45,7 @@ defmodule IphoneSimulator.Simulator do
   def called, do: "iPhone Simulator's simulators"
 
   @impl OneCore.Service
-  def os, do: ["linux", "darwin"]
+  def os, do: ["linux"]
 
   @impl OneCore.Service
   def needs do
