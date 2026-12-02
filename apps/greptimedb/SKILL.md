@@ -9,11 +9,24 @@ metadata:
 ---
 
 The network's telemetry is in GreptimeDB, on the one server its service runs on (`GreptimeDB.Server`, installed with
-`install_service`). Every server sends what its OpenTelemetry SDK gathered once a minute, each device what it gathered
+`install_service`), with its data in a bucket of its own: the network's Vault item "GreptimeDB bucket", switched on
+for greptimedb, with the bucket's S3 address (`bucket`, `https://<account>.r2.cloudflarestorage.com/<name>`) and an
+`access_key_id` and `secret_access_key` for that bucket alone. Until it's there, `services` says GreptimeDB lacks it. Every server sends what its OpenTelemetry SDK gathered once a minute, each device what it gathered
 of itself (stamped `one.device` and `one.for`, as its request proved), and the edge a span for each request it handled,
 a minute at a time, even one that never reached a server. It's kept 14 days. It holds names, sizes, durations and
 outcomes, never what anyone wrote, was given or answered. Nothing of it is open outside that machine: it's read
-through the tool `sql`, by the network's owners.
+through the tool `sql`. The network's owners read all of it. Anyone else in the network reads how the apps they see
+are doing, and who did something only where it was them:
+
+- `opentelemetry_traces` and `opentelemetry_logs`, only the rows of those apps or about them, and the metric tables
+  that have `one_app`, by those names (not `public.<name>`). Any other table is refused.
+- In someone else's rows, what says who (`one.for`, a device, a machine's name, the logs' `log_attributes` and
+  `resource_attributes`) is empty (in their own, the logs' are JSON text, which `parse_json` reads), and `users/<name>` in text is `users/…`. The logs have `"log_attributes.one.app"`
+  for which app a row is of.
+- One `SELECT` (or `WITH`) at a time, besides `SHOW TABLES` and `DESC`.
+
+The server makes that so, not the caller: their query runs behind views of those tables, and GreptimeDB's own plan of it
+must read nothing else (`GreptimeDB.Scope`).
 
     one greptimedb sql --sql "SELECT count(*) FROM opentelemetry_traces"
 

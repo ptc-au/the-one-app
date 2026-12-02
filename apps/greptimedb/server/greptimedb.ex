@@ -1,7 +1,8 @@
 defmodule GreptimeDB do
   @moduledoc """
   GreptimeDB: the network's telemetry, what its servers, clients and edge did, kept in GreptimeDB (`GreptimeDB.Server`)
-  on the one server it's installed on, and read in SQL (`sql`).
+  on the one server it's installed on, with its data in a bucket of its own, and read in SQL (`sql`): all of it by the
+  network's owners, and by anyone else as `GreptimeDB.Scope` lets them.
 
   Each server's OpenTelemetry SDK exports what it gathered once a minute (`OneCore.Otlp`, the hook `exported`), and
   each client what it gathered of itself (the hook `measured`), stamped with the device and person its request proved
@@ -32,7 +33,7 @@ defmodule GreptimeDB do
   def own, do: :installed
 
   @impl true
-  def requires, do: %{"core" => ">= 0.37.390"}
+  def requires, do: %{"core" => ">= 0.37.390", "vault" => "to keep the keys to the bucket your telemetry is kept in"}
 
   @impl true
   def hooks, do: ["exported", "measured"]
@@ -43,7 +44,7 @@ defmodule GreptimeDB do
       %{
         name: "sql",
         description:
-          "Runs SQL on the network's telemetry in GreptimeDB, for the network's owners: the tables opentelemetry_traces (a span a row), opentelemetry_logs, and a table per metric. The skill says what's in them",
+          "Runs SQL on the network's telemetry in GreptimeDB: the tables opentelemetry_traces (a span a row), opentelemetry_logs, and a table per metric. The network's owners read all of it; anyone else how the apps they see are doing, and who did something only where it was them. The skill says what's in them",
         inputs: %{
           type: "object",
           properties: %{sql: %{type: "string", description: "One or more statements, `;` between them"}},
@@ -120,14 +121,22 @@ defmodule GreptimeDB do
 
   @impl true
   def call("sql", %{"sql" => sql}, call) do
-    if not Call.owns?(%{call | subject: "network"}), do: raise(Call.Refused, "Only the network's owners read its telemetry")
-    Service.call(call, Server, :query, [sql])
+    reader =
+      if not Call.owns?(%{call | subject: "network"}) do
+        apps = call |> Call.apps() |> Enum.flat_map(&[&1.name, &1.app]) |> Enum.uniq()
+        %{"apps" => apps, "me" => OneCore.User.owner(call.actor || "")}
+      end
+
+    Service.call(call, Server, :query, [sql, reader])
   end
 
   def call("record", %{"records" => records}, _call) do
     Record.record(Enum.map(records, &Map.drop(&1, ["time", "traceId", "spanId"])))
     %{recorded: length(records)}
   end
+
+  @doc "The bucket GreptimeDB keeps its data in, and its keys: the network's Vault item. Called by `GreptimeDB.Server`."
+  def bucket(call), do: Call.app(call, "vault").values(call, "GreptimeDB bucket")
 
   @doc """
   Sends the edge's minutes kept in the app's artifact on to GreptimeDB, oldest first, and removes each once it's
