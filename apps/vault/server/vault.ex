@@ -539,9 +539,14 @@ defmodule Vault do
                   sign_in: %{type: ["string", "null"], description: "The service whose sign-in made it, if one did"},
                   hosts: %{type: "array", items: %{type: "string"}, description: "The sites its secrets are sent to"},
                   artifact: %{type: "string", description: "The artifact it is, as soft delete knows it"},
-                  state: %{type: ["object", "null"], description: "Null when it's ready, else what `state` last said of it: busy or needs_action"}
+                  state: %{type: ["object", "null"], description: "Null when it's ready, else what `state` last said of it: busy or needs_action"},
+                  contents: %{
+                    type: "object",
+                    description: "Each of its contents (`write_contents`) by name: when it was kept (seconds since 1970) and its size in bytes",
+                    additionalProperties: %{type: "object", properties: %{at: %{type: "integer"}, size: %{type: "integer"}}, required: ["at", "size"]}
+                  }
                 },
-                required: ["name", "sign_in", "hosts", "artifact", "state"]
+                required: ["name", "sign_in", "hosts", "artifact", "state", "contents"]
               }
             }
           },
@@ -1001,7 +1006,7 @@ defmodule Vault do
 
   defp used_by(db, items, app) do
     for item <- Enum.sort_by(items, &String.downcase(&1["name"])), app in item["access"] do
-      %{name: item["name"], sign_in: item["oauth"] && item["oauth"]["name"], hosts: item["hosts"], artifact: Store.artifact(db, item["id"]), state: item["status"]}
+      %{name: item["name"], sign_in: item["oauth"] && item["oauth"]["name"], hosts: item["hosts"], artifact: Store.artifact(db, item["id"]), state: item["status"], contents: Map.new(item["contents"] || %{}, fn {name, kept} -> {name, %{at: kept["at"], size: kept["size"]}} end)}
     end
   end
 
