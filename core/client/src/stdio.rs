@@ -106,3 +106,86 @@ async fn write(stdin: &tokio::sync::Mutex<ChildStdin>, message: &Value) -> Resul
     stdin.write_all(line.as_bytes()).await.context("the MCP server isn't running")?;
     stdin.flush().await.context("the MCP server isn't running")
 }
+
+/// An app's own MCP servers that run on this computer as programs of their own, over stdio, as the app's server says
+/// (`mcp_call`): a build the app publishes, a `.tar.gz` fetched from its `url` and checked by its `sha256`, of which
+/// `program` is the program to run, as an app's helper for a Mac is. Each is started as it's first called, and
+/// stopped once it's gone unused for ten minutes. A server acting for this computer's person may run one, as it may
+/// run a command (Remote Shell): the computer is theirs.
+#[derive(Default)]
+pub struct Programs {
+    running: tokio::sync::Mutex<HashMap<String, (Arc<Server>, std::time::Instant)>>,
+}
+
+/// How long a program may go unused before it's stopped.
+const IDLE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+impl crate::DeviceTools for Programs {
+    fn app(&self) -> &'static str {
+        "mcp"
+    }
+
+    fn call<'a>(&'a self, tool: &'a str, arguments: Value) -> futures_util::future::BoxFuture<'a, Result<Value>> {
+        Box::pin(async move {
+            let answer = match tool {
+                "about" => Ok(json!({"name": crate::name(), "os": std::env::consts::OS})),
+                // The program's own result, whole, which says what it couldn't do itself (`isError`).
+                "call" => self.forward(&arguments).await,
+                _ => Err(anyhow::anyhow!("this computer has no tool mcp_{tool}")),
+            };
+            let answer = answer.unwrap_or_else(|why| json!({"error": format!("{why:#}")}));
+            Ok(json!({"content": [{"type": "text", "text": answer.to_string()}], "structuredContent": answer}))
+        })
+    }
+}
+
+impl Programs {
+    async fn forward(&self, arguments: &Value) -> Result<Value> {
+        let server = &arguments["server"];
+        let (Some(url), Some(sha), Some(program)) = (server["url"].as_str(), server["sha256"].as_str(), server["program"].as_str()) else {
+            bail!("say the server's url, sha256 and program");
+        };
+        let tool = arguments["tool"].as_str().context("say which tool")?;
+        let running = self.started(url, sha, program).await?;
+        running.call(tool, arguments["arguments"].clone()).await
+    }
+
+    async fn started(&self, url: &str, sha: &str, program: &str) -> Result<Arc<Server>> {
+        let mut running = self.running.lock().await;
+        running.retain(|_, (_, used)| used.elapsed() < IDLE);
+        if let Some((server, used)) = running.get_mut(sha)
+            && server.running().await
+        {
+            *used = std::time::Instant::now();
+            return Ok(server.clone());
+        }
+        if !url.starts_with("https://") || sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            bail!("a server's build is fetched over https and checked by its SHA-256");
+        }
+        let folder = crate::home()?.join("mcp").join(sha);
+        if !folder.exists() {
+            let body = crate::web()?.get(url).send().await?.error_for_status()?.bytes().await?;
+            let got = crate::hex(&<sha2::Sha256 as sha2::Digest>::digest(&body));
+            if got != sha {
+                bail!("{url} isn't the build it should be: its SHA-256 isn't {sha}");
+            }
+            let writing = folder.with_extension("writing");
+            let _ = std::fs::remove_dir_all(&writing);
+            std::fs::create_dir_all(&writing)?;
+            std::fs::write(writing.join("build.tar.gz"), &body)?;
+            let unpacked = Command::new("tar").arg("-xzf").arg("build.tar.gz").current_dir(&writing).output().await?;
+            if !unpacked.status.success() {
+                bail!("couldn't unpack {url}: {}", String::from_utf8_lossy(&unpacked.stderr).trim());
+            }
+            std::fs::remove_file(writing.join("build.tar.gz"))?;
+            std::fs::rename(&writing, &folder)?;
+        }
+        let path = folder.join(program);
+        if !path.starts_with(&folder) || program.split(['/', '\\']).any(|part| part == "..") {
+            bail!("{program} isn't in its build");
+        }
+        let server = Arc::new(Server::start(Command::new(&path), &folder.with_extension("log")).await?);
+        running.insert(sha.to_owned(), (server.clone(), std::time::Instant::now()));
+        Ok(server)
+    }
+}
