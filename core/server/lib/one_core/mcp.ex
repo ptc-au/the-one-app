@@ -212,8 +212,7 @@ defmodule OneCore.Mcp do
         # on one of the network's own servers, which runs them, as a person's own server passing it on is refused.
         deploys = Servers.here?("network") and Hooks.hooking("edge", "network") != []
 
-        if OneCore.Release.instructed(update, deploys) == :deploy_edge,
-          do: Hooks.observe("edge", %{"build" => OneCore.Builds.build()}, {nil, "network"})
+        if OneCore.Release.instructed(update, deploys) == :deploy_edge, do: deploy_edge()
 
         ""
 
@@ -1283,4 +1282,25 @@ defmodule OneCore.Mcp do
 
   # What Claude Code counts a length in: UTF-16's units.
   defp length16(text), do: div(byte_size(:unicode.characters_to_binary(text, :utf8, :utf16)), 2)
+
+  # Deploys this server's build of the network's edge with the apps here that deploy it (the hook `edge`), saying
+  # where none could start it (`OneCore.Release.edge_deployed/2`), as one that starts says how it went.
+  defp deploy_edge do
+    build = OneCore.Builds.build()
+
+    Task.start(fn ->
+      case Hooks.hooking("edge", "network") do
+        [] ->
+          OneCore.Release.edge_deployed(
+            build,
+            {:setup, "No app on #{Servers.name(OneCore.Server.key()) || "this server"} deploys the edge"}
+          )
+
+        apps ->
+          for app <- apps,
+              {:error, why} <- [Hooks.observe(app, "edge", %{"build" => build}, {nil, "network"})],
+              do: OneCore.Release.edge_deployed(build, {:error, "The edge's deploy didn't start: #{why}"})
+      end
+    end)
+  end
 end

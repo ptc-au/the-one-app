@@ -233,8 +233,8 @@ defmodule OneCore.Release do
   to the clients watching this server (`notifications/one/update`), and what this server is to do of it said to the
   program keeping it running: to prepare the latest pair, its build and
   `one`, where it isn't on it or preparing it, and to go where it has checked the pair the network takes. `deploys_edge` says whether an app here deploys the network's edge (the hook `edge`), which is said at
-  the edge with the rest; `:deploy_edge` is given where this server is to deploy its build's edge, once until it says
-  how that went (`edge_deployed/2`), and `:ok` otherwise.
+  the edge with the rest; `:deploy_edge` is given where this server is to deploy its build's edge, once for each time
+  the edge asks, and `:ok` otherwise.
   """
   def instructed(update, deploys_edge) do
     told(%{"deploys_edge" => deploys_edge})
@@ -251,15 +251,19 @@ defmodule OneCore.Release do
 
     act(update)
 
+    # Once for each time the edge asks, which it does until it hears how that went or gives up at its deadline: so
+    # what it says again meanwhile isn't asked twice, and an ask whose deploy never started or never ended still
+    # leaves the next ask to deploy (PTC, 2 Dec: one that never said held off every ask after it until a restart).
     # Checked and kept as one step, as several are told at once: those held while it starts (`answer/3` in
     # `OneCore.Application`) are let go together, and two deploys in one folder each failed (PTC, 25 Nov).
+    asked = update["servers"][Server.key()] == "deploy_edge"
+
     first =
-      update["servers"][Server.key()] == "deploy_edge" and
-        :global.trans({{__MODULE__, :edge}, self()}, fn ->
-          first = not :persistent_term.get({__MODULE__, :edge}, false)
-          :persistent_term.put({__MODULE__, :edge}, true)
-          first
-        end, [node()])
+      :global.trans({{__MODULE__, :edge}, self()}, fn ->
+        was = :persistent_term.get({__MODULE__, :edge}, false)
+        if was != asked, do: :persistent_term.put({__MODULE__, :edge}, asked)
+        asked and not was
+      end, [node()])
 
     if first, do: :deploy_edge, else: :ok
   end
@@ -390,8 +394,6 @@ defmodule OneCore.Release do
   which once, and never holds its servers for it (`core/edge/updater/updater.ts`).
   """
   def edge_deployed(build, result) do
-    :persistent_term.erase({__MODULE__, :edge})
-
     went =
       case result do
         :ok -> nil
