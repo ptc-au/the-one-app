@@ -150,6 +150,16 @@ function dom() {
         }
         if (reads(node.arguments[0]) || helped) found.push(`${at(node)}: error: a tool's answer in a \`createMemo\` is new objects each time it's asked again, so what's drawn of it is made again, and flashes: read it in \`createProjection(() => call(…).then(JSON.parse))\`, which keeps each record with the same \`id\` the same object`)
       }
+      // `createEffect(shown, (here) => { const timer = setInterval(…); onCleanup(() => clearInterval(timer)) })`: an
+      // `onCleanup` in an effect's callback is its component's, not the run's, so each run adds a timer and none goes
+      // until the page does. Virtual Office's heartbeat and read stacked so, one more pair each time its page was shown
+      // or its person came back, to 30 reads a minute (2 Dec). The callback returns its cleanup instead.
+      if (node.type === "CallExpression" && node.callee.name === "createEffect" && node.arguments[1]) {
+        walk(node.arguments[1], (inner) => {
+          if (inner.type === "CallExpression" && inner.callee.type === "Identifier" && inner.callee.name === "onCleanup")
+            found.push(`${at(inner)}: error: an \`onCleanup\` in an effect's callback runs only as its component goes, not before the effect runs again, so what it undoes piles up: return the cleanup from the callback (\`return () => clearInterval(timer)\`)`)
+        })
+      }
       // `globalThis.document`, `self["window"]`
       const object = unwrapped(node.object)
       if (node.type === "MemberExpression" && object?.type === "Identifier" && ["globalThis", "self"].includes(object.name)) {
