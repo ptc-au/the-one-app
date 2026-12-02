@@ -185,9 +185,10 @@ What AI used and cost, per model per day:
 
 ## Sampling
 
-Everything is kept: every span, metric and log line a server or client gathers. Spans from the PTC network's servers are 250 a minute and its
-GreptimeDB holds a day in a few tens of megabytes, so nothing is sampled. When the rows a minute (the
-question above) or `greptimedb_disk_bytes` ask for it, each server's SDK takes OpenTelemetry's standard sampler
+Everything is kept: every span, metric and log line a server or client gathers. A span, with its metrics and logs, costs
+about 500 bytes on disk, and PTC's servers make 125 to 250 spans a minute (60 to 180 MB a day, so 1 to 2.5 GB over the
+14 days kept), which one server's disk holds, so nothing is sampled. When the rows a minute (the question above)
+or `greptimedb_disk_bytes` say the 14 days won't fit, each server's SDK takes OpenTelemetry's standard sampler
 settings from its environment, the same on every server of a network, so the rate is the network's:
 `OTEL_TRACES_SAMPLER=parentbased_traceidratio` and `OTEL_TRACES_SAMPLER_ARG=0.25` keeps a quarter of traces, whole, and
 follows the decision of a caller's trace (`traceparent`), so a trace from a client or another server is kept or dropped
