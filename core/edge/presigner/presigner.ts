@@ -43,6 +43,11 @@ const LIST = /^(?:(?:users|groups)\/[^/]+\/|network\/)servers$/;
  */
 const SERVER = /^servers\/([0-9a-f]{64})\//;
 /**
+ * Whom a server chose to act for, which its owner adds to (`OneCore.Servers.choose/1`): as much a change to who acts
+ * for whom as a list's, so a write of it is held back from belief as one of a list is (`Changes`).
+ */
+const MEMBERS = /^servers\/[0-9a-f]{64}\/members$/;
+/**
  * What every server of the network reads, whoever's it is: an app's code, which is open to everyone in the
  * network, what's installed for whom, which servers act for whom, who the network's first owner is, the builds its
  * machines take, and what each owner has deployed. That's how a server runs an app someone else deployed, finds
@@ -322,6 +327,7 @@ async function sign(env: Env, by: string, token: string | null, body: string) {
   if (refused) return problem(403, refused);
   // Said before it's signed, so no list read from now on is believed until what's signed has had its time to land.
   if (LIST.test(ask.key)) await changes(env).hold(ask.operation === "write" ? "absent" : "any");
+  if (MEMBERS.test(ask.key)) await changes(env).hold("any");
   if (LOG.test(ask.key)) await changes(env).writing(ask.key);
   const { method, url, headers } = request(env, ask);
   url.searchParams.set("X-Amz-Expires", String(SIGNED_FOR));
@@ -350,6 +356,7 @@ async function write(env: Env, by: string, token: string | null, ask: string, se
   if (refused) return problem(403, refused);
   // Said before it's sent, so no list read from now on is believed until what's sent has had its time to land.
   if (LIST.test(asked.key)) await changes(env).hold(asked.operation === "write" ? "absent" : "any");
+  if (MEMBERS.test(asked.key)) await changes(env).hold("any");
   if (LOG.test(asked.key)) await changes(env).writing(asked.key);
   const { method, url, headers } = request(env, asked);
   headers["content-length"] = length;
@@ -584,7 +591,7 @@ export class Changes extends DurableObject<Env> {
     return Promise.all(
       prefixes.map(async (prefix) => {
         const list = await this.#list(prefix, at, held);
-        const chose = await Promise.all((list ?? []).map((key) => this.#chose(key)));
+        const chose = await Promise.all((list ?? []).map((key) => this.#chose(key, held)));
         return { list, acting: (list ?? []).filter((_key, at) => chose[at].includes(prefix.slice(0, -1))) };
       }),
     );
@@ -601,13 +608,14 @@ export class Changes extends DurableObject<Env> {
   }
 
   /**
-   * Whom the server `key` chose (`chosen`), read again once it's been `KEPT`. Only it writes that, and it changes
-   * only when its owner chooses someone else too, which is never a refusal of what was let. One not there yet is
-   * read again next time, as a new server writes it as it starts.
+   * Whom the server `key` chose (`chosen`), read again once it's been `KEPT`, or once a write of it or of a list was
+   * signed since (`held`): its owner choosing the network and the network adding it at once (PTC, 2 Dec, 2 s apart)
+   * otherwise had it on the list, sent calls, yet refused what it read for up to `KEPT`. One not there yet is read
+   * again next time, as a new server writes it as it starts.
    */
-  #chose(key: string): Promise<string[]> {
+  #chose(key: string, held: { any: number }): Promise<string[]> {
     const had = this.#members.get(key);
-    if (had) return had.members;
+    if (had && had.at > held.any) return had.members;
     const kept = { at: Date.now(), members: chosen(this.env, key) };
     const forget = () => this.#members.get(key) === kept && this.#members.delete(key);
     kept.members.then((members) => members.length || forget(), forget);
@@ -620,7 +628,8 @@ export class Changes extends DurableObject<Env> {
    * are sent by (`servers`): each it chose whose list has it, without the list's slash, as `network`.
    */
   async actsFor(keys: string[]): Promise<Record<string, string[]>> {
-    const chose = await Promise.all(keys.map((key) => this.#chose(key)));
+    const held = await this.until();
+    const chose = await Promise.all(keys.map((key) => this.#chose(key, held)));
     const whom = [...new Set(chose.flat())];
     const listed = await this.lists(whom.map((who) => `${who}/`));
     return Object.fromEntries(keys.map((key, at) => [key, chose[at].filter((who) => listed[whom.indexOf(who)].acting.includes(key))]));
