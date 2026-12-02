@@ -435,6 +435,8 @@ pub struct Client {
     approval: Arc<tokio::sync::Notify>,
     /// Its endpoint, its network and whose device it is, which are made again with each new token (`relink`).
     link: std::sync::RwLock<Link>,
+    /// The endpoint the last `relink` replaced, open until its token ends or the next `relink`, whichever is first.
+    retired: std::sync::Mutex<Option<iroh::Endpoint>>,
     reach: Mutex<Reach>,
     notifications: broadcast::Sender<(String, Value)>,
     /// What every request says of who it's from and for, where the environment says: `ONE_LINK` is a sharing link,
@@ -547,7 +549,7 @@ impl Client {
         let session = std::sync::Mutex::new(session);
         let client = Arc::new_cyclic(|me| Self {
             home, key, address, state: watch::Sender::new(state), admitting: Mutex::default(),
-            again: Arc::default(), approval: Arc::default(), link, reach, notifications, says, watching, resolvers, tools,
+            again: Arc::default(), approval: Arc::default(), link, retired: std::sync::Mutex::default(), reach, notifications, says, watching, resolvers, tools,
             listed, listing, tasks: std::sync::Mutex::default(), session, resource, telemetry: Arc::default(), sending: Mutex::default(), unanswered: std::sync::Mutex::default(),
             me: me.clone(), runtime: tokio::runtime::Handle::current(),
         });

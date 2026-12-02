@@ -323,6 +323,13 @@ impl crate::Shell for Computer {
 /// until it's quit.
 pub fn run() {
     let started = std::time::Instant::now();
+    // A Mac gives an app 256 open files, which its connections and the files its windows draw from ran out of while
+    // its network went away and came back every few seconds ("Too many open files", Andre's Mac, 2 Dec). So it takes
+    // as many as the system lets it, as the server does (`clients/cli/src/serving/daemon.rs`).
+    #[cfg(unix)]
+    if let Err(error) = rlimit::increase_nofile_limit(u64::MAX) {
+        eprintln!("couldn't raise how many files the app may open: {error}");
+    }
     // The windows' thread stuck in the GPU's driver, or ended by a panic (`renderer::render::watchdog`), draws nothing
     // again: Telemetry hears why, and the app starts again, its windows with it.
     renderer::render::watchdog::when_stopped(|stopped| {

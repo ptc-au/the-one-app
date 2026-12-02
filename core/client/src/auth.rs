@@ -649,17 +649,22 @@ impl Client {
     /// Makes the run's endpoint again to show the token `config` now has, since iroh shows a relay the token an
     /// endpoint was made with. The new one has a key of its own too, as the old one is still there. The old endpoint
     /// goes once its token ends, so what was asked over it finishes, and what's asked from now on is asked from the
-    /// new one, whose run the device now attests to.
+    /// new one, whose run the device now attests to. The one it replaced goes now: a device renews each time it's
+    /// back online, and one going offline and back every few seconds (Andre's Mac, 2 Dec) kept every endpoint it
+    /// made, with their sockets, until it could open no more files.
     async fn relink(&self, config: &NetworkConfig) -> Result<()> {
         let token = config.token.clone().context("this device was given no token")?;
         let network = Network { address: config.address.clone(), token };
         let new = Link::run(&self.key, Some(network), config.who.clone()).await?;
         accept(new.endpoint.clone(), self.me.clone());
-        let old = std::mem::replace(&mut *self.link.write().expect("no renewal panics"), new);
+        let old = std::mem::replace(&mut *self.link.write().expect("no renewal panics"), new).endpoint;
         self.reach.lock().await.open = None;
+        if let Some(before) = self.retired.lock().expect("no renewal panics").replace(old.clone()) {
+            tokio::spawn(async move { before.close().await });
+        }
         tokio::spawn(async move {
             sleep(RENEW).await;
-            old.endpoint.close().await
+            old.close().await
         });
         Ok(())
     }

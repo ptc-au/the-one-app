@@ -293,6 +293,7 @@ dependencies = [
  "renderer",
  "resvg",
  "rfd",
+ "rlimit",
  "semver",
  "serde",
  "serde_json",

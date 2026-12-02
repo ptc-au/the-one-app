@@ -131,6 +131,7 @@ rfd = { version = "0.18", default-features = false, optional = true }
 # What a computer's app says goes to its own log where nothing it was started from keeps it (`computer::keep_log`).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+rlimit = "0.11"
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2 = { version = "0.6", optional = true }
