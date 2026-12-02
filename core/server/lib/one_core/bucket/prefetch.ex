@@ -6,8 +6,9 @@ defmodule OneCore.Bucket.Prefetch do
   tells it each answer on its input as it comes (`Told::Prefetching`, then `Told::Prefetched`, in
   `core/client/src/serve.rs`), while its runtime boots.
 
-  An answer is taken by the start's first ask that's the same, once, and only until the start is over (`done/0`). An
-  ask whose answer is on its way waits for it; any other is the asker's to send. It's told only on this run's own
+  An answer is given to each ask that's the same, as a start reads some blobs twice (whether it's on its owner's list,
+  then whose apps it runs), and only until the start is over (`done/0`). An ask whose answer is on its way waits for
+  it; any other is the asker's to send. It's told only on this run's own
   input, so what it holds is what the bucket said after this server was started, and nothing is kept for the next but
   which asks to make. A blob this server writes, replaces or removes as it starts has what was read of it, by a read or
   a list, dropped, so nothing asked after its own write is answered from before it.
@@ -34,14 +35,14 @@ defmodule OneCore.Bucket.Prefetch do
   def asked(state, ask, from) do
     state = %{state | asked: if(ask in state.asked, do: state.asked, else: [ask | state.asked])}
 
-    case Map.pop(state.answers, ask) do
-      {nil, _answers} ->
+    case state.answers do
+      %{^ask => response} ->
+        {:answer, response, state}
+
+      _ ->
         if ask in state.promised,
           do: {:wait, %{state | waiting: Map.update(state.waiting, ask, [from], &[from | &1])}},
           else: {:ask, state}
-
-      {response, answers} ->
-        {:answer, response, %{state | answers: answers}}
     end
   end
 
@@ -57,7 +58,7 @@ defmodule OneCore.Bucket.Prefetch do
     state = %{state | promised: MapSet.delete(state.promised, ask)}
 
     state =
-      if waiting == [] and promised and response != nil and !state.over,
+      if promised and response != nil and !state.over,
         do: %{state | answers: Map.put(state.answers, ask, response)},
         else: state
 
@@ -67,12 +68,18 @@ defmodule OneCore.Bucket.Prefetch do
   @doc "This server writes, replaces or removes the blob at `key`: whatever read it is dropped."
   def wrote(state, key) do
     reads = &reads?(&1, key)
-    %{state | answers: Map.reject(state.answers, fn {ask, _} -> reads.(ask) end), promised: MapSet.reject(state.promised, reads)}
+
+    %{
+      state
+      | answers: Map.reject(state.answers, fn {ask, _} -> reads.(ask) end),
+        promised: MapSet.reject(state.promised, reads)
+    }
   end
 
   @doc "The start is over: `{asked, replies, state}`, the asks it made, in order, and `:ask` for whoever still waits."
   def done(state) do
     replies = for {_ask, waiting} <- state.waiting, from <- waiting, do: {from, :ask}
+
     {Enum.reverse(state.asked), replies, %{state | over: true, answers: %{}, waiting: %{}, promised: MapSet.new()}}
   end
 
@@ -94,10 +101,16 @@ defmodule OneCore.Bucket.Prefetch do
   def start do
     # The program says what it asks as it starts the server, before it asks it, so this is read at once.
     promised =
-      with "1" <- System.get_env("ONE_PREFETCH"), {:ok, %{"prefetching" => asks}} <- line(), do: asks, else: (_ -> [])
+      with "1" <- System.get_env("ONE_PREFETCH"),
+           {:ok, %{"prefetching" => asks}} <- line(),
+           do: asks,
+           else: (_ -> [])
 
     {:ok, _} = GenServer.start(__MODULE__, promised, name: __MODULE__)
-    if promised != [], do: :persistent_term.put({__MODULE__, :reader}, spawn(fn -> read(promised) end))
+
+    if promised != [],
+      do: :persistent_term.put({__MODULE__, :reader}, spawn(fn -> read(promised) end))
+
     :ok
   end
 
@@ -191,16 +204,18 @@ defmodule OneCore.Bucket.Prefetch do
 
   # The input closed before all was told: nothing more will be.
   def handle_cast(:closed, state) do
-    {replies, state} = Enum.reduce(state.promised, {[], state}, fn ask, {replies, state} ->
-      {more, state} = told(state, ask, nil)
-      {more ++ replies, state}
-    end)
+    {replies, state} =
+      Enum.reduce(state.promised, {[], state}, fn ask, {replies, state} ->
+        {more, state} = told(state, ask, nil)
+        {more ++ replies, state}
+      end)
 
     reply(replies)
     {:noreply, state}
   end
 
   defp reply(replies) do
-    for {from, reply} <- replies, do: GenServer.reply(from, if(reply == :ask, do: :ask, else: {:ok, elem(reply, 1)}))
+    for {from, reply} <- replies,
+        do: GenServer.reply(from, if(reply == :ask, do: :ask, else: {:ok, elem(reply, 1)}))
   end
 end
