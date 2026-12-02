@@ -204,7 +204,7 @@ defmodule GitHubSync.GitHub do
     File.write!(file, Enum.map(wants, &(&1 <> "\n")) ++ Enum.map(have, &("^" <> &1 <> "\n")))
 
     try do
-      %{exit: 0, stdout: pack} = git(folder, ["pack-objects", "--stdout", "--revs", "-q"], in: file, binary: true)
+      %{exit: 0, stdout: pack} = git(folder, ["pack-objects", "--stdout", "--revs", "-q"], in: file)
       pack
     after
       File.rm(file)
@@ -257,7 +257,7 @@ defmodule GitHubSync.GitHub do
             ]
       end
 
-    OneCore.Command.run([git | args], @timeout, cd: folder, env: env, in: options[:in], binary: options[:binary])
+    OneCore.Command.run([git | args], @timeout, cd: folder, env: env, in: options[:in])
   end
 
   defp lines(text), do: String.split(text, "\n", trim: true)

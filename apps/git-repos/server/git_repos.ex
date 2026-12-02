@@ -389,7 +389,7 @@ defmodule GitRepos do
          repo = reach!(call, OneCore.User.renamed(name)),
          {:ok, _json, _tag} <- Artifact.read(repo, "repo.json") do
       {folder, _state} = synced(call, Mirror.of(call, repo), repo)
-      %{"bundle" => Base.encode64(Mirror.git!(folder, ["bundle", "create", "--quiet", "-", "--all"], binary: true))}
+      %{"bundle" => Base.encode64(Mirror.git!(folder, ["bundle", "create", "--quiet", "-", "--all"]))}
     else
       _ -> nil
     end
@@ -557,7 +557,7 @@ defmodule GitRepos do
         %{path: path, size: size, too_large: true}
 
       true ->
-        data = Mirror.git!(folder, ["cat-file", "blob", at], binary: true)
+        data = Mirror.git!(folder, ["cat-file", "blob", at])
 
         if String.valid?(data) and not String.contains?(data, "\0"),
           do: %{path: path, size: size, text: data},

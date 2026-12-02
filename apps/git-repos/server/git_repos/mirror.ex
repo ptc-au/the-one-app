@@ -236,7 +236,7 @@ defmodule GitRepos.Mirror do
 
     case {options[:input], options[:from]} do
       {nil, nil} ->
-        OneCore.Command.run([git_program() | args], @timeout, cd: folder, env: env, binary: options[:binary])
+        OneCore.Command.run([git_program() | args], @timeout, cd: folder, env: env)
 
       {input, from} ->
         file = from || Path.join(System.tmp_dir!(), "git-repos-" <> Base.encode16(:crypto.strong_rand_bytes(8)))

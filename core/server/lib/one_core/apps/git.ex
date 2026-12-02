@@ -119,7 +119,7 @@ defmodule OneCore.Apps.Git do
   defp git(folder, args, trim \\ true) do
     with {:ok, git} <- Programs.path(:git) do
       # An archive is its output alone; anything else is said with what git says.
-      case Command.run([git | @bytes] ++ ["-C", folder | args], @timeout, env: [{"GIT_TERMINAL_PROMPT", "0"}], binary: !trim) do
+      case Command.run([git | @bytes] ++ ["-C", folder | args], @timeout, env: [{"GIT_TERMINAL_PROMPT", "0"}]) do
         %{exit: 0, stdout: out} -> {:ok, if(trim, do: String.trim(out), else: out)}
         %{stdout: out, stderr: errors} -> {:error, "git #{hd(args -- @untrusted)} said: #{String.trim(out <> errors)}"}
       end
