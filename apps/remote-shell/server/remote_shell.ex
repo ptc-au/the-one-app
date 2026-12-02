@@ -6,7 +6,7 @@ defmodule RemoteShell do
   `remote-shell_<tool>`, while it's watching this server.
   """
   @behaviour OneCore.App
-  alias OneCore.{Artifact, Call, Hooks, Server}
+  alias OneCore.{Artifact, Call, Devices}
 
   # Downloaded blobs stay long enough for the caller to fetch their short-lived link, then are pruned on later calls.
   @download_ttl_ms 60 * 60 * 1000
@@ -15,7 +15,7 @@ defmodule RemoteShell do
   def icon, do: "icon.svg"
 
   @impl true
-  def requires, do: %{"core" => ">= 0.34.174"}
+  def requires, do: %{"core" => ">= 0.38.2"}
 
   @impl true
   def tools do
@@ -258,56 +258,9 @@ defmodule RemoteShell do
     end
   end
 
-  # The caller's devices with Remote Shell that are watching this server, each as `%{key, name, os}`, in the order
-  # they're listed: each is asked what it is, together, and one that doesn't answer in time, as a phone, has none.
-  defp devices(call) do
-    Server.devices()
-    |> Enum.filter(&(Hooks.whose(&1) == call.subject))
-    |> Task.async_stream(&{&1, ask(&1, "about", %{})}, timeout: 5_000, on_timeout: :kill_task)
-    |> Enum.flat_map(fn
-      {:ok, {key, {:ok, %{"name" => name, "os" => os}}}} -> [%{key: key, name: name, os: os}]
-      _ -> []
-    end)
-  end
+  defp device(call, name), do: Devices.pick(call, "remote-shell", name)
 
-  # The device called `name`, any case, or the first of the caller's that answers for none named.
-  defp device(call, name) do
-    devices = devices(call)
-    found = if name, do: Enum.find(devices, &(String.downcase(&1.name) == String.downcase(name))), else: List.first(devices)
-
-    found ||
-      raise Call.Refused,
-            if(devices == [],
-              do: "None of your devices with the One App open, or `one` serving, answered.",
-              else: "None of your devices that answered is called #{name}: they're #{Enum.map_join(devices, ", ", & &1.name)}."
-            )
-  end
-
-  # What the device answers `tool` with, for whoever this call's actor is, which it logs.
-  defp ask!(call, device, tool, arguments) do
-    case ask(device.key, tool, Map.put(arguments, :by, call.actor)) do
-      {:ok, %{"error" => why}} -> raise Call.Refused, why
-      {:ok, result} -> result
-      {:error, why} -> raise Call.Refused, "#{device.name}: #{why}"
-    end
-  end
-
-  defp ask(key, tool, arguments) do
-    request = JSON.encode!(%{jsonrpc: "2.0", id: 1, method: "tools/call", params: %{name: "remote-shell_" <> tool, arguments: arguments}})
-
-    case Server.ask_device(key, request, wake: false) do
-      {:ok, answer} ->
-        case JSON.decode(answer) do
-          {:ok, %{"result" => %{"structuredContent" => result}}} -> {:ok, result}
-          {:ok, %{"result" => %{"content" => [%{"text" => why} | _]}}} -> {:error, why}
-          {:ok, %{"error" => %{"message" => why}}} -> {:error, why}
-          _ -> {:error, "its `one` answered what isn't a tool's result"}
-        end
-
-      :unreachable -> {:error, "its `one` isn't running, or didn't answer"}
-      :stopped -> {:error, "its `one` went away before it answered, so it may or may not have done it"}
-    end
-  end
+  defp ask!(call, device, tool, arguments), do: Devices.ask!(call, device, "remote-shell", tool, arguments)
 
   defp parse_spec(spec) do
     case String.split(spec, ":", parts: 2) do

@@ -1,0 +1,71 @@
+defmodule OneCore.Devices do
+  @moduledoc """
+  The devices an app's tools act on for whoever a call is for: their own devices whose app is watching this server and
+  that answer the app's tools of the device's own (`client::DeviceTools`), each picked by the name it gives itself
+  (its `about`), and asked a tool as MCP's `tools/call` (`OneCore.Server.ask_device/3`). A device answers only a server
+  acting for its person, and a call is only ever for its own person's devices.
+  """
+  alias OneCore.{Call, Hooks, Server}
+
+  @doc """
+  The caller's devices that are watching this server and answer `app`'s `about`, each as `%{key, name, os}` with what
+  else its `about` says, in the order they're listed: each is asked what it is, together, and one that doesn't answer
+  in time, as a phone, has none.
+  """
+  def mine(%Call{subject: subject}, app) do
+    Server.devices()
+    |> Enum.filter(&(Hooks.whose(&1) == subject))
+    |> Task.async_stream(&{&1, ask(&1, app, "about", %{})}, timeout: 5_000, on_timeout: :kill_task)
+    |> Enum.flat_map(fn
+      {:ok, {key, {:ok, %{"name" => name} = about}}} -> [Map.merge(%{key: key, name: name, os: about["os"]}, Map.drop(about, ["name", "os"]))]
+      _ -> []
+    end)
+  end
+
+  @doc """
+  The caller's device called `name`, any case, or the first of `mine/2` for none named. Refused where none answers.
+  """
+  def pick(call, app, name) do
+    devices = mine(call, app)
+    found = if name, do: Enum.find(devices, &(String.downcase(&1.name) == String.downcase(name))), else: List.first(devices)
+
+    found ||
+      raise Call.Refused,
+            if(devices == [],
+              do: "None of your devices with the One App open answered.",
+              else: "None of your devices that answered is called #{name}: they're #{Enum.map_join(devices, ", ", & &1.name)}."
+            )
+  end
+
+  @doc """
+  What the device whose key is `key` answers `app`'s `tool` with, for whoever `call`'s actor is (`by`): its structured
+  result, or refused with why it couldn't, the device's name first. A device's tool says what it couldn't do as `{"error": why}`.
+  """
+  def ask!(call, %{key: key, name: name}, app, tool, arguments) do
+    case ask(key, app, tool, Map.put(arguments, :by, call.actor)) do
+      {:ok, %{"error" => why}} -> raise Call.Refused, why
+      {:ok, result} -> result
+      {:error, why} -> raise Call.Refused, "#{name}: #{why}"
+    end
+  end
+
+  @doc """
+  Asks the device whose key is `key` `app`'s `tool` with `arguments`: `{:ok, structured result}` or `{:error, why}`.
+  """
+  def ask(key, app, tool, arguments) do
+    request = JSON.encode!(%{jsonrpc: "2.0", id: 1, method: "tools/call", params: %{name: "#{app}_#{tool}", arguments: arguments}})
+
+    case Server.ask_device(key, request, wake: false) do
+      {:ok, answer} ->
+        case JSON.decode(answer) do
+          {:ok, %{"result" => %{"structuredContent" => result}}} -> {:ok, result}
+          {:ok, %{"result" => %{"content" => [%{"text" => why} | _]}}} -> {:error, why}
+          {:ok, %{"error" => %{"message" => why}}} -> {:error, why}
+          _ -> {:error, "its app answered what isn't a tool's result"}
+        end
+
+      :unreachable -> {:error, "its app isn't running, or didn't answer"}
+      :stopped -> {:error, "its app went away before it answered, so it may or may not have done it"}
+    end
+  end
+end
