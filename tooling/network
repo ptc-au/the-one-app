@@ -449,6 +449,9 @@ start() {
     unset 'started[-1]' 'names[-1]'
     start "$1"
   fi
+  # `mix network` sets the network up after its server says it's running, as its first owner's client and the apps
+  # it publishes, which what starts next uses: a new network's standby was let in by a client not written yet.
+  wait_for "A server is running" "$folder/$1.log"
 }
 # What a program systemd runs tells it (`sd_notify`), each message a line.
 notified='
