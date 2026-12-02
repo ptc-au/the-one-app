@@ -673,8 +673,23 @@ defmodule Chrome.Browser do
     now = System.system_time(:millisecond)
 
     stopped = for {session, %{wall: port}} <- state.browsers, is_port(port), now - Map.get(used, session, now) > idle, do: session
-    browsers = Enum.reduce(stopped, state.browsers, fn session, all -> Map.update!(all, session, &stop(&1, nil)) end)
+    browsers = Enum.reduce(stopped, state.browsers, fn session, all -> Map.update!(all, session, &stop_saving_cookies(&1, state.ready)) end)
     {stopped, %{state | browsers: browsers}}
+  end
+
+  # Stops a browser that starts again from its folder (`open` once it's unused, or the server is back): its cookies are
+  # written down first, as `quit` does, else a sign-in that's only a session cookie is gone when it starts again. One
+  # whose Chrome can't answer is stopped all the same, its cookies as they were last written down.
+  defp stop_saving_cookies(b, ready) do
+    b = thawed(b)
+
+    try do
+      if alive(b), do: cookies_out!(self(), ready.node, b.cdp, Path.join(b.folder, "profile"))
+    rescue
+      e -> Logger.warning("#{Exception.message(e)}, so it starts again without the cookies it has now")
+    end
+
+    stop(b, nil)
   end
 
   # Whether someone is watching the browser live: its stream's sender touches a file while it runs.
@@ -756,9 +771,6 @@ defmodule Chrome.Browser do
       if(headed, do: ["--window-position=0,0", "--test-type"], else: ["--headless=new"]) ++
         ["--user-data-dir=#{profile}", "--remote-debugging-port=#{cdp_port}", "--proxy-server=http://127.0.0.1:#{proxy_port}"] ++
         ["--proxy-bypass-list=<-loopback>", "--no-first-run", "--no-default-browser-check", "--window-size=#{width},#{height}"] ++
-        # Chrome writes down session cookies, what most sign-ins are (Okta's and NetSuite's among them), and keeps them as
-        # it starts again, only where it continues where it left off: else a profile saved and opened again is signed out.
-        ["--restore-last-session"] ++
         # What a headless Chrome says of itself that a person's doesn't; a headed one says what a person's does already.
         if(headed, do: [], else: ["--user-agent=#{agent}", "--disable-blink-features=AutomationControlled"]) ++
         @quiet_flags ++
@@ -1311,5 +1323,5 @@ defmodule Chrome.Browser do
   end
 
   @impl GenServer
-  def terminate(_reason, state), do: for({_, %{wall: port} = b} <- state.browsers, is_port(port), do: stop(b, nil))
+  def terminate(_reason, state), do: for({_, %{wall: port} = b} <- state.browsers, is_port(port), do: stop_saving_cookies(b, state.ready))
 end
