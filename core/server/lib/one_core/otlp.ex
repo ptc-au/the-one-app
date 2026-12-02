@@ -37,6 +37,8 @@ defmodule OneCore.Otlp do
       advisory_params: %{explicit_bucket_boundaries: buckets()}
     })
 
+    OneCore.Otlp.Runtime.start()
+
     Counter.create(:"one.hook.timeouts", %{description: "An app that didn't answer a hook in time"})
 
     Histogram.create(:"one.server.connect.duration", %{
