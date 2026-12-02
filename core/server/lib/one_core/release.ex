@@ -46,12 +46,13 @@ defmodule OneCore.Release do
   keeping a runtime with nothing in it that the network sees as gone.
   """
   def serve do
+    # What it's told is read as it starts, as the program tells it what its start reads (`OneCore.Bucket.Prefetch`).
     OneCore.Bucket.Prefetch.start()
+    spawn_link(&read/0)
 
     case Application.ensure_all_started(:one_core, :permanent) do
       {:ok, _started} ->
-        OneCore.Bucket.Prefetch.await_input()
-        read()
+        Process.sleep(:infinity)
 
       {:error, {:one_core, {{:not_joined, key}, _start}}} ->
         IO.puts(:stderr, "This server, #{key}, isn't on the list of whoever it's for: `one serve on` puts it there.")
@@ -74,6 +75,9 @@ defmodule OneCore.Release do
           {:ok, %{"latest" => target}} ->
             latest(target)
 
+          {:ok, %{"prefetched" => prefetched}} ->
+            OneCore.Bucket.Prefetch.told(prefetched)
+
           {:ok, %{"take_over" => true}} ->
             :persistent_term.put({__MODULE__, :standby}, false)
 
@@ -85,6 +89,7 @@ defmodule OneCore.Release do
             told(said)
 
           {:error, why} ->
+            OneCore.Bucket.Prefetch.unread()
             Logger.warning("The program keeping this server running said what it doesn't read (#{why}): #{line}")
         end
 

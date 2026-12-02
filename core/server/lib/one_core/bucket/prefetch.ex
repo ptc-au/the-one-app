@@ -14,7 +14,7 @@ defmodule OneCore.Bucket.Prefetch do
   a list, dropped, so nothing asked after its own write is answered from before it.
 
   Its state is plain (`new/1`, `asked/3`, `told/3`, `wrote/2`, `done/1`), as `core/server/checks/prefetch.exs` runs
-  it; the process here keeps it, and the program's input is read by a process of its own (`await_input/0`).
+  it; the process here keeps it, and what reads the program's input (`OneCore.Release.read/0`) tells it each answer.
   """
   use GenServer
   alias OneCore.{Iroh, Server}
@@ -95,34 +95,27 @@ defmodule OneCore.Bucket.Prefetch do
   ## The process
 
   @doc """
-  Starts keeping what's told, as the server starts, before anything it starts asks the bucket. Where it was started
-  with `ONE_PREFETCH`, it reads what it's told from its input meanwhile, in a process of its own.
+  Starts keeping what's told, as the server starts, before anything it starts asks the bucket: where it was started
+  with `ONE_PREFETCH`, the program says on its input what it asks, before anything else.
   """
   def start do
-    # The program says what it asks as it starts the server, before it asks it, so this is read at once.
     promised =
       with "1" <- System.get_env("ONE_PREFETCH"),
-           {:ok, %{"prefetching" => asks}} <- line(),
+           line when is_binary(line) <- IO.read(:line),
+           {:ok, json} <- Iroh.told(line),
+           %{"prefetching" => asks} <- JSON.decode!(json),
            do: asks,
            else: (_ -> [])
 
     {:ok, _} = GenServer.start(__MODULE__, promised, name: __MODULE__)
-
-    if promised != [],
-      do: :persistent_term.put({__MODULE__, :reader}, spawn(fn -> read(promised) end))
-
     :ok
   end
 
-  @doc "Returns once whatever it's told on its input has been read, so what reads the input after has the rest."
-  def await_input do
-    with reader when is_pid(reader) <- :persistent_term.get({__MODULE__, :reader}, nil) do
-      ref = Process.monitor(reader)
-      receive do: ({:DOWN, ^ref, _, _, _} -> :ok)
-    end
+  @doc "What the program told of one of the asks, as `Told::Prefetched` says it."
+  def told(%{"ask" => ask, "response" => response}), do: GenServer.cast(__MODULE__, {:told, ask, response && response(response)})
 
-    :ok
-  end
+  @doc "The program said what this server doesn't read, or its input closed: whatever's still promised won't be told."
+  def unread, do: GenServer.cast(__MODULE__, :unread)
 
   @doc "The response the presigner gave `ask` as the server started, or `:ask` where it's the asker's to send."
   def take(ask) do
@@ -143,29 +136,6 @@ defmodule OneCore.Bucket.Prefetch do
     GenServer.call(__MODULE__, :done)
   catch
     :exit, _not_starting -> :ok
-  end
-
-  # Each ask is told once, or the input closed.
-  defp read(asks) do
-    Enum.reduce_while(asks, :ok, fn _ask, :ok ->
-      case line() do
-        {:ok, %{"prefetched" => %{"ask" => ask, "response" => response}}} ->
-          GenServer.cast(__MODULE__, {:told, ask, response && response(response)})
-          {:cont, :ok}
-
-        _closed ->
-          {:halt, :closed}
-      end
-    end)
-
-    GenServer.cast(__MODULE__, :closed)
-  end
-
-  defp line do
-    with line when is_binary(line) <- IO.read(:line),
-         {:ok, json} <- Iroh.told(line),
-         do: {:ok, JSON.decode!(json)},
-         else: (_ -> :closed)
   end
 
   defp response(%{"status" => status, "headers" => headers, "body" => body}),
@@ -202,8 +172,7 @@ defmodule OneCore.Bucket.Prefetch do
     {:noreply, state}
   end
 
-  # The input closed before all was told: nothing more will be.
-  def handle_cast(:closed, state) do
+  def handle_cast(:unread, state) do
     {replies, state} =
       Enum.reduce(state.promised, {[], state}, fn ask, {replies, state} ->
         {more, state} = told(state, ask, nil)
