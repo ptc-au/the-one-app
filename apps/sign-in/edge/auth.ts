@@ -630,6 +630,7 @@ const devices = () => ({
     // A device asks with a form, as RFC 8628 has it.
     const body = await request.clone().text();
     const form = Object.fromEntries(new URLSearchParams(body));
+    if (url.pathname === TOKEN) console.log(JSON.stringify({ telemetry: { attributes: { "oauth.grant_type": form.grant_type ?? "", "oauth.client_id": (form.client_id ?? "").slice(0, 80), "user_agent.name": (request.headers.get("user-agent") ?? "").slice(0, 80) } } }));
     if (url.pathname === TOKEN && form.grant_type !== DEVICE_CODE_GRANT_TYPE) return;
     // A browser's sign-in page asks for a code of its own, with no key: what letting it in gives it is a session, which
     // only its device code fetches (`/browser/token`), never a key's place among its person's devices.
