@@ -39,6 +39,12 @@ defmodule OneCore.Otlp do
 
     OneCore.Otlp.Runtime.start()
 
+    Histogram.create(:"http.client.request.duration", %{
+      unit: :s,
+      description: "How long a request this server sent to the edge, the bucket or a site took",
+      advisory_params: %{explicit_bucket_boundaries: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10]}
+    })
+
     Counter.create(:"one.hook.timeouts", %{description: "An app that didn't answer a hook in time"})
 
     Histogram.create(:"one.server.connect.duration", %{

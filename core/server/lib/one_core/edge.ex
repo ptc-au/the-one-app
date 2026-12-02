@@ -5,6 +5,8 @@ defmodule OneCore.Edge do
   """
   alias OneCore.{Iroh, Server}
   alias OneCore.Edge.Unreachable
+  alias OpenTelemetryAPIExperimental.Histogram
+  require Histogram
   require Logger
   require OpenTelemetry.Tracer, as: Tracer
 
@@ -56,19 +58,39 @@ defmodule OneCore.Edge do
               __STACKTRACE__
   end
 
-  # Sends it as a client span, OpenTelemetry's for an HTTP request: its method, who it went to and what they answered
-  # (`server.address`, `http.response.status_code`), never its path, headers or body. An answer of 500 or more is an error.
+  # Counts it in OpenTelemetry's HTTP client histogram, `http.client.request.duration` (method, who it went to, what they
+  # answered or how it failed, never its path, headers or body), and, where it's part of a call, hook or other span, makes
+  # it a client span under it. A server asks the edge and the bucket all the time on its own account (looking
+  # at alarms, at a database's log), hundreds a minute that nothing asked for, so one outside any span is only counted.
   defp traced(request) do
     method = request |> Keyword.get(:method, :get) |> to_string() |> String.upcase()
     attributes = %{"http.request.method" => method, "server.address" => URI.parse(to_string(request[:url])).host}
+    began = System.monotonic_time(:microsecond)
 
-    Tracer.with_span method, %{kind: :client, attributes: attributes} do
-      response = Req.request!(request)
-      Tracer.set_attribute("http.response.status_code", response.status)
-      if response.status >= 500, do: Tracer.set_status(:error, "HTTP #{response.status}")
+    try do
+      response =
+        if Tracer.current_span_ctx() == :undefined do
+          Req.request!(request)
+        else
+          Tracer.with_span method, %{kind: :client, attributes: attributes} do
+            response = Req.request!(request)
+            Tracer.set_attribute("http.response.status_code", response.status)
+            if response.status >= 500, do: Tracer.set_status(:error, "HTTP #{response.status}")
+            response
+          end
+        end
+
+      measured(began, Map.put(attributes, "http.response.status_code", response.status))
       response
+    rescue
+      error ->
+        measured(began, Map.put(attributes, "error.type", inspect(error.__struct__)))
+        reraise error, __STACKTRACE__
     end
   end
+
+  defp measured(began, attributes),
+    do: Histogram.record(:"http.client.request.duration", (System.monotonic_time(:microsecond) - began) / 1_000_000, attributes)
 
   @doc """
   Req's adapter for what's sent to the edge (`send!/1`), which sends a request whose connection was closed partway
