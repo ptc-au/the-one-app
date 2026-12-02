@@ -113,7 +113,8 @@ defmodule ChromeProfiles do
                       until: %{type: "integer"},
                       stage: %{type: ["string", "null"], description: "What it's doing while it's saving or closing"},
                       state: %{type: "string", enum: @states},
-                      why: %{type: ["string", "null"]}
+                      why: %{type: ["string", "null"]},
+                      window: %{type: ["string", "null"], description: "The computer whose screen its browser is a window on, where it's one"}
                     },
                     required: ["session", "until", "state", "why"]
                   }
@@ -238,7 +239,7 @@ defmodule ChromeProfiles do
       for {session, %{"update" => until} = note} <- notes(call),
           until,
           into: %{},
-          do: {note["profile"], %{session: session, until: until, state: note["state"], stage: note["stage"], why: note["why"]}}
+          do: {note["profile"], %{session: session, until: until, state: note["state"], stage: note["stage"], why: note["why"], window: note["window"]}}
 
     # When it was saved is when the Vault kept its contents, which one never saved has none of yet.
     profiles =
@@ -293,7 +294,8 @@ defmodule ChromeProfiles do
     opening = Map.merge(%{"session" => session, "description" => "Updating #{name}", "headed" => true}, Map.take(inputs, ["url"]))
 
     try do
-      Call.tool(call, "chrome", "open", opening)
+      opened = Call.tool(call, "chrome", "open", opening)
+      step(call, session, "opened", %{"window" => opened["window"]})
     rescue
       # One that was running already is as it was: the caller hears why.
       e ->
@@ -301,7 +303,6 @@ defmodule ChromeProfiles do
         reraise e, __STACKTRACE__
     end
 
-    step(call, session, "opened")
     timed(call)
 
     %{

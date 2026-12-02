@@ -13,7 +13,7 @@ const look = styles({
 interface Profile {
   profile: string
   saved?: number
-  updating?: { session: string; until: number; state: State; stage?: string; why?: string }
+  updating?: { session: string; until: number; state: State; stage?: string; why?: string; window?: string }
 }
 
 /** What the Vault gives the component: the profile by its name, who it's for, the sheet of its own that's open (`sheet`, `rename`; a screen of the Vault, which `sheeted` goes to), filled in with `name` (`rename`'s), and what to do once it's renamed or gone. */
@@ -98,7 +98,11 @@ function Updating(props: { profile: Profile; subject?: string; finish: Finish })
   const screen = (inputs: { action: string }) => call("chrome_screen", { session, ...inputs }, subject)
   return (
     <Section heading="Updating">
-      <LiveScreen label="The browser" screen={u().state === "ready" ? screen : undefined}>
+      {/* A window on its person's own computer is used there, so this says where. */}
+      <LiveScreen label="The browser" screen={u().state === "ready" && !u().window ? screen : undefined}>
+        <Show when={u().state === "ready" && u().window}>
+          <Status heading={`Chrome is open on ${u().window}`} text="Sign in to what you want in its window, then come back here and Save." />
+        </Show>
         <Show when={u().state === "failed"}>
           <Problem heading="Couldn't start the browser" text={u().why} action={<Button onPress={again}>Try Again</Button>} />
         </Show>

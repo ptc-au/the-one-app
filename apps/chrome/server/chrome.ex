@@ -1,13 +1,15 @@
 defmodule Chrome do
   @moduledoc """
-  Chrome: Google Chrome behind the wall of the Sandbox app, headless (or headed, Chrome's own window on a screen of its
-  own, for a person to use live, on a Linux machine with Xvfb), on a Linux machine, a Mac or a Windows PC that runs its
-  service (`Chrome.Browser`), driven by Microsoft's Playwright MCP server, which runs beside it, outside, and reaches it
-  over its DevTools Protocol. Its tools are that server's, named as it names them without `browser_`, and each takes the
-  browser's `session`.
+  Chrome: Google Chrome driven by Microsoft's Playwright MCP server, which runs beside it and reaches it over its
+  DevTools Protocol. A browser runs on its person's own computer where the One App is open there: the computer's
+  Chrome, hidden, or for its person to set up or update a profile, a window of its own on their screen, asked of the
+  desktop app as tools of the device's own (`chrome_client`, `OneCore.Devices`). Where none of their computers is on, it
+  runs on a network server, behind the wall of the Sandbox app (`Chrome.Browser`), headless, or headed on a screen of its
+  own for a person to use live (a Linux machine with Xvfb). Its tools are Playwright's, named as it names them without
+  `browser_`, and each takes the browser's `session`.
 
-  A browser's record, in the app's own artifact `browsers/<whose>/<session>`, says which server it's on (`server`) and the
-  MCP server's own session id. A browser is stopped with `close`, its profile with it, and left alone to stop by itself
+  A browser's record, in the app's own artifact `browsers/<whose>/<session>`, says which device (`device`, and its name,
+  `machine`) or which server (`server`) it's on, and a server's MCP server's own session id. A browser is stopped with `close`, its profile with it, and left alone to stop by itself
   once it's gone unused, or frozen while nobody uses it.
 
   A browser's profile is its user data dir. As one is created it offers `chrome.starting`, for an app to hand it a user
@@ -27,7 +29,7 @@ defmodule Chrome do
   Gitleaks' rules (`Chrome.Secrets`).
   """
   @behaviour OneCore.App
-  alias OneCore.{Artifact, Call, Service}
+  alias OneCore.{Artifact, Call, Devices, Service}
 
   @session %{type: "string", pattern: "^[a-z0-9][a-z0-9_.-]*$", description: "the browser, by the name `open` gave it"}
   @target %{type: "string", description: "the element: its ref from the snapshot, like e12, or a unique selector"}
@@ -170,7 +172,7 @@ defmodule Chrome do
   def own, do: :installed
 
   @impl true
-  def requires, do: %{"core" => ">= 0.37.227", "sandbox" => "to run each browser behind the wall", "webrtc" => "to show a browser's screen live"}
+  def requires, do: %{"core" => ">= 0.38.2", "sandbox" => "to run each browser behind the wall", "webrtc" => "to show a browser's screen live"}
 
   @impl true
   def offers do
@@ -202,24 +204,28 @@ defmodule Chrome do
         name: "open",
         task_support: :optional,
         description:
-          "Open a browser: a Google Chrome of yours, signed in to nothing, behind the wall on a Linux machine, a Mac or a " <>
-            "Windows PC. Opening one that's open already, or that was stopped after going unused, carries on " <>
-            "with it. It takes a second or two, or about a minute in the minute after Chrome first starts on a machine, " <>
-            "which fetches Chrome then.",
+          "Open a browser: a Google Chrome of yours, signed in to nothing, hidden on your own computer where the One App " <>
+            "is open there, else behind the wall on a network server. Opening one that's open already, or that was " <>
+            "stopped after going unused, carries on with it. It takes a second or two, or about a minute the first time " <>
+            "on a machine, which fetches what it needs then.",
         inputs:
           object(
             %{
               description: %{type: "string", description: "what it's for, in a few words"},
               url: %{type: "string", description: "the page to open"},
-              machine: %{type: "string", description: "the machine to run it on, by its name (`services` lists them); default this one, or the first that's on. A browser stays on the machine it was started on"},
-              headed: %{type: "boolean", description: "Chrome's own window, with its toolbar, tabs and extensions, on a screen of its own, for an app whose person uses it live (`screen`'s stream shows the whole screen); only a Linux machine with Xvfb runs one, and it's picked first. Default false: headless, for agents"}
+              machine: %{type: "string", description: "the computer or server to run it on, by its name; default the computer you're asking from, else the first of yours with the One App open, else a network server. A browser stays on the machine it was started on"},
+              headed: %{type: "boolean", description: "Chrome's own window, with its toolbar, tabs and extensions, for an app whose person uses it live: a window on their own computer's screen, or on a server, a screen of its own (`screen`'s stream shows it; only a Linux machine with Xvfb runs one). Default false: hidden, for agents"}
             },
             [
             "description"
           ]),
         outputs: %{
           type: "object",
-          properties: %{session: @session, text: %{type: "string", description: "What navigating to url said, if it was given"}},
+          properties: %{
+            session: @session,
+            text: %{type: "string", description: "What navigating to url said, if it was given"},
+            window: %{type: "string", description: "A headed browser on its person's own computer: the computer, by its name, where Chrome's window is"}
+          },
           required: ["session"]
         }
       },
@@ -544,12 +550,20 @@ defmodule Chrome do
   @impl true
   def call("list", _inputs, call), do: %{browsers: walled(call)}
 
-  def call("open", %{"session" => session} = inputs, call), do: behind_wall(call, inputs, record(call, session))
+  # A browser that's a window on its person's own computer says which, for an app to tell them where to look.
+  def call("open", %{"session" => session} = inputs, call) do
+    opened = behind_wall(call, inputs, record(call, session))
+
+    case record(call, session) do
+      %{"device" => device, "headed" => true, "machine" => machine} when is_binary(device) -> Map.put(opened, :window, machine)
+      _ -> opened
+    end
+  end
 
   def call("close", %{"session" => session}, call) do
     record = record(call, session)
 
-    if wall?(record) do
+    if opened?(record) do
       run_hook(call, "closing", %{"session" => session, "description" => record["description"]})
       on_machine(call, record, :close, [wall_key(call, session)])
     end
@@ -641,19 +655,19 @@ defmodule Chrome do
   defp behind_wall(call, %{"session" => session} = inputs, record) do
     # A browser started again (one stopped as unused) is as it was started.
     headed = record["headed"] == true or inputs["headed"] == true
-    server = record["server"] || machine(call, inputs["machine"], headed)
+    placed = if opened?(record), do: record, else: place(call, inputs["machine"], headed)
     key = wall_key(call, session)
-    machine = Service.name(server)
+    machine = placed["machine"]
 
-    if not is_map_key(record, "server") do
-      record(call, session, fn _ -> %{"server" => server, "state" => "running", "description" => inputs["description"], "created" => System.system_time(:millisecond), "headed" => headed} end)
+    if not opened?(record) do
+      record(call, session, fn _ -> Map.merge(placed, %{"state" => "running", "description" => inputs["description"], "created" => System.system_time(:millisecond), "headed" => headed}) end)
     end
 
     try do
-      if Service.call(call, Chrome.Browser, :alive?, [key], server) do
+      if on_machine(call, placed, :alive?, [key]) do
         if inputs["url"], do: Map.put(mcp(call, session, "browser_navigate", %{"url" => inputs["url"]}), :session, session), else: %{session: session}
       else
-        started = Enum.any?(Service.call(call, Chrome.Browser, :list, [], server), &(&1["session"] == key))
+        started = Enum.any?(on_machine(call, placed, :list, []), &(&1["session"] == key))
 
         user_data =
           if not started do
@@ -662,7 +676,7 @@ defmodule Chrome do
           end
 
         Call.stage(call, "Starting Chrome on #{machine}")
-        Service.call(call, Chrome.Browser, :open, [key, nil, user_data, headed], server)
+        on_machine(call, placed, :open, [key, nil, user_data, headed])
         record(call, session, &Map.delete(&1, "mcp"))
         if inputs["url"], do: Map.put(mcp(call, session, "browser_navigate", %{"url" => inputs["url"]}), :session, session), else: %{session: session}
       end
@@ -670,9 +684,9 @@ defmodule Chrome do
       e ->
         # A browser that couldn't start has nothing in it to carry on, so none is left, and `open` with the same session
         # starts again.
-        if not (is_map_key(record, "server")) do
+        if not opened?(record) do
           try do
-            Service.call(call, Chrome.Browser, :close, [key], server)
+            on_machine(call, placed, :close, [key])
           rescue
             _ -> :ok
           end
@@ -684,28 +698,51 @@ defmodule Chrome do
     end
   end
 
-  # The machine a new browser starts on: this server where it runs Chrome's service, else the first of those that's on;
-  # a headed one only where the machine can show Chrome's window (`Chrome.Browser.headed?/1`).
-  defp machine(call, name, _headed) when is_binary(name), do: Service.machine!(call, Chrome.Browser, name)
+  # Where a new browser starts, as its record says it (the moduledoc): the person's computer named, else a server named;
+  # with none named, the computer they're asking from where it has Chrome, else (unless it's headed) the first of theirs
+  # that does, else a network server (`server/3`).
+  defp place(call, name, headed) do
+    computers = Enum.filter(Devices.mine(call, "chrome"), & &1["chrome"])
+    asking = (Call.client(call) || %{})["device"]
 
-  defp machine(call, nil, headed) do
+    # A window opens only on the screen its person is looking at: one asked for from a phone is a server's, shown live.
+    named =
+      cond do
+        name -> Enum.find(computers, &(String.downcase(&1.name) == String.downcase(name)))
+        headed -> Enum.find(computers, &(&1.key == asking))
+        true -> Enum.find(computers, &(&1.key == asking)) || List.first(computers)
+      end
+
+    case named do
+      %{key: key, name: machine} -> %{"device" => key, "machine" => machine}
+      nil ->
+        server = server(call, name, headed)
+        %{"server" => server, "machine" => Service.name(server)}
+    end
+  end
+
+  # The network server a new browser starts on: this one where it runs Chrome's service, else the first of those that's
+  # on; a headed one only where the machine can show Chrome's window (`Chrome.Browser.headed?/1`).
+  defp server(call, name, _headed) when is_binary(name), do: Service.machine!(call, Chrome.Browser, name)
+
+  defp server(call, nil, headed) do
     servers = Service.servers(call, Chrome.Browser)
     on = Enum.filter([call.server | servers -- [call.server]], &(&1 in servers and (&1 == call.server or not is_integer(Service.seen(&1)))))
     can = if headed, do: Enum.filter(on, &Service.call(call, Chrome.Browser, :headed?, [], &1)), else: on
 
     case can do
       [server | _] -> server
-      [] when on == [] -> raise(Call.Refused, "No computer that runs browsers is on")
-      [] -> raise(Call.Refused, "No computer that's on can show Chrome's own window: a Linux one with Xvfb (the package xvfb) can")
+      [] when on == [] -> raise(Call.Refused, "None of your computers with the One App open has Google Chrome, and no server that runs browsers is on")
+      [] -> raise(Call.Refused, "No server that's on can show Chrome's own window: a Linux one with Xvfb (the package xvfb) can")
     end
   end
 
-  defp wall?(record), do: is_binary(record["server"])
+  defp opened?(record), do: is_binary(record["server"]) or is_binary(record["device"])
 
   # The record of a browser that's been opened, else what it is to ask for one that hasn't.
   defp running!(call, session) do
     record = record(call, session)
-    if wall?(record), do: record, else: raise("You have no browser called #{session}. `open` starts one.")
+    if opened?(record), do: record, else: raise("You have no browser called #{session}. `open` starts one.")
   end
 
   # What Chrome's service on a machine calls a browser: one name for whoever's it is and what they called it.
@@ -718,29 +755,62 @@ defmodule Chrome do
 
     records =
       for {name, {:ok, data, _tag}} <- Enum.zip(names, Artifact.read_all(call.own, names)),
-          %{"server" => server} = record <- [JSON.decode!(data)],
-          do: {String.replace_prefix(name, prefix, ""), server, record}
+          record = JSON.decode!(data),
+          opened?(record),
+          do: {String.replace_prefix(name, prefix, ""), record["device"] || record["server"], record}
 
-    on = for server <- Enum.uniq(for {_, server, _} <- records, do: server), not is_integer(Service.seen(server)), do: server
-    {answers, _failed} = OneCore.Asks.each(on, &Service.call(call, Chrome.Browser, :list, [], &1))
-    answers = Map.new(answers)
+    # A computer that's off, as a server that is, lists none, and its browsers are exited.
+    places = Enum.uniq_by(for({_, _, record} <- records, do: record), &(&1["device"] || &1["server"]))
+    on = Enum.filter(places, &(is_binary(&1["device"]) or not is_integer(Service.seen(&1["server"]))))
+    {answers, _failed} = OneCore.Asks.each(on, &{&1["device"] || &1["server"], on_machine(call, &1, :list, [])})
+    answers = Map.new(for {_, {place, listed}} <- answers, do: {place, listed})
 
-    for {session, server, record} <- records do
-      state = Enum.find(answers[server] || [], &(&1["session"] == wall_key(call, session)))
+    for {session, place, record} <- records do
+      state = Enum.find(answers[place] || [], &(&1["session"] == wall_key(call, session)))
 
       %{
         session: session,
         description: record["description"],
         state: if(state && state["running"], do: "running", else: "exited"),
-        machine: Service.name(server),
+        machine: record["machine"] || Service.name(record["server"]),
         created: (state && state["created"]) || record["created"] || 0,
         last_used: (state && state["last_used"]) || record["created"] || 0
       }
     end
   end
 
-  # Calls Chrome's service on the machine a browser behind the wall is on.
+  # Calls Chrome on the machine a browser is on: the person's computer, by its tools of the device's own, each named and
+  # given what Chrome's service takes, or a server's service.
+  defp on_machine(call, %{"device" => key} = record, function, arguments) when is_binary(key) do
+    {tool, given} = on_device(function, arguments)
+
+    case function do
+      # A computer that's off, or whose app is closed, has no browsers running, as a server that's off has none.
+      read when read in [:alive?, :list] ->
+        case Devices.ask(key, "chrome", tool, given) do
+          {:ok, answer} -> answer
+          {:error, _} -> if read == :list, do: [], else: false
+        end
+
+      _ ->
+        Devices.ask!(call, %{key: key, name: record["machine"]}, "chrome", tool, given)
+    end
+  end
+
   defp on_machine(call, record, function, arguments), do: Service.call(call, Chrome.Browser, function, arguments, record["server"])
+
+  defp on_device(:alive?, [session]), do: {"alive", %{session: session}}
+  defp on_device(:list, []), do: {"list", %{}}
+  defp on_device(:open, [session, url, user_data, headed]), do: {"open", %{session: session, url: url, user_data: user_data, headed: headed}}
+  defp on_device(:close, [session]), do: {"close", %{session: session}}
+  defp on_device(:quit, [session]), do: {"quit", %{session: session}}
+  defp on_device(:send_profile, [session, link, key]), do: {"send_profile", %{session: session, link: link, key: key}}
+  defp on_device(:gather, [session, script, arguments]), do: {"gather", %{session: session, script: script, arguments: arguments}}
+  defp on_device(:send_file, [session, name, link, key]), do: {"send_file", %{session: session, name: name, link: link, key: key}}
+  defp on_device(:remove_file, [session, name]), do: {"remove_file", %{session: session, name: name}}
+  defp on_device(:remove_download, [session, name]), do: {"remove_download", %{session: session, name: name}}
+  defp on_device(:cdp, [session, script, arguments]), do: {"cdp", %{session: session, script: script, arguments: arguments}}
+  defp on_device(:stream, _), do: raise(Call.Refused, "A browser on your own computer is a window there to use, not a stream: open it with `headed`")
 
   # A screen of a browser behind the wall: its page, by DevTools (`@screen`). Its live video is the page's screencast.
   defp walled_screen(call, record, session, %{"action" => action} = inputs) do
@@ -799,6 +869,18 @@ defmodule Chrome do
   # Calls a tool of the MCP server of the session's browser, in the MCP session kept for it, and gives its answer:
   # its picture, or else its text, as `@said`.
   defp mcp(call, session, tool, arguments, again? \\ true) do
+    case running!(call, session) do
+      %{"device" => key} = record when is_binary(key) ->
+        given = %{session: wall_key(call, session), tool: tool, arguments: arguments}
+        result = Devices.ask!(call, %{key: key, name: record["machine"]}, "chrome", "call", given)
+        tool_result(result["content"] || [], result["isError"])
+
+      _ ->
+        served_mcp(call, session, tool, arguments, again?)
+    end
+  end
+
+  defp served_mcp(call, session, tool, arguments, again?) do
     id = session_id(call, session) || initialize(call, session)
     # Each request has an id of its own: the server answers two at once in one session by their ids.
     request = %{
@@ -812,7 +894,7 @@ defmodule Chrome do
       # The MCP server forgets its sessions when its browser stops, so one kept from before is begun again.
       %{"status" => 404} when again? ->
         record(call, session, &Map.delete(&1, "mcp"))
-        mcp(call, session, tool, arguments, false)
+        served_mcp(call, session, tool, arguments, false)
 
       %{"body" => body} ->
         case decode(body) do

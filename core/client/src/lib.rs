@@ -20,6 +20,7 @@ pub mod sealed;
 pub mod serve;
 mod state;
 pub mod status;
+pub mod stdio;
 pub mod system;
 mod telemetry;
 pub use telemetry::report_unopened;

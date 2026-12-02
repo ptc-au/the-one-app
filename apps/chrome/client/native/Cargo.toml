@@ -1,0 +1,17 @@
+[package]
+name = "chrome_client"
+description = "Chrome on a person's computer, built into the desktop app: its Google Chrome, hidden, driven by Playwright's MCP server over stdio, as Chrome's servers ask the device."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aes-gcm = "0.10"
+anyhow.workspace = true
+base64 = "0.22"
+client = { path = "../../../../core/client" }
+futures-util = { version = "0.3", default-features = false }
+reqwest = { version = "0.13", default-features = false, features = ["stream"] }
+serde_json.workspace = true
+sha2 = "0.10"
+tokio.workspace = true
