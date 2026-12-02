@@ -22,6 +22,7 @@ use tokio::sync::{RwLock, broadcast, oneshot};
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 
 mod origin;
+mod outside;
 mod relay;
 
 mod atoms {
@@ -203,7 +204,9 @@ fn start(
         let origin = match network.clone() {
             // It doesn't wait to reach the network's relay, which a network server runs (`relay`): the first to start
             // runs it once it's said what it is.
-            Some(_) => {
+            Some(network) => {
+                let listen = outside::listen(network, endpoint.secret_key().clone(), handler, aside.clone(), told.subscribe());
+                tokio::spawn(endpoint.closed().run_until(listen));
                 origin::open(origin, handler, aside.clone(), told.clone(), secret.clone()).await.map_err(|error| error.to_string())?
             }
             None => 0,
