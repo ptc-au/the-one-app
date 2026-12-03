@@ -442,17 +442,16 @@ defmodule OneCore.Call do
   def run_elsewhere(%__MODULE__{pid: pid}, _servers) when pid != self(), do: raise(@not_own)
 
   def run_elsewhere(%__MODULE__{} = call, servers),
-    do: run_elsewhere(request(call), {call.actor, call.subject}, call.forwarded, {call.installed, servers}, call.app)
+    do: run_elsewhere(request(call), {call.actor, call.subject}, call.forwarded, servers, call.app)
 
   @doc """
-  Has one of `servers`, the ones that run the apps installed for `owner`, run what was asked of this one, `what`, as
-  `run_elsewhere/2` does.
+  Has one of `servers`, the ones that run apps, run what was asked of this one, `what`, as `run_elsewhere/2` does.
   """
-  def run_elsewhere(ask, principal, forwarded, {owner, servers}, what) do
+  def run_elsewhere(ask, principal, forwarded, servers, what) do
     if forwarded, do: throw({__MODULE__, :forwarding_loop})
     others = servers -- [Server.key()]
     elsewhere(ask, principal, others)
-    raise Status.Error, code: :unavailable, reason: "NO_SERVER_ANSWERED", message: Servers.off(what, owner, others)
+    raise Status.Error, code: :unavailable, reason: "NO_SERVER_ANSWERED", message: Servers.off(what, others)
   end
 
   @doc """

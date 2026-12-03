@@ -300,7 +300,7 @@ defmodule OneCore.Apps do
     # server that started or an install says, what everyone deployed is as it was: each server read it all again for
     # each of those (25 Nov: a third of a release's reads, 7.7k of 23k on one.thevantonders.com).
     if only == :all do
-      Servers.reload(owner)
+      if owner == @network, do: Servers.reload()
     else
       Store.forget(Map.keys(only))
       OneCore.Apps.Deploy.forget(Map.keys(only))
@@ -339,12 +339,6 @@ defmodule OneCore.Apps do
   def runs?(trusted), do: Servers.network?(Server.key()) and (trusted or walled?(Server.key()))
 
   @doc """
-  The keys of the servers acting for `whose`, their own first, then the network's: where the services installed for
-  them run (`OneCore.Services`).
-  """
-  def covering(whose), do: Enum.uniq(Servers.own(whose) ++ Servers.own(@network))
-
-  @doc """
   Whether the machine of the server whose key is `key` has the wall an untrusted app runs behind (`OneCore.Sandbox`):
   the network's app `sandbox` has a service there, which runs by itself on each server whose machine lacks nothing it
   needs, and says what it lacks on each other (`OneCore.Servers.lacking/1`).
@@ -357,7 +351,7 @@ defmodule OneCore.Apps do
   """
   def unwalled(name) do
     lacks =
-      for key <- Servers.own(@network),
+      for key <- Servers.own(),
           {@sandbox, _service, why} <- Servers.lacking(key),
           do: "#{Servers.name(key) || key}: #{why}"
 
@@ -369,7 +363,7 @@ defmodule OneCore.Apps do
   def loads?(owner), do: owner == @network or Servers.here?(owner)
 
   @doc "The keys of the network's servers that run an app that's `trusted` or not (`runs?/1`)."
-  def servers(trusted \\ true), do: Enum.filter(Servers.own(@network), &(trusted or walled?(&1)))
+  def servers(trusted \\ true), do: Enum.filter(Servers.own(), &(trusted or walled?(&1)))
 
   @doc """
   Who an app installed for `at`, which keeps each person's data apart (`own` is `:subject`) or not, runs for here, as
@@ -422,7 +416,6 @@ defmodule OneCore.Apps do
   # Each list it reads is read at once, each a trip to the bucket.
   defp here(key) do
     services = Task.async(fn -> for {app, _service} <- Servers.installed(key), do: Store.whose(app) end)
-    Task.async_stream(Servers.members(key), &Servers.listed/1, timeout: :infinity) |> Stream.run()
     Enum.uniq([@network | Servers.acts_for(key)] ++ Task.await(services, :infinity))
   end
 
@@ -487,7 +480,7 @@ defmodule OneCore.Apps do
         case Version.runs(version) do
           :here -> {"here", "runs here"}
           :sandbox -> {"sandbox", "runs here, in a sandbox"}
-          :elsewhere -> {"elsewhere", "is listed here, and runs on #{owner}'s own servers"}
+          :elsewhere -> {"elsewhere", "is listed here, and runs on the network's servers"}
         end
 
       Logger.info("#{artifact}: version #{number} #{text}",
@@ -596,7 +589,6 @@ defmodule OneCore.Apps do
       last = Path.join(Server.home(), "here")
       before = with {:ok, binary} <- File.read(last), [_ | _] = owners <- :erlang.binary_to_term(binary), do: owners, else: (_ -> [])
       early = Map.new(before, &{&1, Task.async(fn -> installed.(&1) end)})
-      Task.start(fn -> Task.async_stream(before, &Servers.listed/1, timeout: :infinity) |> Stream.run() end)
       here = OneCore.Start.step("start apps here", fn -> here(key) end)
       if here != before, do: File.write(last, :erlang.term_to_binary(here))
       Enum.each(Map.drop(early, here), fn {_owner, task} -> Task.shutdown(task, :brutal_kill) end)

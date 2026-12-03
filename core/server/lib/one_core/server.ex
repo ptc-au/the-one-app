@@ -20,9 +20,8 @@ defmodule OneCore.Server do
   @doc """
   Starts this server's endpoint. What it can't do itself is handed it, as a web server is handed what answers its
   requests: `handle`, which answers a message (`OneCore.Mcp.handle/3`); `wake`, which has the apps that can wake a
-  device wake it, and says whether one did (`OneCore.Hooks.wake/1`); `covering`, the servers that run an owner's apps
-  (`OneCore.Apps.covering/1`), told of what's new of theirs; and `started`, which tells the clients watching it that
-  it started (`OneCore.Apps.built/0`).
+  device wake it, and says whether one did (`OneCore.Hooks.wake/1`); and `started`, which tells the clients watching it
+  that it started (`OneCore.Apps.built/0`).
   """
   def start_link(options), do: GenServer.start_link(__MODULE__, Map.new(options), name: __MODULE__)
 
@@ -342,13 +341,7 @@ defmodule OneCore.Server do
   the `hooks` whose results were decided from what has since changed. It's said, and this returns, at once: servers
   go off and stall all the time, and each catches up by itself (`told/2`), so nobody waits for every one to answer.
   """
-  def notify_servers(owners, what \\ "reload", params \\ %{}),
-    do: announce(fn -> Enum.uniq(Enum.flat_map(owners, &told/1)) end, owners, what, params)
-
-  # The network's apps run on every server, a person's own too, for them (`OneCore.Apps.loads?/1`), and anyone else's on
-  # the servers acting for them (`covering`, handed it as it starts).
-  defp told("network"), do: Servers.all()
-  defp told(owner), do: :persistent_term.get({__MODULE__, :covering}).(owner)
+  def notify_servers(owners, what \\ "reload", params \\ %{}), do: announce(&Servers.all/0, owners, what, params)
 
   @doc """
   Answers `message` as one the network's edge sent through its tunnel, whose answer nobody waits for: a notification
@@ -501,7 +494,6 @@ defmodule OneCore.Server do
     :persistent_term.put(__MODULE__, {key, {nif, endpoint}})
     :persistent_term.put({__MODULE__, :origin}, origin)
     :persistent_term.put({__MODULE__, :wake}, options.wake)
-    :persistent_term.put({__MODULE__, :covering}, options.covering)
     {:ok, machine} = :inet.gethostname()
     name = Application.get_env(:one_core, :name) || to_string(machine)
     owner = Application.get_env(:one_core, :owner, "network")

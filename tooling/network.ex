@@ -148,8 +148,9 @@ defmodule Mix.Tasks.Network do
 
       {:error, {:one_core, {{:not_joined, key}, _start}}} ->
         Mix.raise("""
-        This server isn't one of #{options[:subject] || "the network"}'s yet. Whoever owns them lets it in from a client,
-        asking for them (ONE_SUBJECT=#{options[:subject] || "network"}), and then it's started again:
+        This server isn't on the network's list. A server given the network's keys, as this one is, puts itself on it as it
+        first starts, so it was taken off. An owner of the network puts it back from a client, and then it's started
+        again:
 
             one add_server --key #{key}
         """)
@@ -178,7 +179,7 @@ defmodule Mix.Tasks.Network do
         File.write(Path.join(client, "network"), JSON.encode!(%{address: address}), [:exclusive])
 
       true ->
-        addresses = for key <- Servers.listed("network"), {:ok, address} <- [Servers.address(key)], do: address
+        addresses = for key <- Servers.listed(), {:ok, address} <- [Servers.address(key)], do: address
         File.write!(Path.join(client, "servers"), "[#{Enum.join(addresses, ",")}]")
     end
 

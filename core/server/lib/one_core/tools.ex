@@ -58,7 +58,7 @@ defmodule OneCore.Tools do
         forward = fn
           {:running, owner, trusted} ->
             servers = OneCore.Apps.servers(trusted)
-            Call.run_elsewhere(ask, principal, forwarded, {owner, servers}, "An app for #{owner}")
+            Call.run_elsewhere(ask, principal, forwarded, servers, "An app for #{owner}")
           owner -> Call.forward(ask, principal, forwarded, owner)
         end
 

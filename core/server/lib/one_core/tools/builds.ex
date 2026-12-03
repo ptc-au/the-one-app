@@ -36,7 +36,7 @@ defmodule OneCore.Tools.Builds do
   defp list(by, owner) do
     # `by`'s devices are theirs, which only a server acting for them reads.
     Servers.here?(by) || raise "This server doesn't act for #{by}, so it can't say which of their devices it has seen"
-    keys = OneCore.Apps.covering(owner)
+    keys = OneCore.Apps.servers()
     # What doesn't need the servers and devices read below is read alongside them, each a trip of its own.
     latest = Task.async(&Builds.latest/0)
     update = Task.async(&Servers.network/0)

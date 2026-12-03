@@ -79,7 +79,7 @@ defmodule OneCore.Servers.Aside do
     if Application.get_env(:one_core, :fallback, false) do
       mine = Builds.count(Builds.build())
 
-      (Servers.listed("network") -- [Server.key()])
+      (Servers.listed() -- [Server.key()])
       |> Task.async_stream(&(Servers.ready?(&1) == true and Builds.count(Servers.build(&1)) >= mine), timeout: :infinity)
       |> Enum.any?(&(&1 == {:ok, true}))
     else

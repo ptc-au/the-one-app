@@ -50,7 +50,7 @@ defmodule OneCore.Service do
   def call(%Call{} = call, service, function, arguments \\ [], server \\ nil) when is_list(arguments) do
     app = whose(call, service)
     service = Version.own_name(service)
-    servers = if server, do: [server], else: Services.servers(app, service, call.subject)
+    servers = if server, do: [server], else: Services.servers(app, service)
 
     if servers == [] do
       raise "None of your network's computers can do this yet. Ask your network's admin to set one up.\n\nNo server runs #{service}: `services` says what it needs, and `install_service` runs it on one."
@@ -74,8 +74,8 @@ defmodule OneCore.Service do
   end
 
   @doc "The keys of the servers that run a service of this call's app, for an app that chooses which to call."
-  def servers(%Call{subject: subject} = call, service),
-    do: Services.servers(whose(call, service), Version.own_name(service), subject)
+  def servers(%Call{} = call, service),
+    do: Services.servers(whose(call, service), Version.own_name(service))
 
   @doc "What the machine a server runs on is called, by the server's key: its name, which the server says as it starts."
   def name(server), do: Servers.name(server)
@@ -109,7 +109,7 @@ defmodule OneCore.Service do
     app = whose(call, service)
     service = Version.own_name(service)
 
-    for key <- OneCore.Apps.covering(OneCore.User.owner(call.subject) || "network"),
+    for key <- OneCore.Apps.servers(),
         {^app, ^service, why} <- Servers.lacking(key),
         do: {key, why}
   end

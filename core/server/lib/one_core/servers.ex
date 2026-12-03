@@ -1,20 +1,13 @@
 defmodule OneCore.Servers do
   @moduledoc """
-  Which servers act for whom. One Core keeps, for each user and group, the list of servers that act for them,
-  under their prefix: the blob `servers`, of the servers' keys. The network's list is the same blob under
-  `network/`, and a server on it acts for everyone in the network. A list's first server is written by a server
-  acting for the network, and only if there's no list. A server on a list adds another.
+  Which servers there are. One Core keeps the network's list of them, the blob `network/servers`, of the servers'
+  keys. A server joins it by itself, as it first starts with the network's keys in its environment (`joined?/2`), and
+  an owner takes one off (`remove_server`). Being on it is being a server: every one runs the network's apps and holds
+  its data.
 
   A server's own blobs sit under `servers/<its key>/`, and only it writes them. Its `address` is how to reach it,
   its `name` what its machine is called, which it writes each time it starts, since it may start somewhere else. Its
-  `members` are who it acts for: its owner first, whom it was started for, and then whoever its owner chose. A new
-  one is for its owner alone.
-
-  So a server acts for someone once both said so: they put it on their list, which is what gives it their blobs,
-  and its owner chose them as a member, which is what has it run their apps on its machine.
-
-  Only the network's own servers hold data and run apps (`network?/1`, `OneCore.Apps.runs?/1`): a server that acts for
-  a person is their computer's, and runs the services installed on it.
+  `members` are who its machine's services run for: its owner first, whom it was started for, and the network.
 
   What's read of this is cached (`OneCore.Cache`), so a call asks the bucket nothing, and read again once this server
   looks at someone (`reload/1`) or invalidates it all (`invalidate/0`).
@@ -24,8 +17,8 @@ defmodule OneCore.Servers do
 
   @network "network"
 
-  @doc "The keys of the servers on `owner`'s list, the first first."
-  def listed(owner), do: cached({:listed, owner}, fn -> read("#{owner}/servers", []) end)
+  @doc "The keys of the servers on the network's list, the first first."
+  def listed, do: cached(:listed, fn -> read("#{@network}/servers", []) end)
 
   @doc """
   The keys of every server there ever was, by its own blobs, which stay once it's gone: to count only those that
@@ -34,18 +27,18 @@ defmodule OneCore.Servers do
   def all,
     do: cached(:all, fn -> for blob <- Bucket.list("servers/"), [key, "members"] <- [Path.split(Path.relative_to(blob, "servers"))], do: key end)
 
-  @doc "The keys of the servers acting for `whose` as their own, both ways (`acts_for/1`)."
-  def own(whose), do: for(key <- listed(whose), whose in members(key), do: key)
+  @doc "The keys of the network's servers: on its list, and chosen to act for it."
+  def own, do: Enum.filter(listed(), &network?/1)
 
   @doc """
   Whether the server whose key is `key` is one of the network's own: on the network's list, and chosen to act for it,
-  as `one` installs a headless server for the network. Only those hold data and run apps' calls (`OneCore.Apps.runs?/1`).
+  as the network's keys in its environment have it join. Only those hold data and run apps' calls (`OneCore.Apps.runs?/1`).
   """
-  def network?(key), do: key in listed(@network) and @network in members(key)
+  def network?(key), do: key in listed() and @network in members(key)
 
   @doc """
   Whether the server whose key is `key` acts for `who`, a user, a group or the network: for them, or for the network,
-  which holds everyone, both ways: it's on their list, and it chose them (`acts_for/1`).
+  which holds everyone (`acts_for/1`).
   """
   def acts_for?(key, who), do: Enum.any?(acts_for(key), &(&1 in [who, @network]))
 
@@ -63,7 +56,7 @@ defmodule OneCore.Servers do
   end
 
   @doc """
-  Who the server whose key is `key` acts for: its owner first, and whoever its owner chose. One that hasn't said yet,
+  Who the server whose key is `key` chose to act for: its owner first. One that hasn't said yet,
   as one joining hasn't before it first starts, is read again when next asked: kept, it would be nobody's server here
   once it had started, and what it says as it starts, that it's theirs (`OneCore.Server`), ignored as a stranger's.
   """
@@ -77,15 +70,16 @@ defmodule OneCore.Servers do
   end
 
   @doc """
-  Who the server whose key is `key` acts for, both having said so: each member of it that has it on their list. One
-  that says whom it's for and is on none of their lists as they were read has them read again: it may have just put
-  itself on the network's, as a server given the network's keys does as it first starts (`joined?/2`), before anyone
-  told this one.
+  Who the server whose key is `key` acts for: its members, once it's on the network's list, and nobody before. One
+  that says whom it's for and isn't on the list as it was read has it read again: it may have just put itself on it,
+  as a server given the network's keys does as it first starts (`joined?/2`), before anyone told this one.
   """
   def acts_for(key) do
-    with [] <- Enum.filter(members(key), &(key in listed(&1))) do
-      for member <- members(key), do: Cache.invalidate(__MODULE__, {:listed, member})
-      Enum.filter(members(key), &(key in listed(&1)))
+    if key in listed() do
+      members(key)
+    else
+      Cache.invalidate(__MODULE__, :listed)
+      if key in listed(), do: members(key), else: []
     end
   end
 
@@ -108,18 +102,14 @@ defmodule OneCore.Servers do
   defp key, do: Server.key() || elem(OneCore.Iroh.key(Server.key_file()), 1)
 
   @doc """
-  What whoever asked for `what`, an app installed for `owner`, is told when none of `servers`, the ones that run
-  it, answered.
+  What whoever asked for `what`, an app, is told when none of `servers`, the ones that run it, answered.
   """
-  def off(what, owner, []),
-    do:
-      "#{what} runs on #{owner}'s own servers, and there are none. Set one up in Devices, or ask whoever may " <>
-        "install apps for everyone to install it for everyone."
+  def off(what, []), do: "#{what} runs on the network's servers, and there are none. Ask whoever runs the network."
 
-  def off(what, owner, servers),
+  def off(what, servers),
     do:
       unanswered() <>
-        "\n\n#{what} runs on #{owner}'s own servers, and none is on: " <>
+        "\n\n#{what} runs on the network's servers, and none is on: " <>
         Enum.map_join(servers, "; ", &Server.error_message(:unreachable, &1)) <> "."
 
   @doc """
@@ -197,7 +187,7 @@ defmodule OneCore.Servers do
   """
   def behind? do
     mine = Builds.count(Builds.build())
-    others = listed(@network) -- [Server.key()]
+    others = listed() -- [Server.key()]
     # Each server's build is a read of the bucket, all asked at once, beside who's ready, which the edge says of them
     # all in one request: a request each waited its turn at the edge, behind this server's own report as it starts, and
     # the builds read after them, so they held up a start's first look (`OneCore.Servers.Aside`) by 0.4 to 2 s (2 Dec).
@@ -612,58 +602,37 @@ defmodule OneCore.Servers do
   end
 
   @doc """
-  Whether the server whose key is `key`, started for `owner`, is one of theirs: it's on their list, which a
-  server acting for them installed it to (`add/3`), or it's for the network, which had no server, and is now its
-  first.
+  Whether the server whose key is `key`, started for `owner`, is one of the network's: it's on its list, which a server
+  given the network's keys, as its machine's env file gives them, puts itself on as it first starts. The network's
+  owners are told (`joined`, which Sign-In hooks). One that started before and was taken off since stays off.
   """
   def joined?(key, owner) do
-    # One that chose them before and is on their list already, as one that starts again is, finds that out in one trip,
+    # One that chose them before and is on the list already, as one that starts again is, finds that out in one trip,
     # where writing what's there already, which the bucket refuses, takes another each.
-    with :unknown <- chose_and_listed?(key, owner) do
-      if OneCore.Bucket.S3.keys(), do: listed_itself?(key, owner), else: approved?(key, owner)
+    with :unknown <- chose_and_listed?(key) do
+      case Bucket.write("servers/#{key}/members", JSON.encode!(Enum.uniq([owner, @network]))) do
+        :ok ->
+          :ok = Bucket.update("#{@network}/servers", &OneCore.Servers.List.add(&1, key))
+          Application.put_env(:one_core, :joined, true)
+          true
+
+        :exists ->
+          key in read("#{@network}/servers", [])
+      end
     end
-  end
-
-  # A server whose environment has the network's bucket keys, as its machine's env file gives them, is one of the
-  # network's servers: being given them is being let in. The first time it starts, as it says whom it's for, it puts
-  # itself on the network's list (`OneCore.Servers.List`), and the network's owners are told (`joined`, which
-  # Sign-In hooks). One that started before and was taken off since stays off.
-  defp listed_itself?(key, owner) do
-    case Bucket.write("servers/#{key}/members", JSON.encode!(Enum.uniq([owner, @network]))) do
-      :ok ->
-        :ok = Bucket.update("#{@network}/servers", &OneCore.Servers.List.add(&1, key))
-        Application.put_env(:one_core, :joined, true)
-        true
-
-      :exists ->
-        key in read("#{@network}/servers", [])
-    end
-  end
-
-  # One with no keys of its own is on a list that a server acting for them, or an owner's passkey, put it on.
-  defp approved?(key, owner) do
-    # A server acts for whoever's list it's on that it chose, both ways, as the presigner has it too: it says whom it's
-    # for, its own blob, first, which the presigner lets it write whatever list it's on, and then reads that it's on
-    # theirs. One it chose before keeps them.
-    Bucket.write("servers/#{key}/members", JSON.encode!([owner]))
-    # A network with no list has no server yet, and whichever writes its list is its first. A server added to it since
-    # acts for the network by now, which the presigner wants before it signs that write, which then doesn't land.
-    if owner == @network, do: Bucket.write("#{@network}/servers", JSON.encode!([key]))
-    key in read("#{owner}/servers", [])
-  rescue
-    Bucket.Refused -> false
   end
 
   @doc """
-  Whether the server `key` is on `owner`'s list, where it chose someone before and the list is there; `:unknown` where
-  it hasn't, or either couldn't be read. It only reads, so it's asked beside what says who `owner` is now, as a server
-  starts. Not through the cache (`members/1`, `listed/1`), which starts with the server's processes, after this.
+  Whether the server `key` is on the network's list, where it chose someone before and the list is there; `:unknown`
+  where it hasn't, or either couldn't be read. It only reads, so it's asked beside what says who its owner is now, as
+  a server starts. Not through the cache (`members/1`, `listed/0`), which starts with the server's processes, after
+  this.
   """
-  def chose_and_listed?(key, owner) do
+  def chose_and_listed?(key) do
     read = fn blob -> try(do: Bucket.read(blob), rescue: (_ -> :unknown)) end
 
     with [{:ok, _chose, _}, {:ok, keys, _}] <-
-           ["servers/#{key}/members", "#{owner}/servers"]
+           ["servers/#{key}/members", "#{@network}/servers"]
            |> Task.async_stream(read, timeout: :infinity)
            |> Enum.map(fn {:ok, read} -> read end),
          do: key in JSON.decode!(keys),
@@ -692,56 +661,24 @@ defmodule OneCore.Servers do
   end
 
   @doc """
-  Adds a server to `owner`'s list, which only this server, acting for them, may. The first on a list is written
-  by a server acting for the network.
+  Puts a server on the network's list, as one put back after leaving that was cut short is. One given the network's
+  keys does it itself as it first starts (`joined?/2`).
   """
-  def add(key, owner) do
-    added =
-      Bucket.update("#{owner}/servers", fn
-        nil ->
-          if Server.key() in listed(@network),
-            do: JSON.encode!([key]),
-            else: {:error, "The first server to act for #{owner} is installed by one acting for the network"}
-
-        keys ->
-          OneCore.Servers.List.add(keys, key)
-      end)
-
+  def add(key) do
+    added = Bucket.update("#{@network}/servers", &OneCore.Servers.List.add(&1, key))
     invalidate()
     added
   end
 
   @doc """
-  Takes a server off `owner`'s list, which only this server, acting for them, may: it no longer acts for them,
-  and the presigner hands it nothing of theirs. One that isn't on it is off it already, as a server leaving that
-  stopped part-way asks again. The network keeps a server, since its list is only ever begun once.
+  Takes a server off the network's list: it holds nothing of the network's any more, and the bucket's keys it was
+  given are the admin's to revoke. One that isn't on it is off it already, as a server leaving that stopped part-way
+  asks again. The network keeps a server, since its list is only ever begun once.
   """
-  def remove(key, owner) do
-    removed =
-      Bucket.update("#{owner}/servers", fn
-        listed when owner == @network ->
-          OneCore.Servers.List.remove(listed, key)
-
-        nil ->
-          nil
-
-        listed ->
-          keys = JSON.decode!(listed)
-          if key in keys, do: JSON.encode!(keys -- [key]), else: listed
-      end)
-
+  def remove(key) do
+    removed = Bucket.update("#{@network}/servers", &OneCore.Servers.List.remove(&1, key))
     invalidate()
     removed
-  end
-
-  @doc "This server acts for `member` too from now on, once they have it on their list: its owner chose them."
-  def choose(member) do
-    :ok =
-      Bucket.update("servers/#{Server.key()}/members", fn members ->
-        if member in JSON.decode!(members), do: members, else: JSON.encode!(JSON.decode!(members) ++ [member])
-      end)
-
-    invalidate()
   end
 
   @doc """
@@ -751,17 +688,17 @@ defmodule OneCore.Servers do
   def say(blob, data), do: Bucket.update(blob, fn _was -> data end)
 
   @doc """
-  Invalidates what's cached of the servers acting for `owner`: their list, and what each server on it acts for, has
-  installed and is called. The network's first owner, and who was renamed, are the network's, and whoever waits on
-  the network's list (`:listed`, as `OneCore.Tunnel` does) is told it may have changed, as `invalidate/0` tells them.
+  Invalidates what's cached of the network's servers: their list, and what each server on it acts for, has installed
+  and is called. The network's first owner, and who was renamed, are the network's too, and whoever waits on the list
+  (`:listed`, as `OneCore.Tunnel` does) is told it may have changed, as `invalidate/0` tells them.
   """
-  def reload(owner) do
-    Cache.invalidate(__MODULE__, {:listed, owner})
-    keys = listed(owner)
+  def reload do
+    Cache.invalidate(__MODULE__, :listed)
+    keys = listed()
     servers = for key <- keys, what <- [{:members, key}, {:installed, key}, {:lacking, key}, {:name, key}], do: what
-    Enum.each(if(owner == @network, do: [:first_owner, :renamed | servers], else: servers), &Cache.invalidate(__MODULE__, &1))
+    Enum.each([:first_owner, :renamed | servers], &Cache.invalidate(__MODULE__, &1))
     reread(keys)
-    if owner == @network, do: listed_again()
+    listed_again()
     :ok
   end
 

@@ -14,7 +14,7 @@ defmodule OneCore.Services do
   """
   @behaviour :gen_statem
   require Logger
-  alias OneCore.{Apps, Server, Servers, User}
+  alias OneCore.{Apps, Server, Servers}
   alias OneCore.Apps.{Calls, Version}
 
   # The least time between two starts of one service, in milliseconds. What a service needs can be gone for a
@@ -41,12 +41,11 @@ defmodule OneCore.Services do
   def start_link(nil), do: :gen_statem.start_link({:local, __MODULE__}, __MODULE__, nil, [])
 
   @doc """
-  The keys of the servers that run an app's service, among those acting for `who`: this one first if it does,
-  then in their lists' order.
+  The keys of the servers that run an app's service: this one first if it does, then in the network's list's order.
   """
-  def servers(app, service, who) do
-    running = fn -> for key <- OneCore.Apps.covering(owner(who)), {app, service} in Servers.installed(key), do: key end
-    running = with [] <- running.(), :ok <- reload(who), do: running.()
+  def servers(app, service) do
+    running = fn -> for key <- OneCore.Apps.servers(), {app, service} in Servers.installed(key), do: key end
+    running = with [] <- running.(), :ok <- Servers.reload(), do: running.()
     Enum.sort_by(running, &(&1 != Server.key()))
   end
 
@@ -57,8 +56,8 @@ defmodule OneCore.Services do
   (`OneCore.Service.lacks/0`), and for each server that can't, what its machine `lacks`, by its key.
   """
   def list(who) do
-    reload(who)
-    acting = OneCore.Apps.covering(owner(who))
+    Servers.reload()
+    acting = OneCore.Apps.servers()
 
     for {app, version} <- Enum.sort(Apps.running(who)), service <- version.services do
       servers = Enum.filter(acting, &({version.artifact, service.name} in Servers.installed(&1)))
@@ -67,12 +66,6 @@ defmodule OneCore.Services do
       %{app: app, service: service.name, called: service.called, needs: service.needs, os: Map.get(service, :os), servers: servers, auto: Map.get(service, :auto, false), lacks: lacks}
     end
   end
-
-  # Invalidates what's cached of the servers acting for `who`, which is all that a service running depends on.
-  defp reload(who), do: Enum.each(Enum.uniq([owner(who), "network"]), &Servers.reload/1)
-
-  # Whose servers something that runs for `who` is run by.
-  defp owner(who), do: User.owner(who) || "network"
 
   @doc """
   Runs an app's service on this server from now on. Gives `:ok` once it's running, or `{:error, why}`: also when

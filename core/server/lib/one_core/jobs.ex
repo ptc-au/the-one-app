@@ -112,7 +112,7 @@ defmodule OneCore.Jobs do
   # looks in its place.
   defp looked_at do
     everyone =
-      if Servers.here?("network") and Servers.first?(Servers.own("network")),
+      if Servers.here?("network") and Servers.first?(Servers.own()),
         do: ["network" | for(folder <- Bucket.folders("users/") ++ Bucket.folders("groups/"), do: String.trim_trailing(folder, "/"))],
         else: []
 

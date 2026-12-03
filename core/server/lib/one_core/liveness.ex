@@ -95,7 +95,7 @@ defmodule OneCore.Liveness do
   defp probe do
     parts = [
       signing: fn -> Edge.signed("/liveness", "") end,
-      presence: fn -> Enum.each(Servers.listed("network"), &Servers.presence/1) end,
+      presence: fn -> Enum.each(Servers.listed(), &Servers.presence/1) end,
       apps: &Apps.started/0
     ]
 

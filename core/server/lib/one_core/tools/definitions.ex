@@ -494,10 +494,8 @@ defmodule OneCore.Tools.Definitions do
     %{
       name: "add_server",
       description: """
-      Lets a server act for you: asked for a group or for the network, for them.
-      It then reads and writes what's yours, runs the apps installed for you, and takes over when another of your
-      servers stops. A new server is its owner's alone, who adds it first. Someone else's acts for you once its
-      owner chose you, with `add_member`, and you add it.
+      Puts a server back on the network's list, for an owner of the network. A server given the network's keys puts
+      itself there as it first starts; one taken off with `remove_server` stays off until this puts it back.
       """,
       inputs: %{
         type: "object",
@@ -509,8 +507,8 @@ defmodule OneCore.Tools.Definitions do
     %{
       name: "remove_server",
       description: """
-      Takes a server off your list: asked for a group or for the network, off theirs.
-      It no longer acts for you, and is handed nothing of yours.
+      Takes a server off the network's list, for an owner of the network.
+      It no longer acts for the network, and is handed nothing of its.
       """,
       inputs: %{
         type: "object",
@@ -518,29 +516,6 @@ defmodule OneCore.Tools.Definitions do
         required: ["key"]
       },
       outputs: @acts_for
-    },
-    %{
-      name: "add_member",
-      description: """
-      Chooses someone else a server of yours acts for too: a user, a group or the network.
-      It runs the apps they add on its machine, once they add it with `add_server`.
-      """,
-      inputs: %{
-        type: "object",
-        properties: %{
-          who: %{type: "string", description: "Who: users/<name>, groups/<name> or network"},
-          server: %{type: "string", description: "The server's key. The server that answers, if left out"}
-        },
-        required: ["who"]
-      },
-      outputs: %{
-        type: "object",
-        properties: %{
-          server: %{type: "string", description: "The server's key"},
-          member: %{type: "string", description: "Who it acts for too"}
-        },
-        required: ["server", "member"]
-      }
     },
     %{
       name: "services",

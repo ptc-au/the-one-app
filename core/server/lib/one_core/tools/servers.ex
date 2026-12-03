@@ -1,51 +1,32 @@
 defmodule OneCore.Tools.Servers do
   @moduledoc "One Core's own tools that say which servers act for whom, and which services each runs, as `OneCore.Tools` calls them, with their definitions in `OneCore.Tools.Definitions`."
   import OneCore.Tools.Helpers
-  alias OneCore.{Hooks, Apps, Server, Servers, Services, User}
+  alias OneCore.{Hooks, Apps, Server, Servers, Services}
 
-  # Whoever a server acts for put it on their list, and its owner chose them. A server with no members yet is a
-  # new one, which whoever adds it first is bringing.
+  # A server given the network's keys puts itself on the network's list (`OneCore.Servers.joined?/2`), and an owner of
+  # the network takes one off, or puts one that left back.
   @doc "Runs its tool `name` with `inputs`, as `OneCore.Tools.call/5` hands it on."
-  def run("add_server", %{"key" => key}, {_actor, subject} = principal, forward, _request) do
-    at(subject, forward)
-    reaches!(principal, subject, "owner")
-
-    Servers.invalidate()
-    members = Servers.members(key)
-
-    if members != [] and subject not in members,
-      do: raise("That server is #{hd(members)}'s, who hasn't chosen #{subject}. Its owner does, with add_member.")
-
-    with {:error, why} <- Servers.add(key, subject), do: raise(why)
-    Hooks.observe("joined", %{"server" => key, "for" => subject, "by" => Server.key()}, principal)
-    Server.notify_servers([subject])
-    %{server: key, for: subject}
+  def run("add_server", %{"key" => key}, principal, forward, _request) do
+    at("network", forward)
+    reaches!(principal, "network", "owner")
+    with {:error, why} <- Servers.add(key), do: raise(why)
+    Hooks.observe("joined", %{"server" => key, "for" => "network", "by" => Server.key()}, principal)
+    Server.notify_servers(["network"])
+    %{server: key, for: "network"}
   end
 
-  # The server taken off is told too, so that it stops acting for them at once.
-  def run("remove_server", %{"key" => key}, {_actor, subject} = principal, forward, _request) do
-    at(subject, forward)
-    reaches!(principal, subject, "owner")
-    acting = OneCore.Apps.covering(subject)
-    with {:error, why} <- Servers.remove(key, subject), do: raise(why)
-    Server.notify(acting, [subject])
-    %{server: key, for: subject}
-  end
-
-  def run("add_member", %{"who" => member} = inputs, principal, _pass, _request) do
-    on(inputs["server"], "add_member", inputs, principal, fn ->
-      if not User.owner?(member),
-        do: raise("A server acts for a user, a group or the network: users/<name>, groups/<name> or network")
-
-      reaches!(principal, owner(), "owner")
-      Servers.choose(member)
-      Server.notify_servers([member, owner()])
-      %{server: Server.key(), member: member}
-    end)
+  # The server taken off is told too, so that it stops acting for the network at once.
+  def run("remove_server", %{"key" => key}, principal, forward, _request) do
+    at("network", forward)
+    reaches!(principal, "network", "owner")
+    acting = OneCore.Apps.servers()
+    with {:error, why} <- Servers.remove(key), do: raise(why)
+    Server.notify(acting, ["network"])
+    %{server: key, for: "network"}
   end
 
   def run("services", _inputs, {_actor, subject}, _pass, _request) do
-    servers = OneCore.Apps.covering(User.owner(subject) || "network")
+    servers = OneCore.Apps.servers()
     names = Map.new(servers, &{&1, Servers.name(&1)})
     %{server: Server.key(), servers: servers, names: names, services: Services.list(subject)}
   end

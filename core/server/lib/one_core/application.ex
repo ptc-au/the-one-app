@@ -46,7 +46,7 @@ defmodule OneCore.Application do
         # A message is answered once the server is up, its apps there and running, since they say whose a device is
         # and hold its leases: so whoever asks while it starts waits for it, and isn't told the server can't be
         # reached, that their device isn't signed in, or that it's starting.
-        {Server, handle: &answer/3, wake: &OneCore.Hooks.wake/1, covering: &Apps.covering/1, started: &Apps.built/0},
+        {Server, handle: &answer/3, wake: &OneCore.Hooks.wake/1, started: &Apps.built/0},
         # A network server's connector to the network's tunnel, which passes it what the edge sends servers.
         OneCore.Tunnel,
         # A server behind its network steps aside until it's updated, and the fallback while another is ready, and runs
@@ -144,9 +144,9 @@ defmodule OneCore.Application do
   @lookup_max 30_000
 
   defp joined?(key, owner, wait \\ @lookup) do
-    # Whether it's on their list already, as one that starts again is, is read beside who they are now: the two are a
+    # Whether it's on the network's list already, as one that starts again is, is read beside who they are now: the two are a
     # round trip to the bucket each.
-    listed = Task.async(fn -> Servers.chose_and_listed?(key, owner) end)
+    listed = Task.async(fn -> Servers.chose_and_listed?(key) end)
 
     # One started for someone renamed since is theirs by their new name (`OneCore.Renames`), read as it starts, before
     # what caches it runs.
