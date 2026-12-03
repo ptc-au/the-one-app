@@ -1,10 +1,14 @@
 //! What encryption is made of, for a client and for a server's NIF (`apps/encryption/server/nif/encryption`), so
 //! both do the same thing with the same code. Nothing here is a construction of our own:
 //!
-//! - **To a machine's key** (`seal`, `open`): HPKE (RFC 9180) in its base mode, with X25519, HKDF-SHA256 and
-//!   ChaCha20-Poly1305. Every server and client has an Ed25519 key, the one it's reached by, and what's encrypted to
-//!   it is encrypted to that key's X25519 form, as libsodium and age do. So naming a machine is enough to encrypt
-//!   to it, and no second key has to be published and believed.
+//! - **To a machine's key** (`seal`, `open`): HPKE (RFC 9180) in its base mode, with X-Wing (ML-KEM-768 and X25519,
+//!   draft-connolly-cfrg-xwing-kem), HKDF-SHA256 and AES-256-GCM, so what's kept encrypted can't be opened by a
+//!   quantum computer later. Every server and client has an Ed25519 key, the one it's reached by, which can't be an
+//!   X-Wing key, so its X-Wing key is derived from it, and published with its Ed25519 signature (`x_wing`): what's
+//!   encrypted to it is encrypted to that, checked by the key it's named by. What a machine has published it can open.
+//! - **Before X-Wing**, what was encrypted to a machine was encrypted to its Ed25519 key's X25519 form, as libsodium
+//!   and age do, with HPKE's X25519, HKDF-SHA256 and ChaCha20-Poly1305: `open` still opens that. What's encrypted
+//!   with X-Wing starts with its HPKE suite's IDs (`X_WING`), and that from before with none.
 //! - **An owner's key** is 32 random bytes, made on a device of theirs. It's shown to them once more as its
 //!   recovery key, which is the key itself in base32 (RFC 4648).
 //! - **An artifact's key** is derived from its owner's with HKDF-SHA256 (RFC 5869), from the artifact's name and
@@ -13,8 +17,8 @@
 //!   random nonce, and says which epoch's. Its name in the bucket is authenticated with it, so a blob put in
 //!   another's place doesn't open.
 //! - **A notification** is encrypted to a key of its device's, derived from the device's own (`notifications`), with
-//!   HPKE as above, so the push service that carries it reads nothing, and what shows it on a phone (its notification
-//!   extension) holds only that key.
+//!   HPKE's X25519 (`seal_x25519`), so the push service that carries it reads nothing, and what shows it on a phone
+//!   (its notification extension) holds only that key. An iPhone's CryptoKit has X-Wing only from iOS 26.
 //!
 //! What each is encrypted for (the `for_` functions) a server's app says too, in its Elixir, as what it hands the
 //! NIF (`about`): the same text in both.
@@ -22,13 +26,13 @@
 use anyhow::{Context, Result, anyhow, bail};
 use chacha20poly1305::aead::{Aead, Generate, Payload};
 use chacha20poly1305::{Key as BlobKey, KeyInit, XChaCha20Poly1305, XNonce};
-use data_encoding::{BASE32_NOPAD, HEXLOWER};
+use data_encoding::{BASE32_NOPAD, BASE64, HEXLOWER};
 use hkdf::Hkdf;
-use hpke::aead::ChaCha20Poly1305;
+use hpke::aead::{AesGcm256, ChaCha20Poly1305};
 use hpke::kdf::HkdfSha256;
-use hpke::kem::X25519HkdfSha256;
+use hpke::kem::{X25519HkdfSha256, XWing};
 use hpke::{Deserializable, Kem, OpModeR, OpModeS, Serializable};
-use iroh_base::{PublicKey, SecretKey};
+use iroh_base::{PublicKey, SecretKey, Signature};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
@@ -109,10 +113,74 @@ pub fn recovered(text: &str) -> Result<Key> {
     key(&bytes).map_err(|_| anyhow!("That isn't a recovery key."))
 }
 
-type Sealed = <X25519HkdfSha256 as Kem>::EncappedKey;
+/// What encrypted with X-Wing starts with: its HPKE suite's IDs (RFC 9180 section 5.1), X-Wing's KEM (0x647a),
+/// HKDF-SHA256 (0x0001) and AES-256-GCM (0x0002). What was encrypted before it starts with none.
+pub const X_WING: [u8; 6] = [0x64, 0x7a, 0x00, 0x01, 0x00, 0x02];
 
-/// Encrypts `data` to the machine whose key is `to`, for what `about` says.
-pub fn seal(to: &PublicKey, about: &str, data: &[u8]) -> Result<Vec<u8>> {
+type XWingKey = <XWing as Kem>::PublicKey;
+type XWingEncapped = <XWing as Kem>::EncappedKey;
+type X25519Encapped = <X25519HkdfSha256 as Kem>::EncappedKey;
+
+/// Whether `sealed` was encrypted with X-Wing, by what it starts with.
+pub fn is_x_wing(sealed: &[u8]) -> bool {
+    sealed.starts_with(&X_WING) && sealed.len() > X_WING.len() + XWingEncapped::size()
+}
+
+/// The X-Wing key whose private key is `seed`, as X-Wing's own key generation has it: its 32 bytes are the key.
+pub fn x_wing_public(seed: &Key) -> Vec<u8> {
+    let private = <XWing as Kem>::PrivateKey::from_bytes(seed.as_slice()).expect("32 bytes");
+    XWing::sk_to_pk(&private).to_bytes().to_vec()
+}
+
+/// A machine's X-Wing private key, derived from the Ed25519 one it's reached by.
+fn machine_x_wing(key: &SecretKey) -> Key {
+    derived(&Zeroizing::new(key.to_bytes()), "one/encryption/2/x-wing")
+}
+
+/// What a machine signs to say an X-Wing key is its own.
+fn x_wing_signed(x_wing: &[u8]) -> Vec<u8> {
+    [b"one/encryption/2/x-wing\n".as_slice(), x_wing].concat()
+}
+
+/// A machine's X-Wing key as it publishes it, for what's encrypted to it: the key with its Ed25519 signature of it,
+/// in base64.
+pub fn x_wing(key: &SecretKey) -> String {
+    let public = x_wing_public(&machine_x_wing(key));
+    let signature = key.sign(&x_wing_signed(&public));
+    BASE64.encode(&[public.as_slice(), &signature.to_bytes()].concat())
+}
+
+/// The X-Wing key that `published` (`x_wing`) says is the machine `machine`'s, which it signed.
+fn x_wing_of(machine: &PublicKey, published: &str) -> Result<XWingKey> {
+    let not = || anyhow!("that isn't an X-Wing key {machine} published");
+    let bytes = BASE64.decode(published.as_bytes()).map_err(|_| not())?;
+    let (public, signature) = bytes.split_at_checked(XWingKey::size()).ok_or_else(not)?;
+    let signature = Signature::from_bytes(signature.try_into().map_err(|_| not())?);
+    machine.verify(&x_wing_signed(public), &signature).map_err(|_| not())?;
+    XWingKey::from_bytes(public).map_err(|_| not())
+}
+
+/// Encrypts `data` to the machine whose key is `to`, for what `about` says, with the X-Wing key it published
+/// (`x_wing`), which it's checked to have signed.
+pub fn seal(to: &PublicKey, x_wing: &str, about: &str, data: &[u8]) -> Result<Vec<u8>> {
+    sealed(&x_wing_of(to, x_wing)?, about, data)
+}
+
+/// Encrypts `data` to the X-Wing key `to`, a passkey's, for what `about` says.
+pub fn seal_to(to: &[u8], about: &str, data: &[u8]) -> Result<Vec<u8>> {
+    sealed(&XWingKey::from_bytes(to).map_err(|_| anyhow!("that isn't an X-Wing key"))?, about, data)
+}
+
+fn sealed(to: &XWingKey, about: &str, data: &[u8]) -> Result<Vec<u8>> {
+    let (key, sealed) =
+        hpke::single_shot_seal::<AesGcm256, HkdfSha256, XWing>(&OpModeS::Base, to, about.as_bytes(), data, b"")
+            .map_err(|_| anyhow!("couldn't encrypt to that key"))?;
+    Ok([X_WING.as_slice(), &key.to_bytes(), &sealed].concat())
+}
+
+/// Encrypts `data` to the X25519 form of the machine key `to`, for what `about` says: only a notification, which a
+/// phone's notification extension opens with CryptoKit, whose X-Wing needs iOS 26.
+pub fn seal_x25519(to: &PublicKey, about: &str, data: &[u8]) -> Result<Vec<u8>> {
     let to = <X25519HkdfSha256 as Kem>::PublicKey::from_bytes(to.as_verifying_key().to_montgomery().as_bytes())
         .map_err(|_| anyhow!("that isn't a key to encrypt to"))?;
     let (key, sealed) = hpke::single_shot_seal::<ChaCha20Poly1305, HkdfSha256, X25519HkdfSha256>(
@@ -126,13 +194,22 @@ pub fn seal(to: &PublicKey, about: &str, data: &[u8]) -> Result<Vec<u8>> {
     Ok([key.to_bytes().as_slice(), &sealed].concat())
 }
 
-/// What was encrypted to this machine's `key`, for what `about` says. It doesn't open with another key, or for
-/// anything else.
+/// What was encrypted to this machine's `key`, for what `about` says, with X-Wing or as it was before. It doesn't open
+/// with another key, or for anything else.
 pub fn open(key: &SecretKey, about: &str, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
-    let (encapped, sealed) = sealed.split_at_checked(Sealed::size()).context("that isn't encrypted to a key")?;
+    let not = || anyhow!("This key doesn't open that");
+    if is_x_wing(sealed) {
+        let (encapped, sealed) = sealed[X_WING.len()..].split_at(XWingEncapped::size());
+        let own = <XWing as Kem>::PrivateKey::from_bytes(machine_x_wing(key).as_slice()).map_err(|_| not())?;
+        let encapped = XWingEncapped::from_bytes(encapped).map_err(|_| not())?;
+        return hpke::single_shot_open::<AesGcm256, HkdfSha256, XWing>(&OpModeR::Base, &own, &encapped, about.as_bytes(), sealed, b"")
+            .map(Zeroizing::new)
+            .map_err(|_| not());
+    }
+    let (encapped, sealed) = sealed.split_at_checked(X25519Encapped::size()).context("that isn't encrypted to a key")?;
     let own = Zeroizing::new(key.as_signing_key().to_scalar_bytes());
     let own = <X25519HkdfSha256 as Kem>::PrivateKey::from_bytes(own.as_slice()).map_err(|_| anyhow!("no key"))?;
-    let encapped = Sealed::from_bytes(encapped).map_err(|_| anyhow!("that isn't encrypted to a key"))?;
+    let encapped = X25519Encapped::from_bytes(encapped).map_err(|_| anyhow!("that isn't encrypted to a key"))?;
     hpke::single_shot_open::<ChaCha20Poly1305, HkdfSha256, X25519HkdfSha256>(
         &OpModeR::Base,
         &own,
@@ -142,7 +219,7 @@ pub fn open(key: &SecretKey, about: &str, sealed: &[u8]) -> Result<Zeroizing<Vec
         b"",
     )
     .map(Zeroizing::new)
-    .map_err(|_| anyhow!("This key doesn't open that"))
+    .map_err(|_| not())
 }
 
 /// A key from its 32 bytes.

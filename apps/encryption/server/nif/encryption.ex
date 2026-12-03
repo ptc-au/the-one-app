@@ -5,7 +5,7 @@ defmodule Cipher do
   opens it. Which artifacts are encrypted, and who holds their keys, is the app `encryption`'s, whose skill says
   how an app keeps something encrypted.
 
-  A machine is encrypted to by its key, the one it's reached by. Keys stay in the NIF: `key/1` and `open_keys/3`
+  A machine is encrypted to by its key, the one it's reached by, with the X-Wing key it published, signed by it (`x_wing/1`). Keys stay in the NIF: `key/1` and `open_keys/3`
   give a reference to them, so nothing here can log or answer a key. A blob is encrypted with an artifact's keys
   under its whole name in the bucket, and opens under no other.
 
@@ -19,11 +19,21 @@ defmodule Cipher do
   @doc "The newest of `keys` as a machine's key is named, which is what's encrypted to them: `{:ok, key}`."
   def public(_keys), do: :erlang.nif_error(:nif_not_loaded)
 
+  @doc "The X-Wing key of the newest of `keys` as a machine publishes it, signed by it: `{:ok, published}`."
+  def x_wing(_keys), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Whether `sealed` was encrypted with X-Wing: it starts with its HPKE suite's IDs (`cipher::X_WING`). What was encrypted before it is X25519."
+  def x_wing?(<<0x64, 0x7A, 0, 1, 0, 2, _::binary>>), do: true
+  def x_wing?(_sealed), do: false
+
   @doc "Lets go of keys: whatever holds them opens nothing with them from now on."
   def forget(_keys), do: :erlang.nif_error(:nif_not_loaded)
 
-  @doc "Encrypts `data` to the machine whose key is `to`, for what `about` says: `{:ok, sealed}`."
-  def seal(_to, _about, _data), do: :erlang.nif_error(:nif_not_loaded)
+  @doc "Encrypts `data` to the machine whose key is `to`, with the X-Wing key it published, for what `about` says: `{:ok, sealed}`."
+  def seal(_to, _x_wing, _about, _data), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Encrypts `data` to the X25519 form of the machine key `to`, for what `about` says: only a notification, which an iPhone before iOS 26 opens: `{:ok, sealed}`."
+  def seal_x25519(_to, _about, _data), do: :erlang.nif_error(:nif_not_loaded)
 
   @doc "What was encrypted to the newest of `keys` for what `about` says: `{:ok, data}`, or `{:error, why}`."
   def open(_keys, _about, _sealed), do: :erlang.nif_error(:nif_not_loaded)
@@ -36,9 +46,10 @@ defmodule Cipher do
 
   @doc """
   What was encrypted to the newest of `keys` for what `about` says, encrypted again to the machine whose key is `to`,
-  for what `about_to` says, without it ever being given here: `{:ok, sealed}`, or `{:error, why}`.
+  with the X-Wing key it published, for what `about_to` says, without it ever being given here: `{:ok, sealed}`, or
+  `{:error, why}`.
   """
-  def reseal(_keys, _about, _sealed, _to, _about_to), do: :erlang.nif_error(:nif_not_loaded)
+  def reseal(_keys, _about, _sealed, _to, _x_wing, _about_to), do: :erlang.nif_error(:nif_not_loaded)
 
   @doc "Encrypts a blob under the newest of an artifact's `keys`: `{:ok, blob}`. `name` is its whole name in the bucket."
   def encode(_keys, _name, _data), do: :erlang.nif_error(:nif_not_loaded)

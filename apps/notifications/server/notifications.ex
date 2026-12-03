@@ -7,7 +7,7 @@ defmodule Notifications do
   system's own notification: one that isn't running shows nothing, and its person sees the inbox when they open
   it. A phone or a browser registers where its push service reaches it (`register`), with its notification key,
   and this app's edge function (`edge/`) sends there, since only it holds the push services'
-  keys. What it's handed for each device is the notification encrypted to that key (`Cipher.seal/3`), so
+  keys. What it's handed for each device is the notification encrypted to that key (`Cipher.seal_x25519/3`), so
   neither it nor the push service reads it: the device opens it before it shows.
 
   A phone is woken the same way with nothing to show when a server asks its app something while it isn't running
@@ -655,7 +655,7 @@ defmodule Notifications do
   end
 
   defp sealed(key, json) do
-    {:ok, sealed} = Cipher.seal(key, "one/notifications/1/notification\n" <> key, json)
+    {:ok, sealed} = Cipher.seal_x25519(key, "one/notifications/1/notification\n" <> key, json)
     Base.encode64(sealed)
   end
 

@@ -83,13 +83,39 @@ same_epoch = %{laptop: choice.("laptop", 1, [x]), phone: choice.("phone", 1, [x]
 kept_again = %{laptop: choice.("laptop", 1, [x]), phone: choice.("phone", 2, [x, y])}
 
 # A server that holds the notes' keys hands them over (`Encryption.handed/4`), encrypting what its slot holds to
-# another, which here says whose slot it came from and to whom.
-hand = fn server, should -> fn _world -> Encryption.handed(notes, server, should, fn mine, to -> "#{mine}>#{named[to]}" end) end end
+# another that holds none, which here says whose slot it came from and to whom.
+hand = fn server, should -> fn _world -> Encryption.handed(notes, server, should, fn mine, to, had -> if(had == nil, do: "#{mine}>#{named[to]}") end) end end
+
+# The same, also encrypting it again to each that holds a slot from before X-Wing, here "1", in its place.
+upgrade = fn server, should -> fn _world -> Encryption.handed(notes, server, should, fn mine, to, had -> if(had in [nil, "1"], do: "#{mine}>#{named[to]}") end) end end
 
 # A request that raised, but for the bucket not saying what it did, which is the network's to do.
 raised = fn run -> Enum.find_value(run.results, fn {who, {:raised, why}} -> if(not (why =~ ~r/[Tt]he bucket/), do: "#{who} raised: #{why}"); _ -> nil end) end
 
 Explore.main([
+  %{
+    # Server z joined, and x and y, whose slots are from before X-Wing, each encrypt the keys again with X-Wing to
+    # every server, z too, at once.
+    name: "two servers encrypt the keys again with X-Wing at once",
+    world: notes_world,
+    requests: %{x: upgrade.(x, [x, y, z]), y: upgrade.(y, [x, y, z])},
+    crashes: 1,
+    loses: 1,
+    always: fn run ->
+      now = kept.()
+      # Each slot is the first one or a copy of a slot a server held, made for that server.
+      made_for? = fn {name, slot} -> slot == "1" or (slot =~ ~r/^1(>[xyz])+$/ and String.ends_with?(slot, ">" <> name)) end
+
+      cond do
+        raised.(run) -> raised.(run)
+        not (Map.has_key?(now.slots, "x") and Map.has_key?(now.slots, "y")) -> "a server lost its slot: #{inspect(now)}"
+        now.epoch != 1 -> "encrypting again changed the epoch: #{inspect(now)}"
+        not Enum.all?(now.slots, made_for?) -> "a slot isn't one a holder made for it: #{inspect(now)}"
+        Enum.any?(run.results, &match?({_, {:ok, :handed}}, &1)) and now.slots["z"] == nil -> "a server said it handed z the keys, and z holds none"
+        true -> nil
+      end
+    end
+  },
   %{
     # Alice chooses which servers open her notes on her laptop and on her phone at once, both from epoch 1.
     name: "two devices choose the servers from one epoch at once",

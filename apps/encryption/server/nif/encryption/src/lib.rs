@@ -53,6 +53,13 @@ fn public(keys: ResourceArc<Keys>) -> Result<String, String> {
     Ok(machine(&keys)?.public().to_string())
 }
 
+/// The X-Wing key of the newest of `keys` as a machine publishes it, signed by it (`cipher::x_wing`), which what's
+/// encrypted to the machine is encrypted to.
+#[rustler::nif]
+fn x_wing(keys: ResourceArc<Keys>) -> Result<String, String> {
+    Ok(cipher::x_wing(&machine(&keys)?))
+}
+
 /// Lets go of keys: whatever holds them opens nothing with them from now on.
 #[rustler::nif]
 fn forget(keys: ResourceArc<Keys>) -> Atom {
@@ -61,11 +68,19 @@ fn forget(keys: ResourceArc<Keys>) -> Atom {
     atoms::ok()
 }
 
-/// Encrypts `data` to the machine whose key is `to`, for what `about` says, which is all it then opens for.
+/// Encrypts `data` to the machine whose key is `to`, with the X-Wing key it published (`x_wing`), for what `about`
+/// says, which is all it then opens for.
 #[rustler::nif(schedule = "DirtyCpu")]
-fn seal<'a>(env: Env<'a>, to: &str, about: &str, data: Binary) -> Result<Binary<'a>, String> {
+fn seal<'a>(env: Env<'a>, to: &str, x_wing: &str, about: &str, data: Binary) -> Result<Binary<'a>, String> {
     let to: PublicKey = to.parse().map_err(|_| "that isn't a machine's key")?;
-    Ok(binary(env, &cipher::seal(&to, about, data.as_slice()).map_err(error_string)?))
+    Ok(binary(env, &cipher::seal(&to, x_wing, about, data.as_slice()).map_err(error_string)?))
+}
+
+/// Encrypts `data` to the X25519 form of the machine key `to`: only a notification (`cipher::seal_x25519`).
+#[rustler::nif(schedule = "DirtyCpu")]
+fn seal_x25519<'a>(env: Env<'a>, to: &str, about: &str, data: Binary) -> Result<Binary<'a>, String> {
+    let to: PublicKey = to.parse().map_err(|_| "that isn't a machine's key")?;
+    Ok(binary(env, &cipher::seal_x25519(&to, about, data.as_slice()).map_err(error_string)?))
 }
 
 /// What was encrypted to the newest of `keys` for what `about` says.
@@ -82,13 +97,21 @@ fn open_keys(keys: ResourceArc<Keys>, about: &str, sealed: Binary) -> Result<Res
 }
 
 /// What was encrypted to the newest of `keys` for what `about` says, encrypted again to the machine whose key is `to`,
-/// for what `about_to` says: an artifact's keys handed from one server that holds them to another, without them ever
-/// leaving here.
+/// with the X-Wing key it published, for what `about_to` says: an artifact's keys handed from one server that holds
+/// them to another, or to itself with X-Wing, without them ever leaving here.
 #[rustler::nif(schedule = "DirtyCpu")]
-fn reseal<'a>(env: Env<'a>, keys: ResourceArc<Keys>, about: &str, sealed: Binary, to: &str, about_to: &str) -> Result<Binary<'a>, String> {
+fn reseal<'a>(
+    env: Env<'a>,
+    keys: ResourceArc<Keys>,
+    about: &str,
+    sealed: Binary,
+    to: &str,
+    x_wing: &str,
+    about_to: &str,
+) -> Result<Binary<'a>, String> {
     let to: PublicKey = to.parse().map_err(|_| "that isn't a machine's key")?;
     let opened = cipher::open(&machine(&keys)?, about, sealed.as_slice()).map_err(error_string)?;
-    Ok(binary(env, &cipher::seal(&to, about_to, &opened).map_err(error_string)?))
+    Ok(binary(env, &cipher::seal(&to, x_wing, about_to, &opened).map_err(error_string)?))
 }
 
 /// Encrypts a blob under the newest of an artifact's `keys`. `name` is its whole name in the bucket.

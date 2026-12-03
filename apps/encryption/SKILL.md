@@ -46,6 +46,14 @@ Its words:
   one that should hold someone's keys is handed them by another that holds them. Taking it off takes its slot out of
   the artifact at the next `check`, at the same epoch, so what's written after is under a key it held until its
   owner's passkey hands the keys over again, which starts a new one. What it read before, it read.
+- Every key is handed over with HPKE's X-Wing (ML-KEM-768 with X25519), so a copy taken now can't be opened by a
+  quantum computer later. A machine publishes an X-Wing key signed by its own (a server in `x_wings`, a device as it
+  asks for a key or shows its code), and what's encrypted to it is encrypted to that, checked by its key; one whose
+  build hasn't published one is handed nothing until it updates. A passkey's PRF output derives its X-Wing key. What
+  was handed over before X-Wing, with X25519, still opens, and is encrypted again with X-Wing in its place as it's
+  next used: a passkey's as it's next used on the sign-in page, a device's own as it next opens it, a group's or the
+  network's as a passkey next opens it, and the servers' at the next `check`. A notification is still encrypted with
+  X25519, which an iPhone's notification extension opens with CryptoKit, whose X-Wing needs iOS 26.
 - What that trusts: whoever can use your passkey can open your key, the same as whoever can sign in as you. The PRF
   output and the key it opens stay on the device, in the sign-in page; what's kept, with the passkey, is the key it
   derives and your key encrypted to it, which no server opens. The PRF is asked with a salt of the network's own,

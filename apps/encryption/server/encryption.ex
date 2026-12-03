@@ -44,7 +44,14 @@ defmodule Encryption do
   def settings, do: [%{in: "device", component: "device", kinds: ["app"]}]
 
   @impl true
-  def hooks, do: ["renamed"]
+  def hooks, do: ["renamed", "started"]
+
+  # A server publishes its X-Wing key as it starts, so what's encrypted to it is encrypted with X-Wing (`x_wings/1`).
+  @impl true
+  def hook("started", _about, %Call{server: server}) do
+    publish(server)
+    nil
+  end
 
   @impl true
   # Someone renamed keeps the key they had, sealed by the name it was made under (`keyed/1`), and what's encrypted for
@@ -200,7 +207,32 @@ defmodule Encryption do
     }
   end
 
-  defp names(servers), do: for(server <- servers, do: %{key: server, name: Servers.name(server)})
+  # Each server with what its machine is called and the X-Wing key it published (`x_wings/1`), `nil` before it has.
+  defp names(servers) do
+    x_wings = x_wings(servers)
+    for server <- servers, do: %{key: server, name: Servers.name(server), x_wing: x_wings[server]}
+  end
+
+  # Where each of the network's servers publishes its X-Wing key, signed by its own, by its key: what's encrypted to a
+  # server is encrypted to that (`Cipher.seal/4`), which it derives from its own key, and one that hasn't published one
+  # yet is encrypted to by nothing new.
+  defp published, do: %Artifact{prefix: "network/made/encryption/x-wing/"}
+
+  @doc "The X-Wing key each of `servers` published, by its key: one that hasn't isn't there."
+  def x_wings(servers) do
+    for {server, {:ok, x_wing, _tag}} <- Enum.zip(servers, Artifact.read_all(published(), servers)), into: %{}, do: {server, x_wing}
+  end
+
+  @doc false
+  # Publishes this server's X-Wing key, where it isn't yet: as it starts, and when a server that hands keys over finds
+  # it hasn't (`check`).
+  def publish(%Call{server: server}), do: publish(server)
+
+  def publish(server) when is_binary(server) do
+    {:ok, own} = Cipher.key(Server.key_file())
+    {:ok, x_wing} = Cipher.x_wing(own)
+    with {:ok, ^x_wing, _tag} <- Artifact.read(published(), server), do: :ok, else: (_ -> Artifact.write(published(), server, x_wing))
+  end
 
   @doc "Where the artifacts encrypted for `owner` are listed: an empty blob each, named by the artifact."
   def index(owner), do: %Artifact{prefix: "#{owner}/made/encryption/encrypted/"}
@@ -228,10 +260,15 @@ defmodule Encryption do
   end
 
   # What's chosen of an artifact, as a device and `access/1` read it.
+  # `x25519` are the servers whose slot is encrypted with X25519, as before X-Wing, which `hand_over/2` replaces.
   defp held(artifact) do
     case chosen(artifact) do
-      {chosen, _tag} -> %{epoch: chosen["epoch"], servers: Enum.sort(Map.keys(chosen["slots"])), signed: Map.take(chosen, ["signature", "signer"])}
-      :absent -> %{epoch: 0, servers: [], signed: %{}}
+      {chosen, _tag} ->
+        x25519 = for {server, slot} <- chosen["slots"], not Cipher.x_wing?(Base.decode64!(slot)), do: server
+        %{epoch: chosen["epoch"], servers: Enum.sort(Map.keys(chosen["slots"])), signed: Map.take(chosen, ["signature", "signer"]), x25519: Enum.sort(x25519)}
+
+      :absent ->
+        %{epoch: 0, servers: [], signed: %{}, x25519: []}
     end
   end
 
@@ -324,14 +361,15 @@ defmodule Encryption do
   def hand_over(%Call{} = call, name) do
     artifact = %Artifact{prefix: name <> "/"}
     should = should(name)
-    held = servers(artifact)
+    %{servers: held, x25519: x25519} = held(artifact)
 
     cond do
-      Enum.sort(should) == held ->
+      Enum.sort(should) == held and x25519 == [] ->
         :ok
 
       call.server in held ->
-        handed = handed(artifact, call.server, should, &resealed(keyed_name(name), call.server, &1, &2))
+        x_wings = x_wings(should)
+        handed = handed(artifact, call.server, should, &resealed(keyed_name(name), call.server, x_wings, &1, &2, &3))
         if handed == :handed, do: look(call, name, Enum.uniq(held ++ should))
         handed
 
@@ -347,16 +385,17 @@ defmodule Encryption do
   def handing(%Call{} = call, name), do: hand_over(call, name)
 
   @doc false
-  # Hands the keys `server` holds of `artifact` to each of `should` that holds none, and takes them from each that holds
-  # them and isn't one of `should`, at the same epoch, in one change of `keys/chosen`: `:handed`, `:ok` where there was
-  # nothing to change or `server` holds none, or `:changed` where another changed it first, which the next look does
-  # again from. `reseal` encrypts what `server`'s slot holds to another server (`Cipher.reseal/5`). Checked in every
+  # Hands the keys `server` holds of `artifact` to each of `should` that `reseal` gives them to, and takes them from
+  # each that holds them and isn't one of `should`, at the same epoch, in one change of `keys/chosen`: `:handed`, `:ok`
+  # where there was nothing to change or `server` holds none, or `:changed` where another changed it first, which the
+  # next look does again from. `reseal` gets what `server`'s slot holds, a server of `should` and the slot it has, if
+  # it has one, and gives that server's new slot, or `nil` to leave it as it is (`resealed/6`). Checked in every
   # interleaving the bucket could take its calls in, `checks/keys.exs`.
   def handed(artifact, server, should, reseal) do
     with {%{"epoch" => epoch, "slots" => %{^server => mine} = slots}, tag} <- chosen(artifact),
          true <- server in should,
          kept = Map.take(slots, should),
-         given = Map.new(should -- Map.keys(slots), &{&1, Base.encode64(reseal.(Base.decode64!(mine), &1))}),
+         given = for(to <- should, sealed = reseal.(Base.decode64!(mine), to, slots[to] && Base.decode64!(slots[to])), sealed != nil, into: %{}, do: {to, Base.encode64(sealed)}),
          true <- given != %{} or map_size(kept) < map_size(slots) do
       case Artifact.replace(%{artifact | codec: nil}, "keys/chosen", JSON.encode!(%{epoch: epoch, slots: Map.merge(kept, given)}), tag) do
         :ok -> :handed
@@ -367,11 +406,35 @@ defmodule Encryption do
     end
   end
 
-  # What this server's slot of an artifact's keys holds, encrypted to `to` as the server's own slot is to it.
-  defp resealed(keyed, server, mine, to) do
-    {:ok, own} = Cipher.key(Server.key_file())
-    {:ok, sealed} = Cipher.reseal(own, "one/encryption/1/keys\n#{keyed}\n#{server}", mine, to, "one/encryption/1/keys\n#{keyed}\n#{to}")
-    sealed
+  # What this server's slot of an artifact's keys holds, encrypted to `to` with the X-Wing key it published, where it
+  # holds none or holds them encrypted with X25519, as before X-Wing, which this replaces. Nothing new is encrypted to
+  # one that hasn't published an X-Wing key: it's on an older build, and is handed the keys once it publishes one.
+  defp resealed(keyed, server, x_wings, mine, to, had) do
+    x_wing = x_wings[to]
+
+    if x_wing && (had == nil or not Cipher.x_wing?(had)) do
+      {:ok, own} = Cipher.key(Server.key_file())
+      {:ok, sealed} = Cipher.reseal(own, "one/encryption/1/keys\n#{keyed}\n#{server}", mine, to, x_wing, "one/encryption/1/keys\n#{keyed}\n#{to}")
+      sealed
+    end
+  end
+
+  # Has each of the network's servers that hasn't published its X-Wing key publish it, all asked at once and waited
+  # for, so the keys handed over next are encrypted to it with X-Wing: one that was up as this build came starts no more.
+  defp unpublished(%Call{} = call) do
+    should = should(nil)
+    x_wings = x_wings(should)
+
+    case for(server <- should, not Map.has_key?(x_wings, server), do: server) do
+      [] ->
+        :ok
+
+      missing ->
+        if call.server in missing, do: publish(call.server)
+        {at, app} = OneCore.Apps.installed(call.subject, call.app_artifact)
+        ask = %{installed: at, app: app, function: "publish", arguments: [], _meta: %{actor: nil, subject: call.subject, forwarded: true}}
+        OneCore.Asks.each(missing -- [call.server], &Server.request(&1, "apps/call", ask))
+    end
   end
 
   @doc false
@@ -432,11 +495,15 @@ defmodule Encryption do
       required: ["device", "name"]
     }
 
+    x_wing = %{type: ["string", "null"], description: "The X-Wing key it published, signed by its own, which what's encrypted to it is encrypted to"}
+
     server = %{
       type: "object",
-      properties: %{key: %{type: "string"}, name: %{type: ["string", "null"], description: "What its machine is called"}},
-      required: ["key", "name"]
+      properties: %{key: %{type: "string"}, name: %{type: ["string", "null"], description: "What its machine is called"}, x_wing: x_wing},
+      required: ["key", "name", "x_wing"]
     }
+
+    asker = put_in(named, [:properties, :x_wing], x_wing)
 
     access = %{
       type: "array",
@@ -476,7 +543,7 @@ defmodule Encryption do
               description: "The key, encrypted to the device asked about, if it holds it"
             },
             devices: %{type: "array", items: named, description: "The devices that hold it"},
-            asking: %{type: "array", items: named, description: "The devices asking to"},
+            asking: %{type: "array", items: asker, description: "The devices asking to"},
             wrapped: %{
               type: ["string", "null"],
               description: "A group's or the network's key, encrypted to your own, which your passkey opens on the sign-in page"
@@ -491,11 +558,25 @@ defmodule Encryption do
         description: """
         Says in the network's telemetry how what's encrypted for you stands, as the clock does every 10 minutes: a
         record `one.encryption.access` for each artifact, `incomplete` while a server that acts for you is waiting for
-        your key, or one that doesn't holds it. For the network, its
+        your key, or one that doesn't holds it, and `one.encryption.wraps`, how many of what's handed over is encrypted
+        with X-Wing and how many with X25519, as before it. Servers holding keys encrypted with X25519 are handed them
+        again with X-Wing. For the network, its
         owners are notified once when a server starts waiting (`sign-in`'s `check`). Answers as `key`'s `access`.
         """,
         inputs: %{type: "object", properties: %{}},
-        outputs: %{type: "object", properties: %{access: access}, required: ["access"]}
+        outputs: %{
+          type: "object",
+          properties: %{
+            access: access,
+            wraps: %{
+              type: "object",
+              description: "How many of your key's copies and the keys handed to servers are encrypted with X-Wing, and how many with X25519, as before it",
+              properties: %{x_wing: %{type: "integer"}, x25519: %{type: "integer"}},
+              required: ["x_wing", "x25519"]
+            }
+          },
+          required: ["access", "wraps"]
+        }
       },
       %{
         name: "store",
@@ -551,6 +632,7 @@ defmodule Encryption do
           properties: %{
             device: %{type: "string", description: "The device's key, as its QR code says it"},
             name: %{type: "string", description: "What it's called"},
+            x_wing: %{type: "string", description: "The X-Wing key it published, signed by its own, as `sign-in_scanned` says it"},
             keys: %{type: "string", format: "device-key", description: "Your key, encrypted to that device, which this device fills in"}
           },
           required: ["device", "name"]
@@ -562,7 +644,11 @@ defmodule Encryption do
         description: "Asks for your key: Unlock with Passkey, on the sign-in page, then lets this device hold it",
         inputs: %{
           type: "object",
-          properties: %{device: device, name: %{type: "string", format: "device-name", description: "What to call it"}}
+          properties: %{
+            device: device,
+            name: %{type: "string", format: "device-name", description: "What to call it"},
+            x_wing: %{type: "string", format: "x-wing", description: "Its X-Wing key, signed by its own, which it fills in"}
+          }
         },
         outputs: %{type: "object", properties: %{device: %{type: "string"}}, required: ["device"]}
       },
@@ -590,7 +676,7 @@ defmodule Encryption do
 
     read = for {name, {:ok, data, _tag}} <- Enum.zip(names, Artifact.read_all(key, names)), into: %{}, do: {name, data}
     held = for {"devices/" <> device, data} <- read, do: %{device: device, name: JSON.decode!(data)["name"]}
-    asking = for {"asking/" <> device, data} <- read, do: %{device: device, name: JSON.decode!(data)["name"]}
+    asking = for {"asking/" <> device, data} <- read, do: Map.merge(%{device: device}, Map.take(JSON.decode!(data), ["name", "x_wing"]))
 
     slot =
       with device when is_binary(device) <- inputs["device"],
@@ -612,6 +698,7 @@ defmodule Encryption do
 
   # Each artifact as a record of the network's telemetry (`OneCore.Otlp`), saying what's missing.
   def call("check", _inputs, call) do
+    unpublished(call)
     for name <- Artifact.list(index(call.subject)), do: hand_over(call, name)
     access = access(call.subject)
 
@@ -624,10 +711,15 @@ defmodule Encryption do
 
     for %{"name" => name, "attributes" => attributes} <- records,
         do: Logger.info(name, record?: true, attributes: Map.put(attributes, "event.name", name))
+
+    # How many of what's handed over for them is encrypted with X-Wing and how many with X25519, as before it: once
+    # no network has any X25519 left, the code that opens it goes.
+    wraps = wraps(call.subject)
+    Logger.info("one.encryption.wraps", record?: true, attributes: %{"event.name" => "one.encryption.wraps", "one.encryption.x_wing" => wraps.x_wing, "one.encryption.x25519" => wraps.x25519})
     # The network's owners are told once when a server starts waiting for its key, by Sign-In, whose Sign In & Security
     # hands it over, so its notification opens there.
     if call.subject == "network", do: Call.tool(call, "sign-in", "check", %{})
-    %{access: access}
+    %{access: access, wraps: wraps}
   end
 
   # What the sign-in page encrypted with a passkey: each part is checked against the key it says it's of, by the key's
@@ -656,6 +748,26 @@ defmodule Encryption do
     # What they were told is waiting for their key is forgotten once it's handed over, so a server that waits again is told of.
     if String.starts_with?(call.subject, "users/"), do: Call.tool(call, "sign-in", "check", %{})
     %{device: device, wrapped: wrapped == true, artifacts: artifacts}
+  end
+
+  @doc """
+  How many of what's handed over for `owner` is encrypted with X-Wing (`x_wing`) and how many with X25519, as before
+  it (`x25519`): their key's copies for their devices, a group's or the network's for its owners, and the keys of what's
+  encrypted for them, for each server. A passkey's is the sign-in page's, in the edge.
+  """
+  def wraps(owner) do
+    key = key_of(owner)
+    names = for name <- Artifact.list(key), String.starts_with?(name, ["devices/", "owners/"]), do: name
+
+    held =
+      for {name, {:ok, data, _tag}} <- Enum.zip(names, Artifact.read_all(key, names)),
+          do: if(String.starts_with?(name, "devices/"), do: JSON.decode!(data)["slot"], else: data)
+
+    slots =
+      for name <- Artifact.list(index(owner)), {chosen, _tag} <- [chosen(%Artifact{prefix: name <> "/"})], {_server, slot} <- chosen["slots"], do: slot
+
+    {x_wing, x25519} = Enum.split_with(held ++ slots, &Cipher.x_wing?(Base.decode64!(&1)))
+    %{x_wing: length(x_wing), x25519: length(x25519)}
   end
 
   @doc false
@@ -689,7 +801,7 @@ defmodule Encryption do
     key = key(call)
     if holder(call, device) == nil, do: raise("A browser can't hold your key. Use the app on your phone or computer for that.")
     if not (device =~ ~r/^[0-9a-f]{64}$/), do: raise("A device is named by its key.")
-    Artifact.write(key, "asking/" <> device, JSON.encode!(%{name: inputs["name"] || "A device"}))
+    Artifact.write(key, "asking/" <> device, JSON.encode!(%{name: inputs["name"] || "A device", x_wing: inputs["x_wing"]}))
     %{device: device}
   end
 

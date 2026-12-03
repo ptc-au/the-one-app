@@ -21,7 +21,7 @@ import { homedir } from "node:os"
 
 // passkey.ts asks a passkey's PRF for its network's host as it loads, which nothing here uses.
 Object.assign(globalThis, { location: { host: "" } })
-const { check, forDevice, forServers, fromDevice, wrap } = await import("../apps/sign-in/edge/page/passkey.ts")
+const { check, forDevice, forServers, fromDevice, wrap, xWingOf } = await import("../apps/sign-in/edge/page/passkey.ts")
 
 const [command, scope] = process.argv.slice(2)
 const one = process.env.ONE_PROGRAM ?? "one"
@@ -87,7 +87,8 @@ async function make(subject?: string) {
   const holds = await tool("encryption key", subject)
   if (holds.check) throw new Error(`${holds.owner} has a key already.`)
   const key = crypto.getRandomValues(new Uint8Array(32))
-  await tool("encryption store", subject, { check: await check(key), device: { key: holds.device, name: "This client", ...(await forDevice(key, holds.owner, holds.device)) } })
+  const xWing = await xWingOf(new Uint8Array(readFileSync(join(home, "key"))))
+  await tool("encryption store", subject, { check: await check(key), device: { key: holds.device, name: "This client", ...(await forDevice(key, holds.owner, holds.device, xWing)) } })
   console.log(`${holds.owner}'s key is made, held by this device.`)
 }
 
@@ -95,12 +96,13 @@ async function make(subject?: string) {
 async function servers(subject?: string) {
   if (!process.env.ONE_AS) throw new Error("Only on a network being built, with ONE_AS: on any other, a passkey hands keys over.")
   const { key, holds } = await held(subject)
-  type Server = { key: string }
-  const waiting = holds.access.filter((artifact: { missing: Server[]; extra: Server[] }) => artifact.missing.length || artifact.extra.length)
+  // Only servers that published an X-Wing key are handed keys, as on the sign-in page.
+  type Server = { key: string; x_wing: string | null }
+  const waiting = holds.access.filter((artifact: { missing: Server[]; extra: Server[] }) => artifact.missing.some((server) => server.x_wing) || artifact.extra.length)
   const artifacts = []
   for (const { artifact, epoch, servers, missing, extra } of waiting) {
-    const should = [...servers, ...missing].map((server: Server) => server.key).filter((server: string) => !extra.some((other: Server) => other.key === server))
-    artifacts.push(await forServers(key, artifact, epoch, should))
+    const should = [...servers, ...missing].filter((server: Server) => server.x_wing && !extra.some((other: Server) => other.key === server.key))
+    if (should.length) artifacts.push(await forServers(key, artifact, epoch, should))
   }
   if (artifacts.length) await tool("encryption store", subject, { artifacts })
   console.log(`${artifacts.length} artifact${artifacts.length === 1 ? "" : "s"} of ${holds.owner}'s handed to the servers waiting.`)

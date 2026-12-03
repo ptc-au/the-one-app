@@ -100,6 +100,8 @@ interface DeviceCode {
   name: string;
   /** What `Device` says of the command. */
   command?: string | null;
+  /** The X-Wing key an app published with its code, signed by its key, which its person's key is encrypted to. */
+  xWing?: string | null;
   /**
    * `server` for a server's key, which its approval puts on the network's list, rather than making it a device;
    * `browser` for a browser's sign-in page, which is signed in as whoever lets it in (`/browser/token`).
@@ -502,10 +504,12 @@ const devices = () => ({
     },
     invite: { fields: { userId: { type: "string", required: false, references: { model: "user", field: "id" } }, email: { type: "string", required: false }, expiresAt: { type: "date" }, device: { type: "string", required: false }, credential: { type: "string", required: false } } },
     // What a device that asked to be let in calls itself, which its person is shown with its code, the command that
-    // ran it if a terminal did, roughly where it asked from, and the device of theirs that scanned its code.
+    // ran it if a terminal did, roughly where it asked from, the device of theirs that scanned its code, and the X-Wing
+    // key an app published with it (`apps/encryption/client/native/src/cipher.rs`).
     deviceCode: {
       fields: {
         name: { type: "string", required: false },
+        xWing: { type: "string", required: false },
         command: { type: "string", required: false },
         where: { type: "string", required: false },
         scannedBy: { type: "string", required: false },
@@ -617,7 +621,8 @@ const devices = () => ({
     passkeyPrfKey: createAuthEndpoint("/passkey/prf-key", { method: "POST" }, async (ctx) => {
       const { passkey } = await usedJustNow(ctx);
       const key = ctx.body?.key === null ? "" : String(ctx.body?.key ?? "");
-      if (key && !/^[0-9a-f]{64}$/.test(key)) throw new APIError("BAD_REQUEST", { message: "That isn't a passkey's key." });
+      // An X-Wing key (`page/passkey.ts`): 1216 bytes, in hex.
+      if (key && !/^[0-9a-f]{2432}$/.test(key)) throw new APIError("BAD_REQUEST", { message: "That isn't a passkey's key." });
       // One made to replace another of theirs that can't unlock says so, and takes its place once it unlocks the key
       // (`encrypt_for_passkeys`): the other stays until then, so they're never left with no way in.
       const [replaced] = key && ctx.body?.replaces ? await ctx.context.adapter.findMany<Passkey>({ model: "passkey", where: [{ field: "userId", value: passkey.userId }, { field: "id", value: String(ctx.body.replaces) }] }) : [];
@@ -628,7 +633,10 @@ const devices = () => ({
       // A passkey that gave no PRF output this time, where a web view or provider didn't pass it on, keeps the key it
       // gave before, and what's encrypted to it.
       if (!key && passkey.prfKey) return ctx.json({});
-      if (passkey.prfKey !== key) await ctx.context.adapter.update({ model: "passkey", where: [{ field: "id", value: passkey.id }], update: { prfKey: key, encryptedKey: null } });
+      // One whose PRF output derived an X25519 key, as before X-Wing, has its person's key encrypted to its X-Wing key
+      // instead, by the page that just opened it with that output, in place of the one from before.
+      const rewrapped = typeof ctx.body?.encrypted === "string" && passkey.prfKey?.length === 64 && passkey.encryptedKey ? ctx.body.encrypted : null;
+      if (passkey.prfKey !== key) await ctx.context.adapter.update({ model: "passkey", where: [{ field: "id", value: passkey.id }], update: { prfKey: key, encryptedKey: rewrapped } });
       return ctx.json({});
     }),
     // Where a passkey just used has no PRF, the sign-in page makes one that has and replaces it, as Sign In & Security's
@@ -642,7 +650,7 @@ const devices = () => ({
     passkeyEncryptedKey: createAuthEndpoint("/passkey/encrypted-key", { method: "POST" }, async (ctx) => {
       const { passkey, user } = await usedJustNow(ctx);
       // Their key is sealed to their passkeys by the username it was made under, which a rename doesn't change.
-      return ctx.json({ owner: `users/${(user as User).keyed ?? user.name}`, who: who(user), key: passkey.encryptedKey || null });
+      return ctx.json({ owner: `users/${(user as User).keyed ?? user.name}`, who: who(user), key: passkey.encryptedKey || null, prf_key: passkey.prfKey || null });
     }),
   },
   async onRequest(request: Request) {
@@ -734,12 +742,14 @@ const devices = () => ({
       },
       {
         // A device's code keeps what the device calls itself, or for a browser what it says it is, the command that ran
-        // it, if a terminal did, and roughly where it asked from, which whoever scans its code is shown.
+        // it, if a terminal did, and roughly where it asked from, which whoever scans its code is shown, and an app's
+        // X-Wing key, which whoever lets it in checks it signed before they encrypt its person's key to it.
         matcher: (ctx) => ctx.path === "/device/code" && !(ctx.context.returned instanceof Error),
         handler: createAuthMiddleware(async (ctx) => {
           const said = ctx.body.scope === "browser" ? browser(ctx.request?.headers.get("user-agent")) : String(ctx.body.name ?? "").trim().slice(0, 100);
           const command = String(ctx.body.command ?? "").trim().slice(0, 100) || null;
-          const update = { name: said || "A device", command, where: whereFrom(ctx.request) };
+          const xWing = /^[A-Za-z0-9+/=]{1,2000}$/.test(String(ctx.body.x_wing ?? "")) ? String(ctx.body.x_wing) : null;
+          const update = { name: said || "A device", command, where: whereFrom(ctx.request), xWing };
           await ctx.context.adapter.update({ model: "deviceCode", where: [{ field: "deviceCode", value: (ctx.context.returned as { device_code: string }).device_code }], update });
         }),
       },
@@ -756,7 +766,7 @@ const devices = () => ({
         matcher: (ctx) => ctx.path === "/device" && !!(ctx.context.returned as { client_id?: string } | undefined)?.client_id,
         handler: createAuthMiddleware(async (ctx) => {
           const code = await ctx.context.adapter.findOne<DeviceCode>({ model: "deviceCode", where: [{ field: "userCode", value: plain(ctx.query?.user_code) }] });
-          return ctx.json({ ...(ctx.context.returned as object), name: code!.name });
+          return ctx.json({ ...(ctx.context.returned as object), name: code!.name, x_wing: code!.xWing ?? null });
         }),
       },
       {
@@ -1450,7 +1460,7 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
     const where = [{ field: "id", value: code.id }, { field: "status", value: "pending" }, { field: "userId", operator: "eq" as const, value: code.userId ?? null }];
     const claimed = await adapter.incrementOne({ model: "deviceCode", where, increment: {}, set: { userId: user.id, scannedBy: scanner, letInBy: from.device?.id ?? from.session!.id } });
     if (!claimed) return { error: "Someone else scanned this code first, and only they can let it in." };
-    return { code: code.userCode, name: code.name, kind: code.scope === "browser" ? "browser" : "app", key: code.scope === "browser" ? null : code.clientId, where: code.where ?? null, asked: new Date(new Date(code.expiresAt).getTime() - DEVICE_CODE_LASTS).toISOString() };
+    return { code: code.userCode, name: code.name, kind: code.scope === "browser" ? "browser" : "app", key: code.scope === "browser" ? null : code.clientId, x_wing: code.scope === "browser" ? null : (code.xWing ?? null), where: code.where ?? null, asked: new Date(new Date(code.expiresAt).getTime() - DEVICE_CODE_LASTS).toISOString() };
   }
   // Not Me: a code someone scanned and didn't ask for, which its device is told.
   if (ask === "deny") {

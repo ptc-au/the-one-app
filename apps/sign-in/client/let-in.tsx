@@ -25,6 +25,7 @@ interface Scanned {
   name: string
   kind: "browser" | "app"
   key: string | null
+  x_wing: string | null
   where: string | null
   asked: string
 }
@@ -34,14 +35,14 @@ const json = <T,>(tool: string, inputs?: object): Promise<T> => call(tool, input
 /** What `encryption_key` says of this device and the devices asking for the key. */
 interface Held {
   slot: string | null
-  asking: { device: string; name: string }[]
+  asking: { device: string; name: string; x_wing: string | null }[]
 }
 
 /** Whether this device holds its person's key, so it can hand it over: a browser never does. */
 const holdsKey = () => json<Held>("encryption_key").then((held) => !!held.slot)
 
-/** Hands this device's person's key to the device `key`, encrypted to it here (`device-key`). */
-const handOver = (key: string, name: string) => call("encryption_hand_over", { device: key, name })
+/** Hands this device's person's key to the device `key`, encrypted to the X-Wing key it published, `x_wing`, here (`device-key`). */
+const handOver = (key: string, name: string, x_wing: string | null) => call("encryption_hand_over", { device: key, name, ...(x_wing && { x_wing }) })
 
 /// `<LetIn code="WDJBMJHT" onDone={close} />`: the device showing `code`, which `onDone` is told was let in (its
 /// name), or not (nothing), once it's answered.
@@ -59,7 +60,7 @@ export function LetIn(props: { code: string; key?: string; onDone: (name?: strin
     try {
       await call(yes ? "sign-in_approve" : "sign-in_deny", { code: props.code })
       if (yes && unlocks()) {
-        await handOver(props.key!, scanned.name).then(
+        await handOver(props.key!, scanned.name, scanned.x_wing).then(
           () => toast(`${scanned.name} is signed in, with your Vault unlocked`),
           (error: Error) => toast(new Error(`${scanned.name} is signed in, but your Vault stays locked there: ${error.message}`)),
         )
@@ -127,7 +128,7 @@ export function Unlock(props: { device: string; onDone: () => void }) {
   const answer = (yes: boolean) => async () => {
     setWorking(yes ? "unlock" : "not")
     try {
-      if (yes) await handOver(props.device, asking.name)
+      if (yes) await handOver(props.device, asking.name, asking.x_wing)
       else await call("encryption_revoke", { device: props.device })
       if (yes) toast(`Your Vault is unlocked on ${asking.name}`)
       props.onDone()

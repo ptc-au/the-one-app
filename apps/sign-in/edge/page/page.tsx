@@ -20,7 +20,7 @@ import { Button, CodeTabs, Field, Icon, Image, Input, QrCode, render, Sheet, Sig
 import { createAuthClient } from "better-auth/client"
 import { deviceAuthorizationClient } from "better-auth/client/plugins"
 import { passkeyClient } from "@better-auth/passkey/client"
-import { check, code, forDevice, forPasskey, forServers, NO_PRF, opened as openedKey, output, PRF, prfKey, unwrap, wrap } from "./passkey.ts"
+import { check, code, forDevice, forPasskey, forServers, isXWing, NO_PRF, opened as openedKey, output, PRF, prfKey, unwrap, wrap } from "./passkey.ts"
 
 /// The network's mark: its own logo, for a light page and a dark one, or the One App's (`icon` in `../worker.ts`).
 const mark = "/Logo.png"
@@ -140,7 +140,7 @@ type Stage =
   | { stage: "checking" }
   | { stage: "needsSignIn" }
   | { stage: "claiming" }
-  | { stage: "comparing"; name: string; device: string }
+  | { stage: "comparing"; name: string; device: string; xWing: string | null }
   | { stage: "approved"; name: string; unlocked: boolean }
   | { stage: "denied"; name: string }
   | { stage: "ready"; app: App }
@@ -271,7 +271,8 @@ async function claim() {
   if (!data.client_id) return setStage({ stage: "failed", why: "Someone else is approving this device.", ended: true })
   if (data.status !== "pending") return setStage({ stage: "failed", why: ended.approved, ended: true })
   // What the device calls itself, which this network's hook adds (`edge/auth.ts`).
-  setStage({ stage: "comparing", name: (data as { name?: string }).name ?? "A device", device: data.client_id })
+  const { name, x_wing } = data as { name?: string; x_wing?: string | null }
+  setStage({ stage: "comparing", name: name ?? "A device", device: data.client_id, xWing: x_wing ?? null })
 }
 
 /// The code of the key the passkey answered on this page derives, which a device that allows it shows too.
@@ -289,8 +290,22 @@ type Answered = { webauthn?: { response: { id: string }; clientExtensionResults?
 async function answered(result: Answered, prf: Uint8Array | undefined | null) {
   used = { credential: result.webauthn!.response.id, prf: prf ?? undefined, at: Date.now() }
   const key = prf && (await prfKey(prf))
-  if (prf !== undefined) await ask("/passkey/prf-key", { credential: used.credential, key, replaces: flow.flow === "addPasskey" ? flow.replaces : undefined })
+  const encrypted = key ? await rewrapped(prf!, key) : undefined
+  if (prf !== undefined) await ask("/passkey/prf-key", { credential: used.credential, key, encrypted, replaces: flow.flow === "addPasskey" ? flow.replaces : undefined })
   shownCode = key ? await code(key) : undefined
+}
+
+/// The person's key encrypted to the X-Wing key `key` the passkey just used derives, where what's kept with it was
+/// encrypted to the X25519 key its PRF output derived before X-Wing, which the edge keeps in its place.
+async function rewrapped(prf: Uint8Array, key: string) {
+  const { owner, key: encrypted, prf_key } = await ask<{ owner: string; key: string | null; prf_key: string | null }>("/passkey/encrypted-key", { credential: used!.credential })
+  if (!encrypted || prf_key === key || prf_key?.length !== 64) return undefined
+  const opened = await openedKey(prf, owner, used!.credential, encrypted)
+  try {
+    return await forPasskey(opened, owner, used!.credential, key)
+  } finally {
+    opened.fill(0)
+  }
 }
 
 /// Has Google say who they are, which brings them back here to make their passkey (`setup`), with their invitation and the
@@ -397,11 +412,13 @@ async function tool<T>(name: string, inputs: object, subject?: string): Promise<
 /// keys of what's encrypted for them and don't.
 interface Held {
   check: string | null
-  asking: { device: string; name: string }[]
+  asking: { device: string; name: string; x_wing: string | null }[]
   wrapped: string | null
   access: { artifact: string; epoch: number; servers: Server[]; missing: Server[]; extra: Server[] }[]
 }
-type Server = { key: string; name: string | null }
+/// A server, with the X-Wing key it published, which its keys are encrypted to: one that hasn't is handed them by
+/// another server once it has (`encryption_check`).
+type Server = { key: string; name: string | null; x_wing: string | null }
 
 /// Someone's whose a key is, as a person reads it.
 const whose = (scope: string) => (scope === "network" ? "the network's" : `${scope.split("/").pop()}'s`)
@@ -442,7 +459,7 @@ async function sealedTo(who: string): Promise<[string, Held][]> {
 /// servers that should hold the keys of what's encrypted for the scope and don't. By what each is called.
 const going = (held: Held, device?: string) => [
   ...(device ? held.asking.filter((asked) => asked.device === device).map((asked) => asked.name) : []),
-  ...held.access.flatMap((artifact) => artifact.missing.map((server) => server.name ?? server.key.slice(0, 8))),
+  ...held.access.flatMap((artifact) => artifact.missing.filter((server) => server.x_wing).map((server) => server.name ?? server.key.slice(0, 8))),
 ]
 
 /**
@@ -452,7 +469,7 @@ const going = (held: Held, device?: string) => [
  * is sealed to its owner's own, and made here the first time. The machines it went to.
  */
 async function handOver(key: Uint8Array<ArrayBuffer>, owner: string, scope: string, held: Held, device?: string) {
-  const store: { check?: string; wrapped?: string; device?: object; artifacts?: object[] } = {}
+  const store: { check?: string; wrapped?: object; device?: object; artifacts?: object[] } = {}
   let opened = key
   if (scope !== owner && !held.check) {
     // Nobody has made it yet: it's made here, sealed to its owner's own key, which opens it from then on, as theirs
@@ -463,21 +480,25 @@ async function handOver(key: Uint8Array<ArrayBuffer>, owner: string, scope: stri
     if (!held.wrapped) throw new Error(`Your key doesn't open ${whose(scope)} key yet.`)
     opened = await unwrap(key, owner, scope, held.wrapped)
     if ((await check(opened)) !== held.check) throw new Error(`What's kept as ${whose(scope)} key isn't it, so nothing was handed over.`)
+    // One sealed with X25519, as before X-Wing, is sealed again with X-Wing in its place.
+    if (!isXWing(Uint8Array.from(atob(held.wrapped), (char) => char.charCodeAt(0)))) store.wrapped = await wrap(opened, key, owner, scope)
   }
   try {
     if (device) {
-      const name = held.asking.find((asked) => asked.device === device)?.name
-      if (!name) throw new Error("That device isn't asking for your key. Choose Unlock with Passkey on it again.")
-      store.device = { key: device, name, ...(await forDevice(key, owner, device)) }
+      const asked = held.asking.find((asked) => asked.device === device)
+      if (!asked) throw new Error("That device isn't asking for your key. Choose Unlock with Passkey on it again.")
+      if (!asked.x_wing) throw new Error(`${asked.name}'s app is too old to hold your key. Update it, then choose Unlock with Passkey on it again.`)
+      store.device = { key: device, name: asked.name, ...(await forDevice(key, owner, device, asked.x_wing)) }
     }
-    const waiting = held.access.filter((artifact) => artifact.missing.length || artifact.extra.length)
+    // Only servers that published an X-Wing key are handed keys: what's encrypted is encrypted with X-Wing.
     store.artifacts = await Promise.all(
-      waiting.map(({ artifact, epoch, servers, missing, extra }) => {
-        const should = [...servers, ...missing].map((server) => server.key).filter((server) => !extra.some((other) => other.key === server))
-        return forServers(opened, artifact, epoch, should)
+      held.access.flatMap(({ artifact, epoch, servers, missing, extra }) => {
+        if (!missing.some((server) => server.x_wing) && !extra.length) return []
+        const should = [...servers, ...missing].filter((server) => server.x_wing && !extra.some((other) => other.key === server.key))
+        return should.length ? [forServers(opened, artifact, epoch, should as { key: string; x_wing: string }[])] : []
       }),
     )
-    if (store.check || store.device || store.artifacts.length) await tool("encryption_store", store, scope)
+    if (store.check || store.wrapped || store.device || store.artifacts.length) await tool("encryption_store", store, scope)
     return going(held, device)
   } finally {
     if (opened !== key) opened.fill(0)
@@ -576,7 +597,7 @@ async function cancel() {
 /// This person's answer to the device whose code they compared. Saying it matches asks for their passkey, if it
 /// wasn't just answered here, so the device holds their key as it comes in when the passkey unlocks it.
 async function respond(yes: boolean) {
-  const { name, device } = stage() as { name: string; device: string }
+  const { name, device, xWing } = stage() as { name: string; device: string; xWing: string | null }
   if (!yes) {
     await ask("/device/deny", { userCode: (flow as { code: string }).code })
     return setStage({ stage: "denied", name })
@@ -585,17 +606,18 @@ async function respond(yes: boolean) {
   const fresh = used && Date.now() - used.at < 4 * 60_000
   if (!fresh && !(await signedInJustNow())) await withPasskey()
   await ask("/device/approve", { userCode: (flow as { code: string }).code })
-  setStage({ stage: "approved", name, unlocked: await handedTo(device, name) })
+  setStage({ stage: "approved", name, unlocked: await handedTo(device, name, xWing) })
 }
 
-/// Lets a device just approved hold its person's key too, where the passkey just answered unlocks it. Whether it does.
-async function handedTo(device: string, name: string) {
-  if (!used?.prf) return false
+/// Lets a device just approved hold its person's key too, where the passkey just answered unlocks it and the device
+/// published an X-Wing key with its code, which an app too old to read X-Wing didn't. Whether it does.
+async function handedTo(device: string, name: string, xWing: string | null) {
+  if (!used?.prf || !xWing) return false
   const { owner, key } = await ask<{ owner: string; key: string | null }>("/passkey/encrypted-key", { credential: used.credential })
   if (!key) return false
   const opened = await openedKey(used.prf, owner, used.credential, key)
   try {
-    await tool("encryption_store", { device: { key: device, name, ...(await forDevice(opened, owner, device)) } }, owner)
+    await tool("encryption_store", { device: { key: device, name, ...(await forDevice(opened, owner, device, xWing)) } }, owner)
   } finally {
     opened.fill(0)
   }

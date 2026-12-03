@@ -584,10 +584,11 @@ defmodule SignIn do
             name: %{type: "string", description: "What it calls itself: Chrome on Windows, Andre's iPhone"},
             kind: %{type: "string", enum: ["browser", "app"], description: "A browser is signed in; an app is one of your devices, which can hold your key"},
             key: %{type: ["string", "null"], description: "An app's key, as its code was asked for with it"},
+            x_wing: %{type: ["string", "null"], description: "The X-Wing key an app published with its code, signed by its key, which your key is encrypted to"},
             where: %{type: ["string", "null"], description: "Roughly where it asked from: Brisbane, Queensland"},
             asked: %{type: "string", description: "When it asked, as an ISO 8601 time"}
           },
-          required: ["code", "name", "kind", "key", "where", "asked"]
+          required: ["code", "name", "kind", "key", "x_wing", "where", "asked"]
         }
       },
       %{
@@ -1053,7 +1054,7 @@ defmodule SignIn do
 
   def call("scanned", %{"code" => code}, call) do
     case device(call) do
-      %{"id" => device} -> Map.take(ask(%{ask: "scanned", who: person(call), code: code, device: device}), ~w(code name kind key where asked))
+      %{"id" => device} -> Map.take(ask(%{ask: "scanned", who: person(call), code: code, device: device}), ~w(code name kind key x_wing where asked))
       _ -> raise "A code is scanned by a device of yours: an app, or a browser you signed in with a passkey or Google."
     end
   end

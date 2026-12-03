@@ -1,6 +1,6 @@
 //! What only a device does, which the crate's doc says. A server's NIF is built without it.
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use client::{Client, Input, InputResolver};
 use data_encoding::BASE64;
 use futures_util::future::BoxFuture;
@@ -17,7 +17,7 @@ pub struct Encrypts;
 
 impl InputResolver for Encrypts {
     fn formats(&self) -> &'static [&'static str] {
-        &["secret", "passkey-keys", "device-key"]
+        &["secret", "passkey-keys", "device-key", "x-wing"]
     }
 
     fn resolve<'a>(&'a self, client: &'a Client, input: Input<'a>) -> BoxFuture<'a, Result<Option<String>>> {
@@ -27,6 +27,7 @@ impl InputResolver for Encrypts {
                 ("secret", Some(text)) => secret(client, app, says, text, subject).await?,
                 ("passkey-keys", None) => passkey_keys(client, app, says, inputs, subject).await?,
                 ("device-key", None) => device_key(client, inputs, subject).await?,
+                ("x-wing", None) => cipher::x_wing(client.device_key()),
                 _ => return Ok(None),
             };
             Ok(Some(filled))
@@ -83,13 +84,18 @@ async fn secret(client: &Client, app: &str, says: &Value, text: &str, subject: O
     let mut sealed = Map::new();
     for server in &servers {
         let to: PublicKey = server.parse().context("that isn't a server's key")?;
-        sealed.insert(server.clone(), BASE64.encode(&cipher::seal(&to, &cipher::for_secret(server), text.as_bytes())?).into());
+        let x_wing = unlocked_on["may"].as_array().into_iter().flatten().find(|may| may["key"] == server.as_str()).and_then(|may| may["x_wing"].as_str());
+        let Some(x_wing) = x_wing else {
+            bail!("{}… hasn't published its X-Wing key yet, so nothing was sent. It does within 10 minutes of taking the newest build.", &server[..8.min(server.len())])
+        };
+        sealed.insert(server.clone(), BASE64.encode(&cipher::seal(&to, x_wing, &cipher::for_secret(server), text.as_bytes())?).into());
     }
     Ok(Value::Object(sealed).to_string())
 }
 
 /// This device's copy of the key of `subject`, or of whoever it asks for, with who that is: a person, a group or the
-/// network. It's kept encrypted to this device, and opened here each time it's needed.
+/// network. It's kept encrypted to this device, and opened here each time it's needed. One kept encrypted with X25519,
+/// as before X-Wing, is encrypted to this device again with X-Wing, in its place.
 async fn owner_key_of(client: &Client, subject: Option<&str>) -> Result<(Key, String)> {
     let holds = tool_for(client, HOLDS, json!({}), subject).await?;
     let (owner, me) =
@@ -98,8 +104,22 @@ async fn owner_key_of(client: &Client, subject: Option<&str>) -> Result<(Key, St
         bail!("This device isn't trusted yet. Approve it from a trusted device, or with your recovery key.")
     };
     let slot = BASE64.decode(slot.as_bytes()).context("that isn't a key for this device")?;
-    let key = cipher::open(client.device_key(), &cipher::for_device(&owner, &me), &slot)?;
-    Ok((cipher::key(&key)?, owner))
+    let key = cipher::key(&cipher::open(client.device_key(), &cipher::for_device(&owner, &me), &slot)?)?;
+    if !cipher::is_x_wing(&slot) {
+        let name = holds["devices"].as_array().into_iter().flatten().find(|device| device["device"] == me.as_str());
+        let name = name.and_then(|device| device["name"].as_str()).map_or_else(client::name, str::to_owned);
+        held(client, &key, &owner, &name, holds["check"].as_str().unwrap_or_default(), subject).await?;
+    }
+    Ok((key, owner))
+}
+
+/// Keeps `key`, `owner`'s, encrypted to this device with its own X-Wing key, as `store` keeps what a passkey encrypted,
+/// over what it held: only if it's that person's key, by its `check`.
+async fn held(client: &Client, key: &Key, owner: &str, name: &str, check: &str, subject: Option<&str>) -> Result<()> {
+    let me = client.device_key();
+    let slot = cipher::seal(&me.public(), &cipher::x_wing(me), &cipher::for_device(owner, &me.public().to_string()), key.as_slice())?;
+    let device = json!({"key": me.public().to_string(), "name": name, "check": check, "slot": BASE64.encode(&slot)});
+    tool_for(client, "encryption_store", json!({"device": device}), subject).await.map(drop)
 }
 
 /// The owner's key, encrypted to the one passkey the input `passkey` names, which its person allowed, as the app's
@@ -128,13 +148,13 @@ async fn passkey_keys(
     if inputs.get("code").and_then(Value::as_str) != Some(code(prf_key).as_str()) {
         bail!("That isn't the code of the passkey your person checked, so your key wasn't encrypted to it. Set it up again, and check its code.")
     }
-    let to = data_encoding::HEXLOWER
-        .decode(prf_key.as_bytes())
-        .ok()
-        .filter(|to| to.len() == 32)
-        .context("That passkey can't unlock your key on a new device.")?;
+    let to = data_encoding::HEXLOWER.decode(prf_key.as_bytes()).context("That passkey can't unlock your key on a new device.")?;
+    // A passkey whose PRF output last derived an X25519 key, as before X-Wing, derives an X-Wing one the next time it's used.
+    if to.len() == 32 {
+        bail!("That passkey was last used before your key was kept with X-Wing. Use it once to sign in, then try again.")
+    }
     let (key, owner) = owner_key_of(client, subject).await?;
-    let sealed = to_passkey(&to, &format!("one/encryption/1/passkey\n{owner}\n{credential}"), key.as_slice())?;
+    let sealed = cipher::seal_to(&to, &format!("one/encryption/1/passkey\n{owner}\n{credential}"), key.as_slice())?;
     Ok(json!({credential: {"prf_key": prf_key, "key": BASE64.encode(&sealed)}}).to_string())
 }
 
@@ -145,6 +165,8 @@ async fn passkey_keys(
 async fn device_key(client: &Client, inputs: &Map<String, Value>, subject: Option<&str>) -> Result<String> {
     let device = inputs.get("device").and_then(Value::as_str).context("say which device your person let in")?;
     let to: PublicKey = device.parse().context("that isn't a device's key")?;
+    // It published it with its code, signed by the key its code carries, which is checked as it's encrypted to.
+    let x_wing = inputs.get("x_wing").and_then(Value::as_str).context("That device's app is too old to hold your key. Update it, then scan its code again.")?;
     // Where this device's camera read a code that carries a key, that's the key, whatever the page says: the page is the
     // network's, and a key it names that the camera never read is one it chose.
     if let Some(scanned) = client::scanned::key() {
@@ -153,7 +175,7 @@ async fn device_key(client: &Client, inputs: &Map<String, Value>, subject: Optio
         }
     }
     let (key, owner) = owner_key_of(client, subject).await?;
-    let sealed = cipher::seal(&to, &cipher::for_device(&owner, &to.to_string()), key.as_slice())?;
+    let sealed = cipher::seal(&to, x_wing, &cipher::for_device(&owner, &to.to_string()), key.as_slice())?;
     client::scanned::used();
     Ok(json!({"check": cipher::check(&key), "slot": BASE64.encode(&sealed)}).to_string())
 }
@@ -168,25 +190,6 @@ fn code(key: &str) -> String {
     digits.as_bytes().chunks(5).map(|chunk| std::str::from_utf8(chunk).expect("digits")).collect::<Vec<_>>().join(" ")
 }
 
-/// Encrypts `data` to a passkey's key, for what `about` says, as `cipher::seal` does to a machine's: HPKE (RFC 9180),
-/// to the X25519 key that the sign-in page derives from the passkey's WebAuthn PRF output with HPKE's `DeriveKeyPair`,
-/// and opens it with (`apps/sign-in/edge/page/passkey.ts`). A passkey is no machine, so it's here, not in `cipher`.
-fn to_passkey(to: &[u8], about: &str, data: &[u8]) -> Result<Vec<u8>> {
-    use hpke::{
-        Deserializable, Kem, OpModeS, Serializable, aead::ChaCha20Poly1305, kdf::HkdfSha256, kem::X25519HkdfSha256,
-    };
-    let to = <X25519HkdfSha256 as Kem>::PublicKey::from_bytes(to).map_err(|_| anyhow!("that isn't a passkey's key"))?;
-    let (key, sealed) = hpke::single_shot_seal::<ChaCha20Poly1305, HkdfSha256, X25519HkdfSha256>(
-        &OpModeS::Base,
-        &to,
-        about.as_bytes(),
-        data,
-        b"",
-    )
-    .map_err(|_| anyhow!("couldn't encrypt to that passkey's key"))?;
-    Ok([key.to_bytes().as_slice(), &sealed].concat())
-}
-
 /// The recovery key of `subject`, or of whoever this client asks for: a person, or a group or the network they own.
 /// It's their key as a person writes it down. Only a device that holds the key gives it, and only its window
 /// asks: no command or tool answers with one.
@@ -199,13 +202,11 @@ pub async fn recovery_key(client: &Client, subject: Option<&str>) -> Result<Stri
 /// `store`, which keeps it only if it's that person's key.
 pub async fn recover(client: &Client, recovery_key: &str, subject: Option<&str>) -> Result<()> {
     let holds = tool_for(client, HOLDS, json!({}), subject).await?;
-    let (owner, me) = (holds["owner"].as_str().unwrap_or_default(), client.device_key().public());
+    let owner = holds["owner"].as_str().unwrap_or_default();
     let Some(check) = holds["check"].as_str() else { bail!("There's no key to recover: nothing of yours is encrypted yet.") };
     let key = cipher::recovered(recovery_key)?;
     if cipher::check(&key) != check {
         bail!("That isn't your recovery key. Check it against what you wrote down.")
     }
-    let slot = cipher::seal(&me, &cipher::for_device(owner, &me.to_string()), key.as_slice())?;
-    let device = json!({"key": me.to_string(), "name": client::name(), "check": check, "slot": BASE64.encode(&slot)});
-    tool_for(client, "encryption_store", json!({"device": device}), subject).await.map(drop)
+    held(client, &key, owner, &client::name(), check, subject).await
 }

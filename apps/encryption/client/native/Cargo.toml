@@ -19,8 +19,8 @@ data-encoding = "2"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"], optional = true }
 # One key from another: an artifact's from its owner's (RFC 5869).
 hkdf = "0.13"
-# Encrypting to a machine's key (RFC 9180): X25519, HKDF-SHA256 and ChaCha20-Poly1305.
-hpke = { version = "0.15", default-features = false, features = ["alloc", "getrandom", "x25519", "chacha"] }
+# Encrypting to a key (RFC 9180): X-Wing, HKDF-SHA256 and AES-256-GCM, and X25519 and ChaCha20-Poly1305 before it.
+hpke = { version = "0.15", default-features = false, features = ["alloc", "getrandom", "x25519", "chacha", "mlkem", "aes"] }
 # A machine's key, as iroh has it, without the rest of iroh.
 iroh-base = { version = "1.4", default-features = false, features = ["key"] }
 serde_json = { workspace = true, optional = true }
