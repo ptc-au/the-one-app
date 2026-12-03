@@ -21,7 +21,7 @@ defmodule OneCore.Apps do
   use GenServer
   require Logger
   alias OneCore.{Call, Hooks, Iroh, Jobs, Server, Servers, Services, Skills, User}
-  alias OneCore.Apps.{Installed, Listings, LoadedVersion, Store, Version}
+  alias OneCore.Apps.{Installed, Listings, LoadedVersion, Store, Version, Visible}
 
   @network "network"
   # The app whose services say which servers can run untrusted apps (`walled?/1`): the network's, which One Core asks
@@ -132,7 +132,13 @@ defmodule OneCore.Apps do
   def hold(artifact), do: ask({:hold, artifact})
 
   @doc "The apps something that runs for `who` finds, by name: each one's `Version`, which holds its tools, its skill and its apps."
-  def running(who), do: versions(chain(who))
+  def running("users/" <> _ = who), do: versions(chain(who))
+
+  def running(who) do
+    running = versions(chain(who))
+    Visible.compare(who, for({_name, version} <- running, do: version.artifact))
+    running
+  end
 
   @doc """
   The copies of the apps `who` reaches, by each app's name, each `{whom it runs for, version}`, narrowest first. A
@@ -146,6 +152,7 @@ defmodule OneCore.Apps do
     else
       mine = for {name, version} <- running(who), do: {name, {who, version}}
       grouped = for group <- Hooks.groups(who), {name, version} <- versions([group]), do: {name, {group, version}}
+      Visible.compare(who, for({_name, {_whom, version}} <- mine ++ grouped, do: version.artifact))
       Enum.group_by(mine ++ grouped, &elem(&1, 0), &elem(&1, 1))
     end
   end

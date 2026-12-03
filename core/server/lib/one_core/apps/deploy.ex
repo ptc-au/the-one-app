@@ -91,20 +91,33 @@ defmodule OneCore.Apps.Deploy do
 
   @doc """
   Whose an app deployed from `from` is: its repo's owner, where the repo is one of this network's Git Repos
-  (`one::users/alice/made/git-repos/notes`, by whichever program's name), whoever deploys it; or `subject`, who it's
-  deployed for, where it's a repo elsewhere, as GitHub's, or another network's.
+  (`repo/1`), whoever deploys it; or `subject`, who it's deployed for, where it's a repo elsewhere, as GitHub's, or
+  another network's.
   """
-  def owner(subject, %{"source" => source}) when is_binary(source) do
-    with [_, repo] <- Regex.run(~r{^[a-z][a-z0-9+.-]*::((?:users/[^/]+|groups/[^/]+|network)/made/git-repos/[^/]+)$}, source),
-         repo = OneCore.User.renamed(repo),
-         {:ok, _size} <- Bucket.size(repo <> "/repo.json") do
-      OneCore.User.owner(repo)
-    else
-      _ -> subject
+  def owner(subject, from) do
+    case repo(from) do
+      nil -> subject
+      repo -> OneCore.User.owner(repo)
     end
   end
 
-  def owner(subject, _from), do: subject
+  @doc """
+  The artifact of the git repo `from` names, where it's one of this network's Git Repos
+  (`one::users/alice/made/git-repos/notes`, by whichever program's name), as `users/alice/made/git-repos/notes`;
+  `nil` for a repo elsewhere, as GitHub's, or another network's.
+  """
+  def repo(%{"source" => source}) when is_binary(source) do
+    with [_, repo] <- Regex.run(~r{^[a-z][a-z0-9+.-]*::((?:users/[^/]+|groups/[^/]+|network)/made/git-repos/[^/]+)$}, source),
+         repo = OneCore.User.renamed(repo),
+         {:ok, _size} <- Bucket.size(repo <> "/repo.json") do
+      repo
+    else
+      _ -> nil
+    end
+  end
+
+  def repo(_from), do: nil
+
 
   # The app a deploy for `owner` makes a version of: the one `name` is for them, or a new one of theirs. Where that's
   # a narrower owner's copy, a person's own installed for everyone, and what's deployed comes from the same git repo,
