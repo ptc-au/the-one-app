@@ -273,19 +273,10 @@ fn closing(then: impl Fn() + Send + Sync + 'static) {
     });
 }
 
-/// The runtime the app's client and its channel run on. On a Mac its threads are what its person waits on (an app's
-/// window opening, what it asks), so they run at the quality of service Apple gives work a person started and waits
-/// for (`QOS_CLASS_USER_INITIATED`): at the default, a window's opening lost 60 to 130 ms off the CPU (4 Dec).
+/// The runtime the app's client and its channel run on.
 pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
-    RUNTIME.get_or_init(|| {
-        let mut builder = tokio::runtime::Builder::new_multi_thread();
-        #[cfg(target_os = "macos")]
-        builder.on_thread_start(|| unsafe {
-            libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INITIATED, 0);
-        });
-        builder.enable_all().build().expect("a runtime starts")
-    })
+    RUNTIME.get_or_init(|| tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a runtime starts"))
 }
 
 /// A `one:` link for the Home Screen to open once it has: what the app was started with, or one that came before.
