@@ -1,14 +1,17 @@
 defmodule OneCore.Bucket.S3 do
   @moduledoc """
-  A bucket that speaks S3, such as Cloudflare R2, used with no credentials of its own. For each request the server
-  asks the presigner at the network's address, which signs that one request if this server is on the list of whoever
-  the blob belongs to, and the server sends what was signed. A read or a list the presigner sends itself, and answers
-  with what the bucket answered, so it's one trip across the internet rather than two. The address is `where`.
+  A bucket that speaks S3, such as Cloudflare R2. A server whose environment has the bucket's keys (`BUCKET`, its S3
+  address with the bucket's name as its path, `ACCESS_KEY_ID` and `SECRET_ACCESS_KEY`, as its machine's env file
+  holds them) sends each request to the bucket itself, signed with them (AWS Signature Version 4).
+
+  One with none asks the presigner at the network's address, `where`, which signs that one request if this server is
+  on the list of whoever the blob belongs to, and the server sends what was signed. A read or a list the presigner
+  sends itself, and answers with what the bucket answered, so it's one trip across the internet rather than two.
 
   A write or a replace the presigner sends itself too where the edge speaks protocol 7 (`OneCore.Protocol`), unless the
   blob is too large for a Worker's request, so it's one trip as well. Otherwise it signs one, and the server sends it.
 
-  The presigner writes only with its condition, so the bucket itself refuses one that would overwrite. A blob's
+  Either way a write goes only with its condition, so the bucket itself refuses one that would overwrite. A blob's
   tag is its ETag. What the presigner won't sign for this server raises `OneCore.Bucket.Refused`, and a presigner or
   bucket that can't be reached `OneCore.Edge.Unreachable`.
   """
@@ -154,7 +157,21 @@ defmodule OneCore.Bucket.S3 do
 
   # A link is one request to the bucket as the presigner signs it, which works for a minute.
   @impl true
-  def link(address, key, mode, filename) do
+  def link(address, key, mode, filename), do: link(keys(), address, key, mode, filename)
+
+  defp link(%{} = s3, _address, key, mode, filename) do
+    {method, url, headers} = s3_request(s3, %{mode => key, filename: filename})
+    query = URI.decode_query(url.query || "") |> Enum.to_list()
+
+    signed =
+      Req.Utils.aws_sigv4_url(
+        sigv4(s3) ++ [datetime: DateTime.utc_now(), method: method, url: %{url | query: nil}, headers: headers, query: query, expires: 60]
+      )
+
+    %{method: method |> to_string() |> String.upcase(), url: to_string(signed), headers: Map.new(headers)}
+  end
+
+  defp link(nil, address, key, mode, filename) do
     ask = if filename, do: %{mode => key, filename: filename}, else: %{mode => key}
     %{"method" => method, "url" => url, "headers" => headers} = signed(address, ask, :transient)
     %{method: method, url: url, headers: headers}
@@ -167,7 +184,17 @@ defmodule OneCore.Bucket.S3 do
   # Has the presigner send `ask`, a read or a list, and gives what the bucket answered. What the presigner says
   # itself, why it won't, is JSON, and is raised.
   # As the server starts, the program keeping it running may have asked it already (`OneCore.Bucket.Prefetch`).
-  defp send_request(address, ask) do
+  defp send_request(address, ask), do: send_request(keys(), address, ask)
+
+  defp send_request(%{} = s3, _address, ask) do
+    with :ask <- Prefetch.take(JSON.encode!(ask)) do
+      direct(s3, ask, nil, retry: :transient, receive_timeout: @reads_within)
+    else
+      {:ok, response} -> response
+    end
+  end
+
+  defp send_request(nil, address, ask) do
     ask = JSON.encode!(ask)
 
     response =
@@ -201,7 +228,11 @@ defmodule OneCore.Bucket.S3 do
 
   # Has the presigner sign `ask`, a write or a removal, and sends what it signed. `OneCore.Bucket` asks again for a
   # write or a removal that was lost, signing it anew, so a sign that was lost isn't asked for again here.
-  defp request(address, ask, data \\ nil) do
+  defp request(address, ask, data \\ nil), do: request(keys(), address, ask, data)
+
+  defp request(%{} = s3, _address, ask, data), do: direct(s3, ask, data, receive_timeout: @writes_within + div(byte_size(data || ""), 1000))
+
+  defp request(nil, address, ask, data) do
     %{"method" => method, "url" => url, "headers" => headers} = signed(address, ask, false)
 
     sent(
@@ -226,7 +257,7 @@ defmodule OneCore.Bucket.S3 do
   # `request/3` does. The ask is signed in a header (`one-ask`), as the body isn't text. An edge from before protocol 7
   # answers a write as a 404, so it's asked only where it said it speaks 7.
   defp put(address, ask, data) do
-    if byte_size(data) <= @through_edge and edge_speaks?(7) do
+    if keys() == nil and byte_size(data) <= @through_edge and edge_speaks?(7) do
       ask = Base.url_encode64(JSON.encode!(ask), padding: false)
 
       response =
@@ -295,6 +326,62 @@ defmodule OneCore.Bucket.S3 do
   defp refused_by(address, _status, why), do: %RuntimeError{message: "The presigner at #{address} refused: #{why}"}
 
   @pool [finch: [size: @at_once, pool_timeout: :infinity]]
+
+  # Sends `ask` to the bucket itself, signed with its keys, as the presigner sends it (`request` in
+  # `core/edge/presigner/presigner.ts`), and gives what the bucket answered, a write's name as a read says it
+  # (`one-write`).
+  defp direct(s3, ask, data, options) do
+    {method, url, headers} = s3_request(s3, ask)
+
+    response =
+      sent(
+        [method: method, url: url, headers: headers, body: data, aws_sigv4: sigv4(s3), decode_body: false, compressed: false] ++
+          options
+      )
+
+    case Req.Response.get_header(response, "x-amz-meta-one-write") do
+      [id] -> Req.Response.put_header(response, "one-write", id)
+      [] -> response
+    end
+  end
+
+  # The request to the bucket that `ask` is: its method, URL and headers, its condition among them.
+  defp s3_request(%{bucket: bucket}, ask) do
+    {operation, key} = Enum.find_value([:read, :write, :replace, :list, :remove], &(Map.has_key?(ask, &1) && {&1, ask[&1]}))
+    blob = URI.parse(bucket <> "/" <> Enum.map_join(String.split(key, "/"), "/", &URI.encode(&1, fn char -> URI.char_unreserved?(char) end)))
+
+    url =
+      case {operation, ask} do
+        {:list, _} ->
+          listed = [{"list-type", "2"}, {"prefix", key}] ++ if(ask[:after], do: [{"continuation-token", ask[:after]}], else: []) ++ if(ask[:folders], do: [{"delimiter", "/"}], else: [])
+          %{URI.parse(bucket) | query: URI.encode_query(listed, :rfc3986)}
+
+        {:read, %{filename: filename}} when is_binary(filename) ->
+          %{blob | query: URI.encode_query([{"response-content-disposition", "attachment; filename*=UTF-8''#{URI.encode(filename, &URI.char_unreserved?/1)}"}], :rfc3986)}
+
+        _ ->
+          blob
+      end
+
+    headers =
+      case operation do
+        :write -> [{"if-none-match", "*"}]
+        :replace -> [{"if-match", ask.tag}]
+        _ -> []
+      end
+
+    headers = if ask[:id], do: headers ++ [{"x-amz-meta-one-write", ask.id}], else: headers
+    method = %{remove: :delete, write: :put, replace: :put}[operation] || :get
+    {method, url, headers}
+  end
+
+  # The bucket's keys, as this server's environment has them, or `nil` where it has none.
+  defp keys do
+    with bucket when is_binary(bucket) <- System.get_env("BUCKET"),
+         do: %{bucket: bucket, access_key_id: System.fetch_env!("ACCESS_KEY_ID"), secret_access_key: System.fetch_env!("SECRET_ACCESS_KEY")}
+  end
+
+  defp sigv4(s3), do: [access_key_id: s3.access_key_id, secret_access_key: s3.secret_access_key, service: :s3, region: "auto"]
 
   defp sent(request), do: Edge.send!(request ++ @pool)
 

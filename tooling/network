@@ -422,9 +422,11 @@ start() {
     echo
   } >"$device/server/builds/$build/bin/one_core"
   chmod +x "$device/server/builds/$build/bin/one_core"
-  # What a live server's env file holds (`EnvironmentFile` in `core/client/src/system.rs`): the tunnels' tokens.
+  # What a live server's env file holds (`EnvironmentFile` in `core/client/src/system.rs`): the tunnels' tokens and the
+  # bucket's keys.
   local env=(ONE_HOME="$device" ONE_SUBJECT=network ONE_PROGRAM="$program" ONE_ORIGIN_PORT=$origin ONE_RELAY_PORT=$relay
-    ONE_OUTSIDE="$folder/outside.json" ONE_NO_COMPILE=1 TUNNEL_TOKEN="$tunnel" RELAY_TOKEN="$relay_tunnel") ready
+    ONE_OUTSIDE="$folder/outside.json" ONE_NO_COMPILE=1 TUNNEL_TOKEN="$tunnel" RELAY_TOKEN="$relay_tunnel"
+    BUCKET="http://$bucket/$name" ACCESS_KEY_ID="$access" SECRET_ACCESS_KEY="$secret") ready
   if [[ $(uname) == Linux ]]; then
     # Where servers run, it's run by `one serve run`, as a machine's system runs an installed one
     # (`clients/cli/src/serving/daemon.rs`), so what the two say to each other on its input and output, and its start's
