@@ -10,23 +10,50 @@ interface Opened {
   missing: { name: string; title: string; by: string; why: string }[]
 }
 
-// `open("claims")`, as `bridge.ts`'s, first asks the server to open the app for whoever it's for, which makes their
-// data, and asks them for each permission it needs that they haven't allowed, as a phone does the first time an app
-// needs one: Don't Allow, which isn't asked again for this app, or Continue, which opens where they allow it, as
-// Google's sign-in. Only then is the app shown. Started `behind`, or a web address or a file, nothing is asked.
+// `open("claims")`, as `bridge.ts`'s, asks the server to open the app for whoever it's for, which makes their data, and
+// asks them for each permission it needs that they haven't allowed, as a phone does the first time an app needs one:
+// Don't Allow, which isn't asked again for this app, or Continue, which opens where they allow it, as Google's
+// sign-in. An app whose last open here had nothing to ask is shown at once, the server asked beside it, as a phone opens
+// an app whose permissions are settled without a word; one that had, or that this page hasn't opened yet, is shown once
+// it's asked, which a finger landing on its icon (`behind`) starts, so its tap waits for that rather than asking again.
+// A web address or a file asks nothing.
 export const open: typeof Page.open = async (app, options = {}) => {
-  if (!options.behind && !/^(https?:|data:|\/\.file\/)/.test(app)) await asked(app.split(/[#/]/, 1)[0], options.subject)
+  if (/^(https?:|data:|\/\.file\/)/.test(app)) return shown(app, options)
+  const name = app.split(/[#/]/, 1)[0]
+  const key = `${options.subject ?? ""}|${name}`
+  const early = landed.get(key)
+  landed.delete(key)
+  if (options.behind) {
+    if (!settled.has(key)) landed.set(key, { at: performance.now(), answer: early?.answer ?? opening(name, options.subject) })
+    return shown(app, options)
+  }
+  const answer = early && performance.now() - early.at < LANDED_FOR ? early.answer : opening(name, options.subject)
+  if (settled.has(key)) {
+    void answer.then((opened) => asked(key, name, options.subject, opened))
+    return shown(app, options)
+  }
+  await asked(key, name, options.subject, await answer)
   return shown(app, options)
 }
 
-async function asked(name: string, subject?: string) {
-  let opened: Opened
-  try {
-    opened = JSON.parse(await call("open", { name }, { subject }))
-  } catch {
-    // A device that can't reach its network opens its apps from what it keeps, as it always has: they're asked next time.
-    return
-  }
+/// The apps, by `<subject>|<name>`, whose last open here asked nothing, so they're shown at once.
+const settled = new Set<string>()
+
+/// The server's `open` of an app, asked as a finger landed on its icon, by `<subject>|<name>`, with when.
+const landed = new Map<string, { at: number; answer: Promise<Opened | undefined> }>()
+
+/// How long what a finger landing asked is the tap's: a tap lifts within it, and a finger held longer drags or holds.
+const LANDED_FOR = 2000
+
+/// The server's `open` of app `name` for `subject`; nothing where the device can't reach its network, which opens its
+/// apps from what it keeps, as it always has: they're asked next time.
+const opening = (name: string, subject?: string): Promise<Opened | undefined> =>
+  call("open", { name }, { subject }).then((answer) => JSON.parse(answer) as Opened, () => undefined)
+
+async function asked(key: string, name: string, subject: string | undefined, opened: Opened | undefined) {
+  if (!opened) return
+  if (opened.asks.length) settled.delete(key)
+  else settled.add(key)
   const app = opened.title ?? name
   const denied: string[] = []
   for (const ask of opened.asks) {
