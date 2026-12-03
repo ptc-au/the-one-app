@@ -22,6 +22,7 @@ const at = new URL(address ?? "");
 if (at.protocol !== "https:" || at.pathname !== "/") throw new Error("bun deploy.js https://<address> [--allow-downgrade]: a network's address, with no path");
 /** What of a release the fallback server's image holds. */
 const PUT = ["server-code", "server-runtime", "one-cli"];
+const MANIFESTS = "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json";
 
 const allowDowngrade = flags.includes("--allow-downgrade");
 const unknown = flags.filter((flag) => flag !== "--allow-downgrade");
@@ -318,8 +319,6 @@ class Registry {
     return answer.headers.get("docker-content-digest") ?? `sha256:${new Bun.CryptoHasher("sha256").update(body).digest("hex")}`;
   }
 }
-
-const MANIFESTS = "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json";
 
 // It's checked by what Cloudflare says: a Worker's deployment is all at once, taking all the traffic as it's made, so a
 // deployment that's the version just deployed at 100% is live (its API states it, as `wrangler deployments status`
