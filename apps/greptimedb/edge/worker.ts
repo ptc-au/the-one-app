@@ -56,7 +56,7 @@ interface LogLine {
  * presigner, a file such as a page's script, what a Durable Object does, and any call between Workers but the relay's
  * `forward`.
  */
-const ROUTINE = /^\/(ping|relay|relay\/seen|presigner\/.*)$|\.[a-z0-9]+$/;
+const ROUTINE = /^\/(ping|relay|presigner\/.*)$|\.[a-z0-9]+$/;
 /** How long a minute's spans wait to be kept, in milliseconds. */
 const EVERY = 60_000;
 
