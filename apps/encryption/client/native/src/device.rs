@@ -4,7 +4,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use client::{Client, Input, InputResolver};
 use data_encoding::BASE64;
 use futures_util::future::BoxFuture;
-use iroh_base::{PublicKey, Signature};
+use iroh_base::PublicKey;
 use serde_json::{Map, Value, json};
 
 use crate::cipher::{self, Key};
@@ -55,94 +55,31 @@ async fn unlocked_on(client: &Client, app: &str, says: &Value, subject: Option<&
     tool_for(client, &format!("{app}_{tool}"), json!({}), subject).await
 }
 
-/// The key an owner signs which servers open each of their artifacts with: Ed25519, from their key (HKDF, RFC 5869),
-/// as the sign-in page derives it to sign as their passkey hands the keys over (`apps/sign-in/edge/page/passkey.ts`),
-/// so a device that holds the key checks with it, and a server, which never holds it, can't say its owner chose it.
-fn signer(owner: &Key) -> iroh_base::SecretKey {
-    let mut seed = zeroize::Zeroizing::new([0; 32]);
-    hkdf::Hkdf::<sha2::Sha256>::new(None, owner.as_slice())
-        .expand(b"one/encryption/1/signer", seed.as_mut_slice())
-        .expect("32 bytes fit");
-    iroh_base::SecretKey::from_bytes(&seed)
-}
-
-/// What an owner signs of an artifact as their passkey hands its keys to servers: those servers at that epoch.
-fn signed_list(artifact: &str, epoch: u32, servers: &[String]) -> Vec<u8> {
-    let mut servers = servers.to_vec();
-    servers.sort();
-    format!("one/encryption/1/servers\n{artifact}\n{epoch}\n{}", servers.join("\n")).into_bytes()
-}
-
 /// The keys a JSON list names.
 fn keys(value: &Value) -> Vec<String> {
     value.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
 }
 
-/// What this device has seen of who signs which servers open what (`chosen`), kept in its home: each owner's signer,
-/// by its public key. So a server can't later say an owner signs with another key: trust on first use, as SSH's known
-/// hosts and Signal's safety numbers are.
-fn seen_file() -> Result<std::path::PathBuf> {
-    Ok(client::home()?.join("encryption-seen.json"))
-}
-
-fn seen() -> Value {
-    seen_file().ok().and_then(|file| std::fs::read(file).ok()).and_then(|json| serde_json::from_slice(&json).ok()).unwrap_or_else(|| json!({}))
-}
-
-fn keep_seen(seen: &Value) -> Result<()> {
-    let file = seen_file()?;
-    let writing = file.with_extension("json.writing");
-    std::fs::write(&writing, seen.to_string())?;
-    std::fs::rename(writing, file).context("couldn't keep what this device saw of who signs what")
-}
-
-/// Who an artifact belongs to, by its name: `users/<name>`, `groups/<name>` or `network`.
-fn owner_of(artifact: &str) -> String {
-    let parts: Vec<&str> = artifact.split('/').collect();
-    match parts.as_slice() {
-        [kind @ ("users" | "groups"), name, ..] => format!("{kind}/{name}"),
-        _ => "network".to_owned(),
-    }
-}
-
-/// Whether the servers an app's tool says open an artifact (`unlocked_on`) are the ones its owner chose: signed with
-/// the owner's signer, which this device derives where it holds their key, and otherwise is the one it saw first.
-/// An unsigned list is an error, as is one signed by anyone else: nothing is sent to those servers.
-async fn chosen(client: &Client, unlocked_on: &Value, subject: Option<&str>) -> Result<()> {
+/// Whether the servers an app's tool says open an artifact (`unlocked_on`) are all the network's: being on the
+/// network's list is being one of its servers, and each of them is handed the keys of what it should open by another
+/// that holds them (`Encryption.hand_over/2`). Nothing is sent to a server that isn't.
+fn chosen(unlocked_on: &Value) -> Result<()> {
     let artifact = unlocked_on["artifact"].as_str().context("the tool didn't name the artifact")?;
-    let epoch = unlocked_on["epoch"].as_u64().unwrap_or_default() as u32;
-    let mut seen = seen();
-    let Some(signature) = unlocked_on["signature"].as_str() else {
-        bail!("The servers said to open {artifact} aren't signed by its owner, so nothing was sent. Choose them again from a trusted device.")
-    };
-    let owner = owner_of(artifact);
-    let signer = match owner_key_of(client, subject).await {
-        Ok((key, _)) => signer(&key).public(),
-        Err(_) => {
-            let said: PublicKey = unlocked_on["signer"].as_str().unwrap_or_default().parse().context("the tool didn't say who signed it")?;
-            match seen["signers"][&owner].as_str() {
-                Some(first) if first != said.to_string() => bail!("{owner}'s key that signs which servers open what isn't the one this device saw before, so nothing was sent. Check with them, from a trusted device."),
-                _ => seen["signers"][&owner] = said.to_string().into(),
-            }
-            said
-        }
-    };
-    let signature = data_encoding::HEXLOWER.decode(signature.as_bytes()).ok().and_then(|bytes| Signature::try_from(bytes.as_slice()).ok());
-    let servers = keys(&unlocked_on["servers"]);
-    if signature.is_none_or(|signature| signer.verify(&signed_list(artifact, epoch, &servers), &signature).is_err()) {
-        bail!("The servers said to open {artifact} aren't the ones its owner chose, so nothing was sent.")
+    let may: Vec<&str> = unlocked_on["may"].as_array().into_iter().flatten().filter_map(|server| server["key"].as_str()).collect();
+    if let Some(stranger) = keys(&unlocked_on["servers"]).into_iter().find(|server| !may.contains(&server.as_str())) {
+        bail!("{}… isn't one of the network's servers, and is said to open {artifact}, so nothing was sent.", &stranger[..8.min(stranger.len())])
     }
-    keep_seen(&seen)
+    Ok(())
 }
 
-/// `text` encrypted to each server that opens what it's kept in, by the server's key, as its owner chose them.
+/// `text` encrypted to each server that opens what it's kept in, by the server's key.
 async fn secret(client: &Client, app: &str, says: &Value, text: &str, subject: Option<&str>) -> Result<String> {
     let unlocked_on = unlocked_on(client, app, says, subject).await?;
     let servers = keys(&unlocked_on["servers"]);
     if servers.is_empty() {
         bail!("No server opens what this is kept in yet. Choose one first, from a trusted device.")
     }
-    chosen(client, &unlocked_on, subject).await?;
+    chosen(&unlocked_on)?;
     let mut sealed = Map::new();
     for server in &servers {
         let to: PublicKey = server.parse().context("that isn't a server's key")?;
