@@ -27,7 +27,7 @@ const look = styles({
     textAlign: "center",
   },
   symbol: { color: tokens.colour.secondaryLabel },
-  problem: { color: tokens.colour.orange },
+  problem: { color: tokens.colour.warningLabel },
   heading: { font: tokens.type.headline },
   grey: { color: tokens.colour.secondaryLabel, font: tokens.type.small },
   actions: { flexDirection: "row", flexWrap: "wrap", gap: tokens.grid[2], justifyContent: "center" },

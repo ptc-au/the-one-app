@@ -24,6 +24,7 @@ const EXCEPT = {
   "core/ui/src/styled-components/list.tsx:chevron": [0, "a row's chevron says nothing its row doesn't, as iOS's tertiary one"],
   "core/ui/src/styled-components/screen.tsx:pillOff": [0, "a pill that's off is disabled, which WCAG asks no contrast of"],
   "core/ui/src/styled-components/widget.tsx:track": [0, "a gauge's track is the ground its fill is read against"],
+  "core/ui/src/styled-components/qr-code.tsx:said": [TEXT, "\"Scanned\" is drawn only over the code's white tile, in both modes", "thumb"],
   "core/ui/src/styled-components/states.tsx:warnSymbol": [GLYPH, "a symbol beside words that say it"],
   "core/ui/src/styled-components/actions.tsx:destructiveGlyph": [GLYPH, "a symbol beside the action's words"],
   "core/ui/src/styled-components/sign-in.tsx:warns": [GLYPH, "a warning's symbol, beside its words in the label's colour"],

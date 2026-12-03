@@ -13,7 +13,7 @@ const look = styles({
   grey: { color: tokens.colour.secondaryLabel, font: tokens.type.small },
   heading: { font: tokens.type.headline },
   warning: { flexDirection: "row", gap: tokens.grid[2], alignItems: "flex-start", textAlign: "start", width: "100%", maxWidth: tokens.length.narrow },
-  warns: { color: tokens.colour.orange },
+  warns: { color: tokens.colour.warningLabel },
   words: { flexShrink: 1, color: tokens.colour.secondaryLabel, font: tokens.type.caption },
   done: { width: tokens.grid[12], height: tokens.grid[12], alignItems: "center", justifyContent: "center", borderRadius: tokens.radius.full, backgroundColor: tokens.colour.label, color: tokens.colour.background },
 })

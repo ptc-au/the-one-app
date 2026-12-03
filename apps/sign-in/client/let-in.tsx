@@ -14,7 +14,7 @@ const look = styles({
   glyph: { width: tokens.grid[12], height: tokens.grid[12], alignItems: "center", justifyContent: "center", borderRadius: tokens.radius.medium, backgroundColor: tokens.colour.quinaryLabel },
   heading: { font: tokens.type.title, textAlign: "center" },
   warning: { flexDirection: "row", gap: tokens.grid[2], alignItems: "flex-start" },
-  warns: { color: tokens.colour.orange, paddingTop: tokens.grid[0.5] },
+  warns: { color: tokens.colour.warningLabel, paddingTop: tokens.grid[0.5] },
   words: { flexShrink: 1 },
   answers: { gap: tokens.grid[2] },
 })
