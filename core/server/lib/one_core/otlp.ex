@@ -7,8 +7,8 @@ defmodule OneCore.Otlp do
 
   What it exports is names, sizes, durations and outcomes, never what anyone wrote, was given or answered: a log
   line is only a warning or an error, or what's logged as a record (`record?: true` in its metadata, as Telemetry's
-  `record` does), and a crash is kept as its exception's banner, never the state or message it crashed on
-  (`private/2`).
+  `record` does), and a crash is kept as its exception's banner and stack trace, redacted (`OneCore.Redact`), never the state or
+  message it crashed on (`private/2`).
   """
   alias OneCore.{Hooks, Server, Servers}
   alias OpenTelemetryAPIExperimental.{Counter, Histogram}
@@ -76,7 +76,8 @@ defmodule OneCore.Otlp do
 
   @doc false
   # A `:logger` filter: a warning or an error, or a record, with only what it said and its trace, and a crash as its
-  # exception's banner. A report is a term, which may hold anything: only a crash's reason is kept of one.
+  # exception's banner and stack trace (`OneCore.Redact`). A report is a term, which may hold anything: only a
+  # crash's reason is kept of one.
   def private(%{level: level, msg: msg, meta: meta} = event, _config) do
     record = meta[:record?] == true
 
@@ -98,7 +99,7 @@ defmodule OneCore.Otlp do
   end
 
   defp crashed(kind, reason, stacktrace),
-    do: String.replace_prefix(Exception.format_banner(kind, reason, stacktrace), "** ", "")
+    do: String.replace_prefix(OneCore.Redact.format(kind, reason, stacktrace), "** ", "")
 
   defp message({:string, text}), do: IO.chardata_to_string(text)
   # OTP's `global` warns that it disconnected a node with `~s` of a string that has `…` in it, which isn't Latin-1,
