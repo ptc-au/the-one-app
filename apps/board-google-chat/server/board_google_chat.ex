@@ -22,9 +22,6 @@ defmodule BoardGoogleChat do
   def icon, do: "icon.svg"
 
   @impl true
-  def own, do: :installed
-
-  @impl true
   def requires do
     %{
       "core" => ">= 0.35.10",
@@ -149,8 +146,8 @@ defmodule BoardGoogleChat do
   def call(tool, inputs, call) do
     owner_only = tool in ["map", "unmap"] or (tool == "retry_outbox" and call.actor != nil)
 
-    if owner_only and not Call.owns?(%{call | subject: call.installed}),
-      do: raise(Call.Refused, "Only the owners of whoever Board Google Chat Sync is installed for map, unmap or retry channels.")
+    if owner_only and not Call.owns?(call),
+      do: raise(Call.Refused, "Only the owners of whoever it runs for, a group or the network, map, unmap or retry channels.")
 
     case dispatch(tool, inputs, call) do
       {:error, why} -> raise Call.Refused, why

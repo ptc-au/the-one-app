@@ -23,7 +23,7 @@ defmodule Downloads do
 
   # Its data is the network's: its TestFlight link, the same for everyone.
   @impl true
-  def own, do: :installed
+  def own, do: :network
 
   @impl true
   def tools do

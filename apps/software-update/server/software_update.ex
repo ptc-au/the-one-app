@@ -42,7 +42,7 @@ defmodule SoftwareUpdate do
 
   # Its data is the network's: one setting, kept for every device of everyone's.
   @impl true
-  def own, do: :installed
+  def own, do: :network
 
   @impl true
   def widgets, do: [%{name: "Dev Builds", tool: "widget", sizes: ["4x4"]}]

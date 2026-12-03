@@ -169,7 +169,7 @@ defmodule Chrome do
 
   # Its data is everyone's together, each person's browsers kept apart by who they're for (`browsers/<who>/`).
   @impl true
-  def own, do: :installed
+  def own, do: :network
 
   @impl true
   def requires, do: %{"core" => ">= 0.38.5", "sandbox" => "to run each browser behind the wall", "webrtc" => "to show a browser's screen live"}

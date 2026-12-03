@@ -62,7 +62,7 @@ defmodule Permissions do
 
   # Its data is the network's relation tuples, one graph every call is checked against, whoever it's for.
   @impl true
-  def own, do: :installed
+  def own, do: :network
 
   @impl true
   def requires, do: %{"core" => ">= 0.37.182", "database" => "to keep who may reach what"}

@@ -38,7 +38,7 @@ defmodule GoogleChatApp do
 
   # What it keeps is the network's, as its Chat app is: what's posted in a space it's in is shared with the network.
   @impl true
-  def own, do: :installed
+  def own, do: :network
 
   @impl true
   def requires do

@@ -60,7 +60,7 @@ defmodule SoftDelete do
 
   # Its data is everyone's together: each item says whose it is, and only they reach it.
   @impl true
-  def own, do: :installed
+  def own, do: :network
 
   @impl true
   def requires, do: %{"core" => ">= 0.42.36", "database" => "to keep what you deleted for 30 days", "sign-in" => "to tell an agent's delete from yours"}

@@ -38,7 +38,7 @@ defmodule GreptimeDB do
 
   # Its data is the network's: every call's spans and every app's errors, for whoever looks after it.
   @impl true
-  def own, do: :installed
+  def own, do: :network
 
   @impl true
   def requires,

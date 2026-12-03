@@ -38,7 +38,7 @@ defmodule GitRepos do
   # Every repo is listed in one index, the network's, which a call reads and writes whoever it's for, so what it
   # keeps is whoever Git Repos is installed for's, and it runs on their servers.
   @impl true
-  def own, do: :installed
+  def own, do: :network
 
   @impl true
   def hooks, do: ["soft-delete.moved", "permissions.transferred", "source", "renamed"]

@@ -61,7 +61,7 @@ defmodule Backups do
 
   # Its data is the network's backups: one schedule and one set of places for everyone.
   @impl true
-  def own, do: :installed
+  def own, do: :network
 
   @impl true
   def requires do

@@ -15,7 +15,7 @@ defmodule SignIn do
 
   # Its data is the network's people and devices, which its edge function keeps for everyone.
   @impl true
-  def own, do: :installed
+  def own, do: :network
 
   # Every client signs in through it.
   @impl true

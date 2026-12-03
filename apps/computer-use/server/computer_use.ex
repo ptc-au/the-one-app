@@ -71,7 +71,7 @@ defmodule ComputerUse do
 
   # Its data is everyone's together: which screen was last used by whom, kept by who used it.
   @impl true
-  def own, do: :installed
+  def own, do: :network
 
   @impl true
   def icon, do: "client/icon.svg"

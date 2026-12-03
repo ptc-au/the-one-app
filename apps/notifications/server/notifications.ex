@@ -70,7 +70,7 @@ defmodule Notifications do
 
   # Its data is everyone's together, each person's inbox, quiet apps and devices kept apart by user.
   @impl true
-  def own, do: :installed
+  def own, do: :network
 
   @impl true
   def requires do

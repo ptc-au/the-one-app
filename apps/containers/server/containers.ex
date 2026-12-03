@@ -84,7 +84,7 @@ defmodule Containers do
 
   # Its data is everyone's together: the network's settings, and each person's names for their containers.
   @impl true
-  def own, do: :installed
+  def own, do: :network
 
   @impl true
   def requires do

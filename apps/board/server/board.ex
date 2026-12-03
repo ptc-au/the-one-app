@@ -26,9 +26,6 @@ defmodule Board do
   def icon, do: "client/icon.svg"
 
   @impl true
-  def own, do: :installed
-
-  @impl true
   def requires do
     %{
       "core" => ">= 0.37.320",

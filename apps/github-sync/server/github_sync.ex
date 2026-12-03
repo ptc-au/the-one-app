@@ -29,7 +29,7 @@ defmodule GitHubSync do
 
   # What it keeps is the network's, one for everyone: which app it is, and when each repo last synced.
   @impl true
-  def own, do: :installed
+  def own, do: :network
 
   @impl true
   def requires do
