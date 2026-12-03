@@ -33,9 +33,15 @@ declare global {
     NETWORK: Service<Network>;
     /** The network's address, which `deploy.js` gives it. */
     ADDRESS: string;
-    /** The tunnels' tokens, which `deploy.js` gives it, as a server machine's env file has them. */
+    /**
+     * What a server machine's env file has: the tunnels' tokens, which `deploy.js` gives it, and the bucket's keys,
+     * which the network's secrets manager puts in its secrets where it has them (PTC's Infisical syncs them).
+     */
     TUNNEL_TOKEN: string;
     RELAY_TOKEN: string;
+    BUCKET?: string;
+    ACCESS_KEY_ID?: string;
+    SECRET_ACCESS_KEY?: string;
   }
 }
 
@@ -139,6 +145,7 @@ export class Fallback extends DurableObject<FallbackEnv> {
         ONE_FALLBACK: "1",
         TUNNEL_TOKEN: this.env.TUNNEL_TOKEN,
         RELAY_TOKEN: this.env.RELAY_TOKEN,
+        ...(this.env.BUCKET && { BUCKET: this.env.BUCKET, ACCESS_KEY_ID: this.env.ACCESS_KEY_ID!, SECRET_ACCESS_KEY: this.env.SECRET_ACCESS_KEY! }),
         ...(identity && { ONE_IDENTITY: identity }),
       },
     });
