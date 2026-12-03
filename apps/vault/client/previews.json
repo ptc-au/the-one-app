@@ -1,4 +1,87 @@
 {
+  "$defs": {
+    "d1": {
+      "name": "GitHub",
+      "artifact": "vault/github",
+      "kind": "password",
+      "type": null,
+      "status": null,
+      "fields": [
+        {
+          "name": "token",
+          "secret": true
+        }
+      ],
+      "hosts": [
+        "api.github.com"
+      ],
+      "access": [
+        "agents"
+      ],
+      "versions": []
+    },
+    "d2": {
+      "name": "Example Mail",
+      "artifact": "vault/example-mail",
+      "kind": "account",
+      "type": null,
+      "status": null,
+      "fields": {
+        "$ref": "#/$defs/d3"
+      },
+      "hosts": [
+        "mail.example.com"
+      ],
+      "access": [],
+      "sign_in": true,
+      "versions": []
+    },
+    "d3": [
+      {
+        "name": "username",
+        "secret": false,
+        "value": "sam@example.com"
+      },
+      {
+        "name": "password",
+        "secret": true
+      }
+    ],
+    "d4": [
+      {
+        "$ref": "#/$defs/d5"
+      }
+    ],
+    "d5": {
+      "id": "r1",
+      "title": "Example API",
+      "state": "waiting",
+      "app": null,
+      "by": "Claude on Alex's Laptop",
+      "why": "To read the build status",
+      "hosts": [
+        "api.example.com"
+      ],
+      "fields": [
+        {
+          "name": "api_key"
+        }
+      ],
+      "item": null
+    },
+    "d6": [
+      {
+        "name": "username",
+        "secret": false,
+        "value": "sam-example"
+      },
+      {
+        "name": "token",
+        "secret": true
+      }
+    ],
+    "d7": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMCAxMCI+PGNpcmNsZSBjeD0iNSIgY3k9IjUiIHI9IjUiIGZpbGw9IiNlOTEiLz48L3N2Zz4="
+  },
   "Accounts": {
     "answers": {
       "vault_security": {
@@ -26,69 +109,15 @@
       "vault_list": {
         "items": [
           {
-            "name": "GitHub",
-            "artifact": "vault/github",
-            "kind": "password",
-            "type": null,
-            "status": null,
-            "fields": [
-              {
-                "name": "token",
-                "secret": true
-              }
-            ],
-            "hosts": [
-              "api.github.com"
-            ],
-            "access": [
-              "agents"
-            ],
-            "versions": []
+            "$ref": "#/$defs/d1"
           },
           {
-            "name": "Example Mail",
-            "artifact": "vault/example-mail",
-            "kind": "account",
-            "type": null,
-            "status": null,
-            "fields": [
-              {
-                "name": "username",
-                "secret": false,
-                "value": "sam@example.com"
-              },
-              {
-                "name": "password",
-                "secret": true
-              }
-            ],
-            "hosts": [
-              "mail.example.com"
-            ],
-            "access": [],
-            "sign_in": true,
-            "versions": []
+            "$ref": "#/$defs/d2"
           }
         ],
-        "requests": [
-          {
-            "id": "r1",
-            "title": "Example API",
-            "state": "waiting",
-            "app": null,
-            "by": "Claude on Alex's Laptop",
-            "why": "To read the build status",
-            "hosts": [
-              "api.example.com"
-            ],
-            "fields": [
-              {
-                "name": "api_key"
-              }
-            ],
-            "item": null
-          }
-        ],
+        "requests": {
+          "$ref": "#/$defs/d4"
+        },
         "apps": [
           {
             "name": "backups",
@@ -125,48 +154,10 @@
       "vault_list": {
         "items": [
           {
-            "name": "GitHub",
-            "artifact": "vault/github",
-            "kind": "password",
-            "type": null,
-            "status": null,
-            "fields": [
-              {
-                "name": "token",
-                "secret": true
-              }
-            ],
-            "hosts": [
-              "api.github.com"
-            ],
-            "access": [
-              "agents"
-            ],
-            "versions": []
+            "$ref": "#/$defs/d1"
           },
           {
-            "name": "Example Mail",
-            "artifact": "vault/example-mail",
-            "kind": "account",
-            "type": null,
-            "status": null,
-            "fields": [
-              {
-                "name": "username",
-                "secret": false,
-                "value": "sam@example.com"
-              },
-              {
-                "name": "password",
-                "secret": true
-              }
-            ],
-            "hosts": [
-              "mail.example.com"
-            ],
-            "access": [],
-            "sign_in": true,
-            "versions": []
+            "$ref": "#/$defs/d2"
           },
           {
             "name": "Cloud Console",
@@ -226,17 +217,9 @@
             "kind": "password",
             "type": null,
             "status": null,
-            "fields": [
-              {
-                "name": "username",
-                "secret": false,
-                "value": "sam-example"
-              },
-              {
-                "name": "token",
-                "secret": true
-              }
-            ],
+            "fields": {
+              "$ref": "#/$defs/d6"
+            },
             "hosts": [
               "api.github.com",
               "github.com"
@@ -278,17 +261,9 @@
             "kind": "password",
             "type": null,
             "status": null,
-            "fields": [
-              {
-                "name": "username",
-                "secret": false,
-                "value": "sam-example"
-              },
-              {
-                "name": "token",
-                "secret": true
-              }
-            ],
+            "fields": {
+              "$ref": "#/$defs/d6"
+            },
             "hosts": [
               "api.github.com",
               "github.com"
@@ -352,17 +327,9 @@
             "kind": "password",
             "type": null,
             "status": null,
-            "fields": [
-              {
-                "name": "username",
-                "secret": false,
-                "value": "sam-example"
-              },
-              {
-                "name": "token",
-                "secret": true
-              }
-            ],
+            "fields": {
+              "$ref": "#/$defs/d6"
+            },
             "hosts": [
               "api.github.com",
               "github.com"
@@ -437,25 +404,9 @@
             "versions": []
           }
         ],
-        "requests": [
-          {
-            "id": "r1",
-            "title": "Example API",
-            "state": "waiting",
-            "app": null,
-            "by": "Claude on Alex's Laptop",
-            "why": "To read the build status",
-            "hosts": [
-              "api.example.com"
-            ],
-            "fields": [
-              {
-                "name": "api_key"
-              }
-            ],
-            "item": null
-          }
-        ],
+        "requests": {
+          "$ref": "#/$defs/d4"
+        },
         "apps": [],
         "types": []
       },
@@ -663,7 +614,9 @@
             "id": "chrome-profiles/profile",
             "app": "chrome-profiles",
             "title": "Chrome Profiles",
-            "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMCAxMCI+PGNpcmNsZSBjeD0iNSIgY3k9IjUiIHI9IjUiIGZpbGw9IiNlOTEiLz48L3N2Zz4=",
+            "icon": {
+              "$ref": "#/$defs/d7"
+            },
             "trusted": true,
             "name": "Chrome profile",
             "prefix": "Chrome profile: ",
@@ -706,7 +659,9 @@
             "id": "chrome-profiles/profile",
             "app": "chrome-profiles",
             "title": "Chrome Profiles",
-            "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMCAxMCI+PGNpcmNsZSBjeD0iNSIgY3k9IjUiIHI9IjUiIGZpbGw9IiNlOTEiLz48L3N2Zz4=",
+            "icon": {
+              "$ref": "#/$defs/d7"
+            },
             "trusted": true,
             "name": "Chrome profile",
             "prefix": "Chrome profile: ",
@@ -756,7 +711,9 @@
             "id": "notes/inbox",
             "app": "notifications",
             "title": "Notes",
-            "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMCAxMCI+PGNpcmNsZSBjeD0iNSIgY3k9IjUiIHI9IjUiIGZpbGw9IiNlOTEiLz48L3N2Zz4=",
+            "icon": {
+              "$ref": "#/$defs/d7"
+            },
             "trusted": false,
             "name": "Note",
             "prefix": "Notes: ",
@@ -911,24 +868,7 @@
             "versions": []
           },
           {
-            "name": "GitHub",
-            "artifact": "vault/github",
-            "kind": "password",
-            "type": null,
-            "status": null,
-            "fields": [
-              {
-                "name": "token",
-                "secret": true
-              }
-            ],
-            "hosts": [
-              "api.github.com"
-            ],
-            "access": [
-              "agents"
-            ],
-            "versions": []
+            "$ref": "#/$defs/d1"
           }
         ],
         "requests": [],

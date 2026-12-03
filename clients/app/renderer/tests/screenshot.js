@@ -57,7 +57,7 @@ import { messages } from "../../../../core/ui/src/words.ts"
 import { coveredBy, rules } from "./rules.js"
 import { baseline } from "./animation/baseline.js"
 import { lint } from "../../../../core/ui/lint-tokens.js"
-import { build, built, cached, changed, judged, COMPONENTS, decoded, differs, copied, folderOf, machine, env, glass, headless, jobs, lavapipe, library, monospaced, pageFolder, panel, phone, pLimit, runThere, scenesOf as gallery, setHeadless, slot, stale, stopped, usedFolder, TITLE_ROW, work } from "./animation.js"
+import { build, built, cached, changed, judged, COMPONENTS, decoded, differs, copied, folderOf, machine, env, glass, headless, jobs, lavapipe, library, monospaced, pageFolder, panel, phone, pLimit, previewsOf, runThere, scenesOf as gallery, setHeadless, slot, stale, stopped, usedFolder, TITLE_ROW, work } from "./animation.js"
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url))
 /// A line that fails the run, marked ✗ after its indent, as animation.js's checks mark theirs.
@@ -104,7 +104,7 @@ setHeadless(copied(built(), out))
 /// A target's scenes, each its name, page, link, answers, taps and size.
 async function scenesOf(target, built) {
   if (existsSync(join(target, "client/previews.json"))) {
-    const all = JSON.parse(readFileSync(join(target, "client/previews.json"), "utf8"))
+    const all = previewsOf(target)
     const whole = (scene) => (scene.like ? { ...whole(all[scene.like]), taps: undefined, ...scene, answers: { ...whole(all[scene.like]).answers, ...scene.answers } } : scene)
     return Object.entries(all).map(([name, scene]) => {
       const { component, uses = [], answers = {}, taps = [], size = sized ?? [390, 844], touch, os, timeZone = "UTC", errors, safeArea, wait = 0, checks, motions } = whole(scene)
@@ -1160,7 +1160,7 @@ for (const line of lint()) {
 const drawnTargets = await Promise.all(targets.map(async (target) => {
   const name = basename(target)
   const built = join(out, name, "build")
-  const scenes = existsSync(join(target, "client/previews.json")) ? JSON.parse(readFileSync(join(target, "client/previews.json"), "utf8")) : {}
+  const scenes = previewsOf(target)
   const unbuilt = await build(target, built)
   if (unbuilt) return [`${name}: ${unbuilt}`]
   // The apps whose components its scenes draw, which its build built.

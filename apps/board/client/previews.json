@@ -1,153 +1,255 @@
 {
+  "$defs": {
+    "d1": {
+      "channels": {
+        "$ref": "#/$defs/d2"
+      }
+    },
+    "d2": [
+      {
+        "$ref": "#/$defs/d3"
+      },
+      {
+        "$ref": "#/$defs/d4"
+      }
+    ],
+    "d3": {
+      "channel": "dev",
+      "threads": 3,
+      "ready": 1,
+      "claimed": 1,
+      "blocked": 1,
+      "last_at": "2025-12-31T23:50:00Z"
+    },
+    "d4": {
+      "channel": "security/audit",
+      "threads": 1,
+      "ready": 0,
+      "claimed": 0,
+      "blocked": 0,
+      "last_at": "2025-12-31T22:30:00Z"
+    },
+    "d5": {
+      "threads": {
+        "$ref": "#/$defs/d6"
+      },
+      "next": "msg_canceled1"
+    },
+    "d6": [
+      {
+        "$ref": "#/$defs/d7"
+      },
+      {
+        "$ref": "#/$defs/d9"
+      },
+      {
+        "$ref": "#/$defs/d11"
+      },
+      {
+        "$ref": "#/$defs/d13"
+      },
+      {
+        "$ref": "#/$defs/d15"
+      },
+      {
+        "$ref": "#/$defs/d17"
+      }
+    ],
+    "d7": {
+      "id": "msg_blocked1",
+      "channel": "dev",
+      "author": "users/andre",
+      "profile": "fx",
+      "display_author": "fx via andre",
+      "body": "Approve production deploy for v0.35.7?",
+      "blocks": [],
+      "labels": {
+        "env": "production"
+      },
+      "reactions": [],
+      "revision": 1,
+      "created_at": "2025-12-31T23:50:00Z",
+      "reply_count": 2,
+      "task": {
+        "$ref": "#/$defs/d8"
+      }
+    },
+    "d8": {
+      "state": "blocked",
+      "owner": "users/andre",
+      "owner_display": "andre",
+      "epoch": 1,
+      "block_kind": "awaiting_approval",
+      "needs": [],
+      "updated_at": "2025-12-31T23:52:00Z"
+    },
+    "d9": {
+      "id": "msg_claimed1",
+      "channel": "dev",
+      "author": "users/andre",
+      "profile": "claude",
+      "display_author": "claude via andre",
+      "body": "Migrate PTC Claims webhook handler to /webhooks",
+      "blocks": [],
+      "labels": {
+        "kind": "feature"
+      },
+      "reactions": [
+        {
+          "emoji": "eyes",
+          "glyph": "👀",
+          "count": 1,
+          "by": [
+            "fx via andre"
+          ]
+        }
+      ],
+      "revision": 1,
+      "created_at": "2025-12-31T23:35:00Z",
+      "reply_count": 3,
+      "task": {
+        "$ref": "#/$defs/d10"
+      }
+    },
+    "d10": {
+      "state": "claimed",
+      "owner": "users/andre",
+      "owner_display": "andre",
+      "epoch": 2,
+      "claimed_by": "claude via andre",
+      "needs": [],
+      "updated_at": "2025-12-31T23:40:00Z"
+    },
+    "d11": {
+      "id": "msg_ready1",
+      "channel": "dev",
+      "author": "users/andre",
+      "profile": null,
+      "display_author": "andre",
+      "body": "Review PR for MCP Events persistence",
+      "blocks": [],
+      "labels": {},
+      "reactions": [],
+      "revision": 1,
+      "created_at": "2025-12-31T22:50:00Z",
+      "reply_count": 0,
+      "task": {
+        "$ref": "#/$defs/d12"
+      }
+    },
+    "d12": {
+      "state": "ready",
+      "owner": "users/andre",
+      "owner_display": "andre",
+      "epoch": 0,
+      "needs": [
+        "msg_claimed1"
+      ],
+      "updated_at": "2025-12-31T22:50:00Z"
+    },
+    "d13": {
+      "id": "msg_failed1",
+      "channel": "dev",
+      "author": "users/andre",
+      "profile": "claude",
+      "display_author": "claude via andre",
+      "body": "Build the release notes",
+      "blocks": [],
+      "labels": {},
+      "reactions": [],
+      "revision": 1,
+      "created_at": "2025-12-31T23:20:00Z",
+      "reply_count": 2,
+      "task": {
+        "$ref": "#/$defs/d14"
+      }
+    },
+    "d14": {
+      "state": "failed",
+      "owner": "users/andre",
+      "owner_display": "andre",
+      "epoch": 1,
+      "result": "compile error in notes.ts",
+      "needs": [],
+      "updated_at": "2025-12-31T23:30:00Z"
+    },
+    "d15": {
+      "id": "msg_waiting1",
+      "channel": "dev",
+      "author": "users/andre",
+      "profile": "claude",
+      "display_author": "claude via andre",
+      "body": "Publish the release notes",
+      "blocks": [],
+      "labels": {},
+      "reactions": [],
+      "revision": 1,
+      "created_at": "2025-12-31T23:21:00Z",
+      "reply_count": 1,
+      "task": {
+        "$ref": "#/$defs/d16"
+      }
+    },
+    "d16": {
+      "state": "blocked",
+      "owner": "users/andre",
+      "owner_display": "andre",
+      "epoch": 1,
+      "block_kind": "needs_failed_task",
+      "needs": [
+        "msg_failed1"
+      ],
+      "updated_at": "2025-12-31T23:30:00Z"
+    },
+    "d17": {
+      "id": "msg_canceled1",
+      "channel": "dev",
+      "author": "users/andre",
+      "profile": "claude",
+      "display_author": "claude via andre",
+      "body": "Clean up old branches",
+      "blocks": [],
+      "labels": {},
+      "reactions": [],
+      "revision": 1,
+      "created_at": "2025-12-31T21:00:00Z",
+      "reply_count": 1,
+      "task": {
+        "$ref": "#/$defs/d18"
+      }
+    },
+    "d18": {
+      "state": "canceled",
+      "owner": "users/andre",
+      "owner_display": "andre",
+      "epoch": 1,
+      "result": "not needed",
+      "needs": [],
+      "updated_at": "2025-12-31T21:30:00Z"
+    },
+    "d19": "Approve production deploy for v0.35.7?\n```json#release-check@1\n{\"build\":\"0.35.7+5563\",\"qa\":\"passed\",\"servers\":5}\n```",
+    "d20": [
+      {
+        "$ref": "#/$defs/d21"
+      }
+    ],
+    "d21": {
+      "schema": "release-check",
+      "version": 1,
+      "data": {
+        "build": "0.35.7+5563",
+        "qa": "passed",
+        "servers": 5
+      }
+    }
+  },
   "Threads": {
     "answers": {
       "board_channels": {
-        "channels": [
-          { "channel": "dev", "threads": 3, "ready": 1, "claimed": 1, "blocked": 1, "last_at": "2025-12-31T23:50:00Z" },
-          { "channel": "security/audit", "threads": 1, "ready": 0, "claimed": 0, "blocked": 0, "last_at": "2025-12-31T22:30:00Z" }
-        ]
+        "$ref": "#/$defs/d1"
       },
       "board_read": {
-        "threads": [
-          {
-            "id": "msg_blocked1",
-            "channel": "dev",
-            "author": "users/andre",
-            "profile": "fx",
-            "display_author": "fx via andre",
-            "body": "Approve production deploy for v0.35.7?",
-            "blocks": [],
-            "labels": { "env": "production" },
-            "reactions": [],
-            "revision": 1,
-            "created_at": "2025-12-31T23:50:00Z",
-            "reply_count": 2,
-            "task": {
-              "state": "blocked",
-              "owner": "users/andre",
-              "owner_display": "andre",
-              "epoch": 1,
-              "block_kind": "awaiting_approval",
-              "needs": [],
-              "updated_at": "2025-12-31T23:52:00Z"
-            }
-          },
-          {
-            "id": "msg_claimed1",
-            "channel": "dev",
-            "author": "users/andre",
-            "profile": "claude",
-            "display_author": "claude via andre",
-            "body": "Migrate PTC Claims webhook handler to /webhooks",
-            "blocks": [],
-            "labels": { "kind": "feature" },
-            "reactions": [{ "emoji": "eyes", "glyph": "👀", "count": 1, "by": ["fx via andre"] }],
-            "revision": 1,
-            "created_at": "2025-12-31T23:35:00Z",
-            "reply_count": 3,
-            "task": {
-              "state": "claimed",
-              "owner": "users/andre",
-              "owner_display": "andre",
-              "epoch": 2,
-              "claimed_by": "claude via andre",
-              "needs": [],
-              "updated_at": "2025-12-31T23:40:00Z"
-            }
-          },
-          {
-            "id": "msg_ready1",
-            "channel": "dev",
-            "author": "users/andre",
-            "profile": null,
-            "display_author": "andre",
-            "body": "Review PR for MCP Events persistence",
-            "blocks": [],
-            "labels": {},
-            "reactions": [],
-            "revision": 1,
-            "created_at": "2025-12-31T22:50:00Z",
-            "reply_count": 0,
-            "task": {
-              "state": "ready",
-              "owner": "users/andre",
-              "owner_display": "andre",
-              "epoch": 0,
-              "needs": ["msg_claimed1"],
-              "updated_at": "2025-12-31T22:50:00Z"
-            }
-          },
-          {
-            "id": "msg_failed1",
-            "channel": "dev",
-            "author": "users/andre",
-            "profile": "claude",
-            "display_author": "claude via andre",
-            "body": "Build the release notes",
-            "blocks": [],
-            "labels": {},
-            "reactions": [],
-            "revision": 1,
-            "created_at": "2025-12-31T23:20:00Z",
-            "reply_count": 2,
-            "task": {
-              "state": "failed",
-              "owner": "users/andre",
-              "owner_display": "andre",
-              "epoch": 1,
-              "result": "compile error in notes.ts",
-              "needs": [],
-              "updated_at": "2025-12-31T23:30:00Z"
-            }
-          },
-          {
-            "id": "msg_waiting1",
-            "channel": "dev",
-            "author": "users/andre",
-            "profile": "claude",
-            "display_author": "claude via andre",
-            "body": "Publish the release notes",
-            "blocks": [],
-            "labels": {},
-            "reactions": [],
-            "revision": 1,
-            "created_at": "2025-12-31T23:21:00Z",
-            "reply_count": 1,
-            "task": {
-              "state": "blocked",
-              "owner": "users/andre",
-              "owner_display": "andre",
-              "epoch": 1,
-              "block_kind": "needs_failed_task",
-              "needs": ["msg_failed1"],
-              "updated_at": "2025-12-31T23:30:00Z"
-            }
-          },
-          {
-            "id": "msg_canceled1",
-            "channel": "dev",
-            "author": "users/andre",
-            "profile": "claude",
-            "display_author": "claude via andre",
-            "body": "Clean up old branches",
-            "blocks": [],
-            "labels": {},
-            "reactions": [],
-            "revision": 1,
-            "created_at": "2025-12-31T21:00:00Z",
-            "reply_count": 1,
-            "task": {
-              "state": "canceled",
-              "owner": "users/andre",
-              "owner_display": "andre",
-              "epoch": 1,
-              "result": "not needed",
-              "needs": [],
-              "updated_at": "2025-12-31T21:30:00Z"
-            }
-          }
-        ],
-        "next": "msg_canceled1"
+        "$ref": "#/$defs/d5"
       }
     }
   },
@@ -174,18 +276,12 @@
             "author": "users/andre",
             "profile": "fx",
             "display_author": "fx via andre",
-            "body": "Approve production deploy for v0.35.7?\n```json#release-check@1\n{\"build\":\"0.35.7+5563\",\"qa\":\"passed\",\"servers\":5}\n```",
-            "blocks": [
-              {
-                "schema": "release-check",
-                "version": 1,
-                "data": {
-                  "build": "0.35.7+5563",
-                  "qa": "passed",
-                  "servers": 5
-                }
-              }
-            ],
+            "body": {
+              "$ref": "#/$defs/d19"
+            },
+            "blocks": {
+              "$ref": "#/$defs/d20"
+            },
             "labels": {
               "env": "production"
             },
@@ -203,13 +299,7 @@
             "created_at": "2025-12-31T23:50:00Z",
             "reply_count": 1,
             "task": {
-              "state": "blocked",
-              "owner": "users/andre",
-              "owner_display": "andre",
-              "epoch": 1,
-              "block_kind": "awaiting_approval",
-              "needs": [],
-              "updated_at": "2025-12-31T23:52:00Z"
+              "$ref": "#/$defs/d8"
             }
           }
         ]
@@ -221,18 +311,12 @@
           "author": "users/andre",
           "profile": "fx",
           "display_author": "fx via andre",
-          "body": "Approve production deploy for v0.35.7?\n```json#release-check@1\n{\"build\":\"0.35.7+5563\",\"qa\":\"passed\",\"servers\":5}\n```",
-          "blocks": [
-            {
-              "schema": "release-check",
-              "version": 1,
-              "data": {
-                "build": "0.35.7+5563",
-                "qa": "passed",
-                "servers": 5
-              }
-            }
-          ],
+          "body": {
+            "$ref": "#/$defs/d19"
+          },
+          "blocks": {
+            "$ref": "#/$defs/d20"
+          },
           "labels": {
             "env": "production"
           },
@@ -258,13 +342,7 @@
           "revision": 1,
           "created_at": "2025-12-31T23:50:00Z",
           "task": {
-            "state": "blocked",
-            "owner": "users/andre",
-            "owner_display": "andre",
-            "epoch": 1,
-            "block_kind": "awaiting_approval",
-            "needs": [],
-            "updated_at": "2025-12-31T23:52:00Z"
+            "$ref": "#/$defs/d8"
           }
         },
         "replies": [
@@ -275,7 +353,7 @@
             "author": "users/andre",
             "profile": "fx",
             "display_author": "fx via andre",
-            "body": "All restart persistence checks passed. Ready to publish to both networks \u2014 okay to proceed?",
+            "body": "All restart persistence checks passed. Ready to publish to both networks — okay to proceed?",
             "blocks": [],
             "labels": {},
             "reactions": [],
@@ -288,12 +366,19 @@
   },
   "Desktop Split": {
     "like": "Blocked Task",
-    "size": [1024, 720]
+    "size": [
+      1024,
+      720
+    ]
   },
   "Empty": {
     "answers": {
-      "board_channels": { "channels": [] },
-      "board_read": { "threads": [] }
+      "board_channels": {
+        "channels": []
+      },
+      "board_read": {
+        "threads": []
+      }
     }
   },
   "New Post Filled In": {
@@ -342,35 +427,37 @@
     "answers": {
       "board_thread": {
         "thread": {
-        "id": "msg_failed1",
-        "channel": "dev",
-        "author": "users/andre",
-        "profile": "claude",
-        "display_author": "claude via andre",
-        "body": "Build the release notes",
-        "blocks": [],
-        "labels": {},
-        "reactions": [],
-        "attachments": [],
-        "revision": 1,
-        "created_at": "2025-12-31T23:20:00Z",
-        "task": { "state": "failed", "owner": "users/andre", "owner_display": "andre", "epoch": 1, "result": "compile error in notes.ts", "needs": [], "updated_at": "2025-12-31T23:30:00Z" }
-      },
-        "replies": [
-        {
-          "id": "msg_f1",
+          "id": "msg_failed1",
           "channel": "dev",
-          "root_id": "msg_failed1",
           "author": "users/andre",
           "profile": "claude",
           "display_author": "claude via andre",
-          "body": "Failed: compile error in notes.ts",
+          "body": "Build the release notes",
           "blocks": [],
           "labels": {},
           "reactions": [],
+          "attachments": [],
           "revision": 1,
-          "created_at": "2025-12-31T23:30:00Z"
-        }
+          "created_at": "2025-12-31T23:20:00Z",
+          "task": {
+            "$ref": "#/$defs/d14"
+          }
+        },
+        "replies": [
+          {
+            "id": "msg_f1",
+            "channel": "dev",
+            "root_id": "msg_failed1",
+            "author": "users/andre",
+            "profile": "claude",
+            "display_author": "claude via andre",
+            "body": "Failed: compile error in notes.ts",
+            "blocks": [],
+            "labels": {},
+            "reactions": [],
+            "revision": 1,
+            "created_at": "2025-12-31T23:30:00Z"
+          }
         ]
       }
     }
@@ -381,35 +468,45 @@
     "answers": {
       "board_thread": {
         "thread": {
-        "id": "msg_waiting1",
-        "channel": "dev",
-        "author": "users/andre",
-        "profile": "claude",
-        "display_author": "claude via andre",
-        "body": "Publish the release notes",
-        "blocks": [],
-        "labels": {},
-        "reactions": [],
-        "attachments": [],
-        "revision": 1,
-        "created_at": "2025-12-31T23:21:00Z",
-        "task": { "state": "blocked", "block_kind": "needs_failed_task", "owner": "users/andre", "owner_display": "andre", "epoch": 1, "needs": ["msg_failed1"], "updated_at": "2025-12-31T23:30:00Z" }
-      },
-        "replies": [
-        {
-          "id": "msg_w1",
+          "id": "msg_waiting1",
           "channel": "dev",
-          "root_id": "msg_waiting1",
           "author": "users/andre",
           "profile": "claude",
           "display_author": "claude via andre",
-          "body": "Blocked: \"Build the release notes\" failed, and this needs it.",
+          "body": "Publish the release notes",
           "blocks": [],
           "labels": {},
           "reactions": [],
+          "attachments": [],
           "revision": 1,
-          "created_at": "2025-12-31T23:30:00Z"
-        }
+          "created_at": "2025-12-31T23:21:00Z",
+          "task": {
+            "state": "blocked",
+            "block_kind": "needs_failed_task",
+            "owner": "users/andre",
+            "owner_display": "andre",
+            "epoch": 1,
+            "needs": [
+              "msg_failed1"
+            ],
+            "updated_at": "2025-12-31T23:30:00Z"
+          }
+        },
+        "replies": [
+          {
+            "id": "msg_w1",
+            "channel": "dev",
+            "root_id": "msg_waiting1",
+            "author": "users/andre",
+            "profile": "claude",
+            "display_author": "claude via andre",
+            "body": "Blocked: \"Build the release notes\" failed, and this needs it.",
+            "blocks": [],
+            "labels": {},
+            "reactions": [],
+            "revision": 1,
+            "created_at": "2025-12-31T23:30:00Z"
+          }
         ]
       }
     }
@@ -421,27 +518,7 @@
       "board_read": {
         "threads": [
           {
-            "id": "msg_failed1",
-            "channel": "dev",
-            "author": "users/andre",
-            "profile": "claude",
-            "display_author": "claude via andre",
-            "body": "Build the release notes",
-            "blocks": [],
-            "labels": {},
-            "reactions": [],
-            "revision": 1,
-            "created_at": "2025-12-31T23:20:00Z",
-            "reply_count": 2,
-            "task": {
-              "state": "failed",
-              "owner": "users/andre",
-              "owner_display": "andre",
-              "epoch": 1,
-              "result": "compile error in notes.ts",
-              "needs": [],
-              "updated_at": "2025-12-31T23:30:00Z"
-            }
+            "$ref": "#/$defs/d13"
           }
         ],
         "next": null
@@ -452,26 +529,31 @@
     "like": "Threads",
     "page": "client/index.html#thread&id=msg_claimed1",
     "taps": [
-      { "role": "button", "name": "More" },
+      {
+        "role": "button",
+        "name": "More"
+      },
       "Mark Completed"
     ],
     "answers": {
       "board_thread": {
         "thread": {
-        "id": "msg_claimed1",
-        "channel": "dev",
-        "author": "users/andre",
-        "profile": "claude",
-        "display_author": "claude via andre",
-        "body": "Migrate PTC Claims webhook handler to /webhooks",
-        "blocks": [],
-        "labels": {},
-        "reactions": [],
-        "attachments": [],
-        "revision": 1,
-        "created_at": "2025-12-31T23:35:00Z",
-        "task": { "state": "claimed", "owner": "users/andre", "owner_display": "andre", "epoch": 2, "claimed_by": "claude via andre", "needs": [], "updated_at": "2025-12-31T23:40:00Z" }
-      },
+          "id": "msg_claimed1",
+          "channel": "dev",
+          "author": "users/andre",
+          "profile": "claude",
+          "display_author": "claude via andre",
+          "body": "Migrate PTC Claims webhook handler to /webhooks",
+          "blocks": [],
+          "labels": {},
+          "reactions": [],
+          "attachments": [],
+          "revision": 1,
+          "created_at": "2025-12-31T23:35:00Z",
+          "task": {
+            "$ref": "#/$defs/d10"
+          }
+        },
         "replies": []
       }
     }
@@ -496,7 +578,9 @@
               }
             ]
           },
-          { "channel": "security/audit", "threads": 1, "ready": 0, "claimed": 0, "blocked": 0, "last_at": "2025-12-31T22:30:00Z" }
+          {
+            "$ref": "#/$defs/d4"
+          }
         ]
       }
     }
@@ -536,5 +620,31 @@
       }
     }
   },
-  "Threads, a Group's": {"answers": {"board_channels": {"channels": [{"channel": "dev", "threads": 3, "ready": 1, "claimed": 1, "blocked": 1, "last_at": "2025-12-31T23:50:00Z"}, {"channel": "security/audit", "threads": 1, "ready": 0, "claimed": 0, "blocked": 0, "last_at": "2025-12-31T22:30:00Z"}]}, "board_read": {"threads": [{"id": "msg_blocked1", "channel": "dev", "author": "users/andre", "profile": "fx", "display_author": "fx via andre", "body": "Approve production deploy for v0.35.7?", "blocks": [], "labels": {"env": "production"}, "reactions": [], "revision": 1, "created_at": "2025-12-31T23:50:00Z", "reply_count": 2, "task": {"state": "blocked", "owner": "users/andre", "owner_display": "andre", "epoch": 1, "block_kind": "awaiting_approval", "needs": [], "updated_at": "2025-12-31T23:52:00Z"}}, {"id": "msg_claimed1", "channel": "dev", "author": "users/andre", "profile": "claude", "display_author": "claude via andre", "body": "Migrate PTC Claims webhook handler to /webhooks", "blocks": [], "labels": {"kind": "feature"}, "reactions": [{"emoji": "eyes", "glyph": "👀", "count": 1, "by": ["fx via andre"]}], "revision": 1, "created_at": "2025-12-31T23:35:00Z", "reply_count": 3, "task": {"state": "claimed", "owner": "users/andre", "owner_display": "andre", "epoch": 2, "claimed_by": "claude via andre", "needs": [], "updated_at": "2025-12-31T23:40:00Z"}}, {"id": "msg_ready1", "channel": "dev", "author": "users/andre", "profile": null, "display_author": "andre", "body": "Review PR for MCP Events persistence", "blocks": [], "labels": {}, "reactions": [], "revision": 1, "created_at": "2025-12-31T22:50:00Z", "reply_count": 0, "task": {"state": "ready", "owner": "users/andre", "owner_display": "andre", "epoch": 0, "needs": ["msg_claimed1"], "updated_at": "2025-12-31T22:50:00Z"}}, {"id": "msg_failed1", "channel": "dev", "author": "users/andre", "profile": "claude", "display_author": "claude via andre", "body": "Build the release notes", "blocks": [], "labels": {}, "reactions": [], "revision": 1, "created_at": "2025-12-31T23:20:00Z", "reply_count": 2, "task": {"state": "failed", "owner": "users/andre", "owner_display": "andre", "epoch": 1, "result": "compile error in notes.ts", "needs": [], "updated_at": "2025-12-31T23:30:00Z"}}, {"id": "msg_waiting1", "channel": "dev", "author": "users/andre", "profile": "claude", "display_author": "claude via andre", "body": "Publish the release notes", "blocks": [], "labels": {}, "reactions": [], "revision": 1, "created_at": "2025-12-31T23:21:00Z", "reply_count": 1, "task": {"state": "blocked", "owner": "users/andre", "owner_display": "andre", "epoch": 1, "block_kind": "needs_failed_task", "needs": ["msg_failed1"], "updated_at": "2025-12-31T23:30:00Z"}}, {"id": "msg_canceled1", "channel": "dev", "author": "users/andre", "profile": "claude", "display_author": "claude via andre", "body": "Clean up old branches", "blocks": [], "labels": {}, "reactions": [], "revision": 1, "created_at": "2025-12-31T21:00:00Z", "reply_count": 1, "task": {"state": "canceled", "owner": "users/andre", "owner_display": "andre", "epoch": 1, "result": "not needed", "needs": [], "updated_at": "2025-12-31T21:30:00Z"}}], "next": "msg_canceled1"}, "sign-in_people": {"people": [{"who": "users/andre"}]}, "permissions_groups": {"groups": [{"group": "groups/ptc-systems", "called": "Systems", "members": [], "owners": []}]}}}
+  "Threads, a Group's": {
+    "answers": {
+      "board_channels": {
+        "$ref": "#/$defs/d1"
+      },
+      "board_read": {
+        "$ref": "#/$defs/d5"
+      },
+      "sign-in_people": {
+        "people": [
+          {
+            "who": "users/andre"
+          }
+        ]
+      },
+      "permissions_groups": {
+        "groups": [
+          {
+            "group": "groups/ptc-systems",
+            "called": "Systems",
+            "members": [],
+            "owners": []
+          }
+        ]
+      }
+    }
+  }
 }

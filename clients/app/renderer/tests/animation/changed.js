@@ -1,8 +1,9 @@
 // Which of a pass's folders a change can draw differently, by what it changed since it left main (`git diff` against
 // their merge base, with what isn't committed yet): a pass with no folders named draws those, and `--all` every one.
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { flag, root } from "./options.js"
+import { previewsOf } from "./pages.js"
 
 const git = (...args) => Bun.spawnSync(["git", "-C", root, ...args]).stdout.toString()
 
@@ -20,8 +21,7 @@ export function changed(all) {
   const own = (folder) => files.some((file) => join(root, file).startsWith(`${drawn(folder)}/`))
   // A folder also draws the apps its previews say they `uses` or `opens`, as Settings draws Sign In's screens.
   const draws = (folder) => {
-    const previews = join(folder, "client/previews.json")
-    const scenes = existsSync(previews) ? Object.values(JSON.parse(readFileSync(previews, "utf8"))) : []
+    const scenes = Object.values(previewsOf(folder))
     return new Set(scenes.flatMap((scene) => [...(scene.uses ?? []), ...Object.values(scene.opens ?? {})]))
   }
   const chosen = files.some(everywhere) ? all : all.filter((folder) => own(folder) || [...draws(folder)].some((app) => own(join(root, "apps", app))))

@@ -110,11 +110,25 @@ const bundle = (source, out, client = source) =>
     if (made.exitCode !== 0) return `didn't build\n${made.stderr.trim()}`
   })
 
+/// `target`'s `client/previews.json`, its scenes by name, with each `{ "$ref": "#/$defs/<key>" }` (JSON Schema's, a subtree or
+/// a data URL that several scenes share, said once in the top-level `$defs`) replaced by what it names.
+export function previewsOf(target) {
+  const file = join(target, "client/previews.json")
+  if (!existsSync(file)) return {}
+  const { $defs: defs = {}, ...scenes } = JSON.parse(readFileSync(file, "utf8"))
+  const expand = (value) => {
+    if (Array.isArray(value)) return value.map(expand)
+    if (value && typeof value === "object") return typeof value.$ref === "string" ? expand(defs[value.$ref.slice("#/$defs/".length)]) : Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, expand(inner)]))
+    return value
+  }
+  return expand(scenes)
+}
+
 /// Builds `target` into `built` as a server builds an app: its packages, its page where one of its scenes draws a page
 /// (an app whose scenes are all of components has none, and may have no page at all), what it keeps as it is, and its
 /// client into COMPONENTS, with a page beside each module a scene names, that draws it. → why it didn't build, if it didn't.
 export async function build(target, built) {
-  const scenes = existsSync(join(target, "client/previews.json")) ? JSON.parse(readFileSync(join(target, "client/previews.json"), "utf8")) : {}
+  const scenes = previewsOf(target)
   const ofComponent = (scene) => !!scene && (scene.component || ofComponent(scenes[scene.like]))
   if (!Object.keys(scenes).length || Object.values(scenes).some((scene) => !ofComponent(scene))) {
     const unbuilt = await bundle(target, built, join(target, "client"))

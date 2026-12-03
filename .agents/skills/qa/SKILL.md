@@ -154,7 +154,9 @@ you show it. Screen wording and look follow `DESIGN.md`: read the section of the
 The renderer's tests are kept in `clients/app/renderer/tests`, the one exception to "no kept tests" (AGENTS.md): a
 subtle pixel bug only a picture comparison finds. A screen's states are scenes (the gallery's, a component's in
 `clients/app/renderer/tests/gallery/*.scenes.tsx`) or previews (an app's, in `apps/<app>/client/previews.json`, what each
-screen shows with what it's given, as SwiftUI and Compose have them; the format is `screenshot.js`'s header). No network
+screen shows with what it's given, as SwiftUI and Compose have them; the format is `screenshot.js`'s header). What several
+scenes share, a subtree or a data URL, is said once in the file's top-level `$defs` and used as `{ "$ref": "#/$defs/<key>" }`,
+JSON Schema's form; readers go through `previewsOf` (`tests/animation/pages.js`). No network
 is needed to see either. A change that makes a screen, or a state of one, adds its preview. An app's previews hold no
 expectations of its own: the renderer's tests run over every one. Every change to how something looks runs, in
 `clients/app/renderer/tests`, after `bun build.js` in `core/ui`:

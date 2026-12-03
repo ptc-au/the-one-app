@@ -4,7 +4,7 @@ import { basename, join } from "node:path"
 import { built, checking, dark, env, FACES, glass, headless, out, present, root, slot, ssh } from "./options.js"
 import { verdict } from "./cache.js"
 import { stopped, work } from "./workers.js"
-import { COMPONENTS, library, pageFolder } from "./pages.js"
+import { COMPONENTS, library, pageFolder, previewsOf } from "./pages.js"
 import { device, devices, hostScore } from "./tiers.js"
 
 
@@ -228,7 +228,7 @@ export const phone = ({ touch, safeArea, ...scene }) => {
 /// answers, taps, size and touch.
 export async function scenesOf(target, built, folder, all = false) {
   if (existsSync(join(target, "client/previews.json"))) {
-    const scenes = JSON.parse(readFileSync(join(target, "client/previews.json"), "utf8"))
+    const scenes = previewsOf(target)
     const whole = (scene) => (scene.like ? { ...whole(scenes[scene.like]), taps: undefined, ...scene, answers: { ...whole(scenes[scene.like]).answers, ...scene.answers } } : scene)
     return Object.entries(scenes)
       .map(([name, scene]) => ({ name, ...whole(scene) }))

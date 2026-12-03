@@ -97,7 +97,7 @@ export { changed } from "./animation/changed.js"
 export { moves, selector } from "./animation/gesture.js"
 export { monospaced } from "./animation/judges.js"
 export { COMPACT, IPHONE, mac, panel, phone, runThere, scenesOf, TITLE_ROW } from "./animation/headless.js"
-export { build, COMPONENTS, copied, library, pageFolder, stale, usedFolder } from "./animation/pages.js"
+export { build, COMPONENTS, copied, library, pageFolder, previewsOf, stale, usedFolder } from "./animation/pages.js"
 
 /// Every folder with motions, or with `--checks` every folder with scenes: the gallery, and each app's.
 const every = () => [here("gallery"), ...readdirSync(join(root, "apps")).map((app) => join(root, "apps", app)).filter((app) => existsSync(join(app, "client/previews.json")) && (checking || loading || readFileSync(join(app, "client/previews.json"), "utf8").includes('"motions"')))]
