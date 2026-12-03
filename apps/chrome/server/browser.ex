@@ -26,7 +26,7 @@ defmodule Chrome.Browser do
   use GenServer
   @behaviour OneCore.Service
   require Logger
-  alias OneCore.Command
+  alias OneCore.{Command, Sealed}
 
   # What a browser may hold in memory, as a medium container's was.
   @memory 4 * 1024 * 1024 * 1024
@@ -301,7 +301,7 @@ defmodule Chrome.Browser do
   @doc "Sends the tarball `quit/2` packed by `link`, sealed with `key`: its size."
   def send_profile(service, session, link, key) do
     %{folder: folder} = GenServer.call(service, {:use, session}) || %{folder: folder(service, session)}
-    Chrome.Sealed.put(Path.join(folder, "user-data.tar.gz"), Base.decode64!(key), link)
+    Sealed.put(Path.join(folder, "user-data.tar.gz"), Base.decode64!(key), link)
   end
 
   @doc "Runs the script `upload` gathers with, in the browser's folder, as Node does."
@@ -316,7 +316,7 @@ defmodule Chrome.Browser do
   @doc "Sends the file `name` of the browser's output, which `gather/4` made, by `link`, sealed with `key`: its size."
   def send_file(service, session, name, link, key) do
     %{folder: folder} = GenServer.call(service, {:use, session}) || raise "#{session} isn't running"
-    Chrome.Sealed.put(Path.join([folder, "output", name]), Base.decode64!(key), link)
+    Sealed.put(Path.join([folder, "output", name]), Base.decode64!(key), link)
   end
 
   @doc "Removes the file `name` of the browser's output."
@@ -673,7 +673,7 @@ defmodule Chrome.Browser do
 
     if user_data do
       tarball = Path.join(folder, "user-data.tar.gz")
-      Chrome.Sealed.get(user_data["link"], Base.decode64!(user_data["key"]), tarball)
+      Sealed.get(user_data["link"], Base.decode64!(user_data["key"]), tarball)
 
       case Command.run(["tar", "-xzf", tarball, "-C", profile], 120) do
         %{exit: 0} -> File.rm(tarball)

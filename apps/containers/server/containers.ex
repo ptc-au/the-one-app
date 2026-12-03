@@ -19,7 +19,7 @@ defmodule Containers do
   @idle_hours 4
   @remove_after_days 3
   @container %{type: "string", description: "the container, by its name"}
-  # Where `upload` and `download` send a file or fetch it, and what it's sealed with (`Containers.Sealed`).
+  # Where `upload` and `download` send a file or fetch it, and what it's sealed with (`OneCore.Sealed`).
   @link %{
     type: "object",
     description: "A short-lived link to one blob, as OneCore.Artifact.link/3 gives it",
@@ -89,7 +89,7 @@ defmodule Containers do
   @impl true
   def requires do
     %{
-      "core" => ">= 0.34.424",
+      "core" => ">= 0.48.26",
       "database" => "to keep your containers",
       "webrtc" => "to show a container's screen live"
     }

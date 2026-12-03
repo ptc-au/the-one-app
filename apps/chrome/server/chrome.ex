@@ -14,7 +14,7 @@ defmodule Chrome do
 
   A browser's profile is its user data dir. As one is created it offers `chrome.starting`, for an app to hand it a user
   data dir to start from: a blob in the bucket, by a link and the key it's sealed with, which the service fetches
-  (`Chrome.Sealed`). An app that keeps one takes it with `quit`, which leaves a gzipped tarball of it on the browser's
+  (`OneCore.Sealed`). An app that keeps one takes it with `quit`, which leaves a gzipped tarball of it on the browser's
   machine for the app to send with `send`, and as a browser closes it offers `chrome.closing`, for that app to refuse
   while it hasn't. No hook moves a profile's bytes, which take longer than a hook has, and no tool's result carries them.
 
@@ -172,7 +172,7 @@ defmodule Chrome do
   def own, do: :network
 
   @impl true
-  def requires, do: %{"core" => ">= 0.38.5", "sandbox" => "to run each browser behind the wall", "webrtc" => "to show a browser's screen live"}
+  def requires, do: %{"core" => ">= 0.48.26", "sandbox" => "to run each browser behind the wall", "webrtc" => "to show a browser's screen live"}
 
   @impl true
   def offers do

@@ -12,7 +12,7 @@ defmodule Containers.Podman do
   """
   use GenServer
   @behaviour OneCore.Service
-  alias Containers.Sealed
+  alias OneCore.Sealed
 
   # The most of each of what a command prints that's given back: the end of it, where errors usually are.
   @max_bytes 64 * 1024
@@ -442,7 +442,7 @@ defmodule Containers.Podman do
 
   @doc """
   Sends a file of the container to the bucket, sealed with `key` (base64), by `link`, which writes one blob: copied out
-  by `podman cp`, which reads a stopped container's too, and sent a chunk at a time (`Containers.Sealed`), so a file
+  by `podman cp`, which reads a stopped container's too, and sent a chunk at a time (`OneCore.Sealed`), so a file
   of any size is sent and none is ever whole in memory. Gives its size in bytes.
   """
   def upload(service, id, path, link, key) do

@@ -1412,7 +1412,7 @@ defmodule Vault do
     end
   end
 
-  # What Chrome's `upload` sent, sealed as Containers seals a file (`Containers.Sealed`): a version byte, 1, then, a
+  # What Chrome's `upload` sent, sealed as `OneCore.Sealed` seals a file: a version byte, 1, then, a
   # secret being far less than its chunk of 1 MiB, one chunk sealed with AES-256-GCM under the nonce 0, as the last,
   # with its tag after it.
   defp opened(<<1, sealed::binary>>, key) when byte_size(sealed) >= 16 do
