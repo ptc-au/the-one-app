@@ -22,7 +22,7 @@ defmodule OneCore.Apps do
   require Logger
   require OpenTelemetry.Tracer, as: Tracer
   alias OneCore.{Bucket, Call, Hooks, Iroh, Jobs, Server, Servers, Services, Skills, User}
-  alias OneCore.Apps.{Listings, LoadedVersion, Store, Version, Visible}
+  alias OneCore.Apps.{Listings, LoadedVersion, Store, Version, View, Visible}
 
   @network "network"
   # The app whose services say which servers can run untrusted apps (`walled?/1`): the network's, which One Core asks
@@ -130,7 +130,16 @@ defmodule OneCore.Apps do
   Holds the latest version of the app `artifact` loaded: `{:ok, version}`, or `:absent` if it isn't running here.
   It stays loaded until the process that asked lets go of it (`OneCore.Apps.LoadedVersion.release/1`) or ends.
   """
-  def hold(artifact), do: ask({:hold, artifact})
+  def hold(artifact) do
+    pick = fn view ->
+      case loaded(view.running[artifact]) do
+        %Version{} = version -> {:ok, [version], version}
+        nil -> :absent
+      end
+    end
+
+    View.held(&view/0, pick, &LoadedVersion.hold(&1, self()))
+  end
 
   @doc "The apps something that runs for `who` finds, by name: each one's `Version`, which holds its tools, its skill and its apps."
   def running(who), do: versions(chain(who))
@@ -158,9 +167,9 @@ defmodule OneCore.Apps do
 
   @doc "The apps installed for `owners`, by name, the first's found first. One this server hasn't looked at is first."
   def versions(owners) do
-    with :unknown <- ask({:running, owners}) do
+    with :unknown <- running(view(), owners) do
       synced(owners)
-      ask({:running, owners})
+      running(view(), owners)
     end
   end
 
@@ -194,16 +203,20 @@ defmodule OneCore.Apps do
   end
 
   @doc "Everyone this server has looked at that the app `artifact` runs for."
-  def running_for(artifact), do: ask({:running_for, artifact})
+  def running_for(artifact),
+    do: for({owner, installed} <- view().installed, artifact in Map.values(installed), do: owner)
 
   @doc "The version running here of the app `artifact`, or `nil`: also where it's only described here."
-  def version(artifact), do: ask({:version, artifact})
+  def version(artifact), do: loaded(view().running[artifact])
 
   @doc """
   The generation of the app `artifact`'s listing (`OneCore.Apps.Listings`) whose build this server has, running or only
   described here, or `nil`.
   """
-  def generation(artifact), do: ask({:generation, artifact})
+  def generation(artifact) do
+    view = view()
+    view.latest[artifact] || view.described[artifact]
+  end
 
   @doc "What `generation/1` gives, by the name Server Debug calls it, until it calls it that."
   def number(artifact), do: generation(artifact)
@@ -215,7 +228,12 @@ defmodule OneCore.Apps do
   for them is called by their own alarms (`OneCore.Jobs`).
   """
   def scheduled do
-    for {owner, name, _jobs, _trusted, own} = app <- ask(:scheduled),
+    view = view()
+
+    for {owner, installed} <- view.installed,
+        {name, artifact} <- installed,
+        %Version{jobs: [_ | _] = jobs, trusted: trusted, own: own} <- [loaded(view.running[artifact])],
+        app = {owner, name, jobs, trusted, own},
         whose = if(own == :network, do: @network, else: owner),
         "#{whose}/own/#{name}/" in keeping(whose),
         do: app
@@ -234,7 +252,7 @@ defmodule OneCore.Apps do
   end
 
   @doc "What's installed for everyone this server has looked at, by who: each app's name there, with the app."
-  def installed, do: ask(:installed)
+  def installed, do: view().installed
 
   @doc """
   The versions running here of the apps `version` requires whose code runs inside it, by their names, as `owner`
@@ -242,7 +260,8 @@ defmodule OneCore.Apps do
   turn. A requirement that isn't running here runs inside nothing, and an untrusted one runs inside only an untrusted
   app, in its sandbox: its code never loads in this server's VM.
   """
-  def required(owner, %Version{} = version), do: ask({:required, owner, version})
+  def required(owner, %Version{} = version),
+    do: inside(view(), [owner, @network], version.trusted, Map.keys(version.requires), %{})
 
   @doc """
   Has everyone this server has looked at looked at again behind the next request for them, and gives who to look
@@ -516,10 +535,25 @@ defmodule OneCore.Apps do
   # A call holds the latest version of its app and of each app whose code runs inside it, however far that goes. A
   # app this server doesn't run is looked for first.
   defp begin(owners, name) do
-    with {:absent, _missing} <- ask({:begin, owners, name}),
+    with {:absent, _missing} <- hold(owners, name),
          _ = synced(Enum.uniq(owners ++ [@network])),
-         {:absent, _missing} <- ask({:begin, owners, name}),
+         {:absent, _missing} <- hold(owners, name),
          do: {:error, "There's no app named #{name}"}
+  end
+
+  # The caller holds them until it lets go of them or ends.
+  defp hold(owners, name) do
+    pick = fn view ->
+      looked(view, owners)
+
+      with {at, artifact} <- found(view, owners, name),
+           %Version{} = version <- view.running[artifact] || {:absent, name} do
+        versions = inside(view, [at, @network], version.trusted, Map.keys(version.requires), %{name => version})
+        {:ok, Map.values(versions), {at, versions}}
+      end
+    end
+
+    with {:ok, {at, versions}} <- View.held(&view/0, pick, &LoadedVersion.hold(&1, self())), do: {:ok, at, versions}
   end
 
   # A call that waits for this server to look at whose apps it runs does under a span of its own, as the look reads the
@@ -538,6 +572,34 @@ defmodule OneCore.Apps do
   # of it is answered once they're there.
   defp ask(message), do: GenServer.call(__MODULE__, message, :infinity)
 
+  # What's read of this without asking it (`OneCore.Apps.View`): there once this has started the apps, and what's read
+  # before then waits for it. When this last looked at each owner is in its table, which a request reads to have it
+  # look again (`behind/2`).
+  defp view do
+    with nil <- View.get() do
+      started()
+      View.get()
+    end
+  end
+
+  # The view is put where it's read, and then what this no longer runs is let go of, and what it `held` (`View.put/2`).
+  # The state keeps the view as it's put, so the next is compared with it without copying. Each owner's versions are
+  # installed for them (`OneCore.Apps.LoadedVersion.installed/1`), which lets go of what they no longer run.
+  defp published(state, held) do
+    view =
+      View.put(Map.take(state, [:installed, :running, :latest, :described]), fn ->
+        LoadedVersion.installed(
+          for {at, installed} <- state.installed,
+              into: %{},
+              do: {at, for({_name, artifact} <- installed, %Version{} = version <- [state.running[artifact]], do: version)}
+        )
+
+        LoadedVersion.release(held)
+      end)
+
+    Map.merge(state, view)
+  end
+
   # A server starts with the latest version of every app it runs whether or not it's asked for them. `installed` is
   # what's installed for each owner it has looked at, and `looked` when it last did; `running` and `latest` are by
   # app. `syncs` is each owner whose apps aren't synced (`sync/2`): the sync in flight, by its task's reference,
@@ -551,8 +613,11 @@ defmodule OneCore.Apps do
     Registry.register(OneCore.Waiting, :network, nil)
     Registry.register(OneCore.Waiting, :listed, nil)
 
-    {:ok, %{installed: %{}, reloaded: %{}, running: %{}, latest: %{}, described: %{}, syncs: %{}, listed: false},
-     {:continue, :start}}
+    # Restarted, what's read waits for the apps to start again (`view/0`).
+    View.forget()
+    :ets.new(__MODULE__, [:named_table, read_concurrency: true])
+
+    {:ok, %{installed: %{}, running: %{}, latest: %{}, described: %{}, syncs: %{}, listed: false}, {:continue, :start}}
   end
 
   @impl true
@@ -562,8 +627,10 @@ defmodule OneCore.Apps do
     # What couldn't be read or started is left out and said in the log, as when the bucket didn't give or refused it:
     # someone's apps, or everyone's, if it couldn't say whose apps run here. A bucket that didn't answer has
     # this server look again once it does (`OneCore.Bucket`). What's loaded already is adopted, not loaded again.
-    {here, state} =
+    {here, state, held} =
       OneCore.Start.step("start apps", fn -> started(key, state) end)
+
+    state = published(state, held)
 
     # Whoever else something loaded here is installed for, this looked at before it restarted: they're looked at
     # again beside this, as reading what's installed for them may call an app, and what's theirs is adopted.
@@ -629,33 +696,32 @@ defmodule OneCore.Apps do
       {loading, newer} =
         :timer.tc(fn -> OneCore.Start.step("start apps loaded", fn -> Store.newer(looking, %{}, true, listed) end) end, :millisecond)
 
-      state =
-        for {owner, read} <- reads, reduce: state do
-          state ->
+      {state, waiting} =
+        for {owner, read} <- reads, reduce: {state, []} do
+          {state, waiting} ->
             with {:ok, {read, installed}} <- read do
               try do
                 mine =
                   for {artifact, _generation, _loaded} = version <- newer, artifact in Map.values(installed), do: version
 
-                {state, _changed, _any} = took_over(state, owner, true, installed, mine)
+                {state, _changed, _any, more} = took_over(state, owner, true, installed, mine)
 
                 Logger.info(
                   "#{owner}'s #{map_size(installed)} apps started here: what's installed read in #{read} ms, the apps loaded in #{loading} ms"
                 )
 
-                state
+                {state, waiting ++ more}
               rescue
-                unanswered -> unstarted(state, owner, unanswered)
+                unanswered -> {unstarted(state, owner, unanswered), waiting}
               end
             else
-              {:error, unanswered} -> unstarted(state, owner, unanswered)
+              {:error, unanswered} -> {unstarted(state, owner, unanswered), waiting}
             end
         end
 
-      LoadedVersion.release(for {_artifact, _generation, {:ok, version}} <- newer, do: version)
-      {here, state}
+      {here, state, waiting ++ for({_artifact, _generation, {:ok, version}} <- newer, do: version)}
     rescue
-      unanswered -> {[], unstarted(state, "everyone", unanswered)}
+      unanswered -> {[], unstarted(state, "everyone", unanswered), []}
     end
   end
 
@@ -682,6 +748,7 @@ defmodule OneCore.Apps do
     end
   end
 
+  def handle_call(:refresh, _from, state), do: {:reply, :ets.delete_all_objects(__MODULE__), state}
   def handle_call(:syncing, _from, state), do: {:reply, Map.keys(state.syncs), state}
 
   def handle_call(:waiting, _from, state) do
@@ -694,7 +761,7 @@ defmodule OneCore.Apps do
   # An app the sync took to be here already, `here`, that another owner's sync dropped meanwhile, isn't running:
   # the owner is out of sync, and the next sync reads it.
   def handle_call({:looked, owner, loads, installed, loaded, here}, _from, state) do
-    {state, changed, any} = took_over(state, owner, loads, installed, loaded)
+    {state, changed, any, waiting} = took_over(state, owner, loads, installed, loaded)
 
     gone =
       for artifact <- Map.values(installed), artifact in here, not is_map_key(state.running, artifact), do: artifact
@@ -702,7 +769,7 @@ defmodule OneCore.Apps do
     state =
       if gone != [] and state.syncs[owner].next == nil, do: put_in(state.syncs[owner].next, {[], [], :all}), else: state
 
-    {:reply, {changed, any}, state}
+    {:reply, {changed, any}, published(state, waiting)}
   end
 
   # What a look at someone compares the bucket with: for someone whose apps run here, the versions loaded, and
@@ -716,64 +783,10 @@ defmodule OneCore.Apps do
     {:reply, {Map.merge(state.described, untrusted), Map.keys(loaded)}, state}
   end
 
-  def handle_call(:refresh, _from, state), do: {:reply, :ok, %{state | reloaded: %{}}}
-  def handle_call(:installed, _from, state), do: {:reply, state.installed, state}
-  def handle_call({:version, artifact}, _from, state), do: {:reply, loaded(state.running[artifact]), state}
-
-  def handle_call({:generation, artifact}, _from, state),
-    do: {:reply, state.latest[artifact] || state.described[artifact], state}
-
-  def handle_call({:running_for, artifact}, _from, state) do
-    {:reply, for({owner, installed} <- state.installed, artifact in Map.values(installed), do: owner), state}
-  end
-
-  def handle_call({:running, owners}, _from, state) do
-    state = behind(state, owners)
-
-    if Enum.all?(owners, &is_map_key(state.installed, &1)) do
-      # Their own are found before the network's.
-      {:reply, running(state, Enum.reduce(Enum.reverse(owners), %{}, &Map.merge(&2, state.installed[&1]))), state}
-    else
-      {:reply, :unknown, state}
-    end
-  end
-
-  def handle_call(:scheduled, _from, state) do
-    scheduled =
-      for {owner, installed} <- state.installed,
-          {name, artifact} <- installed,
-          %Version{jobs: [_ | _] = jobs, trusted: trusted, own: own} <- [loaded(state.running[artifact])],
-          do: {owner, name, jobs, trusted, own}
-
-    {:reply, scheduled, state}
-  end
-
-  def handle_call({:required, owner, version}, _from, state),
-    do: {:reply, inside(state, [owner, @network], version.trusted, Map.keys(version.requires), %{}), state}
-
-  # The caller holds them until it lets go of them or ends.
-  def handle_call({:begin, owners, name}, {caller, _}, state) do
-    state = behind(state, owners)
-
-    with {at, artifact} <- found(state, owners, name),
-         %Version{} = version <- state.running[artifact] || {:absent, name} do
-      versions = inside(state, [at, @network], version.trusted, Map.keys(version.requires), %{name => version})
-      :ok = LoadedVersion.hold(Map.values(versions), caller)
-      {:reply, {:ok, at, versions}, state}
-    else
-      absent -> {:reply, absent, state}
-    end
-  end
-
-  def handle_call({:hold, artifact}, {caller, _}, state) do
-    case loaded(state.running[artifact]) do
-      %Version{} = version ->
-        :ok = LoadedVersion.hold([version], caller)
-        {:reply, {:ok, version}, state}
-
-      nil ->
-        {:reply, :absent, state}
-    end
+  @impl true
+  def handle_cast({:behind, owners}, state) do
+    behind(state.installed, owners)
+    {:noreply, state}
   end
 
   @impl true
@@ -840,26 +853,39 @@ defmodule OneCore.Apps do
   # Whoever a request is for, and the network, whose apps it may run, are looked at behind it if this server last
   # looked at them more than five minutes ago, once however many requests come meanwhile. One it has never looked at
   # is looked at before the request instead.
-  defp behind(state, owners) do
+  # A request asks this only where one is stale (`running/2`), and this, which alone writes when it looked, looks again.
+  defp behind(installed, owners) do
     now = System.monotonic_time(:millisecond)
 
-    stale =
-      for owner <- Enum.uniq(owners ++ [@network]),
-          is_map_key(state.installed, owner),
-          Map.get(state.reloaded, owner, now - @looks_after) <= now - @looks_after,
-          do: owner
+    for owner <- stale(installed, owners, now) do
+      :ets.insert(__MODULE__, {owner, now})
+      Task.start(fn -> reload(owner) end)
+    end
+  end
 
-    for owner <- stale, do: Task.start(fn -> reload(owner) end)
-    %{state | reloaded: Map.merge(state.reloaded, Map.new(stale, &{&1, now}))}
+  # Has this look again at whoever of `owners` it looked at long enough ago (`behind/2`), without waiting for it.
+  defp looked(view, owners) do
+    if stale(view.installed, owners, System.monotonic_time(:millisecond)) != [],
+      do: GenServer.cast(__MODULE__, {:behind, owners})
+  end
+
+  defp stale(installed, owners, now) do
+    for owner <- Enum.uniq(owners ++ [@network]),
+        is_map_key(installed, owner),
+        (case :ets.lookup(__MODULE__, owner) do
+           [{_owner, looked}] -> looked <= now - @looks_after
+           [] -> true
+         end),
+        do: owner
   end
 
   # What's installed for `owner` is `installed` now, and each version in `loaded` takes over from its app's if it's
   # newer: deploys that finish out of order still leave the one of the latest generation, as the bucket has it. Where
   # this server `loads` the owner's apps, a version described takes over too: it's one that waits here for this
   # server's update (`OneCore.Apps.Store.loaded/2`), and one that loads nowhere leaves none, as a stale copy never runs
-  # in place of the latest. An app that's installed for nobody this server has looked at no longer runs here. Each
-  # owner's versions are installed for them (`OneCore.Apps.LoadedVersion.installed/1`), which lets go of what they no
-  # longer run. Gives the apps whose version changed, and whether anything did.
+  # in place of the latest. An app that's installed for nobody this server has looked at no longer runs here, once
+  # what's read is published (`published/2`). Gives the apps whose version changed, whether anything did, and the
+  # versions described that began to wait, held by this.
   defp took_over(state, owner, loads, installed, loaded) do
     {state, changed} =
       Enum.reduce(loaded, {state, []}, fn {artifact, generation, loaded}, {state, changed} ->
@@ -896,7 +922,7 @@ defmodule OneCore.Apps do
     {state, waiting} = waiting(state, [])
     changed = Enum.uniq(changed ++ Enum.map(waiting, & &1.artifact))
     any = any or waiting != []
-    state = put_in(state.reloaded[owner], System.monotonic_time(:millisecond))
+    :ets.insert(__MODULE__, {owner, System.monotonic_time(:millisecond)})
 
     artifacts =
       for {_owner, installed} <- state.installed, {_name, artifact} <- installed, into: MapSet.new(), do: artifact
@@ -909,15 +935,6 @@ defmodule OneCore.Apps do
         latest: Map.filter(state.latest, fn {artifact, _generation} -> artifact in artifacts end),
         described: Map.filter(state.described, fn {artifact, _generation} -> artifact in artifacts end)
     }
-
-    LoadedVersion.installed(
-      for {at, installed} <- state.installed,
-          into: %{},
-          do: {at, for({_name, artifact} <- installed, %Version{} = version <- [running[artifact]], do: version)}
-    )
-
-    # What's installed for them holds what began to wait now.
-    LoadedVersion.release(waiting)
 
     changed = Enum.uniq(changed ++ Map.keys(dropped))
 
@@ -943,7 +960,8 @@ defmodule OneCore.Apps do
       :ets.insert(Hooks, {at, hooking, offered})
     end
 
-    {state, changed, any}
+    # What's installed for them holds what began to wait now, once it's published (`published/2`).
+    {state, changed, any, waiting}
   end
 
   # Each app whose code runs here and runs the code of an app that waits here (`waits?/3`) waits too, as it's
@@ -996,9 +1014,17 @@ defmodule OneCore.Apps do
   defp runs(%Version{} = version), do: Version.runs(version)
   defp runs(_none), do: nil
 
-  # The versions running of the apps `installed`, by their names there.
-  defp running(state, installed) do
-    for {name, artifact} <- installed, version = state.running[artifact], into: %{}, do: {name, version}
+  # The apps installed for `owners`, by name, their own found before the network's, or `:unknown` where this hasn't
+  # looked at one of them. One looked at long enough ago is looked at again behind it.
+  defp running(view, owners) do
+    looked(view, owners)
+
+    if Enum.all?(owners, &is_map_key(view.installed, &1)) do
+      installed = Enum.reduce(Enum.reverse(owners), %{}, &Map.merge(&2, view.installed[&1]))
+      for {name, artifact} <- installed, version = view.running[artifact], into: %{}, do: {name, version}
+    else
+      :unknown
+    end
   end
 
   # Who the app `name` was installed for and the app, as the first of `owners` that has one by that name finds
