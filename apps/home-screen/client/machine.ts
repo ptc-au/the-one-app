@@ -7,15 +7,14 @@
 //     step(owner): on Home only.   list ─pick─► another owner: on Home only
 //   open ─► category (App Library), as now
 //   holding (an app in the App Library) ─lift─► editing.dragging, with Home brought forward on the last owner
-//   editing.dragging: over (rested a moment at a place) · flip(page ±1) · flip(owner ±1) · stack · drop ─► still | asking | refused
+//   editing.dragging: over (rested a moment at a place) · flip(page ±1) · flip(owner ±1) · stack · drop ─► still | refused
 //     flip: held at an edge, or a second finger's swipe, which pages as a swipe does while the first holds what's
 //     carried. stack: a second finger's tap on another app, which joins what's carried, and lands after it as it ends
-//   asking ─install─► installing ─installed─► still (placed) · ─failed─► still (back, saying why) · ─cancel─► still (back)
 //   refused ─dismiss─► still (back)
-//   dragging · asking · installing · refused ─done · link─► still (back), then Done ends editing, or the link is followed
+//   dragging · refused ─done · link─► still (back), then Done ends editing, or the link is followed
 //
 // An app the window shows over it leaves it as it is, a phone's Home Screen under an app: what's open is open, editing
-// goes on, and an install finishes where it was dropped, or goes back, as it would have in front.
+// goes on.
 //
 // Only Home is an owner's: you, everyone and each of your groups have Home pages, one owner above another. The App
 // Library comes after Home's screenfuls, as an iPhone's does, and is one for everyone you can reach. The App Store is
@@ -136,9 +135,8 @@ export interface Held {
   rect?: { x: number; y: number; width: number; height: number }
 }
 
-/** Where what's carried was dropped: on an owner it's installed for (`place`), on one it isn't but who you may
- * install for (`ask`), or on one whose pages you may not change (`refuse`). */
-export type Drop = "place" | "ask" | "refuse"
+/** Where what's carried was dropped: on an owner whose pages you change and it opens for (`place`), or not (`refuse`). */
+export type Drop = "place" | "refuse"
 
 interface Context {
   /** Each owner's screenfuls, each by its section, in order: Home's, then the App Library. */
@@ -200,11 +198,6 @@ export type Event =
   | { type: "stack"; page: number; index: number }
   /** It was let go, and where it landed says what follows. */
   | { type: "drop"; to: Drop }
-  /** The question an app dropped where it isn't installed asks: Install, and how that went, or Cancel. */
-  | { type: "install" }
-  | { type: "installed" }
-  | { type: "failed" }
-  | { type: "cancel" }
   /** An item's ⊖: off the page, still in the App Library. */
   | { type: "remove"; page: number; index: number }
   /** + opens the widget gallery; a widget picked in a size goes first on the screenful shown. */
@@ -284,7 +277,6 @@ export const machine = setup({
       const item = editing?.pages[shown(editing.pages)[page]]?.items[index]
       return !!item && !item.widget && !!held?.item && !held.item.widget && !same(item, held.item)
     },
-    ask: ({ event }) => (event as Extract<Event, { type: "drop" }>).to === "ask",
     refuse: ({ event }) => (event as Extract<Event, { type: "drop" }>).to === "refuse",
   },
   actions: {
@@ -515,31 +507,11 @@ export const machine = setup({
               { guard: ({ event }) => "by" in event, actions: ["flip", "glide"] },
               { guard: "another", actions: ["turn", "glide"] },
             ],
-            drop: [{ guard: "ask", target: "asking" }, { guard: "refuse", target: "refused" }, { target: "still" }],
+            drop: [{ guard: "refuse", target: "refused" }, { target: "still" }],
           },
         },
-        // Dropped on an owner it isn't installed for: Install it for them? It waits where it was dropped.
-        // Done and a link leave editing, which keeps what was edited, so what was dropped goes back first, and what left is
-        // heard again from where it is.
-        asking: {
-          on: {
-            install: "installing",
-            cancel: { target: "still", actions: "back" },
-            done: { target: "still", actions: ["back", raise(({ event }) => event)] },
-            link: { target: "still", actions: ["back", raise(({ event }) => event)] },
-          },
-        },
-        // It's installing for them, where it was dropped, until that's done, or it's cancelled and back in the App Library.
-        installing: {
-          on: {
-            installed: "still",
-            failed: { target: "still", actions: "back" },
-            cancel: { target: "still", actions: "back" },
-            done: { target: "still", actions: ["back", raise(({ event }) => event)] },
-            link: { target: "still", actions: ["back", raise(({ event }) => event)] },
-          },
-        },
-        // Dropped on an owner whose pages are someone else's to change: it goes back once that's been said.
+        // Dropped where it can't go, on pages someone else changes or an owner it doesn't open for: it goes back once
+        // that's been said.
         refused: {
           on: {
             dismiss: { target: "still", actions: "back" },

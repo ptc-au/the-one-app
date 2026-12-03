@@ -21,7 +21,7 @@ import { OpenCategory } from "./category.tsx"
 import { made } from "./library.tsx"
 import { Holding } from "./holding.tsx"
 import { Overview } from "./overview.tsx"
-import { Gallery, Asking, Refused, EditBar } from "./editing.tsx"
+import { Gallery, Refused, EditBar } from "./editing.tsx"
 import { createLauncher, LauncherPanel, launcherKeys } from "./launcher.tsx"
 import { Phone } from "./phone.tsx"
 import { createScreens } from "./screens.ts"
@@ -200,14 +200,7 @@ function HomeScreenShown(props: { owners: Owner[]; layout: ReturnType<typeof cre
         </Show>
         <Show when={editing()}>{(edited) => <Gallery owner={props.owners[edited().owner]} />}</Show>
         <Show when={state().matches("editing") && !state().context.held?.item?.widget && state().context.held?.item && state().context.held}>
-          {(held) => (
-            <>
-              <Asking owner={owner()} held={held()} />
-              <Show when={owner().subject}>
-                <Refused owner={owner()} held={held()} />
-              </Show>
-            </>
-          )}
+          {(held) => <Refused owner={owner()} held={held()} />}
         </Show>
       </>
   )

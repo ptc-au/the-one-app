@@ -106,7 +106,6 @@ export const looks = styles({
   // An empty page's words, inside its margins and in its middle, as iOS's ContentUnavailableView is.
   empty: (top: number, start: number, end: number, bottom: number) => ({ position: "absolute", top, start, end, bottom, alignItems: "center", justifyContent: "center", textAlign: "center" }),
   placed: (start: number, top: number, width: number, height: number, translateX: number, translateY: number, rotate: number, opacity: number) => ({ position: "absolute", start, top, width, height, translateX, translateY, rotate, opacity }),
-  installing: { position: "absolute", borderRadius: tokens.radius.full, backgroundColor: tokens.colour.overlay, color: tokens.colour.background, alignItems: "center", justifyContent: "center" },
   minus: { position: "absolute", zIndex: 2, borderRadius: tokens.radius.full, backgroundColor: tokens.colour.secondaryLabel, color: tokens.colour.background, alignItems: "center", justifyContent: "center" },
   // The App Library: its categories, each a square of its first apps, as many across as fit (`shelf`), with the gap
   // between them in points, as iOS's are, and what's found.
@@ -165,9 +164,8 @@ export const looks = styles({
   set: { scale: 1 },
   opens: { opacity: { default: 1, entering: 0 }, scale: { default: 1, entering: 0.25 }, transitionProperty: ["opacity", "scale"], transition: tokens.motion.snappy },
   copyAt: (start: number, top: number, width: number, height: number, scale: number) => ({ start, top, width, height, scale }),
-  installedFor: { paddingInline: tokens.grid[4], paddingBlock: tokens.grid[2.5], borderBottomWidth: tokens.length.hairline, borderColor: tokens.colour.quinaryLabel },
+  menuNote: { paddingInline: tokens.grid[4], paddingBlock: tokens.grid[2.5], borderBottomWidth: tokens.length.hairline, borderColor: tokens.colour.quinaryLabel },
   holdItem: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: tokens.grid[4], minHeight: sizes.menuRow, paddingInline: tokens.grid[4], borderTopWidth: tokens.length.hairline, borderColor: tokens.colour.quinaryLabel },
-  holdWhy: { paddingBlock: tokens.grid[2.5], color: tokens.colour.secondaryLabel },
   // Adding a widget: its sizes, each a preview, the one chosen ringed.
   widgetIcon: { width: tokens.grid[8], height: tokens.grid[8], borderRadius: tokens.radius.icon },
   sizes: { gap: tokens.grid[4] },
@@ -227,10 +225,7 @@ export const looks = styles({
   widgetCard: { display: "grid" },
   // Installing an app for an owner, or being told you can't.
   ask: { alignItems: "center", gap: tokens.grid[3] },
-  askIcons: { flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: tokens.grid[3] },
-  askIcon: { width: tokens.grid[16], height: tokens.grid[16], borderRadius: tokens.radius.icon },
   askWhy: { color: tokens.colour.secondaryLabel, textAlign: "center" },
-  askButtons: { alignSelf: "stretch", gap: tokens.grid[3], paddingTop: tokens.grid[2] },
   askButton: { alignSelf: "stretch", paddingTop: tokens.grid[2] },
   // What a finger carries, drawn from where it was lifted.
   carry: { position: "absolute", zIndex: 30, display: "grid", pointerEvents: "none" },

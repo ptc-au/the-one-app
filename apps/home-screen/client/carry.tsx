@@ -6,7 +6,7 @@ import { carries, type Drop, type Held, nearest, shown } from "./machine.ts"
 import { type Entrypoint, type Widget as WidgetItem } from "./types.ts"
 import { looks } from "./looks.ts"
 import { cardTop, home, state, launcher, room, laidPage, quietFor, finger, setLanding } from "./store.ts"
-import { type Owner, owners, draft, installedFor } from "./owners.ts"
+import { type Owner, owners, draft, runsFor } from "./owners.ts"
 import { Card, Count, Tile } from "./tiles.tsx"
 import { type Screens } from "./screens.ts"
 import { type Paging } from "./paging.ts"
@@ -20,7 +20,7 @@ export function createCarry(props: { owners: Owner[] }, layout: Screens, paging:
   // What's carried, while it's dragged: a copy that lifts larger and follows the finger one to one, over what it would
   // go before. Held at a side of the screen a moment, it goes on to the next page, or the one before; at its top or
   // bottom, to the previous owner's pages, or the next one's. Let go, it springs into its place from where it was, at
-  // the speed it was moving, and where that's on an owner it isn't installed for, or whose pages aren't yours to
+  // the speed it was moving, and where that's on an owner it doesn't open for, or whose pages aren't yours to
   // change, what follows is asked or said.
   const [copy, setCopy] = createSignal<Copy>()
   createEffect(
@@ -107,7 +107,7 @@ export function createCarry(props: { owners: Owner[] }, layout: Screens, paging:
         const { held, at } = home.getSnapshot().context
         const owner = untrack(owners)![at.owner]
         const items = held?.item ? [held.item, ...(held.stack ?? [])] : []
-        const to: Drop = !owner.arranges ? "refuse" : items.every((item) => item.widget || installedFor(item as Entrypoint, owner)) ? "place" : "ask"
+        const to: Drop = owner.arranges && items.every((item) => item.widget || runsFor(item as Entrypoint, owner)) ? "place" : "refuse"
         home.send({ type: "drop", to })
       }
       finger.carry = { move, drop }

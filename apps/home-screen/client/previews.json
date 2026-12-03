@@ -6838,7 +6838,7 @@
       }
     }
   },
-  "Home, asked to install": {
+  "Home, an app dropped where it doesn't open": {
     "like": "Home, editing",
     "taps": [
       {
@@ -7204,127 +7204,6 @@
               "name": "Done"
             }
           }
-        }
-      ]
-    }
-  },
-  "Home, installing": {
-    "like": "Home, asked to install",
-    "taps": [
-      {
-        "role": "button",
-        "name": "Notes",
-        "nth": 0,
-        "hold": 600
-      },
-      "Edit Home Screen",
-      {
-        "op": "trace",
-        "after": 0,
-        "events": [
-          {
-            "ms": 0,
-            "kind": "move",
-            "x": 59,
-            "y": 156
-          },
-          {
-            "ms": 0,
-            "kind": "down",
-            "x": 59,
-            "y": 156
-          },
-          {
-            "ms": 100,
-            "kind": "move",
-            "x": 120,
-            "y": 220
-          },
-          {
-            "ms": 300,
-            "kind": "move",
-            "x": 210,
-            "y": 330
-          },
-          {
-            "ms": 500,
-            "kind": "up",
-            "x": 210,
-            "y": 330
-          }
-        ]
-      },
-      "Install"
-    ],
-    "latency": 2000,
-    "wait": 500,
-    "checks": {
-      "Cancel puts it back, and editing goes on": [
-        {
-          "press": {
-            "role": "button",
-            "name": "Cancel"
-          }
-        },
-        {
-          "expect": {
-            "gone": {
-              "role": "dialog",
-              "name": "Installing Notes for you…"
-            }
-          }
-        },
-        {
-          "expect": {
-            "shown": {
-              "role": "button",
-              "name": "Done"
-            }
-          }
-        },
-        {
-          "wait": 7000
-        },
-        {
-          "press": {
-            "role": "button",
-            "name": "Done"
-          }
-        },
-        {
-          "expect": {
-            "gone": {
-              "role": "button",
-              "name": "Done"
-            }
-          }
-        }
-      ],
-      "Escape cancels it, and a second ends editing": [
-        {
-          "key": "Escape"
-        },
-        {
-          "expect": {
-            "shown": {
-              "role": "button",
-              "name": "Done"
-            }
-          }
-        },
-        {
-          "key": "Escape"
-        },
-        {
-          "expect": {
-            "gone": {
-              "role": "button",
-              "name": "Done"
-            }
-          }
-        },
-        {
-          "wait": 7000
         }
       ]
     }

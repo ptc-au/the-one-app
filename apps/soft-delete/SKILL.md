@@ -4,7 +4,7 @@ description: Read when someone wants back something they deleted, asks what they
 metadata:
   title: "Recently Deleted"
   subtitle: "Restore what you deleted"
-  about: "Keeps what's deleted for 30 days, then deletes it for good. Restore anything before then, even an app you uninstalled, with what it kept."
+  about: "Keeps what's deleted for 30 days, then deletes it for good. Restore anything before then, even an app you deleted."
   category: Utilities
 ---
 
@@ -18,15 +18,12 @@ restored one is **active** again.
 - `list` lists what you own that's deleted, the latest first: each item's artifacts, who deleted it, and when it's
   purged. For a group's things, ask for the group (`ONE_SUBJECT=groups/<name>`).
 - `restore --item <id>` restores one as it was. Where something new was made at its name since, it's restored beside
-  it as `notes-2` (then `notes-3`), and the answer says where. One whose app isn't installed is restored anyway and
-  opens once the app is installed again.
+  it as `notes-2` (then `notes-3`), and the answer says where. One whose app doesn't run for them any more is restored
+  anyway and opens once it does again.
 - `delete --artifact <name>` deletes one. An app's own way of deleting, such as `git-repos remove`, does the same and
   keeps its own list true, so use the app's when it has one. Delete only when asked.
-- An app someone deployed is deleted the same way, by its artifact (`users/alice/apps/notes`), once nobody has
-  it installed: `uninstall` it for everyone first. It's gone from the App Store's Marketplace until it's restored.
-- Uninstalling an app deletes what it kept and made for whoever it was installed for, as one item. Restoring that
-  item installs the app again with all of it, and is the only way an uninstalled app comes back. Purging it removes
-  the app for good with all of it. What was deleted before the uninstall stays its own item.
+- An app someone deployed is deleted the same way, by its artifact (`users/alice/apps/notes`): it stops running for
+  everyone who could see it, and it's gone from the App Store's Marketplace until it's restored.
 - `purge --item <id>` deletes one for good now, and `purge_all` everything you own. Only when asked: neither can be
   undone.
 - `expire` is the clock's, each day: don't call it yourself.

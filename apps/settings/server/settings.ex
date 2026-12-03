@@ -102,7 +102,7 @@ defmodule Settings do
         path: "apps/{name}",
         runtime_version: 4,
         description:
-          "One app you have, as `apps` lists it: Settings' page of it, who has it, Update and Remove App, at /settings/apps/notes.",
+          "One app you have, as `apps` lists it: Settings' page of it, whose it is and Update, at /settings/apps/notes.",
         inputs: %{
           type: "object",
           properties: %{

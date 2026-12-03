@@ -1,7 +1,7 @@
 // A Home page and what's on it: each app or widget where it's placed, jiggling while its page is edited, gliding to
 // where it now goes.
 import { createEffect, createSignal, For, refresh, Show, untrack } from "solid-js"
-import { Button, confirm, Empty, Problem, reducedMotion, Spinner, Status, View } from "ui"
+import { Button, confirm, Empty, Problem, reducedMotion, Status, View } from "ui"
 import { glide, spring } from "./pager.ts"
 import { type Box as Place, cell as cellOf, type Page as Laid } from "./layout.ts"
 import { carries, type Held, type Placed } from "./machine.ts"
@@ -55,7 +55,7 @@ export function HomePage(props: { owner: Owner; index: number; page: number; pla
   // What's carried leaves its place empty, where it'll land, wherever that is as the rest make room.
   const lifted = (cell: Cell) => editingHere() && state().matches({ editing: "dragging" }) && carries(state().context.held, cell.item)
   // Dropped where it isn't installed, what was stacked on it waits with it.
-  const waiting = (cell: Cell) => editingHere() && carries(state().context.held, cell.item) && (state().matches({ editing: "asking" }) || state().matches({ editing: "installing" }) || state().matches({ editing: "refused" }))
+  const waiting = (cell: Cell) => editingHere() && carries(state().context.held, cell.item) && state().matches({ editing: "refused" })
   const arranges = () => props.owner.arranges && !props.small
   const removing = async (item: Item, index: number) => {
     if (await confirm(removal(item))) home.send({ type: "remove", page: props.page, index })
@@ -197,11 +197,6 @@ function HomeCell(props: {
         }
       >
         <Card item={item() as WidgetItem} owner={props.owner} still={props.small || props.jiggles} />
-      </Show>
-      <Show when={props.waiting && state().matches({ editing: "installing" })}>
-        <View role="status" aria-label={`Installing ${item().name}`} style={[looks.installing, looks.at(box().width / 2 - 16, props.laid.tile / 2 - 16, 32, 32)]}>
-          <Spinner />
-        </View>
       </Show>
       <Show when={props.jiggles && props.onRemove}>
         <Minus label={`Remove ${item().name}`} left={widget() ? -6 : Math.max(0, (box().width - props.laid.tile) / 2 - 8)} top={-6} onPress={() => props.onRemove?.()} />

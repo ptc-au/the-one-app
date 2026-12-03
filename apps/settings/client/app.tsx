@@ -4,7 +4,7 @@
 // component (`settings/0`), drawn here if the app is trusted and by its page in a frame if it isn't, as the
 // Vault draws an item type's. Updates and an app's page are Settings' own.
 import { createMemo, createOptimisticStore, createProjection, createSignal, For, refresh, Show } from "solid-js"
-import { Avatar, Badge, Button, call, changed, client, component, confirm, Empty, Errored, Frame, History, Image, List, ListStyle, Loading, mutation, navigate, render, Row, Screen, Search, Section, Spinner, Split, styles, Switch, Text, toast, tokens, toolInput, View, viewport } from "ui"
+import { Avatar, Badge, Button, call, changed, client, component, Empty, Errored, Frame, History, Image, List, ListStyle, Loading, mutation, navigate, render, Row, Screen, Search, Section, Spinner, Split, styles, Switch, Text, toast, tokens, toolInput, View, viewport } from "ui"
 
 /** What an app adds to Settings, as `settings_sections` answers it. */
 interface Added {
@@ -38,7 +38,6 @@ interface App {
   state?: string
   trusted?: boolean | null
   from?: { source: string } | null
-  required_by?: string[]
 }
 
 /** What `services` answers that an app's page shows: where its services run, and what the machines that can't lack. */
@@ -75,8 +74,6 @@ const look = styles({
   /// A group's heading in another section's page: its app's icon and name.
   heading: { flexDirection: "row", alignItems: "center", gap: tokens.grid[2] },
   small: { width: tokens.grid[4], height: tokens.grid[4], borderRadius: tokens.radius.icon },
-  /// Why an app can't be removed, under Remove App.
-  why: { font: tokens.type.small, color: tokens.colour.secondaryLabel, paddingInline: tokens.grid[3] },
   muted: { color: tokens.colour.secondaryLabel },
   personName: { fontWeight: tokens.weight.semibold },
   readable: { gap: tokens.length.gutter, maxWidth: tokens.length.readable },
@@ -134,7 +131,7 @@ function Tile(props: { icon: string | null; small?: boolean }) {
 /// What the ? in the sidebar's bar says.
 const tips = [
   { title: "Find a setting fast", body: "Type a few letters in Search to find a setting or an app." },
-  { title: "Every app has a page", body: "Open an app under Apps to see who has it, update it or remove it." },
+  { title: "Every app has a page", body: "Open an app under Apps to see whose it is, or update it." },
   { title: "Updates in one place", body: "Updates shows when this device or an app has a new version ready." },
 ]
 
@@ -373,7 +370,7 @@ const allow = mutation<[app: string, allow: boolean]>({
   refresh: notifying,
 })
 
-/// An app's page: who it's for, whether it's trusted, its notifications, its update, what it adds here, and Remove App.
+/// An app's page: whose it is, whether it's trusted, its notifications, its update and what it adds here.
 function AppPage(props: { identity: string }) {
   const found = () => apps.apps.find((one) => `${one.for}:${one.name}` === props.identity)
   // Where the app was just removed, `apps` has lost it a tick before this page closes: what it was until it does.
@@ -400,18 +397,10 @@ function AppPage(props: { identity: string }) {
     await doing(() => call("apps_update", { name: app().name }, { subject: app().for }))
     setWorking()
   }
-  const remove = async () => {
-    const also = app().required_by ?? []
-    const text = also.length
-      ? `${also.join(", ")} ${also.length === 1 ? "needs" : "need"} it and will be removed too. They're in Recently Deleted for 30 days.`
-      : "It's in Recently Deleted for 30 days, with what it kept."
-    if (!(await confirm({ heading: `Remove ${app().title}?`, text, action: "Remove", destructive: true }))) return
-    if (await doing(() => call("uninstall", { name: app().name, confirm: also.length > 0 }, { subject: app().for }))) setOpen()
-  }
   return (
     <Screen heading={app().title} back>
       <List>
-        <Row heading="Installed For" end={<Text>{whose(app().for)}</Text>} />
+        <Row heading="Owner" end={<Text>{whose(app().for)}</Text>} />
         <Show when={app().trusted != null}>
           <Row
             heading="Trusted"
@@ -436,14 +425,6 @@ function AppPage(props: { identity: string }) {
         )}
       </For>
       <Groups in="app" app={app().name} inputs={appInputs()} show={(inputs?: object) => navigate("settings_app", { name: app().name, for: app().for, ...inputs })} />
-      <List>
-        <Row
-          heading="Remove App…"
-          text={app().removes ? "It's in Recently Deleted for 30 days, with what it kept." : `This is ${whose(app().for)}'s, and you're not one of its owners.`}
-          destructive={app().removes}
-          onPress={app().removes ? remove : undefined}
-        />
-      </List>
     </Screen>
   )
 }

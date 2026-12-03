@@ -21,7 +21,7 @@ interface Item {
   app: string | null
   title: string
   icon: string | null
-  installed: boolean
+  opens: boolean
   owner: string
   names: string | null
   purges: number
@@ -51,7 +51,7 @@ changed(() => refresh(itemsAnswer))
 const named = (artifact: string) => artifact.split("/").pop()!
 /// An older copy of an app, which a newer one replaced: the app's own artifact, not what it made.
 const copy = (item: Item) => !item.app && item.artifacts[0].includes("/apps/")
-/// What a person calls an item: an app's name, for it uninstalled or an older copy of it, else its one artifact's, as
+/// What a person calls an item: an app's name, for what it kept or an older copy of it, else its one artifact's, as
 /// its app says it where it names them itself, or by its app's name where it can't say here: "Vault item".
 function heading(item: Item) {
   if (item.app || copy(item)) return item.title
@@ -64,7 +64,7 @@ function kind(item: Item) {
   if (copy(item)) return "Older copy of the app"
   return (item.names ? called().get(item.artifacts[0])?.kind : undefined) ?? item.title
 }
-/// What an uninstalled app took with it, as the real things: "With notes, site and 10 more".
+/// What an app kept, as the real things: "With notes, site and 10 more".
 function along(item: Item) {
   const names = item.artifacts.filter((artifact) => artifact.includes("/made/")).map(named)
   if (!names.length) return ""
@@ -99,7 +99,7 @@ async function restore(item: Item) {
   if (!restored) return
   const moved = (restored.restored as { artifact: string; as: string }[]).filter((one) => one.as !== one.artifact)
   if (moved.length) toast(`${named(moved[0].artifact)} is back as ${named(moved[0].as)}, beside the one made since.`)
-  else if (!restored.installed) toast(`${heading(item)} is back. Install ${restored.title} to open it.`)
+  else if (!restored.opens) toast(`${heading(item)} is back. It opens once you have ${restored.title} again.`)
 }
 
 async function purge(item: Item) {
@@ -126,8 +126,8 @@ function Detail(props: { item: Item }) {
       <List>
         <Row start={<Tile icon={item().icon} />} heading={heading(item())} text={kind(item())} />
         <Row heading="Deleted for good in" end={<Text>{left(item())}</Text>} />
-        <Show when={item().state === "deleted" && !item().installed && !item().app}>
-          <Row heading={`Install ${item().title} to open it once it's back.`} />
+        <Show when={item().state === "deleted" && !item().opens && !item().app}>
+          <Row heading={`It opens once you have ${item().title} again.`} />
         </Show>
       </List>
       <Show when={item().state === "deleted"}>

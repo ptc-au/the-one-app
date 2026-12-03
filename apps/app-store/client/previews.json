@@ -1668,13 +1668,13 @@
       }
     ]
   },
-  "Installed App Page": {
+  "App Page, on the Home Screen": {
     "like": "Category",
     "taps": [
       "Notes"
     ]
   },
-  "Not Installed App Page": {
+  "App Page": {
     "like": "Category",
     "taps": [
       "Calendar Sync"
@@ -1691,45 +1691,6 @@
   "App page, its Add to": {
     "like": "Category",
     "taps": ["Calendar Sync", { "role": "button", "name": "Add to" }]
-  },
-  "Install Failed": {
-    "like": "Category",
-    "taps": [
-      "Tasks"
-    ],
-    "answers": {
-      "apps": {
-        "for": "users/sam",
-        "apps": [
-          {
-            "name": "tasks",
-            "for": "users/sam",
-            "app": "users/sam/own/tasks",
-            "state": "not_installed",
-            "stage": null,
-            "why": "Its files couldn't be fetched from example.com.",
-            "deleted": null,
-            "trusted": true,
-            "version": null,
-            "requires": {},
-            "required_by": []
-          },
-          {
-            "name": "notes",
-            "for": "users/sam",
-            "app": "users/sam/own/notes",
-            "state": "installed",
-            "stage": null,
-            "why": null,
-            "deleted": null,
-            "trusted": true,
-            "version": 3,
-            "requires": {},
-            "required_by": []
-          }
-        ]
-      }
-    }
   },
   "Can't Show Apps": {
     "answers": {

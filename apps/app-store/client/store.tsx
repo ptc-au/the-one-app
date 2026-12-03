@@ -1,10 +1,9 @@
-// App Store: every app the network can install, a row of each category. An app's page has Add to, which puts it on a
-// Home Screen, and a row for each owner, with where its install is for them and what to do about it: managing what's installed is
-// otherwise the App Library's. An app's page is a screen of its own, `app-store_app { name }` at /app-store/notes, as
+// App Store: every app the network has, a row of each category. An app's page has Open, and Add to, which puts it on a
+// Home Screen. An app's page is a screen of its own, `app-store_app { name }` at /app-store/notes, as
 // GitHub's repos are, which a link, reload and Back open.
-import { createMemo, createProjection, createSignal, For, Match, refresh, Show, Switch } from "solid-js"
+import { createMemo, createProjection, createSignal, For, refresh, Show } from "solid-js"
 import type { Element } from "solid-js"
-import { Button, call, changed, confirm, Empty, Errored, go, Icon, Image, List, Loading, Menu, navigate, open, Pressable, Problem, Row, Screen, Search, Section, Shelf, Spinner, styles, Text, toast, tokens, toolInput, View } from "ui"
+import { Button, call, changed, Empty, Errored, go, Icon, Image, List, Loading, Menu, navigate, open, Pressable, Row, Screen, Search, Section, Shelf, Spinner, styles, Text, toast, tokens, toolInput, View } from "ui"
 import { sizes } from "./sizes.ts"
 
 const look = styles({
@@ -60,51 +59,10 @@ interface Listed {
   requires: { name: string; title: string; why: string | null }[]
 }
 
-/** An install, as `apps` lists it. */
-interface Install {
-  name: string
-  for: string
-  app: string | null
-  state: "installing" | "installed" | "not_installed" | "recently_deleted" | null
-  stage: string | null
-  deleted: number | null
-  trusted: boolean | null
-  version: number | null
-  requires: Record<string, string>
-  required_by: string[]
-}
-
-/** Whoever apps are installed for that this person sees: themselves, everyone and their groups, by the name a
- * person reads, with what's installed for them and who may install for them. */
-interface Owner {
-  subject?: string
-  name: string
-  who: string
-  installs: Install[]
-  installers: string[]
-}
-
 const json = <T,>(tool: string, inputs?: object, subject?: string): Promise<T> => call(tool, inputs, { subject }).then(JSON.parse)
 
 const market = createProjection(() => json<{ categories: string[]; apps: Listed[] }>("app-store_marketplace"))
 
-const owners = createMemo(async () => {
-  const [groups, people] = await Promise.all([
-    json<{ groups: { group: string; called: string }[] }>("permissions_groups").then(({ groups }) => groups),
-    json<{ people: { who: string; called?: string }[] }>("sign-in_everyone").then(({ people }) => people),
-  ])
-  const called = (who: string) => people.find((person) => person.who === who)?.called ?? who.replace(/^users\//, "").replace(/^./, (first) => first.toUpperCase())
-  const whose: { subject?: string; name: string }[] = [{ name: "You" }, { subject: "network", name: "Everyone" }, ...groups.map(({ group, called }) => ({ subject: group, name: called }))]
-  const all = await Promise.all(
-    whose.map(async (owner): Promise<Owner> => {
-      const listed = await json<{ for: string; apps: Install[] }>("apps", {}, owner.subject)
-      // Anyone installs for themselves; for a group or everyone, whoever may.
-      const installers = owner.subject ? await json<{ users: string[] }>("permissions_users", { artifact: owner.subject, relation: "installer" }).then(({ users }) => users) : [listed.for]
-      return { ...owner, who: listed.for, installs: listed.apps.filter((install) => install.for === listed.for), installers }
-    }),
-  )
-  return { owners: all, me: all[0].who, called }
-})
 /** A Home Screen, as `home-screen_pages` answers it: whether this person arranges it, what's on it and what opens there. */
 interface Home {
   subject?: string
@@ -121,9 +79,8 @@ const homes = createMemo(async () => {
   const all = await Promise.all(whose.map((home) => json<Home>("home-screen_pages", {}, home.subject).then((pages) => ({ ...pages, ...home }), () => undefined)))
   return all.filter((home) => !!home)
 })
-changed(() => (refresh(market), refresh(owners), refresh(homes)))
+changed(() => (refresh(market), refresh(homes)))
 
-type Owners = Awaited<ReturnType<typeof owners>>
 type Market = typeof market
 
 /// Where the app is, as the screen shown says it (`toolInput`): the Marketplace, an app's page (`app-store_app { name }`) and
@@ -139,60 +96,7 @@ const to = (listed: Listed, details = false) => go(() => navigate(details ? "app
 /// One step out: See All to the app's page, an app's page to the Marketplace as it was.
 const out = () => go(() => (screen().details ? navigate("app-store_app", { name: screen().app }) : navigate("app-store_marketplace")), { back: true })
 
-/// What an install's app is, where the Marketplace doesn't list it: its name alone.
-const listed = (market: Market, install: Install): Listed =>
-  market.apps.find((listed) => listed.name === install.name) ?? { name: install.name, app: install.app, source: null, title: install.name, forks: [], icon: null, subtitle: null, about: null, category: null, entrypoints: [], widgets: [], tools: [], trusted: install.trusted, requires: [] }
-
 const and = (words: string[]) => new Intl.ListFormat("en", { type: "conjunction" }).format(words)
-
-/// Who may install for an owner, if not this person: "Only Andre can install for Everyone".
-function only(all: Owners, owner: Owner) {
-  if (owner.installers.includes(all.me) || owner.installers.includes("everyone")) return undefined
-  const who = new Intl.ListFormat("en", { type: "disjunction" }).format(owner.installers.map(all.called))
-  return owner.installers.length ? `Only ${who} can install for ${owner.name}` : `Nobody can install for ${owner.name}`
-}
-
-/// What's being done, by owner and app, while its call runs.
-const [working, setWorking] = createSignal<string>()
-
-/// Runs a call about an app for an owner, says what else it did (`also`: "Gmail uses Google Account to reach your
-/// mail, so it's installed too."), and what went wrong, unless the install shows it itself.
-async function act(owner: Owner, app: string | null, what: string, run: () => Promise<string>) {
-  setWorking(`${owner.who}|${app}|${what}`)
-  try {
-    const done = JSON.parse(await run())
-    if (done.also?.length) toast(done.also.join(" "))
-  } catch (error) {
-    const now = await json<{ apps: Install[] }>("apps", {}, owner.subject).catch(() => ({ apps: [] as Install[] }))
-    const shown = now.apps.find((install) => install.for === owner.who && install.app === app)
-    if (shown?.state !== "not_installed") toast(error as Error)
-  } finally {
-    setWorking()
-    refresh(owners)
-  }
-}
-
-const retry = (owner: Owner, done: Install) => act(owner, done.app, "retry", () => call("apps_retry", { name: done.name }, { subject: owner.subject }))
-
-/// Uninstalls, first warning where apps installed for them require it: they go too.
-async function uninstall(market: Market, owner: Owner, done: Install) {
-  const title = listed(market, done).title
-  if (done.required_by.length) {
-    const by = done.required_by.map((name) => owner.installs.find((install) => install.name === name)).filter((install) => !!install)
-    const reasons = [...new Set(by.map((install) => install.requires[done.name]).filter(Boolean))]
-    const reason = reasons.length === 1 ? ` ${reasons[0]}` : ""
-    const titles = by.map((install) => listed(market, install).title)
-    const text = titles.length === 1 ? `${titles[0]} uses ${title}${reason}. It can't work without it, so it'll be uninstalled too.` : `${and(titles)} use ${title}${reason}. They can't work without it, so they'll be uninstalled too.`
-    if (!(await confirm({ heading: `Uninstall ${title}?`, text, action: "Uninstall", destructive: true }))) return
-  }
-  act(owner, done.app, "uninstall", () => call("uninstall", { name: done.name, confirm: done.required_by.length > 0 }, { subject: owner.subject }))
-}
-
-async function trust(market: Market, owner: Owner, done: Install) {
-  const title = listed(market, done).title
-  if (!done.trusted && !(await confirm({ heading: `Trust ${title}?`, text: "It runs on your servers, with everything they can reach, for everyone who has it.", action: "Make Trusted" }))) return
-  act(owner, done.app, "trust", () => call("apps_trust", { name: done.name, trusted: !done.trusted }, { subject: owner.subject }))
-}
 
 /// Where this page loads an icon, from its address, `ui://icons/<sha256>/<file>`: beside its app's own files, at that hash, where the client serves every app's files by version (`<app>@<version>/`), so it's asked for once.
 const src = (icon: string) => icon.replace(/^ui:\/\/([^/]+)\/([^/]+)\//, "../../$1@$2/")
@@ -321,89 +225,8 @@ function AddTo(props: { listed: Listed }) {
 /// Words that are only so, in grey.
 const Quiet = (props: { children: Element }) => <Text style={look.quiet}>{props.children}</Text>
 
-/// What's under way, with its spinner.
-const Busy = (props: { children: Element }) => (
-  <View style={look.busy}>
-    <Spinner />
-    <Quiet>{props.children}</Quiet>
-  </View>
-)
-
-/// An app's place for one owner: where its install is for them, and what to do about it.
-function Where(props: { market: Market; all: Owners; owner: Owner; listed: Listed }) {
-  const done = () => props.owner.installs.find((install) => install.app === props.listed.app)
-  const busy = (what: string) => working() === `${props.owner.who}|${props.listed.app}|${what}`
-  const state = () => done()?.state ?? null
-  // Each state's controls stay as they are while what's listed is asked for again, so an open menu stays open.
-  const now = () => done()!
-  const may = () => !only(props.all, props.owner)
-  // Drawn where the row asks for it, so a menu in it is the row's (a right-click, a long press, a swipe).
-  const end = () => (
-    <Switch>
-      <Match when={state() === "installing"}>
-        <Busy>Installing</Busy>
-      </Match>
-      {/* Restoring is Recently Deleted's, as for everything deleted: one place, as iOS has it. */}
-      <Match when={state() === "recently_deleted" && may()}>
-        <Button variant="secondary" onPress={() => open("settings#section&app=soft-delete&section=deleted", { subject: props.owner.subject })}>Recently Deleted</Button>
-      </Match>
-      <Match when={state() === "installed"}>
-        <View style={look.busy}>
-          <Show when={now().trusted === false}>
-            <Quiet>Untrusted</Quiet>
-          </Show>
-          <Switch fallback={<Quiet>Ready for your AI</Quiet>}>
-            <Match when={props.listed.entrypoints.length}>
-              <Button variant="secondary" onPress={() => open(now().name, { subject: props.owner.subject })}>Open</Button>
-            </Match>
-          </Switch>
-          <Show when={may()}>
-          <Menu.Root onSelect={(value) => (value === "uninstall" ? uninstall(props.market, props.owner, now()) : trust(props.market, props.owner, now()))}>
-            <Menu.Trigger />
-            <Menu.Positioner>
-              <Menu.Content>
-                <Menu.Item value="trust">{now().trusted === false ? "Make Trusted" : "Make Untrusted"}</Menu.Item>
-                <Menu.Separator />
-                <Menu.Item value="uninstall" destructive>Uninstall</Menu.Item>
-              </Menu.Content>
-            </Menu.Positioner>
-          </Menu.Root>
-          </Show>
-        </View>
-      </Match>
-    </Switch>
-  )
-  // Version numbers are the App Store's alone (DESIGN.md).
-  const text = () => (state() === "not_installed" ? "Couldn't install" : state() === "recently_deleted" ? "Uninstalled" : state() === "installed" && now().version ? `Version ${now().version}` : !state() ? (only(props.all, props.owner) ?? "Not installed") : undefined)
-  return <Row heading={props.owner.name} text={text()} end={end()} />
-}
-
-/// What's failed of an app for an owner, on the app's page: installing it. Why is for the network's telemetry and the agents (`apps`), not a person.
-function Failed(props: { all: Owners; owner: Owner; listed: Listed }) {
-  const done = () => props.owner.installs.find((install) => install.app === props.listed.app)
-  const busy = () => working() === `${props.owner.who}|${props.listed.app}|retry`
-  return (
-    <Show when={done()?.state === "not_installed"}>
-      <Problem
-        heading={`Couldn't install for ${props.owner.name}`}
-        text="This can't be installed yet"
-        action={<Show when={!only(props.all, props.owner)}><Button loading={busy()} onPress={() => retry(props.owner, done()!)}>Try Again</Button></Show>}
-      />
-    </Show>
-  )
-}
-
-/// An app's page: what it is, a row for each owner, then what it gives, what it requires and why, and See All.
-function Page(props: { market: Market; all: Owners; listed: Listed }) {
-  // The apps that need it, wherever it's installed, by their names.
-  const requiredBy = () => [
-    ...new Set(
-      props.all.owners.flatMap((owner) => {
-        const done = owner.installs.find((install) => install.app === props.listed.app)
-        return (done?.required_by ?? []).map((name) => listed(props.market, owner.installs.find((install) => install.name === name) ?? { ...done!, name, app: null }).title)
-      }),
-    ),
-  ]
+/// An app's page: what it is, Open and Add to, then what it gives, what it requires and why, and See All.
+function Page(props: { listed: Listed }) {
   return (
     <View style={look.page}>
       <View style={look.top}>
@@ -424,13 +247,8 @@ function Page(props: { market: Market; all: Owners; listed: Listed }) {
           </Show>
         </View>
       </View>
-      <Show when={props.listed.app} fallback={<Quiet>Ask your AI to check it and install it.</Quiet>}>
-        <List each={props.all.owners} keyed={(owner) => owner.who}>
-          {(owner) => <Where market={props.market} all={props.all} owner={owner()} listed={props.listed} />}
-        </List>
-        <For each={props.all.owners} keyed={(owner) => owner.who}>
-          {(owner) => <Failed all={props.all} owner={owner()} listed={props.listed} />}
-        </For>
+      <Show when={!props.listed.app}>
+        <Quiet>Ask your AI to check it and add it.</Quiet>
       </Show>
       <Show when={props.listed.about}>
         <Text>{props.listed.about}</Text>
@@ -459,11 +277,6 @@ function Page(props: { market: Market; all: Owners; listed: Listed }) {
               </Text>
             )}
           </For>
-        </Section>
-      </Show>
-      <Show when={requiredBy().length}>
-        <Section heading="Required by">
-          <Text>{and(requiredBy())}</Text>
         </Section>
       </Show>
       <Show when={props.listed.forks.length}>
@@ -509,9 +322,8 @@ function Details(props: { listed: Listed }) {
   )
 }
 
-function AppStore(props: { market: Market; all: Owners }) {
-  // An app the Marketplace doesn't list, as an installed one may not be, still has its page, as a link opens it.
-  const opened = () => props.market.apps.find((listed) => listed.name === screen().app) ?? (screen().app ? installed(props.market, props.all, screen().app!) : undefined)
+function AppStore(props: { market: Market }) {
+  const opened = () => props.market.apps.find((listed) => listed.name === screen().app)
   const covered = () => !!(screen().app && opened())
   // The Marketplace stays mounted, hidden, under an app's page, so going back shows it as it was, scroll and all, as
   // a navigation stack keeps the screen before.
@@ -523,18 +335,12 @@ function AppStore(props: { market: Market; all: Owners }) {
         </Screen>
       </View>
       <Show when={covered()}>
-        <Show when={screen().details} fallback={<Screen back onBack={out} heading={opened()!.title} largeTitle><Page market={props.market} all={props.all} listed={opened()!} /></Screen>}>
+        <Show when={screen().details} fallback={<Screen back onBack={out} heading={opened()!.title} largeTitle><Page listed={opened()!} /></Screen>}>
           <Details listed={opened()!} />
         </Show>
       </Show>
     </>
   )
-}
-
-/// An app that's installed as the Marketplace doesn't list it, by its name.
-const installed = (market: Market, all: Owners, name: string) => {
-  const install = all.owners.flatMap((owner) => owner.installs).find((one) => one.name === name)
-  return install && listed(market, install)
 }
 
 /// The App Store.
@@ -543,7 +349,7 @@ export default function Store() {
     <Errored heading="Can't show apps" screen={{ heading: "App Store" }}>
       {/* An app's page, linked to, has its own title, which it waits for, not the Marketplace's. */}
       <Loading fallback={<Screen heading={screen().app ? undefined : "App Store"} back={!!screen().app} onBack={out}><Spinner delay /></Screen>}>
-        <AppStore market={market} all={owners()} />
+        <AppStore market={market} />
       </Loading>
     </Errored>
   )

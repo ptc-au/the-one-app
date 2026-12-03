@@ -1,5 +1,4 @@
-// What editing a Home Screen opens over it: the widget gallery, the sheets that ask to install or say no, and + and
-// Done.
+// What editing a Home Screen opens over it: the widget gallery, the sheet that says no, and + and Done.
 import { createMemo, createSignal, For, refresh, Show, untrack } from "solid-js"
 import { Button, call, Empty, Errored, Icon, Image, List, Loading, Pressable, Row, ScrollView, Sheet, Text, toast, type Rect, View } from "ui"
 import { PILLS, TOP_ROW } from "./layout.ts"
@@ -7,7 +6,7 @@ import { type Held } from "./machine.ts"
 import { type Entrypoint, type Size, type Widget as WidgetItem, src } from "./types.ts"
 import { looks } from "./looks.ts"
 import { home, state, room, laidPage } from "./store.ts"
-import { answered, json, type Owner, and, installedFor, named } from "./owners.ts"
+import { answered, json, type Owner, and, runsFor, named } from "./owners.ts"
 import { Card } from "./tiles.tsx"
 
 const SIZES: Record<Size, string> = { "2x2": "Small", "4x2": "Medium", "4x4": "Large" }
@@ -65,63 +64,14 @@ export function Gallery(props: { owner: Owner }) {
 /// What's carried and stacked on it, each as a person reads its name: an app from the App Library by its app's.
 const carriedApps = (held: Held) => [held.item, ...(held.stack ?? [])].flatMap((item) => (item && !item.widget ? [{ item: item as Entrypoint, title: item === held.item ? (held.listed?.title ?? item.name) : item.name }] : []))
 
-/// Apps dropped on an owner they aren't all installed for, who you may install for, wait where they were dropped while
-/// one sheet asks about the ones that aren't: Install, as the App Store installs, for them, one after another, the sheet
-/// staying to say so, with Cancel, and they stay; or Cancel, and they're back where they came from. If one couldn't be
-/// installed they're all back, and a toast says why.
-export function Asking(props: { owner: Owner; held: Held }) {
-  const missing = () => carriedApps(props.held).filter(({ item }) => !installedFor(item, props.owner))
-  const titles = () => and(missing().map(({ title }) => title))
-  const asking = () => state().matches({ editing: "asking" })
-  const installing = () => state().matches({ editing: "installing" })
-  const install = async () => {
-    const [owner, apps] = [props.owner, untrack(missing)]
-    home.send({ type: "install" })
-    for (const { item, title } of apps) {
-      // Cancelled, the one under way finishes and the rest aren't asked for.
-      if (!home.getSnapshot().matches({ editing: "installing" })) break
-      try {
-        // Named as it is where it was taken from, so the entrypoint it's placed as is its own for them too.
-        const done = JSON.parse(await call("install", { app: item.app, name: item.entrypoint.split("/")[0] }, { subject: owner.subject }))
-        if (done.also?.length) toast(done.also.join(" "))
-      } catch (error) {
-        toast(`Couldn't install ${title} for ${named(owner)}. ${(error as Error).message ?? error}`)
-        home.send({ type: "failed" })
-        return void refresh(answered)
-      }
-    }
-    home.send({ type: "installed" })
-    refresh(answered)
-  }
-  const reach = () => {
-    const it = missing().length > 1 ? "them" : "it"
-    return props.owner.subject === "network" ? `Everyone in the network will have ${it}.` : props.owner.subject ? `Everyone in ${props.owner.name} will have ${it}.` : `${missing().length > 1 ? "They'll" : "It'll"} be yours.`
-  }
-  const cancel = () => (asking() || installing()) && home.send({ type: "cancel" })
-  return (
-    <Sheet heading={`${installing() ? "Installing" : "Install"} ${titles()} for ${named(props.owner)}${installing() ? "…" : "?"}`} open={asking() || installing()} onClose={cancel}>
-      <View style={looks.ask}>
-        <View style={looks.askIcons}>
-          <For each={missing()} keyed={({ item }) => item.entrypoint}>
-            {(app) => <Image src={src(app().item.icon)} alt="" style={looks.askIcon} />}
-          </For>
-        </View>
-        <Text style={looks.askWhy}>{reach()}</Text>
-        <View style={looks.askButtons}>
-          <Show when={!installing()}>
-            <Button onPress={install}>Install</Button>
-          </Show>
-          <Button variant="secondary" onPress={cancel}>Cancel</Button>
-        </View>
-      </View>
-    </Sheet>
-  )
-}
-
-/// An app dropped on an owner whose pages are someone else's to change: a sheet says so, and who can, and it goes back.
+/// An app dropped where it can't go, on an owner whose pages are someone else's to change, or one it doesn't open for: a
+/// sheet says so, and who can, or why, and it goes back. An app opens for whoever may see it, as sharing its repo
+/// publishes it: it isn't added to anyone.
 export function Refused(props: { owner: Owner; held: Held }) {
   const title = () => and(carriedApps(props.held).map(({ title }) => title))
+  const unseen = () => carriedApps(props.held).filter(({ item }) => !runsFor(item, props.owner))
   const who = createMemo(async () => {
+    if (props.owner.arranges || !props.owner.subject) return ""
     const [{ users }, { people }] = await Promise.all([
       json<{ users: string[] }>("permissions_users", { artifact: props.owner.subject, relation: "owner" }),
       json<{ people: { who: string; called?: string }[] }>("sign-in_everyone"),
@@ -130,19 +80,34 @@ export function Refused(props: { owner: Owner; held: Held }) {
     return new Intl.ListFormat("en", { type: "disjunction" }).format(users.map(called))
   })
   const dismiss = () => state().matches({ editing: "refused" }) && home.send({ type: "dismiss" })
+  const open = () => state().matches({ editing: "refused" })
   return (
-    <Sheet heading={`You can't add apps for ${props.owner.name}`} open={state().matches({ editing: "refused" })} onClose={dismiss}>
-      <View style={looks.ask}>
-        <Errored heading="Can't show who can">
-          <Loading fallback={<Text> </Text>}>
-            <Text style={looks.askWhy}>{who() ? `Only ${who()} can. Ask them to add ${title()}.` : `Ask one of its owners to add ${title()}.`}</Text>
-          </Loading>
-        </Errored>
-        <View style={looks.askButton}>
-          <Button onPress={dismiss}>OK</Button>
+    <Show
+      when={props.owner.arranges}
+      fallback={
+        <Sheet heading={`You can't add apps for ${props.owner.name}`} open={open()} onClose={dismiss}>
+          <View style={looks.ask}>
+            <Errored heading="Can't show who can">
+              <Loading fallback={<Text> </Text>}>
+                <Text style={looks.askWhy}>{who() ? `Only ${who()} can. Ask them to add ${title()}.` : `Ask one of its owners to add ${title()}.`}</Text>
+              </Loading>
+            </Errored>
+            <View style={looks.askButton}>
+              <Button onPress={dismiss}>OK</Button>
+            </View>
+          </View>
+        </Sheet>
+      }
+    >
+      <Sheet heading={`${and(unseen().map(({ title }) => title))} ${unseen().length > 1 ? "don't" : "doesn't"} open for ${named(props.owner)}`} open={open()} onClose={dismiss}>
+        <View style={looks.ask}>
+          <Text style={looks.askWhy}>{`An app opens for whoever can see it. Once ${unseen().length > 1 ? "they're" : "it's"} shared with ${named(props.owner)}, ${unseen().length > 1 ? "they're" : "it's"} in ${props.owner.subject ? "their" : "your"} App Library.`}</Text>
+          <View style={looks.askButton}>
+            <Button onPress={dismiss}>OK</Button>
+          </View>
         </View>
-      </View>
-    </Sheet>
+      </Sheet>
+    </Show>
   )
 }
 

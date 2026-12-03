@@ -203,21 +203,19 @@ export const press = (listed: Listed, owner: Owner, behind?: boolean, from?: Fro
   if (!behind) open(`settings#app&name=${encodeURIComponent(listed.installed.name)}&for=${encodeURIComponent(listed.installed.for)}`, { from })
 }
 
-/// Who a call about an install is for: a group or the network, or for a user's own, nobody said.
-export const subjectOf = (installed: string) => (installed.startsWith("users/") ? undefined : installed)
 
 export const and = (words: string[]) => new Intl.ListFormat("en", { type: "conjunction" }).format(words)
 
 /// The app something on a page opens: an app's own, or a widget's app.
 export const opener = (item: Item): Entrypoint | undefined => (item.widget ? ((item as WidgetItem).opens ?? undefined) : (item as Entrypoint))
 
-/// Whether an app opens on an owner's pages: it's installed for them, or for everyone.
-export const installedFor = (item: Entrypoint, owner: Owner) => owner.apps.some((one) => one.app === item.app)
+/// Whether an app opens on an owner's pages: it runs for them.
+export const runsFor = (item: Entrypoint, owner: Owner) => owner.apps.some((one) => one.app === item.app)
 
 /// Whether an app can be added to an owner's pages from the App Library: whoever's adding arranges them, it opens
 /// there, and it isn't on them already, even on a page they hide.
 export const addable = (item: Item, owner: Owner) =>
-  !item.widget && owner.arranges && installedFor(item as Entrypoint, owner) && !owner.pages.some((page) => page.items.some((other) => !other.widget && other.entrypoint === theirs(item as Entrypoint, owner)))
+  !item.widget && owner.arranges && runsFor(item as Entrypoint, owner) && !owner.pages.some((page) => page.items.some((other) => !other.widget && other.entrypoint === theirs(item as Entrypoint, owner)))
 
 /// Puts an app last on an owner's last page, as a phone's App Library does.
 export function addToHome(owner: Owner, at: number, item: Item) {
@@ -241,12 +239,6 @@ export async function removeFromHome(owner: Owner, at: number, page: number, ind
 export const theirs = (item: Entrypoint, owner: Owner) => {
   const name = owner.apps.find((one) => one.app === item.app)?.name
   return name ? `${name}/${item.entrypoint.slice(item.entrypoint.indexOf("/") + 1)}` : item.entrypoint
-}
-
-/// Who an install is for, as a person reads it in a sentence: you, Everyone, or a group by its name.
-export const whose = (installed: string) => {
-  const owner = untrack(owners)?.find((one) => one.who === installed)
-  return !owner ? installed : owner.subject ? owner.name : "you"
 }
 
 /// Keeps owners' pages as they were edited, each that changed, for everyone who sees them, and says why if they

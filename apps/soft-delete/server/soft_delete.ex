@@ -3,12 +3,8 @@ defmodule SoftDelete do
   Soft delete, which people see as Recently Deleted: what someone deletes waits for 30 days, so it can be restored as it
   was, before it's purged for good. Anything an app made for someone (`OneCore.Call.make/2`) is deleted with this
   app's `delete`, which an app calls for its person as Git Repos does for a repo, and which an agent calls too. So
-  is an app someone deployed (`<owner>/apps/<name>`), once nobody has it installed, and one superseded by the broader
-  copy of itself that everyone who had it has now (One Core's hook `superseded`). An app uninstalled for
-  someone (One Core's hook `uninstalled`) takes what it kept and made for them along, as one item, and this app's
-  clock and Restore are the only ones it has: restoring the item installs the app again before what it kept is back
-  (`OneCore.Apps.Lifecycle.restore/2`), and purging it removes the app for good once what it kept is erased
-  (`OneCore.Apps.Lifecycle.purge/2`). So neither ever comes back without the other.
+  is an app someone deployed (`<owner>/apps/<name>`): it stops running for everyone who could see it, until it's
+  restored.
 
   Each item is a record in this app's own artifact, `items/<id>`, and it moves through states by the transition
   table `move/2`:
@@ -46,7 +42,6 @@ defmodule SoftDelete do
 
   require Logger
   alias OneCore.{Artifact, Bucket, Call, Hooks, Apps, User}
-  alias OneCore.Apps.Lifecycle
 
   # How long a deleted item can be restored, after which it's purged.
   @retention :timer.hours(24 * 30)
@@ -71,7 +66,7 @@ defmodule SoftDelete do
     do: [%{in: "settings", name: "Recently Deleted", component: "deleted", icon: "client/icon.svg", group: "system", order: 2}]
 
   @impl true
-  def hooks, do: ["uninstalled", "superseded", "renamed", "backups.changing"]
+  def hooks, do: ["renamed", "backups.changing"]
 
   @impl true
   def offers do
@@ -117,7 +112,7 @@ defmodule SoftDelete do
       %{
         name: "delete",
         description:
-          "Deletes something you own that an app made, such as a repo, or an app you deployed that nobody has installed: it's gone from everywhere, until `restore` brings it back as it was. After 30 days it's purged for good",
+          "Deletes something you own that an app made, such as a repo, or an app you deployed: it's gone from everywhere, until `restore` brings it back as it was. After 30 days it's purged for good",
         inputs: only.(%{artifact: artifact}, ["artifact"]),
         outputs: only.(%{item: item, artifact: artifact}, ["item", "artifact"])
       },
@@ -140,13 +135,13 @@ defmodule SoftDelete do
                       artifacts: %{type: "array", items: artifact, description: "What it holds"},
                       app: %{
                         type: ["string", "null"],
-                        description: "The app whose uninstalling deleted it, by the name it was installed by"
+                        description: "The app it was kept with, where it was what an app kept for someone when it was taken away from them"
                       },
                       title: %{type: "string", description: "The name of the app its artifacts are of, as people read it"},
                       icon: %{type: ["string", "null"], description: "That app's icon, where a client reads it, named for what's in it: ui://icons/<sha256>/icon.svg"},
-                      installed: %{
+                      opens: %{
                         type: "boolean",
-                        description: "Whether that app is installed for its owner, to open it once it's restored"
+                        description: "Whether that app runs for its owner, to open it once it's restored"
                       },
                       owner: %{type: "string", description: "Whose it is: users/<name>, groups/<name> or network"},
                       names: %{
@@ -162,7 +157,7 @@ defmodule SoftDelete do
                         description: "Why purging it last failed; it's tried again the next day"
                       }
                     },
-                    ["item", "state", "artifacts", "app", "title", "icon", "installed", "owner", "names", "by", "at", "purges", "why"]
+                    ["item", "state", "artifacts", "app", "title", "icon", "opens", "owner", "names", "by", "at", "purges", "why"]
                   )
               }
             },
@@ -172,16 +167,16 @@ defmodule SoftDelete do
       %{
         name: "restore",
         description:
-          "Restores a deleted item as it was: each artifact at its name, or beside it as notes-2 where something new is there since. An uninstalled app is installed again with what it kept. One whose app isn't installed waits for it",
+          "Restores a deleted item as it was: each artifact at its name, or beside it as notes-2 where something new is there since. One whose app doesn't run for its owner opens once it does",
         inputs: only.(%{item: item}, ["item"]),
         outputs:
           only.(
             %{
               restored: %{type: "array", items: restored},
-              installed: %{type: "boolean", description: "Whether the app its artifacts are of is installed, to open them"},
+              opens: %{type: "boolean", description: "Whether the app its artifacts are of runs for its owner, to open them"},
               title: %{type: "string", description: "That app's name, as people read it"}
             },
-            ["restored", "installed", "title"]
+            ["restored", "opens", "title"]
           )
       },
       %{
@@ -270,45 +265,6 @@ defmodule SoftDelete do
     nil
   end
 
-  # The apps that required it went with it (`with`), and are one item with it: Restore brings them all back. What they
-  # kept and made that goes with them, One Core says (`artifacts`). One Core tells it until it's answered, each time
-  # with the same `item`, which it's kept as once.
-  def hook("uninstalled", %{"for" => owner, "name" => name, "app" => app} = about, call) do
-    went = for %{"name" => other, "app" => artifact} <- List.wrap(about["with"]), do: %{"name" => other, "artifact" => artifact}
-
-    record = %{
-      "owner" => owner,
-      "artifacts" => about["artifacts"],
-      "app" => %{"name" => name, "artifact" => app},
-      "with" => went,
-      "title" => title(call, Path.basename(app)),
-      "by" => call.actor || owner,
-      "at" => now()
-    }
-
-    id = about["item"] || id()
-
-    case change(call, id, {:delete, record}) do
-      # Moving an app's data can take longer than an observer is given, and it's finished later if it's cut short.
-      {:ok, _record} -> Task.start(fn -> aside(call, id) end)
-      {:error, _why} when is_map_key(about, "item") -> :told_already
-    end
-
-    :ok
-  end
-
-  # An app superseded by the broader copy of itself, which everyone who had it has now, is installed for nobody, and
-  # goes as one deleted does, so it comes back as it was if it's restored. One that went already, as when two servers
-  # superseded it at once, has nothing left to delete.
-  def hook("superseded", %{"app" => app}, call) do
-    if app =~ @app and Bucket.list(app <> "/latest") != [] do
-      unused!(app)
-      deleted(call, app)
-    end
-
-    :ok
-  end
-
   # Whether an agent deleted it: not its person on a screen of theirs or their own device's CLI, and not an app's own
   # code, which deletes what it keeps as its person asked.
   defp agent?(call) do
@@ -333,8 +289,8 @@ defmodule SoftDelete do
     id
   end
 
-  # Restores an item: each artifact at its name, or beside something new there since, and an uninstalled app before
-  # what it kept. Gives its record as it was moved.
+  # Restores an item: each artifact at its name, or beside something new there since. Gives its record as it was
+  # moved.
   defp restored(call, id, record) do
     # Something new at an artifact's name since is left as it is, and this one goes beside it.
     as =
@@ -350,17 +306,12 @@ defmodule SoftDelete do
         {:error, why} -> raise why
       end
 
-    with %{"name" => name} <- record["app"],
-         {:error, why} <- Lifecycle.restore(record["owner"], name),
-         do: raise("#{record["title"]} wasn't installed again for #{record["owner"]}: #{why}")
-
     if moved["moved"], do: back(call, id), else: moved
   end
 
   @impl true
   def call("delete", %{"artifact" => name}, call) do
     owns!(call, name)
-    unused!(name)
     if Bucket.list(name <> "/") == [], do: raise("There's nothing at #{name}.\n\n`soft-delete list` lists what's deleted.")
     %{item: deleted(call, name), artifact: name}
   end
@@ -377,7 +328,7 @@ defmodule SoftDelete do
           app: record["app"]["name"],
           title: record["title"],
           icon: icons[record["app"]["name"] || app_of(hd(record["artifacts"]))],
-          installed: installed?(record),
+          opens: opens?(record),
           owner: record["owner"],
           names: names(record),
           by: record["by"],
@@ -393,24 +344,11 @@ defmodule SoftDelete do
   def call("restore", %{"item" => id}, call) do
     record = record!(call, id)
 
-    if app = record["app"] do
-      if Apps.app(record["owner"], app["name"]) != nil or
-           Bucket.list("#{record["owner"]}/own/#{app["name"]}/") != [],
-         do:
-           raise(
-             "#{record["title"]} was installed again since it was deleted. Uninstall it first to restore the one that was."
-           )
-
-      # What an app kept comes back only with it.
-      if not match?(%{"state" => "recently_deleted"}, OneCore.Apps.Installed.read(record["owner"])[app["name"]]),
-        do: raise("#{record["title"]} isn't uninstalled for #{record["owner"]} any more, so what it kept can't come back with it.")
-    end
-
     record = restored(call, id, record)
 
     %{
       restored: for(name <- record["artifacts"], do: %{artifact: name, as: record["as"][name]}),
-      installed: installed?(record),
+      opens: opens?(record),
       title: record["title"]
     }
   end
@@ -549,8 +487,6 @@ defmodule SoftDelete do
 
       _ ->
         for name <- record["artifacts"], name =~ @app, do: Bucket.remove(listing(name))
-        # An uninstalled app goes for good with it, unless it went already.
-        with %{"name" => name} <- record["app"], do: Lifecycle.purge(record["owner"], name)
         {:ok, record} = change(call, id, :purged)
         gone(call, id, record)
         record["artifacts"]
@@ -579,6 +515,7 @@ defmodule SoftDelete do
   defp aside(call, id) do
     record = record(call, id)
     moved_aside(record, id)
+    relisted(record["artifacts"])
 
     case change(call, id, :moved) do
       {:ok, record} ->
@@ -644,14 +581,14 @@ defmodule SoftDelete do
 
   defp listing(app), do: OneCore.Apps.Store.listing(app)
 
-  # Servers look again at what's deployed, so an app deleted or restored leaves the Marketplace or is back in it at once.
+  # Servers look again at what's deployed, so an app deleted or restored stops or starts running for whoever's it is,
+  # and leaves the Marketplace or is back in it, at once: this one, which `notify_servers` doesn't tell, and the others
+  # acting for them.
   defp relisted(names) do
-    apps = for name <- names, name =~ @app, do: User.owner(name)
-
-    if apps != [] do
-      OneCore.Apps.Deploy.forget()
-      OneCore.Server.notify_servers(Enum.uniq(apps))
-    end
+    apps = for name <- names, name =~ @app, into: %{}, do: {name, nil}
+    owners = apps |> Map.keys() |> Enum.map(&User.owner/1) |> Enum.uniq()
+    for owner <- owners, do: OneCore.Apps.reload(owner, apps)
+    if owners != [], do: OneCore.Server.notify_servers(owners, "reload", %{apps: Map.keys(apps)})
   end
 
   # Every record, by its item's id.
@@ -691,14 +628,14 @@ defmodule SoftDelete do
     end
   end
 
-  # An app's name as people read it, as the Marketplace lists it, whether or not it's installed now.
+  # An app's name as people read it, as the Marketplace lists it, whether or not it runs now.
   defp title(call, app),
     do: Enum.find_value(Call.deployed(call), app, &(Path.basename(&1[:app]) == app and is_binary(&1[:title]) and &1[:title]))
 
-  # Whether the app an item's artifacts are of is installed for its owner, so they open once they're back.
-  defp installed?(%{"app" => %{"name" => name}, "owner" => owner}), do: is_map_key(Apps.running(owner), name)
+  # Whether the app an item's artifacts are of runs for its owner, so they open once they're back.
+  defp opens?(%{"app" => %{"name" => name}, "owner" => owner}), do: is_map_key(Apps.running(owner), name)
 
-  defp installed?(%{"artifacts" => [name], "owner" => owner}) do
+  defp opens?(%{"artifacts" => [name], "owner" => owner}) do
     if name =~ @made, do: is_map_key(Apps.running(owner), app_of(name)), else: true
   end
 
@@ -722,7 +659,7 @@ defmodule SoftDelete do
     with {:refuse, why} <- owner(call, name), do: raise(why)
   end
 
-  # Whoever owns an item's artifact owns it, and an uninstalled app's is whoever it was installed for.
+  # Whoever owns an item's artifact owns it, and what an app kept for someone is whoever it was kept for.
   # What's in Recently Deleted for whoever a call runs for: a group's items for a group, and for anyone else whatever
   # they own, which everyone's kept together in the network's.
   defp shown?(%Call{subject: "groups/" <> _ = group} = call, record), do: record["owner"] == group and owns_item?(call, record)
@@ -731,21 +668,6 @@ defmodule SoftDelete do
   defp owns_item?(call, %{"app" => %{}, "owner" => owner}),
     do: if(call.subject == owner, do: Call.owns?(call), else: owner(call, owner) == :ok)
   defp owns_item?(call, %{"artifacts" => [name]}), do: owner(call, name) == :ok
-
-  # An app is deleted only once nobody has it installed: whoever it's installed for, and whoever's it is.
-  defp unused!(name) do
-    if name =~ @app do
-      owner = User.owner(name)
-      installed = OneCore.Apps.Installed.read(owner)
-      using = OneCore.Apps.Installed.installed_for(name) ++ for({_, %{"app" => ^name}} <- installed, do: owner)
-
-      if using != [],
-        do:
-          raise(
-            "#{name} is installed for #{Enum.join(Enum.uniq(using), ", ")}. It's deleted once nobody has it.\n\n`uninstall` it first."
-          )
-    end
-  end
 
   # Whether whoever asked owns the artifact, as the apps that validate `reach` say: a member running a call for a
   # group or the network owns only what they do themselves. A scheduled job is asked by nobody, so it's whoever it
