@@ -5,7 +5,7 @@ description: Use before you run the installed `one`, or anything else, against t
 
 The installed `one` (and the One App's MCP tools) act on the owner's live network, as the owner. The machines here
 run it alongside your work: never install over the installed `one`, stop it, or run it with your own build. For
-anything you build, use a network of your own (`local-network`).
+anything you build, use a network of your own (`tooling/network`, whose header says how).
 
 ## You may
 
@@ -19,7 +19,7 @@ An app of this repo is live on the owner's network about 3 seconds after you dep
     ONE_SUBJECT=network one deploy --name <app> --files-from apps/<app>     # the commit pushed to main
     ONE_SUBJECT=network one deploy https://github.com/ptc-au/the-one-app --name <app> --path apps/<app> --ref <commit>   # back to an earlier one
 
-What's live is a commit: changes not committed are tried on a local network (`local-network`), never deployed here. It
+What's live is a commit: changes not committed are tried on a network of your own (`tooling/network`), never deployed here. It
 compiles first and refuses with the compile error, keeping the build that runs. It reaches this network's servers
 only: every other network takes the app at its next server release (`release`).
 

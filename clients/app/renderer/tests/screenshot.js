@@ -18,7 +18,7 @@
 // 00:00 UTC, as a native host's headless renderer has it, so a fixture's times are said from then.
 //
 // Each scene is drawn on a native host by its headless renderer (clients/app/renderer's `headless` example): the check
-// every change runs (the `qa` skill). With `--web`, a tool for debugging the web client itself and never a routine check,
+// every change to the renderer runs. With `--web`, a tool for debugging the web client itself and never a routine check,
 // it's drawn by our renderer in headless Chromium too, in a frame a fake client answers (its web frame,
 // clients/web/renderer, on Chromium's WebGPU, on the machine's GPU through Vulkan; with `--webgl2` instead, on its WebGL2, its
 // WebGPU turned off, as a phone app's web view without WebGPU draws it), with `--ssh` on a device's GPU too, by its own build of the headless renderer (a Windows

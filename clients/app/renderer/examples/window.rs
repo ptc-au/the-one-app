@@ -17,7 +17,7 @@
 //! (`renderer::render::watchdog`).
 //!
 //! on a desktop: X11 (`xvfb-run -a` where there's none), Windows in its person's session (over ssh, a scheduled task's
-//! `/IT`, as the qa skill starts the app), where Direct3D 12 presents through DirectComposition as the app does, or a
+//! `/IT`, as the app is started there), where Direct3D 12 presents through DirectComposition as the app does, or a
 //! Mac, from its person's own login (over ssh too), where AppKit's application runs on the main thread as the app's
 //! event loop does there, and what's played beside it.
 //! The headless renderer (`headless`) draws offscreen and never presents, so what presenting costs shows only here.

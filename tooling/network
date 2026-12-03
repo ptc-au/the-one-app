@@ -148,7 +148,7 @@ case $action in
     command -v bun >/dev/null || exec mise exec -C "$root" -- "$0" "${original[@]}"
     cd "$root/tooling/emulate" && exec bun setup.ts "$folder" "$root/target/debug/one" allow "${ONE_AS:-owner}" "$named" "$third" ;;
   freeze | unfreeze | suspend | resume)
-    # A server, `server` if none is named, is made a fault of (the skill local-network's Faults), as a person's network
+    # A server, `server` if none is named, is made a fault of (`freeze`, `suspend` and `gap`, at the top), as a person's network
     # meets one: stopped as a machine asleep is, or alive and answering the relay but with its apps' process
     # suspended, which nothing below gives up on, so only a deadline does.
     running || { echo "No network is running in $folder." >&2 && exit 1; }
@@ -402,7 +402,7 @@ start() {
   local origin=0 relay=0
   [[ $1 == server ]] && origin=$origin_port relay=$relay_port
   # Its build is this checkout's code, run by `mix network` from `bin/one_core`, as a release's is, which writes its
-  # node's PID, where a fault is made (the skill local-network's Faults). It's in the home of the `one` on its machine,
+  # node's PID, where a fault is made (`freeze`, `suspend` and `gap`, at the top). It's in the home of the `one` on its machine,
   # `<server>-device`, whose `server/home` is the server's own, and whose record names it.
   local device=$folder/$1-device build version
   build=$("$from/tooling/version") version=$("$program" --version | cut -d' ' -f2)
