@@ -211,7 +211,7 @@ defmodule Settings do
     # Whether whoever asks owns what each is installed for, asked once for each of those (the network, a group, them),
     # all at once: each is a question for the app that decides who may reach what. One it didn't answer in time isn't
     # removable from here now.
-    {owns, _failed} = OneCore.Asks.each(Enum.uniq(Enum.map(listed, & &1.installed)), &Call.owns?(%{call | subject: &1}))
+    {owns, _failed} = OneCore.Asks.each(Enum.uniq(Enum.map(listed, & &1.for)), &Call.owns?(%{call | subject: &1}))
     owns = Map.new(owns)
 
     apps =
@@ -219,11 +219,11 @@ defmodule Settings do
         %{
           name: app.name,
           app: app.app,
-          for: app.installed,
+          for: app.for,
           title: app.title || app.name,
           icon: Apps.Icons.address(app.icon),
           category: app.category,
-          removes: owns[app.installed] == true
+          removes: owns[app.for] == true
         }
       end
 

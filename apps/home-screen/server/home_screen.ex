@@ -337,7 +337,7 @@ defmodule HomeScreen do
     # or with an app on its pages.
     widgets =
       for app <- apps,
-          app.installed == call.subject or app.app in in_library or app.app in put,
+          app.for == call.subject or app.app in in_library or app.app in put,
           widget <- app.widgets do
         opens = Enum.find_value(app.entrypoints, &(&1.category != "launcher" && entry(app, &1)))
         Map.merge(widget, %{widget: "#{app.name}/#{widget.tool}", opens: opens})
@@ -434,7 +434,7 @@ defmodule HomeScreen do
       {app, found} ->
         id = "#{app.name}/#{found.page}"
         store(call, &last(&1, %{"entrypoint" => id}))
-        %{entrypoint: id, installed: app.installed}
+        %{entrypoint: id, installed: app.for}
     end
   end
 
@@ -515,7 +515,7 @@ defmodule HomeScreen do
       for scope <- scopes(call),
           removes <- [Call.owns?(%{call | subject: scope})],
           app <- Call.apps(%{call | subject: scope}),
-          app.installed == scope,
+          app.for == scope,
           entry <- shown(app, admins),
           match?("users/" <> _, call.subject) or entry[:subject] != "user" do
         installed = %{for: scope, name: app.name, removes: removes}
