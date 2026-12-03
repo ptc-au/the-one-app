@@ -56,4 +56,10 @@ export const assumptions = [
     doc: "https://curl.se/docs/manpage.html#--max-time, https://docs.rs/reqwest/latest/reqwest/struct.RequestBuilder.html#method.timeout",
     rulesOut: "a fallback that was started never answering because its start waited on a stalled connection for good (`checks/fallback.ts`: a container that's started answers by its next look, or its start fails and `look` starts it again)",
   },
+  {
+    id: "server-clock",
+    says: "A network's server waits for its clock to be synchronised before it starts (`synchronised` in `clients/cli/src/serving.rs`, systemd's `time-sync.target`), and NTP keeps it within a second or so of true time, as Cloudflare keeps its own; so a server's clock and the edge's are apart by far less than the minute `deploy.js` stops before the `until` the network's update gives it (`MARGIN`).",
+    doc: "https://www.freedesktop.org/software/systemd/man/latest/systemd.special.html#time-sync.target, https://developers.cloudflare.com/workers/reference/security-model/#step-1-disallow-timers-and-multi-threading",
+    rulesOut: "an edge deploy still running when the network's update, at its `until`, has another server start the next (`checks/edge-deploys.ts` takes a deploy as stopped by then)",
+  },
 ];

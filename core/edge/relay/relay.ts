@@ -31,6 +31,7 @@ const UPDATE: (keyof Reported)[] = [
   "went_back",
   "deploys_edge",
   "edge_went_back",
+  "edge_deployed",
 ];
 
 const refuse = (status: number, why: string) => new Response(why, { status });

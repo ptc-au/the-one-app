@@ -30,13 +30,16 @@
 // The edge has an update of its own beside it (`edge_update`), which never holds the servers': once they're all up to
 // date on a build the edge is older than, one of them with an app that deploys the edge (`deploys_edge`) is told to
 // deploy its build's (`deploy_edge`, `core/edge/deploy.js`, which rolls the edge back if it doesn't answer as that
-// build). It's tried once for each build, and Update Now tries again:
+// build). It's tried once for each build, and Update Now tries again. One deploys at a time, whatever build each is
+// of: a deploy rolls back to what was live as it began, so two at once undid each other (both networks, 3 Dec, a newer
+// build's deploy starting while the one before still ran). So a deploy is under way until its server says it ended
+// (`edge_deployed`), or its time is up (`until`), by which `deploy.js` has stopped, as it's given that time:
 //
 //     (none) ──the servers are up to date on a build the edge is older than──► deploying
-//     deploying ──the edge runs the build──► (none)
+//     deploying ──the deploy ended, live──► deployed, until the edge says it runs the build, or a newer build
 //     deploying ──the app can't, as it has no token, or the Vault doesn't open there──► needs_setup, said once
-//     deploying ──the deploy went back, or 10 min passed──► failed, said once
-//     any ──a newer build──► (none), and servers first
+//     deploying ──the deploy went back, or its time is up──► failed, said once
+//     needs_setup, failed or deployed ──a newer build──► (none), and servers first
 //
 // A server that's asleep or gone as an update begins, or goes while it's under way, is skipped (but one that stopped
 // on purpose, saying so, as the fallback does until it's needed), and caught up under the same rules once it's back:
@@ -71,6 +74,8 @@ export interface Reported {
   deploys_edge?: boolean;
   /** Why it didn't deploy the edge of `build`, and whether that's as it isn't set up to (`setup`), until one deploys. */
   edge_went_back?: { build: string; why: string; setup?: boolean } | null;
+  /** The build whose edge it last deployed, or tried to, once that deploy has ended, however it did. */
+  edge_deployed?: string | null;
 }
 
 /** Who's here, as the relay says of each server it knows (`relay.ts`'s `Presence`), with the build it last said. */
@@ -161,10 +166,10 @@ export interface State {
   edge?: string;
 }
 
-/** The edge's update, for one build: a server `deploying` it, or why it didn't (`needs_setup`, `failed`). */
+/** The edge's update, for one build: a server `deploying` it, that it was (`deployed`), or why it wasn't (`needs_setup`, `failed`). */
 interface EdgeUpdate {
   build: string;
-  status: "deploying" | "needs_setup" | "failed";
+  status: "deploying" | "deployed" | "needs_setup" | "failed";
   server: string;
   why?: string;
   /** While it's deploying, when it's taken as failed, in ms since 1970. */
@@ -176,7 +181,10 @@ export const PREPARING = 10 * 60_000;
 export const RESTARTING = 5 * 60_000;
 /** How long a server told to prepare has to say it began, as one that's here does at once. */
 export const ANSWER = 60_000;
-/** How long a server has to deploy the edge, as `deploy.js` takes a few minutes, with its check and a rollback. */
+/**
+ * How long a server has to deploy the edge, as `deploy.js` takes a few minutes, with its check and a rollback. It's
+ * given the end of it, and stops a minute before (`deploy.js`'s `MARGIN`), so the next deploy never overlaps it.
+ */
 const DEPLOYING_EDGE = 10 * 60_000;
 /** How long a server that went back waits before it tries again, after its first time, its second, and every time after. */
 const RETRIES = [1, 5, 15].map((minutes) => minutes * 60_000);
@@ -297,8 +305,12 @@ export function expire(was: State, reported: Record<string, Reported>, now: numb
   const out: Said[] = [];
   const edge = state.edge_update;
   if (edge?.status === "deploying" && edge.until! <= now) {
-    Object.assign(edge, { status: "failed", why: `it wasn't deployed within ${DEPLOYING_EDGE / 60_000} min`, until: undefined });
-    out.push(edgeSaid(edge, now));
+    // One whose server never said it ended, as one that restarted meanwhile, may still have deployed it.
+    if (state.edge && !newer(edge.build, state.edge)) state.edge_update = null;
+    else {
+      Object.assign(edge, { status: "failed", why: `it wasn't deployed within ${DEPLOYING_EDGE / 60_000} min`, until: undefined });
+      out.push(edgeSaid(edge, now));
+    }
   }
   // One restarting that isn't back in time is no longer waited for: it's behind, and the next may go.
   const slot = state.restarting;
@@ -508,39 +520,41 @@ function finish(state: State, { now }: Heard) {
 
 /**
  * Moves the edge's own update on (`edge_update`), which never holds the servers': only once they're all up to date
- * on a build the edge is older than, one that's ready, on that build, and has an app that deploys the edge
- * (`deploys_edge`) deploys it, once for that build. What it says of how it went is kept, and said once. Gives the
- * servers whose report it changed.
+ * on a build the edge is older than, and no deploy is under way, one that's ready, on that build, and has an app that
+ * deploys the edge (`deploys_edge`) deploys it, once for that build. What it says of how it went is kept, and said
+ * once. Gives the servers whose report it changed.
  */
 function updateEdge(state: State, { presence, reported, now, said }: Heard): string[] {
+  const edge = state.edge_update;
+  if (edge?.status === "deploying") {
+    // Said by whichever server ran the app that deploys it, which runs where the network's apps do, not always on
+    // the server told; one that goes, or never says, is failed by the deadline (`expire`).
+    const ended = Object.values(reported).find((one) => one.edge_deployed === edge.build);
+    if (!ended) return [];
+    const went = Object.values(reported).find((one) => one.edge_went_back?.build === edge.build)?.edge_went_back;
+    if (!went) Object.assign(edge, { status: "deployed", until: undefined });
+    else {
+      Object.assign(edge, { status: went.setup ? "needs_setup" : "failed", why: went.why, until: undefined });
+      said.push(edgeSaid(edge, now));
+    }
+  }
   const build = state.latest?.["server-code"] ?? state.build;
   if (!build || !state.edge || !newer(build, state.edge)) {
-    if (state.edge_update?.status === "deploying") state.timings.edge = now - (state.published ?? now);
+    if (state.edge_update?.status === "deploying" || state.edge_update?.status === "deployed") state.timings.edge = now - (state.published ?? now);
     state.edge_update = null;
     return [];
   }
   // A newer build starts it afresh, once the servers are on it.
   if (state.edge_update && state.edge_update.build !== build) state.edge_update = null;
-  const edge = state.edge_update;
-  if (edge?.status === "deploying") {
-    // Said by whichever server ran the app that deploys it, which runs where the network's apps do, not always on
-    // the server told; one that goes, or never says, is failed by the deadline (`expire`).
-    const went = Object.values(reported).find((one) => one.edge_went_back?.build === build)?.edge_went_back;
-    if (went) {
-      Object.assign(edge, { status: went.setup ? "needs_setup" : "failed", why: went.why, until: undefined });
-      said.push(edgeSaid(edge, now));
-    }
-    return [];
-  }
-  if (edge || state.network_update_status !== "up_to_date") return [];
+  if (state.edge_update || state.network_update_status !== "up_to_date") return [];
   const [server] = Object.keys(reported)
     .filter((key) => presence[key]?.server_ready && reported[key].deploys_edge && reported[key].version === build)
     .sort();
   if (!server) return [];
   state.edge_update = { build, status: "deploying", server, until: now + DEPLOYING_EDGE };
   // What an earlier try said of this build is forgotten, so this one's is heard: the keys changed, to keep.
-  const earlier = Object.keys(reported).filter((key) => reported[key].edge_went_back?.build === build);
-  for (const key of earlier) reported[key] = { ...reported[key], edge_went_back: null };
+  const earlier = Object.keys(reported).filter((key) => reported[key].edge_went_back?.build === build || reported[key].edge_deployed === build);
+  for (const key of earlier) reported[key] = { ...reported[key], edge_went_back: null, edge_deployed: null };
   return earlier;
 }
 
@@ -557,7 +571,9 @@ function wentBack(state: State, server: string, name: string | undefined, why: s
 export function instructions(state: State, reported: Record<string, Reported>): Record<string, Instruction> {
   const told: Record<string, Instruction> = {};
   // The edge is deployed only while the servers are up to date: they never wait on it.
-  if (state.network_update_status === "up_to_date") return state.edge_update?.status === "deploying" ? { [state.edge_update.server]: "deploy_edge" } : told;
+  // And only while they're on its build: a server that has since taken a newer one would deploy that, beside it.
+  if (state.network_update_status === "up_to_date")
+    return state.edge_update?.status === "deploying" && state.edge_update.build === state.build ? { [state.edge_update.server]: "deploy_edge" } : told;
   for (const server of state.servers) {
     if (server.ready !== undefined) continue;
     if (server.prepared === undefined) told[server.key] = "prepare";
@@ -587,7 +603,7 @@ export function statusOf(state: State, reported: Record<string, Reported>) {
     went_back: (state.went_back ?? []).map(({ server, why, retry_at }) => ({ server, name: name(server), why, retry_at: retry_at ?? null })),
     skipped: state.skipped.map(name),
     edge: state.edge ?? null,
-    edge_update: state.edge_update ? { status: state.edge_update.status, build: state.edge_update.build, why: state.edge_update.why ?? null } : null,
+    edge_update: state.edge_update ? { status: state.edge_update.status, build: state.edge_update.build, why: state.edge_update.why ?? null, until: state.edge_update.until ?? null } : null,
     servers: instructions(state, reported),
     timings: {
       ...state.timings,
