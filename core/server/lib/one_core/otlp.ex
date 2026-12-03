@@ -154,9 +154,20 @@ defmodule OneCore.Otlp do
     do:
       exported(
         "logs",
-        :otel_otlp_logs.to_proto(logs, resource(resource), config),
+        severity_text(:otel_otlp_logs.to_proto(logs, resource(resource), config)),
         &:opentelemetry_exporter_logs_service_pb.encode_msg(&1, :export_logs_service_request)
       )
+
+  # Each line's severity named as OpenTelemetry's log data model names it (`ERROR`, `WARN`, `INFO`), as the client
+  # names its own (`core/client/src/telemetry.rs`): `opentelemetry_experimental` 0.6 writes the enum's name
+  # (`SEVERITY_NUMBER_ERROR`) there instead (`otel_otlp_logs:level_to_severity/1`).
+  defp severity_text(%{resource_logs: resources} = request) do
+    named = fn record -> Map.update(record, :severity_text, "", &String.replace_prefix(&1, "SEVERITY_NUMBER_", "")) end
+    scoped = fn scope -> Map.update!(scope, :log_records, &Enum.map(&1, named)) end
+    %{request | resource_logs: Enum.map(resources, fn resource -> Map.update!(resource, :scope_logs, &Enum.map(&1, scoped)) end)}
+  end
+
+  defp severity_text(empty), do: empty
 
   defp exported(_signal, :empty, _encode), do: :ok
 
