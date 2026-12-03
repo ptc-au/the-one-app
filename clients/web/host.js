@@ -55,7 +55,11 @@ const kept = (() => {
   const shaped = (/** @type {unknown} */ part) => typeof part === "object" && part !== null && !Array.isArray(part)
   try {
     const stored = JSON.parse(localStorage.getItem(KEPT) ?? "null")
-    if (shaped(stored) && shaped(stored.lists) && shaped(stored.tools) && shaped(stored.reads)) return stored
+    if (shaped(stored) && shaped(stored.lists) && shaped(stored.tools) && shaped(stored.reads)) {
+      // A read kept with its idempotency key, as a build before `unkeyed` kept each, is never read again.
+      for (const reads of Object.values(stored.reads)) for (const request of Object.keys(reads)) if (request.includes('"idempotencyKey"')) delete reads[request]
+      return stored
+    }
   } catch {
     // A browser may refuse its storage, or hold what isn't JSON: nothing was kept.
   }
@@ -402,6 +406,12 @@ function fetchEntry(view, entry, generation) {
 /** @param {any} response */
 const unkept = (response) => response?._meta?.noStore === true
 
+/// A read's params without its idempotency key (`_meta.idempotencyKey`), which only a write uses, as IETF's
+/// `Idempotency-Key` is only for what isn't idempotent: with it in what a read is kept by, as `unkeyed` in
+/// `core/client/src/cache.rs` says, no read was answered from what was kept.
+/** @param {Record<string, any>} params */
+const unkeyed = ({ _meta: { idempotencyKey, ...meta } = {}, ...params }) => (Object.keys(meta).length ? { ...params, _meta: meta } : params)
+
 /** @param {string} view @param {string} method @param {Record<string, unknown>} params @returns {Promise<any>} */
 async function read(view, method, params) {
   const request = JSON.stringify([method, params])
@@ -510,11 +520,10 @@ async function refresh(view, changed = {}, which = (entry) => covers(changed, en
   const cached = views.get(view)
   if (!cached) return
   const told = toldViews.get(view) ?? 0
-  let dropped = false
-  for (const [request, entry] of cached) if (entry.read < told) (cached.delete(request), (dropped = true))
+  // What it reads that was forgotten as it raced the app reading it after it was told is answered from what was kept
+  // as it's read again, and asked again behind it (`read`): the app isn't told for it.
+  for (const [request, entry] of cached) if (entry.read < told) cached.delete(request)
   await Promise.all([...cached.values()].filter(which).map((entry) => entry.fetching?.done ?? fetchEntry(view, entry, entry.invalidated)))
-  // What it reads that was forgotten as it raced the app reading it after it was told comes back as it's read again.
-  if (dropped) tell(view)
 }
 
 /// What a server says changed (`notifications/one/changed`): the answers of the tools it names (`tools`), as what an
@@ -835,7 +844,7 @@ const commands = {
     return { ...before, outdated: outdated(subject, before.resources) }
   },
   async request({ view, method, params }) {
-    if (await reads(method, params)) return read(view, method, params)
+    if (await reads(method, params)) return read(view, method, unkeyed(params))
     const response = await mcp(method, params)
     // A failed tool call changed nothing on the server; invalidating on it loops when a view calls an uninstalled tool.
     if (response?.isError) return response

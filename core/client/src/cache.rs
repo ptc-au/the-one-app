@@ -306,7 +306,7 @@ impl Subscription {
     /// Answers what the view asks: the result of `method`. A write resolves as soon as its own answer arrives.
     pub async fn request(self: &Arc<Self>, method: &str, params: Value) -> Result<Value> {
         if self.reads(method, &params).await {
-            return self.read(method, params).await;
+            return self.read(method, unkeyed(params)).await;
         }
         let response = self.client.request(method, params.clone()).await?;
         // What it may have changed, as its server tells every client (`changed` in `OneCore.MCP`): the answers of what
@@ -363,13 +363,13 @@ impl Subscription {
     async fn refetch(&self, which: impl Fn(&Query) -> bool) {
         let mut asks = Vec::new();
         let mut waiting = Vec::new();
-        let dropped;
         {
             let mut responses = self.responses.lock().expect("no view panics");
             let told = self.told.load(Ordering::Relaxed);
-            let before = responses.len();
+            // What it reads that was forgotten as it raced the view reading it after it was told is shown from what
+            // was kept as it's read again, and asked again behind it (`read`): the view isn't told for it, which had
+            // every view told, and read everything again, at every change anywhere (3 Dec: ~9,000 a day).
             responses.retain(|_, query| query.read >= told);
-            dropped = before != responses.len();
             for (key, query) in responses.iter() {
                 if !which(query) {
                     continue;
@@ -389,11 +389,6 @@ impl Subscription {
             let _ = rx.wait_for(|done| *done).await;
         });
         tokio::join!(join_all(fetches), join_all(joins));
-        // What it reads that was forgotten as it raced the view reading it after it was told comes back as it's read
-        // again, and what it no longer reads stays forgotten.
-        if dropped {
-            self.tell();
-        }
     }
 
     /// Tells the view that what it was answered changed, so it reads again what it shows.
@@ -556,6 +551,17 @@ impl Subscription {
             _ => false,
         }
     }
+}
+
+/// A read's params without its idempotency key (`_meta.idempotencyKey`), which only a write uses, as IETF's
+/// `Idempotency-Key` is only for what isn't idempotent: a page says one on every call, and with it in what a read is
+/// kept by, no read was ever answered from what was kept or joined one in flight, and each was kept again in a file of
+/// its own (3 Dec: 45,000 files on the owner's Mac, an answer kept up to six times in an hour).
+fn unkeyed(mut params: Value) -> Value {
+    if let Some(meta) = params.get_mut("_meta").and_then(Value::as_object_mut) {
+        meta.remove("idempotencyKey");
+    }
+    params
 }
 
 /// What was asked, as the app's log says it: `tools/call settings_badge`, `resources/list`.
