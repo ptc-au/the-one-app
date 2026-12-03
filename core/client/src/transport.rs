@@ -124,6 +124,9 @@ pub struct Reached {
     pub(crate) attestation: String,
     received: Arc<std::sync::Mutex<Instant>>,
     asking: Arc<AtomicUsize>,
+    /// Held while its client watches over it, which keeps it from being `IDLE`: the app's next call is asked over it
+    /// at once, not after a new connection's handshake and watch (Surface and iPhone, 3 Dec: 0.7 s to 2 s a call).
+    watched: std::sync::Mutex<Option<Asking>>,
     gone: AtomicBool,
 }
 
@@ -214,7 +217,7 @@ impl Reached {
                 }
             }
         });
-        Ok(Self { connection, received, asking, gone: AtomicBool::new(false), attestation: String::new() })
+        Ok(Self { connection, received, asking, watched: Default::default(), gone: AtomicBool::new(false), attestation: String::new() })
     }
 
     pub fn connection(&self) -> &iroh::endpoint::Connection {
@@ -431,6 +434,9 @@ impl Client {
     /// next endpoint (`relink`), and once a server answers again after none did, as one that's new may not have heard.
     pub async fn watch(&self, watching: bool) {
         self.watching.store(watching, Ordering::Relaxed);
+        if !watching && let Some(open) = self.reach.lock().await.open.as_ref() {
+            open.watched.lock().expect("no ask panics").take();
+        }
         if !matches!(*self.state.borrow(), State::SignedIn { .. }) {
             return;
         }
@@ -500,6 +506,7 @@ impl Client {
             let mut watch = json!({"jsonrpc": "2.0", "method": WATCH, "params": {"address": here, "reads": reads}});
             self.say(&mut watch);
             open.ask(&open.said(&watch), |_| {}).await.ok()?;
+            *open.watched.lock().expect("no ask panics") = Some(Asking::new(&open.asking));
         }
         Some(open)
     }
