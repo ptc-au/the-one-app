@@ -5,10 +5,15 @@ defmodule OneCore.Container do
   image is built as the app is deployed and kept with its build (`OneCore.Container.Image`), so every server, and a
   restore, runs the same image; its `EXPOSE` is the port its program listens on, which it's also given as `PORT`.
 
-  A service starts it with `start/2` and speaks HTTP to the address it gives, as a pod speaks to a Service's address:
+  A service starts it with `start/3` and speaks HTTP to the address it gives, as a pod speaks to a Service's address:
   it doesn't know what runs it. It runs on demand, started by the first `start` and stopped once nobody has started
-  it for five minutes, so a service that needs it up for longer, as one holding a connection to it, starts it again
-  more often than that: each `start` of one that's up only says it's used, and gives its address at once.
+  it for its idle time (five minutes unless the service says), so a service that needs it up for longer, as one
+  holding a connection to it, starts it again more often than that: each `start` of one that's up only says it's
+  used, and gives its address at once. A service that's done with one stops it (`stop/3`). Its disk is gone once it
+  stops: what lasts goes back to the service.
+
+  A service runs one container of a folder, or one for each of what it runs (`instance`), as a browser's service runs
+  one per browser.
 
   Where it runs is where the server that starts it is: with Podman on a network's server
   (`OneCore.Container.Podman`), and where the network's Cloudflare fallback server stands in, as a Cloudflare
@@ -22,36 +27,75 @@ defmodule OneCore.Container do
   @doc """
   The container of the service's app built from the folder `path` (`"server/bridge"`) up, and its address, an
   `http://` URL with no slash at its end, to which the service adds its paths. Raises why it can't be.
+
+  - `instance`: which of the service's containers of that folder, one for each of what it runs; one alone if none.
+  - `env`: what its program is given in its environment, beside `PORT`, as it starts.
+  - `memory`: the most it may use, in bytes; 1 GiB unless it's said.
+  - `idle`: how long it may go without a `start` before it's stopped, in ms; five minutes unless it's said.
   """
-  def start(service, path) when is_pid(service) do
-    {app, _name, version} = OneCore.Apps.Process.which(service) || raise ArgumentError, "#{inspect(service)} isn't a service's process"
-
-    image =
-      case OneCore.Apps.Store.file(app, version.code, path <> "/image.json") do
-        {:ok, json} -> JSON.decode!(json)
-        _ -> raise "#{app} has no image built from #{path}/Dockerfile: deploying it again builds it"
-      end
-
-    name = name(app, path)
+  def start(service, path, options \\ []) when is_pid(service) do
+    {app, image} = image(service, path)
+    options = Keyword.merge([env: %{}, memory: 1024 * 1024 * 1024, idle: :timer.minutes(5)], options)
+    name = name(app, path, options[:instance])
 
     if Application.get_env(:one_core, :fallback, false),
-      do: cloudflare(name, image),
-      # Another network's server on the same machine shares its Podman.
-      else: OneCore.Container.Podman.start(name <> "-" <> String.slice(OneCore.Server.key(), 0, 8), image["id"], image["port"])
+      do: cloudflare("/start", %{name: name, image: image(image["id"]), port: image["port"], env: options[:env], memory: options[:memory], idle: options[:idle]}) && "#{@cloudflare}/c/#{name}",
+      else: OneCore.Container.Podman.start(podman(name), image["id"], image["port"], options)
   end
 
-  # The container's name, the same for the app's folder on every server, as the network has one of each.
-  defp name(app, path) do
-    "one-" <> (Path.basename(app) <> "-" <> Path.basename(path)) <> "-" <> Base.encode16(binary_part(:crypto.hash(:sha256, app <> "\n" <> path), 0, 6), case: :lower)
+  @doc "Stops the container `start/3` started with the same `path` and `instance` now, if it runs."
+  def stop(service, path, options \\ []) when is_pid(service) do
+    {app, _image} = image(service, path)
+    name = name(app, path, options[:instance])
+
+    if Application.get_env(:one_core, :fallback, false),
+      do: cloudflare("/stop", %{name: name}) && :ok,
+      else: OneCore.Container.Podman.stop(podman(name))
   end
 
-  # Starts it as a Cloudflare Container, as `core/edge/fallback/apps.ts` does for `POST /start`, and gives its address
-  # there.
-  defp cloudflare(name, %{"id" => id, "port" => port}) do
-    case Req.post(@cloudflare <> "/start", json: %{name: name, image: image(id), port: port}, retry: false, receive_timeout: 120_000) do
-      {:ok, %{status: 200}} -> "#{@cloudflare}/c/#{name}"
-      {:ok, %{body: why}} -> raise "The app's container didn't start on Cloudflare: #{why}"
-      {:error, error} -> raise "The app's container didn't start on Cloudflare: #{Exception.message(error)}"
+  @doc """
+  The address of the container `start/3` started with the same `path` and `instance`, if it's up, which counts as its
+  being used, as a `start` does; else `nil`, and it's not started.
+  """
+  def address(service, path, options \\ []) when is_pid(service) do
+    {app, _image} = image(service, path)
+    name = name(app, path, options[:instance])
+
+    if Application.get_env(:one_core, :fallback, false),
+      do: if(cloudflare("/running", %{name: name})["running"], do: "#{@cloudflare}/c/#{name}"),
+      else: OneCore.Container.Podman.address(podman(name))
+  end
+
+  @doc "Why this server can't run apps' containers, or `nil` where it can: a service's `lacks/0` for a container's."
+  def lacks do
+    if !Application.get_env(:one_core, :fallback, false) and !System.find_executable("podman"),
+      do: "Podman isn't installed, which runs the app's containers"
+  end
+
+  defp image(service, path) do
+    {app, _name, version} = OneCore.Apps.Process.which(service) || raise ArgumentError, "#{inspect(service)} isn't a service's process"
+
+    case OneCore.Apps.Store.file(app, version.code, path <> "/image.json") do
+      {:ok, json} -> {app, JSON.decode!(json)}
+      _ -> raise "#{app} has no image built from #{path}/Dockerfile: deploying it again builds it"
+    end
+  end
+
+  # The container's name, the same for the app's folder (and instance) on every server, as the network has one of each.
+  defp name(app, path, instance) do
+    hash = :crypto.hash(:sha256, Enum.join([app, path | List.wrap(instance)], "\n"))
+    "one-" <> Path.basename(app) <> "-" <> Path.basename(path) <> "-" <> Base.encode16(binary_part(hash, 0, 6), case: :lower)
+  end
+
+  # Another network's server on the same machine shares its Podman.
+  defp podman(name), do: name <> "-" <> String.slice(OneCore.Server.key(), 0, 8)
+
+  # Asks the fallback's Worker of the apps' containers on Cloudflare, as `core/edge/fallback/apps.ts` answers.
+  defp cloudflare(path, body) do
+    case Req.post(@cloudflare <> path, json: body, retry: false, receive_timeout: 120_000) do
+      {:ok, %{status: 200, body: body}} -> body
+      {:ok, %{body: why}} -> raise "The app's container didn't #{String.trim_leading(path, "/")} on Cloudflare: #{inspect(why)}"
+      {:error, error} -> raise "The app's container didn't #{String.trim_leading(path, "/")} on Cloudflare: #{Exception.message(error)}"
     end
   end
 

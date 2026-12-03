@@ -1,7 +1,8 @@
 defmodule OneCore.Container.Podman do
   @moduledoc """
   Runs apps' containers on this machine with Podman, as the user this server runs as (rootless), on demand: started
-  on the first call that needs one, stopped once nobody has started it for `@idle` (`OneCore.Container.Rules`). Each
+  on the first call that needs one, stopped once nobody has started it for its idle time, or its service says
+  (`OneCore.Container.Rules`). Each
   publishes its port on this machine's loopback only, and is named and labelled for the server that runs it
   (`one.server`), as the Containers app's are, since another network's server on the same machine shares its Podman.
 
@@ -12,24 +13,29 @@ defmodule OneCore.Container.Podman do
   require Logger
   alias OneCore.Container.Rules
 
-  @idle :timer.minutes(5)
   @look :timer.minutes(1)
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
   @doc """
-  The container `name` up, from the image `id`, which listens on `port`: its address, `http://127.0.0.1:<port>`, or
-  raises why it isn't.
+  The container `name` up, from the image `id`, which listens on `port`, with the `env`, `memory` and `idle` that
+  `OneCore.Container.start/3` says: its address, `http://127.0.0.1:<port>`, or raises why it isn't.
   """
-  def start(name, id, port) do
+  def start(name, id, port, options) do
     if !System.find_executable("podman"),
       do: raise("This server can't run the app's container: Podman isn't installed, which is all a server needs for one")
 
-    case GenServer.call(__MODULE__, {:start, name, id, port}, :timer.minutes(16)) do
+    case GenServer.call(__MODULE__, {:start, name, {id, port, options}}, :timer.minutes(16)) do
       {:ok, url} -> url
       {:error, why} -> raise why
     end
   end
+
+  @doc "Stops the container `name` now, if it runs."
+  def stop(name), do: GenServer.call(__MODULE__, {:stop, name})
+
+  @doc "The address of the container `name` if it's up, which counts as its being used, else `nil`."
+  def address(name), do: GenServer.call(__MODULE__, {:address, name})
 
   @impl true
   def init(_) do
@@ -38,21 +44,31 @@ defmodule OneCore.Container.Podman do
   end
 
   @impl true
-  def handle_call({:start, name, id, port}, from, state) do
-    act(%{state | specs: Map.put(state.specs, name, {id, port})}, &Rules.start(&1, name, from, now()))
+  def handle_call({:start, name, {_id, _port, options} = spec}, from, state) do
+    act(%{state | specs: Map.put(state.specs, name, spec)}, &Rules.start(&1, name, from, now(), options[:idle]))
+  end
+
+  def handle_call({:stop, name}, _from, state) do
+    {:noreply, state} = act(state, &Rules.stop(&1, name))
+    {:reply, :ok, state}
+  end
+
+  def handle_call({:address, name}, _from, state) do
+    {:noreply, state} = act(state, &Rules.used(&1, name, now()))
+    {:reply, with(%{state: :running, url: url} <- state.containers[name], do: url, else: (_ -> nil)), state}
   end
 
   @impl true
   def handle_info(:adopt, state) do
     Process.send_after(self(), :look, @look)
-    state = Enum.reduce(running(), state, fn {name, url}, state -> elem(act(state, &Rules.adopt(&1, name, url, now())), 1) end)
+    state = Enum.reduce(running(), state, fn {name, {url, idle}}, state -> elem(act(state, &Rules.adopt(&1, name, url, now(), idle)), 1) end)
     {:noreply, state}
   end
 
   def handle_info(:look, state) do
     Process.send_after(self(), :look, @look)
     {:noreply, state} = if state.containers == %{}, do: {:noreply, state}, else: act(state, &Rules.gone(&1, Map.keys(running())))
-    act(state, &Rules.idle(&1, now(), @idle))
+    act(state, &Rules.idle(&1, now()))
   end
 
   def handle_info({:ran, name, result}, state), do: act(state, &Rules.ran(&1, name, result, now()))
@@ -69,12 +85,12 @@ defmodule OneCore.Container.Podman do
 
   defp run({:run, name}, state) do
     keeper = self()
-    {id, port} = state.specs[name]
+    {id, port, options} = state.specs[name]
 
     Task.start(fn ->
       result =
         try do
-          {:ok, up(name, id, port)}
+          {:ok, up(name, id, port, options)}
         rescue
           e -> {:error, Exception.message(e)}
         end
@@ -95,7 +111,7 @@ defmodule OneCore.Container.Podman do
   end
 
   # Loads its image if it isn't here, runs it, and gives its address once it answers.
-  defp up(name, id, port) do
+  defp up(name, id, port, options) do
     if podman(["image", "exists", id], 10).exit != 0, do: load(id)
 
     # Started in a systemd scope of its own where this server is a systemd service, so it outlives the server, as the
@@ -105,8 +121,9 @@ defmodule OneCore.Container.Podman do
 
     args =
       ~w(run --detach --rm --replace --init --name) ++
-        [name, "--label", "one.server=#{OneCore.Server.key()}", "--label", "one.container=#{name}"] ++
-        ["--memory", "1g", "--pids-limit", "1024", "--publish", "127.0.0.1::#{port}", "--env", "PORT=#{port}", id]
+        [name, "--label", "one.server=#{OneCore.Server.key()}", "--label", "one.container=#{name}", "--label", "one.idle=#{options[:idle]}"] ++
+        ["--memory", to_string(options[:memory]), "--pids-limit", "4096", "--publish", "127.0.0.1::#{port}", "--env", "PORT=#{port}"] ++
+        Enum.flat_map(options[:env], fn {key, value} -> ["--env", "#{key}=#{value}"] end) ++ [id]
 
     case OneCore.Command.run(scope ++ ["podman" | args], 120) do
       %{exit: 0} -> :ok
@@ -140,12 +157,13 @@ defmodule OneCore.Container.Podman do
     e -> raise "The app's container never answered on its port: #{Exception.message(e)}"
   end
 
-  # The containers this server runs here, by name, with their addresses.
+  # The containers this server runs here, by name, with their addresses and idle times (five minutes for one started
+  # before they were said).
   defp running do
     case podman(["ps", "--filter", "label=one.server=#{OneCore.Server.key()}", "--filter", "label=one.container", "--format", "json"], 30) do
       %{exit: 0, stdout: json} ->
         for c <- JSON.decode!(json), [name | _] = c["Names"], port = List.first(c["Ports"] || []), into: %{},
-            do: {name, "http://127.0.0.1:#{port["host_port"]}"}
+            do: {name, {"http://127.0.0.1:#{port["host_port"]}", String.to_integer((c["Labels"] || %{})["one.idle"] || "300000")}}
 
       _ ->
         %{}
@@ -164,4 +182,14 @@ defmodule OneCore.Container.Podman do
   end
 
   defp now, do: System.system_time(:millisecond)
+
+  # A keeper of a version before each container had its own idle time, memory and environment keeps the five minutes,
+  # 1 GiB and nothing more that it gave them all.
+  @impl true
+  def code_change(_old, state, _extra) do
+    old = [env: %{}, memory: 1024 * 1024 * 1024, idle: :timer.minutes(5)]
+    containers = Map.new(state.containers, fn {name, c} -> {name, Map.merge(%{idle: old[:idle], stop: false}, c)} end)
+    specs = Map.new(state.specs, fn {name, {id, port}} -> {name, {id, port, old}}; other -> other end)
+    {:ok, %{state | containers: containers, specs: specs}}
+  end
 end

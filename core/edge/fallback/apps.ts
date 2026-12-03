@@ -3,21 +3,31 @@
  * of its own, beside the fallback server's, from an image `deploy.js` added to this Worker's (`app-<id>`). The fallback
  * server's container reaches them at `http://10.0.0.9`, which its Durable Object has Cloudflare send here (`APPS`):
  *
- * - `POST /start`, `{"name", "image", "port"}`: the container `name` up, from `image`, listening on `port`; answered
- *   once it answers there itself (`AppContainer.start`).
+ * - `POST /start`, `{"name", "image", "port", "env", "memory", "idle"}`: the container `name` up, from `image`,
+ *   listening on `port`, given `env`, with at least `memory` bytes; answered once it answers there itself
+ *   (`AppContainer.start`).
+ * - `POST /stop`, `{"name"}`: stops it now, if it runs.
+ * - `POST /running`, `{"name"}`: `{"running"}`, whether it does, without starting it; that it was asked counts as its
+ *   being used.
  * - anything under `/c/<name>/`: passed to it, without that start, WebSockets too.
  *
- * Each sleeps once nobody has asked anything of it for `IDLE`, as Cloudflare stops one whose Durable Object hasn't been
- * asked anything meanwhile (an open WebSocket to it doesn't count), so whoever needs it for longer starts it again.
+ * Each sleeps once nobody has asked anything of it for its `idle` ms, as Cloudflare stops one whose Durable Object
+ * hasn't been asked anything meanwhile (an open WebSocket to it doesn't count), so whoever needs it for longer starts
+ * it again.
  */
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 
 export const APPS = "10.0.0.9:80";
-const IDLE = 5 * 60_000;
 /** How long a container has to answer on its port once it's started, as a pod's readiness probe allows. */
 const UP = 120_000;
-/** An app's program, which needs less than a server: half the fallback's memory. */
-const INSTANCE = { vcpu: 1, memoryMib: 1024, diskMb: 4000 };
+/** Cloudflare's instance types, smallest first, by their memory: a container runs on the first with as much as it needs. */
+const INSTANCES = [
+  { type: "basic", memory: 1 },
+  { type: "standard-1", memory: 4 },
+  { type: "standard-2", memory: 6 },
+  { type: "standard-3", memory: 8 },
+  { type: "standard-4", memory: 12 },
+] as const;
 
 declare global {
   interface FallbackEnv {
@@ -30,9 +40,18 @@ export class Apps extends WorkerEntrypoint<FallbackEnv> {
   async fetch(request: Request) {
     const url = new URL(request.url);
     if (url.pathname === "/start" && request.method === "POST") {
-      const { name, image, port } = (await request.json()) as { name: string; image: string; port: number };
-      const why = await this.env.APP_CONTAINER.getByName(name).start(image, port);
+      const { name, ...start } = (await request.json()) as { name: string } & Start;
+      const why = await this.env.APP_CONTAINER.getByName(name).start(start);
       return why ? new Response(why, { status: 502 }) : new Response("up");
+    }
+    if (url.pathname === "/stop" && request.method === "POST") {
+      const { name } = (await request.json()) as { name: string };
+      await this.env.APP_CONTAINER.getByName(name).stop();
+      return Response.json({});
+    }
+    if (url.pathname === "/running" && request.method === "POST") {
+      const { name } = (await request.json()) as { name: string };
+      return Response.json({ running: await this.env.APP_CONTAINER.getByName(name).running() });
     }
     const [, c, name, ...rest] = url.pathname.split("/");
     if (c !== "c" || !name) return new Response(`Nothing at ${url.pathname}: an app's container is at /c/<name>/`, { status: 404 });
@@ -40,23 +59,41 @@ export class Apps extends WorkerEntrypoint<FallbackEnv> {
   }
 }
 
+type Start = { image: string; port: number; env?: Record<string, string>; memory?: number; idle?: number };
+
 export class AppContainer extends DurableObject<FallbackEnv> {
-  /** Starts its container from `image`, listening on `port`, if it isn't running: `null` once it's up, or why it isn't. */
-  async start(image: string, port: number) {
+  /**
+   * Starts its container as `start` says, if it isn't running: `null` once it's up, or why it isn't. A server of a
+   * version before says only its image and port: 1 GiB, five minutes.
+   */
+  async start({ image, port, env = {}, memory = 1024 ** 3, idle = 5 * 60_000 }: Start) {
     const container = this.ctx.container;
     if (!container?.images[image]) return `The image ${image} isn't on Cloudflare yet: the edge's next deploy adds it`;
-    await this.ctx.storage.put("port", port);
-    if (!container.running) container.start({ image: container.images[image], instance: INSTANCE, enableInternet: true, env: { PORT: String(port) } });
-    await container.setInactivityTimeout(IDLE);
+    const instance = INSTANCES.find((i) => i.memory * 1024 ** 3 >= memory);
+    if (!instance) return `No Cloudflare container has ${memory} bytes of memory`;
+    await this.ctx.storage.put({ port, idle });
+    if (!container.running) container.start({ image: container.images[image], instance: instance.type, enableInternet: true, env: { ...env, PORT: String(port) } });
+    await container.setInactivityTimeout(idle);
     return await up(container, port);
+  }
+
+  async stop() {
+    if (this.ctx.container?.running) await this.ctx.container.destroy();
+  }
+
+  async running() {
+    const container = this.ctx.container;
+    if (!container?.running) return false;
+    await container.setInactivityTimeout((await this.ctx.storage.get<number>("idle")) ?? 5 * 60_000);
+    return true;
   }
 
   async fetch(request: Request) {
     const container = this.ctx.container;
     const url = new URL(request.url);
-    const port = await this.ctx.storage.get<number>("port");
+    const [port, idle] = [await this.ctx.storage.get<number>("port"), await this.ctx.storage.get<number>("idle")];
     if (!container?.running || !port) return new Response("The app's container isn't running: start it first", { status: 503 });
-    await container.setInactivityTimeout(IDLE);
+    await container.setInactivityTimeout(idle ?? 5 * 60_000);
     return container.getTcpPort(port).fetch(new Request(new URL(`${url.pathname}${url.search}`, "http://container"), request));
   }
 }
