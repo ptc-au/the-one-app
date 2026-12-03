@@ -294,6 +294,9 @@ impl Client {
                 _ => (message.into(), false, false, None, None, None),
             };
         let reached = std::sync::Mutex::new("none");
+        // When a connection to a server was had, which a span's event says: the wait before it is connecting.
+        let connected = std::sync::Mutex::new(None);
+        let began = std::time::Instant::now();
         // A server that went away after it was asked is asked again elsewhere only for what only reads: anything
         // else it may have done.
         let request = async {
@@ -301,6 +304,7 @@ impl Client {
             for _ in 0..2 {
                 let open = self.reached().await?;
                 *reached.lock().expect("no ask panics") = open.path();
+                connected.lock().expect("no ask panics").get_or_insert_with(std::time::SystemTime::now);
                 let asked = match (&said, reads, &write) {
                     (Some(request), true, _) => self.hedged(&open, request, None, &notified).await,
                     (Some(request), false, Some((_key, again))) => self.hedged(&open, request, Some(again), &notified).await,
@@ -354,19 +358,35 @@ impl Client {
         });
         if let Some(mut span) = span {
             use opentelemetry::trace::{Span, Status};
+            let path = *reached.lock().expect("no ask panics");
+            if let Some(at) = connected.lock().expect("no ask panics").take() {
+                span.add_event_with_timestamp("connected", at, vec![opentelemetry::KeyValue::new("one.reached", path)]);
+            }
             let refused = match &response {
                 Err(why) => Some(why.to_string()),
                 Ok(response) => refused(response),
             };
-            span.set_attribute(opentelemetry::KeyValue::new("one.reached", *reached.lock().expect("no ask panics")));
+            span.set_attribute(opentelemetry::KeyValue::new("one.reached", path));
+            let mut measured = vec![opentelemetry::KeyValue::new("one.reached", path)];
+            if let Some(request) = &said {
+                measured.push(opentelemetry::KeyValue::new("mcp.method.name", request["method"].as_str().unwrap_or_default().to_owned()));
+                if let Some(tool) = request["params"]["name"].as_str().filter(|_| request["method"] == "tools/call") {
+                    measured.push(opentelemetry::KeyValue::new("gen_ai.tool.name", tool.to_owned()));
+                }
+            }
             match refused {
                 Some(_) if response.is_err() && self.offline() => {
-                    span.set_attribute(opentelemetry::KeyValue::new("one.outcome", "offline"))
+                    span.set_attribute(opentelemetry::KeyValue::new("one.outcome", "offline"));
+                    measured.push(opentelemetry::KeyValue::new("error.type", "offline"));
                 }
-                Some(refused) => span.set_status(Status::error(refused)),
+                Some(refused) => {
+                    span.set_status(Status::error(refused));
+                    measured.push(opentelemetry::KeyValue::new("error.type", "refused"));
+                }
                 None => {}
             }
             span.end();
+            self.telemetry().operation_duration.record(began.elapsed().as_secs_f64(), &measured);
         }
         if let Ok(response) = &response {
             self.seen(response);

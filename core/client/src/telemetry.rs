@@ -59,7 +59,12 @@ pub(crate) struct Telemetry {
     meter: Meter,
     logger: opentelemetry_sdk::logs::SdkLogger,
     histograms: std::sync::Mutex<HashMap<String, Histogram<f64>>>,
+    /// MCP's `mcp.client.operation.duration`, every request's, as its span is kept only when slow or failed.
+    pub(crate) operation_duration: Histogram<f64>,
 }
+
+/// The buckets of `mcp.client.operation.duration`, in seconds, as OpenTelemetry's semantic conventions for MCP give.
+const OPERATION_BUCKETS: [f64; 14] = [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0];
 
 impl Telemetry {
     /// The providers, exporting to `home`'s reports, saying `resource` of the client: which it is (`service.name`),
@@ -86,7 +91,12 @@ impl Telemetry {
         let metrics = SdkMeterProvider::builder().with_resource(resource.clone()).with_reader(reader).build();
         let logs = SdkLoggerProvider::builder().with_resource(resource).with_simple_exporter(lines).build();
         let (tracer, meter, logger) = (traces.tracer("one"), metrics.meter("one"), logs.logger("one"));
-        Self { traces, metrics, logs, tracer, meter, logger, histograms: Default::default() }
+        let operation_duration = meter
+            .f64_histogram("mcp.client.operation.duration")
+            .with_unit("s")
+            .with_boundaries(OPERATION_BUCKETS.to_vec())
+            .build();
+        Self { traces, metrics, logs, tracer, meter, logger, histograms: Default::default(), operation_duration }
     }
 
     /// Records `record`, as Telemetry's tool `record` takes one: with a `value`, a number of a histogram's; with
