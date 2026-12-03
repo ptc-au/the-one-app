@@ -37,8 +37,17 @@ defmodule WebRTC do
   @impl true
   def own, do: :network
 
+  # 0.48.58 is the first server that reads `environment/0`; an older one has no such callback.
   @impl true
-  def requires, do: %{"core" => ">= 0.22.18"}
+  def requires, do: %{"core" => ">= 0.48.58"}
+
+  # A server says at start which of these its env file lacks (`OneCore.Apps.missing_environment/0`), where a stream
+  # would say only when it asks.
+  @impl true
+  def environment do
+    Map.new(Map.values(@turn), &{&1, "to give a stream TURN credentials"})
+    |> Map.merge(Map.new(Map.values(@sfu), &{&1, "to carry a stream by the SFU"}))
+  end
 
   @impl true
   def tools do
