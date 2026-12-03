@@ -344,18 +344,7 @@ async fn window(started: Instant, entrypoint: &str, subject: Option<&str>, link:
     // Its window, made at once, and its channel, which its page starts on once it's read (`started`).
     let window: Arc<OnceLock<WindowId>> = Arc::default();
     let asked: Arc<Mutex<HashMap<String, Asked>>> = Arc::default();
-    let asked_native = Instant::now();
-    let cpu_before = thread_cpu();
-    let first = std::hint::black_box(Native::get()?);
-    let got_first = asked_native.elapsed();
-    let cpu_first = thread_cpu() - cpu_before;
-    let native = std::hint::black_box(Native::get()?);
-    let got_native = asked_native.elapsed();
-    drop(first);
-    let dropped = asked_native.elapsed();
-    let cpu = thread_cpu() - cpu_before;
-    let probe = format!("native, the first in {} µs ({cpu_first} µs on the CPU), again by {} µs, let go by {} µs ({cpu} µs on the CPU) at QoS {}", got_first.as_micros(), got_native.as_micros(), dropped.as_micros(), qos());
-    Opening::step(&view, &probe);
+    let native = Native::get()?;
     let to = channel(entrypoint, subject, link, launcher, menu_bar, asked.clone(), native, Place::Window(window.clone()))?;
     Opening::step(&view, "channel");
     let options = options(&kind, entrypoint, subject, &name);
@@ -444,31 +433,6 @@ async fn window(started: Instant, entrypoint: &str, subject: Option<&str>, link:
         // Closed before its page was there, as its person may.
         Ok(Ok(())) | Err(_) => Ok(true),
     }
-}
-
-/// This thread's time on the CPU, in µs (a throwaway probe).
-fn thread_cpu() -> i64 {
-    #[cfg(unix)]
-    {
-        let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
-        time.tv_sec as i64 * 1_000_000 + time.tv_nsec as i64 / 1000
-    }
-    #[cfg(not(unix))]
-    0
-}
-
-/// This thread's quality of service, a Mac's (a throwaway probe).
-fn qos() -> u32 {
-    #[cfg(target_os = "macos")]
-    {
-        let mut class = libc::qos_class_t::QOS_CLASS_UNSPECIFIED;
-        let mut relative = 0;
-        unsafe { libc::pthread_get_qos_class_np(libc::pthread_self(), &mut class, &mut relative) };
-        class as u32
-    }
-    #[cfg(not(target_os = "macos"))]
-    0
 }
 
 /// What a window of `kind` shows: a page of the client's own, or its app's, as its app lists it for `subject`, where

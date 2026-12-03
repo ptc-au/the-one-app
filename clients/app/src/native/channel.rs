@@ -430,10 +430,8 @@ pub(super) fn channel(
         Place::Window(window) => (window.clone(), None),
         Place::Frame(window, node) => (window.clone(), Some(*node)),
     };
-    let began = Instant::now();
     let (ours, theirs) = tokio::io::duplex(1 << 16);
     crate::spawn(crate::hosts::talk(theirs));
-    let talking = began.elapsed();
     let (to, mut out) = unbounded_channel::<Value>();
     // A page in a frame, or a menu bar extra's, isn't its app's window, which a link to its app opens beside it.
     let _ = to.send(json!({"hello": {"entrypoint": entrypoint, "subject": subject, "link": link, "frame": framed.is_some() || menu_bar}}));
@@ -450,7 +448,6 @@ pub(super) fn channel(
         // The window's gone, and with it all that sends: the channel ends, so its app's window forgets it.
         let _ = write.shutdown().await;
     });
-    eprintln!("{view}'s channel: its host talking {} ms, all {} ms", talking.as_millis(), began.elapsed().as_millis());
     let to_window = to.clone();
     // Held weakly, as what reads the channel holds it for as long as the channel runs: the window, as it closes, by
     // its system's close too, drops what it holds, and the channel ends with it. Held strongly, it kept it open, so
