@@ -27,17 +27,18 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
     // The program's own file, named before an update replaces what's there.
     let program = program()?;
     let key = here.key()?;
+    // Only the network's own servers serve, those given its keys. Any other machine is a device, which this program
+    // keeps answering its tools as one (`run`), as a machine that served a person or a group did, and does, after.
+    if !keyed(here) {
+        system::ready(&key)?;
+        stopped().await;
+        return Ok(());
+    }
     let address = client.address().context("A server is for a network with an address, and this one has none.")?;
     let who = env::var("ONE_SUBJECT").context("ONE_SUBJECT says who the server is for")?;
     if settled(client, here, false).await?.server_membership == ServerMembership::Inactive {
         println!("This device isn't a server: `{} serve on` makes it one.", client::command());
         return Ok(());
-    }
-    // Only the network's own servers serve, those given its keys: a device that was a server for a person or a group,
-    // as every one was before the network's list was the only one, stops being one as this build starts, and stays a
-    // device.
-    if !keyed(here) {
-        return retire(here, &key, &who);
     }
     let log = here.folder.join("server.log");
     system::bound(&log)?;
@@ -124,16 +125,6 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
             }
         }
     }
-}
-
-/// Takes away what making this device a server of `who`, a person or a group, put here: its folder, and then the
-/// system's unit, which stops this program. It's on no list any more that matters: only the network's list gives a
-/// server anything of the bucket's.
-fn retire(here: &Here, key: &str, who: &str) -> Result<()> {
-    println!("This device's server was for {who}. Only the network's servers serve now, so it stops being one.");
-    let _lock = here.lock()?.context("This device is already becoming a server, or stopping being one.")?;
-    fs::remove_dir_all(&here.folder)?;
-    client::system::remove(SERVER, key)
 }
 
 /// Whether the system started this program, as it starts a unit: its parent is the service manager that says it's its

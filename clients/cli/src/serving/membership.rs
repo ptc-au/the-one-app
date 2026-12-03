@@ -9,12 +9,19 @@ use super::*;
 pub async fn on(client: &Client) -> Result<String> {
     let address = client.address().context("A server is for a network with an address, and this one has none.")?;
     let here = Here::of(&client::home()?);
-    ensure!(
-        keyed(&here),
-        "Only a machine given the network's keys is one of its servers, in {}, which its admin's secrets manager writes.",
-        here.folder.join("env").display()
-    );
     fs::create_dir_all(&here.folder)?;
+    // A machine not given the network's keys isn't a server, only a device that answers its tools to the network:
+    // `serve run` does that, kept running by the system.
+    if !keyed(&here) {
+        let key = here.key()?;
+        let device = kept(&here, &key, &program()?, unit_env(who(client)?, None).await?);
+        client::system::install(&device)?;
+        system::start(&here, &device).await?;
+        return Ok(format!(
+            "This device answers its tools to {address} now, and starts whenever it does. It isn't a server: that machine is given the network's keys, in {}.",
+            here.folder.join("env").display()
+        ));
+    }
     let lock = here.lock()?.context("This device is already becoming a server, or stopping being one.")?;
     let key = here.key()?;
     let who = who(client)?;
@@ -322,9 +329,15 @@ pub(super) async fn login_path() -> Result<String> {
 /// it left. One that fails is put back as it was, running again.
 pub async fn off(client: &Client) -> Result<String> {
     let here = Here::of(&client::home()?);
+    let key = here.key()?;
+    // A device that isn't a server only answers its tools: its unit goes, and its folder stays, as it holds what the
+    // admin gave it.
+    if !keyed(&here) && client::system::installed(SERVER, &key)? {
+        client::system::remove(SERVER, &key)?;
+        return Ok("This device no longer answers its tools to the network.".to_owned());
+    }
     ensure!(here.read()?.server_membership != ServerMembership::Inactive, "This device isn't a server.");
     let lock = here.lock()?.context("This device is already becoming a server, or stopping being one.")?;
-    let key = here.key()?;
     match here.read()?.server_membership {
         ServerMembership::Joining => {
             drop(lock);
