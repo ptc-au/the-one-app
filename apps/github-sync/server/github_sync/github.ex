@@ -70,26 +70,29 @@ defmodule GitHubSync.GitHub do
     end
   end
 
+  defp headers(auth) do
+    %{"accept" => "application/vnd.github+json", "x-github-api-version" => "2022-11-28", "user-agent" => "one-github-sync"}
+    |> Map.merge(case auth do
+      {:bearer, jwt} -> %{"authorization" => "Bearer " <> jwt}
+      {:token, token} -> %{"authorization" => "token " <> token}
+      nil -> %{}
+    end)
+  end
+
   defp request(call, method, path, body, auth) do
-    headers =
-      %{"accept" => "application/vnd.github+json", "x-github-api-version" => "2022-11-28", "user-agent" => "one-github-sync"}
-      |> Map.merge(case auth do
-        {:bearer, jwt} -> %{"authorization" => "Bearer " <> jwt}
-        {:token, token} -> %{"authorization" => "token " <> token}
-        nil -> %{}
-      end)
-      |> Map.merge(if body, do: %{"content-type" => "application/json"}, else: %{})
+    headers = Map.merge(headers(auth), if(body, do: %{"content-type" => "application/json"}, else: %{}))
 
     response = Call.fetch(call, %{url: @api <> path, method: method, headers: headers, body: body && JSON.encode!(body)})
 
     case response do
-      %{status: status, body: answer} when status in 200..299 ->
-        if answer == "", do: nil, else: JSON.decode!(answer)
-
-      %{status: status, body: answer} ->
-        message = with {:ok, %{"message" => message}} <- JSON.decode(answer), do: message, else: (_ -> answer)
-        raise "#{trouble(status)}\n\nGitHub answered #{method} #{String.replace(path, ~r/\?.*/, "")} with #{status}: #{message}"
+      %{status: status, body: answer} when status in 200..299 -> if answer == "", do: nil, else: JSON.decode!(answer)
+      %{status: status, body: answer} -> refused(method, path, status, answer)
     end
+  end
+
+  defp refused(method, path, status, answer) do
+    message = with {:ok, %{"message" => message}} <- JSON.decode(answer), do: message, else: (_ -> answer)
+    raise "#{trouble(status)}\n\nGitHub answered #{method} #{String.replace(path, ~r/\?.*/, "")} with #{status}: #{message}"
   end
 
   # What a person reads where GitHub answered no, before the HTTP line, which is for agents.
@@ -122,6 +125,29 @@ defmodule GitHubSync.GitHub do
       [sha, ref] = String.split(line, " ", parts: 2)
       {ref, sha}
     end
+  end
+
+  @doc """
+  Whether GitHub's branches and tags of `full` are other than they were when `etags` were given, as a conditional
+  request asks (`If-None-Match`, which GitHub answers 304 without counting it against the app's rate limit): `:unchanged`,
+  or `{:moved, etags}` with the ones to ask with next, once whatever moved has been brought in. Without `etags`
+  (`nil`), they've moved.
+  """
+  def moved(call, token, full, etags) do
+    now =
+      for kind <- ["heads", "tags"], into: %{} do
+        path = "/repos/#{full}/git/matching-refs/#{kind}"
+        had = etags && etags[kind]
+        headers = if had, do: Map.put(headers({:token, token}), "if-none-match", had), else: headers({:token, token})
+
+        case Call.fetch(call, %{url: @api <> path, headers: headers}) do
+          %{status: 304} -> {kind, had}
+          %{status: 200, headers: %{"etag" => etag}} -> {kind, etag}
+          %{status: status, body: answer} -> refused("GET", path, status, answer)
+        end
+      end
+
+    if now == etags, do: :unchanged, else: {:moved, now}
   end
 
   @doc "GitHub's refs of `full`, each sha by its name, as a push is told them first (git's smart HTTP protocol)."

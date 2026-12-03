@@ -5,9 +5,11 @@ defmodule GitHubSync do
   (`connect`), whose private key the network's Vault keeps, and installed on an organisation for the repos chosen
   there. A repo made with `create` is made on GitHub by the app, so its installation reaches it at once.
 
-  - GitHub to the network: each minute (`sync`), each repo is fetched and its branches and tags pushed into the
-    network's repo of the same name, made the first time, through Git Repos' own `git` tool, as any push is. A repo
-    the installation no longer reaches stops syncing, and its repo in the network stays as it was.
+  - GitHub to the network: each minute (`sync`), each repo whose branches or tags moved on GitHub since it last synced
+    (a conditional request, `GitHub.moved/4`), and each one that hasn't synced for an hour, is fetched and its
+    branches and tags pushed into the network's repo of the same name, made the first time, through Git Repos' own
+    `git` tool, as any push is. A repo the installation no longer reaches stops syncing, and its repo in the network
+    stays as it was.
   - The network to GitHub: Git Repos asks this app before it keeps any change to a synced repo's refs
     (`git-repos.push`), which goes to GitHub first and is kept only if GitHub took it, so its branch rules hold and
     what it refuses is refused in its words. A pull request (`refs/pull/<name>`) is the branch `pull/<name>` on GitHub
@@ -17,12 +19,16 @@ defmodule GitHubSync do
   """
   @behaviour OneCore.App
   require Logger
-  alias OneCore.{Artifact, Call}
+  alias OneCore.{Artifact, Cache, Call}
   alias GitHubSync.GitHub
 
   # The Vault item that keeps the GitHub App's private key.
   @item "GitHub Sync"
   @zero GitHub.zero()
+  # How long an installation's token is kept (GitHub's are good for an hour), and how long a repo that's moved on GitHub
+  # no more goes before it's synced again anyway, in milliseconds.
+  @token_kept :timer.minutes(45)
+  @resync :timer.hours(1)
 
   @impl true
   def icon, do: "client/icon.svg"
@@ -173,10 +179,11 @@ defmodule GitHubSync do
         before = records(call)
 
         # A repo the installation no longer reaches stops syncing.
-        for %{"repo" => repo} <- before, repo not in repos, do: Artifact.remove(call.own, "repos/" <> repo)
+        gone = for %{"repo" => repo} <- before, repo not in repos, do: Artifact.remove(call.own, "repos/" <> repo)
 
-        for full <- fulls, do: synced(call, token, full)
-        kept = records(call)
+        # A minute in which nothing moved on GitHub asks it only whether anything did, and nothing else.
+        synced = for full <- fulls, do: synced(call, token, full)
+        kept = if gone == [] and Enum.all?(synced, &(&1 == :unchanged)), do: before, else: records(call)
         # Only a sync that changed what a screen shows says so: one every minute that changed only when each repo
         # last synced told every client every minute (3 Dec: 8,000 a week on the owner's Mac).
         if unsynced(before) != unsynced(kept), do: Call.changed(call)
@@ -186,24 +193,31 @@ defmodule GitHubSync do
 
   defp unsynced(records), do: Enum.map(records, &Map.delete(&1, "synced"))
 
-  # Syncs one repo, making it in the network the first time, and keeps how that went. Gives its record.
+  # Syncs one repo, making it in the network the first time, if its branches or tags moved on GitHub since it last
+  # did (`GitHub.moved/4`), and keeps how that went. Gives its record, or `:unchanged`. A repo whose last sync failed
+  # syncs again whatever GitHub says.
   defp synced(call, token, full) do
     repo = repo(full)
+    was = record(call, repo)
+    refs = if was && was["error"] == nil, do: Cache.get(__MODULE__, {:refs, full})
 
-    error =
-      try do
-        if record(call, repo) == nil and not Enum.any?(Call.tool(call, "git-repos", "list", %{})["repos"], &(&1["repo"] == repo)),
+    try do
+      with {:moved, moved} <- GitHub.moved(call, token, full, refs) do
+        if was == nil and not Enum.any?(Call.tool(call, "git-repos", "list", %{})["repos"], &(&1["repo"] == repo)),
           do: Call.tool(call, "git-repos", "create", %{"name" => name(full)})
 
         pull(call, token, full, repo)
-        nil
-      rescue
-        error ->
-          Logger.warning("github-sync: #{full} didn't sync: #{Exception.message(error)}")
-          Exception.message(error)
+        Cache.put(__MODULE__, {:refs, full}, moved, @resync)
+        kept(call, repo, %{"github" => full, "repo" => repo, "synced" => now(), "error" => nil})
       end
+    rescue
+      error ->
+        Logger.warning("github-sync: #{full} didn't sync: #{Exception.message(error)}")
+        kept(call, repo, %{"github" => full, "repo" => repo, "synced" => was && was["synced"], "error" => Exception.message(error)})
+    end
+  end
 
-    record = %{"github" => full, "repo" => repo, "synced" => if(error, do: record(call, repo)["synced"], else: now()), "error" => error}
+  defp kept(call, repo, record) do
     Artifact.update(call.own, "repos/" <> repo, fn _ -> JSON.encode!(record) end)
     record
   end
@@ -295,7 +309,11 @@ defmodule GitHubSync do
   # it's passing on: who may push is Git Repos' to say, before it asks.
   defp token(call, app) do
     network = %{call | actor: nil, subject: call.for}
-    GitHub.token(call, app["id"], app["org"], Call.app(network, "vault").value(network, @item, "private_key"))
+
+    Cache.fetch(__MODULE__, {:token, app["id"]}, fn ->
+      token = GitHub.token(call, app["id"], app["org"], Call.app(network, "vault").value(network, @item, "private_key"))
+      {:commit, token, expire: @token_kept}
+    end)
   end
 
   # The GitHub App this network made, once it's connected.
