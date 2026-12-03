@@ -435,6 +435,7 @@ defmodule OneCore.Apps.Deploy do
             trusted: Store.trusted?(about),
             repo: Store.repo(about["from"]),
             identity: about["from"] && Store.identity(about["from"], Path.basename(artifact)),
+            from: about["from"],
             ui: about["ui"]
           })
   end

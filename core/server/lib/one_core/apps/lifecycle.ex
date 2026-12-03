@@ -742,15 +742,35 @@ defmodule OneCore.Apps.Lifecycle do
 
   defp files(copy, name, %{"source" => source} = from) do
     with {:ok, commit} <- Git.commit(copy, from["commit"] || from["ref"]),
-         path = from["path"] || if(match?({:ok, _}, Git.tree(copy, commit, "SKILL.md")), do: "", else: "apps/#{name}"),
-         {:ok, files} when files != %{} <- Git.files(copy, commit, path) do
+         path = from["path"] || folder(copy, commit, name),
+         {:ok, files} when files != %{} <- Git.files(copy, commit, path),
+         {:ok, roots} <- Git.roots(copy, commit) do
       # A ref that's the commit itself, as a deploy that goes back to one names it, is no branch to update along.
       from = if from["ref"] == commit, do: Map.delete(from, "ref"), else: from
-      {:ok, files, Map.merge(from, %{"commit" => commit, "path" => path})}
+      from = Map.merge(from, %{"commit" => commit, "path" => path, "root" => hd(roots)})
+      fork = fork(copy, roots, Store.repo(from), path)
+      {:ok, files, if(fork, do: Map.put(from, "fork", fork), else: from)}
     else
       {:ok, %{}} -> {:error, "#{source} has no app at #{from["path"] || "apps/#{name}"} in #{from["commit"] || from["ref"] || "its default branch"}"}
       {:error, why} -> {:error, why}
     end
+  end
+
+  # An app's folder in a repo: the repo itself where it has a `SKILL.md`, and `apps/<name>` otherwise.
+  defp folder(copy, commit, name), do: if(match?({:ok, _}, Git.tree(copy, commit, "SKILL.md")), do: "", else: "apps/#{name}")
+
+  # The app a repo's app is a fork of, by its artifact, as GitHub has a fork: an app of another
+  # repo, itself no fork, at the same folder of a repo whose history this one's shares, by their first commit, or for
+  # one deployed before that was kept, by its commit being in this one's history. `nil` for none.
+  defp fork(copy, roots, repo, path) do
+    Enum.find_value(Deploy.deployed(), fn
+      %{repo: theirs, from: %{"commit" => commit} = from} = app when theirs not in [nil, repo] ->
+        shared = from["fork"] == nil and if(from["root"], do: from["root"] in roots, else: Git.has?(copy, commit))
+        if shared and (from["path"] || folder(copy, commit, Path.basename(app.app))) == path, do: app.app
+
+      _app ->
+        nil
+    end)
   end
 
   # A git source that's a repo an app holds, as the network's Git Repos does, as the bundle it gives for `whose`, the

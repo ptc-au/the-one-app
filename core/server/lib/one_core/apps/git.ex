@@ -78,6 +78,15 @@ defmodule OneCore.Apps.Git do
   @doc "Whether `ancestor` is `commit` or comes before it, so moving to `commit` loses nothing of it."
   def ancestor?(copy, ancestor, commit), do: match?({:ok, _}, git(copy, ["merge-base", "--is-ancestor", "--end-of-options", ancestor, commit]))
 
+  @doc "The first commits of `commit`'s history, those with no parent, oldest first: what its forks share."
+  def roots(copy, commit) do
+    with {:ok, out} <- git(copy, ["rev-list", "--max-parents=0", "--reverse", "--end-of-options", commit]),
+         do: {:ok, String.split(out, "\n", trim: true)}
+  end
+
+  @doc "Whether a copy has `commit` in its history."
+  def has?(copy, commit), do: match?({:ok, _}, git(copy, ["cat-file", "-e", "--end-of-options", "#{commit}^{commit}"]))
+
   @doc "The tree of `path` at `commit`, which is the same for two commits only where its files are."
   def tree(copy, commit, path), do: git(copy, ["rev-parse", "--verify", "--quiet", "--end-of-options", "#{commit}:#{path}"])
 
