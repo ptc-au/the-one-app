@@ -405,16 +405,35 @@ defmodule OneCore.Server do
   # harmless. One that isn't ready hears nothing from here: one that connects again looks at everything then
   # (`OneCore.Apps.reconnected/0`), and one that starts loads the latest. Nor does one that refuses at once: it isn't
   # stalled, and asking it again only asked again many times a second (PTC, 2 Dec: James-X16's old Windows server).
-  defp told(servers, notification, deadline \\ 1_000) do
-    {answers, failed} = OneCore.Asks.each(servers, &ask(&1, notification), deadline)
-    missed = Map.keys(failed) ++ for({server, answer} <- answers, not match?({:ok, _}, answer), do: server)
-    for server <- missed, do: Task.Supervisor.start_child(OneCore.Asks, fn -> told_again(server, notification) end)
+  # Not answering the first time isn't a failure to warn of, or to hold the server's other asks off for
+  # (`OneCore.Asks`): it answered the second on all but 5 of 162 (PTC, 3 Dec). Only the second is asked that way.
+  defp told(servers, notification) do
+    trace = OpenTelemetry.Ctx.get_current()
+
+    asked =
+      Map.new(servers, fn server ->
+        {Task.Supervisor.async_nolink(OneCore.Asks, fn ->
+           OpenTelemetry.Ctx.attach(trace)
+           ask(server, notification)
+         end), server}
+      end)
+
+    for {task, answer} <- Task.yield_many(Map.keys(asked), 1_000) do
+      case answer do
+        {:ok, {:ok, _}} ->
+          OneCore.Asks.noted(asked[task], :answered, System.monotonic_time(:millisecond))
+
+        _ ->
+          Task.shutdown(task, :brutal_kill)
+          Task.Supervisor.start_child(OneCore.Asks, fn -> told_again(asked[task], notification) end)
+      end
+    end
   end
 
   defp told_again(server, notification) do
     if Servers.presence_again(server)["server_ready"] == true do
       case pinged(server, 5_000) do
-        :answers -> told([server], notification, 8_000)
+        :answers -> OneCore.Asks.each([server], &ask(&1, notification), 8_000)
         :silent -> told_again(server, notification)
         :refused -> :ok
       end
