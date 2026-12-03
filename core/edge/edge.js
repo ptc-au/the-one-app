@@ -151,7 +151,7 @@ if (what !== "pages") {
 // (`runtime`, their `v`), so a change to it is this deploy's, not a new build of the app's. As
 // Tauri's updater and Sparkle do, the app takes it only with `update.json.sig`, the platform's Ed25519 signature of
 // `update.json`, whose public half it has built in, so neither whoever runs the network's edge nor anything in front
-// of it can give the app a page of their own. PAGE_SIGNING_KEY is its private half, a PKCS#8 DER in base64 (resolved
+// of it can give the app a page of their own (`update.signed.json` has both). PAGE_SIGNING_KEY is its private half, a PKCS#8 DER in base64 (resolved
 // from `.env.schema` via `varlock` when unset); without a key a build or deploy refuses, as an unsigned page is one
 // apps refuse. A local network's edge signs with a key made as it starts, whose public half no app has, so no app
 // takes its page.
@@ -174,7 +174,12 @@ const version = (await $`sh ${root}/tooling/version`.text()).trim();
   const key = dev && !process.env.PAGE_SIGNING_KEY
     ? generateKeyPairSync("ed25519").privateKey
     : createPrivateKey({ key: Buffer.from(process.env.PAGE_SIGNING_KEY || (await $`varlock printenv --path ${root} PAGE_SIGNING_KEY`.text()).trim(), "base64"), format: "der", type: "pkcs8" });
-  await Bun.write(`${web}/page/update.json.sig`, sign(null, said, key).toString("base64"));
+  const signature = sign(null, said, key).toString("base64");
+  await Bun.write(`${web}/page/update.json.sig`, signature);
+  // Both in one file, as one request gets one build's file whole (`checks/assumptions.ts`, `asset-whole`): the app
+  // asking for the two as they were deployed (`update.json` of the new build, its signature of the old) refused it.
+  // `update.json` and `.sig` stay until every app asks for this (`clients/app/src/page.rs`, `fetch`).
+  await Bun.write(`${web}/page/update.signed.json`, JSON.stringify({ update: said.toString(), signature }));
 }
 
 const edge = (await import(`${here}/wrangler.jsonc`)).default;

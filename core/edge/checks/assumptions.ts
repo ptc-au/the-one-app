@@ -9,6 +9,12 @@ export const assumptions = [
     rulesOut: "a browser's fetch of a presigned link succeeding with no rule for its origin, or failing with one",
   },
   {
+    id: "asset-whole",
+    says: "A request for one of the edge's static assets answers with that file's bytes from one deployed version, whole. A request for another asset, a moment later, may answer from another version: a deploy lands between the two, or a gradual one has both versions live.",
+    doc: "https://developers.cloudflare.com/workers/static-assets/",
+    rulesOut: "an app reading two of the page's files and getting two builds' (`update.json` and its signature, in the app's page update): what it reads together is one file, `update.signed.json`",
+  },
+  {
     id: "do-alarm",
     says: "A Durable Object's alarm runs at least once after the time it's set for, and is retried when alarm() throws.",
     doc: "https://developers.cloudflare.com/durable-objects/api/alarms/",
