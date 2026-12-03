@@ -13,7 +13,7 @@
 //! them (`native::read`). This one is the network's too, as its edge is deployed once its servers have its build.
 //!
 //! As Tauri's updater and Sparkle do, it takes a page only with the platform's Ed25519 signature of its `update.json`
-//! (`update.json.sig`, made at the edge's deploy), checked with the public half built in here, `KEY`, as it's
+//! (`update.json.sig`, made at the edge's deploy, asked for beside it in `update.signed.json`), checked with the public half built in here, `KEY`, as it's
 //! downloaded and again each time a kept one is loaded. That page can reach everything the app can, the recovery key
 //! among it, so neither whoever runs the network's edge nor anything in front of it may choose it.
 
@@ -148,8 +148,22 @@ pub async fn update(client: &::client::Client, home: &Path) -> anyhow::Result<bo
     let at = format!("{}/page/", address.trim_end_matches('/'));
     let web = ::client::web()?;
     let get = async |at: &str| -> anyhow::Result<Vec<u8>> { Ok(web.get(at).send().await?.error_for_status()?.bytes().await?.to_vec()) };
-    let said = get(&format!("{at}update.json")).await?;
-    let sig = get(&format!("{at}update.json.sig")).await?;
+    // The page's `update.json` and its signature as one request gets them: `update.signed.json` has both, where two
+    // requests across its edge's deploy got one build's `update.json` and another's signature (`asset-whole` in
+    // `core/edge/checks/assumptions.ts`). An edge not deployed since it has it yet answers 404 for it, and has the two
+    // files as they were (`update.json` and `.sig`, which go once every app asks for the one).
+    let answer = web.get(format!("{at}update.signed.json")).send().await?;
+    let (said, sig) = if answer.status() == 404 {
+        (get(&format!("{at}update.json")).await?, get(&format!("{at}update.json.sig")).await?)
+    } else {
+        #[derive(Deserialize)]
+        struct Signed {
+            update: String,
+            signature: String,
+        }
+        let signed: Signed = serde_json::from_slice(&answer.error_for_status()?.bytes().await?).context("update.signed.json")?;
+        (signed.update.into_bytes(), signed.signature.into_bytes())
+    };
     let update = signed(&said, &sig).context("the network's page")?;
     let newest = copies(home).map(|(kept, _)| kept.version).chain([build()]).max().expect("there's the build");
     if !update.newer(&newest) {
