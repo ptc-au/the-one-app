@@ -62,7 +62,9 @@ defmodule Backups do
     "alter table destinations drop column endpoint",
     "alter table destinations drop column bucket",
     "alter table destinations drop column region",
-    "alter table destinations drop column item"
+    "alter table destinations drop column item",
+    # An object is sent as the blob is, so its digest is its sha256: no second one is kept.
+    "alter table objects drop column digest"
   ]
 
   # How often each schedule backs up, in seconds.
@@ -84,7 +86,7 @@ defmodule Backups do
   @impl true
   def requires do
     %{
-      "core" => ">= 0.48.45",
+      "core" => ">= 0.48.59",
       "database" => "to keep where and when you back up",
       "notifications" => "to tell you when a backup couldn't be made"
     }

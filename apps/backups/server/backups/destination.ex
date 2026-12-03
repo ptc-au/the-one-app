@@ -68,10 +68,58 @@ defmodule Backups.Destination do
     end
   end
 
+  @doc "Reads what's at `name` into the file at `path` a part at a time, so only a little of it is held at once: `:ok`, or `nil` if there's none."
+  def get_file(opened, name, path) do
+    {:ok, file} = :file.open(path, [:write, :raw, :binary])
+
+    try do
+      case s3(opened, :get, name, into: &received(file, &1, &2)) do
+        %{status: 200} -> :ok
+        %{status: 404} -> nil
+        result -> ok(result, name)
+      end
+    after
+      :file.close(file)
+    end
+  end
+
+  # Writes what's received to `file` as it comes, from its start again for each try, and collects the process's
+  # garbage for each part, as `parts/1` does. What answered anything but 200 is kept, to say why.
+  defp received(file, {:data, data}, {request, %{status: 200} = response}) do
+    if Req.Response.get_private(response, :written) == nil do
+      {:ok, 0} = :file.position(file, 0)
+      :ok = :file.truncate(file)
+    end
+
+    :ok = :file.write(file, data)
+    :erlang.garbage_collect()
+    {:cont, {request, Req.Response.put_private(response, :written, true)}}
+  end
+
+  defp received(_file, {:data, data}, {request, response}), do: {:cont, {request, %{response | body: response.body <> data}}}
+
   def remove(opened, name), do: s3(opened, :delete, name) |> ok(name)
 
-  @doc "The names starting with `prefix`, in order, each with when it was last written, in milliseconds: `{name, modified}`."
-  def list(opened, prefix, next \\ nil) do
+  @doc """
+  The names starting with `prefix`, in order, each with when it was last written, in milliseconds: `{name, modified}`.
+  They're listed a page at a time as they're read, so only a page is held at once.
+  """
+  def list(opened, prefix) do
+    Stream.resource(
+      fn -> :first end,
+      fn
+        nil ->
+          {:halt, nil}
+
+        next ->
+          {page, next} = list_page(opened, prefix, if(next == :first, do: nil, else: next))
+          {page, next}
+      end,
+      fn _ -> :ok end
+    )
+  end
+
+  defp list_page(opened, prefix, next) do
     params =
       [{"list-type", "2"}, {"prefix", folder(opened) <> prefix}] ++
         if(next, do: [{"continuation-token", next}], else: [])
@@ -88,10 +136,7 @@ defmodule Backups.Destination do
             {String.replace_prefix(name, folder(opened), ""), DateTime.to_unix(modified, :millisecond)}
           end
 
-        case texts(listed, ~c"//*[local-name()='NextContinuationToken']") do
-          [next] -> names ++ list(opened, prefix, next)
-          [] -> names
-        end
+        {names, List.first(texts(listed, ~c"//*[local-name()='NextContinuationToken']"))}
 
       result ->
         ok(result, prefix)

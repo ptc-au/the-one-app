@@ -19,7 +19,7 @@ defmodule OneCore.Call do
 end
 
 Code.with_diagnostics([log: false], fn ->
-  for file <- ~w(apps/backups/server/backups.ex apps/backups/server/backups/run.ex),
+  for file <- ~w(apps/backups/server/backups.ex apps/backups/server/backups/list.ex apps/backups/server/backups/run.ex),
       do: Code.require_file(file, root)
 end)
 

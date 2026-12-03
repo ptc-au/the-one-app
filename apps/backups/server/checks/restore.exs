@@ -28,6 +28,7 @@ defmodule Backups.Destination do
   def put(%{destination: %{"folder" => folder}}, name, data), do: write(folder, name, data)
   def put_file(%{destination: %{"folder" => folder}}, name, path), do: write(folder, name, File.read!(path))
   def get(%{destination: %{"folder" => folder}}, name), do: with({:ok, data} <- File.read(Path.join(folder, name)), do: data)
+  def get_file(%{destination: %{"folder" => folder}}, name, path), do: if(File.cp(Path.join(folder, name), path) == :ok, do: :ok)
   def remove(%{destination: %{"folder" => folder}}, name), do: File.rm(Path.join(folder, name)) && :ok
 
   def digest(%{destination: %{"folder" => folder}}, name) do
@@ -68,7 +69,7 @@ Code.with_diagnostics([log: false], fn ->
   for file <-
         ~w(core/server/lib/one_core/edge/unreachable.ex core/server/lib/one_core/bucket.ex core/server/checks/explore/bucket.ex core/server/lib/one_core/artifact.ex
            core/server/lib/one_core/user.ex apps/soft-delete/server/soft_delete.ex
-           apps/backups/server/backups.ex apps/backups/server/backups/run.ex),
+           apps/backups/server/backups.ex apps/backups/server/backups/list.ex apps/backups/server/backups/run.ex),
       do: Code.require_file(file, root)
 end)
 

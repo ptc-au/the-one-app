@@ -2,17 +2,21 @@ defmodule Backups.Run do
   @moduledoc """
   Backing up to a destination, checking what's there, and restoring from it into the running network.
 
-  A backup lists the bucket with each blob's tag (`OneCore.Bucket.list_tagged/1`), and reads only the blobs whose tag
-  isn't the one the last backup there had, as restic reads only files whose metadata changed: a blob with the same tag
-  is the same blob. It sends each one the destination hasn't been sent before, by what's in it, as an object of its
-  own: the blob as it is, under a random name. Then it sends the backup's list of blobs, named by when the backup
-  began. What was sent is kept here, so the destination's objects are never read to know what's there; a backup's list
-  is read back from there, by the digest kept here, when what it holds is needed.
+  A backup lists the bucket with each blob's tag (`OneCore.Bucket.stream_tagged/1`), a page at a time, and reads only
+  the blobs whose tag isn't the one the last backup there had, as restic reads only files whose metadata changed: a
+  blob with the same tag is the same blob. The last backup's list of blobs, which is kept at the destination, is read
+  from its file as the bucket's pages are, in the order the bucket lists, as a merge of two sorted lists is, so a backup
+  holds a page of each however many blobs there are. It sends each blob the destination hasn't been sent before, by
+  what's in it, as an object of its own: the blob as it is, under a random name. Then it sends the backup's list of
+  blobs, named by when the backup began. What was sent is kept here, so the destination's objects are listed only to find
+  the ones nothing holds; a backup's list is read back from there, by the digest kept here, when what it holds is needed.
 
   A database is a snapshot and a log after it, where a snapshot is written whole and then the ones before the
-  newest two are removed, and the log is only ever added to (`Database.Log`). So the log is listed last, once the
-  rest is read: every snapshot a backup holds has the log that follows it, and the backup holds the database as it
-  was at some moment, whatever was written meanwhile.
+  newest two are removed, and the log is only added to, its entries before the older snapshot being replaced by
+  empty ones two days after (`Database.Log`). So the logs and the snapshots are listed last, once the rest is read,
+  each database's log before its snapshots, as their names sort: the snapshots a backup holds are the newest as the
+  last of the backup began, and the log it holds is whole from the older of those on for as long as a backup takes,
+  so it holds the database as it was at some moment, whatever was written meanwhile.
 
   Old backups go by the rule `Backups` says, and with them the objects no backup kept holds any more, and the
   orphans: an object sent but not yet recorded when a backup was cut short stays there, which no backup holds, until
@@ -39,7 +43,9 @@ defmodule Backups.Run do
   alias OneCore.Bucket
   import Backups, only: [transaction: 2, query: 3]
 
-  # How many blobs are read from the bucket before they're sent, and how many of them at once.
+  # How many blobs are compared with the last backup's at once, which is as many as the bucket lists in a page, and how
+  # many of those it has to read are read from the bucket before they're sent, and how many of them at once.
+  @page 1000
   @together 32
   @reads 8
   # How many objects are sent to a destination at once, and how big one is, in bytes, that's kept when it's sent
@@ -197,51 +203,27 @@ defmodule Backups.Run do
     told = Process.get(__MODULE__)
     beat = spawn_link(fn -> beat(call, id, began, told) end)
 
+    folder = Path.join(System.tmp_dir!(), "backups-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower))
+
     try do
-      {known, last, kept} =
-        transaction(call, fn db ->
-          {Map.new(
-             query(db, "select sha256, object from objects where destination = ?", [destination["id"]]),
-             &{&1["sha256"], &1["object"]}
-           ),
-           query(db, "select name, digest from backups where destination = ? order by at desc limit 1", [destination["id"]]),
-           query(db, "select key, tag, object, size, sha256 from listed where destination = ?", [destination["id"]])}
-        end)
-
-      # What the last backup there held of each blob by its key and tag, and what a backup cut short read since,
-      # where what it was sent as is still there.
-      unchanged =
-        for %{"key" => key, "tag" => tag, "sha256" => sha256} = blob <- Enum.flat_map(last, &listed(opened, &1)) ++ kept,
-            known[sha256] == blob["object"],
-            into: %{},
-            do: {{key, tag}, %{key: key, tag: tag, object: blob["object"], size: blob["size"], sha256: sha256}}
-
+      File.mkdir_p!(folder)
+      previous = previous(call, opened, id, Path.join(folder, "previous"))
       changing = changing(call)
 
-      # The log is read last, once everything else is (`@moduledoc`).
-      log? = &(elem(&1, 0) =~ ~r{/log/\d+$})
-      {listed, sent} = copy(call, opened, began, Enum.reject(Bucket.list_tagged(""), log?), {known, unchanged}, {[], []})
-
-      {listed, sent} =
-        copy(
-          call,
-          opened,
-          began,
-          Enum.filter(Bucket.list_tagged(""), log?),
-          {Map.merge(known, Map.new(sent, &{&1.sha256, &1.object})), unchanged},
-          {listed, sent}
-        )
+      # The logs and snapshots are read last, once everything else is (`@moduledoc`): they're listed again, for their own pass.
+      log? = &(&1 =~ ~r{/(log|snapshot)/\d+$})
+      other = walk(call, opened, began, previous, Path.join(folder, "other"), &(not log?.(&1)), %{listed: 0, sent: 0, sent_bytes: 0})
+      log = walk(call, opened, began, previous, Path.join(folder, "log"), log?, other)
 
       # What an app was changing as it began, or is as it ends, may be held in part, so it's left out.
       changing = changing ++ changing(call)
-      listed = listed |> Enum.reject(&String.starts_with?(&1.key, changing)) |> Enum.reverse()
+      list = Path.join(folder, "list")
+      {blobs, bytes} = write_list(list, began, [other.file, log.file], changing)
 
       name = String.pad_leading(Integer.to_string(began), 16, "0")
-      json = JSON.encode!(%{at: began, blobs: listed})
-      Destination.put(opened, "backups/" <> name, json)
+      Destination.put_file(opened, "backups/" <> name, list)
       took = System.os_time(:millisecond) - began
-      bytes = Enum.sum_by(listed, & &1.size)
-      sent_bytes = Enum.sum_by(sent, & &1.stored)
+      {sent, sent_bytes} = {log.sent, log.sent_bytes}
 
       transaction(call, fn db ->
         claimed!(db, id, began)
@@ -249,18 +231,7 @@ defmodule Backups.Run do
         query(
           db,
           "insert into backups (destination, name, at, took, blobs, bytes, sent, sent_bytes, stored, digest) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-          [
-            destination["id"],
-            name,
-            began,
-            took,
-            length(listed),
-            bytes,
-            length(sent),
-            sent_bytes,
-            byte_size(json),
-            digest(json)
-          ]
+          [destination["id"], name, began, took, blobs, bytes, sent, sent_bytes, File.stat!(list).size, digest_file(list)]
         )
 
         for table <- ~w(problems listed), do: query(db, "delete from #{table} where destination = ?", [id])
@@ -268,7 +239,7 @@ defmodule Backups.Run do
 
       # The run holds `runs` until it has pruned, as restic holds its lock: a backup started meanwhile would send
       # objects that no backup in `backups` holds yet, which pruning removes.
-      {gone, orphans} = prune(call, opened, destination, began)
+      {gone, orphans} = prune(call, opened, destination, folder, began)
       transaction(call, &query(&1, "delete from runs where destination = ?", [id]))
       OneCore.Call.changed(call)
 
@@ -277,9 +248,9 @@ defmodule Backups.Run do
         name: name,
         at: began,
         took: took,
-        blobs: length(listed),
+        blobs: blobs,
         bytes: bytes,
-        sent: length(sent),
+        sent: sent,
         sent_bytes: sent_bytes,
         gone: gone,
         orphans: orphans
@@ -314,6 +285,7 @@ defmodule Backups.Run do
     after
       Process.unlink(beat)
       Process.exit(beat, :kill)
+      File.rm_rf(folder)
     end
   end
 
@@ -371,68 +343,205 @@ defmodule Backups.Run do
     end
   end
 
-  # Reads the blobs `tagged` from the bucket that aren't `unchanged` since the last backup, a few at once, and sends
-  # what the destination doesn't have: the blobs listed, and the objects sent, as the backup that `began` then while
-  # it's the one under way. A blob removed since it was listed isn't there to back up. Each is read into a file of its
-  # own, hashed there and sent from there, so a backup holds a little of each at a time, however large the blobs.
-  defp copy(call, opened, began, tagged, {known, unchanged}, {listed, sent}) do
-    {kept, changed} = Enum.split_with(tagged, &is_map_key(unchanged, &1))
-    listed = Enum.reduce(kept, listed, &[unchanged[&1] | &2])
+  # The last backup's list of blobs read back into the file at `path`, or `nil` where there's been none: what it held of
+  # each blob by its key and tag.
+  defp previous(call, opened, id, path) do
+    case transaction(call, &query(&1, "select name, digest from backups where destination = ? order by at desc limit 1", [id])) do
+      [] -> nil
+      [last] -> fetch(opened, last, path)
+    end
+  end
+
+  # A backup's list of blobs, read back into the file at `path` as it was sent, by its digest, or raises.
+  defp fetch(opened, %{"name" => name, "digest" => digest}, path) do
+    Destination.get_file(opened, "backups/" <> name, path) ||
+      raise "#{opened.destination["name"]} doesn't have backup #{name}'s list of blobs"
+
+    if digest_file(path) != digest,
+      do: raise("#{opened.destination["name"]} doesn't have backup #{name}'s list of blobs as it was sent")
+
+    path
+  end
+
+  # Lists the bucket's blobs that `phase` says are this pass's, a page at a time as the bucket gives them, in its order,
+  # and reads from the last backup's list at `previous` alongside, in the same order, what it held of each by its key
+  # and tag, as a merge of two sorted lists does. A list made by a backup holds its blobs in the order the bucket gave
+  # them, so each is found as it's reached; one that isn't in that order only has what it holds out of it read again.
+  # What the destination doesn't have is read from the bucket and sent, a few at once. Each blob is written to the file
+  # at `file`, a line of JSON each, as the backup that `began` then while it's the one under way. A blob removed since
+  # it was listed isn't there to back up. Gives `state` with how many blobs were listed and sent, and bytes sent.
+  defp walk(call, opened, began, previous, file, phase, state) do
     id = opened.destination["id"]
+    cursor = %{list: previous && Backups.List.open(previous), head: if(previous, do: nil, else: :done)}
 
-    changed
-    |> Enum.map(&elem(&1, 0))
-    |> Enum.chunk_every(@together)
-    |> Enum.reduce({listed, sent, known}, fn keys, {listed, sent, known} ->
-      OneCore.Call.stage(call, "Backing up to #{opened.destination["name"]}: #{length(listed)} blobs listed")
-      folder = Path.join(System.tmp_dir!(), "backups-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower))
-      File.mkdir_p!(folder)
+    try do
+      File.open!(file, [:write, :binary], fn out ->
+        {_cursor, state} =
+          Bucket.stream_tagged("")
+          |> Stream.filter(fn {key, _tag} -> phase.(key) end)
+          |> Stream.chunk_every(@page)
+          |> Enum.reduce({cursor, state}, fn page, {cursor, state} ->
+            {matched, cursor} = matched(cursor, page, phase)
+            kept = kept(call, id, page, matched)
+            changed = for {key, _tag} <- page, not is_map_key(kept, key), do: key
 
-      try do
-        {read, new, known} =
-          for {key, {:ok, tag, file}} <- Enum.zip(keys, downloaded(keys, folder)), reduce: {[], [], known} do
-            {read, new, known} ->
-              {size, sha256} = {File.stat!(file).size, digest_file(file)}
+            {read, sent} =
+              changed
+              |> Enum.chunk_every(@together)
+              |> Enum.reduce({[], []}, fn keys, {read, sent} ->
+                OneCore.Call.stage(call, "Backing up to #{opened.destination["name"]}: #{state.listed + length(read)} blobs listed")
+                {entries, new} = read(call, opened, began, keys)
+                {entries ++ read, new ++ sent}
+              end)
 
-              {object, new, known} =
-                case known do
-                  %{^sha256 => object} ->
-                    {object, new, known}
+            entries = Enum.sort_by(Map.values(kept) ++ read, & &1.key)
+            for entry <- entries, do: IO.binwrite(out, [JSON.encode!(entry), ?\n])
 
-                  _ ->
-                    object = Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
-                    {object, [{object, file, size, sha256} | new], Map.put(known, sha256, object)}
-                end
+            {cursor,
+             %{state | listed: state.listed + length(entries), sent: state.sent + length(sent), sent_bytes: state.sent_bytes + Enum.sum_by(sent, & &1.stored)}}
+          end)
 
-              {[%{key: key, tag: tag, object: object, size: size, sha256: sha256} | read], new, known}
-          end
+        Map.put(state, :file, file)
+      end)
+    after
+      if cursor.list, do: Backups.List.close(cursor.list)
+    end
+  end
 
-        new = upload(call, opened, Enum.reverse(new))
+  # Of the last backup's blobs, those of `page`'s keys, as `cursor` reaches them, and the cursor after them.
+  defp matched(cursor, page, phase) do
+    Enum.map_reduce(page, cursor, fn {key, _tag}, cursor ->
+      {found, cursor} = reach(cursor, key, phase)
+      {{key, found}, cursor}
+    end)
+    |> then(fn {found, cursor} -> {for({key, blob} <- found, blob, into: %{}, do: {key, blob}), cursor} end)
+  end
 
-        # What was sent and read is kept as it's sent, so a backup cut short, as by its server restarting, sends and
-        # reads none of it again.
+  defp reach(%{head: nil, list: list} = cursor, key, phase) do
+    case Backups.List.next(list) do
+      nil -> reach(%{cursor | head: :done}, key, phase)
+      {blob, list} -> reach(%{cursor | list: list, head: if(phase.(blob["key"]), do: blob)}, key, phase)
+    end
+  end
+
+  defp reach(%{head: :done} = cursor, _key, _phase), do: {nil, cursor}
+
+  defp reach(%{head: %{"key" => head} = blob} = cursor, key, phase) do
+    cond do
+      head < key -> reach(%{cursor | head: nil}, key, phase)
+      head == key -> {blob, %{cursor | head: nil}}
+      true -> {nil, cursor}
+    end
+  end
+
+  # Of the blobs of `page`, those with the same tag as the last backup, or a backup cut short, read them, where what
+  # it was sent as is still there: by their key.
+  defp kept(call, id, page, matched) do
+    transaction(call, fn db ->
+      listed =
+        for row <- query(db, "select key, tag, object, size, sha256 from listed where destination = ? and key in (#{marks(page)})", [id | Enum.map(page, &elem(&1, 0))]),
+            into: %{},
+            do: {row["key"], row}
+
+      tags = Map.new(page)
+      found = for {key, blob} <- Map.merge(matched, listed), blob["tag"] == tags[key], do: blob
+
+      there =
+        if found == [],
+          do: MapSet.new(),
+          else:
+            for(
+              row <- query(db, "select object, sha256 from objects where destination = ? and object in (#{marks(found)})", [id | Enum.map(found, & &1["object"])]),
+              into: MapSet.new(),
+              do: {row["object"], row["sha256"]}
+            )
+
+      for %{"key" => key, "tag" => tag, "object" => object, "size" => size, "sha256" => sha256} <- found,
+          {object, sha256} in there,
+          into: %{},
+          do: {key, %{key: key, tag: tag, object: object, size: size, sha256: sha256}}
+    end)
+  end
+
+  defp marks(items), do: Enum.map_join(items, ",", fn _ -> "?" end)
+
+  # Reads each of `keys` from the bucket, hashes it and sends what the destination doesn't have: the blobs read, and
+  # the objects sent. Each is read into a file of its own, hashed there and sent from there, so a backup holds a little
+  # of each at a time, however large the blobs. What was sent and read is kept as it's sent, so a backup cut short, as
+  # by its server restarting, sends and reads none of it again.
+  defp read(call, opened, began, keys) do
+    id = opened.destination["id"]
+    folder = Path.join(System.tmp_dir!(), "backups-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower))
+    File.mkdir_p!(folder)
+
+    try do
+      files = for {key, {:ok, tag, file}} <- Enum.zip(keys, downloaded(keys, folder)), do: {key, tag, file, File.stat!(file).size, digest_file(file)}
+
+      known =
         transaction(call, fn db ->
-          claimed!(db, id, began)
-          keep(db, id, new)
-
-          for blob <- read do
-            query(db, "insert or replace into listed (destination, key, tag, object, size, sha256) values (?, ?, ?, ?, ?, ?)", [
-              id,
-              blob.key,
-              blob.tag,
-              blob.object,
-              blob.size,
-              blob.sha256
-            ])
-          end
+          for row <- query(db, "select sha256, object from objects where destination = ? and sha256 in (#{marks(files)})", [id | Enum.map(files, &elem(&1, 4))]),
+              into: %{},
+              do: {row["sha256"], row["object"]}
         end)
 
-        {read ++ listed, new ++ sent, known}
-      after
-        File.rm_rf(folder)
-      end
+      {read, new, _known} =
+        Enum.reduce(files, {[], [], known}, fn {key, tag, file, size, sha256}, {read, new, known} ->
+          {object, new, known} =
+            case known do
+              %{^sha256 => object} ->
+                {object, new, known}
+
+              _ ->
+                object = Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
+                {object, [{object, file, size, sha256} | new], Map.put(known, sha256, object)}
+            end
+
+          {[%{key: key, tag: tag, object: object, size: size, sha256: sha256} | read], new, known}
+        end)
+
+      new = upload(call, opened, Enum.reverse(new))
+
+      transaction(call, fn db ->
+        claimed!(db, id, began)
+        keep(db, id, new)
+
+        for blob <- read do
+          query(db, "insert or replace into listed (destination, key, tag, object, size, sha256) values (?, ?, ?, ?, ?, ?)", [
+            id,
+            blob.key,
+            blob.tag,
+            blob.object,
+            blob.size,
+            blob.sha256
+          ])
+        end
+      end)
+
+      {read, new}
+    after
+      File.rm_rf(folder)
+    end
+  end
+
+  # Writes the list of blobs of the backup that `began` at `path`, as JSON as `one restore` reads it, from the lines of
+  # JSON in each of `parts`, leaving out the blobs under `changing`. Gives how many blobs it holds and their bytes.
+  defp write_list(path, began, parts, changing) do
+    File.open!(path, [:write, :binary], fn out ->
+      IO.binwrite(out, ~s({"at":#{began},"blobs":[))
+
+      {blobs, bytes} =
+        parts
+        |> Stream.flat_map(&File.stream!/1)
+        |> Stream.map(&{&1, JSON.decode!(&1)})
+        |> Stream.reject(fn {_line, %{"key" => key}} -> String.starts_with?(key, changing) end)
+        |> Enum.reduce({0, 0}, fn {line, %{"size" => size}}, {blobs, bytes} ->
+          IO.binwrite(out, [if(blobs > 0, do: ",", else: ""), String.trim_trailing(line, "\n")])
+          {blobs + 1, bytes + size}
+        end)
+
+      IO.binwrite(out, "]}")
+      {blobs, bytes}
     end)
-    |> then(fn {listed, sent, _known} -> {listed, sent} end)
   end
 
   # Reads each of `keys` from the bucket into a file in `folder`, `@reads` at once: `{:ok, tag, file}`, or `:absent`
@@ -467,7 +576,7 @@ defmodule Backups.Run do
       fn {object, file, size, sha256} ->
         try do
           Destination.put_file(opened, "objects/" <> object, file)
-          {:ok, %{object: object, sha256: sha256, stored: size, digest: sha256}}
+          {:ok, %{object: object, sha256: sha256, stored: size}}
         rescue
           failed -> {:error, Exception.message(failed)}
         end
@@ -488,20 +597,20 @@ defmodule Backups.Run do
 
   defp keep(db, id, objects) do
     for object <- objects do
-      query(db, "insert or ignore into objects (destination, object, sha256, stored, digest) values (?, ?, ?, ?, ?)", [
+      query(db, "insert or ignore into objects (destination, object, sha256, stored) values (?, ?, ?, ?)", [
         id,
         object.object,
         object.sha256,
-        object.stored,
-        object.digest
+        object.stored
       ])
     end
   end
 
   # Removes the backups the rule doesn't keep, then the objects no backup kept holds, and those that no backup was
   # ever kept with: an object sent but not yet recorded when a backup was cut short (`@orphaned`). Gives how many
-  # backups went and how many objects of neither kind were there.
-  defp prune(call, opened, destination, began) do
+  # backups went and how many objects of neither kind were there. The objects are listed, and the ones recorded read, a
+  # page at a time, so only the names of what's held are kept, which each kept backup's list is read for in turn.
+  defp prune(call, opened, destination, folder, began) do
     id = destination["id"]
     backups = transaction(call, &query(&1, "select name, at from backups where destination = ? order by at desc", [id]))
     gone = backups -- retained(backups, System.os_time(:millisecond))
@@ -512,30 +621,50 @@ defmodule Backups.Run do
       for %{"name" => name} <- gone, do: query(db, "delete from backups where destination = ? and name = ?", [id, name])
     end)
 
-    # What's listed is read before what's recorded, so an object that's recorded after it's listed isn't an orphan.
-    sent = Destination.list(opened, "objects/")
+    kept = transaction(call, &query(&1, "select name, digest from backups where destination = ?", [id]))
 
-    {kept, recorded} =
-      transaction(call, fn db ->
-        {query(db, "select name, digest from backups where destination = ?", [id]),
-         for(%{"object" => object} <- query(db, "select object from objects where destination = ?", [id]), into: MapSet.new(), do: object)}
+    held =
+      Enum.reduce(kept, MapSet.new(), fn backup, held ->
+        list = fetch(opened, backup, Path.join(folder, "held"))
+        held = list |> Backups.List.stream() |> Enum.reduce(held, &MapSet.put(&2, &1["object"]))
+        File.rm(list)
+        held
       end)
 
-    # Each kept backup's list is read and let go in turn, so a prune holds one at a time.
-    held = Enum.reduce(kept, MapSet.new(), fn backup, held -> Enum.into(listed(opened, backup), held, & &1["object"]) end)
-
-    unheld = MapSet.difference(recorded, held)
+    remove_unheld(call, opened, id, held, "")
 
     orphans =
-      for {"objects/" <> object, modified} <- sent, not MapSet.member?(recorded, object), modified < began - @orphaned, do: object
+      Destination.list(opened, "objects/")
+      |> Stream.filter(fn {_name, modified} -> modified < began - @orphaned end)
+      |> Stream.map(fn {"objects/" <> object, _modified} -> object end)
+      |> Stream.chunk_every(@page)
+      |> Enum.reduce(0, fn page, orphans ->
+        recorded = transaction(call, &for(row <- query(&1, "select object from objects where destination = ? and object in (#{marks(page)})", [id | page]), into: MapSet.new(), do: row["object"]))
+        orphaned = Enum.reject(page, &MapSet.member?(recorded, &1))
+        for object <- orphaned, do: Destination.remove(opened, "objects/" <> object)
+        orphans + length(orphaned)
+      end)
 
-    for object <- Enum.concat(unheld, orphans), do: Destination.remove(opened, "objects/" <> object)
+    {length(gone), orphans}
+  end
 
-    transaction(call, fn db ->
-      for object <- unheld, do: query(db, "delete from objects where destination = ? and object = ?", [id, object])
-    end)
+  # Removes the objects recorded after `after_object` that aren't in `held`, a page at a time, from the destination and
+  # then from what's recorded.
+  defp remove_unheld(call, opened, id, held, after_object) do
+    case transaction(call, &query(&1, "select object from objects where destination = ? and object > ? order by object limit ?", [id, after_object, @page])) do
+      [] ->
+        :ok
 
-    {length(gone), length(orphans)}
+      page ->
+        unheld = for %{"object" => object} <- page, not MapSet.member?(held, object), do: object
+        for object <- unheld, do: Destination.remove(opened, "objects/" <> object)
+
+        transaction(call, fn db ->
+          for object <- unheld, do: query(db, "delete from objects where destination = ? and object = ?", [id, object])
+        end)
+
+        remove_unheld(call, opened, id, held, List.last(page)["object"])
+    end
   end
 
   @doc """
@@ -581,8 +710,8 @@ defmodule Backups.Run do
            query(db, "select name, digest from backups where destination = ? order by at desc limit 1", [destination["id"]])
          ),
          Map.new(
-           query(db, "select object, digest from objects where destination = ?", [destination["id"]]),
-           &{&1["object"], &1["digest"]}
+           query(db, "select object, sha256 from objects where destination = ?", [destination["id"]]),
+           &{&1["object"], &1["sha256"]}
          )}
       end)
 
@@ -671,7 +800,7 @@ defmodule Backups.Run do
 
     name =
       backup ||
-        with({name, _modified} <- List.last(Destination.list(opened, "backups/")), do: name) ||
+        with({name, _modified} <- opened |> Destination.list("backups/") |> Enum.to_list() |> List.last(), do: name) ||
         raise("#{destination["name"]} has no backup yet.")
 
     name = String.replace_prefix(name, "backups/", "")
