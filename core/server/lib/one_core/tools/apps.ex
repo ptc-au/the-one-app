@@ -15,7 +15,16 @@ defmodule OneCore.Tools.Apps do
     if match?(%{"dirty" => true}, inputs["from"]) and not Application.get_env(:one_core, :development, false),
       do: raise("#{name} wasn't deployed: its files have changes not committed. Commit them, push, then deploy.")
 
-    app = Apps.app(subject, name)
+    # The app it's a version of: the one `name` is for them, or another owner's deployed from the same repo and
+    # folder, which it's the next version of (`Deploy.target/3`), where whoever asked may edit it.
+    ours = "#{subject}/apps/#{name}"
+
+    app =
+      case Deploy.target(subject, name, inputs["from"]) do
+        ^ours -> Apps.app(subject, name)
+        same -> same
+      end
+
     trusted = Map.get(inputs, "trusted", app == nil or Store.trusted?(app))
     runs(subject, trusted, forward)
 

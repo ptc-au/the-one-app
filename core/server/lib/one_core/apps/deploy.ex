@@ -93,10 +93,13 @@ defmodule OneCore.Apps.Deploy do
   # a narrower owner's copy, a person's own installed for everyone, and what's deployed comes from the same git repo,
   # it's the same app, and it moves to them: it's deployed as theirs, `<owner>/apps/<name>`, which supersedes the
   # copy (`OneCore.Apps.Lifecycle.supersede/2`), so the app has one copy, the broadest.
-  defp target(owner, name, from) do
+  #
+  # An app is its repo and its folder there (`Store.identity/2`), so a deploy of one that's another owner's app
+  # already, as broad as this owner or broader, is that app's next version, not a second copy.
+  def target(owner, name, from) do
     ours = "#{owner}/apps/#{name}"
 
-    case Apps.app(owner, name) do
+    case same(owner, name, from) || Apps.app(owner, name) do
       nil ->
         ours
 
@@ -105,6 +108,19 @@ defmodule OneCore.Apps.Deploy do
         if moves, do: ours, else: app
     end
   end
+
+  # The broadest app deployed from the same repo and folder, by the same name, that isn't narrower than `owner`.
+  defp same(owner, name, %{} = from) do
+    identity = Store.identity(from, name)
+
+    deployed()
+    |> Enum.filter(&(identity != nil and &1.identity == identity and Path.basename(&1.app) == name))
+    |> Enum.reject(&broader?(owner, Store.whose(&1.app)))
+    |> Enum.max_by(&breadth(Store.whose(&1.app)), fn -> nil end)
+    |> then(&(&1 && &1.app))
+  end
+
+  defp same(_owner, _name, _from), do: nil
 
   # Whether `owner` is broader than `whose`: the network than a group or a user, and a group than a user.
   defp broader?(owner, whose), do: breadth(owner) > breadth(whose)
@@ -396,7 +412,14 @@ defmodule OneCore.Apps.Deploy do
 
     for {{artifact, about}, {:ok, description, _tag}} <- Enum.zip(abouts, described),
         {:ok, listing} <- [Version.listed(artifact, description)],
-        do: Map.merge(listing, %{app: artifact, trusted: Store.trusted?(about), repo: Store.repo(about["from"]), ui: about["ui"]})
+        do:
+          Map.merge(listing, %{
+            app: artifact,
+            trusted: Store.trusted?(about),
+            repo: Store.repo(about["from"]),
+            identity: about["from"] && Store.identity(about["from"], Path.basename(artifact)),
+            ui: about["ui"]
+          })
   end
 
   @doc "Makes the table that keeps what everyone has deployed (`deployed/0`), which the process calling it holds."

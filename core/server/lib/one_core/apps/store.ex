@@ -187,6 +187,18 @@ defmodule OneCore.Apps.Store do
 
   def repo(_from), do: nil
 
+  @doc """
+  What an app is, wherever it's deployed: its git repo (`repo/1`) and its folder there, as a Go module's path names
+  a folder of a repo, `ptc-au/the-one-app/apps/gmail`, or the repo alone where the app is the repo. One deployed
+  before deploys said the folder was `apps/<name>`, as every monorepo of apps has it. `nil` for one from no repo.
+  """
+  def identity(from, name) do
+    case repo(from) do
+      nil -> nil
+      repo -> Enum.join(Enum.reject([repo, Map.get(from, "path", "apps/#{name}")], &(&1 == "")), "/")
+    end
+  end
+
   @doc "A deploy's `files`, with the id that makes its set of files its own (`keep/8`), from `was`, the app's `latest/1` it read."
   def deployment(files, was), do: Map.put(files, @deployment, Version.code(was))
 
