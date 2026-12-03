@@ -8,6 +8,9 @@ defmodule Explore.Bucket do
   """
   @behaviour OneCore.Bucket
 
+  # How many keys a page of a tagged listing has: two, so a listing is several steps, as a real bucket's is past a thousand.
+  @page 2
+
   @doc "Empties it, and has `OneCore.Bucket` use it."
   def start do
     if :ets.whereis(__MODULE__) != :undefined, do: :ets.delete(__MODULE__)
@@ -109,9 +112,10 @@ defmodule Explore.Bucket do
 
   @impl true
   # A listing gives each blob's tag with its key, in the same step, as S3's ListObjectsV2 gives its ETag.
-  def list_tagged(_, prefix) do
+  def list_tagged_page(_, prefix, after_key) do
     step("list", prefix)
-    for key <- list_all(prefix), [{_, _data, tag, _id}] <- [:ets.lookup(__MODULE__, {:blob, key})], do: {key, tag}
+    {page, rest} = list_all(prefix) |> Enum.filter(&(after_key == nil or &1 > after_key)) |> Enum.split(@page)
+    {for(key <- page, [{_, _data, tag, _id}] <- [:ets.lookup(__MODULE__, {:blob, key})], do: {key, tag}), if(rest != [], do: List.last(page))}
   end
   @impl true
   def folders(_, _prefix), do: []

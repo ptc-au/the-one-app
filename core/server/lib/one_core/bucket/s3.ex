@@ -141,7 +141,12 @@ defmodule OneCore.Bucket.S3 do
   end
 
   @impl true
-  def list(address, prefix), do: for({key, _tag} <- list_tagged(address, prefix), do: key)
+  def list(address, prefix), do: for({key, _tag} <- all_tagged(address, prefix), do: key)
+
+  defp all_tagged(address, prefix, next \\ nil) do
+    {here, next} = list_tagged_page(address, prefix, next)
+    if next, do: here ++ all_tagged(address, prefix, next), else: here
+  end
 
   # A bucket lists the folders just under a prefix as its common prefixes, a thousand at a time.
   @impl true
@@ -164,17 +169,13 @@ defmodule OneCore.Bucket.S3 do
   # A bucket lists a thousand keys at a time, each with its ETag, as a read gives it, and says where the next ones
   # start.
   @impl true
-  def list_tagged(address, prefix, next \\ nil) do
+  def list_tagged_page(address, prefix, next) do
     case send_request(address, %{list: prefix, after: next}) do
       %{status: 200, body: listed} ->
         listed = parse(listed)
         here = xpath(listed, ~x"/ListBucketResult/Contents"l, key: ~x"./Key/text()"s, tag: ~x"./ETag/text()"s)
-        here = for %{key: key, tag: tag} <- here, do: {key, tag}
-
-        case xpath(listed, ~x"/ListBucketResult/NextContinuationToken/text()"s) do
-          "" -> here
-          next -> here ++ list_tagged(address, prefix, next)
-        end
+        next = xpath(listed, ~x"/ListBucketResult/NextContinuationToken/text()"s)
+        {for(%{key: key, tag: tag} <- here, do: {key, tag}), if(next != "", do: next)}
 
       refused ->
         raise refusal(refused)

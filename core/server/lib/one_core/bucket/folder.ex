@@ -102,9 +102,10 @@ defmodule OneCore.Bucket.Folder do
     end
   end
 
+  # A folder lists every key in one page.
   @impl true
-  def list_tagged(folder, prefix) do
-    for key <- list(folder, prefix), {:ok, _data, tag} <- [read(folder, key)], do: {key, tag}
+  def list_tagged_page(folder, prefix, nil) do
+    {for(key <- list(folder, prefix), {:ok, _data, tag} <- [read(folder, key)], do: {key, tag}), nil}
   end
 
   @impl true

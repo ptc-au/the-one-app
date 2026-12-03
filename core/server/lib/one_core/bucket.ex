@@ -31,7 +31,8 @@ defmodule OneCore.Bucket do
   @callback writer(where :: term, key) :: id | nil
   @callback list(where :: term, prefix :: String.t()) :: [key]
   @callback folders(where :: term, prefix :: String.t()) :: [String.t()]
-  @callback list_tagged(where :: term, prefix :: String.t()) :: [{key, tag}]
+  @doc "A page of the keys starting with `prefix` and their tags, in order, and where the next page starts, or `nil` at the last."
+  @callback list_tagged_page(where :: term, prefix :: String.t(), next :: String.t() | nil) :: {[{key, tag}], String.t() | nil}
   @callback remove(where :: term, key) :: :ok
   @callback size(where :: term, key) :: {:ok, non_neg_integer} | :absent
   @callback link(where :: term, key, :read | :write, filename :: String.t() | nil) :: link
@@ -109,7 +110,23 @@ defmodule OneCore.Bucket do
   The keys starting with `prefix`, in order, each with its blob's tag, as `read/1` gives it: a blob whose tag is the
   same as when it was last read is the same blob, so what keeps a copy of blobs reads only those that changed.
   """
-  def list_tagged(prefix), do: bucket(:list_tagged, [prefix])
+  def list_tagged(prefix), do: prefix |> stream_tagged() |> Enum.to_list()
+
+  @doc "What `list_tagged/1` lists, a page at a time as the bucket gives it, each page asked for as it's reached."
+  def stream_tagged(prefix) do
+    Stream.resource(
+      fn -> :first end,
+      fn
+        nil ->
+          {:halt, nil}
+
+        next ->
+          {page, next} = bucket(:list_tagged_page, [prefix, if(next == :first, do: nil, else: next)])
+          {page, next}
+      end,
+      fn _ -> :ok end
+    )
+  end
 
   @doc "Removes a blob. Nothing brings it back, so only what nothing reads any more is removed."
   def remove(key), do: fused(fn -> sent(fn _tried -> backend(:remove, [key]) end) end)
