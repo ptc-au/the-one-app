@@ -39,7 +39,7 @@ declare global {
       NETWORK: {
         verifiedKey(url: string, headers: Record<string, string>, body: string): Promise<string | null>;
         unsigned(url: string, headers: Record<string, string>): Promise<Response>;
-        servers(of?: string): Promise<string[]>;
+        servers(): Promise<string[]>;
         admits(key: string, token: string | null): Promise<{ until?: number } | null>;
         owners(): Promise<string[]>;
         notify(message: string): Promise<void>;

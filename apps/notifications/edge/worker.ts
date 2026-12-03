@@ -8,7 +8,7 @@ import { send, type Device, type Keys } from "./senders.ts";
 interface NotificationsEnv extends Keys {
   NETWORK: {
     verifiedKey(url: string, headers: Record<string, string>, body: string): Promise<string | null>;
-    servers(of?: string): Promise<string[]>;
+    servers(): Promise<string[]>;
   };
 }
 

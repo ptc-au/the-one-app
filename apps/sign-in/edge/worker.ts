@@ -336,12 +336,6 @@ async function ask(request: Request, auth: Auth, url: URL) {
     if (!(await env.NETWORK.admits(server, request.headers.get("one-token")))) return problem(403, "Only a server of the network asks this");
     return Response.json(await asked(auth, url.origin, what));
   }
-  const ofNetwork = ["invite", "cancel_invite", "owner", "everyone", "remove_person", "domains", "network"].includes(what.ask ?? "");
-  const theirs = `${what.who}/`;
-  const [network, own] = await Promise.all([
-    env.NETWORK.servers(),
-    ofNetwork ? ([] as string[]) : env.NETWORK.servers(theirs),
-  ]);
-  if (!network.includes(server) && !own.includes(server)) return problem(403, "Only a server acting for them asks this");
+  if (!(await env.NETWORK.servers()).includes(server)) return problem(403, "Only a server of the network asks this");
   return Response.json(await asked(auth, url.origin, what));
 }

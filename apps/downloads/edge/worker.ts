@@ -13,7 +13,7 @@ declare global {
     /** Its bindings: its page's files, and what the edge gives every app's part (`core/edge/edge.js`). */
     interface Env {
       ASSETS: Fetcher;
-      NETWORK: { servers(of?: string): Promise<string[]>; forward(message: string): Promise<{ answer: string } | null> };
+      NETWORK: { servers(): Promise<string[]>; forward(message: string): Promise<{ answer: string } | null> };
       WHO: { who(request: Request): Promise<Signed | { refused: Response }> };
     }
   }
