@@ -1,7 +1,7 @@
 // Deploys a built edge (`bun edge.js build <folder>`, which copies this in beside it) to a network's address, checks
 // Cloudflare says it's live as that build, and rolls each Worker back to the version it ran before if it doesn't:
 //
-//     bun install --frozen-lockfile && bun deploy.js https://<the network's address> [--allow-downgrade]
+//     bun install --frozen-lockfile && bun deploy.js https://<the network's address> [--allow-downgrade] [--until <ms>]
 //
 // with the network's Cloudflare token in CLOUDFLARE_API_TOKEN. It needs nothing of the repo: each Worker is bundled
 // already (`workers/<name>/`), as Wrangler bundles it, and is deployed as it is, with the web client's files
@@ -11,6 +11,11 @@
 // It never replaces a newer build with an older one, as a server refuses to go back: it reads the build the edge says
 // it is first, and where that's newer than this build it says both and deploys nothing. `--allow-downgrade` goes back
 // on purpose.
+//
+// A network's servers deploy it one at a time, as the network's update tells one, which gives it when it may start
+// the next (`--until`, in ms since 1970, `updater/rules.ts`): this stops whatever it's doing a minute before, Wrangler
+// and all, rolled back or not, so no two deploys ever run at once, as a rollback to what was live as one began undid
+// the other's (3 Dec). Its server may restart meanwhile, which leaves it running, so it's this that stops it.
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { $, Glob } from "bun";
@@ -19,14 +24,28 @@ import { create, extract } from "tar";
 const here = import.meta.dir;
 const [address, ...flags] = process.argv.slice(2);
 const at = new URL(address ?? "");
-if (at.protocol !== "https:" || at.pathname !== "/") throw new Error("bun deploy.js https://<address> [--allow-downgrade]: a network's address, with no path");
+const usage = "bun deploy.js https://<address> [--allow-downgrade] [--until <ms since 1970>]";
+if (at.protocol !== "https:" || at.pathname !== "/") throw new Error(`${usage}: a network's address, with no path`);
 /** What of a release the fallback server's image holds. */
 const PUT = ["server-code", "server-runtime", "one-cli"];
 const MANIFESTS = "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json";
 
 const allowDowngrade = flags.includes("--allow-downgrade");
-const unknown = flags.filter((flag) => flag !== "--allow-downgrade");
-if (unknown.length) throw new Error(`bun deploy.js https://<address> [--allow-downgrade]: not ${unknown.join(" ")}`);
+const untilAt = flags.indexOf("--until");
+const until = untilAt < 0 ? Infinity : Number(flags[untilAt + 1]);
+const unknown = flags.filter((flag, at) => flag !== "--allow-downgrade" && (untilAt < 0 || (at !== untilAt && at !== untilAt + 1)));
+if (unknown.length || Number.isNaN(until)) throw new Error(`${usage}: not ${flags.join(" ")}`);
+/** How long before `until` it stops: the most a server's clock and the edge's are apart (`checks/assumptions.ts`), and its stopping takes. */
+const MARGIN = 60_000;
+if (until !== Infinity) {
+  const left = until - MARGIN - Date.now();
+  if (left <= 0) throw new Error(`No time left to deploy before ${new Date(until).toISOString()}, so nothing was deployed`);
+  // Its whole process group, Wrangler's own children too, which a kill of this process alone would leave running.
+  setTimeout(() => {
+    console.error(`The deploy ran out of time (${new Date(until).toISOString()}), so it stopped where it was, rolled back or not: the next deploy makes the edge whole`);
+    process.kill(0, "SIGKILL");
+  }, left).unref();
+}
 if (!process.env.CLOUDFLARE_API_TOKEN) throw new Error("No Cloudflare token: CLOUDFLARE_API_TOKEN isn't set");
 
 // Wrangler deploys to the account of the zone the address is on, as Cloudflare says to the token, and nothing is

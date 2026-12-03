@@ -51,15 +51,26 @@ if (what === "build" && !rest[0]) throw new Error("bun edge.js build <folder>: a
 if (what === "deploy" && !rest[0]) throw new Error("bun edge.js deploy https://<address>: a deploy is to a network, by its address");
 const at = what === "deploy" ? new URL(rest[0]) : null;
 if (at && (at.protocol !== "https:" || at.pathname !== "/")) throw new Error("A network's address is https://<name>, with no path");
+/** This machine's repo of the network at `at`, of those `tooling/networks` lists, or `null`. */
+async function networkRepo(/** @type {URL} */ at) {
+  for (const repo of (await $`${root}/tooling/networks`.quiet()).text().trim().split("\n").filter(Boolean))
+    if ((await $`git -C ${repo} show origin/main:app/address`.quiet().nothrow()).text().trim() === at.origin) return repo;
+  return null;
+}
+const repo = at && (await networkRepo(at));
+// A network's servers deploy its edge, one deploy at a time, as its update tells one after each server release
+// (`updater/rules.ts`): one by hand beside theirs rolled one back over the other (both networks, 3 Dec). So a deploy by
+// hand is for a network whose servers don't, as one with none yet does its first, which this machine's client of it
+// says (`one builds`).
+if (repo) {
+  const home = await $`${root}/tooling/client-home ${repo}`.quiet().nothrow();
+  const builds = home.exitCode ? null : await $`one builds`.env({ ...process.env, ONE_HOME: home.text().trim() }).quiet().nothrow();
+  if (builds?.exitCode === 0 && JSON.parse(builds.text()).servers?.some((/** @type {{deploys_edge?: boolean}} */ server) => server.deploys_edge))
+    throw new Error(`${at.host}'s servers deploy its edge themselves, once they're on a newer build, so nothing was deployed: release the servers, or \`one update\` (Update Now) has them try again`);
+}
 // Each network's edge is in its own Cloudflare account, which only its own token reaches: `CLOUDFLARE_API_TOKEN`
 // resolved from that network's repo `.env.schema` via `varlock`, or set in the environment.
 if (at && !process.env.CLOUDFLARE_API_TOKEN) {
-  const repos = (await $`${root}/tooling/networks`.quiet()).text().trim().split("\n").filter(Boolean);
-  let repo = null;
-  for (const r of repos) {
-    const addr = (await $`git -C ${r} show origin/main:app/address`.quiet().nothrow()).text().trim();
-    if (addr === at.origin) { repo = r; break; }
-  }
   if (!repo) throw new Error(`No Cloudflare token for ${at.hostname}: set CLOUDFLARE_API_TOKEN, or keep that network's repo with a .env.schema`);
   let schemaPath = `${repo}/.env.schema`;
   let tmpSchema = null;
