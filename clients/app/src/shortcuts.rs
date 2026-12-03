@@ -7,9 +7,10 @@
 //! has none. A Mac's and Linux's are kept only by an installed build, as only it takes the device's `one:` links: a
 //! developer's would leave behind ones to a build that's gone.
 //!
-//! An app's icon outside the One App has the One App's ring small in its corner (`badged`), so a person who finds it in
-//! Spotlight, Raycast or the Start menu sees whose it is. Android badges its pinned shortcuts with this app's icon
-//! itself, and its dynamic ones are in this app's own icon's menu, so they're plain (`MainActivity`).
+//! An app's icon outside the One App has its network's logo small in its corner (`badged`, from `logo`: the One App's
+//! ring where a network has none), so a person who finds it in Spotlight, Raycast or the Start menu sees whose it is.
+//! Android badges its pinned shortcuts with this app's icon itself, and its dynamic ones are in this app's own icon's
+//! menu, so they're plain (`MainActivity`).
 
 use std::sync::Mutex;
 
@@ -72,6 +73,16 @@ pub fn keep(shortcuts: Vec<Shortcut>) {
     });
 }
 
+/// The network's logo was kept or went (`logo::keep`), so every icon is drawn again with it, as the Dock's are.
+pub fn logo_changed() {
+    #[cfg(target_os = "macos")]
+    DRAWN.lock().expect("no dock panics").take();
+    let kept = KEPT.lock().expect("no keep panics").take();
+    if let Some(shortcuts) = kept {
+        keep(shortcuts);
+    }
+}
+
 /// An icon as a square PNG `side` pixels across, from its `data:` address: an SVG drawn at that size, or a PNG
 /// scaled to it.
 #[cfg(not(target_os = "android"))]
@@ -105,8 +116,8 @@ pub(crate) fn drawn(kind: &str, data: &[u8], side: u32) -> anyhow::Result<resvg:
 
 /// An app's icon where it leaves the One App (Spotlight, Raycast, the Dock, the Start menu, a launcher), as a square PNG
 /// `side` pixels across: on macOS's icon grid, its body 824 of 1024 across in the middle, rounded by 185, with a shadow
-/// below it, and the One App's ring small in the bottom right corner, so it reads as that app's, of the One App. It's
-/// drawn from the same numbers as `tooling/helper-icon`'s helpers. Inside the One App an icon stays plain.
+/// below it, and the network's logo, or the One App's ring, small in the bottom right corner, so it reads as that
+/// app's, of that network's app. It's drawn from the same numbers as `tooling/helper-icon`'s helpers. Inside the One App an icon stays plain.
 #[cfg(any(windows, target_os = "linux", target_os = "ios"))]
 fn badged(icon: &str, side: u32) -> anyhow::Result<Vec<u8>> {
     Ok(scaled(&badged_pixmap(icon)?, side)?.encode_png()?)
@@ -127,7 +138,11 @@ fn scaled(whole: &resvg::tiny_skia::Pixmap, side: u32) -> anyhow::Result<resvg::
 #[cfg(not(target_os = "android"))]
 fn badged_pixmap(icon: &str) -> anyhow::Result<resvg::tiny_skia::Pixmap> {
     use resvg::tiny_skia::{FillRule, FilterQuality, Mask, PathBuilder, Pixmap, PixmapPaint, Transform};
-    let ring = Pixmap::decode_png(include_bytes!("../../../icons/ring.png"))?;
+    // The network's logo, as the app keeps it (`logo`), or the One App's ring where it has none.
+    let mark = match ::client::home().ok().and_then(|home| crate::logo::kept(&home)) {
+        Some(logo) => Pixmap::decode_png(&logo.light)?,
+        None => Pixmap::decode_png(include_bytes!("../../../icons/ring.png"))?,
+    };
     let body = Pixmap::decode_png(&png(icon, 824)?)?;
     let canvas = || Pixmap::new(1024, 1024).ok_or_else(|| anyhow::anyhow!("a pixmap"));
     // The body, in a rounded square whose corners are quarter circles as near as cubic curves draw them.
@@ -149,12 +164,12 @@ fn badged_pixmap(icon: &str) -> anyhow::Result<resvg::tiny_skia::Pixmap> {
     let mut mask = Mask::new(1024, 1024).ok_or_else(|| anyhow::anyhow!("a mask"))?;
     mask.fill_path(&path.finish().ok_or_else(|| anyhow::anyhow!("a rounded square"))?, FillRule::Winding, true, Transform::identity());
     app.apply_mask(&mask);
-    // The ring, 340 tall (about two fifths of the body), its right edge 66 and its bottom 66 in from the canvas's.
+    // The mark, 340 tall (about two fifths of the body), its right edge 66 and its bottom 66 in from the canvas's.
     let mut corner = canvas()?;
-    let scale = 340.0 / ring.height() as f32;
+    let scale = 340.0 / mark.height() as f32;
     let paint = PixmapPaint { quality: FilterQuality::Bicubic, ..PixmapPaint::default() };
-    let at = Transform::from_scale(scale, scale).post_translate(958.0 - ring.width() as f32 * scale, 618.0);
-    corner.draw_pixmap(0, 0, ring.as_ref(), &paint, at, None);
+    let at = Transform::from_scale(scale, scale).post_translate(958.0 - mark.width() as f32 * scale, 618.0);
+    corner.draw_pixmap(0, 0, mark.as_ref(), &paint, at, None);
     // Each with a shadow below it, so it reads on any colour.
     let mut whole = canvas()?;
     for (layer, sigma, down, opacity) in [(&app, 10.0, 10, 0.30), (&corner, 14.0, 8, 0.45)] {
@@ -687,12 +702,14 @@ pub fn titled(name: &str) -> String {
     format!("{network} · {name}")
 }
 
+/// Each app's Dock icon, drawn.
+#[cfg(target_os = "macos")]
+static DRAWN: Mutex<Option<std::collections::HashMap<String, Vec<u8>>>> = Mutex::new(None);
+
 /// The Dock's tile shows `entrypoint`'s icon, as its bundle has it (`badged`), as its window comes in front: macOS
 /// gives a process one tile, and this one holds every app's window. It's drawn once per app, off the thread that asks.
 #[cfg(target_os = "macos")]
 pub fn dock(entrypoint: &str) {
-    use std::collections::HashMap;
-    static DRAWN: Mutex<Option<HashMap<String, Vec<u8>>>> = Mutex::new(None);
     let Some(icon) = KEPT.lock().expect("no keep panics").iter().flatten().find(|shortcut| shortcut.entrypoint == entrypoint).map(|shortcut| shortcut.icon.clone()) else { return };
     let entrypoint = entrypoint.to_owned();
     std::thread::spawn(move || {

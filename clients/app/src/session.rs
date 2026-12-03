@@ -102,9 +102,12 @@ pub(crate) async fn opens() {
     let kept = client.clone();
     spawn(async move {
         match async { logo::keep(&kept, &app.shell.home()?).await }.await {
-            #[cfg(not(mobile))]
-            Ok(true) => computer::logo(),
-            Ok(_) => {}
+            Ok(true) => {
+                shortcuts::logo_changed();
+                #[cfg(not(mobile))]
+                computer::logo();
+            }
+            Ok(false) => {}
             Err(error) => eprintln!("couldn't ask the network for its logo: {error:#}"),
         }
     });
