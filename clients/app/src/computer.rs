@@ -693,7 +693,11 @@ fn launcher(home: std::path::PathBuf, restarted: bool, link: Option<String>, sta
             Event::UserEvent(Told::Toggle(..) | Told::Summon) if !decided => wanted = true,
             Event::UserEvent(Told::Hide(give_back)) => {
                 if let Some(id) = native {
-                    on_native(move |windows| windows.put_away(id, give_back));
+                    on_native(move |windows| {
+                        let began = std::time::Instant::now();
+                        windows.put_away(id, give_back);
+                        eprintln!("the launcher was put away in {:.1} ms", began.elapsed().as_secs_f64() * 1000.0);
+                    });
                 }
             }
             // Its top stays where it is, as Raycast's and Spotlight's grow and shrink downwards.

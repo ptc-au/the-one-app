@@ -325,6 +325,12 @@ async fn window(started: Instant, entrypoint: &str, subject: Option<&str>, link:
     let name = name.unwrap_or_else(|| entrypoint.split('/').next().unwrap_or_default().to_owned());
     let launcher = matches!(kind, Kind::Launcher(..));
     let menu_bar = matches!(kind, Kind::MenuBarExtra(_));
+    // A menu bar extra's panel starts with the app, put away, and is drawn while the app isn't in the background: its
+    // person opens it by summoning it (`Event::Shown`), which is timed, not this, which took minutes where the app
+    // started behind another (Notifications' read 455 s, 4 Dec).
+    if menu_bar {
+        OPENING.lock().expect("nothing panics holding it").remove(&view);
+    }
     // The launcher's window takes the place of the one it had, which may still be closing (its page updated, Update
     // Required, or a problem in its place): that one's forgotten now, so this one isn't taken for a second window of it
     // and told to quit, as the old one's channel ends only once the windows' thread has closed it. A phone's Home Screen
@@ -334,11 +340,14 @@ async fn window(started: Instant, entrypoint: &str, subject: Option<&str>, link:
     }
 
     tokens().await?;
+    Opening::step(&view, "tokens");
     // Its window, made at once, and its channel, which its page starts on once it's read (`started`).
     let window: Arc<OnceLock<WindowId>> = Arc::default();
     let asked: Arc<Mutex<HashMap<String, Asked>>> = Arc::default();
     let to = channel(entrypoint, subject, link, launcher, menu_bar, asked.clone(), Native::get()?, Place::Window(window.clone()))?;
+    Opening::step(&view, "channel");
     let options = options(&kind, entrypoint, subject, &name);
+    Opening::step(&view, "options");
     let title_row = options.title_row;
     let on_event = events(&kind, &to, entrypoint, subject, link, &window, started);
     // An app shim runs for as long as its app's window is open (`app_shim::KeepAlive`).
@@ -512,7 +521,7 @@ fn events(kind: &Kind, to: &UnboundedSender<Value>, entrypoint: &str, subject: O
                 let ms = started.elapsed().as_millis() as u64;
                 Opening::drawn(&opening_view, &app);
                 crate::deployed(&app);
-                if !std::mem::replace(&mut opened, true) {
+                if !menu_bar && !std::mem::replace(&mut opened, true) {
                     let _ = to.send(json!({"id": "opened", "command": "opened", "args": {"view": app, "ms": ms}}));
                 }
                 // A computer's launcher is drawn put away, and is on screen once it's summoned (`Shown`), which comes
@@ -531,8 +540,12 @@ fn events(kind: &Kind, to: &UnboundedSender<Value>, entrypoint: &str, subject: O
             Event::Shown(took) => {
                 let ms = took.as_secs_f64() * 1000.0;
                 let load = Load::now();
-                eprintln!("the launcher showed {ms:.1} ms after it was summoned, {load}");
+                eprintln!("{app} showed {ms:.1} ms after it was summoned, {load}");
                 crate::report(json!({"name": "one.client.native.summon.duration", "value": ms, "attributes": {"one.view": app, "one.system.busy": load.busy()}}));
+                // A menu bar extra's panel is opened by its person as it's summoned, from a click on its icon.
+                if menu_bar {
+                    let _ = to.send(json!({"id": "opened", "command": "opened", "args": {"view": app, "ms": ms.round() as u64}}));
+                }
                 visible(&shown, &to, true);
                 crate::memory::changed();
             }
@@ -950,6 +963,7 @@ pub(crate) mod computer {
 /// page, as its app lists it last; the launcher's own app brings it forward.
 #[cfg(not(mobile))]
 pub(crate) async fn go(link: String, subject: Option<String>) {
+    let began = Instant::now();
     let (entrypoint, fragment) = link.split_once('#').map_or((link.as_str(), None), |(page, fragment)| (page, Some(fragment)));
     let page = match entrypoint.contains('/') {
         true => Some(entrypoint.to_owned()),
@@ -960,6 +974,7 @@ pub(crate) async fn go(link: String, subject: Option<String>) {
         return computer::summon();
     }
     let link = fragment.map_or_else(|| page.clone(), |fragment| format!("{page}#{fragment}"));
+    eprintln!("{page}'s window began opening {} ms after the launcher asked", began.elapsed().as_millis());
     match crate::hosts::open_window(page, subject, link) {
         Ok(()) => computer::hide(false),
         Err(error) => eprintln!("{error}"),
