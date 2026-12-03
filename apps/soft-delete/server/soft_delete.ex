@@ -277,6 +277,7 @@ defmodule SoftDelete do
     record = %{
       "owner" => User.owner(name),
       "artifacts" => [name],
+      "listings" => listings([name]),
       "title" => title(call, app_of(name)),
       "by" => call.actor || call.subject,
       "agent" => agent?(call),
@@ -527,8 +528,12 @@ defmodule SoftDelete do
     end
   end
 
-  # An app's listing says its latest version (`OneCore.Apps.Store.listing/1`), so it goes as the app does, and comes
-  # back from the version it keeps with it, `latest`, under the name it's restored as.
+  # An app's listing says its live build (`OneCore.Apps.Store.listing/1`), so it goes as the app does, and comes back as
+  # its record keeps it, under the name it's restored as.
+  defp listings(names) do
+    for name <- names, name =~ @app, {:ok, listed, _tag} <- [Bucket.read(listing(name))], into: %{}, do: {name, listed}
+  end
+
   defp moved_aside(record, id) do
     for {name, n} <- Enum.with_index(record["artifacts"]) do
       Bucket.move(name <> "/", aside(record, id, n))
@@ -543,7 +548,11 @@ defmodule SoftDelete do
     for {name, n} <- Enum.with_index(record["artifacts"]), do: Bucket.move(aside(record, id, n), record["as"][name] <> "/")
 
     restored = for name <- record["artifacts"], do: record["as"][name]
-    for name <- restored, name =~ @app, do: OneCore.Apps.Store.copy(name)
+    # One deleted before its record kept its listing comes back from the copy of it its files kept, `latest`.
+    for name <- record["artifacts"], as = record["as"][name], as =~ @app do
+      if listed = record["listings"][name], do: OneCore.Apps.Store.relist(as, listed), else: OneCore.Apps.Store.copy(as)
+    end
+
     relisted(restored)
     Artifact.remove(call.own, "items/" <> id)
     notify(call, record, "active")
