@@ -6,8 +6,10 @@
 # record, a gzipped tar in base64), which nothing it runs is given; `serve run` then starts the build that's here, and
 # the network's update takes it on from there. The first time, with none, it joins the network as any server whose
 # owner adds it does (`one serve on`): it says the link and code to approve it at, in its log and in `/data/joining`,
-# which its Durable Object reads.
+# which its Durable Object reads. All it and the server say is in `/data/start.log` too, which its Durable Object logs
+# while the server isn't ready, as nothing else reads a container's own output.
 set -euo pipefail
+exec > >(tee -a /data/start.log) 2>&1
 : "${ONE_ADDRESS:?the network address, https://<host>}"
 if [ -n "${ONE_IDENTITY:-}" ]; then
   (umask 077 && base64 -d <<<"$ONE_IDENTITY" | tar xz -C "$ONE_HOME")

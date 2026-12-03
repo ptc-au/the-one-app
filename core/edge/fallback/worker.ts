@@ -127,7 +127,16 @@ export class Fallback extends DurableObject<FallbackEnv> {
     if (container.running && act !== "stop") {
       await container.setInactivityTimeout(INACTIVE);
       await this.keep();
+      // What its start said, while its server isn't ready: a container's own output reaches no Tail Worker, so a start
+      // that fails before the server is up is read here (`image/entrypoint.sh`).
+      if (mine && !here[mine]?.server_ready) console.log(JSON.stringify({ fallback: "starting", said: await this.said(`tail -n 10 ${HOME}/../start.log`) }));
     }
+  }
+
+  /** What `command` printed in its container, or `null` where it failed. */
+  async said(command: string) {
+    const output = await (await this.container.exec(["bash", "-c", command])).output();
+    return output.exitCode === 0 ? new TextDecoder().decode(output.stdout).trim() : null;
   }
 
   async start(why: string) {
@@ -165,16 +174,11 @@ export class Fallback extends DurableObject<FallbackEnv> {
    * others. Until it has joined, says what `one serve on` printed.
    */
   async keep() {
-    const { container } = this;
     const { storage } = this.ctx;
-    const said = async (command: string) => {
-      const output = await (await container.exec(["bash", "-c", command])).output();
-      return output.exitCode === 0 ? new TextDecoder().decode(output.stdout).trim() : null;
-    };
-    const identity = await said(IDENTITY);
-    if (!identity) return void console.log(JSON.stringify({ fallback: "joining", said: await said(`tail -n 4 ${HOME}/../joining`) }));
+    const identity = await this.said(IDENTITY);
+    if (!identity) return void console.log(JSON.stringify({ fallback: "joining", said: await this.said(`tail -n 4 ${HOME}/../joining`) }));
     if (identity === (await storage.get<string>("identity"))) return;
-    const seed = Uint8Array.from(atob((await said(`base64 -w0 ${HOME}/server/home/key`))!), (c) => c.charCodeAt(0));
+    const seed = Uint8Array.from(atob((await this.said(`base64 -w0 ${HOME}/server/home/key`))!), (c) => c.charCodeAt(0));
     const key = await crypto.subtle.importKey("pkcs8", new Uint8Array([...PKCS8, ...seed]), "Ed25519", true, ["sign"]);
     const { x } = (await crypto.subtle.exportKey("jwk", key)) as JsonWebKey;
     const mine = hex.encode(Uint8Array.from(atob(x!.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)));
