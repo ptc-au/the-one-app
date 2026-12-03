@@ -87,6 +87,17 @@ impl Here {
         self.folder.join("builds").join(build)
     }
 
+    /// The newest build put together here, if any: one a server's disk came with, as the fallback server's image's
+    /// (`core/edge/deploy.js`).
+    pub(super) fn newest_build(&self) -> Option<String> {
+        fs::read_dir(self.folder.join("builds"))
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| !name.ends_with(".unpacking"))
+            .max_by_key(|name| count(name))
+    }
+
     /// Where the server is started from: its build's folder.
     pub(super) fn started(&self, build: &str) -> Result<PathBuf> {
         Ok(self.build(build))

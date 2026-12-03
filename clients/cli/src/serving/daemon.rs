@@ -55,10 +55,14 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
 
     let mut record = here.change(|record| record.begun(who.clone()))?;
     // A machine whose disk is its image's again at each start, as the network's fallback server's container
-    // (`core/edge/fallback`), keeps only its record and keys, so the build the record names isn't here: it takes the
-    // core's latest release, as a server joining with no server to ask does, and the network's update takes it on.
+    // (`core/edge/fallback`), keeps only its record and keys, so the build the record names may not be here: it runs
+    // the newest that is, which its image came with, or takes the core's latest release where there's none, as a
+    // server joining with no server to ask does, and the network's update takes it on.
     if record.pair().is_some_and(|pair| !here.build(&pair.build).exists()) {
-        let build = here.take(&released().await?, &record.told(ServerDaemonStatus::Starting), None).await?;
+        let build = match here.newest_build() {
+            Some(build) => build,
+            None => here.take(&released().await?, &record.told(ServerDaemonStatus::Starting), None).await?,
+        };
         record = here.change(|record| {
             *record = Record {
                 server_membership: record.server_membership,
