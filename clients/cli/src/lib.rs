@@ -4,7 +4,7 @@
 //! `one mcp` serves MCP over stdio instead, or with `--code`, in code mode. `one search <words>` finds the tools for
 //! a task, and `one run <file>` runs a script that calls them, as code mode's `execute`. What isn't a tool is in `COMMANDS`.
 
-mod install;
+mod deploy;
 mod mcp;
 pub mod serving;
 mod tasks;
@@ -167,15 +167,9 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
         ["task", id] => tasks::show(&client, id, false).await?,
         ["task", id, "--result"] => tasks::show(&client, id, true).await?,
         ["vault", "run", ..] => vault_client::run(&client, &args[2..]).await?,
-        // An app from a git repo, as `npx skills add` adds a skill; with no repo, the app is the network's own.
-        ["install", repo, ..] if !repo.starts_with("--") => install::install(&client, &args[1..]).await?,
-        ["install"] if std::path::Path::new("apps.lock").exists() => install::locked(&client).await?,
-        ["uninstall", "--name", name] if std::path::Path::new("apps.lock").exists() => {
-            install::uninstall(&client, name).await?
-        }
-        ["deploy", ..] if words.contains(&"--files-from") => install::deploy_folder(&client, &args).await?,
+        ["deploy", ..] if words.contains(&"--files-from") => deploy::deploy_folder(&client, &args).await?,
         // An app at a git repo, as `go install` takes a module's path.
-        ["deploy", repo, ..] if !repo.starts_with("--") => install::deploy_repo(&client, &args).await?,
+        ["deploy", repo, ..] if !repo.starts_with("--") => deploy::deploy_repo(&client, &args).await?,
         _ => command(&client, &args).await?,
     };
     client.close().await;
