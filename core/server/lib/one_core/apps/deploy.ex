@@ -391,19 +391,28 @@ defmodule OneCore.Apps.Deploy do
   def forget(:all), do: :ets.delete(__MODULE__, :deployed)
 
   def forget(artifacts) do
-    with [{:deployed, deployed, at}] <- :ets.lookup(__MODULE__, :deployed) do
-      kept = Enum.reject(deployed, &(&1.app in artifacts))
-      :ets.insert(__MODULE__, {:deployed, Enum.sort_by(kept ++ listings(artifacts), & &1.app), at})
-    end
+    exclusively(fn ->
+      with [{:deployed, deployed, at}] <- :ets.lookup(__MODULE__, :deployed) do
+        kept = Enum.reject(deployed, &(&1.app in artifacts))
+        :ets.insert(__MODULE__, {:deployed, Enum.sort_by(kept ++ listings(artifacts), & &1.app), at})
+      end
+    end)
 
     :ok
   end
 
   defp read_deployed do
-    deployed = Enum.sort_by(described(Enum.to_list(OneCore.Apps.Listings.latest())), & &1.app)
-    :ets.insert(__MODULE__, {:deployed, deployed, System.monotonic_time(:millisecond)})
-    deployed
+    exclusively(fn ->
+      deployed = Enum.sort_by(described(Enum.to_list(OneCore.Apps.Listings.latest())), & &1.app)
+      :ets.insert(__MODULE__, {:deployed, deployed, System.monotonic_time(:millisecond)})
+      deployed
+    end)
   end
+
+  # What changes the table reads what it replaces inside, one at a time: deploys run a few at once (`at_once/2`), and
+  # one that read the table before another put its app in would put it back without that app, which no server then
+  # ran until its next sync (a local network, 3 Dec, started with a third of its apps not running).
+  defp exclusively(fun), do: :global.trans({__MODULE__, self()}, fun, [node()])
 
   # What each of the apps `named` that has a latest version says of it (`deployed/0`).
   defp listings(named) do
