@@ -869,6 +869,10 @@ defmodule OneCore.Apps do
           number <= Map.get(Map.fetch!(state, numbers), artifact, 0) ->
             {state, changed}
 
+          # A listing written again for the same build, as a prune does, changes nothing that runs.
+          match?(%Version{under: under} when under == version.under, state.running[artifact]) ->
+            {Map.update!(state, numbers, &Map.put(&1, artifact, number)), changed}
+
           version == :error ->
             {%{state | latest: Map.put(state.latest, artifact, number), running: Map.delete(state.running, artifact)},
              [artifact | changed]}

@@ -89,9 +89,8 @@ defmodule OneCore.Apps.Version.Description do
   itself in its sandbox (`OneCore.Sandbox`), held by the caller: `{:ok, version}`, or `{:error, why}`. It's described as a
   version a server doesn't run is, and checked as one that loads is.
   """
-  def untrusted(artifact, files, description) do
+  def untrusted(artifact, code, files, description) do
     name = Path.basename(artifact)
-    code = Version.code(files)
     under = {:described, artifact, code}
     rest = Map.reject(files, fn {path, _} -> Version.server?(path) and Path.extname(path) == ".ex" end)
 

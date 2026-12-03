@@ -37,13 +37,25 @@ defmodule OneCore.Apps.Listings do
     {versions, cache}
   end
 
-  @doc "The version a listing says, or `nil` where it says none, as one of a deploy that didn't finish."
+  @doc """
+  The version a listing says, or `nil` where it says none, as one of a deploy that didn't finish: its `generation`,
+  which counts each write of the listing, as Kubernetes' `metadata.generation` does, so a server never takes a listing
+  older than one it has; its build, `code`; and the build before, `before`.
+  """
   def decoded(listing) do
     case JSON.decode(listing) do
-      {:ok, %{"number" => _, "code" => _} = version} -> version
+      {:ok, %{} = version} -> version(version)
       _ -> nil
     end
   end
+
+  @doc """
+  A version as a listing or a server's `reload` says it, or `nil`. One written before listings said a `generation` says
+  its `number`, which counted the same, and is read as that until every app's listing is written anew.
+  """
+  def version(%{"generation" => generation, "code" => _} = version) when is_integer(generation), do: version
+  def version(%{"number" => number, "code" => _} = version) when is_integer(number), do: Map.put(version, "generation", number)
+  def version(_version), do: nil
 
   # `network/deployed/<whose>/<name>` lists `<whose>/apps/<name>`.
   defp artifact(@prefix <> listed), do: "#{Path.dirname(listed)}/apps/#{Path.basename(listed)}"

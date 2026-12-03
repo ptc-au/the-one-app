@@ -35,20 +35,59 @@ defmodule OneCore.Apps.Store do
   # (`OneCore.Apps.Version.Compile`).
   @deployment "deployment"
 
-  @doc "One file of the set of the app `artifact`'s files named `code`, which needn't be the set running now."
+  @doc """
+  Where the build of the app `artifact` named `code` keeps its files, ending in `/`: a build is named
+  `<commit>.<generation>`, the commit it was built from and the listing's generation it was built at
+  (`OneCore.Apps.Listings`), and kept at `commits/<commit>/<generation>/build/`. One built before builds were named so is
+  named by its files' hash, and kept at `code/<hash>/`, until every app's moved.
+  """
+  def build(artifact, code) do
+    case commit(code) do
+      nil -> "#{artifact}/code/#{code}/"
+      commit -> "#{artifact}/commits/#{commit}/#{generation(code)}/build/"
+    end
+  end
+
+  @doc "What the build named `code` said of itself where it was loaded (`describe/1`)."
+  def description_key(artifact, code) do
+    case commit(code) do
+      nil -> "#{artifact}/described/#{code}"
+      commit -> "#{artifact}/commits/#{commit}/#{generation(code)}/description"
+    end
+  end
+
+  @doc "The archive of the files the commit `commit` of the app `artifact` was deployed from, kept while it's live."
+  def source_key(artifact, commit), do: "#{artifact}/commits/#{commit}/source.zip"
+
+  @doc """
+  The commit a build named `code` was built from (`build/2`): its git commit, or for files not committed, as only a
+  network being built takes, `<commit>.dirty.<hash>`, as a server build's name has it (`tooling/version`). `nil` for one
+  named by its files' hash.
+  """
+  def commit(code) do
+    case String.split(code, ".") do
+      [_hash] -> nil
+      parts -> Enum.join(Enum.drop(parts, -1), ".")
+    end
+  end
+
+  @doc "The listing's generation the build named `code` was built at (`build/2`)."
+  def generation(code), do: String.to_integer(List.last(String.split(code, ".")))
+
+  @doc "One file of the build of the app `artifact` named `code`, which needn't be the build running now."
   def file(artifact, code, path) do
-    with {:ok, text, _tag} <- Bucket.read("#{artifact}/code/#{code}/#{path}"), do: {:ok, text}
+    with {:ok, text, _tag} <- Bucket.read(build(artifact, code) <> path), do: {:ok, text}
   end
 
   @doc "Each of several files, `{artifact, code, path}` as `file/3` takes them, read at once: `{:ok, text}` or `:absent`."
   def read_all(files) do
-    for read <- Bucket.read_all(for {artifact, code, path} <- files, do: "#{artifact}/code/#{code}/#{path}"),
+    for read <- Bucket.read_all(for {artifact, code, path} <- files, do: build(artifact, code) <> path),
         do: with({:ok, text, _tag} <- read, do: {:ok, text})
   end
 
   @doc "The paths of the set of the app `artifact`'s files named `code`, without reading them."
   def paths(artifact, code) do
-    prefix = "#{artifact}/code/#{code}/"
+    prefix = build(artifact, code)
     for blob <- Bucket.list(prefix), do: String.replace_prefix(blob, prefix, "")
   end
 
@@ -70,12 +109,36 @@ defmodule OneCore.Apps.Store do
     end)
   end
 
-  @doc "The files the app `artifact`'s set of files named `code` was deployed with: its source."
+  @doc """
+  The files the app `artifact`'s build named `code` was deployed from: its source, kept as an archive while its commit
+  is live (`source_archive/2`). One whose source isn't kept gives its build's files.
+  """
   def source(artifact, code) do
-    case files(artifact, code, "source") do
-      deployed when deployed == %{} -> Map.delete(files(artifact, code), @deployment)
-      deployed -> deployed
+    with commit when commit != nil <- commit(code),
+         {:ok, zip, _tag} <- Bucket.read(source_key(artifact, commit)) do
+      unzip(zip)
+    else
+      nil ->
+        case files(artifact, code, "source") do
+          deployed when deployed == %{} -> Map.delete(files(artifact, code), @deployment)
+          deployed -> deployed
+        end
+
+      :absent ->
+        files(artifact, code)
     end
+  end
+
+  @doc "Files by their paths as one archive, a zip, as `git archive --format=zip` gives a commit's: one blob, read in one request."
+  def zip(files) do
+    {:ok, {_name, zip}} = :zip.create(~c"source.zip", Enum.sort(for {path, data} <- files, do: {String.to_charlist(path), data}), [:memory])
+    zip
+  end
+
+  @doc "The files of an archive `zip/1` made, by their paths."
+  def unzip(zip) do
+    {:ok, files} = :zip.extract(zip, [:memory])
+    Map.new(files, fn {path, data} -> {List.to_string(path), data} end)
   end
 
   @doc """
@@ -84,8 +147,8 @@ defmodule OneCore.Apps.Store do
   """
   def latest(artifact) do
     with {:ok, listed, tag} <- Bucket.read(listing(artifact)),
-         %{"number" => number, "code" => code} <- Listings.decoded(listed) do
-      {number, code, tag}
+         %{"generation" => generation, "code" => code} <- Listings.decoded(listed) do
+      {generation, code, tag}
     else
       _ -> nil
     end
@@ -131,9 +194,19 @@ defmodule OneCore.Apps.Store do
     end)
   end
 
+  @doc """
+  Lists the app `artifact` again with `listed`, the listing it had (`listing/1`), as an app restored is, where it isn't
+  listed: whoever took it away, as the app that keeps what's deleted does, keeps what its listing said.
+  """
+  def relist(artifact, listed) do
+    Bucket.update(listing(artifact), fn was -> if was && Listings.decoded(was), do: was, else: listed end)
+  end
+
   defp after?(_latest, nil), do: true
-  defp after?(%{"number" => number, "code" => code}, %{"number" => number, "code" => code}), do: true
-  defp after?(%{"number" => number}, %{"number" => listed}), do: number > listed
+  defp after?(latest, listed) do
+    %{"generation" => generation, "code" => code} = Listings.version(latest)
+    match?(%{"generation" => ^generation, "code" => ^code}, listed) or generation > listed["generation"]
+  end
 
   # How long `looked/1` keeps what it read: the five-minute look at what's installed (`OneCore.Apps`) reads anew.
   @looked :timer.minutes(1)
@@ -298,7 +371,7 @@ defmodule OneCore.Apps.Store do
   `latest` changed meanwhile removes nothing: the deploy that changed it prunes after.
   """
   def prune(artifact) do
-    with {:ok, json, tag} <- Bucket.read(listing(artifact)), %{} = latest <- Listings.decoded(json) do
+    with {:ok, json, tag} <- Bucket.read(listing(artifact)), %{"number" => _} = latest <- Listings.decoded(json) do
       history = Bucket.list("#{artifact}/versions/")
       replaced = Enum.zip_with(history, Bucket.read_all(history), fn blob, {:ok, text, _tag} -> {blob, replaced(text)} end)
       {old, retained} =
@@ -363,13 +436,14 @@ defmodule OneCore.Apps.Store do
 
   # Each is loaded beside the others, and held for the caller before the process that loaded it ends.
   defp newer(artifact, latest, load, caller, told) do
-    with %{"number" => number, "code" => code} = in_bucket <- told || unanswered(artifact, fn -> looked(artifact) end),
-         true <- number > Map.get(latest, artifact, 0),
+    with %{"generation" => generation, "code" => code} = in_bucket <-
+           Listings.version(told || unanswered(artifact, fn -> looked(artifact) end)),
+         true <- generation > Map.get(latest, artifact, 0),
          version when version != nil <-
            unanswered(artifact, fn -> version(artifact, code, load, trusted?(in_bucket)) end),
          true <- load or version != :error do
       with {:ok, held} <- version, do: :ok = LoadedVersion.hold([held], caller)
-      [{artifact, number, version}]
+      [{artifact, generation, version}]
     else
       _ -> []
     end
@@ -423,7 +497,7 @@ defmodule OneCore.Apps.Store do
   end
 
   defp description(artifact, code) do
-    with {:ok, description, _tag} <- Bucket.read("#{artifact}/described/#{code}"),
+    with {:ok, description, _tag} <- Bucket.read(description_key(artifact, code)),
          do: Description.described(artifact, description),
          else: (:absent -> :error)
   end
@@ -435,7 +509,7 @@ defmodule OneCore.Apps.Store do
   """
   def describe(%Version{artifact: artifact, code: code} = version) do
     if OneCore.Servers.here?(OneCore.User.owner(artifact)) do
-      blob = "#{artifact}/described/#{code}"
+      blob = description_key(artifact, code)
       description = Description.description(version)
 
       # One said otherwise is said again by a build at least as new as the one that said it, as a newer build says
@@ -483,15 +557,15 @@ defmodule OneCore.Apps.Store do
   def files(artifact, code, "code") do
     kept = BuildCache.path(["compiled", Version.code({artifact, code})])
 
-    with %{} = files <- kept(kept), ^code <- Version.code(files) do
+    with %{} = files <- kept(kept), true <- whole?(code, files) do
       File.touch(kept)
       files
     else
-      _ -> tap(read(artifact, code, "code"), &keep_files(kept, code, &1))
+      _ -> tap(read(build(artifact, code)), &if(whole?(code, &1), do: BuildCache.write(kept, :erlang.term_to_binary(&1))))
     end
   end
 
-  def files(artifact, code, prefix), do: read(artifact, code, prefix)
+  def files(artifact, code, "source"), do: read("#{artifact}/source/#{code}/")
 
   defp kept(file) do
     :erlang.binary_to_term(File.read!(file))
@@ -499,19 +573,16 @@ defmodule OneCore.Apps.Store do
     _ -> nil
   end
 
-  # Only a set that's all there, as its hash says, is kept.
-  defp keep_files(kept, code, files) do
-    if Version.code(files) == code, do: BuildCache.write(kept, :erlang.term_to_binary(files))
-  end
+  # Only a set that's all there is kept: one named by its hash is that hash, and a build named by its commit is never
+  # written again once a listing names it (`build/2`).
+  defp whole?(code, files), do: commit(code) != nil or Version.code(files) == code
 
-  defp read(artifact, code, prefix) do
-    paths = Bucket.list("#{artifact}/#{prefix}/#{code}/")
+  defp read(prefix) do
+    paths = Bucket.list(prefix)
 
     paths
     |> Task.async_stream(&Bucket.read/1, max_concurrency: 16, timeout: :infinity)
-    |> Enum.zip_with(paths, fn {:ok, {:ok, text, _tag}}, path ->
-      {String.replace_prefix(path, "#{artifact}/#{prefix}/#{code}/", ""), text}
-    end)
+    |> Enum.zip_with(paths, fn {:ok, {:ok, text, _tag}}, path -> {String.replace_prefix(path, prefix, ""), text} end)
     |> Map.new()
   end
 
@@ -522,7 +593,7 @@ defmodule OneCore.Apps.Store do
   server described it, which runs where it's loaded (`OneCore.Apps.Version.runs/1`), and never the version before it.
   """
   def loaded(artifact, code) do
-    case LoadedVersion.load(artifact, code, &Compile.compile(artifact, fn -> files(artifact, code) end, &1)) do
+    case LoadedVersion.load(artifact, code, &Compile.compile(artifact, code, fn -> files(artifact, code) end, &1)) do
       {:ok, version, _warnings} ->
         if why = Version.waiting(Path.basename(artifact), version) do
           LoadedVersion.release([version])

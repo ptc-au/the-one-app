@@ -18,12 +18,12 @@ defmodule OneCore.Apps.Version.Compile do
   require Logger
 
   @doc """
-  Compiles the files of the app `artifact` under the name `under`, as `OneCore.Apps.LoadedVersion.load/3`
-  calls it: `{:ok, version, warnings, kept}`, where `warnings` are the compiler's, or `{:error, why}`. `files` gives
+  Compiles the files of the app `artifact`'s build named `code` (`OneCore.Apps.Store.build/2`) under the name
+  `under`, as `OneCore.Apps.LoadedVersion.load/3` calls it: `{:ok, version, warnings, kept}`, where `warnings` are the compiler's, or `{:error, why}`. `files` gives
   them, and is called only where they aren't cached on this machine (`cached/1`).
   """
-  def compile(artifact, files, under) do
-    with :error <- cached(under), do: compile_version(artifact, files.(), under)
+  def compile(artifact, code, files, under) do
+    with :error <- cached(under), do: compile_version(artifact, code, files.(), under)
   end
 
   # What a version says of itself, and what its calls read of it, depend only on its files, which its name `under`
@@ -53,7 +53,7 @@ defmodule OneCore.Apps.Version.Compile do
 
   defp cache_path(under), do: BuildCache.path(["described", Atom.to_string(under)])
 
-  defp compile_version(artifact, files, under) do
+  defp compile_version(artifact, code, files, under) do
     name = Path.basename(artifact)
     {sources, rest} = Enum.split_with(files, fn {path, _} -> Version.server?(path) and Path.extname(path) == ".ex" end)
     {nifs, sources} = Enum.split_with(sources, fn {path, _} -> Path.dirname(path) == "server/nif" end)
@@ -72,7 +72,7 @@ defmodule OneCore.Apps.Version.Compile do
         own: Map.reject(rest, fn {path, _} -> Version.client?(path) end)
       }
 
-      version = %{version | code: Version.code(files)}
+      version = %{version | code: code}
       cache(under, nifs, version, warnings, kept)
       {:ok, version, warnings, kept}
     end

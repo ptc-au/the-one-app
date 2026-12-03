@@ -61,7 +61,7 @@ defmodule OneCore.Apps.Deploy do
          {:ok, built} <- step("build", fn -> built(name, files, trusted) end),
          built = Store.deployment(built, was),
          _ = stage.(if(trusted, do: "Compiling its code", else: "Compiling its code in its sandbox")),
-         {:ok, version, warnings} <- step("compile", fn -> loaded(artifact, built, trusted) end) do
+         {:ok, version, warnings} <- step("compile", fn -> loaded(artifact, Version.code(built), built, trusted) end) do
       # The deploy holds the version it loaded until it ends, however it ends: whoever it runs for holds it after.
       try do
         with {:ok, styling} <- step("lint", fn -> Entrypoint.lint(files, version, trusted) end),
@@ -345,11 +345,11 @@ defmodule OneCore.Apps.Deploy do
   defp shaped(refused), do: refused
 
   # A version's code, compiled and loaded here, or for an untrusted app only described, by its sandbox's VM.
-  defp loaded(artifact, built, true),
-    do: LoadedVersion.load(artifact, Version.code(built), &Compile.compile(artifact, fn -> built end, &1))
+  defp loaded(artifact, code, built, true),
+    do: LoadedVersion.load(artifact, code, &Compile.compile(artifact, code, fn -> built end, &1))
 
-  defp loaded(artifact, built, false) do
-    with {:ok, version} <- Sandbox.describe(artifact, built), do: {:ok, version, ""}
+  defp loaded(artifact, code, built, false) do
+    with {:ok, version} <- Sandbox.describe(artifact, code, built), do: {:ok, version, ""}
   end
 
   @doc """
@@ -423,7 +423,7 @@ defmodule OneCore.Apps.Deploy do
   end
 
   defp described(abouts) do
-    described = Bucket.read_all(for {artifact, about} <- abouts, do: "#{artifact}/described/#{about["code"]}")
+    described = Bucket.read_all(for {artifact, about} <- abouts, do: Store.description_key(artifact, about["code"]))
 
     for {{artifact, about}, {:ok, description, _tag}} <- Enum.zip(abouts, described),
         {:ok, listing} <- [Version.listed(artifact, description)],

@@ -76,12 +76,12 @@ defmodule OneCore.Sandbox do
   What a set of an untrusted app's files says of itself, from a child that compiles only them: `{:ok, version}`
   of the app `artifact`, or `{:error, why}`. The files are as the server keeps them.
   """
-  def describe(artifact, files) do
+  def describe(artifact, code, files) do
     name = Path.basename(artifact)
     sets = [{name, Map.reject(files, fn {path, _} -> Version.client?(path) end)}]
 
     with {:ok, description} <- once({:describe, name, Version.code(files)}, name, sets),
-         do: Version.Description.untrusted(artifact, files, description)
+         do: Version.Description.untrusted(artifact, code, files, description)
   end
 
   @doc """
