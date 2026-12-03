@@ -412,7 +412,7 @@ defmodule OneCore.Apps.Store do
          %{"code" => code} = latest <- Listings.decoded(json),
          true <- commit(code) != nil do
       kept = for build <- [code, latest["before"]], build != nil and commit(build) != nil, do: folder(artifact, build)
-      before = if latest["before"], do: source_key(artifact, latest["before"])
+      before = if latest["before"] && commit(latest["before"]), do: source_key(artifact, latest["before"])
 
       gone =
         for prefix <- ~w(commits/ code/ source/ described/ versions/),
