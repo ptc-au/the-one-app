@@ -703,18 +703,19 @@ defmodule OneCore.Servers do
   end
 
   # What's cached of each server in `keys` is read again at once where the bucket is far away and kept, as `members`,
-  # `installed`, `lacking` and `name` would read it one after another: about 2 s for `services` with 7 servers.
+  # `installed`, `lacking` and `name` would read it one after another: about 2 s for `services` with 7 servers. One
+  # that isn't there is kept as what each of those takes its absence for, or it was read again, one after another
+  # (`services` on 4 Dec, 0.5 s: the Cloudflare fallback has none of them); a server with no members isn't one yet.
   defp reread(keys) do
     blobs = for key <- keys, blob <- ~w(members services lacking name), do: {key, blob}
 
-    for {{key, blob}, read} <- Enum.zip(blobs, Bucket.read_all(for {key, blob} <- blobs, do: "servers/#{key}/#{blob}")),
-        {:ok, json, _tag} <- [read] do
-      value = JSON.decode!(json)
+    for {{key, blob}, read} <- Enum.zip(blobs, Bucket.read_all(for {key, blob} <- blobs, do: "servers/#{key}/#{blob}")) do
+      value = with {:ok, json, _tag} <- read, do: JSON.decode!(json), else: (:absent -> nil)
 
       case blob do
-        "members" -> Cache.fetch(__MODULE__, {:members, key}, fn -> {:commit, value} end)
-        "services" -> cached({:installed, key}, fn -> pairs(value) end)
-        "lacking" -> cached({:lacking, key}, fn -> triples(value) end)
+        "members" -> if value, do: Cache.fetch(__MODULE__, {:members, key}, fn -> {:commit, value} end)
+        "services" -> cached({:installed, key}, fn -> pairs(value || []) end)
+        "lacking" -> cached({:lacking, key}, fn -> triples(value || []) end)
         "name" -> cached({:name, key}, fn -> value end)
       end
     end
