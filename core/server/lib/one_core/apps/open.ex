@@ -46,23 +46,28 @@ defmodule OneCore.Apps.Open do
     requires = closure(running, version.requires, %{})
     prefix = data(installed, version, subject, name)
 
-    Enum.each(deny(denied), &Bucket.write(prefix <> &1, ""))
-
-    read = %{
-      opened: Bucket.size(prefix <> "opened") != :absent,
-      denied: Enum.map(Bucket.list(prefix <> "denied/"), &Path.basename/1),
-      permissions: permissions(name, requires, principal, running)
-    }
-
-    %{asks: asks, writes: writes} = decide(read)
-    Enum.each(writes, &Bucket.write(prefix <> &1, opened()))
-
     # Its requirements' data is made with it, so their scheduled jobs run for them too.
-    for {required, _why} <- requires, version = running[required], version != nil do
-      at = with({at, _} <- Apps.installed(subject, version.artifact), do: at, else: (_ -> installed))
-      made = data(at, version, subject, required)
-      if Bucket.size(made <> "opened") == :absent, do: Bucket.write(made <> "opened", opened())
-    end
+    made =
+      for {required, _why} <- requires, version = running[required], version != nil do
+        at = with({at, _} <- Apps.installed(subject, version.artifact), do: at, else: (_ -> installed))
+        data(at, version, subject, required)
+      end
+
+    # What's in the bucket is read, and what's denied and its requirements' data written, all at once, while the apps
+    # it requires are asked what they need: one after another, each a request to the bucket, an open took 0.6 s, and
+    # 1.7 s for an app that requires six (4 Dec), which a first open waits for.
+    bucket =
+      at_once(
+        [fn -> Bucket.size(prefix <> "opened") != :absent end, fn -> Enum.map(Bucket.list(prefix <> "denied/"), &Path.basename/1) end] ++
+          Enum.map(deny(denied), &fn -> Bucket.write(prefix <> &1, "") end) ++
+          Enum.map(made, &fn -> if Bucket.size(&1 <> "opened") == :absent, do: Bucket.write(&1 <> "opened", opened()) end)
+      )
+
+    permissions = permissions(name, requires, principal, running)
+    [made_before, listed | _written] = Task.await(bucket, :infinity)
+
+    %{asks: asks, writes: writes} = decide(%{opened: made_before, denied: Enum.uniq(listed ++ denied), permissions: permissions})
+    Enum.each(writes, &Bucket.write(prefix <> &1, opened()))
 
     if writes != [], do: OneCore.Cache.invalidate(OneCore.Apps, {:keeping, Calls.whose(installed, version, subject)})
 
@@ -71,6 +76,24 @@ defmodule OneCore.Apps.Open do
           do: Map.take(requirement, [:name, :title, :by, :why])
 
     %{title: version.title, asks: asks, missing: missing}
+  end
+
+  # Runs each of `funs` at once, in this call's trace, in a task whose answer is what each gave, in their order.
+  defp at_once(funs) do
+    trace = OpenTelemetry.Ctx.get_current()
+
+    Task.async(fn ->
+      funs
+      |> Task.async_stream(
+        fn fun ->
+          OpenTelemetry.Ctx.attach(trace)
+          fun.()
+        end,
+        max_concurrency: 16,
+        timeout: :infinity
+      )
+      |> Enum.map(fn {:ok, answer} -> answer end)
+    end)
   end
 
   defp data(installed, version, subject, name), do: "#{Calls.whose(installed, version, subject)}/own/#{name}/"
