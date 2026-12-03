@@ -100,11 +100,15 @@ pub(super) fn keyed(here: &Here) -> bool {
         || fs::read_to_string(here.folder.join("env")).is_ok_and(|env| env.lines().any(|line| line.starts_with("BUCKET=")))
 }
 
+/// How long the index of the core's builds may take to read, a small file: the network may stall with the connection open,
+/// which nothing else ends, and a server's start waits on it (the fallback's calls are held 28 s, `core/edge/fallback/decide.ts`).
+const RELEASED_WITHIN: Duration = Duration::from_secs(10);
+
 /// The core's latest release for this kind of machine (`RELEASES`), which a server takes where no server gives it its
 /// network's builds.
 pub(super) async fn released() -> Result<Map<String, Value>> {
     let url = format!("{RELEASES}/{}.json", target());
-    Ok(client::web()?.get(&url).send().await?.error_for_status()?.json().await?)
+    Ok(client::web()?.get(&url).timeout(RELEASED_WITHIN).send().await?.error_for_status()?.json().await?)
 }
 
 /// Takes back what joining did, from wherever it got to: the system no longer runs it, it's off its owner's list,

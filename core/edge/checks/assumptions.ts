@@ -44,4 +44,10 @@ export const assumptions = [
     doc: "core/edge/relay/presence.ts",
     rulesOut: "a server that went without a word covering for the fallback for good (`NOTICED` in `checks/fallback.ts`)",
   },
+  {
+    id: "network-stalls",
+    says: "A connection to the network (GitHub's release index and downloads, the presigner, the bucket) may stay open with nothing coming, which nothing ends but a deadline of the request's own. The fallback's start asks only within one (`curl --max-time` and `--speed-time` in `fallback/image/entrypoint.sh`, `RELEASED_WITHIN` in `clients/cli/src/serving/membership.rs`, `STALLED` for a build), so a start that stalls fails, and its next look starts it again.",
+    doc: "https://curl.se/docs/manpage.html#--max-time, https://docs.rs/reqwest/latest/reqwest/struct.RequestBuilder.html#method.timeout",
+    rulesOut: "a fallback that was started never answering because its start waited on a stalled connection for good (`checks/fallback.ts`: a container that's started answers by its next look, or its start fails and `look` starts it again)",
+  },
 ];

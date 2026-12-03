@@ -9,7 +9,9 @@ set -euo pipefail
 : "${ONE_ADDRESS:?the network address, https://<host>}"
 RELEASES=https://github.com/ptc-au/the-one-app/releases/download/builds
 mkdir -p "$ONE_HOME" "$(dirname "$ONE_PROGRAM")"
-curl -fsSL "$RELEASES/linux-x86_64.json" | jq -r '."one-cli".link.url' | xargs curl -fsSL | gunzip >"$ONE_PROGRAM"
+# A start that waits on a stalled network holds the fallback's calls for nothing: the index is read within 10 s, and the
+# download is ended once under 1 kB/s for 10 s, so it fails, and the Durable Object's next look starts it again.
+curl -fsSL --max-time 10 "$RELEASES/linux-x86_64.json" | jq -r '."one-cli".link.url' | xargs curl -fsSL --connect-timeout 10 --speed-limit 1000 --speed-time 10 | gunzip >"$ONE_PROGRAM"
 chmod +x "$ONE_PROGRAM"
 if [ -n "${ONE_IDENTITY:-}" ]; then
   (umask 077 && base64 -d <<<"$ONE_IDENTITY" | tar xz -C "$ONE_HOME")
