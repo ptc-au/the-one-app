@@ -2,12 +2,11 @@
 // yet. On a computer, two cards: this computer's own download (the network's installer for its system, the others small
 // under it) and the person's phone, where Show Code makes a QR code that signs the phone's browser in as them
 // (`sign-in_phone_code`) and opens the download page there, one use, two minutes, and a fresh one when it ends. Once the phone has scanned it, its card says
-// so, with Not You? Sign It Out, which signs out only that phone's browser. And while this step is open, a device of theirs
-// that shows its code to be let in (the phone's installed app starting) is asked about here: Let It In, as Devices'
-// does. On a phone, the same step is its own download (TestFlight or the APK) and where to open the computer's.
+// so, with Not You? Sign It Out, which signs out only that phone's browser. On a phone, the same step is its own download
+// (TestFlight or the APK) and where to open the computer's.
 // Continue in the Browser goes on, which is the step's only way past it.
-import { createMemo, createProjection, createSignal, For, onCleanup, refresh, Show } from "solid-js"
-import { Button, call, changed, client, component, defineVars, Icon, Image, Loading, open, Pressable, safeArea, ScrollView, styles, Text, toast, tokens, type Element, View, visible } from "ui"
+import { createMemo, createProjection, For, Show } from "solid-js"
+import { Button, client, component, defineVars, Icon, Image, Loading, open, Pressable, safeArea, ScrollView, styles, Text, tokens, type Element, View } from "ui"
 import { json } from "./owners.ts"
 import { network as named } from "./welcome.tsx"
 
@@ -55,9 +54,6 @@ const look = styles({
   other: { cursor: "pointer", color: { default: tokens.colour.secondaryLabel, hover: tokens.colour.label } },
   otherText: { fontSize: own.small, lineHeight: own.smallLeading, color: tokens.colour.secondaryLabel },
   grows: { flexGrow: 1 },
-  wanting: { alignSelf: "stretch", flexDirection: "row", alignItems: "center", gap: tokens.grid[3], padding: tokens.grid[3], borderRadius: tokens.radius.medium, backgroundColor: tokens.colour.orangeTint },
-  words: { flexShrink: 1, flexGrow: 1, gap: tokens.grid[0.5] },
-  shown: { fontFamily: tokens.font.mono, fontWeight: 600, color: tokens.colour.label },
   stretch: { alignSelf: "stretch" },
 })
 
@@ -85,24 +81,9 @@ const THIS: Record<string, { called: string; platform: string }> = {
 /** What TestFlight opens where the network has no public link: its app, for whoever it invited. */
 const OPEN_TESTFLIGHT = "itms-beta://"
 
-/** A device that's showing its code and waiting to be let in (`sign-in_waiting`). */
-type Waiting = { device: string; name: string; command: string | null; link: string }
-
-/** How often the phone's and a waiting device's state is asked again while this step is open: neither says when it comes. */
-const ASKED_AGAIN = 3000
-
-/** A code as the device shows it, in two halves: WDJB-MJHT. */
-const halves = (code: string) => code.replace(/[^a-zA-Z0-9]/g, "").toUpperCase().replace(/(.{4})(?=.)/g, "$1-")
-
 /// Get the App, `width` by `height`. `onContinue` goes on to the next step, or the Home Screen.
 export function GetApp(props: { width: number; height: number; onContinue: () => void; progress?: Element }) {
   const here = createMemo(() => client())
-  const waiting = createProjection(() => json<{ waiting: Waiting[] }>("sign-in_waiting").catch(() => ({ waiting: [] })))
-  const again = () => refresh(waiting)
-  onCleanup(changed(again))
-  const asking = setInterval(() => visible() && again(), ASKED_AGAIN)
-  onCleanup(() => clearInterval(asking))
-
   const name = () => named().name
   const address = () => here().network ?? ""
   const link = (platform: string) => {
@@ -115,21 +96,6 @@ export function GetApp(props: { width: number; height: number; onContinue: () =>
 
   // The code that signs the phone in: the sign-in app's Show Code, as Add a Device draws it.
   const ShowCode = createMemo(() => component("sign-in", "show-code").then((module) => module.default))
-
-  // A device of theirs asking to be let in, that isn't a terminal's: the phone's own app starting.
-  const asked = () => waiting.waiting.find((device) => !device.command)
-  const [letting, setLetting] = createSignal(false)
-  const letIn = async (device: Waiting) => {
-    setLetting(true)
-    try {
-      await call("sign-in_approve", { code: new URL(device.link).searchParams.get("user_code")! })
-      again()
-    } catch (error) {
-      toast(error as Error)
-    } finally {
-      setLetting(false)
-    }
-  }
 
   const Brand = (brand: { phone?: boolean }) => (
     <View style={brand.phone ? look.brandPhone : look.brand}>
@@ -199,24 +165,6 @@ export function GetApp(props: { width: number; height: number; onContinue: () =>
     </Card>
   )
 
-  const Wanting = () => (
-    <Show when={asked()}>
-      {(device) => (
-        <View style={look.wanting}>
-          <View style={look.words}>
-            <Text style={look.cardTitle}>Your {device().name} wants to sign in</Text>
-            <Text style={look.small}>
-              Does it show <Text style={look.shown}>{halves(new URL(device().link).searchParams.get("user_code") ?? "")}</Text>?
-            </Text>
-          </View>
-          <Button loading={letting()} onPress={() => letIn(device())}>
-            Let It In
-          </Button>
-        </View>
-      )}
-    </Show>
-  )
-
   // This phone's own: the iPhone's TestFlight, or the APK.
   const ThisPhone = () => {
     const ios = () => system() === "ios" || system() === "ipados"
@@ -270,7 +218,6 @@ export function GetApp(props: { width: number; height: number; onContinue: () =>
                     <Computers />
                   </Show>
                 </View>
-                <Wanting />
                 <Continue phone />
               </View>
             </ScrollView>
@@ -285,7 +232,6 @@ export function GetApp(props: { width: number; height: number; onContinue: () =>
               <Computers />
             </Show>
           </View>
-          <Wanting />
           <Continue />
         </View>
       </Show>

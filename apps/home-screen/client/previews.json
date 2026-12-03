@@ -949,27 +949,6 @@
       "settings": true,
       "runtimeVersion": 6,
       "network": "https://ptcau.app"
-    },
-    "d99": {
-      "sign-in_waiting": {
-        "$ref": "#/$defs/d100"
-      }
-    },
-    "d100": {
-      "waiting": {
-        "$ref": "#/$defs/d101"
-      }
-    },
-    "d101": [
-      {
-        "$ref": "#/$defs/d102"
-      }
-    ],
-    "d102": {
-      "device": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-      "name": "iPhone",
-      "command": null,
-      "link": "https://ptcau.app/sign-in/?user_code=WDJBMJHT"
     }
   },
   "Home, two pages": {
@@ -5117,9 +5096,6 @@
         ],
         "passkeys": []
       },
-      "sign-in_waiting": {
-        "waiting": []
-      },
       "sign-in_phone_code": {
         "link": "https://ptcau.app/sign-in/#phone=Xk3mP9qRtB7vLw2Ya5nE8cHd4FgJ6sUz",
         "expires_in": 120
@@ -5148,12 +5124,6 @@
       }
     ]
   },
-  "Get the App, a device wants in": {
-    "like": "Get the App, on a Mac",
-    "answers": {
-      "$ref": "#/$defs/d99"
-    }
-  },
   "Get the App on Windows": {
     "like": "Get the App, on a Mac",
     "answers": {
@@ -5173,10 +5143,7 @@
     "size": [
       420,
       800
-    ],
-    "answers": {
-      "$ref": "#/$defs/d99"
-    }
+    ]
   },
   "Get the App on an iPhone": {
     "like": "Get the App, on a Mac",
