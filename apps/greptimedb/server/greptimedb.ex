@@ -18,6 +18,8 @@ defmodule GreptimeDB do
   @behaviour OneCore.App
   alias GreptimeDB.{Leader, Record, Server}
   alias OneCore.{Artifact, Call, Service}
+  alias OpenTelemetryAPIExperimental.Counter
+  require Counter
 
   # The blob of the app's artifact that says who the leader is, and GreptimeDB's metadata as it last saved it.
   @metadata "metadata"
@@ -198,10 +200,10 @@ defmodule GreptimeDB do
   def resumed(call, me), do: change(call, &Leader.resumed(&1, me))
 
   @doc """
-  GreptimeDB's metadata, `snapshot`, saved by the server `me` where it's still the leader: `kept`, or `lost`
-  (`GreptimeDB.Leader.save/3`). Called by `GreptimeDB.Server`.
+  GreptimeDB's metadata, `snapshot`, saved by the server `me` at `now` where it's still the leader: `kept`, or `lost`
+  (`GreptimeDB.Leader.save/4`). Called by `GreptimeDB.Server`.
   """
-  def save(call, me, snapshot), do: change(call, &Leader.save(&1, me, snapshot))
+  def save(call, me, snapshot, now), do: change(call, &Leader.save(&1, me, snapshot, now))
 
   # The blob `metadata` changed by `change` (`OneCore.Artifact.get_and_update/3`), as JSON, giving what it gives.
   defp change(call, change) do
@@ -236,16 +238,28 @@ defmodule GreptimeDB do
   defp signal(name), do: name |> Path.extname() |> String.trim_leading(".")
 
   # Sends one export to GreptimeDB, on the leader, and keeps it in the app's artifact (`edge/1` sends it on) where
-  # there's none yet or it's starting. Anything else that fails is dropped: what's exported of a failure here would
-  # come back here.
+  # there's none yet or it's starting. Anything else that fails is dropped, and counted (`greptimedb.exports.dropped`,
+  # by signal and why), not logged: what's exported of a failure here would come back here.
   defp write(call, signal, otlp) do
     sent = if server = leader(call), do: Service.call(call, Server, :write, [signal, otlp], server)
-    if sent in [nil, "starting"], do: keep(call, signal, otlp)
+
+    cond do
+      sent in [nil, "starting"] -> keep(call, signal, otlp)
+      sent != "ok" -> dropped(signal, "refused")
+      true -> :ok
+    end
+
     :ok
   rescue
-    _ -> :ok
+    _ -> dropped(signal, "raised")
   catch
-    :exit, _ -> :ok
+    :exit, _ -> dropped(signal, "exited")
+  end
+
+  defp dropped(signal, why) do
+    Counter.create(:"greptimedb.exports.dropped", %{description: "An export GreptimeDB didn't take, which was dropped, by signal and why"})
+    Counter.add(:"greptimedb.exports.dropped", 1, %{"signal" => signal, "why" => why})
+    :ok
   end
 
   # `otlp/<day>/<hour>/<time>-<server>-<bytes>.<signal>`, named as the edge's minutes are, so they're sent in order.

@@ -146,19 +146,41 @@ defmodule GreptimeDB.Server do
     # So its port and tasks ending are messages, and it hears its server say it's stopping, and saves GreptimeDB's
     # metadata then, while the server answers what it took (`OneCore.Application.prep_stop/1`).
     Process.flag(:trap_exit, true)
+    :ets.new(__MODULE__, [:named_table, :protected, read_concurrency: true])
     Registry.register(OneCore.Waiting, :status, nil)
     send(self(), :resume)
     Process.send_after(self(), :minute, @every)
     # `task` is what's under way in a task of its own, so this process answers meanwhile: `{:prepare, ref, bucket}`,
     # GreptimeDB's program downloaded and its metadata restored, or `{:save, ref}`.
-    {:ok, %{program: nil, http: nil, users: nil, ready: false, leader: false, task: nil}}
+    {:ok, published(%{program: nil, http: nil, users: nil, ready: false, leader: false, task: nil})}
+  end
+
+  # Whether it's the leader, and GreptimeDB's ports and users where it's ready, are kept in a table of its own each time
+  # this process has handled something, where writes, queries and `running?/1` read them without asking it: what it does
+  # in its callbacks (a bucket's round trip, an election's conditional write, a hook) took up to 10 s, and every
+  # export and query waited on it, the export's hook cut off at 10 s (2-3 Dec, dig F).
+  defp published(state) do
+    :ets.insert(__MODULE__, {:state, state.leader, if(state.ready, do: Map.take(state, [:http, :users]))})
+    state
+  end
+
+  defp noreply(state), do: {:noreply, published(state)}
+
+  # What `published/1` last kept: `{leader, ports}`, or nothing where this service isn't running on this server.
+  defp published do
+    case :ets.lookup(__MODULE__, :state) do
+      [{:state, leader, ports}] -> {leader, ports}
+      [] -> {false, nil}
+    end
+  rescue
+    ArgumentError -> {false, nil}
   end
 
   @doc "Has GreptimeDB run here, as the leader, where it doesn't already. Called each minute by the job `elect`."
-  def elect(service), do: GenServer.call(service, :elect)
+  def elect(service), do: send(service, :elect)
 
   @doc "Whether GreptimeDB runs here, as the leader (`GreptimeDB.Leader`), or is starting to."
-  def running?(service), do: GenServer.call(service, :running?)
+  def running?(_service), do: elem(published(), 0)
 
   @impl GenServer
   # A server with GreptimeDB's metadata on its disk, as after a restart, starts it again where it's still the leader,
@@ -168,7 +190,7 @@ defmodule GreptimeDB.Server do
          %{} = blob <- leader(context(), :resumed, []) do
       waited(state, blob)
     else
-      _ -> {:noreply, state}
+      _ -> noreply(state)
     end
   rescue
     error -> elect_failed(error, state)
@@ -182,16 +204,16 @@ defmodule GreptimeDB.Server do
          true <- blob["leader"] == OneCore.Service.server() do
       waited(state, blob)
     else
-      _lacks -> {:noreply, state}
+      _lacks -> noreply(state)
     end
   rescue
     error -> elect_failed(error, state)
   end
 
-  def handle_info(:elect, state), do: {:noreply, state}
+  def handle_info(:elect, state), do: noreply(state)
 
   def handle_info({:handover, snapshot}, state) do
-    if leader(context(), :resume, []), do: started(state, snapshot), else: {:noreply, %{state | leader: false}}
+    if leader(context(), :resume, []), do: started(state, snapshot), else: noreply(%{state | leader: false})
   rescue
     error -> elect_failed(error, state)
   end
@@ -202,12 +224,12 @@ defmodule GreptimeDB.Server do
         # The database's TTL is each table's that doesn't say its own, as every table OTLP makes doesn't.
         sql(state, :one, "ALTER DATABASE public SET 'ttl'='#{@ttl}'")
         # Saved at once, so a server elected after it starts from what it has, not from nothing.
-        {:noreply, saving(%{state | ready: true})}
+        noreply(saving(%{state | ready: true}))
 
       # GreptimeDB says it's ready only by answering.
       _ ->
         Process.send_after(self(), :ready?, 500)
-        {:noreply, state}
+        noreply(state)
     end
   end
 
@@ -228,12 +250,12 @@ defmodule GreptimeDB.Server do
       Task.start(fn -> measure(state.program, OneCore.Service.folder(service)) end)
     end
 
-    {:noreply, state}
+    noreply(state)
   end
 
   # What GreptimeDB says is in its own log, in `data_home/logs` of the service's folder: said here, a warning of a write would
   # be exported, and written to it again.
-  def handle_info({port, {:data, _said}}, %{program: port} = state), do: {:noreply, state}
+  def handle_info({port, {:data, _said}}, %{program: port} = state), do: noreply(state)
 
   def handle_info({port, {:exit_status, status}}, %{program: port} = state),
     do: {:stop, {:shutdown, "GreptimeDB stopped with #{status}"}, %{state | ready: false}}
@@ -241,7 +263,7 @@ defmodule GreptimeDB.Server do
   # GreptimeDB's program downloaded and its metadata restored: it starts.
   def handle_info({ref, executable}, %{task: {:prepare, ref, bucket}} = state) do
     Process.demonitor(ref, [:flush])
-    {:noreply, start(%{state | task: nil}, bucket, executable)}
+    noreply(start(%{state | task: nil}, bucket, executable))
   end
 
   # Saved, or lost: GreptimeDB stops there and then, as another is elected.
@@ -251,26 +273,26 @@ defmodule GreptimeDB.Server do
 
     if saved == "lost" and state.program do
       Port.close(state.program)
-      {:noreply, %{state | program: nil, http: nil, users: nil, ready: false, leader: false}}
+      noreply(%{state | program: nil, http: nil, users: nil, ready: false, leader: false})
     else
-      {:noreply, state}
+      noreply(state)
     end
   end
 
   # A task that raised: what it was is left to the next election, or the next minute.
   def handle_info({:DOWN, ref, :process, _task, why}, %{task: task} = state) when elem(task, 1) == ref do
     Logger.warning("GreptimeDB's #{elem(task, 0)} failed: #{inspect(why)}")
-    {:noreply, %{state | task: nil, leader: state.leader and elem(task, 0) == :save}}
+    noreply(%{state | task: nil, leader: state.leader and elem(task, 0) == :save})
   end
 
   # Its port, closed, and the tasks it starts, ended, as it traps exits.
-  def handle_info({:EXIT, _from, _why}, state), do: {:noreply, state}
-  def handle_info({:DOWN, _ref, :process, _task, _why}, state), do: {:noreply, state}
+  def handle_info({:EXIT, _from, _why}, state), do: noreply(state)
+  def handle_info({:DOWN, _ref, :process, _task, _why}, state), do: noreply(state)
 
   # Its server says it's stopping: its data flushed and metadata saved, as each minute, in a task, so whatever is done
   # of it by the time the server has stopped is.
   def handle_info(:status, state) do
-    if OneCore.Release.status()["server_daemon_status"] == "stopping", do: {:noreply, saving(state)}, else: {:noreply, state}
+    if OneCore.Release.status()["server_daemon_status"] == "stopping", do: noreply(saving(state)), else: noreply(state)
   end
 
   # The bucket and its keys, from the server's environment, by the app for whoever it runs for here. Where there are
@@ -325,10 +347,10 @@ defmodule GreptimeDB.Server do
             executable
           end)
 
-        {:noreply, %{state | leader: true, task: {:prepare, ref, bucket}}}
+        noreply(%{state | leader: true, task: {:prepare, ref, bucket}})
 
       {:error, _lacks} ->
-        {:noreply, %{state | leader: false}}
+        noreply(%{state | leader: false})
     end
   end
 
@@ -342,14 +364,14 @@ defmodule GreptimeDB.Server do
 
       wait ->
         Process.send_after(self(), {:handover, snapshot}, wait)
-        {:noreply, %{state | leader: true}}
+        noreply(%{state | leader: true})
     end
   end
 
   # What it couldn't read or start, said, and left to the next election, in a minute.
   defp elect_failed(error, state) do
     Logger.warning("GreptimeDB didn't start: #{Exception.message(error)}")
-    {:noreply, %{state | leader: false}}
+    noreply(%{state | leader: false})
   end
 
   defp data_home, do: Path.join(OneCore.Service.folder(self()), "data_home")
@@ -467,7 +489,7 @@ defmodule GreptimeDB.Server do
     executable = program(context.folder)
     snapshot!(executable, data, ["save", "--store-addrs", "raftengine://" <> copy, "--file-path", "snapshot"])
     snapshot = File.read!(Path.join(data, "snapshot.metadata.fb"))
-    leader(context, :save, [Base.encode64(snapshot)])
+    leader(context, :save, [Base.encode64(snapshot), System.os_time(:millisecond)])
   end
 
   # GreptimeDB's own `greptime cli meta snapshot`, of its metadata (raft-engine, as standalone keeps it), its file
@@ -484,15 +506,6 @@ defmodule GreptimeDB.Server do
     end
   end
 
-  @impl GenServer
-  def handle_call(:ports, _from, state), do: {:reply, if(state.ready, do: state), state}
-  def handle_call(:running?, _from, state), do: {:reply, state.leader, state}
-
-  def handle_call(:elect, _from, state) do
-    if not state.leader, do: send(self(), :elect)
-    {:reply, nil, state}
-  end
-
   # GreptimeDB as the code before started it (its config, its users, where it keeps its data) isn't what this code
   # reads and writes, so it starts again in this code, as it does where its server starts on an older version and
   # takes the newer as it syncs (PTC, 2 Dec: every write and query failed on what version 4 had started).
@@ -507,7 +520,7 @@ defmodule GreptimeDB.Server do
   def write(service, signal, otlp) when signal in ["traces", "metrics", "logs"] do
     headers = [{"content-type", "application/x-protobuf"} | @headers[signal]]
 
-    with %{http: http, users: users} <- GenServer.call(service, :ports),
+    with %{http: http, users: users} <- ports(service),
          {:ok, %{status: 200}} <-
            Req.post("http://127.0.0.1:#{http}/v1/otlp/v1/#{signal}",
              headers: headers,
@@ -568,7 +581,10 @@ defmodule GreptimeDB.Server do
   end
 
   defp ready!(service),
-    do: GenServer.call(service, :ports) || raise(OneCore.Call.Refused, "GreptimeDB is still starting")
+    do: ports(service) || raise(OneCore.Call.Refused, "GreptimeDB is still starting")
+
+  # GreptimeDB's ports and users, where it's ready here (`published/1`).
+  defp ports(_service), do: elem(published(), 1)
 
   defp sql(%{http: http, users: users}, user, sql) do
     response =

@@ -11,6 +11,11 @@
 # And b, elected in a's place and started again within its wait, still waits it out: it doesn't start GreptimeDB within a
 # minute of its election, how often a looks whether it's still the leader (`GreptimeDB.Leader.waits/3`).
 #
+# And a leader that saved within its lease (`@lease`, three minutes) isn't replaced by an election: the one holding the
+# database lease, which moves at each release, is elected each minute, and took GreptimeDB over each time (dig F, 2-3
+# Dec); while one that hasn't saved for longer is, so a leader that's gone is replaced. `MUTANT=before` runs the
+# election before the lease, which must fail.
+#
 # Not checked, because no model can: that a stops GreptimeDB before b starts its own. GreptimeDB has no fencing of its
 # writes to the bucket, so that rests on time, the wait against how often a leader looks (`GreptimeDB.Server`), which
 # no doc bounds (`monotonic-clock`, `apps/database/server/checks/assumptions.exs`); and the wait's end is b's wall clock,
@@ -19,6 +24,12 @@ root = Path.expand("../../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:exqlite, "~> 0.43"}])
 Code.require_file("apps/greptimedb/server/greptimedb/leader.ex", root)
 alias GreptimeDB.Leader
+
+# The election, as now or, with `MUTANT=before`, before a leader had a lease: over any leader with a snapshot.
+elect =
+  if System.get_env("MUTANT") == "before",
+    do: fn was, me, now -> Leader.elect(Map.delete(was || %{}, "saved") |> then(&if(&1 == %{}, do: nil, else: &1)), me, now) end,
+    else: &Leader.elect/3
 
 defmodule Blob do
   # The blob, and every write that landed, in order, in a table each run makes afresh.
@@ -68,7 +79,7 @@ leader = fn _world ->
   for snapshot <- ["s1", "s2"] do
     if Blob.get_and_update(&Leader.resume(&1, "a")) do
       Explore.step("flush")
-      Blob.get_and_update(&Leader.save(&1, "a", snapshot))
+      Blob.get_and_update(&Leader.save(&1, "a", snapshot, Explore.time(:system, :millisecond)))
     end
   end
 end
@@ -78,7 +89,7 @@ now = fn -> Explore.time(:system, :millisecond) end
 
 # b elected, then started from the snapshot it named, where it's still the leader.
 elected = fn _world ->
-  blob = Blob.get_and_update(&Leader.elect(&1, "b", now.()))
+  blob = Blob.get_and_update(&elect.(&1, "b", now.()))
   snapshot = if Leader.restore?(blob), do: blob["snapshot"]
   if blob["leader"] == "b" and Blob.get_and_update(&Leader.resume(&1, "b")), do: {:started, snapshot}
 end
@@ -88,7 +99,7 @@ end
 # it was elected.
 elected_restarted = fn _world ->
   elected_at = now.()
-  blob = Blob.get_and_update(&Leader.elect(&1, "b", elected_at))
+  blob = Blob.get_and_update(&elect.(&1, "b", elected_at))
 
   if blob["leader"] == "b" do
     Explore.jump(10_000)
@@ -112,7 +123,7 @@ end
 resumed = fn _world ->
   if Blob.get_and_update(&Leader.resume(&1, "a")) do
     Explore.step("flush")
-    Blob.get_and_update(&Leader.save(&1, "a", "s1"))
+    Blob.get_and_update(&Leader.save(&1, "a", "s1", Explore.time(:system, :millisecond)))
   end
 end
 
@@ -157,7 +168,38 @@ waits_out = fn run ->
   end
 end
 
+# a, the leader, saved `ago` ms before b is elected: within its lease it stays the leader, and past it b takes over.
+leased = fn ago ->
+  fn run ->
+    led_by = :ets.lookup_element(:blob, :blob, 2)["leader"]
+
+    cond do
+      ago < 180_000 and (led_by != "a" or match?({:ok, {:started, _}}, run.results[:b])) ->
+        "a saved #{ago} ms ago, within its lease, and b was elected: #{inspect(Blob.writes())}"
+
+      ago >= 180_000 and led_by != "b" ->
+        "a last saved #{ago} ms ago, past its lease, and b wasn't elected: #{inspect(Blob.writes())}"
+
+      true ->
+        nil
+    end
+  end
+end
+
 Explore.main([
+  %{
+    name: "a leader that saved within its lease, as one whose server restarts has, stays it",
+    world: fn -> Blob.start(%{"leader" => "a", "snapshot" => "s0", "saved" => now.() - 30_000}) end,
+    requests: %{b: elected},
+    crashes: 1,
+    always: fn run -> always.(run) || leased.(30_000).(run) end
+  },
+  %{
+    name: "a leader that hasn't saved for longer than its lease is replaced",
+    world: fn -> Blob.start(%{"leader" => "a", "snapshot" => "s0", "saved" => now.() - 200_000}) end,
+    requests: %{b: elected},
+    always: fn run -> always.(run) || leased.(200_000).(run) end
+  },
   %{
     name: "a leader saving each minute as another is elected",
     world: fn -> Blob.start(%{"leader" => "a", "snapshot" => "s0"}) end,

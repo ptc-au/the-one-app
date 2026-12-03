@@ -9,7 +9,10 @@ defmodule GreptimeDB.Leader do
   is given what landed to decide again: the blob is the fencing, as GreptimeDB has none of its own.
 
   The server holding the app's database lease is elected each minute (its scheduled job `elect`), and a leader saves
-  the snapshot each minute while the blob still names it. A leader that finds another named has lost, and stops
+  the snapshot each minute while the blob still names it, saying when (`saved`), which is its lease: it isn't replaced
+  while it saved within `@lease`, so a leader whose server restarts takes GreptimeDB up again as it starts, rather than
+  the lease holder, which moves at each release, taking it over and waiting out `@handover` (2-3 Dec: GreptimeDB was
+  ready 70% of the day, down 2 to 4 min at each restart, dig F). A leader that finds another named has lost, and stops
   GreptimeDB without saving or flushing anything more. These are what each decides, as plain functions of what it read,
   so they're checked alone (`apps/greptimedb/server/checks/leader.exs`).
   """
@@ -18,6 +21,11 @@ defmodule GreptimeDB.Leader do
   # running it, writing to the same bucket, until it next looks whether it's still the leader, within a minute
   # (`GreptimeDB.Server`), and finds it lost.
   @handover 75_000
+
+  # How long a leader that saved is the leader still, in ms, however it restarts meanwhile: three of its saves, one a
+  # minute, so one that missed a save or two, as a slow bucket makes it, isn't replaced. Its `saved` is its own wall
+  # clock, read against the elected server's, as NTP keeps them within milliseconds.
+  @lease 180_000
 
   @doc """
   The server `me` elected at `now` (ms since the epoch), for `OneCore.Artifact.get_and_update/3`: the blob naming `me`
@@ -30,6 +38,7 @@ defmodule GreptimeDB.Leader do
   """
   def elect(%{"leader" => leader, "snapshot" => nil} = was, me, _now) when leader != me, do: {was, was}
   def elect(%{"leader" => me} = was, me, _now), do: {was, was}
+  def elect(%{"saved" => saved} = was, _me, now) when is_integer(saved) and now - saved < @lease, do: {was, was}
 
   def elect(was, me, now) do
     blob = %{
@@ -42,11 +51,12 @@ defmodule GreptimeDB.Leader do
   end
 
   @doc """
-  `snapshot` saved by `me`, for `OneCore.Artifact.get_and_update/3`: `"kept"` with the blob naming `me` and that
-  snapshot, where it still names `me`, and otherwise `"lost"`, changing nothing.
+  `snapshot` saved by `me` at `now`, for `OneCore.Artifact.get_and_update/3`: `"kept"` with the blob naming `me`,
+  that snapshot and when (`saved`, its lease, `elect/3`), where it still names `me`, and otherwise `"lost"`, changing
+  nothing.
   """
-  def save(%{"leader" => me} = was, me, snapshot), do: {"kept", %{was | "snapshot" => snapshot}}
-  def save(was, _me, _snapshot), do: {"lost", was}
+  def save(%{"leader" => me} = was, me, snapshot, now), do: {"kept", Map.merge(was, %{"snapshot" => snapshot, "saved" => now})}
+  def save(was, _me, _snapshot, _now), do: {"lost", was}
 
   @doc """
   How long the leader `me`, in the blob `now` names, waits at `time` before it starts GreptimeDB, in ms: until the
