@@ -7,8 +7,10 @@ defmodule Notifications do
   system's own notification: one that isn't running shows nothing, and its person sees the inbox when they open
   it. A phone or a browser registers where its push service reaches it (`register`), with its notification key,
   and this app's edge function (`edge/`) sends there, since only it holds the push services'
-  keys. What it's handed for each device is the notification encrypted to that key (`Cipher.seal_x25519/3`), so
-  neither it nor the push service reads it: the device opens it before it shows.
+  keys. What it's handed for each device is the notification encrypted to that key, with the X-Wing key it
+  registered, signed by it (`Cipher.seal/4`), or with X25519 where it registered none (`Cipher.seal_x25519/3`), as an
+  iPhone before iOS 26 or a device on a build from before X-Wing: so neither it nor the push service reads it, and the
+  device opens it before it shows.
 
   A phone is woken the same way with nothing to show when a server asks its app something while it isn't running
   (the hook `wake`), as Computer Use does of an Android phone's screen.
@@ -20,6 +22,7 @@ defmodule Notifications do
   def icon, do: "client/icon.svg"
 
   alias OneCore.{Call, Edge}
+  require OpenTelemetry.Tracer, as: Tracer
 
   @schema [
     """
@@ -62,7 +65,9 @@ defmodule Notifications do
     # Or its section in Settings, which is the app's own too.
     "alter table notifications add column section text",
     # A security notice that can't be muted, sent by a trusted network app.
-    "alter table notifications add column critical integer not null default 0"
+    "alter table notifications add column critical integer not null default 0",
+    # The X-Wing key of its notification key, signed by it, where the device can open what's sealed to that.
+    "alter table devices add column x_wing text"
   ]
 
   # The most of a person's notifications an inbox shows, newest first.
@@ -310,6 +315,11 @@ defmodule Notifications do
               pattern: "^[0-9a-f]{64}$",
               description:
                 "The device's notification key, which what it's sent is encrypted to, so nothing on the way reads it"
+            },
+            x_wing: %{
+              type: "string",
+              description:
+                "The X-Wing key of its notification key, signed by it, in base64, as a machine publishes one, where the device opens what's encrypted with X-Wing"
             }
           },
           required: ["via", "token", "name", "key", "device"]
@@ -387,7 +397,7 @@ defmodule Notifications do
         end
 
         {sent, quiet,
-         query(db, "select token, via, name, key from devices where user in (select value from json_each(?))", [
+         query(db, "select token, via, name, key, x_wing from devices where user in (select value from json_each(?))", [
            JSON.encode!(sent)
          ])}
       end)
@@ -493,20 +503,14 @@ defmodule Notifications do
     %{app: app, allowed: allow}
   end
 
-  def call("register", %{"via" => via, "token" => token, "name" => name, "key" => key, "device" => device}, call) do
+  def call("register", %{"via" => via, "token" => token, "name" => name, "key" => key, "device" => device} = inputs, call) do
     user = person(call)
     at = DateTime.to_iso8601(DateTime.utc_now(:second))
+    x_wing = inputs["x_wing"] && (OneCore.User.x_wing(key, inputs) || raise("That X-Wing key isn't one its notification key signed."))
 
     transaction(call, fn db ->
-      query(db, "insert or replace into devices (token, user, via, name, at, key, device) values (?, ?, ?, ?, ?, ?, ?)", [
-        token,
-        user,
-        via,
-        name,
-        at,
-        key,
-        device
-      ])
+      registered = "insert or replace into devices (token, user, via, name, at, key, device, x_wing) values (?, ?, ?, ?, ?, ?, ?, ?)"
+      query(db, registered, [token, user, via, name, at, key, device, x_wing])
     end)
 
     %{device: name}
@@ -634,7 +638,9 @@ defmodule Notifications do
   defp push(call, devices, notification) do
     with address when is_binary(address) <- Application.get_env(:one_core, :address),
          json = JSON.encode!(notification),
-         sent = Enum.map(devices, &%{token: &1["token"], via: &1["via"], sealed: sealed(&1["key"], json)}),
+         sent = Enum.map(devices, &%{token: &1["token"], via: &1["via"], sealed: sealed(&1, json)}),
+         # The span says which it sealed with, X25519 if to any device, so X25519 is let go once none is.
+         Tracer.set_attribute("one.sealed", if(Enum.all?(devices, & &1["x_wing"]), do: "x_wing", else: "x25519")),
          {:ok, %{"gone" => gone, "failed" => failed}} <- ask(address, %{devices: sent}) do
       forget(call, gone)
 
@@ -654,8 +660,9 @@ defmodule Notifications do
     transaction(call, &query(&1, forget, [JSON.encode!(gone)]))
   end
 
-  defp sealed(key, json) do
-    {:ok, sealed} = Cipher.seal_x25519(key, "one/notifications/1/notification\n" <> key, json)
+  defp sealed(%{"key" => key, "x_wing" => x_wing}, json) do
+    about = "one/notifications/1/notification\n" <> key
+    {:ok, sealed} = if x_wing, do: Cipher.seal(key, x_wing, about, json), else: Cipher.seal_x25519(key, about, json)
     Base.encode64(sealed)
   end
 
