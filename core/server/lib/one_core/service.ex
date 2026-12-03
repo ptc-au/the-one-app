@@ -69,6 +69,7 @@ defmodule OneCore.Service do
     case ask(servers, call.server, ask) do
       {:ok, response} -> response
       {:off, why} -> raise Call.Refused, why
+      {:refused, why} -> raise Call.Refused, why
       {:error, why} -> raise why
     end
   end
@@ -325,6 +326,7 @@ defmodule OneCore.Service do
   defp ask([server | servers], here, ask, down) do
     case Server.request(server, "services/call", ask) do
       {:ok, %{"answer" => response}} -> {:ok, response}
+      {:error, :refused, why} -> {:refused, why}
       {:error, _code, why} -> {:error, why}
       :unreachable -> ask(servers, here, ask, down ++ [server])
       :stopped -> {:off, Server.error_message(:stopped, server)}

@@ -843,6 +843,7 @@ defmodule OneCore.Mcp do
     case run.() do
       {:ok, result} -> {:ok, %{answer: result}}
       {:error, why} -> {:error, -32000, why}
+      {:refused, why} -> {:error, :refused, why}
       {:forwarded, result} -> {:ok, result}
       :forwarding_loop -> Server.forwarding_loop("that")
     end

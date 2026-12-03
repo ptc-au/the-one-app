@@ -53,6 +53,7 @@ defmodule OneCore.Status do
   # as the error of `{:error, code, why}` where it isn't a number.
   @reasons %{
     forwarding_loop: {:aborted, "FORWARDING_LOOP"},
+    refused: {:failed_precondition, "REFUSED"},
     nobody: {:unauthenticated, "DEVICE_NOT_SIGNED_IN"},
     write_not_run: {:aborted, "WRITE_NOT_RUN"},
     not_found: {:not_found, "NOT_FOUND"},

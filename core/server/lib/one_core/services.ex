@@ -14,7 +14,7 @@ defmodule OneCore.Services do
   """
   @behaviour :gen_statem
   require Logger
-  alias OneCore.{Apps, Server, Servers}
+  alias OneCore.{Apps, Call, Server, Servers}
   alias OneCore.Apps.{Calls, Version}
 
   # The least time between two starts of one service, in milliseconds. What a service needs can be gone for a
@@ -109,7 +109,8 @@ defmodule OneCore.Services do
 
   @doc """
   Calls a function of an app's service running here, with the service's process and then `arguments`. Gives
-  `{:ok, answer}`, or `{:error, why}` with what the caller is told.
+  `{:ok, answer}`, `{:error, why}` with what the caller is told, or `{:refused, why}` where the function raised
+  `OneCore.Call.Refused`: what it was asked can't be done and nothing failed.
   """
   def run(app, service, function, arguments) do
     with :absent <- run(app, service, function, arguments, Apps.version(app)),
@@ -133,6 +134,8 @@ defmodule OneCore.Services do
         function = Calls.exported(module, function, length(arguments) + 1) ->
           try do
             {:ok, apply(module, function, [instance | arguments])}
+          rescue
+            refused in Call.Refused -> {:refused, Exception.message(refused)}
           catch
             :exit, {:timeout, {GenServer, :call, [^instance | _]}} -> {:error, stuck(app, service, instance)}
           end
