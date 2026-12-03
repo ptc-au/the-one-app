@@ -140,8 +140,8 @@ type Stage =
   | { stage: "checking" }
   | { stage: "needsSignIn" }
   | { stage: "claiming" }
-  | { stage: "comparing"; name: string; device: string; server: boolean }
-  | { stage: "approved"; name: string; unlocked: boolean; server: boolean }
+  | { stage: "comparing"; name: string; device: string }
+  | { stage: "approved"; name: string; unlocked: boolean }
   | { stage: "denied"; name: string }
   | { stage: "ready"; app: App }
   | { stage: "confirm" }
@@ -150,7 +150,7 @@ type Stage =
   | { stage: "created"; by?: string; on?: string[] }
   | { stage: "unlocking"; doing: string }
   | { stage: "unlocked"; handed: [whose: string, names: string[]][] }
-  | { stage: "failed"; why: string; ended?: boolean; server?: boolean; next?: string }
+  | { stage: "failed"; why: string; ended?: boolean; next?: string }
 
 const [stage, setStage] = createSignal<Stage>({ stage: "checking" })
 /// How the app's own window lets its device in: by a passkey with the device's code, or with the link and the code to
@@ -249,8 +249,8 @@ async function begin() {
     if (flow.flow === "device") {
       // A code that ended says so, rather than asking them to sign in for nothing, and offers the one its device shows now.
       // Asked before it's claimed, which forgets an expired code and with it whose it was.
-      const { state, server, next } = await (await fetch(`/sign-in/auth/device/state?user_code=${encodeURIComponent(flow.code)}`)).json()
-      if (state !== "waiting") return setStage({ stage: "failed", why: next ? ended.renewed : (ended[state as keyof typeof ended] ?? ended.unknown), ended: true, server, next: next ?? undefined })
+      const { state, next } = await (await fetch(`/sign-in/auth/device/state?user_code=${encodeURIComponent(flow.code)}`)).json()
+      if (state !== "waiting") return setStage({ stage: "failed", why: next ? ended.renewed : (ended[state as keyof typeof ended] ?? ended.unknown), ended: true, next: next ?? undefined })
       const { data } = await auth.getSession()
       return data ? claim() : setStage({ stage: "needsSignIn" })
     }
@@ -270,8 +270,8 @@ async function claim() {
   // Someone else opened this link first, and it's theirs to answer.
   if (!data.client_id) return setStage({ stage: "failed", why: "Someone else is approving this device.", ended: true })
   if (data.status !== "pending") return setStage({ stage: "failed", why: ended.approved, ended: true })
-  // What the device calls itself, which this network's hook adds (`edge/auth.ts`), and whether it's a server.
-  setStage({ stage: "comparing", name: (data as { name?: string }).name ?? "A device", device: data.client_id, server: data.scope === "server" })
+  // What the device calls itself, which this network's hook adds (`edge/auth.ts`).
+  setStage({ stage: "comparing", name: (data as { name?: string }).name ?? "A device", device: data.client_id })
 }
 
 /// The code of the key the passkey answered on this page derives, which a device that allows it shows too.
@@ -574,19 +574,18 @@ async function cancel() {
 }
 
 /// This person's answer to the device whose code they compared. Saying it matches asks for their passkey, if it
-/// wasn't just answered here, so the device holds their key as it comes in when the passkey unlocks it. A server is
-/// approved only with a passkey, and holds no key.
+/// wasn't just answered here, so the device holds their key as it comes in when the passkey unlocks it.
 async function respond(yes: boolean) {
-  const { name, device, server } = stage() as { name: string; device: string; server: boolean }
+  const { name, device } = stage() as { name: string; device: string }
   if (!yes) {
     await ask("/device/deny", { userCode: (flow as { code: string }).code })
     return setStage({ stage: "denied", name })
   }
   // The edge approves only for someone who signed in in the last five minutes (`edge/auth.ts`).
   const fresh = used && Date.now() - used.at < 4 * 60_000
-  if (server ? !fresh : !fresh && !(await signedInJustNow())) await withPasskey()
+  if (!fresh && !(await signedInJustNow())) await withPasskey()
   await ask("/device/approve", { userCode: (flow as { code: string }).code })
-  setStage({ stage: "approved", name, server, unlocked: !server && (await handedTo(device, name)) })
+  setStage({ stage: "approved", name, unlocked: await handedTo(device, name) })
 }
 
 /// Lets a device just approved hold its person's key too, where the passkey just answered unlocks it. Whether it does.
@@ -641,12 +640,10 @@ function shows(): Shows {
           return { heading: "Approve a device", status: "Finding the device…" }
         case "comparing":
           return {
-            heading: now.server ? `Add ${now.name} as a server?` : `Approve ${now.name}?`,
+            heading: `Approve ${now.name}?`,
             note: "It should be showing",
             code: shown,
-            warning: now.server
-              ? "It will run the network's apps for everyone, with everything they keep. If the code differs, or you didn't ask for this, stop."
-              : "It will act as you. If the code differs, or you didn't ask for this, stop.",
+            warning: "It will act as you. If the code differs, or you didn't ask for this, stop.",
             button: "It matches",
             onSignIn: () => respond(true),
             stop: "Stop",
@@ -654,13 +651,12 @@ function shows(): Shows {
           }
         // Done, as Google's and GitHub's device pages are: nothing left to answer here.
         case "approved":
-          if (now.server) return { mark: <DoneMark />, heading: `${now.name} is a server now`, done: "It starts in a minute or two. You can close this page." }
           return { mark: <DoneMark />, heading: `${now.name} is signed in`, done: now.unlocked ? "It holds your key too. You can close this page and go back to it." : "You can close this page and go back to it." }
         case "denied":
           return { heading: `${now.name} wasn't approved`, done: "You can close this page." }
         // A code that has ended is started again only on its device, which shows another: this offers it, or says there's none to try here.
         default: {
-          const heading = now.stage === "failed" && now.server ? "Add a server" : "Approve a device"
+          const heading = "Approve a device"
           if (now.stage !== "failed" || !now.ended) return { heading, problem: failed, button: "Try Again", onSignIn: begin }
           const next = now.next
           return next ? { heading, problem: failed, button: "Approve the New Code", onSignIn: () => location.assign(new URL(`?${new URLSearchParams({ ...Object.fromEntries(params), user_code: next })}`, location.href).href) } : { heading, problem: failed }

@@ -46,8 +46,6 @@ declare global {
         forward(message: string): Promise<{ answer: string } | null>;
         presence(keys: string[]): Promise<Record<string, { connected: boolean; last_seen?: number } | null>>;
       };
-      /** Puts a server on the network's list, as the network's owner approved (`core/edge/presigner`'s `Servers`). */
-      SERVERS: { add(key: string): Promise<void> };
       /** The apps that use this network's passkeys and open its links (`vars` in `wrangler.jsonc`). */
       APPLE_APPS: string[];
       ANDROID_APPS: string[];
@@ -459,18 +457,6 @@ async function signedInJustNow(ctx: Parameters<typeof getAuthoritativeSessionFro
   return session;
 }
 
-/**
- * Throws unless this browser's session was made in the last few minutes with a passkey: what's approved only by a
- * person, never by an assistant that has their browser, as WebAuthn's user verification has it. Gives the session.
- */
-async function passkeyJustNow(ctx: Parameters<typeof getAuthoritativeSessionFromCtx>[0]) {
-  const session = await getAuthoritativeSessionFromCtx(ctx);
-  const made = session as { session: { passkey?: string | null; createdAt: Date } } | null;
-  if (!session || !made!.session.passkey || Date.now() - new Date(made!.session.createdAt).getTime() >= FRESH * 1000)
-    throw new APIError("FORBIDDEN", { message: "Sign in again with your passkey to approve this." });
-  return session;
-}
-
 /** A device's code as Better Auth looks it up: its letters and digits, in capitals. */
 const plain = (code: unknown) => String(code).replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
 
@@ -551,7 +537,7 @@ const devices = () => ({
               .filter((other) => state(other) === "waiting" && !other.userId && (other.scope ?? null) === (code.scope ?? null))
               .toSorted((a, b) => new Date(b.expiresAt).getTime() - new Date(a.expiresAt).getTime())
           : [];
-      return ctx.json({ state: code ? state(code) : "unknown", server: code?.scope === "server", next: next?.userCode ?? null });
+      return ctx.json({ state: code ? state(code) : "unknown", next: next?.userCode ?? null });
     }),
     /** Whether an invitation stands, and the email of the only Google account it's for, if it names one, so the sign-in page offers just that. */
     inviteState: createAuthEndpoint("/invite/state", { method: "GET", query: z.object({ invite: z.string() }) }, async (ctx) =>
@@ -723,31 +709,18 @@ const devices = () => ({
         }),
       },
       {
-        // Approving a device makes it its person's from then on, so it's asked of a passkey just now. A server's
-        // code (`scope` `server`) puts it on the network's list: it runs the network's apps with all it keeps, so
-        // only one of the network's owners approves it, with a passkey, as One Core's `add_server` is only theirs. That's
-        // done here, before the code is approved, so a server is never told it's in when it isn't. Any other code is
-        // answered here, as the `approve` ask answers one (`answer`): Better Auth approves it, and only then could an app
-        // be made its person's, or a browser say which browser let it in, each a change of its own after.
+        // Approving a device makes it its person's from then on, so it's asked of a sign-in just now. It's answered
+        // here, as the `approve` ask answers one (`answer`): Better Auth approves it, and only then could an app be made
+        // its person's, or a browser say which browser let it in, each a change of its own after.
         matcher: (ctx) => ctx.path === "/device/approve",
         handler: createAuthMiddleware(async (ctx) => {
           const code = await ctx.context.adapter.findOne<DeviceCode>({ model: "deviceCode", where: [{ field: "userCode", value: plain(ctx.body?.userCode) }] });
-          if (code?.scope !== "server") {
-            const { user, session } = await signedInJustNow(ctx);
-            // One that can't be approved is answered by Better Auth, which says why.
-            if (!code || state(code) !== "waiting" || code.userId !== user.id) return;
-            if (!(await answer(ctx.context.adapter, code, user, "approved", session.id)))
-              throw new APIError("BAD_REQUEST", { error: "invalid_request", error_description: "Device code already processed" });
-            return ctx.json({ success: true });
-          }
-          const { user } = await passkeyJustNow(ctx);
-          // Said as it is, since a thrown Error is an empty 500, which the page reads as "Unexpected end of JSON input".
-          const owners = await env.NETWORK.owners().catch((error: Error) => {
-            throw new APIError("INTERNAL_SERVER_ERROR", { message: error.message });
-          });
-          if (!owners.includes(who(user))) throw new APIError("FORBIDDEN", { message: "Only one of the network's owners adds a server this way." });
-          if (code.status !== "pending" || code.userId !== user.id || new Date(code.expiresAt).getTime() < Date.now()) return;
-          await env.SERVERS.add(code.clientId);
+          const { user, session } = await signedInJustNow(ctx);
+          // One that can't be approved is answered by Better Auth, which says why.
+          if (!code || state(code) !== "waiting" || code.userId !== user.id) return;
+          if (!(await answer(ctx.context.adapter, code, user, "approved", session.id)))
+            throw new APIError("BAD_REQUEST", { error: "invalid_request", error_description: "Device code already processed" });
+          return ctx.json({ success: true });
         }),
       },
     ],
@@ -1329,13 +1302,12 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
     return answer;
   }
   // The devices showing a code that nobody has opened yet, each by its newest: one asks for another as its code ends.
-  // A server's isn't one, which an owner adds with their passkey and is told of by its own page.
   // With `who`, also the devices that person scanned and hasn't answered (`mine`), which are theirs to answer, not the owners'.
   if (ask === "waiting") {
     const newest = new Map<string, DeviceCode>();
     const claimed = new Map<string, DeviceCode>();
     for (const code of await adapter.findMany<DeviceCode>({ model: "deviceCode" })) {
-      if (state(code) !== "waiting" || code.scope === "server") continue;
+      if (state(code) !== "waiting") continue;
       const [kept, wanted] = !code.userId ? [newest, code.scope !== "browser"] : [claimed, user !== undefined && code.userId === user.id];
       const was = kept.get(code.clientId);
       if (wanted && (!was || new Date(code.expiresAt) > new Date(was.expiresAt))) kept.set(code.clientId, code);
@@ -1469,7 +1441,6 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
       await missed.again();
       return { error: "No device is showing that code now. Show a new one on it, then scan again." };
     }
-    if (code.scope === "server") return { error: "That code is a server's. Only one of the network's owners adds a server, with their passkey, on the link the server shows." };
     const now = state(code);
     if (now === "expired") return { error: "This code has expired. Show a new one on the other device, then scan again." };
     if (now !== "waiting") return { error: "This code was already used. Each code works once. Show a new one and scan again." };
@@ -1484,7 +1455,7 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
   // Not Me: a code someone scanned and didn't ask for, which its device is told.
   if (ask === "deny") {
     const code = await adapter.findOne<DeviceCode>({ model: "deviceCode", where: [{ field: "userCode", value: plain(about.code) }] });
-    if (!code || code.scope === "server" || !(await answer(adapter, code, user, "denied"))) return { error: "That code isn't waiting for you to answer it." };
+    if (!code || !(await answer(adapter, code, user, "denied"))) return { error: "That code isn't waiting for you to answer it." };
     return { denied: code.name };
   }
 
@@ -1588,9 +1559,6 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
       await missed.again();
       return { error: "That isn't a code any device is showing now." };
     }
-    // A server's code puts it on the network's list, which is one of the network's owners', with a passkey, on the link it
-    // shows (the `/device/approve` check above): no assistant does a passkey's part, so it isn't placed as a device of this person's.
-    if (code.scope === "server") return { error: "That code is a server's. Only one of the network's owners adds a server, with their passkey, on the link the server shows, so an assistant can't approve it." };
     const now = state(code);
     if (now === "expired") return { error: "That code expired. The device shows another when it's asked again." };
     if (now === "denied") return { error: "That code was denied, so its device isn't approved." };
