@@ -227,6 +227,13 @@ impl Display {
         handle.insert_source(source, |_, _, _| {}).map_err(|error| anyhow::anyhow!("no queue for AppKit's events: {error}"))?;
         let frames = Arc::new(Frames { shown: Mutex::new(None), refresh: Mutex::new(crate::platform::FRAME), ping: ping.clone() });
         let link = DisplayLink::new(&frames);
+        // The One App is an accessory with no window on the screen while its launcher's put away, which macOS's App
+        // Nap throttles: an app window's opening, started as the launcher went, waited 70 to 120 ms off the CPU on one
+        // read of a value already there (4 Dec). Its person can ask for a window at any time, so it's held for as long
+        // as the app runs; the Mac still sleeps when it's idle.
+        let reason = objc2_foundation::NSString::from_str("Its person opens windows from its launcher at any time");
+        let activity = objc2_foundation::NSProcessInfo::processInfo().beginActivityWithOptions_reason(objc2_foundation::NSActivityOptions::UserInitiatedAllowingIdleSystemSleep, &reason);
+        std::mem::forget(activity);
         Ok(Display { queue: Queue { inputs: Arc::default(), ping }, apps: Default::default(), link, frames })
     }
 
