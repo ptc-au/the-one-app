@@ -52,11 +52,11 @@ interface LogLine {
 }
 
 /**
- * What's noise on its own, and kept only when it fails: iroh's relay and its pings, who's on, what servers ask the
- * presigner, a file such as a page's script, what a Durable Object does, and any call between Workers but the relay's
- * `forward`.
+ * What's noise on its own, and kept only when it fails: iroh's relay and its pings, who's on, a file such as a page's
+ * script, what a Durable Object does, and any call between Workers but the relay's `forward`. What servers ask the
+ * presigner is kept, as a server's storage reads wait on it.
  */
-const ROUTINE = /^\/(ping|relay|presigner\/.*)$|\.[a-z0-9]+$/;
+const ROUTINE = /^\/(ping|relay)$|\.[a-z0-9]+$/;
 /** How long a minute's spans wait to be kept, in milliseconds. */
 const EVERY = 60_000;
 
