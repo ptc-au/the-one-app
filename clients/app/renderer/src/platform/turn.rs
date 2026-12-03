@@ -367,6 +367,7 @@ impl Windows {
                     continue;
                 }
                 window.shown = true;
+                eprintln!("{} shows {} ms after it opened", window.title, since(window.opened).as_millis());
                 // On a phone, an app's window grows out of the icon it was opened from, from the frame it first shows
                 // in, as the reverse of its move home (`rail::Pull::opening`).
                 #[cfg(any(target_os = "android", target_os = "ios", feature = "fake"))]
@@ -606,6 +607,7 @@ impl Windows {
             if !window.drawn {
                 window.drawn = true;
                 window.reloading = false;
+                eprintln!("{} drew its first frame {} ms after it opened, its page {}", window.title, since(window.opened).as_millis(), if window.pending { "still to come" } else if matches!(window.cover, Cover::Over(_)) { "covered" } else { "shown" });
                 (window.on_event)(Event::Drawn);
             }
             if !window.pending && !matches!(window.cover, Cover::Over(_)) && !std::mem::replace(&mut window.live, true) {

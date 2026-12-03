@@ -94,7 +94,7 @@ impl Windows {
         let renderer = self.renderer(&parts)?;
         let native = &parts[0].native;
         // Where a window's opening went, which a page's own (`Opening` in clients/app/src/native.rs) has as one step.
-        eprintln!("{} opened in {} ms: the system's window {} ms, its renderer {} ms", options.title, asked.elapsed().as_millis(), windowed.as_millis(), rendering.elapsed().as_millis());
+        eprintln!("{} opened in {} ms: the system's window {} ms, its renderer {} ms{}", options.title, asked.elapsed().as_millis(), windowed.as_millis(), rendering.elapsed().as_millis(), if renderer.is_some() { "" } else { ", none yet" });
         let opened = now();
         let device = native.device_size();
         let picture = options.snapshot.as_deref().filter(|_| pending || screen.is_ok()).and_then(|stem| snapshot::read(stem, (device.width.0 as u32, device.height.0 as u32)));
@@ -309,6 +309,9 @@ impl Windows {
                 }
             };
             if let Some(window) = self.windows.get_mut(&id) {
+                if made.is_some() {
+                    eprintln!("{} has its renderer {} ms after it opened", window.title, since(window.opened).as_millis());
+                }
                 window.renderer = made;
                 window.dirty = true;
             }
