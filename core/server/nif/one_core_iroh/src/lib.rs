@@ -152,11 +152,12 @@ fn sign(key_file: String, message: Binary) -> Result<String, String> {
     Ok(HEXLOWER.encode(&key.sign(message.as_slice()).to_bytes()))
 }
 
-/// `data` encrypted to the machine whose key is `to`, for what `about` says (`client::sealed`).
+/// `data` encrypted to the machine whose key is `to`, for what `about` says, with the X-Wing key it said, or with
+/// X25519 where it said none (`client::sealed`).
 #[rustler::nif]
-fn seal<'a>(env: Env<'a>, to: &str, about: &str, data: Binary) -> Result<Binary<'a>, String> {
+fn seal<'a>(env: Env<'a>, to: &str, x_wing: Option<&str>, about: &str, data: Binary) -> Result<Binary<'a>, String> {
     let to: iroh::PublicKey = to.parse().map_err(|_| format!("{to} isn't a key"))?;
-    let sealed = client::sealed::seal(&to, about, data.as_slice()).map_err(|error| format!("{error:#}"))?;
+    let sealed = client::sealed::seal(&to, x_wing, about, data.as_slice()).map_err(|error| format!("{error:#}"))?;
     let mut binary = NewBinary::new(env, sealed.len());
     binary.as_mut_slice().copy_from_slice(&sealed);
     Ok(binary.into())

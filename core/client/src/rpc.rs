@@ -287,8 +287,12 @@ impl Client {
                     let reads = self.reads(&request).await?;
                     let span = request.get("id").is_some().then(|| self.span(&mut request));
                     self.say(&mut request);
-                    let write = (request["method"] == "tools/call" && request.get("id").is_some() && !reads)
-                        .then(|| idempotent(&mut request));
+                    // A write says this device's X-Wing key, which what a server keeps of its answer, or a Vault handle's
+                    // secret, is encrypted to (`crate::sealed`).
+                    let write = (request["method"] == "tools/call" && request.get("id").is_some() && !reads).then(|| {
+                        request["params"]["_meta"]["x_wing"] = json!(crate::sealed::x_wing(&self.key));
+                        idempotent(&mut request)
+                    });
                     (request.to_string().into_bytes().into(), request["method"] == "tools/list", reads, span, Some(request), write)
                 }
                 _ => (message.into(), false, false, None, None, None),

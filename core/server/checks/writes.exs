@@ -39,7 +39,7 @@ end
 
 # What a write answered is sealed to the device that asked; here, as it is.
 defmodule OneCore.Iroh do
-  def seal(_to, _about, data), do: {:ok, data}
+  def seal(_to, _x_wing, _about, data), do: {:ok, data}
 end
 
 Explore.require(
@@ -65,7 +65,7 @@ path = "users/andre/writes/#{key}"
 tool = %{name: "request"}
 inputs = %{"title" => "GreptimeDB bucket"}
 asked = {"users/andre", "users/andre"}
-write = fn server, claim -> %{key: key, subject: "users/andre", here: true, asked: [], resent: false, from: server, to: "phone", claim: claim} end
+write = fn server, claim -> %{key: key, subject: "users/andre", here: true, asked: [], resent: false, from: server, to: "phone", x_wing: nil, claim: claim} end
 
 # The code of `OneCore.Writes`: as it is, the code before, and mutants.
 rules = [

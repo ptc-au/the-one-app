@@ -3,7 +3,7 @@ defmodule Vault.Handles do
   A handle: one secret, from an item or from a page in a browser, that a command is handed once, while whoever asked
   for it (an agent) holds only the handle, as 1Password's `op run` hands a command what it names and Docker's build
   secrets mount one for one step. It's used once, within `@lasts`, and then it's spent: as `one vault run` on a device
-  of its person's, which the Vault answers sealed to that device's key (`OneCore.Iroh.seal/3`), so a tool's answer, a
+  of its person's, which the Vault answers sealed to that device's key (`OneCore.Iroh.seal/4`), so a tool's answer, a
   log and the agent never hold it; or by the code of a trusted app that runs a command (Remote Shell's `run`,
   Containers' `exec`), as `Vault.value/3` hands one.
 

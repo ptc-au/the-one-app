@@ -19,7 +19,9 @@ defmodule OneCore.Writes do
   does: the claim is the request's, by its `claim`, not its server's.
 
   What it answered can hold secrets, as a Vault call's answer does, so it's kept encrypted to the device that asked
-  (`client::sealed`), whose key is in every request it makes: any server hands it back, and only that device opens it.
+  (`client::sealed`), whose key is in every request it makes, with X-Wing to the X-Wing key it says with a write, or
+  with X25519 for a device on a build from before that says none: any server hands it back, and only that device
+  opens it.
   A call from no device, as one over the web, has only that it's done kept, which it's answered as an error, and its
   client reads again what it did.
 
@@ -84,6 +86,7 @@ defmodule OneCore.Writes do
       resent: meta["resent"] == true,
       from: from,
       to: if(client["web"] != true, do: client["device"]),
+      x_wing: client["x_wing"],
       claim: Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
     }
   end
@@ -335,7 +338,7 @@ defmodule OneCore.Writes do
 
   defp sealed(%{to: nil}, _outcome), do: nil
 
-  defp sealed(%{to: to, key: key}, outcome) do
+  defp sealed(%{to: to, x_wing: x_wing, key: key}, outcome) do
     answer =
       case outcome do
         {:ok, result} -> %{result: result}
@@ -344,7 +347,7 @@ defmodule OneCore.Writes do
         {:error, code, why, data} -> %{error: %{code: code, message: why, data: data}}
       end
 
-    {:ok, sealed} = Iroh.seal(to, about(key), JSON.encode!(answer))
+    {:ok, sealed} = Iroh.seal(to, x_wing, about(key), JSON.encode!(answer))
     Base.encode64(sealed)
   end
 

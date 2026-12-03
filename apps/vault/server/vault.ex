@@ -44,7 +44,7 @@ defmodule Vault do
   @impl true
   def requires do
     %{
-      "core" => ">= 0.37.184",
+      "core" => ">= 0.48.58",
       "encryption" => "to keep your secrets from whoever runs the bucket",
       "database" => "to keep your items",
       "notifications" => "to tell you when an agent saves something to your Vault",
@@ -1188,7 +1188,7 @@ defmodule Vault do
       cond do
         call.caller != nil and trusted?(call, call.caller) -> {:app, Items.app_name(call, call.caller)}
         call.caller != nil -> raise "A handle's secret is handed only to a trusted app's code, which runs a command with it."
-        client["web"] == false and is_binary(client["device"]) -> {:device, client["device"], inputs["by"] || "a device"}
+        client["web"] == false and is_binary(client["device"]) -> {:device, client["device"], client["x_wing"], inputs["by"] || "a device"}
         true -> raise "A handle is used on a device of yours (`one vault run`), or by Remote Shell or Containers: never over the web."
       end
 
@@ -1199,9 +1199,9 @@ defmodule Vault do
         {:app, app} ->
           %{value: Handles.use(call, db, handle, app)}
 
-        {:device, device, name} ->
+        {:device, device, x_wing, name} ->
           value = Handles.use(call, db, handle, name)
-          {:ok, sealed} = OneCore.Iroh.seal(device, "one/vault/1/handle\n" <> handle, value)
+          {:ok, sealed} = OneCore.Iroh.seal(device, x_wing, "one/vault/1/handle\n" <> handle, value)
           %{sealed: Base.encode64(sealed)}
       end
     end)

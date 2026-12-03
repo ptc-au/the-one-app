@@ -2,8 +2,9 @@
 //! (`apps/encryption/client/native/src/cipher.rs`, whose doc says what each is made of): HPKE (RFC 9180) with X-Wing,
 //! HKDF-SHA256 and AES-256-GCM, to the X-Wing key the machine derives from its own and publishes signed by it
 //! (`x_wing`), starting with that suite's IDs; or, as before X-Wing, with X25519, HKDF-SHA256 and ChaCha20-Poly1305, to
-//! that key's X25519 form, as libsodium and age do. A server encrypts to a device what it answered a write, which any
-//! server may hand back and only the device opens (`OneCore.Writes`).
+//! that key's X25519 form, as libsodium and age do, for a machine on a build from before X-Wing, which says none. A
+//! server encrypts to a device what it answered a write, which any server may hand back and only the device opens
+//! (`OneCore.Writes`), and a Vault handle's secret: the device says its X-Wing key in the request (`_meta.x_wing`).
 
 use anyhow::{Context, Result, anyhow};
 use data_encoding::BASE64;
@@ -36,8 +37,26 @@ pub fn x_wing(key: &SecretKey) -> String {
     BASE64.encode(&[public.as_slice(), &signature.to_bytes()].concat())
 }
 
-/// Encrypts `data` to the machine whose key is `to`, for what `about` says, which it's bound to.
-pub fn seal(to: &PublicKey, about: &str, data: &[u8]) -> Result<Vec<u8>> {
+/// The X-Wing key that `published` (`x_wing`) says is the machine `machine`'s, which it signed.
+fn x_wing_of(machine: &PublicKey, published: &str) -> Result<<XWing as Kem>::PublicKey> {
+    let not = || anyhow!("that isn't an X-Wing key {machine} published");
+    let bytes = BASE64.decode(published.as_bytes()).map_err(|_| not())?;
+    let (public, signature) = bytes.split_at_checked(<XWing as Kem>::PublicKey::size()).ok_or_else(not)?;
+    let signature = iroh::Signature::from_bytes(signature.try_into().map_err(|_| not())?);
+    machine.verify(&[b"one/encryption/2/x-wing\n".as_slice(), public].concat(), &signature).map_err(|_| not())?;
+    <XWing as Kem>::PublicKey::from_bytes(public).map_err(|_| not())
+}
+
+/// Encrypts `data` to the machine whose key is `to`, for what `about` says, which it's bound to: with the X-Wing key
+/// it said (`x_wing`), checked to be signed by it, or with X25519, as before X-Wing, for one on an older build that
+/// says none.
+pub fn seal(to: &PublicKey, x_wing: Option<&str>, about: &str, data: &[u8]) -> Result<Vec<u8>> {
+    if let Some(x_wing) = x_wing {
+        let (encapped, sealed) =
+            hpke::single_shot_seal::<AesGcm256, HkdfSha256, XWing>(&OpModeS::Base, &x_wing_of(to, x_wing)?, about.as_bytes(), data, b"")
+                .map_err(|_| anyhow!("couldn't encrypt to that key"))?;
+        return Ok([X_WING.as_slice(), &encapped.to_bytes(), &sealed].concat());
+    }
     let to = <X25519HkdfSha256 as Kem>::PublicKey::from_bytes(to.as_verifying_key().to_montgomery().as_bytes())
         .map_err(|_| anyhow!("that isn't a key to encrypt to"))?;
     let (encapped, sealed) = hpke::single_shot_seal::<ChaCha20Poly1305, HkdfSha256, X25519HkdfSha256>(

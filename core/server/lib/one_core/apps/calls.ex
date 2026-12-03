@@ -244,6 +244,12 @@ defmodule OneCore.Apps.Calls do
     began = System.monotonic_time(:microsecond)
 
     Tracer.with_span "#{app} #{about["tool"]}", %{kind: :server, attributes: Map.put(attributes, "one.for", User.owner(subject) || "link")} do
+      # What a write from a device answers, and a Vault handle's secret, is encrypted to it with X-Wing, or with X25519
+      # for a device on a build from before, which says no X-Wing key (`OneCore.Writes`): the span says which, so
+      # X25519 is let go once none is.
+      with {_id, %{write: %{to: to} = write}} when is_binary(to) <- State.current(),
+           do: Tracer.set_attribute("one.sealed", if(write.x_wing, do: "x_wing", else: "x25519"))
+
       ended = call.()
       took = System.monotonic_time(:microsecond) - began
 

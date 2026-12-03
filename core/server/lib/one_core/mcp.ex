@@ -328,7 +328,7 @@ defmodule OneCore.Mcp do
     System.monotonic_time(:millisecond) + timeout
   end
 
-  # Which client asked (`OneCore.Call.client/1`): the device it's from, whether it came in at the network's address
+  # Which client asked (`OneCore.Call.client/1`): the device it's from and the X-Wing key it says it has, whether it came in at the network's address
   # over the web, and the name and title its MCP client says it goes by in each request from MCP's 2026-07-28. A
   # server passing on what it was asked says which client asked it, which is believed as it's believed about who
   # asked (`OneCore.Mcp.Principal.asking/3`).
@@ -337,7 +337,8 @@ defmodule OneCore.Mcp do
   defp client(from, meta) do
     said = with %{} = info <- meta["io.modelcontextprotocol/clientInfo"], do: info, else: (_ -> %{})
     named = fn key -> with name when is_binary(name) <- said[key], do: name, else: (_ -> nil) end
-    %{"device" => User.device(from, meta), "web" => from == nil, "name" => named.("name"), "title" => named.("title")}
+    device = User.device(from, meta)
+    %{"device" => device, "x_wing" => User.x_wing(device, meta), "web" => from == nil, "name" => named.("name"), "title" => named.("title")}
   end
 
   # Who a request is from and for, as it says. A task is only whoever started it's, so a client checking on one, or

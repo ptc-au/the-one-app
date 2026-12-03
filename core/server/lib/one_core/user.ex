@@ -40,6 +40,24 @@ defmodule OneCore.User do
   def device(_from, _meta), do: nil
 
   @doc """
+  The X-Wing key a request says its device has (`_meta.x_wing`), where `device` signed it, as a machine publishes
+  one (`core/client/src/sealed.rs`): what's encrypted to the device is encrypted to it. `nil` where it says none, as
+  a device on a build from before X-Wing, or one `device` didn't sign.
+  """
+  def x_wing(device, %{"x_wing" => x_wing}) when is_binary(device) and is_binary(x_wing) do
+    with {:ok, key} <- Base.decode16(device, case: :lower),
+         {:ok, <<public::binary-size(1216), signature::binary-size(64)>>} <- Base.decode64(x_wing),
+         true <- byte_size(key) == 32,
+         true <- :crypto.verify(:eddsa, :none, "one/encryption/2/x-wing\n" <> public, signature, [key, :ed25519]) do
+      x_wing
+    else
+      _ -> nil
+    end
+  end
+
+  def x_wing(_device, _meta), do: nil
+
+  @doc """
   The network's first owner, or `nil` while it has none. One Core keeps who that is itself, in the blob
   `network/owner`, since it's who may do anything where no app decides who may (`OneCore.Hooks.validate/3`).
   """

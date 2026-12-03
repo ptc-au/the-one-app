@@ -8,8 +8,12 @@ defmodule OneCore.Iroh do
   @doc "The signature of `message` by the key kept in `key_file`."
   def sign(_key_file, _message), do: :erlang.nif_error(:nif_not_loaded)
 
-  @doc "`data` encrypted to the machine whose key is `to`, for what `about` says, which it's bound to (`client::sealed`)."
-  def seal(_to, _about, _data), do: :erlang.nif_error(:nif_not_loaded)
+  @doc """
+  `data` encrypted to the machine whose key is `to`, for what `about` says, which it's bound to (`client::sealed`):
+  with the X-Wing key it said, signed by its own (`OneCore.Call.client/1`'s `"x_wing"`), or with X25519, as before
+  X-Wing, where it said none (`nil`), as a device on an older build.
+  """
+  def seal(_to, _x_wing, _about, _data), do: :erlang.nif_error(:nif_not_loaded)
 
   @doc """
   What the program keeping this server running told it in `line` (`client::serve::Told`, which says each message),
