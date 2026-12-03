@@ -963,11 +963,19 @@ defmodule SignIn do
   end
 
   # Whoever may see who's in the network sees who each of them is: a member of it, as the apps that validate
-  # `reach` say. Everyone sees who they are themselves.
+  # `reach` say. Everyone sees who they are themselves, and a scheduled job, which nobody asks, sees who it runs for.
+  # A call that runs for the network or a group, with nobody asking, has no one of its own: it names whom it wants.
   def call("people", inputs, call) do
-    users = Map.get(inputs, "users", [person(call)])
+    asking = call.actor || call.subject
 
-    if users -- [call.actor] != [] and not Call.member?(call, "network"),
+    users =
+      Map.get_lazy(inputs, "users", fn ->
+        if String.starts_with?(asking, "users/"),
+          do: [asking],
+          else: Call.refuse("This is a person's to ask: name the `users` you want, as no person is asking.")
+      end)
+
+    if users -- [asking] != [] and not Call.member?(call, "network"),
       do: Call.refuse("Only a member of the network sees who's in it.")
 
     %{people: people(call, users)}
