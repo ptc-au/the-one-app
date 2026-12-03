@@ -376,10 +376,15 @@ impl Drop for Answering {
 }
 
 /// Returns once whoever asked `message`, which came at `came`, stops waiting for its answer: after its `_meta.timeout`,
-/// in milliseconds, as gRPC's `grpc-timeout` (`OneCore.Call.Deadline`), and never for one that says none.
+/// in milliseconds, as gRPC's `grpc-timeout` (`OneCore.Call.Deadline`), never for one that says none, and at once for a
+/// notification, which nobody waits on: a stop held its drain to its 15 s end for a client's telemetry that was stuck
+/// (`notifications/one/measured`, 2-3 Dec).
 async fn until(message: &[u8], came: Instant) {
-    let timeout = serde_json::from_slice::<serde_json::Value>(message).ok().and_then(|request| request["params"]["_meta"]["timeout"].as_u64());
-    match timeout {
+    let request = serde_json::from_slice::<serde_json::Value>(message).unwrap_or_default();
+    if request.get("id").is_none() {
+        return;
+    }
+    match request["params"]["_meta"]["timeout"].as_u64() {
         Some(timeout) => tokio::time::sleep_until(came + Duration::from_millis(timeout)).await,
         None => std::future::pending().await,
     }
