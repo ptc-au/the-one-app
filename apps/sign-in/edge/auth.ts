@@ -10,7 +10,7 @@
 import { env, waitUntil } from "cloudflare:workers";
 import { betterAuth, getCurrentAdapter } from "better-auth";
 import { APIError, createAuthEndpoint, createAuthMiddleware, getAuthoritativeSessionFromCtx, getOAuthState, getSessionFromCtx } from "better-auth/api";
-import { deleteSessionCookie, setSessionCookie } from "better-auth/cookies";
+import { deleteSessionCookie, parseCookies, setSessionCookie } from "better-auth/cookies";
 import { jwt, testUtils } from "better-auth/plugins";
 import { cimd } from "@better-auth/cimd";
 import { mcp } from "@better-auth/mcp";
@@ -21,7 +21,7 @@ import Bowser from "bowser";
 import * as z from "zod";
 import { keepGoogle, keepNetwork, MOST, removeAll, setOwn } from "./pictures.ts";
 import { bound, traced } from "./traced.ts";
-import type { BetterAuthOptions, BetterAuthPlugin, DBAdapter, GenericEndpointContext, User as AuthUser } from "better-auth";
+import type { AuthContext, BetterAuthOptions, BetterAuthPlugin, DBAdapter, GenericEndpointContext, User as AuthUser } from "better-auth";
 
 declare global {
   namespace Cloudflare {
@@ -141,6 +141,8 @@ interface Invite {
 
 /** How long ago someone may have answered the passkey question for it to count as them saying yes now, in seconds. */
 const FRESH = 5 * 60;
+/** The only paths a session Google alone made is good for: making a link to set a passkey up by, and ending itself. */
+const SETUP_ONLY = ["/sign-in/auth/passkey/setup", "/sign-in/auth/sign-out"];
 /**
  * How long a browser's session, once checked against the database, is believed without checking again, in seconds:
  * Better Auth's cookie cache, and an app's page's session (`worker.ts`). A session signed out or removed is still
@@ -473,6 +475,27 @@ async function passkeyJustNow(ctx: Parameters<typeof getAuthoritativeSessionFrom
 const plain = (code: unknown) => String(code).replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
 
 /**
+ * A session Google alone made (`setup`) is nobody's but for the two things it's for (`SETUP_ONLY`): every other request
+ * is made without its cookies, before any endpoint or hook of Better Auth's or ours asks who it's from, so whatever it
+ * is (MCP, consent, a device's code, every sign-in) finds nobody signed in. It ends `FRESH` seconds after it was made.
+ */
+const setupOnly = {
+  id: "setup-only",
+  async onRequest(request: Request, ctx: AuthContext) {
+    const cookies = request.headers.get("cookie");
+    if (!cookies || SETUP_ONLY.includes(new URL(request.url).pathname)) return;
+    const { sessionToken, sessionData } = ctx.authCookies;
+    const token = parseCookies(cookies).get(sessionToken.name)?.split(".")[0];
+    const found = token && (await ctx.internalAdapter.findSession(decodeURIComponent(token)));
+    if (!found || !(found.session as { setup?: boolean | null }).setup) return;
+    if (Date.now() - found.session.createdAt.getTime() >= FRESH * 1000) await ctx.internalAdapter.deleteSession(found.session.token);
+    const headers = new Headers(request.headers);
+    headers.set("cookie", cookies.split(/;\s*/).filter((cookie) => ![sessionToken.name, sessionData.name].some((name) => cookie.startsWith(name))).join("; "));
+    return { request: new Request(request, { headers }) };
+  },
+} satisfies BetterAuthPlugin;
+
+/**
  * Devices, the invitations people join by, and what ties a device's code to its key, beside what Better Auth
  * keeps. A device asks for its code with its key as `client_id`, signed with that key, so a code is only ever for
  * the key that asked for it, and the key is that device's once its person says the code matches.
@@ -510,7 +533,8 @@ const devices = () => ({
     passkey: { fields: { prfKey: { type: "string", required: false }, encryptedKey: { type: "string", required: false }, replaces: { type: "string", required: false }, device: { type: "string", required: false } } },
     // The passkey a browser's session was made with, by its credential ID, or, for a browser signed in by a code
     // (`PHONE_CODE`, `/browser/token`), the device that let it in: a browser's session ID, or an app's key.
-    session: { fields: { passkey: { type: "string", required: false }, codeFrom: { type: "string", required: false } } },
+    // `setup`: Google alone made it, so it's good only for making a passkey (`SETUP_ONLY`).
+    session: { fields: { passkey: { type: "string", required: false }, codeFrom: { type: "string", required: false }, setup: { type: "boolean", required: false, input: false } } },
   },
   endpoints: {
     /**
@@ -544,8 +568,8 @@ const devices = () => ({
      */
     passkeySetup: createAuthEndpoint("/passkey/setup", { method: "POST" }, async (ctx) => {
       const session = await getAuthoritativeSessionFromCtx(ctx);
-      const made = session as { session: { passkey?: string | null; codeFrom?: string | null; createdAt: Date; token: string } } | null;
-      if (!session || made!.session.passkey || made!.session.codeFrom || Date.now() - new Date(session.session.createdAt).getTime() >= FRESH * 1000)
+      const made = session as { session: { setup?: boolean | null; createdAt: Date; token: string } } | null;
+      if (!session || !made!.session.setup || Date.now() - new Date(session.session.createdAt).getTime() >= FRESH * 1000)
         throw new APIError("FORBIDDEN", { message: "Google didn't just say who you are. Start again." });
       const adapter = await getCurrentAdapter(ctx.context.adapter);
       const passkeys = await adapter.findMany({ model: "passkey", where: [{ field: "userId", value: session.user.id }] });
@@ -866,7 +890,8 @@ export function options(origin: string, secret: string, database: BetterAuthOpti
       // session (`worker.ts`).
       session: {
         create: {
-          // The session Google makes lasts until the page asks what to make of it (`/passkey/setup`).
+          // The session Google makes is for setting up a passkey only, and lasts as long as that takes (`SETUP_ONLY`).
+          before: async (session, ctx) => (ctx?.params?.id === "google" ? { data: { ...session, setup: true, expiresAt: new Date(Date.now() + FRESH * 1000) } } : undefined),
           after: async (session, ctx) => {
             await replaced(session, ctx);
             if (ctx?.params?.id !== "google") return;
@@ -895,6 +920,7 @@ export function options(origin: string, secret: string, database: BetterAuthOpti
     // which it would send first: a network at a subdomain wasn't signed in by its own after another's on its parent domain.
     advanced: { ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] }, cookiePrefix: "one" },
     plugins: [
+      setupOnly,
       jwt({ disableSettingJwtHeader: true }),
       passkey({
         // What a password manager names the passkey (WebAuthn's `rp.name`): the network's name (`network`), where it

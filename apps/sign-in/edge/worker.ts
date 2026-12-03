@@ -212,7 +212,10 @@ export class Who extends WorkerEntrypoint {
 
     // A browser signed in here is the device its session is (`auth.ts`).
     if (!request.headers.has("authorization")) {
-      const { headers, response: signedIn } = await auth.api.getSession({ headers: request.headers, returnHeaders: true });
+      // Through Better Auth's own handler, which answers a session Google alone made as nobody's (`setupOnly`).
+      const answer = await auth.handler(new Request(`${url.origin}/sign-in/auth/get-session`, { headers: request.headers }));
+      const signedIn = await answer.json<{ session: { id: string }; user: { name: string } } | null>();
+      const headers = answer.headers;
       if (signedIn) {
         return {
           device: await browserDevice(signedIn.session.id),
