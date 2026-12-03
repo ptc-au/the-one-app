@@ -688,7 +688,7 @@ defmodule SignIn do
   end
 
   @impl true
-  def hooks, do: ["owner", "renamed", "privacy.sections"]
+  def hooks, do: ["owner", "renamed", "privacy.sections", "joined"]
 
   @impl true
   # Someone renamed: the name they go by and their pictures are theirs by their new name.
@@ -701,6 +701,20 @@ defmodule SignIn do
 
     nil
   end
+
+  # A server that put itself on the network's list, as one given the network's keys does as it first starts, is told
+  # to the network's owners, who take it off in Devices where it isn't theirs.
+  def hook("joined", %{"server" => key, "for" => "network", "by" => key}, call) do
+    name = OneCore.Servers.name(key) || "A new server"
+    people = for "people/" <> person <- Artifact.list(call.own, "people/"), do: "users/" <> person
+
+    for to <- Enum.filter(people, &owns_network?(call, &1)),
+        do: Call.tool(call, "notifications", "send", %{"title" => "#{name} joined", "text" => "It runs the network's apps now. Open Devices to remove it, if it isn't yours.", "to" => to, "section" => "devices", "critical" => true})
+
+    nil
+  end
+
+  def hook("joined", _about, _call), do: nil
 
   # What the network's privacy page says of who runs it, and how to ask them (`privacy.sections`).
   def hook("privacy.sections", _about, call) do
