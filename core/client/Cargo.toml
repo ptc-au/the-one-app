@@ -26,6 +26,9 @@ iroh.workspace = true
 jiff = { version = "0.2", default-features = false, features = ["std"] }
 # Asking the presigner at a network's address, with the TLS iroh reaches the relay there with.
 reqwest = { version = "0.13", default-features = false, features = ["http2", "json", "query", "rustls-no-provider"] }
+# Post-quantum key exchange first on every connection, X25519MLKEM768, as rustls has it by default: iroh turns rustls'
+# defaults off, and its TLS is aws-lc-rs's (`tls-aws-lc-rs`), as ring has no ML-KEM.
+rustls = { version = "0.23", default-features = false, features = ["prefer-post-quantum"] }
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 serde_urlencoded = "0.7"
