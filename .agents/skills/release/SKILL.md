@@ -8,7 +8,9 @@ Release from `main` as it is now, never an older commit, and only what your chan
 Check `one builds` first: if the build for your part is from a commit that has yours, you're live and run nothing.
 `tooling/release` checks the same before it builds, and a release of a commit that a build the network has, or the
 release holding the machine's lock, already contains builds nothing: a release of servers waits, as any does, until the
-network has that build. Only a release whose commit nothing covers publishes, one release of a kind at a time.
+network has that build. Only a release whose commit nothing covers publishes, one release of a kind at a time: it
+holds the machine's lock only while it builds and publishes (usually under a minute and a half), not while the network
+takes its build, and builds `main` as it is when it takes the lock, so every release waiting then ends as covered.
 
 A release is part of your change: it isn't done until it's live.
 
@@ -110,8 +112,8 @@ build (`update_core_apps/0`), never taking one deployed from a newer commit back
 On a device that is also a server, `one update` is the network's Update Now. What a server did is in the log of the
 program keeping it running (`one serve run`), `journalctl --user -u one-server-<key's first 12>` on Linux.
 
-Run an edge deploy only while no server release publishes on the machine, by taking its lock, which waits for one that
-does: `flock ~/.cache/the-one-app/release-server.lock bun edge.js deploy https://<host>`. A network's address is in
+Run an edge deploy only while no server release builds or publishes on the machine, by taking its lock, which waits
+for one that does: `flock ~/.cache/the-one-app/release-server.lock bun edge.js deploy https://<host>`. A network's address is in
 Agent Memory, not the repo.
 
 ## Secrets
