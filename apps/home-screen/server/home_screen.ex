@@ -327,7 +327,7 @@ defmodule HomeScreen do
 
   def call("pages", _inputs, call) do
     apps = Call.apps(call)
-    stored = stored(call)
+    {stored, order} = kept(call)
     openable = openable(apps)
     library = library(call)
     in_library = for %{entrypoints: entrypoints} <- library, entrypoint <- entrypoints, into: MapSet.new(), do: entrypoint.app
@@ -364,7 +364,7 @@ defmodule HomeScreen do
       widgets: widgets,
       apps: for(app <- apps, do: %{app: app.app, name: app.name})
     }
-    |> Map.merge(if person?(call), do: %{order: order(call)}, else: %{})
+    |> Map.merge(if person?(call), do: %{order: order}, else: %{})
   end
 
   def call("reorder", %{"order" => order}, call) when is_list(order) do
@@ -604,19 +604,13 @@ defmodule HomeScreen do
 
   defp person?(call), do: String.starts_with?(call.subject, "users/")
 
-  # The order a person put their groups' Home Screens in, kept beside their tips: none until they've put them in one.
-  defp order(call) do
-    with {:ok, order, _tag} <- Artifact.read(Call.make(call, "home"), "order"),
-         do: JSON.decode!(order),
-         else: (:absent -> [])
-  end
-
-  # How a Home Screen's pages are arranged is its owner's: an artifact made for them, which holds the one blob, every
-  # page with what's on it.
-  defp stored(call) do
-    with {:ok, pages, _tag} <- Artifact.read(Call.make(call, "home"), "pages"),
-         do: JSON.decode!(pages),
-         else: (:absent -> [])
+  # How a Home Screen's pages are arranged, every page with what's on it, and for a person the order they put their
+  # groups' Home Screens in (none until they've put them in one), from the artifact made for its owner, read at once:
+  # one after the other, they were two trips to the bucket of each `pages`.
+  defp kept(call) do
+    Artifact.read_all(Call.make(call, "home"), ["pages", "order"])
+    |> Enum.map(fn read -> with {:ok, json, _tag} <- read, do: JSON.decode!(json), else: (:absent -> []) end)
+    |> List.to_tuple()
   end
 
   # Changes the pages as `change` says of them, in one step, so two changes at once both land.
