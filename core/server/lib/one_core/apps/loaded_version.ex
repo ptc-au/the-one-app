@@ -91,7 +91,10 @@ defmodule OneCore.Apps.LoadedVersion do
 
   # Each row is a version by the name it's under, with its state and who uses it: the owners it's installed for, and
   # how many holds each process has. `loaders` are the processes loading a version, by their monitors, which are
-  # watched too, so a loading that's killed is unloaded, and `waiting` who waits for a version loading, by its name.
+  # watched too, so a loading that's killed is unloaded, `waiting` who waits for a version loading, by its name, and
+  # `versions` each loaded, by its name: kept here rather than in its row, which every hold and release reads, as a
+  # version is large (its tools, their schemas, its skills) and a row read is a copy (3 Dec: a burst of calls queued
+  # here once `OneCore.Apps` no longer held them up).
   @impl true
   def init(nil) do
     # What an owner of this table before this one left loaded nobody can say is used any more, so it's unloaded:
@@ -101,7 +104,7 @@ defmodule OneCore.Apps.LoadedVersion do
     Enum.each(Enum.uniq(left ++ named), &free/1)
 
     :ets.new(__MODULE__, [:named_table, :protected, read_concurrency: true])
-    {:ok, %{loaders: %{}, holders: %{}, waiting: %{}}}
+    {:ok, %{loaders: %{}, holders: %{}, waiting: %{}, versions: %{}}}
   end
 
   @impl true
@@ -110,13 +113,13 @@ defmodule OneCore.Apps.LoadedVersion do
 
     case :ets.lookup(__MODULE__, under) do
       [{^under, %{state: :loaded} = row}] ->
-        {:reply, {:ok, row.version, row.warnings}, held(state, [under], pid)}
+        {:reply, {:ok, state.versions[under], row.warnings}, held(state, [under], pid)}
 
       [{^under, %{state: :loading}}] ->
         {:noreply, update_in(state.waiting[under], &[from | &1])}
 
       [] ->
-        :ets.insert(__MODULE__, {under, %{state: :loading, artifact: artifact, code: code, version: nil, warnings: nil, owners: MapSet.new(), holds: %{}}})
+        :ets.insert(__MODULE__, {under, %{state: :loading, artifact: artifact, code: code, warnings: nil, owners: MapSet.new(), holds: %{}}})
         state = put_in(state.loaders[Process.monitor(pid)], {under, pid})
         {:reply, {:loading, under}, put_in(state.waiting[under], [])}
     end
@@ -127,8 +130,8 @@ defmodule OneCore.Apps.LoadedVersion do
     Process.demonitor(monitor, [:flush])
     version = %{version | artifact: row(under).artifact}
     :persistent_term.put({__MODULE__, under}, kept)
-    :ets.insert(__MODULE__, {under, %{row(under) | state: :loaded, version: version, warnings: warnings}})
-    {waiting, state} = pop_in(state.waiting[under])
+    :ets.insert(__MODULE__, {under, %{row(under) | state: :loaded, warnings: warnings}})
+    {waiting, state} = pop_in(put_in(state.versions[under], version).waiting[under])
     state = held(%{state | loaders: Map.delete(state.loaders, monitor)}, [under], pid)
 
     state =
@@ -148,11 +151,15 @@ defmodule OneCore.Apps.LoadedVersion do
   end
 
   def handle_call({:described, %{under: under} = version, kept}, {pid, _}, state) do
-    if not :ets.member(__MODULE__, under) do
-      {:described, artifact, code} = under
-      :persistent_term.put({__MODULE__, under}, kept)
-      :ets.insert(__MODULE__, {under, %{state: :loaded, artifact: artifact, code: code, version: version, warnings: "", owners: MapSet.new(), holds: %{}}})
-    end
+    state =
+      if :ets.member(__MODULE__, under) do
+        state
+      else
+        {:described, artifact, code} = under
+        :persistent_term.put({__MODULE__, under}, kept)
+        :ets.insert(__MODULE__, {under, %{state: :loaded, artifact: artifact, code: code, warnings: "", owners: MapSet.new(), holds: %{}}})
+        put_in(state.versions[under], version)
+      end
 
     {:reply, :ok, held(state, [under], pid)}
   end
@@ -233,11 +240,11 @@ defmodule OneCore.Apps.LoadedVersion do
       :ets.insert(__MODULE__, {under, %{row | state: :unloading}})
       free(under)
       :ets.delete(__MODULE__, under)
+      %{state | versions: Map.delete(state.versions, under)}
     else
       :ets.insert(__MODULE__, {under, row})
+      state
     end
-
-    state
   end
 
   defp failed(state, under, why) do
