@@ -17,7 +17,7 @@ Its data is in a bucket of its own, named in each server's environment (its env 
 writes): the bucket's S3 address, `GREPTIMEDB_BUCKET` (`https://<account>.r2.cloudflarestorage.com/<name>`), and
 `GREPTIMEDB_ACCESS_KEY_ID` and `GREPTIMEDB_SECRET_ACCESS_KEY`, keys for that bucket alone. Until they're there, `services` says GreptimeDB lacks it. Every server sends what its OpenTelemetry SDK gathered once a minute, each device what it gathered
 of itself (stamped `one.device` and `one.for`, as its request proved), and the edge a span for each request it handled,
-a minute at a time, even one that never reached a server. It's kept 14 days. It holds names, sizes, durations and
+a minute at a time, even one that never reached a server, with what its Workers logged and threw. It's kept 14 days. It holds names, sizes, durations and
 outcomes, never what anyone wrote, was given or answered. Nothing of it is open outside that machine: it's read
 through the tool `sql`. The network's owners read all of it. Anyone else in the network reads how the apps they see
 are doing, and who did something only where it was them:
@@ -63,7 +63,8 @@ what's there.
     server took reading a database's log from the bucket, which is how long a take-over took before it held it.
   - `deploy <step>`, `chrome ensure chrome`, `chrome ensure node`, `chrome start`, `network update`, `server update`,
     `one.server.start`: what a release, an app's deploy and a restart did, and how long each step took.
-- `opentelemetry_logs`: warnings, errors and crashes, and records (`record`): `timestamp`, `severity_number` (13 a
+- `opentelemetry_logs`: warnings, errors and crashes, and records (`record`), and what the edge's Workers logged and
+  threw (`service_name` `one-edge`, `log_attributes` `one.worker`): `timestamp`, `severity_number` (13 a
   warning, 17 an error, as OpenTelemetry numbers them), `severity_text`, `body`,
   `log_attributes` (JSON), `resource_attributes` (JSON), `trace_id`.
 - A table per metric, as Prometheus names them: a histogram is `<name>_bucket` (with `le`), `_count` and `_sum`, its

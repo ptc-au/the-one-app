@@ -1,11 +1,11 @@
-// Each span the edge holds is kept in the bucket once: `bun tooling/explore/explore.ts apps/greptimedb/edge/checks/alarm.ts`,
+// Each span and log the edge holds is kept in the bucket once, in a blob of its signal: `bun tooling/explore/explore.ts apps/greptimedb/edge/checks/alarm.ts`,
 // after `bun install` in `apps/greptimedb/edge`.
 //
 // It runs the real `Batch` Durable Object over a fake for its storage, where each call is a step, and the bucket's
 // conditional write (`OWN.write`), which the network may lose, or its answer, hold up or land twice. Its alarm runs as
 // Cloudflare runs one, again where it threw, a couple of seconds on, while the Tail Worker adds another minute's spans,
 // and the Durable Object may stop at any step. After each interleaving, and the alarm run again till nothing's held, as
-// Cloudflare does at least once, each export added is in exactly one blob.
+// Cloudflare does at least once, each export added is in exactly one blob, a log in a `.logs` one.
 import { ask, clock, Cut, step, type Scenario } from "../../../../tooling/explore/explore.ts";
 
 /** A Durable Object's storage, as a Map keeps it, its keys in order, each call a step. */
@@ -17,9 +17,9 @@ class Storage {
     if (!Array.isArray(key)) return this.#kept.get(key);
     return new Map(key.filter((one) => this.#kept.has(one)).map((one) => [one, this.#kept.get(one)]));
   }
-  async put(key: string, value: unknown) {
+  async put(key: string | Record<string, unknown>, value?: unknown) {
     await step("storage put");
-    this.#kept.set(key, value);
+    for (const [one, entry] of Object.entries(typeof key === "string" ? { [key]: value } : key)) this.#kept.set(one, entry);
   }
   async list({ prefix }: { prefix: string }) {
     await step("storage list");
@@ -36,7 +36,7 @@ class Storage {
     this.#alarm = at;
   }
   held() {
-    return [...this.#kept.keys()].filter((key) => key.startsWith("otlp/") || key === "minute");
+    return [...this.#kept.keys()].filter((key) => key.startsWith("otlp/") || key.startsWith("minute."));
   }
 }
 
@@ -94,16 +94,17 @@ export const scenarios: Scenario<World>[] = [
       const storage = new Storage();
       const batch = new Batch({ storage } as never, env as never);
       const world = { batch, storage, added: [] as string[] };
-      // Two Tail Worker events' spans, held as their minute ends.
-      for (const name of ["a", "b"]) await batch.add(exported(name)), world.added.push(name);
+      // Two Tail Worker events' spans and a log, held as their minute ends.
+      for (const name of ["a", "b"]) await batch.add({ traces: exported(name) }), world.added.push(name);
+      await batch.add({ logs: exported("l") }), world.added.push("l");
       clock.jump(60_000);
       return world;
     },
     requests: {
       alarm,
       tail: async (world) => {
-        await world.batch.add(exported("c"));
-        world.added.push("c");
+        await world.batch.add({ traces: exported("c"), logs: exported("m") });
+        world.added.push("c", "m");
       },
     },
     // Cloudflare runs the alarm again till it ends (at least once), and the next minute's alarm keeps what was added.
@@ -116,8 +117,10 @@ export const scenarios: Scenario<World>[] = [
     crashes: 1,
     loses: 1,
     always: ({ world }) => {
-      const kept = new TextDecoder().decode(new Uint8Array([...bucket.values()].flatMap((data) => [...data])));
-      const wrong = ["a", "b", "c"].map((name) => [name, kept.split(`<${name}>`).length - 1, world.added.includes(name) ? 1 : 0]).filter(([, times, added]) => times !== added);
+      const text = (extension: string) =>
+        new TextDecoder().decode(new Uint8Array([...bucket].filter(([name]) => name.endsWith(`.${extension}`)).flatMap(([, data]) => [...data])));
+      const kept = { a: text("traces"), b: text("traces"), c: text("traces"), l: text("logs"), m: text("logs") };
+      const wrong = Object.entries(kept).map(([name, blobs]) => [name, blobs.split(`<${name}>`).length - 1, world.added.includes(name) ? 1 : 0]).filter(([, times, added]) => times !== added);
       return wrong.length ? `kept ${wrong.map(([name, times, added]) => `${name} ${times} times, added ${added}`).join(", ")}, in ${bucket.size} blobs` : null;
     },
   },

@@ -5,13 +5,17 @@
 // which a server it reached carried on, the `parent` it came in with, `attributes` such as `one.server`, an
 // `error`, and the `start` and `end` of what it did, where that's less than the Worker's whole run. A line with a
 // `name` is a span of that name, kept whatever ran it, as the network's updater says each step of an update. Nothing else of a
-// request is kept: no query, header, cookie, body or other log line, so never a token or a code.
+// request is kept: no query, header, cookie or body.
 //
-// Each span is made with OpenTelemetry's own SDK, with the trace and span ids the Worker said it carried on, and is
-// gathered a minute at a time in a Durable Object as OTLP's protobuf, which OpenTelemetry's own serializer writes. A
-// minute is kept as one blob of the app's own artifact for the network, `otlp/<day>/<hour>/<to>-edge-<bytes>.traces`,
-// which a server sends on to GreptimeDB each minute (`GreptimeDB.edge/1`): protobuf's messages one after another are
-// one message, so it's one export request.
+// What a Worker logged (`console.log`, `.warn`, `.error`) and what it threw are logs under the request's span, as
+// OpenTelemetry's log data model has them: severity from the console's level, and the Worker's name. Its
+// `{"telemetry": …}` lines aren't, as they're what makes its spans.
+//
+// Each span and log is made with OpenTelemetry's own SDK, with the trace and span ids the Worker said it carried on,
+// and is gathered a minute at a time in a Durable Object as OTLP's protobuf, which OpenTelemetry's own serializer
+// writes. A minute is kept, for each signal, as one blob of the app's own artifact for the network,
+// `otlp/<day>/<hour>/<to>-edge-<bytes>.<signal>`, which a server sends on to GreptimeDB each minute
+// (`GreptimeDB.edge/1`): protobuf's messages one after another are one message, so it's one export request.
 //
 // What's watched from outside is whether the network's servers answer: each call the edge passes on either reaches one
 // or says none of them answered (`core/edge/origin.ts`). While none does, nothing on a server records or alerts,
@@ -20,12 +24,13 @@
 // back sends on.
 import { DurableObject, env } from "cloudflare:workers";
 import { bytesToHex, randomBytes } from "@noble/hashes/utils.js";
-import { ROOT_CONTEXT, SpanKind, SpanStatusCode, trace, type Context } from "@opentelemetry/api";
+import { ROOT_CONTEXT, SeverityNumber, SpanKind, SpanStatusCode, trace, type Context } from "@opentelemetry/api";
 import { W3CTraceContextPropagator } from "@opentelemetry/core";
-import { ProtobufTraceSerializer } from "@opentelemetry/otlp-transformer";
+import { ProtobufLogsSerializer, ProtobufTraceSerializer } from "@opentelemetry/otlp-transformer";
 import { resourceFromAttributes } from "@opentelemetry/resources";
+import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from "@opentelemetry/sdk-logs";
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider, type IdGenerator } from "@opentelemetry/sdk-trace";
-import { minute, type Minute } from "./minute.ts";
+import { minute, SIGNALS, type Minute, type Signal } from "./minute.ts";
 
 declare global {
   namespace Cloudflare {
@@ -81,12 +86,17 @@ const ids: IdGenerator = {
   generateSpanId: () => next.span ?? random.generateSpanId(),
 };
 
+// Spans and logs say who they're of as one resource, as a server's do: `host.name` is `edge`.
+const resource = resourceFromAttributes({ "service.name": "one-edge", "host.name": "edge" });
 const exported = new InMemorySpanExporter();
 const tracer = new TracerProvider({
-  resource: resourceFromAttributes({ "service.name": "one-edge", "host.name": "edge" }),
+  resource,
   idGenerator: ids,
   spanProcessors: [new SimpleSpanProcessor({ exporter: exported })],
 }).getTracer("telemetry");
+const logged = new InMemoryLogRecordExporter();
+const logger = new LoggerProvider({ resource, processors: [new SimpleLogRecordProcessor({ exporter: logged })] }).getLogger("telemetry");
+const severity = { error: SeverityNumber.ERROR, warn: SeverityNumber.WARN } as Record<string, SeverityNumber | undefined>;
 const propagator = new W3CTraceContextPropagator();
 const getter = { get: (carrier: Record<string, string>, key: string) => carrier[key], keys: (carrier: Record<string, string>) => Object.keys(carrier) };
 /** A `traceparent`'s span as a context, or none. */
@@ -104,7 +114,8 @@ function span(item: TraceItem): Reach | undefined {
   // a call the edge passes on is (`core/edge/origin.ts`).
   const within: LogLine[] = [];
   // `wrangler dev` says which Worker it was before what was logged.
-  for (const text of item.logs.flatMap(({ message }) => message).filter((text) => typeof text === "string" && text.startsWith('{"telemetry"'))) {
+  const telemetry = (text: unknown) => typeof text === "string" && text.startsWith('{"telemetry"');
+  for (const text of item.logs.flatMap(({ message }) => message).filter(telemetry)) {
     const line: LogLine = JSON.parse(text).telemetry;
     if (line.name && line.traceparent && line.parent) within.push(line);
     else Object.assign(record, line, { attributes: { ...record.attributes, ...line.attributes }, events: [...(record.events ?? []), ...(line.events ?? [])] });
@@ -122,7 +133,8 @@ function span(item: TraceItem): Reach | undefined {
   // Cloudflare ends a WebSocket a Worker holds when it sheds load from a machine (`loadShed`, thrown in the Worker as
   // "internal error; reference = …"), as the relay's endpoints saw about six times an hour (18 Nov), and its endpoint
   // connects again at once, as iroh's does: that's Cloudflare's, not a failure.
-  const thrown = upgraded && item.outcome === "loadShed" ? undefined : item.exceptions[0];
+  const exceptions = upgraded && item.outcome === "loadShed" ? [] : item.exceptions;
+  const thrown = exceptions[0];
   const error =
     record.error ||
     (thrown && `${thrown.name}: ${thrown.message}`) ||
@@ -155,7 +167,23 @@ function span(item: TraceItem): Reach | undefined {
       : a["one.servers"] !== undefined && record.error
         ? { start, end, error: record.error }
         : undefined;
-  if (!name || (!error && routine)) return reach;
+  // What it logged and threw is kept under its span, where it has one, and otherwise under the trace it carried on.
+  const attributes = worker ? { "one.worker": worker } : {};
+  const logs = (context: Context) => {
+    for (const { timestamp, level, message } of item.logs.filter(({ message }) => !message.some(telemetry))) {
+      const number = severity[level] ?? SeverityNumber.INFO;
+      const body = message.map((part: unknown) => (typeof part === "string" ? part : JSON.stringify(part))).join(" ");
+      logger.emit({ timestamp, context, severityNumber: number, severityText: SeverityNumber[number], body: body.slice(0, 1000), attributes });
+    }
+    for (const { timestamp, name, message } of exceptions) {
+      const body = `${name}: ${message}`.slice(0, 1000);
+      logger.emit({ timestamp, context, severityNumber: SeverityNumber.ERROR, severityText: "ERROR", body, attributes: { ...attributes, "exception.type": name } });
+    }
+  };
+  if (!name || (!error && routine)) {
+    logs(under(record.traceparent));
+    return reach;
+  }
 
   // Its own ids are those it carried on, and it's under the span it came in with where that's of the same trace.
   const own = trace.getSpanContext(under(record.traceparent));
@@ -179,22 +207,31 @@ function span(item: TraceItem): Reach | undefined {
   for (const event of record.events ?? []) span.addEvent(event.name, event.attributes, event.time);
   if (error) span.setStatus({ code: SpanStatusCode.ERROR, message: error.slice(0, 1000) });
   span.end(end);
+  logs(trace.setSpan(ROOT_CONTEXT, span));
   return reach;
 }
 
-/** The spans made since the last were taken, as an OTLP export request, if any. */
-function taken() {
+/** The spans and logs made since the last were taken, each as an OTLP export request, if any. */
+function taken(): Exports {
   const spans = exported.getFinishedSpans();
+  const records = logged.getFinishedLogRecords();
   exported.reset();
+  logged.reset();
   // The serializer's bytes are a view of a buffer it uses again, so what's sent on is a copy of them.
-  return spans.length ? ProtobufTraceSerializer.serializeRequest(spans)?.slice() : undefined;
+  return {
+    traces: spans.length ? ProtobufTraceSerializer.serializeRequest(spans)?.slice() : undefined,
+    logs: records.length ? ProtobufLogsSerializer.serializeRequest(records)?.slice() : undefined,
+  };
 }
+
+/** What was made, as OTLP, for each signal. */
+type Exports = Partial<Record<Signal, Uint8Array>>;
 
 export default {
   async tail(items: TraceItem[]) {
     const reached = items.map(span).filter((reach) => reach !== undefined);
-    const otlp = taken();
-    if (otlp || reached.length) await env.BATCH.get(env.BATCH.idFromName("edge")).add(otlp, reached);
+    const made = taken();
+    if (Object.values(made).some(Boolean) || reached.length) await env.BATCH.get(env.BATCH.idFromName("edge")).add(made, reached);
   },
 } satisfies ExportedHandler;
 
@@ -206,9 +243,9 @@ interface Outage {
   error: string;
 }
 
-/** A minute's spans, kept once it's over, and the outage there is, if any. */
+/** A minute's spans and logs, kept once it's over, and the outage there is, if any. */
 export class Batch extends DurableObject {
-  async add(otlp: Uint8Array | undefined, reached: Reach[] = []) {
+  async add(made: Exports, reached: Reach[] = []) {
     let outage = await this.ctx.storage.get<Outage>("outage");
     const was = outage;
     // By when each ended, as one Tail Worker's events may arrive after another's: a server that answered before the
@@ -228,25 +265,32 @@ export class Batch extends DurableObject {
     }
     const ended = taken();
     if (outage !== was) await (outage ? this.ctx.storage.put("outage", outage) : this.ctx.storage.delete("outage"));
-    for (const kept of [otlp, ended]) {
-      if (!kept) continue;
+    // One write, so what one Tail Worker event made is kept whole or not at all.
+    const kept = Object.fromEntries(
+      SIGNALS.flatMap((signal) => [made[signal], ended[signal]].filter((otlp) => otlp).map((otlp) => [`otlp/${Date.now()}/${bytesToHex(randomBytes(4))}.${signal}`, otlp])),
+    );
+    if (Object.keys(kept).length) {
       if (!(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(Date.now() + EVERY);
-      await this.ctx.storage.put(`otlp/${Date.now()}/${bytesToHex(randomBytes(4))}`, kept);
+      await this.ctx.storage.put(kept);
     }
   }
 
   /**
-   * Keeps the minute's spans as one blob. The minute is chosen once (`minute.ts`) and kept here before the bucket is
-   * written, and its keys go with it in one write, so an alarm run again where it threw, after it wrote, as Cloudflare
-   * runs one (at least once), writes the same blob, which the bucket has, rather than another of the same spans.
-   * What's added meanwhile is the next minute's, with the alarm that adding set.
+   * Keeps the minute's spans, and its logs, each as one blob. The minute is chosen once (`minute.ts`) and kept here
+   * before the bucket is written, and its keys go with it in one write, so an alarm run again where it threw, after
+   * it wrote, as Cloudflare runs one (at least once), writes the same blob, which the bucket has, rather than another
+   * of the same exports. What's added meanwhile is the next minute's, with the alarm that adding set.
    */
   async alarm() {
-    let kept = await this.ctx.storage.get<Minute>("minute");
+    for (const signal of SIGNALS) await this.keep(signal);
+  }
+
+  async keep(signal: Signal) {
+    let kept = await this.ctx.storage.get<Minute>(`minute.${signal}`);
     if (!kept) {
       const listed = await this.ctx.storage.list<Uint8Array>({ prefix: "otlp/" });
-      kept = minute([...listed].map(([key, otlp]) => [key, otlp.length]), Date.now());
-      await this.ctx.storage.put("minute", kept);
+      kept = minute([...listed].filter(([key]) => key.endsWith(`.${signal}`)).map(([key, otlp]) => [key, otlp.length]), Date.now(), signal);
+      await this.ctx.storage.put(`minute.${signal}`, kept);
     }
     // Storage reads at most 128 keys a call.
     const exports: Uint8Array[] = [];
@@ -258,7 +302,7 @@ export class Batch extends DurableObject {
     exports.reduce((at, otlp) => (data.set(otlp, at), at + otlp.length), 0);
     if (data.length) await env.OWN.write(kept.name, data);
     // Deletes with no await between them are one write; storage deletes at most 128 keys a call.
-    const gone = [...kept.keys, ...kept.gone, "minute"];
+    const gone = [...kept.keys, ...kept.gone, `minute.${signal}`];
     const deleted: Promise<unknown>[] = [];
     for (let from = 0; from < gone.length; from += 128) deleted.push(this.ctx.storage.delete(gone.slice(from, from + 128)));
     await Promise.all(deleted);
