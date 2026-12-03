@@ -1,7 +1,7 @@
 defmodule OneCore.Apps.Deploy do
   @moduledoc """
   Deploying an app: a new one, or a new version of one. The builds of its NIFs and programs it lacks are downloaded
-  (`OneCore.Apps.Precompiled`), its app, if it has one, is built (`OneCore.Entrypoint`),
+  (`OneCore.Apps.Precompiled`), its container images built (`OneCore.Container.Image`), its app, if it has one, is built (`OneCore.Entrypoint`),
   its Elixir is compiled and loaded (`OneCore.Apps.Version`), and it's kept in the bucket
   (`OneCore.Apps.Store`) and runs at once.
   """
@@ -60,6 +60,8 @@ defmodule OneCore.Apps.Deploy do
     with :ok <- check(name, files),
          # An untrusted app runs no NIF or program of its own, so nothing is downloaded for one.
          {:ok, files} <- step("precompiled", fn -> if(trusted, do: Precompiled.fill(files), else: {:ok, files}) end),
+         # Its container images, as a NIF is, only for a trusted app.
+         {:ok, files} <- step("images", fn -> if(trusted, do: OneCore.Container.Image.fill(files), else: {:ok, files}) end),
          _ = stage.("Building its app"),
          {:ok, built} <- step("build", fn -> built(name, files, trusted) end),
          _ = stage.(if(trusted, do: "Compiling its code", else: "Compiling its code in its sandbox")),

@@ -73,6 +73,8 @@ defmodule OneCore.Application do
         [
           {Registry, keys: :duplicate, name: OneCore.Waiting},
           {Task.Supervisor, name: OneCore.Asks},
+          # Apps' containers on this machine (`OneCore.Container`).
+          OneCore.Container.Podman,
           # What tells an app's events once the call that kept them has answered (`OneCore.Events.Sender`).
           {Registry, keys: :unique, name: OneCore.Events.Sender.Registry},
           {DynamicSupervisor, name: OneCore.Events.Sender.Supervisor}

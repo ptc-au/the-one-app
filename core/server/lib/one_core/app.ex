@@ -721,6 +721,13 @@ defmodule OneCore.App do
     `code_change/3` whether to build and start the program again. `needs/0` says what building and running it
     takes. The program stops when its input closes, which is when the service's process ends, and a program
     that stops by itself should stop the service, so that both are started again.
+  - A service whose program needs more of a machine than it has (system tools, another language's runtime) ships it
+    as a container image instead: a `Dockerfile` in a folder of the app's server (`server/bridge/Dockerfile`), whose
+    `EXPOSE` is the port it listens on. It's built as the app is deployed and runs on demand:
+    `OneCore.Container.start(self(), "server/bridge")` gives its address, `http://...`, to speak HTTP to, starting it
+    if it isn't running, and it stops once nobody has started it for five minutes, so a service holding a
+    connection to it starts it again every minute or so. Its disk is gone once it stops: what lasts goes back to the
+    service. `needs/0` says "Podman", which is all a network server needs for it.
 
   An app's edge function is what of it has to be reached over the web: a page that opens in a
   browser, or a call from a service outside. It's an ordinary Cloudflare Worker in the app's folder `edge/`,
