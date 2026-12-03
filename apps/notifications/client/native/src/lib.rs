@@ -337,23 +337,27 @@ async fn allowed<R: Runtime>(notifications: &tauri_plugin_notifications::Notific
 }
 
 /// Gives the network the token this phone's push service reaches it by, with the key what it's sent is encrypted to,
-/// and says which token that was.
+/// and its X-Wing key where what shows a notification opens X-Wing (an iPhone's notification extension does with
+/// CryptoKit's, from iOS 26), and says which token that was.
 #[cfg(any(target_os = "android", target_os = "ios"))]
 async fn register<R: Runtime>(notifications: &tauri_plugin_notifications::Notifications<R>, client: &Client) -> Result<String, String> {
     let via = if cfg!(target_os = "ios") { "apns" } else { "fcm" };
+    #[cfg(target_os = "ios")]
+    let opens_x_wing = objc2::available!(ios = 26.0);
+    #[cfg(target_os = "android")]
+    let opens_x_wing = true;
     let token = notifications.register_for_push_notifications().await.map_err(|error| error.to_string())?;
-    let register =
-        json!({"name": "notifications_register", "arguments": {"via": via, "token": token, "key": key(client)}});
+    let key = cipher::notifications(client.device_key());
+    let mut arguments = json!({"via": via, "token": token, "key": key.public().to_string()});
+    if opens_x_wing {
+        arguments["x_wing"] = json!(cipher::x_wing(&key));
+    }
+    let register = json!({"name": "notifications_register", "arguments": arguments});
     let response = client.request("tools/call", register).await.map_err(|error| format!("{error:#}"))?;
     if response["isError"] == true {
         return Err(response["content"][0]["text"].as_str().unwrap_or("The network didn't take it.").to_owned());
     }
     Ok(token)
-}
-
-/// The key this device's notifications are encrypted to, which it registers with its push token.
-pub fn key(client: &Client) -> String {
-    cipher::notifications(client.device_key()).public().to_string()
 }
 
 /// A notification sent to the device whose home is `home`, opened with its key there: `{title, text, app}`. It's

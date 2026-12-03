@@ -6259,6 +6259,7 @@ dependencies = [
  "encryption_client",
  "jni 0.21.1",
  "notify-rust",
+ "objc2 0.6.5",
  "serde",
  "serde_json",
  "tauri",
