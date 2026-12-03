@@ -221,7 +221,13 @@ async function fallback(/** @type {{name: string, tag: string, image: string}} *
   const tag = `${image}-${new Bun.CryptoHasher("sha256").update(JSON.stringify(PUT.map((what) => release[what].sha256))).digest("hex").slice(0, 16)}`;
   const { username, password } = JSON.parse((await $`${process.execPath} x wrangler containers registries credentials registry.cloudflare.com --pull --push --json`.cwd(here).quiet()).text());
   const registry = new Registry(`https://registry.cloudflare.com/v2/${account}/${name}`, `Basic ${btoa(`${username}:${password}`)}`);
-  const apps = await appImages(new Registry(`https://registry.cloudflare.com/v2/${account}/${name}-apps`, registry.authorization));
+  // A token that may not read R2 (PTC's, 4 Dec) has no app's container on Cloudflare, and the fallback all the same:
+  // it stopped every deploy's fallback, which then ran an old build. Another refusal may be passing, and stops it.
+  const apps = await appImages(new Registry(`https://registry.cloudflare.com/v2/${account}/${name}-apps`, registry.authorization)).catch((/** @type {Error & {status?: number}} */ error) => {
+    if (error.status !== 401 && error.status !== 403) throw error;
+    console.log(`No app's container is on Cloudflare, as the network's Cloudflare token can't read R2 ("Workers R2 Storage Read" on the account ${zone.account.name}): ${error.message}`);
+    return {};
+  });
   // A new release is a new image, as is an app's, and the Worker is deployed again to start it.
   worker.tag = new Bun.CryptoHasher("sha256").update(`${worker.tag} ${tag} ${JSON.stringify(apps)}`).digest("hex").slice(0, 24);
   if (before[name]?.tag === worker.tag) return console.log(`The fallback server is as deployed (${worker.tag})`);
@@ -309,7 +315,7 @@ async function appImages(/** @type {Registry} */ registry) {
   const headers = { authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}` };
   const asked = async (/** @type {string} */ path) => {
     const answer = await fetch(`${api}${path}`, { headers, keepalive: false });
-    if (!answer.ok) throw new Error(`Cloudflare's R2 API refused ${path}: ${answer.status} ${await answer.text()}`);
+    if (!answer.ok) throw Object.assign(new Error(`Cloudflare's R2 API refused ${path}: ${answer.status} ${await answer.text()}`), { status: answer.status });
     return answer;
   };
   let bucket;
