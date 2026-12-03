@@ -34,6 +34,12 @@ defmodule Cipher do
   """
   def open_keys(_keys, _about, _sealed), do: :erlang.nif_error(:nif_not_loaded)
 
+  @doc """
+  What was encrypted to the newest of `keys` for what `about` says, encrypted again to the machine whose key is `to`,
+  for what `about_to` says, without it ever being given here: `{:ok, sealed}`, or `{:error, why}`.
+  """
+  def reseal(_keys, _about, _sealed, _to, _about_to), do: :erlang.nif_error(:nif_not_loaded)
+
   @doc "Encrypts a blob under the newest of an artifact's `keys`: `{:ok, blob}`. `name` is its whole name in the bucket."
   def encode(_keys, _name, _data), do: :erlang.nif_error(:nif_not_loaded)
 

@@ -7,7 +7,8 @@ defmodule Encryption do
   time their passkey unlocks it, and kept only encrypted to their passkeys and the devices they let in, in an
   artifact this app makes for them, so no server ever holds it. A server opens an artifact once its owner's passkey
   handed it the artifact's keys there, encrypted to the server's own key, in the artifact's blob `keys/chosen`
-  (`store`). A server that holds none passes a call on to one that does, and reads nothing.
+  (`store`), or another of the network's servers that holds them handed them on (`hand_over/2`). A server that holds
+  none passes a call on to one that does, and reads nothing.
 
   What a device does is the client's (`apps/encryption/client/native/src/lib.rs`), and what each thing is encrypted with is
   `apps/encryption/client/native/src/cipher.rs`, which a server runs too (`Cipher`).
@@ -314,6 +315,65 @@ defmodule Encryption do
     end)
   end
 
+  @doc """
+  Has each of the network's servers that should hold an artifact's keys hold them, and none other: being on the
+  network's list is being one of its servers (`OneCore.Servers.joined?/2`), so a server that holds them hands them
+  to one newly listed, and takes them from one taken off. Done by this server where it holds them, or else by the first
+  of those that do and are the network's that answers (`handing/2`). Then each of them looks (`look/3`).
+  """
+  def hand_over(%Call{} = call, name) do
+    artifact = %Artifact{prefix: name <> "/"}
+    should = should(name)
+    held = servers(artifact)
+
+    cond do
+      Enum.sort(should) == held ->
+        :ok
+
+      call.server in held ->
+        handed = handed(artifact, call.server, should, &resealed(keyed_name(name), call.server, &1, &2))
+        if handed == :handed, do: look(call, name, Enum.uniq(held ++ should))
+        handed
+
+      true ->
+        {at, app} = OneCore.Apps.installed(call.subject, call.app_artifact)
+        ask = %{installed: at, app: app, function: "handing", arguments: [name], _meta: %{actor: nil, subject: User.owner(name), forwarded: true}}
+        Enum.find_value(Enum.filter(held, &(&1 in should)), :ok, &match?({:ok, _}, Server.request(&1, "apps/call", ask)))
+    end
+  end
+
+  @doc false
+  # What a server that holds none of an artifact's keys asks of one that does (`hand_over/2`).
+  def handing(%Call{} = call, name), do: hand_over(call, name)
+
+  @doc false
+  # Hands the keys `server` holds of `artifact` to each of `should` that holds none, and takes them from each that holds
+  # them and isn't one of `should`, at the same epoch, in one change of `keys/chosen`: `:handed`, `:ok` where there was
+  # nothing to change or `server` holds none, or `:changed` where another changed it first, which the next look does
+  # again from. `reseal` encrypts what `server`'s slot holds to another server (`Cipher.reseal/5`). Checked in every
+  # interleaving the bucket could take its calls in, `checks/keys.exs`.
+  def handed(artifact, server, should, reseal) do
+    with {%{"epoch" => epoch, "slots" => %{^server => mine} = slots}, tag} <- chosen(artifact),
+         true <- server in should,
+         kept = Map.take(slots, should),
+         given = Map.new(should -- Map.keys(slots), &{&1, Base.encode64(reseal.(Base.decode64!(mine), &1))}),
+         true <- given != %{} or map_size(kept) < map_size(slots) do
+      case Artifact.replace(%{artifact | codec: nil}, "keys/chosen", JSON.encode!(%{epoch: epoch, slots: Map.merge(kept, given)}), tag) do
+        :ok -> :handed
+        _changed -> :changed
+      end
+    else
+      _ -> :ok
+    end
+  end
+
+  # What this server's slot of an artifact's keys holds, encrypted to `to` as the server's own slot is to it.
+  defp resealed(keyed, server, mine, to) do
+    {:ok, own} = Cipher.key(Server.key_file())
+    {:ok, sealed} = Cipher.reseal(own, "one/encryption/1/keys\n#{keyed}\n#{server}", mine, to, "one/encryption/1/keys\n#{keyed}\n#{to}")
+    sealed
+  end
+
   @doc false
   # What another server asks of this one once the servers that open an artifact were chosen again.
   def looked(%Call{} = call, name) do
@@ -552,6 +612,7 @@ defmodule Encryption do
 
   # Each artifact as a record of the network's telemetry (`OneCore.Otlp`), saying what's missing.
   def call("check", _inputs, call) do
+    for name <- Artifact.list(index(call.subject)), do: hand_over(call, name)
     access = access(call.subject)
 
     records =

@@ -48,7 +48,9 @@ choice = fn who, was, servers ->
   %{"epoch" => was + 1, "was" => was, "slots" => Map.new(servers, &{&1, Base.encode64(who)}), "signature" => who, "signer" => "alice"}
 end
 
-named = %{x => "x", y => "y"}
+# Server z is newly on the network's list, as one given the network's keys puts itself there.
+z = String.duplicate("c", 64)
+named = %{x => "x", y => "y", z => "z"}
 
 choose = fn given -> fn _world -> Encryption.keep(notes, given) end end
 
@@ -80,6 +82,10 @@ same_epoch = %{laptop: choice.("laptop", 1, [x]), phone: choice.("phone", 1, [x]
 # The laptop takes y off, and the phone, from the epoch the laptop's choice made, keeps it.
 kept_again = %{laptop: choice.("laptop", 1, [x]), phone: choice.("phone", 2, [x, y])}
 
+# A server that holds the notes' keys hands them over (`Encryption.handed/4`), encrypting what its slot holds to
+# another, which here says whose slot it came from and to whom.
+hand = fn server, should -> fn _world -> Encryption.handed(notes, server, should, fn mine, to -> "#{mine}>#{named[to]}" end) end end
+
 # A request that raised, but for the bucket not saying what it did, which is the network's to do.
 raised = fn run -> Enum.find_value(run.results, fn {who, {:raised, why}} -> if(not (why =~ ~r/[Tt]he bucket/), do: "#{who} raised: #{why}"); _ -> nil end) end
 
@@ -102,6 +108,49 @@ Explore.main([
     crashes: 1,
     loses: 1,
     always: one_choice.(kept_again)
+  },
+  %{
+    # Server z joined, and x and y, which both hold the notes' keys, hand them to it at once.
+    name: "two servers hand a new server the keys at once",
+    world: notes_world,
+    requests: %{x: hand.(x, [x, y, z]), y: hand.(y, [x, y, z])},
+    crashes: 1,
+    loses: 1,
+    always: fn run ->
+      now = kept.()
+
+      cond do
+        raised.(run) -> raised.(run)
+        Map.take(now.slots, ["x", "y"]) != %{"x" => "1", "y" => "1"} -> "a server lost its slot: #{inspect(now)}"
+        now.epoch != 1 -> "handing over changed the epoch: #{inspect(now)}"
+        now.slots["z"] not in [nil, "1>z"] -> "z was handed #{inspect(now.slots["z"])}"
+        Enum.any?(run.results, &match?({_, {:ok, :handed}}, &1)) and now.slots["z"] == nil -> "a server said it handed z the keys, and z holds none"
+        true -> nil
+      end
+    end
+  },
+  %{
+    # Server y was taken off the network's list and z joined: x hands z the keys and takes y's, while Alice's laptop,
+    # which hadn't heard, keeps x and y at the next epoch.
+    name: "a server taken off loses its keys while a device chooses again",
+    world: notes_world,
+    requests: %{x: hand.(x, [x, z]), laptop: choose.(choice.("laptop", 1, [x, y]))},
+    crashes: 1,
+    loses: 1,
+    always: fn run ->
+      now = kept.()
+
+      handed = [
+        %{epoch: 1, signed: nil, slots: %{"x" => "1", "z" => "1>z"}},
+        %{epoch: 2, signed: nil, slots: %{"x" => "laptop", "z" => "laptop>z"}}
+      ]
+
+      cond do
+        now not in [before, as_chosen.(choice.("laptop", 1, [x, y])) | handed] -> "the keys are #{inspect(now)}, which nobody chose or handed"
+        run.results[:x] == {:ok, :handed} and now.epoch == 1 and Map.has_key?(now.slots, "y") -> "x said it handed the keys over, and y still holds them"
+        true -> nil
+      end
+    end
   },
   %{
     # Alice's phone is handed her key again (a new passkey unlocked it), and the server stops partway.

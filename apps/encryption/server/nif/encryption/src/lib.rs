@@ -81,6 +81,16 @@ fn open_keys(keys: ResourceArc<Keys>, about: &str, sealed: Binary) -> Result<Res
     Ok(ResourceArc::new(Keys(RwLock::new(cipher::split(&opened).map_err(error_string)?))))
 }
 
+/// What was encrypted to the newest of `keys` for what `about` says, encrypted again to the machine whose key is `to`,
+/// for what `about_to` says: an artifact's keys handed from one server that holds them to another, without them ever
+/// leaving here.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn reseal<'a>(env: Env<'a>, keys: ResourceArc<Keys>, about: &str, sealed: Binary, to: &str, about_to: &str) -> Result<Binary<'a>, String> {
+    let to: PublicKey = to.parse().map_err(|_| "that isn't a machine's key")?;
+    let opened = cipher::open(&machine(&keys)?, about, sealed.as_slice()).map_err(error_string)?;
+    Ok(binary(env, &cipher::seal(&to, about_to, &opened).map_err(error_string)?))
+}
+
 /// Encrypts a blob under the newest of an artifact's `keys`. `name` is its whole name in the bucket.
 #[rustler::nif(schedule = "DirtyCpu")]
 fn encode<'a>(env: Env<'a>, keys: ResourceArc<Keys>, name: &str, data: Binary) -> Result<Binary<'a>, String> {

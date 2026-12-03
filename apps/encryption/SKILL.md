@@ -22,8 +22,10 @@ Its words:
   key the person's key is encrypted to; one without PRF says so in Sign In & Security, and Unlock with Passkey
   offers to make one that has it. Another passkey of theirs unlocks it once a device that holds the key encrypts it
   to that passkey, when its person allows it there (`sign-in`'s `encrypt_for_passkeys`).
-- Keys reach servers only by a person's passkey, on the sign-in page: Unlock with Passkey
-  (`sign-in`'s `unlock_with_passkey`). A device gets its person's key that way too, or from a device of theirs that
+- An artifact's keys are made from its owner's key, so they first reach servers by a person's passkey, on the sign-in
+  page: Unlock with Passkey (`sign-in`'s `unlock_with_passkey`). After that, a server that holds them hands them to
+  each server newly on the network's list, encrypted to its key, and takes them from one taken off it (`check`, every
+  10 minutes), since being on that list is being one of the network's servers. A device gets its person's key that way too, or from a device of theirs that
   holds it, as they scan its QR code to let it in or to unlock their Vault there (`hand_over`): the code carries the
   new device's key, and the key is encrypted to it on the device that holds it, so nothing between them reads it, as
   Signal's and 1Password's device linking have it. Where the phone's own scanner read the code (or the system opened its link in the app), the key it
@@ -31,7 +33,7 @@ Its words:
   network's key that's encrypted to theirs (`wrapped`, one for each of its owners); lets in the device that asked
   (`ask`); and hands the keys of what's encrypted for them to every server that acts for them and is waiting, and
   takes them from one that no longer does, as a new epoch, signed by its owner. The page keeps what it encrypted with
-  `store`, which nothing but a holder of the key can fill in. No agent or server hands a key over, and a device only to one its person named by scanning its code.
+  `store`, which nothing but a holder of the key can fill in. No agent hands a key over, a server only to another of the network's, and a device only to one its person named by scanning its code.
 - Every server that acts for whose it is should hold their key for it, since any of them may run its calls, and no
   other should. `key`'s `access` says, for each artifact encrypted for someone, its `epoch`, which servers hold it,
   which are waiting for it (`missing`) and which hold it and no longer act for them (`extra`), and it keeps a
@@ -40,9 +42,10 @@ Its words:
   (`sign-in`'s `check`, which `check` calls). A job of someone's own that no server can open the key for is refused, not
   failed, and they are notified the same way, once; it runs again once their passkey hands the key over. A call that no
   server can open says which are waiting.
-- Choosing a server is adding it (`add_server`, `add_member`): one that acts for someone holds their keys once
-  their passkey hands them over. Taking it off takes its keys out of the artifact at the next handover, and what's written
-  after is under a key it was never handed. What it read before, it read.
+- Choosing a server is adding it (`add_server`, `add_member`), and a server given the network's keys adds itself:
+  one that should hold someone's keys is handed them by another that holds them. Taking it off takes its slot out of
+  the artifact at the next `check`, at the same epoch, so what's written after is under a key it held until its
+  owner's passkey hands the keys over again, which starts a new one. What it read before, it read.
 - What that trusts: whoever can use your passkey can open your key, the same as whoever can sign in as you. The PRF
   output and the key it opens stay on the device, in the sign-in page; what's kept, with the passkey, is the key it
   derives and your key encrypted to it, which no server opens. The PRF is asked with a salt of the network's own,
