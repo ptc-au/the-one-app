@@ -6,7 +6,7 @@
 //
 // Parts of the platform talk where the protocols they speak overlap (`OneCore.Protocol`): a server says the range it
 // speaks, and its build, as it says what it is, and a call from outside says the edge's (`origin.ts`).
-import { verifiedKey, NETWORK } from "../ask.ts";
+import { verifiedKey } from "../ask.ts";
 import { reached } from "../origin.ts";
 import { admits, reader, servers } from "../presigner/presigner.ts";
 import { followCore } from "../updater/core.ts";
@@ -126,7 +126,7 @@ async function handleAdmits(env: Env, request: Request) {
   const admitted = await admit(env, request, await request.text());
   if (admitted instanceof Response) return admitted;
   const lists = reader(env);
-  if (!(await servers(lists, NETWORK)).includes(admitted.key)) return refuse(403, "Only the network's own servers run its relay");
+  if (!(await servers(lists)).includes(admitted.key)) return refuse(403, "Only the network's own servers run its relay");
   const { key, token } = admitted.said as { key?: unknown; token?: unknown };
   if (typeof key !== "string" || !/^[0-9a-f]{64}$/.test(key)) return refuse(400, `It asks of a key, {"key": <it>, "token": <the token it showed>}`);
   const shown = typeof token === "string" ? token : null;

@@ -37,10 +37,10 @@ const LOG = /\/log\/\d{16}$/;
 /** How long, in milliseconds, a blob known to be absent is still kept as that after it was last asked for. */
 const FORGOTTEN = 10 * 60_000;
 /**
- * A list of servers is that of a user, a group or the network, `servers` under its prefix. Whoever writes one asks the
- * presigner to sign the write (`sign`), which is how the presigner hears that it's changing.
+ * The network's list of servers, `network/servers`: the only one. Whoever writes it asks the presigner to sign the
+ * write (`sign`), which is how the presigner hears that it's changing.
  */
-const LIST = /^(?:(?:users|groups)\/[^/]+\/|network\/)servers$/;
+const LIST = /^network\/servers$/;
 /**
  * A server's own blobs are under its key. It reaches them, and the network's other servers read them: that's how
  * they learn where it is.
@@ -53,33 +53,19 @@ const SERVER = /^servers\/([0-9a-f]{64})\//;
 const MEMBERS = /^servers\/[0-9a-f]{64}\/members$/;
 /**
  * What every server of the network reads, whoever's it is: an app's code, which is open to everyone in the
- * network, what's installed for whom, which servers act for whom, who the network's first owner is, the builds its
- * machines take, and what each owner has deployed. That's how a server runs an app someone else deployed, finds
- * the server to pass a call on to, knows who may do anything where no app decides who may, updates, lists
- * every app there is, lists every server, `servers/`, and knows who was renamed
- * (`network/renamed`), which every request it's asked is read through (`OneCore.User.renamed/1`).
+ * network, which servers act for whom, who the network's first owner is, the builds its machines take, and what each
+ * owner has deployed. That's how a server runs an app someone else deployed, finds the server to pass a call on to,
+ * knows who may do anything where no app decides who may, updates, lists every app there is, lists every server,
+ * `servers/`, and knows who was renamed (`network/renamed`), which every request it's asked is read through
+ * (`OneCore.User.renamed/1`).
  */
-const OPEN = /^(?:(?:(?:users|groups)\/[^/]+\/|network\/)(?:apps\/.*|installs|installed|servers)|network\/(?:owner|renamed)|network\/(?:builds|deployed)\/.*|servers\/)$/;
+const OPEN = /^(?:(?:(?:users|groups)\/[^/]+\/|network\/)apps\/.*|network\/(?:servers|owner|renamed)|network\/(?:builds|deployed)\/.*|servers\/)$/;
 /**
  * An app's icon, kept by its SHA-256 the first time a server gives its address (`OneCore.Apps.Icons`): what an app's
  * code says, which every server reads already. Any of the network's servers writes one, which lands only once, and
  * reads them all, a person's own as much as the network's, since each gives the icons of the apps it runs.
  */
 const ICON = /^icons\/[0-9a-f]{64}$/;
-/**
- * That a user, a group or the network installed an app is a blob under the app, `installed/<who>`, which a server
- * acting for them writes and removes, whoever's the app is: a deploy of it tells their servers.
- */
-const INSTALLED = /^(?:(?:users|groups)\/[^/]+\/|network\/)apps\/[^/]+\/installed\/((?:users|groups)\/[^/]+|network)$/;
-/**
- * That a user, a group or the network deployed an app is a blob of the network's, `deployed/<who>/<name>`, naming
- * the app, which a server acting for them writes as it deploys: so every app there is is listed in one place,
- * whichever pages it's on, as the app's `latest` describes it.
- */
-const DEPLOYED = /^network\/deployed\/((?:users|groups)\/[^/]+|network)\/[^/]+$/;
-/** A blob's key says whose it is by how it starts: a user's or a group's prefix, or the network's. */
-const OWNER = /^(?:(?:users|groups)\/[^/]+\/|network\/)/;
-const owner = (key: unknown) => OWNER.exec(String(key))?.[0];
 /**
  * A key is parts joined by `/`, none empty or starting with a dot: a `..` would leave the prefix that says whose
  * it is. What's listed is the start of a key, so its last part can be empty.
@@ -120,9 +106,8 @@ export default {
     if (pathname === "/presigner/servers" && request.method === "GET") {
       const lists = reader(env);
       if (!(await admits(lists, by, token))) return problem(403, "This network doesn't know you");
-      // Only the network's own servers run apps, so whoever's are asked for, a client reaches those, in one hop
-      // (`OneCore.Apps.runs?/1`). A person's own servers run only the services installed on their machines.
-      return Response.json({ servers: await servers(lists, NETWORK) });
+      // Only the network's own servers run apps, so a client reaches those, in one hop (`OneCore.Apps.runs?/1`).
+      return Response.json({ servers: await servers(lists) });
     }
     return problem(404, "The presigner signs at /presigner/sign, reads at /presigner/read, writes at /presigner/write and lists servers at /presigner/servers");
   },
@@ -130,9 +115,9 @@ export default {
 
 /** The network's servers, for an app's part: who they are, a call passed to one, what's told them, and who's here. */
 export class Network extends WorkerEntrypoint<Env> {
-  /** The keys of the servers that act for a user or group, by its prefix, or for the network, with none. */
-  servers(of: string | null = NETWORK): Promise<string[]> {
-    return servers(reader(this.env), of);
+  /** The keys of the network's servers. */
+  servers(): Promise<string[]> {
+    return servers(reader(this.env));
   }
 
   /** Whether `key` is one of the network's own, by the token it shows: `null`, or `{until}` for a token that ends. */
@@ -394,35 +379,27 @@ async function read(env: Env, by: string, token: string | null, body: string) {
 
 /**
  * Whether the server `by`, which shows `token`, may send the request to the bucket that `ask` is: one acting for the
- * network, or for whoever the key is under. Gives `null` where it may, and otherwise why not, naming the lists it isn't
- * acting by and why, so a refusal says what was missing (9 on PTC on 26 and 27 Nov said only that it was refused).
+ * network. Gives `null` where it may, and otherwise why not, naming the list it isn't acting by and why, so a refusal
+ * says what was missing (9 on PTC on 26 and 27 Nov said only that it was refused).
  */
 async function allowed(env: Env, by: string, token: string | null, { operation, key }: Ask, lists = reader(env)) {
   const server = SERVER.exec(key)?.[1];
   const reads = operation === "read" || operation === "list";
   const icon = ICON.test(key) && (operation === "read" || operation === "write");
   const opens = server === by || (server !== undefined && operation === "read") || (OPEN.test(key) && reads) || icon;
-  const installer = ((operation === "write" || operation === "remove") && INSTALLED.exec(key)?.[1]) || (!reads && DEPLOYED.exec(key)?.[1]);
   // Every list that could let it is read at once, each once: one trip to `Changes`.
-  const [network, owners, open, installed] = await Promise.all([
-    servers(lists, NETWORK),
-    servers(lists, owner(key)),
-    opens ? admits(lists, by, token) : null,
-    installer ? servers(lists, installer + "/") : null,
-  ]);
-  if (network.includes(by) || owners.includes(by) || open || installed?.includes(by)) return null;
-  const of = [NETWORK, owner(key), installer ? installer + "/" : undefined].filter((list): list is string => !!list);
-  const lacking = await Promise.all([...new Set(of)].map((list) => notActing(lists, by, list)));
-  return `You aren't on its list of servers: to ${operation} ${key}, ${lacking.join("; ")}`;
+  const [network, open] = await Promise.all([servers(lists), opens ? admits(lists, by, token) : null]);
+  if (network.includes(by) || open) return null;
+  return `You aren't on its list of servers: to ${operation} ${key}, ${await notActing(lists, by)}`;
 }
 
-/** Why the server `by` doesn't act by the list of servers under `of`: it isn't on it, or it's on it but didn't choose them (`servers/2`). */
-async function notActing(lists: Lists, by: string, of: string) {
-  const { list } = await lists(of);
+/** Why the server `by` doesn't act by the network's list of servers: it isn't on it, or it's on it but didn't choose the network (`servers/2`). */
+async function notActing(lists: Lists, by: string) {
+  const { list } = await lists(NETWORK);
   const name = `${by.slice(0, 8)}…`;
-  if (list === null) return `${of}servers doesn't exist yet`;
-  if (!list.includes(by)) return `${name} isn't on ${of}servers`;
-  return `${name} is on ${of}servers, but its servers/${name}/members doesn't name ${of === NETWORK ? "the network" : of.slice(0, -1)}`;
+  if (list === null) return `${NETWORK}servers doesn't exist yet`;
+  if (!list.includes(by)) return `${name} isn't on ${NETWORK}servers`;
+  return `${name} is on ${NETWORK}servers, but its servers/${name}/members doesn't name the network`;
 }
 
 /** The request to the bucket that `ask` is, unsigned: its method, URL and headers. */
@@ -449,47 +426,36 @@ type Admitted = { until?: number }
 
 /**
  * Whether `key` is one of the network's own, by the token it shows: `null`, or `{until}` for a token that ends. A
- * server's token names a list it's on (`{list}`). A device's is signed by a server on a list, for that device's
- * key, until a time (`{list, by, until, signature}`): how a device gets one is the server's to decide. A run of a
- * client on a device has a key of its own, and shows the device's token, the device's key and the device's word for
- * the run's key, joined by dots (`core/client/src/lib.rs`).
+ * server's token says it's one of the network's, which is all it says. A device's is signed by a server on the
+ * network's list, for that device's key, until a time (`{list, by, until, signature}`): how a device gets one is the
+ * server's to decide. A run of a client on a device has a key of its own, and shows the device's token, the device's
+ * key and the device's word for the run's key, joined by dots (`core/client/src/lib.rs`).
  */
 export async function admits(lists: Lists, key: string, shown: string | null): Promise<Admitted | null> {
   const [token, device = key, attestation] = (shown ?? "").split(".");
   const { list, by, until, signature } = claims(token);
-  if (!isKey(key) || owner(list) !== list) return null;
-  // A server's own token says it's one of the network's, on the list it names, which is all it says: a new one is on
-  // its list before it says whom it chose, the other side of acting for them (`servers/2`).
-  // One started for someone who was renamed since names the list they had, which leads to their new one.
-  if (by === undefined) {
-    if ((await lists(list)).list?.includes(key)) return {};
-    const now = list && (await lists.renamed?.(list));
-    return now ? ((await lists(now)).list?.includes(key) ? {} : null) : null;
-  }
+  if (!isKey(key)) return null;
+  // A new server is on the list before it says whom it chose, the other side of acting for them (`servers/2`).
+  if (by === undefined) return (await lists(NETWORK)).list?.includes(key) ? {} : null;
   if (!(until !== undefined && until > Date.now())) return null;
   if (device !== key && !(await signedBy(device, attestation, `one/run/1\n${key}`))) return null;
   if (!(await signedBy(by, signature, `one/token/1\n${device}\n${list}\n${until}`))) return null;
-  // Its signer acts for whoever the token's list is, or for the network, which acts for everyone. A token made before
-  // its person was renamed names the list they had, which leads to their new one.
-  const [theirs, network] = await Promise.all([servers(lists, list), servers(lists, NETWORK)]);
-  if (theirs.includes(by) || network.includes(by)) return { until };
-  const now = list && (await lists.renamed?.(list));
-  return now && (await servers(lists, now)).includes(by) ? { until } : null;
+  return (await servers(lists)).includes(by) ? { until } : null;
 }
 
 /**
- * The keys of the servers that act for a user or group, or for the network, by its prefix, both ways, as One Core
- * has it (`OneCore.Servers.acts_for/1`): each on its list that chose it, as its `servers/<key>/members` says.
+ * The keys of the servers that act for the network, as One Core has it (`OneCore.Servers.acts_for/1`): each on its
+ * list that chose the network, as its `servers/<key>/members` says.
  */
-export async function servers(lists: Lists, of: unknown): Promise<string[]> {
-  return owner(of) === of ? (await lists(of as string)).acting : [];
+export async function servers(lists: Lists): Promise<string[]> {
+  return (await lists(NETWORK)).acting;
 }
 
 /**
  * The lists of servers, by their prefixes, as one request reads them, and what `Changes` said with the first of them
  * of the blob that request reads, if it asked.
  */
-type Lists = ((prefix: string | undefined) => Promise<Listed>) & { asked?: Promise<Asked>; renamed?: (prefix: string) => Promise<string | undefined> };
+type Lists = ((prefix: string | undefined) => Promise<Listed>) & { asked?: Promise<Asked> };
 
 /** The lists of servers asked for, and whether the blob asked about is surely not in the bucket. */
 interface Asked {
@@ -651,13 +617,6 @@ export function reader(env: Env, key?: string): Lists {
     const listed = asking.asked.then(({ lists }) => lists[at]);
     read.set(prefix, listed);
     return listed;
-  };
-  // Who was renamed (`OneCore.Renames`): each user's prefix they had, as a list is named, and their prefix now.
-  let names: Promise<Record<string, string>> | undefined;
-  lists.renamed = async (prefix) => {
-    names ??= bucket(env).fetch(blob(env, `${NETWORK}renamed`)).then((got) => (got.ok ? got.json() : {}));
-    const now = (await names)[prefix.slice(0, -1)];
-    return now && `${now}/`;
   };
   return lists;
 }

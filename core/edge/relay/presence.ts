@@ -16,7 +16,7 @@
 // (`updater/updater.ts`) is told what each server says of itself and as one comes or goes, and what it answers is told
 // to the network's servers through the edge's tunnel (`origin.ts`), and given each as it next says what it is.
 import { DurableObject } from "cloudflare:workers";
-import { hex, NETWORK } from "../ask.ts";
+import { hex } from "../ask.ts";
 import { notify } from "../origin.ts";
 import { servers as listed, reader } from "../presigner/presigner.ts";
 import type { Input, Reported } from "../updater/rules.ts";
@@ -103,7 +103,7 @@ export class Presence extends DurableObject<Env> {
    */
   async relay(key: string): Promise<string | null> {
     const was = (await this.ctx.storage.get<string>("relay")) ?? null;
-    const now = holder(was, key, (server) => this.on(server), await listed(reader(this.env), NETWORK));
+    const now = holder(was, key, (server) => this.on(server), await listed(reader(this.env)));
     if (now === null || now === was) return now;
     await this.ctx.storage.put("relay", now);
     told("relay moved", { "one.server": now, ...(was && { "one.was": was }) });
