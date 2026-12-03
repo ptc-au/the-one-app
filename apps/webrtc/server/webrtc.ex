@@ -21,6 +21,7 @@ defmodule WebRTC do
   Only an app gets them: it's the app that knows who may see what it streams.
   """
   @behaviour OneCore.App
+  alias OneCore.Call
 
   # Each key's fields, by the environment variables that give them.
   @turn %{"key_id" => "CLOUDFLARE_TURN_KEY_ID", "api_token" => "CLOUDFLARE_TURN_KEY_API_TOKEN"}
@@ -34,7 +35,7 @@ defmodule WebRTC do
   # It keeps nothing of anyone's and uses its servers' keys: so it runs on theirs, for whoever asks, as the network's
   # own apps do.
   @impl true
-  def own, do: :installed
+  def own, do: :network
 
   @impl true
   def requires, do: %{"core" => ">= 0.22.18"}
