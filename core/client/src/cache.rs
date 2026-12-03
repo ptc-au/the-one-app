@@ -10,9 +10,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 
 use anyhow::{Context, Result, bail};
 use futures_util::future::join_all;
@@ -71,7 +71,7 @@ impl Client {
                     let hash = read["uri"].as_str().and_then(|uri| hashes.get(uri)).cloned();
                     async move {
                         let uri = read["uri"].clone();
-                        let kept = hash.as_deref().and_then(|hash| fs::read(client.home.join("cache").join("sha256").join(hash)).ok());
+                        let kept = hash.as_deref().and_then(|hash| used(&client.home.join("cache").join("sha256").join(hash)));
                         if let Some(content) = kept.and_then(|kept| serde_json::from_slice::<Value>(&kept).ok()) {
                             let mut content = content;
                             content["uri"] = uri;
@@ -127,7 +127,7 @@ impl Client {
 
     /// What a server last answered `method` with.
     pub fn cached(&self, method: &str, params: &Value) -> Option<Value> {
-        serde_json::from_slice(&fs::read(self.cache_file(method, params)).ok()?).ok()
+        serde_json::from_slice(&used(&self.cache_file(method, params))?).ok()
     }
 
     fn cache_file(&self, method: &str, params: &Value) -> PathBuf {
@@ -202,6 +202,72 @@ impl Client {
             }
             return Ok(name.to_owned());
         }
+    }
+}
+
+/// What a file of the cache holds, and it's used now: its modified time says so, which is what `evict` goes by, as a
+/// disk cache that evicts the least recently used goes by when each entry was last used (a file's access time isn't
+/// kept by every system, or is only kept once a day).
+fn used(file: &Path) -> Option<Vec<u8>> {
+    let mut kept = fs::File::options().read(true).write(true).open(file).ok()?;
+    let mut bytes = Vec::new();
+    kept.read_to_end(&mut bytes).ok()?;
+    // Whether it's marked used doesn't change what it holds: another process may have it open, or have replaced it.
+    drop(kept.set_modified(SystemTime::now()));
+    Some(bytes)
+}
+
+/// How much the cache keeps of what servers answered (`evict`): as a browser's disk cache or nginx's `max_size`, a
+/// size, not a count or an age, since what an answer weighs is what a device has to give.
+const CACHE_LIMIT: u64 = 256 << 20;
+
+/// How often the cache is brought under its limit (`evicting`).
+const EVICTS: Duration = Duration::from_secs(3600);
+
+/// Removes the least recently used files of the cache (`used`) while it holds more than `CACHE_LIMIT`, down to nine
+/// tenths of it, so what's kept isn't evicted again by the next answer.
+fn evict(cache: &Path) -> Result<()> {
+    // A file being written is named with a dot first (`write`), and left alone.
+    let walk = ignore::WalkBuilder::new(cache).standard_filters(false).hidden(true).build();
+    let mut kept = Vec::new();
+    for entry in walk {
+        let Ok(entry) = entry else { continue };
+        // What's gone since the walk began, or is being replaced, isn't there to count.
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_file() {
+            kept.push((meta.modified()?, meta.len(), entry.into_path()));
+        }
+    }
+    let mut total: u64 = kept.iter().map(|(_, size, _)| size).sum();
+    if total <= CACHE_LIMIT {
+        return Ok(());
+    }
+    kept.sort();
+    for (_, size, file) in kept {
+        if total <= CACHE_LIMIT / 10 * 9 {
+            break;
+        }
+        match fs::remove_file(&file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+            _ => total = total.saturating_sub(size),
+        }
+    }
+    Ok(())
+}
+
+/// Brings the client's cache under its limit as it's opened and then every `EVICTS`, for as long as the client lives
+/// (a command that ends first leaves it to the next one, or the app).
+pub(crate) async fn evicting(client: std::sync::Weak<Client>) {
+    // Not as a command is run: the first look at the files is after what the client was opened to do.
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    while let Some(client) = client.upgrade() {
+        let cache = client.home.join("cache");
+        let evicted = tokio::task::spawn_blocking(move || evict(&cache)).await;
+        if let Err(error) = evicted.map_err(anyhow::Error::from).and_then(|evicted| evicted) {
+            client.report(json!({"name": "one.client.cache", "error": format!("{error:#}")}));
+        }
+        drop(client);
+        tokio::time::sleep(EVICTS).await;
     }
 }
 

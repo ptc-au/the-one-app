@@ -583,6 +583,7 @@ impl Client {
         }
         tokio::spawn(sessions(Arc::downgrade(&client)));
         tokio::spawn(reconnecting(Arc::downgrade(&client)));
+        tokio::spawn(cache::evicting(Arc::downgrade(&client)));
         Ok(client)
     }
 
