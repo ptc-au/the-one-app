@@ -174,7 +174,7 @@ if (!before[edge.name]) await deploy(edge.name, "bare.jsonc");
 for (const worker of built.workers) {
   const { name, kind, tag, d1 } = worker;
   if (kind === "edge") await deploy(name, "deployed.jsonc");
-  else if (kind === "fallback") await fallback(worker);
+  else if (kind === "fallback") await fallback(worker).catch((error) => console.log(`The fallback server isn't deployed: ${error.message}`));
   else await deploy(name, "wrangler.jsonc", "--tag", tag);
   // A part's D1 databases are made what they should be by their migrations, as Wrangler applies them, just after it's
   // deployed, since Wrangler makes a database a part names on its first deploy, and refuses migrations for one that
@@ -193,7 +193,8 @@ for (const worker of built.workers) {
 async function fallback(/** @type {{name: string, tag: string, image: string}} */ worker) {
   const { name, image } = worker;
   const account = zone.account.id;
-  const reach = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/containers/applications`, { headers: { authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}` } });
+  // On a connection of its own, as Cloudflare has closed the one kept from before the deploys (below, 3 Dec).
+  const reach = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/containers/applications`, { headers: { authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}` }, keepalive: false });
   if (!reach.ok) return console.log(`The network has no fallback server: its Cloudflare token can't use Containers (${reach.status}), which it's given as "Containers Edit" on the account ${zone.account.name}`);
   const listed = await fetch(`${built.releases}/linux-x86_64.json`);
   if (!listed.ok) return console.log(`The fallback server isn't deployed: the core's latest release didn't read (${listed.status})`);
