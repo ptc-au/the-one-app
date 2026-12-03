@@ -224,7 +224,9 @@ for (const { name, kind, tag } of built.workers) {
   }
 }
 if (!why) {
-  const attached = await fetch(`https://api.cloudflare.com/client/v4/accounts/${zone.account.id}/workers/domains?service=${edgeName}`, { headers: { authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}` } });
+  // On a connection of its own: the one Bun kept from before the deploys, a minute or more of Wrangler ago, Cloudflare
+  // has closed, and Bun waited on it for its 5 minutes (personal network, 3 Dec).
+  const attached = await fetch(`https://api.cloudflare.com/client/v4/accounts/${zone.account.id}/workers/domains?service=${edgeName}`, { headers: { authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}` }, keepalive: false });
   if (!attached.ok || !(await attached.json()).result.some((/** @type {{hostname: string}} */ domain) => domain.hostname === at.hostname)) why = `Cloudflare doesn't say the edge answers at ${at.hostname}`;
 }
 if (why) await back(`The edge at ${at.host} didn't deploy as ${built.version}: ${why}`);
