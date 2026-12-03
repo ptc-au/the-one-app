@@ -64,9 +64,7 @@ defmodule OneCore.App.Manifest do
   ]
 
   @task_support [:optional, :required]
-  # `:installed` is what apps written before installs went say (Agent Memory among them), until each says `:network`
-  # (`OneCore.Apps.Calls.whose/3`).
-  @owns [:subject, :network, :installed]
+  @owns [:subject, :network]
   @hook_kinds [:observe, :mutate, :validate, :collect]
   @delivery [:poll, :webhook]
 
@@ -101,7 +99,7 @@ defmodule OneCore.App.Manifest do
       @callback schedule(OneCore.Call.t(), jobs :: [map], fire :: (map -> term)) :: term
       @callback icon() :: String.t()
       @callback requires() :: %{String.t() => String.t()}
-      @callback own() :: :subject | :network | :installed
+      @callback own() :: :subject | :network
       @callback sensitive() :: boolean
       @optional_callbacks unquote(@callbacks)
     end

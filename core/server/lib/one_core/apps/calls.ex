@@ -634,9 +634,6 @@ defmodule OneCore.Apps.Calls do
   """
   def whose(_at, %Version{own: :network}, _subject), do: "network"
   def whose(at, %Version{own: :subject}, subject), do: User.owner(subject) || at
-  # An app written before installs went that still says `:installed` (Agent Memory among them) keeps the data of
-  # whoever it runs for here, until it says `:network`.
-  def whose(at, %Version{own: :installed}, _subject), do: at
 
   # Who asked and who for: one who is both.
   defp principal({_by, _for} = principal), do: principal
