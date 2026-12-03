@@ -22,6 +22,7 @@ defmodule OneCore.Bucket do
 
   @callback read(where :: term, key) :: {:ok, binary, tag} | :absent
   @callback read_all(where :: term, [key]) :: [{:ok, binary, tag} | :absent]
+  @callback download_file(where :: term, key, path :: Path.t()) :: {:ok, tag} | :absent
   @doc "`:maybe` is refused after a send of this same write that may have landed, as one sent again on a new connection."
   @callback write(where :: term, key, binary, id) :: :ok | :exists | :maybe
   @callback replace(where :: term, key, binary, tag, id) :: :ok | :changed | :maybe
@@ -69,6 +70,12 @@ defmodule OneCore.Bucket do
 
   @doc "Each of several blobs, as `read/1` gives it, in order. A bucket that's far away reads them all at once."
   def read_all(keys), do: bucket(:read_all, [keys])
+
+  @doc """
+  Reads a blob into the file at `path`, as S3's SDKs download one to a file, and gives its tag as `read/1` does, or
+  `:absent`. However large the blob, only a little of it is held at once.
+  """
+  def download_file(key, path), do: bucket(:download_file, [key, path])
 
   @doc "Writes a blob only if there's none at `key`. Raises `Ambiguous` where whether it did isn't known."
   def write(key, data) do

@@ -60,6 +60,14 @@ defmodule Explore.Bucket do
   end
 
   @impl true
+  def download_file(where, key, path) do
+    with {:ok, data, tag} <- read(where, key) do
+      File.write!(path, data)
+      {:ok, tag}
+    end
+  end
+
+  @impl true
   def read_all(where, keys), do: Enum.map(keys, &read(where, &1))
 
   @impl true

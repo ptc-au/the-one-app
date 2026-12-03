@@ -24,6 +24,14 @@ defmodule OneCore.Bucket.Folder do
   end
 
   @impl true
+  def download_file(folder, key, path) do
+    case File.cp(file(folder, key), path) do
+      :ok -> {:ok, path |> File.stream!(1_048_576) |> Enum.reduce(:crypto.hash_init(:sha256), &:crypto.hash_update(&2, &1)) |> :crypto.hash_final() |> Base.encode16(case: :lower)}
+      {:error, :enoent} -> :absent
+    end
+  end
+
+  @impl true
   def read_all(folder, keys), do: Enum.map(keys, &read(folder, &1))
 
   # A hard link is made only if nothing has its name, and then holds the whole blob at once. A folder answers every

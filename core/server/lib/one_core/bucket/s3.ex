@@ -29,6 +29,45 @@ defmodule OneCore.Bucket.S3 do
     end
   end
 
+  @impl true
+  def download_file(address, key, path) do
+    {:ok, file} = :file.open(path, [:write, :raw, :binary])
+
+    try do
+      case send_request(address, %{read: key}, into: &written(file, &1, &2)) do
+        %{status: 200, body: data} = got ->
+          # One the server was given as it started (`Prefetch`) came whole.
+          :ok = :file.write(file, data)
+          {:ok, tag(got)}
+
+        %{status: 404} ->
+          :absent
+
+        refused ->
+          raise refusal(refused)
+      end
+    after
+      :file.close(file)
+    end
+  end
+
+  # Writes what's received of a blob to `file` as it comes, from its start again for each try, and collects the
+  # process's garbage for each part: a part is let go as soon as it's written, but freed only once the process is
+  # collected, which one with a small heap seldom is (Erlang's "binary leak"). What answered anything but 200 is kept,
+  # to say why.
+  defp written(file, {:data, data}, {request, %{status: 200} = response}) do
+    if Req.Response.get_private(response, :written) == nil do
+      {:ok, 0} = :file.position(file, 0)
+      :ok = :file.truncate(file)
+    end
+
+    :ok = :file.write(file, data)
+    :erlang.garbage_collect()
+    {:cont, {request, Req.Response.put_private(response, :written, true)}}
+  end
+
+  defp written(_file, {:data, data}, {request, response}), do: {:cont, {request, %{response | body: response.body <> data}}}
+
   # A batch of reads (`read_all/2`) sends at most this many at once, and the rest wait their turn, however long. A
   # server that starts asks for hundreds at once, and an uplink at home that's sent them all stalls every one of them
   # past its timeout. Each one's timeout runs from when it's sent.
@@ -190,17 +229,18 @@ defmodule OneCore.Bucket.S3 do
   # Has the presigner send `ask`, a read or a list, and gives what the bucket answered. What the presigner says
   # itself, why it won't, is JSON, and is raised.
   # As the server starts, the program keeping it running may have asked it already (`OneCore.Bucket.Prefetch`).
-  defp send_request(address, ask), do: send_request(keys(), address, ask)
+  # `options` are Req's, as `into:`.
+  defp send_request(address, ask, options \\ []), do: send_request(keys(), address, ask, options)
 
-  defp send_request(%{} = s3, _address, ask) do
+  defp send_request(%{} = s3, _address, ask, options) do
     with :ask <- Prefetch.take(JSON.encode!(ask)) do
-      direct(s3, ask, nil, retry: :transient, receive_timeout: @reads_within)
+      direct(s3, ask, nil, [retry: :transient, receive_timeout: @reads_within] ++ options)
     else
       {:ok, response} -> response
     end
   end
 
-  defp send_request(nil, address, ask) do
+  defp send_request(nil, address, ask, options) do
     ask = JSON.encode!(ask)
 
     response =
@@ -214,7 +254,7 @@ defmodule OneCore.Bucket.S3 do
             decode_body: false,
             compressed: false,
             receive_timeout: @reads_within
-          ],
+          ] ++ options,
           "/presigner/read"
         )
       else
