@@ -6,11 +6,8 @@ defmodule AppStore do
   """
   @behaviour OneCore.App
 
-  alias OneCore.Apps.{Icons, Store}
+  alias OneCore.Apps.{Deploy, Icons, Store}
   alias OneCore.Call
-
-  # The app directory's list (www/app-directory/README.md): every app reported to it.
-  @directory "https://one.ptcau.dev/apps/api/apps"
 
   @impl true
   def icon, do: "client/icon.svg"
@@ -33,21 +30,22 @@ defmodule AppStore do
       required: ["name", "title", "why"]
     }
 
-    only_name = %{
+    only_app = %{
       type: "object",
-      properties: %{name: %{type: "string", description: "Its name, as `marketplace` lists it: notes"}},
-      required: ["name"]
+      properties: %{app: %{type: "string", description: "Its artifact, as `marketplace` lists it: network/apps/notes"}},
+      required: ["app"]
     }
 
     listed = %{
       type: "object",
       properties: %{
         name: %{type: "string", description: "Its own name"},
-        app: %{
-          type: ["string", "null"],
-          description: "Its artifact, or null for one only the directory has"
+        app: %{type: "string", description: "Its artifact: network/apps/notes, which tells apart two apps with a name"},
+        added: %{
+          type: "boolean",
+          description: "Whether an owner added it from a git URL outside the network, rather than it being an app of a repo here"
         },
-        source: %{type: ["string", "null"], description: "The git repo the directory has it from: owner/repo"},
+        fork_of: %{type: ["string", "null"], description: "The artifact of the app its repo was forked from, which lists it in `forks`"},
         title: %{type: "string", description: "Its name, with whose it is where another app listed has the same: ClickUp (James)"},
         forks: %{
           type: "array",
@@ -59,7 +57,7 @@ defmodule AppStore do
             },
             required: ["app", "name"]
           },
-          description: "The apps of repos forked from its repo, which are listed here and not as apps of their own"
+          description: "The apps of repos forked from its repo, each with a page of its own, `fork_of` this one"
         },
         icon: %{type: ["string", "null"], description: "Where a client reads it, named for what's in it: ui://icons/<sha256>/icon.svg"},
         subtitle: %{type: ["string", "null"]},
@@ -68,7 +66,7 @@ defmodule AppStore do
         entrypoints: %{type: "array", description: "Each one's name, icon and App Library category"},
         widgets: %{type: "array", description: "Each one's name and sizes"},
         tools: %{type: "array", items: %{type: "string"}, description: "Its tools' names"},
-        trusted: %{type: ["boolean", "null"], description: "Whether it's trusted, or runs in a sandbox"},
+        trusted: %{type: "boolean", description: "Whether it's trusted, or runs in a sandbox"},
         runs_for: %{
           type: "array",
           items: %{type: "string"},
@@ -77,7 +75,7 @@ defmodule AppStore do
         requires: %{type: "array", items: requirement, description: "The apps it requires, each with why"}
       },
       required:
-        ~w(name app source title forks icon subtitle about category entrypoints widgets tools trusted runs_for requires)
+        ~w(name app added fork_of title forks icon subtitle about category entrypoints widgets tools trusted runs_for requires)
     }
 
     [
@@ -87,13 +85,11 @@ defmodule AppStore do
         ui: "client/index.html",
         runtime_version: 4,
         description: """
-        Lists every app in the network, as its Marketplace shows them: each one anyone in the network deployed
-        (`app`, its artifact), once, as its broadest copy, the one that runs for the most, with who it runs for
-        (`runs_for`) and the apps forked from it (`forks`), which aren't listed
-        apart, then each the app directory lists that isn't
-        among them (`app` null, `source` its git repo, which `one deploy` takes once the skill adding-apps
-        says it's checked). Each with what a person reads of it, its `category`, one of `categories`, and what it
-        `requires`, each with why.
+        Lists every app the person sees, as its Marketplace shows them in two sections: the apps of repos in the
+        network that they may see, and those an owner added from a git URL outside it (`added`). Each is by its
+        artifact (`app`) once, as its broadest copy, the one that runs for the most, with who it runs for (`runs_for`).
+        A fork of an app (`fork_of`) has a page of its own and is on its original's, not on a shelf. Each with what
+        a person reads of it, its `category`, one of `categories`, and what it `requires`, each with why.
         """,
         inputs: %{type: "object", properties: %{}},
         outputs: %{
@@ -112,22 +108,22 @@ defmodule AppStore do
         name: "app",
         read_only: true,
         ui: "client/index.html",
-        path: "{name}",
+        path: "{app}",
         runtime_version: 4,
         description:
-          "An app's page in the Marketplace, by its name, as `marketplace` lists it: what it is, who it runs for and what it requires. It's the App Store's screen of it, at /app-store/notes.",
-        inputs: only_name,
+          "An app's page in the Marketplace, by its artifact, as `marketplace` lists it: what it is, who it runs for and what it requires. It's the App Store's screen of it, at /app-store/network%2Fapps%2Fnotes.",
+        inputs: only_app,
         outputs: %{type: "object", properties: %{app: listed}, required: ["app"]}
       },
       %{
         name: "details",
         read_only: true,
         ui: "client/index.html",
-        path: "{name}/details",
+        path: "{app}/details",
         runtime_version: 4,
         description:
-          "Everything else an app is made of, as `app` gives it, which its tools and whether it's trusted say: the App Store's See All, at /app-store/notes/details.",
-        inputs: only_name,
+          "Everything else an app is made of, as `app` gives it, which its tools and whether it's trusted say: the App Store's See All, at /app-store/network%2Fapps%2Fnotes/details.",
+        inputs: only_app,
         outputs: %{type: "object", properties: %{app: listed}, required: ["app"]}
       }
     ]
@@ -136,17 +132,14 @@ defmodule AppStore do
   @impl true
   def call("marketplace", _inputs, call), do: marketplace(call)
 
-  def call(name, %{"name" => app}, call) when name in ["app", "details"] do
-    case Enum.find(marketplace(call).apps, &(&1.name == app)) do
+  def call(name, %{"app" => app}, call) when name in ["app", "details"] do
+    case Enum.find(marketplace(call).apps, &(&1.app == app)) do
       nil -> raise "#{app} isn't in the Marketplace. `marketplace` lists what is."
       listed -> %{app: listed}
     end
   end
 
   defp marketplace(call) do
-    # The directory is a website outside the network, asked while the network's own apps are read.
-    directory = Task.async(fn -> directory(call) end)
-
     # Who each runs for here.
     deployed =
       Call.deployed(call)
@@ -157,9 +150,13 @@ defmodule AppStore do
       |> Enum.group_by(&{Path.basename(&1.app), &1[:repo] || &1.app})
       |> Enum.map(fn {_app, copies} -> Enum.max_by(copies, &breadth/1) end)
 
-    # A fork is listed under the app it's a fork of, where that's listed, and not as an app of its own.
-    {forks, deployed} = Enum.split_with(deployed, &(&1[:from]["fork"] in Enum.map(deployed, fn app -> app.app end)))
-    forks = Enum.group_by(forks, & &1[:from]["fork"], &%{app: &1.app, name: "#{Path.basename(Store.whose(&1.app))}/#{Path.basename(&1.app)}"})
+    artifacts = MapSet.new(deployed, & &1.app)
+
+    # A fork is on the page of the app it's a fork of, where that's listed, and has a page of its own.
+    forks =
+      deployed
+      |> Enum.filter(&(&1[:from]["fork"] in artifacts))
+      |> Enum.group_by(& &1[:from]["fork"], &%{app: &1.app, name: "#{Path.basename(Store.whose(&1.app))}/#{Path.basename(&1.app)}"})
 
     # A name is shown alone, unless another's app listed has it too: then with whose each is.
     shared = for {title, apps} <- Enum.group_by(deployed, & &1.title, &Store.whose(&1.app)), length(Enum.uniq(apps)) > 1, into: %{}, do: {title, true}
@@ -167,17 +164,18 @@ defmodule AppStore do
     titles = Map.new(deployed, &{Path.basename(&1.app), &1.title})
     title = &(titles[&1] || &1)
 
-    here =
+    apps =
       for app <- deployed do
         app
         |> Map.take([:app, :subtitle, :about, :category, :widgets, :tools, :trusted, :runs_for])
         |> Map.merge(%{
           title: if(shared[app.title], do: "#{app.title} (#{whose(Store.whose(app.app))})", else: app.title),
+          added: Deploy.repo(app[:from]) == nil,
+          fork_of: if(app[:from]["fork"] in artifacts, do: app[:from]["fork"]),
           forks: Map.get(forks, app.app, []),
           icon: Icons.address(app.icon),
           entrypoints: for(entrypoint <- app.entrypoints, do: %{entrypoint | icon: Icons.address(entrypoint.icon)}),
           name: Path.basename(app.app),
-          source: nil,
           requires:
             for(
               {name, why} <- Enum.sort(app.requires),
@@ -187,32 +185,9 @@ defmodule AppStore do
         })
       end
 
-    names = MapSet.new(here, & &1.name)
-
-    listed =
-      for app <- Task.await(directory, :infinity), app["icon"] != nil, app["name"] not in names do
-        %{
-          name: app["name"],
-          app: nil,
-          source: app["source"],
-          title: app["title"] || app["name"],
-          forks: [],
-          icon: app["icon"],
-          subtitle: app["subtitle"],
-          about: app["about"],
-          category: app["category"],
-          entrypoints: app["entrypoints"] || [],
-          widgets: app["widgets"] || [],
-          tools: [],
-          trusted: nil,
-          runs_for: [],
-          requires: for(name <- app["requires"] || [], do: %{name: name, title: title.(name), why: nil})
-        }
-      end
-
     %{
       categories: OneCore.Apps.Deploy.categories(),
-      apps: Enum.sort_by(here ++ listed, &String.downcase(&1.title))
+      apps: Enum.sort_by(apps, &String.downcase(&1.title))
     }
   end
 
@@ -231,24 +206,4 @@ defmodule AppStore do
   defp reach("network"), do: 2
   defp reach("groups/" <> _), do: 1
   defp reach(_user), do: 0
-
-  # The directory's apps, their icons (which it gives as `data:` addresses) as the address a client reads them at
-  # (`OneCore.Apps.Icons`). It's a website outside the network, which may not answer or may give an icon that isn't
-  # one: then the Marketplace lists only the network's own.
-  defp directory(call) do
-    case Call.fetch(call, %{url: @directory}) do
-      %{status: 200, body: body} ->
-        for app <- JSON.decode!(body)["apps"] do
-          %{app | "icon" => Icons.address(app["icon"])}
-          |> Map.update("entrypoints", [], fn entrypoints ->
-            for entrypoint <- entrypoints, do: %{entrypoint | "icon" => Icons.address(entrypoint["icon"])}
-          end)
-        end
-
-      _ ->
-        []
-    end
-  rescue
-    _ -> []
-  end
 end

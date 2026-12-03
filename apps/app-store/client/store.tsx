@@ -1,6 +1,7 @@
-// App Store: every app the network has, a row of each category. An app's page has Open, and Add to, which puts it on a
-// Home Screen. An app's page is a screen of its own, `app-store_app { name }` at /app-store/notes, as
-// GitHub's repos are, which a link, reload and Back open.
+// App Store: every app this person sees, in two sections, the apps of the network's repos and those an owner added from
+// outside it, a row of each category in each. An app's page has Open, and Add to, which puts it on a Home Screen. An
+// app's page is a screen of its own, `app-store_app { app }` at /app-store/network%2Fapps%2Fnotes, as GitHub's repos
+// are, which a link, reload and Back open; an app and a fork of it each have one.
 import { createMemo, createProjection, createSignal, For, refresh, Show } from "solid-js"
 import type { Element } from "solid-js"
 import { Button, call, changed, Empty, Errored, go, Icon, Image, List, Loading, Menu, navigate, open, Pressable, Row, Screen, Search, Section, Shelf, Spinner, styles, Text, toast, tokens, toolInput, View } from "ui"
@@ -22,6 +23,9 @@ const look = styles({
   shelfApps: { gap: tokens.grid[3] },
   // One shelf under another, each the screen's whole column, which a shelf runs out of to the window's edges.
   shelves: { gap: tokens.grid[7] },
+  /// A section, the apps of the network's repos or those added from outside it, under its heading.
+  section: { gap: tokens.grid[5] },
+  sectionHeading: { font: tokens.type.headline, fontWeight: tokens.weight.medium },
   grid: { display: "grid", gridTemplateColumns: { fill: tokens.grid[20] }, rowGap: tokens.grid[6], columnGap: tokens.grid[3] },
   chips: { gap: tokens.grid[2] },
   /// A category to choose, a pill: the one chosen is dark.
@@ -44,8 +48,9 @@ const look = styles({
 /** An app the network can install, as `app-store_marketplace` lists it. */
 interface Listed {
   name: string
-  app: string | null
-  source: string | null
+  app: string
+  added: boolean
+  fork_of: string | null
   title: string
   forks: { app: string; name: string }[]
   icon: string | null
@@ -55,13 +60,16 @@ interface Listed {
   entrypoints: { name: string; icon: string | null }[]
   widgets: { name: string; sizes: string[] }[]
   tools: string[]
-  trusted: boolean | null
+  trusted: boolean
   requires: { name: string; title: string; why: string | null }[]
 }
 
 const json = <T,>(tool: string, inputs?: object, subject?: string): Promise<T> => call(tool, inputs, { subject }).then(JSON.parse)
 
 const market = createProjection(() => json<{ categories: string[]; apps: Listed[] }>("app-store_marketplace"))
+
+/// What this network calls itself, which the sections are named for: its name, or "your network" where it has none.
+const network = createProjection(() => json<{ name: string | null }>("sign-in_network"))
 
 /** A Home Screen, as `home-screen_pages` answers it: whether this person arranges it, what's on it and what opens there. */
 interface Home {
@@ -83,18 +91,18 @@ changed(() => (refresh(market), refresh(homes)))
 
 type Market = typeof market
 
-/// Where the app is, as the screen shown says it (`toolInput`): the Marketplace, an app's page (`app-store_app { name }`) and
+/// Where the app is, as the screen shown says it (`toolInput`): the Marketplace, an app's page (`app-store_app { app }`) and
 /// its See All (`app-store_details { name }`), each a step in that the Back button and the device's back take out again.
 /// The category chosen is a filter of the Marketplace, which changes it in place.
 const [category, setCategory] = createSignal<string>()
 const screen = () => {
   const { name, arguments: inputs } = toolInput("app-store_marketplace")
-  return { app: name === "app-store_app" || name === "app-store_details" ? String(inputs.name) : undefined, details: name === "app-store_details" }
+  return { app: name === "app-store_app" || name === "app-store_details" ? String(inputs.app) : undefined, details: name === "app-store_details" }
 }
 /// Opens an app's page, or its See All.
-const to = (listed: Listed, details = false) => go(() => navigate(details ? "app-store_details" : "app-store_app", { name: listed.name }))
+const to = (listed: { app: string }, details = false) => go(() => navigate(details ? "app-store_details" : "app-store_app", { app: listed.app }))
 /// One step out: See All to the app's page, an app's page to the Marketplace as it was.
-const out = () => go(() => (screen().details ? navigate("app-store_app", { name: screen().app }) : navigate("app-store_marketplace")), { back: true })
+const out = () => go(() => (screen().details ? navigate("app-store_app", { app: screen().app }) : navigate("app-store_marketplace")), { back: true })
 
 const and = (words: string[]) => new Intl.ListFormat("en", { type: "conjunction" }).format(words)
 
@@ -119,7 +127,7 @@ function CategoryShelf(props: { category: string; apps: Listed[] }) {
   return (
     <View style={look.shelf}>
       <View style={look.shelfHeading}>
-        <Text role="heading" aria-level={2} style={look.heading}>{props.category}</Text>
+        <Text role="heading" aria-level={3} style={look.heading}>{props.category}</Text>
         <Show when={props.apps.length > 4}>
           <Pressable role="button" onPress={() => setCategory(props.category)}>
             <Text style={look.more}>See All</Text>
@@ -127,7 +135,7 @@ function CategoryShelf(props: { category: string; apps: Listed[] }) {
         </Show>
       </View>
       <Shelf aria-label={props.category} style={look.shelfApps}>
-        <For each={props.apps} keyed={(listed) => listed.app ?? listed.name}>
+        <For each={props.apps} keyed={(listed) => listed.app}>
           {(listed) => <Tile listed={listed()} onPress={() => to(listed())} />}
         </For>
       </Shelf>
@@ -139,39 +147,59 @@ function CategoryShelf(props: { category: string; apps: Listed[] }) {
 function Grid(props: { apps: Listed[] }) {
   return (
     <View style={look.grid}>
-      <For each={props.apps} keyed={(listed) => listed.app ?? listed.name}>
+      <For each={props.apps} keyed={(listed) => listed.app}>
         {(listed) => <Tile fills listed={listed()} onPress={() => to(listed())} />}
       </For>
     </View>
   )
 }
 
+/// The Marketplace: two sections, "In <network>", the apps of repos it has that this person may see, and "Added by
+/// <network>", those an owner added from outside it, each a row of each category. A fork is on its original's page.
 function Marketplace(props: { market: Market }) {
   const [query, setQuery] = createSignal("")
+  const shelved = () => props.market.apps.filter((listed) => !listed.fork_of)
   const found = () => {
     const words = query().trim().toLowerCase()
-    return props.market.apps.filter((listed) => `${listed.title} ${listed.subtitle ?? ""} ${listed.category ?? ""}`.toLowerCase().includes(words))
+    return shelved().filter((listed) => `${listed.title} ${listed.subtitle ?? ""} ${listed.category ?? ""}`.toLowerCase().includes(words))
   }
-  const categories = () => props.market.categories.map((category) => ({ category, apps: props.market.apps.filter((listed) => listed.category === category) })).filter(({ apps }) => apps.length)
+  const categories = () => props.market.categories.filter((category) => shelved().some((listed) => listed.category === category))
   const chosen = category
   const choose = setCategory
+  const sections = () => {
+    const called = network.name ?? "your network"
+    return [
+      { heading: `In ${called}`, apps: shelved().filter((listed) => !listed.added) },
+      { heading: `Added by ${called}`, apps: shelved().filter((listed) => listed.added) },
+    ].filter(({ apps }) => apps.length && (!chosen() || apps.some((listed) => listed.category === chosen())))
+  }
+  const shelves = (apps: Listed[]) => categories().map((category) => ({ category, apps: apps.filter((listed) => listed.category === category) })).filter(({ apps }) => apps.length)
   return (
     <>
       <Search placeholder="Search" aria-label="Search apps" value={query()} onChangeText={setQuery} />
       <Show when={!query()}>
         <Shelf role="toolbar" aria-label="Categories" style={look.chips}>
           <Chip chosen={!chosen()} onPress={() => choose()}>All</Chip>
-          <For each={categories()} keyed={({ category }) => category}>
-            {(shelf) => <Chip chosen={chosen() === shelf().category} onPress={() => choose(shelf().category)}>{shelf().category}</Chip>}
+          <For each={categories()} keyed={(category) => category}>
+            {(category) => <Chip chosen={chosen() === category()} onPress={() => choose(category())}>{category()}</Chip>}
           </For>
         </Shelf>
       </Show>
       <Show
         when={query()}
         fallback={
-          <Show when={chosen()} fallback={<View style={look.shelves}><For each={categories()} keyed={({ category }) => category}>{(shelf) => <CategoryShelf category={shelf().category} apps={shelf().apps} />}</For></View>}>
-            <Grid apps={props.market.apps.filter((listed) => listed.category === chosen())} />
-          </Show>
+          <View style={look.shelves}>
+            <For each={sections()} keyed={({ heading }) => heading}>
+              {(section) => (
+                <View style={look.section}>
+                  <Text role="heading" aria-level={2} style={look.sectionHeading}>{section().heading}</Text>
+                  <Show when={chosen()} fallback={<View style={look.shelves}><For each={shelves(section().apps)} keyed={({ category }) => category}>{(shelf) => <CategoryShelf category={shelf().category} apps={shelf().apps} />}</For></View>}>
+                    <Grid apps={section().apps.filter((listed) => listed.category === chosen())} />
+                  </Show>
+                </View>
+              )}
+            </For>
+          </View>
         }
       >
         <Show when={found().length} fallback={<Empty>No apps match.</Empty>}>
@@ -227,6 +255,7 @@ const Quiet = (props: { children: Element }) => <Text style={look.quiet}>{props.
 
 /// An app's page: what it is, Open and Add to, then what it gives, what it requires and why, and See All.
 function Page(props: { listed: Listed }) {
+  const original = () => (props.listed.fork_of ? market.apps.find((listed) => listed.app === props.listed.fork_of) : undefined)
   return (
     <View style={look.page}>
       <View style={look.top}>
@@ -240,16 +269,11 @@ function Page(props: { listed: Listed }) {
               <Quiet>{props.listed.subtitle!}</Quiet>
             </Show>
           </View>
-          <Show when={props.listed.app}>
-            <View style={look.row}>
-              <AddTo listed={props.listed} />
-            </View>
-          </Show>
+          <View style={look.row}>
+            <AddTo listed={props.listed} />
+          </View>
         </View>
       </View>
-      <Show when={!props.listed.app}>
-        <Quiet>Ask your AI to check it and add it.</Quiet>
-      </Show>
       <Show when={props.listed.about}>
         <Text>{props.listed.about}</Text>
       </Show>
@@ -279,14 +303,18 @@ function Page(props: { listed: Listed }) {
           </For>
         </Section>
       </Show>
-      <Show when={props.listed.forks.length}>
-        <Section heading={props.listed.forks.length === 1 ? "1 fork" : `${props.listed.forks.length} forks`}>
-          <Text>{and(props.listed.forks.map((fork) => fork.name))}</Text>
+      <Show when={original()}>
+        <Section heading="Fork of">
+          <List>
+            <Row heading={original()!.title} onPress={() => to(original()!)} end={<Icon name="caret-right" along />} />
+          </List>
         </Section>
       </Show>
-      <Show when={props.listed.source}>
-        <Section heading="Source">
-          <Text>{props.listed.source!}</Text>
+      <Show when={props.listed.forks.length}>
+        <Section heading={props.listed.forks.length === 1 ? "1 fork" : `${props.listed.forks.length} forks`}>
+          <List each={props.listed.forks} keyed={(fork) => fork.app}>
+            {(fork) => <Row heading={fork().name} onPress={() => to(fork())} end={<Icon name="caret-right" along />} />}
+          </List>
         </Section>
       </Show>
       <Show when={props.listed.tools.length}>
@@ -313,17 +341,15 @@ function Details(props: { listed: Listed }) {
           <For each={props.listed.tools}>{(tool) => <Text style={look.quiet}>{said(props.listed.name, tool)}</Text>}</For>
         </View>
       </Section>
-      <Show when={props.listed.trusted !== null}>
-        <Section heading="Runs">
-          <Text>{props.listed.trusted ? "Trusted, on your servers" : "Untrusted, in a sandbox"}</Text>
-        </Section>
-      </Show>
+      <Section heading="Runs">
+        <Text>{props.listed.trusted ? "Trusted, on your servers" : "Untrusted, in a sandbox"}</Text>
+      </Section>
     </Screen>
   )
 }
 
 function AppStore(props: { market: Market }) {
-  const opened = () => props.market.apps.find((listed) => listed.name === screen().app)
+  const opened = () => props.market.apps.find((listed) => listed.app === screen().app)
   const covered = () => !!(screen().app && opened())
   // The Marketplace stays mounted, hidden, under an app's page, so going back shows it as it was, scroll and all, as
   // a navigation stack keeps the screen before.

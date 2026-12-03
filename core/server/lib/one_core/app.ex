@@ -179,8 +179,8 @@ defmodule OneCore.App do
     group or the network as its `owner`. A tool that changes what's a group's as a whole asks it.
   - `OneCore.Call.apps(call)` lists the apps whoever the call runs for finds, theirs and the network's,
     each with whose it is, its entrypoints and its widgets. A Home Screen page is drawn from it.
-  - `OneCore.Call.deployed(call)` lists every app anyone in the network has deployed, as it's listed (its icon,
-    subtitle, category, apps and widgets), whether or not it runs for anyone now: an app store is drawn from it.
+  - `OneCore.Call.deployed(call)` lists every app whoever the call runs for sees, as it's listed (its icon,
+    subtitle, category, apps and widgets), including ones another of the same name hides: an app store is drawn from it.
   - Make a tool an MCP task ([Tasks](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/tasks))
     with `task_support: :optional` when it can take more than a few seconds, works through stages, or waits on a
     person. Callers can then start it, carry on, check back, and cancel it. `Call.stage` sets the task's

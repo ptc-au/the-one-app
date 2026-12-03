@@ -30,6 +30,15 @@ defmodule OneCore.Apps.Visible do
     |> Map.new(&{Path.basename(&1), &1})
   end
 
+  @doc """
+  The apps of `deployed` that `subject` sees, each once, whatever its name: the apps that run for them, for each group
+  they're in and for the network (`running/3` keeps one of a name, which is what runs; an App Store lists them all).
+  """
+  def seen(subject, reach \\ Servers.network?(Server.key()), deployed \\ Deploy.deployed()) do
+    owners = Enum.uniq(OneCore.Apps.chain(subject) ++ if(OneCore.User.link?(subject), do: [], else: Hooks.groups(subject)))
+    Enum.filter(deployed, fn %{app: app, from: from} -> Enum.any?(owners, &runs_for?(&1, app, from, reach)) end)
+  end
+
   defp runs_for?(owner, app, from, reach) do
     case Store.whose(app) do
       ^owner -> true
