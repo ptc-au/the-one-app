@@ -1,7 +1,8 @@
 //! Deploying an app: from a folder of a git repo (`--files-from`), whose remote and commit the server fetches, or
 //! from a git repo anywhere, someone else's as well as yours (`one deploy <git url>`), as `go install` takes a
-//! module's path. Where it came from (`deploy`'s `from`) the network keeps with the app, and `apps` gives back. The
-//! network itself looks for newer commits once a day, and offers them as updates (`one apps update`).
+//! module's path. An app's version is a commit: going back is deploying an earlier one (`--ref <commit>`). Where it
+//! came from (`deploy`'s `from`) the network keeps with the app, and `apps` gives back. Nothing watches a repo: a newer
+//! commit is taken when someone deploys it or presses Update (`one apps update`).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -236,7 +237,7 @@ pub async fn deploy_folder(client: &Client, args: &[String]) -> Result<ExitCode>
     let deployed = crate::command(client, &args).await?;
     if dirty && deployed == ExitCode::SUCCESS {
         println!(
-            "{} has changes not committed, so this version is marked dirty, from {}-dirty.",
+            "{} has changes not committed, so this build is marked dirty, from {}.dirty.",
             folder.display(),
             &commit[..12]
         );
