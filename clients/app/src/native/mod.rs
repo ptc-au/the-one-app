@@ -344,7 +344,9 @@ async fn window(started: Instant, entrypoint: &str, subject: Option<&str>, link:
     // Its window, made at once, and its channel, which its page starts on once it's read (`started`).
     let window: Arc<OnceLock<WindowId>> = Arc::default();
     let asked: Arc<Mutex<HashMap<String, Asked>>> = Arc::default();
-    let to = channel(entrypoint, subject, link, launcher, menu_bar, asked.clone(), Native::get()?, Place::Window(window.clone()))?;
+    let native = Native::get()?;
+    Opening::step(&view, "native");
+    let to = channel(entrypoint, subject, link, launcher, menu_bar, asked.clone(), native, Place::Window(window.clone()))?;
     Opening::step(&view, "channel");
     let options = options(&kind, entrypoint, subject, &name);
     Opening::step(&view, "options");
