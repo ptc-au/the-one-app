@@ -455,7 +455,7 @@ defmodule OneCore.App do
     it runs. Without one, it's opened for whoever the app's screens choose (`_meta.subject`), else whose it is.
   - An entrypoint may say its `badge`, one of the app's tools that only reads, whose answer's `count` is the red count
     on its icon while it's more than 0, as an iPhone's app sets its own: what's waiting for whoever's looking, as
-    Settings counts what waits in its sections, such as devices waiting to sign in as them (`badge: "badge"`). A Home Screen asks it again whenever
+    Settings counts what waits in its sections, such as requests waiting for their answer in Vault (`badge: "badge"`). A Home Screen asks it again whenever
     something changed, so it only reads what the app keeps.
   - An entrypoint says its `runtime_version`, the runtime version its page needs of a native host
     (`RUNTIME_VERSION` in `clients/app/renderer/src/lib.rs`): its page is written with the UI library
