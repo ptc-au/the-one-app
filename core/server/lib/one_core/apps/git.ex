@@ -1,17 +1,19 @@
 defmodule OneCore.Apps.Git do
   @moduledoc """
-  An app's git source, as a server reads it to find a newer version: a copy of the repo kept in the server's folder,
-  `git/<the source's hash>`, made with `git clone --mirror --filter=blob:none`, so a fetch brings only the commits and
-  the files a server reads. It's git itself that's run (`OneCore.Programs`). For a trusted app, whose code runs with
-  the machine's access anyway, it's signed in as the machine's user is, so a private repo is fetched where that user
-  may fetch it. For an untrusted one, git fetches over https alone, signed in as nobody (git's `protocol.allow` and
-  an empty `credential.helper`): what the machine's user may reach isn't the app's. What's named after an option
-  (`--`, `--end-of-options`) is never taken as one.
+  An app's git repo, as a server reads a commit of it to deploy: cloned for each use into a folder of its own,
+  `fetches/<random>` in the server's folder, with `git clone --bare --filter=blob:none`, so only the commits and the
+  files read come, and removed after (`fetch/4`): nothing is kept between deploys, and a deploy says which commit.
+  It's git itself that's run (`OneCore.Programs`). For a trusted app, whose code runs with the machine's access
+  anyway, it's signed in as the machine's user is, so a private repo is fetched where that user may fetch it. For an
+  untrusted one, git fetches over https alone, signed in as nobody (git's `protocol.allow` and an empty
+  `credential.helper`): what the machine's user may reach isn't the app's. What's named after an option (`--`,
+  `--end-of-options`) is never taken as one.
 
   A source git reaches through a remote helper, `<transport>::<address>`, as a repo of the network's Git Repos is
   cloned (`one::users/alice/made/git-repos/notes`), is the apps' that hold it: they give it as a git bundle, where
-  whoever the app is may read it (the hook `source`, which `OneCore.Apps.Lifecycle` asks), kept beside the copy as
-  `<copy>.bundle`, which git fetches as any remote. No server has a remote helper signed in, and none is needed to read what the network holds.
+  whoever the app is may read it (the hook `source`, which `OneCore.Apps.Lifecycle` asks), written beside the clone,
+  which git clones as any remote. No server has a remote helper signed in, and none is needed to read what the
+  network holds.
   """
   alias OneCore.{Command, Programs, Server}
 
@@ -27,39 +29,28 @@ defmodule OneCore.Apps.Git do
   @timeout 600
 
   @doc """
-  Fetches `source` (a URL, `owner/repo` on GitHub, `<transport>::<address>`, or for a trusted app a path), for an
-  app that's `trusted` or not: `{:ok, copy}`, or `{:error, why}`. `bundle.(source)` gives a
-  `<transport>::<address>`'s bundle, `{:ok, bundle}` or `{:error, why}`. A copy is used with the other functions
-  here as it was fetched.
+  Clones `source` (a URL, `owner/repo` on GitHub, `<transport>::<address>`, or for a trusted app a path), for an
+  app that's `trusted` or not, and gives the clone to `use`, whose answer it gives, removing the clone after; or
+  `{:error, why}`. `bundle.(source)` gives a `<transport>::<address>`'s bundle, `{:ok, bundle}` or `{:error, why}`.
   """
-  def fetch(source, trusted, bundle \\ &{:error, "Nothing gives #{&1}"}) do
-    hash = Base.encode16(:crypto.hash(:sha256, "#{trusted}\n#{source}"), case: :lower)
-    copy = Path.join([Server.home(), "git", if(trusted, do: hash, else: "untrusted-" <> hash)])
+  def fetch(source, trusted, bundle \\ &{:error, "Nothing gives #{&1}"}, use) do
+    copy = Path.join([Server.home(), "fetches", Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)])
     File.mkdir_p!(Path.dirname(copy))
 
     # A bundle is a file this server wrote, which git reads as it would any: only a fetch from elsewhere is limited.
-    with {:ok, url} <- url(source, trusted, bundle, copy),
-         limit = if(trusted or url == copy <> ".bundle", do: [], else: @untrusted) do
-      if File.dir?(copy) do
-        with {:ok, _} <- git(copy, limit ++ ["fetch", "--quiet", "--prune", "--force"]), do: {:ok, copy}
-      else
-        # Cloned beside it, then renamed into place, so a clone cut short never leaves a copy that looks whole.
-        # Another fetch may have cloned it meanwhile, which is as good.
-        cloning = copy <> "." <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
-        clone = ["clone", "--quiet", "--mirror", "--filter=blob:none", "--", url, cloning]
-
-        case git(Path.dirname(copy), limit ++ clone) do
-          {:ok, _} ->
-            with {:error, _} <- File.rename(cloning, copy), do: File.rm_rf!(cloning)
-            {:ok, copy}
-
-          error ->
-            File.rm_rf!(cloning)
-            error
-        end
-      end
+    try do
+      with {:ok, url} <- url(source, trusted, bundle, copy),
+           limit = if(trusted or url == copy <> ".bundle", do: [], else: @untrusted),
+           {:ok, _} <- git(Path.dirname(copy), limit ++ ["clone", "--quiet", "--bare", "--filter=blob:none", "--", url, copy]),
+           do: use.(copy)
+    after
+      File.rm_rf(copy)
+      File.rm(copy <> ".bundle")
     end
   end
+
+  @doc "Removes what servers of builds before `fetch/4` kept: a clone of each repo they read, in `git/`."
+  def forget_kept, do: File.rm_rf(Path.join(Server.home(), "git"))
 
   # What git fetches a source from: `owner/repo` is on GitHub, as `one install` reads it, and `<transport>::<address>`
   # its bundle.

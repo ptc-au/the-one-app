@@ -44,6 +44,7 @@ defmodule OneCore.Apps.Lifecycle do
 
   @impl true
   def init(nil) do
+    Git.forget_kept()
     Process.send_after(self(), :daily, :timer.minutes(5))
     Registry.register(OneCore.Waiting, :moved, nil)
     {:ok, %{settling: nil, again: false}, {:continue, :settle}}
@@ -120,8 +121,16 @@ defmodule OneCore.Apps.Lifecycle do
     latest = OneCore.Builds.latest()["server-code"]["build"]
 
     with true <- Servers.here?("network") and latest in [nil, OneCore.Builds.build()],
-         {:ok, copy} <- Git.fetch(@core, true),
-         {:ok, commit} <- Git.commit(copy, short),
+         :ok <- Git.fetch(@core, true, &update_core_apps(&1, short)) do
+      :ok
+    else
+      false -> :ok
+      {:error, why} -> {:error, "The core's apps weren't taken to #{short}: #{why}"}
+    end
+  end
+
+  defp update_core_apps(copy, short) do
+    with {:ok, commit} <- Git.commit(copy, short),
          # One of the network's servers does it for each build, and the others leave it to that one: two deploying
          # the same app at once, one of them was refused. It's the claim the network's apps are built again under
          # (`Deploy.rebuild/0`), which the same server does next, so neither races the other.
@@ -146,7 +155,7 @@ defmodule OneCore.Apps.Lifecycle do
       :ok
     else
       false -> :ok
-      {:error, why} -> {:error, "The core's apps weren't taken to #{short}: #{why}"}
+      {:error, why} -> {:error, why}
     end
   end
 
@@ -728,8 +737,11 @@ defmodule OneCore.Apps.Lifecycle do
   of the network's. `{:ok, files, from}`, with `from` naming the commit and the folder, or `{:error, why}`.
   """
   def fetch(name, %{"source" => source} = from, trusted, whose) do
-    with {:ok, copy} <- Git.fetch(source, trusted, &bundle(&1, whose)),
-         {:ok, commit} <- Git.commit(copy, from["commit"] || from["ref"]),
+    Git.fetch(source, trusted, &bundle(&1, whose), &files(&1, name, from))
+  end
+
+  defp files(copy, name, %{"source" => source} = from) do
+    with {:ok, commit} <- Git.commit(copy, from["commit"] || from["ref"]),
          path = from["path"] || if(match?({:ok, _}, Git.tree(copy, commit, "SKILL.md")), do: "", else: "apps/#{name}"),
          {:ok, files} when files != %{} <- Git.files(copy, commit, path) do
       # A ref that's the commit itself, as a deploy that goes back to one names it, is no branch to update along.
