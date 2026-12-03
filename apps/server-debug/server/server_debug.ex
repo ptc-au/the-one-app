@@ -42,13 +42,13 @@ defmodule ServerDebug do
       %{type: "object", properties: Map.merge(common, more), required: ["app" | required]}
     end
 
-    # Each answer says which app, the version of it that server has, which server and whose calls, with what it found.
+    # Each answer says which app, the build of it that server has, which server and whose calls, with what it found.
     gives = fn more, required ->
       looked = %{
         app: %{type: "string"},
         server: %{type: "string", description: "The server it looked on, by its machine's name or its key"},
         for: %{type: "string", description: "Whose calls"},
-        version: %{type: ["integer", "null"], description: "The app's version that server has, running or only described there"}
+        build: %{type: ["string", "null"], description: "The app's build that server has, running or only described there: its commit and generation, `<commit>.<generation>`"}
       }
 
       %{type: "object", properties: Map.merge(looked, more), required: ["app", "server", "for" | required]}
@@ -242,7 +242,7 @@ defmodule ServerDebug do
 
     result = probed(target, request, tool == "logs")
     looked = %{"app" => target.name, "server" => Servers.name(Server.key()) || Server.key(), "for" => target.whose}
-    Map.merge(result, Map.put(looked, "version", Apps.number(target.version.artifact)))
+    Map.merge(result, Map.put(looked, "build", target.version.code))
   end
 
   # The app `app` as whoever `subject` is finds it, if whoever asked may look into it.
