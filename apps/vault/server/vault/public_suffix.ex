@@ -2,8 +2,8 @@ defmodule Vault.PublicSuffix do
   @moduledoc """
   The registrable domain of a host (its eTLD+1), by the Public Suffix List as browsers read it for cookies:
   `oauth2.googleapis.com` is under `googleapis.com`, and `a.example.co.uk` under `example.co.uk`. The list is
-  `server/public_suffix_list.dat`, publicsuffix.org's, as a Hex package would carry it: an app can't depend on one,
-  and a newer file replaces it. Only its ICANN section counts, as tldextract's default does: the private section
+  `server/public_suffix_list.dat`, publicsuffix.org's as it is, and a newer file replaces it: no Hex package gives the
+  ICANN section alone (PRIOR-ART.md). Only its ICANN section counts, as tldextract's default does: the private section
   isolates cookies between a host's tenants, and lists a service's own API domain (`googleapis.com`), whose
   sites are one service.
   """

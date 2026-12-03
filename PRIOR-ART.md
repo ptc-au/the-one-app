@@ -192,7 +192,10 @@ chose the same: an app's code on a server is free, and which servers act for who
   - Vault's registrable domain needs the list's ICANN section alone (`googleapis.com` is in its private one).
     `public_suffix_list` (0.7.1) has no such option and reads its list by `:code.priv_dir/1` as it compiles;
     `domainatrex` (3.2.0) has it as compile-time config, and downloads the list as it compiles, falling back to its
-    `priv`; `public_suffix` was last released in 2018.
+    `priv`; `public_suffix` was last released in 2018. Checked again on 3 December: `public_sufx` (0.8.20261117,
+    released with the list of 17 November) reads its list as it compiles from its own `data/`, but puts the private
+    section in the one set it matches against, with no option for the ICANN one alone. So `apps/vault/server/
+    public_suffix_list.dat` stays publicsuffix.org's file as it is.
 
   A package that works with an app's code would be compiled as its own is: from the app's `mix.lock`, each tarball
   checked against its outer checksum there, every module under the version's name (`OneCore.Apps.Version.Compile`),
