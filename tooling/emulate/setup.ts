@@ -118,8 +118,8 @@ await Promise.all([
 ]);
 await install(["board-google-chat"]);
 
-// The network's Google client is the emulator's, each user keeping it in their Vault, and the Chat app's service
-// account, a key that only has to be one (any signature is let in), is owner's.
+// The network's Google client is the emulator's, each user keeping it in their Vault. The Chat app's service account
+// is in the servers' environment (`tooling/network`).
 const signedIn = users.map(async (user) => {
   if (!kept(user, "Google client", ["client_id", "client_secret"])) {
     await one(["vault", "set", "--item", "Google client", "--field", "client_id", "--value", "emulated.apps.googleusercontent.com", "--secret", "false", "--hosts", "oauth2.googleapis.com"], user);
@@ -129,12 +129,6 @@ const signedIn = users.map(async (user) => {
   console.log(`${user}@example.com is signed in to Google`);
 });
 const chat = (async () => {
-  if (!kept("owner", "Google Chat App", ["service_account_json"])) {
-    const key = await new Response(Bun.spawn(["openssl", "genrsa", "2048"], { stderr: "ignore" }).stdout).text();
-    const account = JSON.stringify({ type: "service_account", client_email: "chat-app@emulated.iam.gserviceaccount.com", private_key: key });
-    await one(["vault", "set", "--item", "Google Chat App", "--field", "service_account_json", "--value", account, "--hosts", "googleapis.com"]);
-  }
-  await (await screen("owner"))("vault_access", { item: "Google Chat App", who: "google-chat-app" });
   const topic = "projects/emulated/topics/chat";
   const { webhook_path } = await one(["google-chat-app", "configure", "--pubsub_topic", topic, "--display_name", "Network Chat"]);
   await fetch(`${emulators["google-chat"]}/_chat/push`, { method: "POST", body: JSON.stringify({ topic, url: address + webhook_path }) });
