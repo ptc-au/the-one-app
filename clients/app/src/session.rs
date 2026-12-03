@@ -111,6 +111,14 @@ pub(crate) async fn opens() {
             Err(error) => eprintln!("couldn't ask the network for its logo: {error:#}"),
         }
     });
+    // This device's own copy of its person's key, where it's kept encrypted with X25519 as before X-Wing, is encrypted
+    // again with X-Wing in its place.
+    let rewrapping = client.clone();
+    spawn(async move {
+        if let Err(error) = encryption_client::rewrap(&rewrapping).await {
+            eprintln!("couldn't encrypt this device's key again with X-Wing: {error:#}")
+        }
+    });
 
     // Where a phone is with its push is what this device says of itself (`client`), so its views ask again as it
     // moves, as Notifications shows it.

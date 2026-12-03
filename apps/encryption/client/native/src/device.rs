@@ -113,6 +113,17 @@ async fn owner_key_of(client: &Client, subject: Option<&str>) -> Result<(Key, St
     Ok((key, owner))
 }
 
+/// Encrypts this device's own copy of its person's key again with X-Wing, where it's kept encrypted with X25519, as
+/// before X-Wing, in its place: as the app starts, so a device that holds the key needs no step of its person's.
+pub async fn rewrap(client: &Client) -> Result<()> {
+    let holds = tool_for(client, HOLDS, json!({}), None).await?;
+    let slot = holds["slot"].as_str().and_then(|slot| BASE64.decode(slot.as_bytes()).ok());
+    if slot.is_some_and(|slot| !cipher::is_x_wing(&slot)) {
+        owner_key_of(client, None).await?;
+    }
+    Ok(())
+}
+
 /// Keeps `key`, `owner`'s, encrypted to this device with its own X-Wing key, as `store` keeps what a passkey encrypted,
 /// over what it held: only if it's that person's key, by its `check`.
 async fn held(client: &Client, key: &Key, owner: &str, name: &str, check: &str, subject: Option<&str>) -> Result<()> {
