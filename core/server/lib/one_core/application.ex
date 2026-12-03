@@ -46,7 +46,7 @@ defmodule OneCore.Application do
         # A message is answered once the server is up, its apps there and running, since they say whose a device is
         # and hold its leases: so whoever asks while it starts waits for it, and isn't told the server can't be
         # reached, that their device isn't signed in, or that it's starting.
-        {Server, handle: &answer/3, wake: &OneCore.Hooks.wake/1, started: &Apps.built/0},
+        {Server, handle: &answer/4, wake: &OneCore.Hooks.wake/1, started: &Apps.built/0},
         # A network server's connector to the network's tunnel, which passes it what the edge sends servers.
         OneCore.Tunnel,
         # A server behind its network steps aside until it's updated, and the fallback while another is ready, and runs
@@ -166,11 +166,11 @@ defmodule OneCore.Application do
       joined?(key, owner, min(wait * 2, @lookup_max))
   end
 
-  defp answer(message, from, ask) do
+  defp answer(message, from, ask, received) do
     Apps.started()
     # One stopping answers what it took already, and takes nothing new (`prep_stop/1`).
     Release.await(&(&1["server_daemon_status"] != "starting"))
-    OneCore.Mcp.handle(message, from, ask)
+    OneCore.Mcp.handle(message, from, ask, received)
   end
 
   # A server that's stopping, as a system stops one with SIGTERM, drains: it says it's stopping, so it isn't ready

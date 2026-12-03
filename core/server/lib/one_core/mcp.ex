@@ -43,6 +43,7 @@ defmodule OneCore.Mcp do
   says `cli`, for calls written as commands.
   """
   require Logger
+  require OpenTelemetry.Tracer, as: Tracer
 
   alias OneCore.{
     Entrypoint,
@@ -111,9 +112,10 @@ defmodule OneCore.Mcp do
   The answer to one message from whoever holds the key `from`, as JSON, or `nil` for none: a notification's is
   empty, and a server failing its liveness check answers no ping (`OneCore.Liveness`). `ask` is the
   message as this server took it, which says what a call it asks for is doing while it runs (`OneCore.Iroh`), with
-  the build of the NIF that took it, which is the one it's used with: `{nif, ask}`.
+  the build of the NIF that took it, which is the one it's used with: `{nif, ask}`. `received` is when this server
+  took it, OpenTelemetry's timestamp, which its request's span starts at.
   """
-  def handle(message, from, ask \\ nil) do
+  def handle(message, from, ask \\ nil, received \\ :opentelemetry.timestamp()) do
     case JSON.decode(message) do
       # MCP's ping is about this server and nobody else, so it's answered whoever asks, on whatever version, before
       # anyone is asked who they are, saying which build it is, while it does real work: so a call goes to another.
@@ -147,24 +149,24 @@ defmodule OneCore.Mcp do
             Enum.filter(meta(params), &match?({"traceparent", parent} when is_binary(parent), &1))
           )
 
-          with :ok <- speaks(version),
-               :ok <- talks(method, params),
-               :ok <- confined(method, meta(params)),
-               {:ok, principal, forwarded} <-
-                 Principal.asking(
-                   from,
-                   asking(method, meta(params)),
-                   relations(method, params)
-                 ),
-               :ok <- reloaded(meta(params)),
-               :ok <- caught_up(forwarded, meta(params)),
-               {:ok, result} <- result(method, params, from, principal, forwarded) do
-            JSON.encode!(%{jsonrpc: "2.0", id: id, result: complete(result, method, version)})
-          else
-            # Each says what kind of error it is, and why, as `google.rpc.Status` (`OneCore.Status`).
-            {:error, why} -> errored(id, -32000, why)
-            {:error, code, why} -> errored(id, code, why)
-            {:error, code, why, data} -> errored(id, code, why, data)
+          # MCP's server span (OpenTelemetry's semantic conventions for MCP), from when this server took it: what
+          # it waited for before it ran, whoever's asking among it, is in it.
+          Tracer.with_span span_name(method, params), %{kind: :server, start_time: received, attributes: span_attributes(method, params, id)} do
+            with :ok <- speaks(version),
+                 :ok <- talks(method, params),
+                 :ok <- confined(method, meta(params)),
+                 {:ok, principal, forwarded} <-
+                   authenticated(from, method, params),
+                 :ok <- reloaded(meta(params)),
+                 :ok <- caught_up(forwarded, meta(params)),
+                 {:ok, result} <- result(method, params, from, principal, forwarded) do
+              JSON.encode!(%{jsonrpc: "2.0", id: id, result: complete(result, method, version)})
+            else
+              # Each says what kind of error it is, and why, as `google.rpc.Status` (`OneCore.Status`).
+              {:error, why} -> errored(id, -32000, why)
+              {:error, code, why} -> errored(id, code, why)
+              {:error, code, why, data} -> errored(id, code, why, data)
+            end
           end
         rescue
           error ->
@@ -286,6 +288,22 @@ defmodule OneCore.Mcp do
   end
 
   defp caught_up(_forwarded, _meta), do: :ok
+
+  # Who's asking, under a span of its own, as finding out may ask the edge or an app.
+  defp authenticated(from, method, params) do
+    Tracer.with_span "authenticate" do
+      Principal.asking(from, asking(method, meta(params)), relations(method, params))
+    end
+  end
+
+  # A request's span is named as OpenTelemetry's semantic conventions for MCP name it: its method and what it's about.
+  defp span_name(method, %{"name" => name}) when is_binary(name) and method in ["tools/call", "prompts/get"], do: "#{method} #{name}"
+  defp span_name(method, _params), do: method
+
+  defp span_attributes(method, params, id) do
+    tool = if method == "tools/call" and is_binary(params["name"]), do: %{"gen_ai.tool.name" => params["name"]}, else: %{}
+    Map.merge(tool, %{"mcp.method.name" => method, "jsonrpc.request.id" => to_string(id)})
+  end
 
   # What a request says of itself.
   defp meta(%{"_meta" => %{} = meta}), do: meta

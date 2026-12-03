@@ -521,7 +521,8 @@ defmodule OneCore.Server do
 
   @impl true
   def handle_cast({:handle, message}, server) do
-    Task.Supervisor.start_child(OneCore.Asks, fn -> server.handle.(message, nil, nil) end)
+    received = :opentelemetry.timestamp()
+    Task.Supervisor.start_child(OneCore.Asks, fn -> server.handle.(message, nil, nil, received) end)
     {:noreply, server}
   end
 
@@ -532,9 +533,12 @@ defmodule OneCore.Server do
 
   @impl true
   def handle_info({:ask, ask, from, message}, server) do
+    received = :opentelemetry.timestamp()
+
     # With no answer, whoever asked is told it stopped as this ends.
     reply = fn ->
-      with answer when is_binary(answer) <- server.handle.(message, from, {server.nif, ask}), do: server.nif.reply(ask, answer)
+      with answer when is_binary(answer) <- server.handle.(message, from, {server.nif, ask}, received),
+           do: server.nif.reply(ask, answer)
     end
 
     Task.Supervisor.start_child(OneCore.Asks, reply)
