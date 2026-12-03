@@ -6,7 +6,8 @@ defmodule Backups.Run do
   isn't the one the last backup there had, as restic reads only files whose metadata changed: a blob with the same tag
   is the same blob. It sends each one the destination hasn't been sent before, by what's in it, as an object of its
   own: the blob as it is, under a random name. Then it sends the backup's list of blobs, named by when the backup
-  began. What was sent is kept here, so the destination's objects are never read to know what's there.
+  began. What was sent is kept here, so the destination's objects are never read to know what's there; a backup's list
+  is read back from there, by the digest kept here, when what it holds is needed.
 
   A database is a snapshot and a log after it, where a snapshot is written whole and then the ones before the
   newest two are removed, and the log is only ever added to (`Database.Log`). So the log is listed last, once the
@@ -212,14 +213,14 @@ defmodule Backups.Run do
              query(db, "select sha256, object from objects where destination = ?", [destination["id"]]),
              &{&1["sha256"], &1["object"]}
            ),
-           query(db, "select listed from backups where destination = ? order by at desc limit 1", [destination["id"]]),
+           query(db, "select name, digest from backups where destination = ? order by at desc limit 1", [destination["id"]]),
            query(db, "select key, tag, object, size, sha256 from listed where destination = ?", [destination["id"]])}
         end)
 
       # What the last backup there held of each blob by its key and tag, and what a backup cut short read since,
       # where what it was sent as is still there.
       unchanged =
-        for %{"key" => key, "tag" => tag, "sha256" => sha256} = blob <- Enum.flat_map(last, &listed(&1["listed"])) ++ kept,
+        for %{"key" => key, "tag" => tag, "sha256" => sha256} = blob <- Enum.flat_map(last, &listed(opened, &1)) ++ kept,
             known[sha256] == blob["object"],
             into: %{},
             do: {{key, tag}, %{key: key, tag: tag, object: blob["object"], size: blob["size"], sha256: sha256}}
@@ -256,7 +257,7 @@ defmodule Backups.Run do
 
         query(
           db,
-          "insert into backups (destination, name, at, took, blobs, bytes, sent, sent_bytes, stored, digest, listed) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "insert into backups (destination, name, at, took, blobs, bytes, sent, sent_bytes, stored, digest) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
           [
             destination["id"],
             name,
@@ -267,8 +268,7 @@ defmodule Backups.Run do
             length(sent),
             sent_bytes,
             byte_size(json),
-            digest(json),
-            {:blob, :zlib.compress(json)}
+            digest(json)
           ]
         )
 
@@ -524,15 +524,14 @@ defmodule Backups.Run do
     # What's listed is read before what's recorded, so an object that's recorded after it's listed isn't an orphan.
     sent = Destination.list(opened, "objects/")
 
-    {held, recorded} =
+    {kept, recorded} =
       transaction(call, fn db ->
-        {for(
-           %{"listed" => listed} <- query(db, "select listed from backups where destination = ?", [id]),
-           %{"object" => object} <- listed(listed),
-           into: MapSet.new(),
-           do: object
-         ), for(%{"object" => object} <- query(db, "select object from objects where destination = ?", [id]), into: MapSet.new(), do: object)}
+        {query(db, "select name, digest from backups where destination = ?", [id]),
+         for(%{"object" => object} <- query(db, "select object from objects where destination = ?", [id]), into: MapSet.new(), do: object)}
       end)
+
+    # Each kept backup's list is read and let go in turn, so a prune holds one at a time.
+    held = Enum.reduce(kept, MapSet.new(), fn backup, held -> Enum.into(listed(opened, backup), held, & &1["object"]) end)
 
     unheld = MapSet.difference(recorded, held)
 
@@ -588,7 +587,7 @@ defmodule Backups.Run do
     {backup, objects} =
       transaction(call, fn db ->
         {List.first(
-           query(db, "select name, digest, listed from backups where destination = ? order by at desc limit 1", [destination["id"]])
+           query(db, "select name, digest from backups where destination = ? order by at desc limit 1", [destination["id"]])
          ),
          Map.new(
            query(db, "select object, digest from objects where destination = ?", [destination["id"]]),
@@ -606,8 +605,14 @@ defmodule Backups.Run do
   @reads_within 300_000
 
   defp check(call, destination, opened, began, backup, objects) do
-    %{"name" => name, "digest" => listed_digest, "listed" => listed} = backup
-    blobs = listed(listed)
+    %{"name" => name} = backup
+    {listed_ok, blobs} =
+      try do
+        {true, listed(opened, backup)}
+      rescue
+        _not_as_sent -> {false, []}
+      end
+
     held = blobs |> Enum.map(& &1["object"]) |> Enum.uniq()
 
     # Each object is hashed as it's read and let go, so a check holds a few objects at a time, however large the
@@ -622,7 +627,6 @@ defmodule Backups.Run do
       end)
 
     wrong = for {object, _bytes, digest} <- read, digest != objects[object], into: MapSet.new(), do: object
-    listed_ok = digest(Destination.get(opened, "backups/" <> name) || "") == listed_digest
     bytes = Enum.sum_by(read, fn {_object, bytes, _digest} -> bytes end)
     took = System.os_time(:millisecond) - began
     message = "#{destination["name"]}: read back backup #{name}, #{length(held)} objects, #{size(bytes)}, in #{seconds(took)}."
@@ -702,8 +706,16 @@ defmodule Backups.Run do
     }
   end
 
-  # The blobs a backup holds, as they're kept here.
-  defp listed(compressed), do: JSON.decode!(:zlib.uncompress(compressed))["blobs"]
+  # The blobs `backup` holds, as its list at the destination says, which is read back as it was sent, by its digest, or
+  # raises.
+  defp listed(opened, %{"name" => name, "digest" => digest}) do
+    json = Destination.get(opened, "backups/" <> name) || ""
+
+    if digest(json) != digest,
+      do: raise("#{opened.destination["name"]} doesn't have backup #{name}'s list of blobs as it was sent")
+
+    JSON.decode!(json)["blobs"]
+  end
 
   defp digest(data), do: Base.encode16(:crypto.hash(:sha256, data), case: :lower)
 

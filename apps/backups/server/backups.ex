@@ -44,7 +44,10 @@ defmodule Backups do
     "create table told (destination text primary key, at integer not null)",
     # How many times the backup under way has said so, and how many each server saw last, when by its own clock.
     "alter table runs add column beats integer not null default 0",
-    "create table watched (destination text not null, server text not null, boot text not null, beats integer not null, at integer not null, primary key (destination, server))"
+    "create table watched (destination text not null, server text not null, boot text not null, beats integer not null, at integer not null, primary key (destination, server))",
+    # A backup's list of blobs is read back from its destination, where it's kept as it was sent, by its digest
+    # (`Backups.Run`): here, every backup kept held all of it, 11 MB a backup, which made this database 364 MB.
+    "alter table backups drop column listed"
   ]
 
   # How often each schedule backs up, in seconds.
