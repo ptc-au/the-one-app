@@ -541,6 +541,7 @@ fn events(kind: &Kind, to: &UnboundedSender<Value>, entrypoint: &str, subject: O
     let launcher_page = matches!(kind, Kind::Launcher(_, None));
     // An app's own window, which says why in a window of the client's own if its page doesn't start (`unopened`).
     let app_window = matches!(kind, Kind::App(_));
+    let unopened = matches!(kind, Kind::Unopened(_));
     // A menu bar extra's panel, which closes where its page doesn't start or stops, and opens again from its icon.
     let menu_bar = matches!(kind, Kind::MenuBarExtra(_));
     let sheet = match kind {
@@ -560,6 +561,12 @@ fn events(kind: &Kind, to: &UnboundedSender<Value>, entrypoint: &str, subject: O
                 crate::deployed(&app);
                 if !menu_bar && !std::mem::replace(&mut opened, true) {
                     let _ = to.send(json!({"id": "opened", "command": "opened", "args": {"view": app, "ms": ms}}));
+                    // The launcher an app opened from goes once the app's window is on the screen, so there's no
+                    // moment with neither. Put away as the window began opening, a Mac's app window waited 70 to
+                    // 120 ms off the CPU as it opened (4 Dec).
+                    if app_window || unopened {
+                        computer::hide(false);
+                    }
                 }
                 // A computer's launcher is drawn put away, and is on screen once it's summoned (`Shown`), which comes
                 // after this on the same frame. Put away, it says so, or its views counted as on screen until it was
@@ -1013,7 +1020,11 @@ pub(crate) async fn go(link: String, subject: Option<String>) {
     let link = fragment.map_or_else(|| page.clone(), |fragment| format!("{page}#{fragment}"));
     eprintln!("{page}'s window began opening {} ms after the launcher asked", began.elapsed().as_millis());
     match crate::hosts::open_window(page, subject, link) {
-        Ok(()) => computer::hide(false),
+        Ok(drawn) => {
+            if !drawn {
+                computer::hide(false)
+            }
+        }
         Err(error) => eprintln!("{error}"),
     }
 }

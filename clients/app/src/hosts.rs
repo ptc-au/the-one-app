@@ -176,15 +176,16 @@ pub fn open_now() -> Vec<(String, Option<String>)> {
 
 /// Opens an app in its own window, drawn here (`renderer`), at `link` (`<app>/<page>[#<fragment>]`, as a `one:` link
 /// says it), or brings its window forward there if it's open. One whose page this program can't draw, or that didn't
-/// open, is a window that says so, and Telemetry hears why (`native::open`).
+/// open, is a window that says so, and Telemetry hears why (`native::open`). → whether its window is new and drawn
+/// here, which puts the launcher away as it's first drawn (`native::events`), so the launcher stays till then.
 #[cfg(not(mobile))]
-pub fn open_window(entrypoint: String, subject: Option<String>, link: String) -> Result<(), String> {
+pub fn open_window(entrypoint: String, subject: Option<String>, link: String) -> Result<bool, String> {
     open(entrypoint, subject, link)
 }
 
 /// Opens an app's native window again, in place of the one it had, as it reloads its page.
 #[cfg(not(mobile))]
-pub fn reopen(entrypoint: String, subject: Option<String>, link: String) -> Result<(), String> {
+pub fn reopen(entrypoint: String, subject: Option<String>, link: String) -> Result<bool, String> {
     forget(&entrypoint, subject.as_deref());
     open(entrypoint, subject, link)
 }
@@ -243,7 +244,7 @@ pub fn open_web_view(entrypoint: String, subject: Option<String>, link: String) 
 }
 
 #[cfg(not(mobile))]
-fn open(entrypoint: String, subject: Option<String>, link: String) -> Result<(), String> {
+fn open(entrypoint: String, subject: Option<String>, link: String) -> Result<bool, String> {
     let key = format!("{}|{entrypoint}", subject.as_deref().unwrap_or_default());
     let mut open = HOSTS.open.lock().expect("no host panics");
     if let Some(host) = open.get_mut(&key) {
@@ -251,18 +252,18 @@ fn open(entrypoint: String, subject: Option<String>, link: String) -> Result<(),
             Some(to) => drop(to.send(json!({"event": "open", "payload": link}))),
             None => host.link = Some(link),
         }
-        return Ok(());
+        return Ok(false);
     }
     // On a Mac an app with a bundle of its own runs in its own process, which says hello for its window (`app_shim`).
     #[cfg(target_os = "macos")]
     if crate::app_shim::upstream().is_none() && crate::app_shim::launch(&entrypoint, subject.as_deref()) {
         open.insert(key, Host { to: None, link: Some(link), shim: None });
-        return Ok(());
+        return Ok(false);
     }
     open.insert(key.clone(), Host { to: None, link: None, shim: None });
     drop(open);
     draw(key, entrypoint, subject, link);
-    Ok(())
+    Ok(true)
 }
 
 /// Draws `entrypoint`'s window here, for `subject`, at `link`, as it's `key` among the windows open: or the window that
@@ -561,8 +562,8 @@ async fn answered(label: &str, command: &str, args: Value) -> Result<Value, Stri
         // An app opened from the launcher comes in front, and the launcher goes.
         #[cfg(not(mobile))]
         "open_window" => {
-            open_window(text("entrypoint").unwrap_or_default(), text("subject"), text("link").unwrap_or_default())?;
-            if launcher {
+            let drawn = open_window(text("entrypoint").unwrap_or_default(), text("subject"), text("link").unwrap_or_default())?;
+            if launcher && !drawn {
                 computer::hide(false);
             }
             Ok(Value::Null)
