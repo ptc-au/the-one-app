@@ -34,7 +34,7 @@ defmodule OneCore.Bucket.S3 do
     {:ok, file} = :file.open(path, [:write, :raw, :binary])
 
     try do
-      case send_request(address, %{read: key}, into: &written(file, &1, &2)) do
+      case send_request(address, %{read: key}, into: &received(file, &1, &2)) do
         %{status: 200, body: data} = got ->
           # One the server was given as it started (`Prefetch`) came whole.
           :ok = :file.write(file, data)
@@ -55,7 +55,7 @@ defmodule OneCore.Bucket.S3 do
   # process's garbage for each part: a part is let go as soon as it's written, but freed only once the process is
   # collected, which one with a small heap seldom is (Erlang's "binary leak"). What answered anything but 200 is kept,
   # to say why.
-  defp written(file, {:data, data}, {request, %{status: 200} = response}) do
+  defp received(file, {:data, data}, {request, %{status: 200} = response}) do
     if Req.Response.get_private(response, :written) == nil do
       {:ok, 0} = :file.position(file, 0)
       :ok = :file.truncate(file)
@@ -66,7 +66,7 @@ defmodule OneCore.Bucket.S3 do
     {:cont, {request, Req.Response.put_private(response, :written, true)}}
   end
 
-  defp written(_file, {:data, data}, {request, response}), do: {:cont, {request, %{response | body: response.body <> data}}}
+  defp received(_file, {:data, data}, {request, response}), do: {:cont, {request, %{response | body: response.body <> data}}}
 
   # A batch of reads (`read_all/2`) sends at most this many at once, and the rest wait their turn, however long. A
   # server that starts asks for hundreds at once, and an uplink at home that's sent them all stalls every one of them
@@ -109,6 +109,11 @@ defmodule OneCore.Bucket.S3 do
       refused -> raise refusal(refused)
     end
   end
+
+  # A file is written as a blob is, but sent a part at a time (`body/1`), always as the presigner signs it: through the
+  # edge, its Worker would hold it whole.
+  @impl true
+  def upload_file(address, key, path, id), do: write(address, key, {:file, path}, id)
 
   @impl true
   def replace(address, key, data, tag, id) do
@@ -276,21 +281,32 @@ defmodule OneCore.Bucket.S3 do
   # write or a removal that was lost, signing it anew, so a sign that was lost isn't asked for again here.
   defp request(address, ask, data \\ nil), do: request(keys(), address, ask, data)
 
-  defp request(%{} = s3, _address, ask, data), do: direct(s3, ask, data, receive_timeout: @writes_within + div(byte_size(data || ""), 1000))
+  defp request(%{} = s3, _address, ask, data), do: direct(s3, ask, data, receive_timeout: @writes_within + div(size(data), 1000))
 
   defp request(nil, address, ask, data) do
     %{"method" => method, "url" => url, "headers" => headers} = signed(address, ask, false)
+    {body, length} = body(data)
 
     sent(
       method: method |> String.downcase() |> String.to_existing_atom(),
       url: url,
-      headers: headers,
-      body: data,
+      headers: Enum.to_list(headers) ++ length,
+      body: body,
       decode_body: false,
       compressed: false,
-      receive_timeout: @writes_within + div(byte_size(data || ""), 1000)
+      receive_timeout: @writes_within + div(size(data), 1000)
     )
   end
+
+  # What's sent as a request's body: a blob, or a file a part at a time, which says its length, as a body that streams
+  # has to. Each part is collected once it's sent, as one received is (`received/3`).
+  defp body({:file, path}),
+    do: {path |> File.stream!(1_048_576) |> Stream.each(fn _part -> :erlang.garbage_collect() end), [{"content-length", "#{size({:file, path})}"}]}
+
+  defp body(data), do: {data, []}
+
+  defp size({:file, path}), do: File.stat!(path).size
+  defp size(data), do: byte_size(data || "")
 
   # The edge takes a request's body up to 100 MB (Cloudflare's limit on a Worker's requests, on Free and Pro), so a blob
   # larger than this is sent to the bucket by what's signed, as before.
@@ -303,7 +319,7 @@ defmodule OneCore.Bucket.S3 do
   # `request/3` does. The ask is signed in a header (`one-ask`), as the body isn't text. An edge from before protocol 7
   # answers a write as a 404, so it's asked only where it said it speaks 7.
   defp put(address, ask, data) do
-    if keys() == nil and byte_size(data) <= @through_edge and edge_speaks?(7) do
+    if keys() == nil and is_binary(data) and byte_size(data) <= @through_edge and edge_speaks?(7) do
       ask = Base.url_encode64(JSON.encode!(ask), padding: false)
 
       response =
@@ -378,10 +394,11 @@ defmodule OneCore.Bucket.S3 do
   # (`one-write`).
   defp direct(s3, ask, data, options) do
     {method, url, headers} = s3_request(s3, ask)
+    {body, length} = body(data)
 
     response =
       sent(
-        [method: method, url: url, headers: headers, body: data, aws_sigv4: sigv4(s3), decode_body: false, compressed: false] ++
+        [method: method, url: url, headers: headers ++ length, body: body, aws_sigv4: sigv4(s3), decode_body: false, compressed: false] ++
           options
       )
 

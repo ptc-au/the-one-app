@@ -25,6 +25,7 @@ defmodule OneCore.Bucket do
   @callback download_file(where :: term, key, path :: Path.t()) :: {:ok, tag} | :absent
   @doc "`:maybe` is refused after a send of this same write that may have landed, as one sent again on a new connection."
   @callback write(where :: term, key, binary, id) :: :ok | :exists | :maybe
+  @callback upload_file(where :: term, key, path :: Path.t(), id) :: :ok | :exists | :maybe
   @callback replace(where :: term, key, binary, tag, id) :: :ok | :changed | :maybe
   @doc "The `id` of the write that made the blob at `key`, or `nil` for one made by none that said one, or none there."
   @callback writer(where :: term, key) :: id | nil
@@ -81,6 +82,15 @@ defmodule OneCore.Bucket do
   def write(key, data) do
     id = id()
     fused(fn -> sent(&conditionally(:write, [key, data], id, &1)) end)
+  end
+
+  @doc """
+  Writes the file at `path` as a blob only if there's none at `key`, as `write/2` does, as S3's SDKs upload one from a
+  file: however large it is, only a little of it is held at once.
+  """
+  def upload_file(key, path) do
+    id = id()
+    fused(fn -> sent(&conditionally(:upload_file, [key, path], id, &1)) end)
   end
 
   @doc "Replaces a blob only if it's still the one `tag` was read with. Raises `Ambiguous` where whether it did isn't known."

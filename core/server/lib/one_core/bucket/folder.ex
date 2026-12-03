@@ -37,10 +37,18 @@ defmodule OneCore.Bucket.Folder do
   # A hard link is made only if nothing has its name, and then holds the whole blob at once. A folder answers every
   # write in this process, so none is `:maybe`, and no write is asked its `writer`.
   @impl true
-  def write(folder, key, data, _id) do
+  def write(folder, key, data, _id), do: linked(folder, key, written(folder, data))
+
+  @impl true
+  def upload_file(folder, key, path, _id) do
+    copy = written(folder, "")
+    File.cp!(path, copy)
+    linked(folder, key, copy)
+  end
+
+  defp linked(folder, key, written) do
     file = file(folder, key)
     File.mkdir_p!(Path.dirname(file))
-    written = written(folder, data)
 
     try do
       case File.ln(written, file) do

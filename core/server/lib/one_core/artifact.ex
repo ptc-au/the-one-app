@@ -62,6 +62,28 @@ defmodule OneCore.Artifact do
     end
   end
 
+  @doc """
+  Reads one of its blobs into the file at `path`, as `read/2` does, giving its tag, or `:absent`. With no codec it
+  comes a part at a time (`OneCore.Bucket.download_file/2`); a codec takes it whole.
+  """
+  def download_file(%__MODULE__{codec: nil, prefix: prefix}, name, path), do: Bucket.download_file(prefix <> name, path)
+
+  def download_file(artifact, name, path) do
+    with {:ok, data, tag} <- read(artifact, name) do
+      File.write!(path, data)
+      {:ok, tag}
+    end
+  end
+
+  @doc """
+  Writes the file at `path` as one of its blobs, as `write/3` does. With no codec it's sent a part at a time
+  (`OneCore.Bucket.upload_file/2`); a codec takes it whole.
+  """
+  def upload_file(%__MODULE__{codec: nil} = artifact, name, path),
+    do: changed(artifact, name, Bucket.upload_file(writes(artifact) <> name, path))
+
+  def upload_file(artifact, name, path), do: write(artifact, name, File.read!(path))
+
   def write(artifact, name, data) do
     key = writes(artifact) <> name
     changed(artifact, name, Bucket.write(key, passed(artifact, :encode, name, data)))

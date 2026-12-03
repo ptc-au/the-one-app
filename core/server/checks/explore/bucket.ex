@@ -76,6 +76,9 @@ defmodule Explore.Bucket do
   end
 
   @impl true
+  def upload_file(where, key, path, id), do: write(where, key, File.read!(path), id)
+
+  @impl true
   def replace(_, key, data, tag, id) do
     sent("replace", key, fn ->
       case :ets.lookup(__MODULE__, {:blob, key}) do
