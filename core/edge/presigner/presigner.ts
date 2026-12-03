@@ -311,7 +311,7 @@ async function sign(env: Env, by: string, token: string | null, body: string) {
  * request's body, and its ask, `{write: key, id}` or `{replace: key, tag, id}`, is in `ask` (base64url of JSON, the
  * header `one-ask`). Answers with what the bucket answered, so the server's write is one trip rather than two, with
  * the conditions it's signed with (`request`) and the same checks (`allowed`), and `Changes` told first as `sign` does.
- * The blob passes through as a stream, which the bucket takes unsigned, as it does a presigned write.
+ * The blob passes through as a stream of the request's length, which the bucket takes unsigned, as it does a presigned write.
  */
 async function write(env: Env, by: string, token: string | null, ask: string, sent: Request) {
   let asked: Ask | null = null;
@@ -332,7 +332,13 @@ async function write(env: Env, by: string, token: string | null, ask: string, se
   const { method, url, headers } = request(env, asked);
   headers["content-length"] = length;
   headers["x-amz-content-sha256"] = "UNSIGNED-PAYLOAD";
-  const got = await bucket(env).fetch(url, { method, headers, body: sent.body });
+  const upload = new FixedLengthStream(Number(length));
+  // The bucket may answer before it has read the blob, a write it won't take (412) among them, and cancels what it
+  // didn't read, which is what rejects this. Waiting for it is what keeps the request's body from being read after the
+  // response is sent, which Workers throws for, 37 times in a day (the personal network's edge, 3 Dec).
+  const sending = sent.body.pipeTo(upload.writable).catch(() => {});
+  const got = await bucket(env).fetch(url, { method, headers, body: upload.readable });
+  await sending;
   // As a read says it: what the presigner says itself is JSON, so what the bucket answers isn't, whatever its type.
   return new Response(got.body, { status: got.status, headers: { "content-type": "application/octet-stream" } });
 }
