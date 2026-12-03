@@ -48,6 +48,7 @@ interface Listed {
   app: string | null
   source: string | null
   title: string
+  forks: { app: string; name: string }[]
   icon: string | null
   subtitle: string | null
   about: string | null
@@ -124,7 +125,7 @@ const out = () => go(() => (screen().details ? navigate("app-store_app", { name:
 
 /// What an install's app is, where the Marketplace doesn't list it: its name alone.
 const listed = (market: Market, install: Install): Listed =>
-  market.apps.find((listed) => listed.name === install.name) ?? { name: install.name, app: install.app, source: null, title: install.name, icon: null, subtitle: null, about: null, category: null, entrypoints: [], widgets: [], tools: [], trusted: install.trusted, requires: [] }
+  market.apps.find((listed) => listed.name === install.name) ?? { name: install.name, app: install.app, source: null, title: install.name, forks: [], icon: null, subtitle: null, about: null, category: null, entrypoints: [], widgets: [], tools: [], trusted: install.trusted, requires: [] }
 
 const and = (words: string[]) => new Intl.ListFormat("en", { type: "conjunction" }).format(words)
 
@@ -207,7 +208,7 @@ function CategoryShelf(props: { category: string; apps: Listed[] }) {
         </Show>
       </View>
       <Shelf aria-label={props.category} style={look.shelfApps}>
-        <For each={props.apps} keyed={(listed) => listed.name}>
+        <For each={props.apps} keyed={(listed) => listed.app ?? listed.name}>
           {(listed) => <Tile listed={listed()} onPress={() => to(listed())} />}
         </For>
       </Shelf>
@@ -219,7 +220,7 @@ function CategoryShelf(props: { category: string; apps: Listed[] }) {
 function Grid(props: { apps: Listed[] }) {
   return (
     <View style={look.grid}>
-      <For each={props.apps} keyed={(listed) => listed.name}>
+      <For each={props.apps} keyed={(listed) => listed.app ?? listed.name}>
         {(listed) => <Tile fills listed={listed()} onPress={() => to(listed())} />}
       </For>
     </View>
@@ -454,6 +455,11 @@ function Page(props: { market: Market; all: Owners; listed: Listed }) {
       <Show when={requiredBy().length}>
         <Section heading="Required by">
           <Text>{and(requiredBy())}</Text>
+        </Section>
+      </Show>
+      <Show when={props.listed.forks.length}>
+        <Section heading={props.listed.forks.length === 1 ? "1 fork" : `${props.listed.forks.length} forks`}>
+          <Text>{and(props.listed.forks.map((fork) => fork.name))}</Text>
         </Section>
       </Show>
       <Show when={props.listed.source}>

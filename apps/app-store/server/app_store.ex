@@ -6,7 +6,7 @@ defmodule AppStore do
   """
   @behaviour OneCore.App
 
-  alias OneCore.Apps.Icons
+  alias OneCore.Apps.{Icons, Store}
   alias OneCore.Call
 
   # The app directory's list (www/app-directory/README.md): every app anyone has installed from a git repo.
@@ -48,7 +48,19 @@ defmodule AppStore do
           description: "Its artifact, or null for one only the directory has"
         },
         source: %{type: ["string", "null"], description: "The git repo the directory has it from: owner/repo"},
-        title: %{type: "string"},
+        title: %{type: "string", description: "Its name, with whose it is where another app listed has the same: ClickUp (James)"},
+        forks: %{
+          type: "array",
+          items: %{
+            type: "object",
+            properties: %{
+              app: %{type: "string", description: "The fork's artifact"},
+              name: %{type: "string", description: "Whose it is and its name, as GitHub names a fork: james/clickup"}
+            },
+            required: ["app", "name"]
+          },
+          description: "The apps of repos forked from its repo, which are listed here and not as apps of their own"
+        },
         icon: %{type: ["string", "null"], description: "Where a client reads it, named for what's in it: ui://icons/<sha256>/icon.svg"},
         subtitle: %{type: ["string", "null"]},
         about: %{type: ["string", "null"]},
@@ -65,7 +77,7 @@ defmodule AppStore do
         requires: %{type: "array", items: requirement, description: "The apps it requires, each with why"}
       },
       required:
-        ~w(name app source title icon subtitle about category entrypoints widgets tools trusted installed_for requires)
+        ~w(name app source title forks icon subtitle about category entrypoints widgets tools trusted installed_for requires)
     }
 
     [
@@ -77,7 +89,8 @@ defmodule AppStore do
         description: """
         Lists every app the network can install, as its Marketplace shows them: each one anyone in the network
         deployed (`app`, its artifact, which `install` takes), once, as its broadest copy, the one installed for the
-        most, with who it's installed for (`installed_for`), then each the app directory lists that isn't
+        most, with who it's installed for (`installed_for`) and the apps forked from it (`forks`), which aren't listed
+        apart, then each the app directory lists that isn't
         among them (`app` null, `source` its git repo, which `one install` takes once the skill installing-apps
         says it's checked). Each with what a person reads of it, its `category`, one of `categories`, and what it
         `requires`, each with why.
@@ -144,14 +157,23 @@ defmodule AppStore do
       |> Enum.group_by(&{Path.basename(&1.app), &1[:repo] || &1.app})
       |> Enum.map(fn {_app, copies} -> Enum.max_by(copies, &breadth/1) end)
 
+    # A fork is listed under the app it's a fork of, where that's listed, and not as an app of its own.
+    {forks, deployed} = Enum.split_with(deployed, &(&1[:from]["fork"] in Enum.map(deployed, fn app -> app.app end)))
+    forks = Enum.group_by(forks, & &1[:from]["fork"], &%{app: &1.app, name: "#{Path.basename(Store.whose(&1.app))}/#{Path.basename(&1.app)}"})
+
+    # A name is shown alone, unless another's app listed has it too: then with whose each is.
+    shared = for {title, apps} <- Enum.group_by(deployed, & &1.title, &Store.whose(&1.app)), length(Enum.uniq(apps)) > 1, into: %{}, do: {title, true}
+
     titles = Map.new(deployed, &{Path.basename(&1.app), &1.title})
     title = &(titles[&1] || &1)
 
     here =
       for app <- deployed do
         app
-        |> Map.take([:app, :title, :subtitle, :about, :category, :widgets, :tools, :trusted, :installed_for])
+        |> Map.take([:app, :subtitle, :about, :category, :widgets, :tools, :trusted, :installed_for])
         |> Map.merge(%{
+          title: if(shared[app.title], do: "#{app.title} (#{whose(Store.whose(app.app))})", else: app.title),
+          forks: Map.get(forks, app.app, []),
           icon: Icons.address(app.icon),
           entrypoints: for(entrypoint <- app.entrypoints, do: %{entrypoint | icon: Icons.address(entrypoint.icon)}),
           name: Path.basename(app.app),
@@ -174,6 +196,7 @@ defmodule AppStore do
           app: nil,
           source: app["source"],
           title: app["title"] || app["name"],
+          forks: [],
           icon: app["icon"],
           subtitle: app["subtitle"],
           about: app["about"],
@@ -196,9 +219,14 @@ defmodule AppStore do
   # How far a copy of an app reaches: the broadest who it's installed for, then whose it is, the network before a group
   # and a group before a user.
   defp breadth(app) do
-    whose = OneCore.Apps.Store.whose(app.app)
+    whose = Store.whose(app.app)
     {Enum.max(Enum.map([whose | app.installed_for], &reach/1)), reach(whose)}
   end
+
+  # Whose an app is, as a person reads it beside its name: a user by their first name, a group by its own.
+  defp whose("network"), do: "Everyone"
+  defp whose("groups/" <> group), do: group
+  defp whose("users/" <> user), do: user |> String.split(".") |> hd() |> String.capitalize()
 
   defp reach("network"), do: 2
   defp reach("groups/" <> _), do: 1

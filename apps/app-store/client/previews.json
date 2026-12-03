@@ -36,7 +36,13 @@
               "notes_add"
             ],
             "trusted": true,
-            "requires": []
+            "requires": [],
+            "forks": [
+              {
+                "app": "users/james/apps/notes",
+                "name": "james/notes"
+              }
+            ]
           },
           {
             "name": "tasks",
@@ -59,7 +65,8 @@
               "tasks_add"
             ],
             "trusted": true,
-            "requires": []
+            "requires": [],
+            "forks": []
           },
           {
             "name": "calendar-sync",
@@ -82,7 +89,8 @@
               "calendar-sync_add"
             ],
             "trusted": true,
-            "requires": []
+            "requires": [],
+            "forks": []
           },
           {
             "name": "recipes",
@@ -111,7 +119,8 @@
                 "title": "Photos",
                 "why": "to keep pictures of dishes."
               }
-            ]
+            ],
+            "forks": []
           },
           {
             "name": "photos",
@@ -134,7 +143,8 @@
               "photos_add"
             ],
             "trusted": true,
-            "requires": []
+            "requires": [],
+            "forks": []
           },
           {
             "name": "budget",
@@ -157,7 +167,8 @@
               "budget_add"
             ],
             "trusted": false,
-            "requires": []
+            "requires": [],
+            "forks": []
           },
           {
             "name": "readlist",
@@ -180,7 +191,8 @@
               "readlist_add"
             ],
             "trusted": true,
-            "requires": []
+            "requires": [],
+            "forks": []
           },
           {
             "name": "timer",
@@ -203,7 +215,8 @@
               "timer_add"
             ],
             "trusted": true,
-            "requires": []
+            "requires": [],
+            "forks": []
           }
         ]
       },
@@ -328,7 +341,8 @@
                 "title": "Database",
                 "why": "to keep your instructions and skills"
               }
-            ]
+            ],
+            "forks": []
           },
           {
             "name": "agent-memory",
@@ -363,7 +377,8 @@
                 "title": "Database",
                 "why": "to keep your memory"
               }
-            ]
+            ],
+            "forks": []
           },
           {
             "name": "agent-skills",
@@ -378,7 +393,8 @@
             "widgets": [],
             "tools": [],
             "trusted": true,
-            "requires": []
+            "requires": [],
+            "forks": []
           },
           {
             "name": "ai-gateway",
@@ -403,7 +419,8 @@
                 "title": "Vault",
                 "why": "to keep your AI keys"
               }
-            ]
+            ],
+            "forks": []
           },
           {
             "name": "ai-usage",
@@ -432,7 +449,8 @@
                 "title": "Database",
                 "why": "to keep your usage readings"
               }
-            ]
+            ],
+            "forks": []
           },
           {
             "name": "android-emulator",
@@ -477,7 +495,8 @@
                 "title": "WebRTC",
                 "why": "to show an emulator's screen live"
               }
-            ]
+            ],
+            "forks": []
           },
           {
             "name": "app-store",
@@ -500,7 +519,8 @@
               "marketplace"
             ],
             "trusted": true,
-            "requires": []
+            "requires": [],
+            "forks": []
           },
           {
             "name": "apple-calendar",
@@ -521,7 +541,8 @@
               "delete"
             ],
             "trusted": true,
-            "requires": []
+            "requires": [],
+            "forks": []
           },
           {
             "name": "apple-contacts",
@@ -540,7 +561,8 @@
               "me"
             ],
             "trusted": true,
-            "requires": []
+            "requires": [],
+            "forks": []
           },
           {
             "name": "apple-reminders",
@@ -561,7 +583,8 @@
               "delete"
             ],
             "trusted": true,
-            "requires": []
+            "requires": [],
+            "forks": []
           },
           {
             "name": "backups",
@@ -596,7 +619,8 @@
                 "title": "Vault",
                 "why": "to keep your storage's keys"
               }
-            ]
+            ],
+            "forks": []
           },
           {
             "name": "chrome",
@@ -638,7 +662,8 @@
                 "title": "Containers",
                 "why": "to run each browser in a container"
               }
-            ]
+            ],
+            "forks": []
           },
           {
             "name": "chrome-profiles",
@@ -684,7 +709,8 @@
                 "title": "Vault",
                 "why": "to keep your profiles"
               }
-            ]
+            ],
+            "forks": []
           },
           {
             "name": "computer-use",
@@ -731,7 +757,8 @@
                 "title": "WebRTC",
                 "why": "to show a computer's screen live"
               }
-            ]
+            ],
+            "forks": []
           },
           {
             "name": "containers",
@@ -778,7 +805,8 @@
                 "title": "WebRTC",
                 "why": "to show a container's screen live"
               }
-            ]
+            ],
+            "forks": []
           },
           {
             "name": "database",
@@ -793,7 +821,8 @@
             "widgets": [],
             "tools": [],
             "trusted": true,
-            "requires": []
+            "requires": [],
+            "forks": []
           },
           {
             "name": "server-load",
@@ -833,7 +862,8 @@
                 "title": "Database",
                 "why": "to keep whether each device is on its charger"
               }
-            ]
+            ],
+            "forks": []
           },
           {
             "name": "encryption",
@@ -853,7 +883,8 @@
               "revoke"
             ],
             "trusted": true,
-            "requires": []
+            "requires": [],
+            "forks": []
           },
           {
             "name": "git-repos",
@@ -888,7 +919,8 @@
               "git"
             ],
             "trusted": true,
-            "requires": []
+            "requires": [],
+            "forks": []
           },
           {
             "name": "gmail",
@@ -923,7 +955,8 @@
                 "title": "Google Account",
                 "why": "to reach your mail"
               }
-            ]
+            ],
+            "forks": []
           },
           {
             "name": "google-account",
@@ -949,7 +982,8 @@
                 "title": "Vault",
                 "why": "to keep your Google sign-ins"
               }
-            ]
+            ],
+            "forks": []
           },
           {
             "name": "google-calendar",
@@ -977,7 +1011,8 @@
                 "title": "Google Account",
                 "why": "to reach your calendars"
               }
-            ]
+            ],
+            "forks": []
           },
           {
             "name": "google-docs",
@@ -1003,7 +1038,8 @@
                 "title": "Google Account",
                 "why": "to reach your documents"
               }
-            ]
+            ],
+            "forks": []
           },
           {
             "name": "google-drive",
@@ -1031,7 +1067,8 @@
                 "title": "Google Account",
                 "why": "to reach your files"
               }
-            ]
+            ],
+            "forks": []
           },
           {
             "name": "google-sheets",
@@ -1058,7 +1095,8 @@
                 "title": "Google Account",
                 "why": "to reach your spreadsheets"
               }
-            ]
+            ],
+            "forks": []
           },
           {
             "name": "home-screen",
@@ -1084,7 +1122,8 @@
               "remove"
             ],
             "trusted": true,
-            "requires": []
+            "requires": [],
+            "forks": []
           },
           {
             "name": "imessage",
@@ -1104,7 +1143,8 @@
               "send"
             ],
             "trusted": true,
-            "requires": []
+            "requires": [],
+            "forks": []
           },
           {
             "name": "inspector",
@@ -1134,7 +1174,8 @@
               "settle"
             ],
             "trusted": true,
-            "requires": []
+            "requires": [],
+            "forks": []
           },
           {
             "name": "iphone-simulator",
@@ -1178,7 +1219,8 @@
                 "title": "WebRTC",
                 "why": "to show a simulator's screen live"
               }
-            ]
+            ],
+            "forks": []
           },
           {
             "name": "messenger",
@@ -1214,7 +1256,8 @@
                 "title": "Vault",
                 "why": "to keep your Messenger sign-in"
               }
-            ]
+            ],
+            "forks": []
           },
           {
             "name": "notifications",
@@ -1256,7 +1299,8 @@
                 "title": "Encryption",
                 "why": "to encrypt what's sent to your devices"
               }
-            ]
+            ],
+            "forks": []
           },
           {
             "name": "permissions",
@@ -1288,7 +1332,8 @@
                 "title": "Database",
                 "why": "to keep who may reach what"
               }
-            ]
+            ],
+            "forks": []
           },
           {
             "name": "soft-delete",
@@ -1316,7 +1361,8 @@
                 "title": "Database",
                 "why": "to keep what you deleted for 30 days"
               }
-            ]
+            ],
+            "forks": []
           },
           {
             "name": "remote-shell",
@@ -1333,7 +1379,8 @@
               "run"
             ],
             "trusted": true,
-            "requires": []
+            "requires": [],
+            "forks": []
           },
           {
             "name": "sandbox",
@@ -1348,7 +1395,8 @@
             "widgets": [],
             "tools": [],
             "trusted": true,
-            "requires": []
+            "requires": [],
+            "forks": []
           },
           {
             "name": "screen-sharing",
@@ -1366,7 +1414,8 @@
               "macs"
             ],
             "trusted": true,
-            "requires": []
+            "requires": [],
+            "forks": []
           },
           {
             "name": "server-debug",
@@ -1385,7 +1434,8 @@
               "trace"
             ],
             "trusted": true,
-            "requires": []
+            "requires": [],
+            "forks": []
           },
           {
             "name": "settings",
@@ -1410,7 +1460,8 @@
               "apps"
             ],
             "trusted": true,
-            "requires": []
+            "requires": [],
+            "forks": []
           },
           {
             "name": "sign-in",
@@ -1442,7 +1493,8 @@
               "remove_passkey"
             ],
             "trusted": true,
-            "requires": []
+            "requires": [],
+            "forks": []
           },
           {
             "name": "stay-awake",
@@ -1470,7 +1522,8 @@
               "macs"
             ],
             "trusted": true,
-            "requires": []
+            "requires": [],
+            "forks": []
           },
           {
             "name": "vault",
@@ -1518,7 +1571,8 @@
                 "title": "Notifications",
                 "why": "to tell you when an agent saves something to your Vault"
               }
-            ]
+            ],
+            "forks": []
           },
           {
             "name": "webrtc",
@@ -1542,7 +1596,8 @@
                 "title": "Vault",
                 "why": "to use your Cloudflare TURN key"
               }
-            ]
+            ],
+            "forks": []
           },
           {
             "name": "whatsapp",
@@ -1580,7 +1635,8 @@
                 "title": "Vault",
                 "why": "to keep your WhatsApp sign-in"
               }
-            ]
+            ],
+            "forks": []
           }
         ]
       }
