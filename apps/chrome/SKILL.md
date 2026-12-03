@@ -8,10 +8,11 @@ metadata:
   category: Agent tools
 ---
 
-Chrome is a Google Chrome of your own, on the user's machine, signed in to nothing, that its person can watch. It runs behind
-Sandbox's wall on a Linux machine, a Mac or a Windows PC, headless (nothing is drawn on anyone's screen or takes focus),
-with no network of its own: its web is a gate that refuses this machine, the networks it's on and this network's own
-servers, and allows the public internet. Use it for anything that's a web page. For anything that isn't (a desktop app, a phone), or a site that
+Chrome is a Google Chrome of your own, on the user's machine, signed in to nothing, that its person can watch. It runs
+hidden on their own computer where the One App is open, else in a container of its own on a network server (or the
+network's Cloudflare fallback), headless (nothing is drawn on anyone's screen or takes focus), with no network of its own:
+its web is a gate that refuses the machine it's on, the networks that machine is on and this network's own address, and
+allows the public internet. Use it for anything that's a web page. For anything that isn't (a desktop app, a phone), or a site that
 blocks automated browsers, use Computer Use instead. To only fetch a page's HTML or an API, an HTTP request is
 cheaper still.
 
@@ -39,13 +40,12 @@ cheaper still.
   tabs. Its screen is 1280×800 until a person's view
   resizes it to fit, and a screenshot says its size.
 - `headed` is for an app whose person uses the browser themselves, as Chrome Profiles' update does: Chrome's own
-  window, with its toolbar, tabs and extensions, on a screen of its own, which its live view shows whole. Only a Linux
-  machine with Xvfb runs one, and `open` picks it. Leave it off for your own work.
+  window, with its toolbar, tabs and extensions, on a screen of its own, which its live view shows whole. Leave it off for your own work.
 
-The first browser on a machine fetches Chrome (Google's own, if the machine has none) and Node for Playwright's MCP server,
-which takes a minute or two; after that `open` takes a few seconds. A browser nobody has called or watched for 90 seconds
+The first browser on a server loads Chrome's image (about 1.2 GB) from the network's bucket, which takes a minute or two;
+after that `open` takes a few seconds. A browser nobody has called or watched for 90 seconds
 is frozen, keeping its pages, and the next call or live view thaws it. It draws Chinese, Japanese, Korean, Arabic and
-colour emoji with the machine's fonts (Noto's where a Linux machine has none). Each browser may hold up to 4 GB of the
+colour emoji with Noto's fonts. Each browser may hold up to 4 GB of the
 machine's memory while it runs, so close it when you're done. One left unused stops after two hours, and `open` with
 its session starts it again from its profile. A browser is whoever opened it's: nobody else sees or uses it but the
 network's owner.

@@ -4,8 +4,8 @@ defmodule Chrome do
   DevTools Protocol. A browser runs on its person's own computer where the One App is open there: the computer's
   Chrome, hidden, or for its person to set up or update a profile, a window of its own on their screen, asked of the
   desktop app as tools of the device's own (`chrome_client`, `OneCore.Devices`). Where none of their computers is on, it
-  runs on a network server, behind the wall of the Sandbox app (`Chrome.Browser`), headless, or headed on a screen of its
-  own for a person to use live (a Linux machine with Xvfb). Its tools are Playwright's, named as it names them without
+  runs on a network server, in a container of its own that's its wall (`Chrome.Browser`), headless, or headed on a screen of
+  its own for a person to use live. Its tools are Playwright's, named as it names them without
   `browser_`, and each takes the browser's `session`.
 
   A browser's record, in the app's own artifact `browsers/<whose>/<session>`, says which device (`device`, and its name,
@@ -172,7 +172,7 @@ defmodule Chrome do
   def own, do: :network
 
   @impl true
-  def requires, do: %{"core" => ">= 0.48.26", "sandbox" => "to run each browser behind the wall", "webrtc" => "to show a browser's screen live"}
+  def requires, do: %{"core" => ">= 0.48.73", "webrtc" => "to show a browser's screen live"}
 
   @impl true
   def offers do
@@ -214,7 +214,7 @@ defmodule Chrome do
               description: %{type: "string", description: "what it's for, in a few words"},
               url: %{type: "string", description: "the page to open"},
               machine: %{type: "string", description: "the computer or server to run it on, by its name; default the computer you're asking from, else the first of yours with the One App open, else a network server. A browser stays on the machine it was started on"},
-              headed: %{type: "boolean", description: "Chrome's own window, with its toolbar, tabs and extensions, for an app whose person uses it live: a window on their own computer's screen, or on a server, a screen of its own (`screen`'s stream shows it; only a Linux machine with Xvfb runs one). Default false: hidden, for agents"}
+              headed: %{type: "boolean", description: "Chrome's own window, with its toolbar, tabs and extensions, for an app whose person uses it live: a window on their own computer's screen, or on a server, a screen of its own (`screen`'s stream shows it). Default false: hidden, for agents"}
             },
             [
             "description"
@@ -716,24 +716,22 @@ defmodule Chrome do
     case named do
       %{key: key, name: machine} -> %{"device" => key, "machine" => machine}
       nil ->
-        server = server(call, name, headed)
+        server = server(call, name)
         %{"server" => server, "machine" => Service.name(server)}
     end
   end
 
   # The network server a new browser starts on: this one where it runs Chrome's service, else the first of those that's
-  # on; a headed one only where the machine can show Chrome's window (`Chrome.Browser.headed?/1`).
-  defp server(call, name, _headed) when is_binary(name), do: Service.machine!(call, Chrome.Browser, name)
+  # on.
+  defp server(call, name) when is_binary(name), do: Service.machine!(call, Chrome.Browser, name)
 
-  defp server(call, nil, headed) do
+  defp server(call, nil) do
     servers = Service.servers(call, Chrome.Browser)
     on = Enum.filter([call.server | servers -- [call.server]], &(&1 in servers and (&1 == call.server or not is_integer(Service.seen(&1)))))
-    can = if headed, do: Enum.filter(on, &Service.call(call, Chrome.Browser, :headed?, [], &1)), else: on
 
-    case can do
+    case on do
       [server | _] -> server
-      [] when on == [] -> raise(Call.Refused, "None of your computers with the One App open has Google Chrome, and no server that runs browsers is on")
-      [] -> raise(Call.Refused, "No server that's on can show Chrome's own window: a Linux one with Xvfb (the package xvfb) can")
+      [] -> raise(Call.Refused, "None of your computers with the One App open has Google Chrome, and no server that runs browsers is on")
     end
   end
 
