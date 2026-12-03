@@ -424,13 +424,14 @@ start() {
   chmod +x "$device/server/builds/$build/bin/one_core"
   # What a live server's env file holds (read by `one serve run` as each build starts, `clients/cli/src/serving/daemon.rs`): the tunnels' tokens and the
   # bucket's keys, and the apps' keys: the Chat app's service account, a key that only has to be one, since the
-  # emulator lets any signature in.
+  # emulator lets any signature in, and the Google client, the emulator's.
   [[ -f $folder/chat-app.json ]] || jq -n --arg key "$(openssl genrsa 2048 2>/dev/null)" \
     '{type: "service_account", client_email: "chat-app@emulated.iam.gserviceaccount.com", private_key: $key}' >"$folder/chat-app.json"
   local env=(ONE_HOME="$device" ONE_SUBJECT=network ONE_PROGRAM="$program" ONE_ORIGIN_PORT=$origin ONE_RELAY_PORT=$relay
     ONE_OUTSIDE="$folder/outside.json" ONE_NO_COMPILE=1 TUNNEL_TOKEN="$tunnel" RELAY_TOKEN="$relay_tunnel"
     BUCKET="http://$bucket/$name" ACCESS_KEY_ID="$access" SECRET_ACCESS_KEY="$secret"
-    GOOGLE_CHAT_APP_CREDENTIALS="$(cat "$folder/chat-app.json")") ready
+    GOOGLE_CHAT_APP_CREDENTIALS="$(cat "$folder/chat-app.json")"
+    GOOGLE_ACCOUNT_CLIENT_ID=emulated.apps.googleusercontent.com GOOGLE_ACCOUNT_CLIENT_SECRET=GOCSPX-emulated) ready
   if [[ $(uname) == Linux ]]; then
     # Where servers run, it's run by `one serve run`, as a machine's system runs an installed one
     # (`clients/cli/src/serving/daemon.rs`), so what the two say to each other on its input and output, and its start's
