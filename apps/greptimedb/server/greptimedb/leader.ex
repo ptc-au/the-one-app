@@ -27,6 +27,26 @@ defmodule GreptimeDB.Leader do
   # clock, read against the elected server's, as NTP keeps them within milliseconds.
   @lease 180_000
 
+  # GreptimeDB outlives its server's runtime, so the next one takes it up as it runs, rather than waiting 1 to 2 min for
+  # it to open its tables from the bucket again at every restart (`GreptimeDB.Server`). So that one no runtime watches
+  # any more (its server gone, or no longer the leader) stops before another starts, it stops itself once its runtime
+  # hasn't touched its heartbeat for `@heartbeat_timeout`, which it looks at every `@heartbeat_checked`, and a runtime
+  # touches it every `@heartbeat_interval`, in ms: it's stopped within 50 s of its runtime's end, within the wait of a
+  # server elected in its leader's place (`@handover`), whenever that's elected, lease or none, leaving 25 s for it to
+  # shut down; and a runtime taking over has 30 s to take it up.
+  @heartbeat_interval 15_000
+  @heartbeat_timeout 45_000
+  @heartbeat_checked 5_000
+
+  @doc "How often a runtime touches the heartbeat of the GreptimeDB it runs, in ms."
+  def heartbeat_interval, do: @heartbeat_interval
+
+  @doc "How long GreptimeDB runs on after its runtime last touched its heartbeat, in ms, before it stops itself."
+  def heartbeat_timeout, do: @heartbeat_timeout
+
+  @doc "How often GreptimeDB's heartbeat is looked at, in ms."
+  def heartbeat_checked, do: @heartbeat_checked
+
   @doc """
   The server `me` elected at `now` (ms since the epoch), for `OneCore.Artifact.get_and_update/3`: the blob naming `me`
   the leader, with the snapshot that was there, both what it writes and what it gives. Elected in another's place, the
@@ -55,7 +75,9 @@ defmodule GreptimeDB.Leader do
   that snapshot and when (`saved`, its lease, `elect/3`), where it still names `me`, and otherwise `"lost"`, changing
   nothing.
   """
-  def save(%{"leader" => me} = was, me, snapshot, now), do: {"kept", Map.merge(was, %{"snapshot" => snapshot, "saved" => now})}
+  def save(%{"leader" => me} = was, me, snapshot, now),
+    do: {"kept", Map.merge(was, %{"snapshot" => snapshot, "saved" => now})}
+
   def save(was, _me, _snapshot, _now), do: {"lost", was}
 
   @doc """

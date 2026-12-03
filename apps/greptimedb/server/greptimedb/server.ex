@@ -22,8 +22,10 @@ defmodule GreptimeDB.Server do
 
   Its program is GreptimeDB's own release, downloaded once into the service's folder and checked against the
   release's SHA-256. Its config (`@config`) caps its caches and buffers to fit a server with
-  2 cores and 4 GB beside everything else. It's started through `sh`, which stops it when its input closes, as it does
-  when this process ends: GreptimeDB doesn't read its input, so it would outlive the server otherwise.
+  2 cores and 4 GB beside everything else. It outlives this process, so the runtime that takes over from this one at a
+  release or restart takes it up as it runs (`running.json`), rather than starting it again, which takes 1 to 2 min to
+  open its tables from the bucket, at each of the 70 or more releases a day (2-3 Dec, dig F); and it stops itself once
+  no runtime has touched its heartbeat for a while (`GreptimeDB.Leader.heartbeat_timeout/0`).
   """
   use GenServer
   @behaviour OneCore.Service
@@ -150,9 +152,10 @@ defmodule GreptimeDB.Server do
     Registry.register(OneCore.Waiting, :status, nil)
     send(self(), :resume)
     Process.send_after(self(), :minute, @every)
+    Process.send_after(self(), :heartbeat, GreptimeDB.Leader.heartbeat_interval())
     # `task` is what's under way in a task of its own, so this process answers meanwhile: `{:prepare, ref, bucket}`,
     # GreptimeDB's program downloaded and its metadata restored, or `{:save, ref}`.
-    {:ok, published(%{program: nil, http: nil, users: nil, ready: false, leader: false, task: nil})}
+    {:ok, published(%{pid: nil, heartbeat: nil, http: nil, users: nil, ready: false, leader: false, task: nil})}
   end
 
   # Whether it's the leader, and GreptimeDB's ports and users where it's ready, are kept in a table of its own each time
@@ -190,7 +193,11 @@ defmodule GreptimeDB.Server do
          %{} = blob <- leader(context(), :resumed, []) do
       waited(state, blob)
     else
-      _ -> noreply(state)
+      # GreptimeDB left running by the runtime before, where this server is no longer the leader.
+      _ ->
+        folder = OneCore.Service.folder(self())
+        Task.start(fn -> stop_running(folder) end)
+        noreply(state)
     end
   rescue
     error -> elect_failed(error, state)
@@ -228,6 +235,7 @@ defmodule GreptimeDB.Server do
 
       # GreptimeDB says it's ready only by answering.
       _ ->
+        if not alive?(state.pid), do: send(self(), :gone)
         Process.send_after(self(), :ready?, 500)
         noreply(state)
     end
@@ -247,18 +255,25 @@ defmodule GreptimeDB.Server do
       for who <- Enum.take(OneCore.Service.acts_for(), 1),
           do: Task.start(fn -> OneCore.Service.app(service, who, :edge) end)
 
-      Task.start(fn -> measure(state.program, OneCore.Service.folder(service)) end)
+      Task.start(fn -> measure(state.pid, OneCore.Service.folder(service)) end)
     end
 
     noreply(state)
   end
 
-  # What GreptimeDB says is in its own log, in `data_home/logs` of the service's folder: said here, a warning of a write would
-  # be exported, and written to it again.
-  def handle_info({port, {:data, _said}}, %{program: port} = state), do: noreply(state)
+  # GreptimeDB's heartbeat touched, where it runs here, so it runs on (`GreptimeDB.Leader.heartbeat_timeout/0`).
+  def handle_info(:heartbeat, state) do
+    Process.send_after(self(), :heartbeat, GreptimeDB.Leader.heartbeat_interval())
+    if state.pid, do: File.touch!(state.heartbeat)
+    if state.pid && not alive?(state.pid), do: send(self(), :gone)
+    noreply(state)
+  end
 
-  def handle_info({port, {:exit_status, status}}, %{program: port} = state),
-    do: {:stop, {:shutdown, "GreptimeDB stopped with #{status}"}, %{state | ready: false}}
+  # GreptimeDB stopped of itself: this process stops too, and is started again.
+  def handle_info(:gone, %{pid: pid} = state) when pid != nil,
+    do: {:stop, {:shutdown, "GreptimeDB stopped"}, published(%{state | ready: false})}
+
+  def handle_info(:gone, state), do: noreply(state)
 
   # GreptimeDB's program downloaded and its metadata restored: it starts.
   def handle_info({ref, executable}, %{task: {:prepare, ref, bucket}} = state) do
@@ -271,9 +286,10 @@ defmodule GreptimeDB.Server do
     Process.demonitor(ref, [:flush])
     state = %{state | task: nil}
 
-    if saved == "lost" and state.program do
-      Port.close(state.program)
-      noreply(%{state | program: nil, http: nil, users: nil, ready: false, leader: false})
+    if saved == "lost" and state.pid do
+      folder = OneCore.Service.folder(self())
+      Task.start(fn -> stop_running(folder) end)
+      noreply(%{state | pid: nil, heartbeat: nil, http: nil, users: nil, ready: false, leader: false})
     else
       noreply(state)
     end
@@ -339,15 +355,24 @@ defmodule GreptimeDB.Server do
         %{folder: folder, data: data} = context()
         snapshot = snapshot && Base.decode64!(snapshot)
 
-        %{ref: ref} =
-          Task.async(fn ->
-            executable = program(folder)
-            File.mkdir_p!(data)
-            if snapshot, do: restore(executable, data, snapshot)
-            executable
-          end)
+        # From its own disk, GreptimeDB as the runtime before left it running is taken up; and otherwise, what runs
+        # here is stopped first, as it holds the lock on its metadata.
+        case snapshot == nil && running(folder) do
+          running when is_map(running) ->
+            noreply(adopted(%{state | leader: true}, running))
 
-        noreply(%{state | leader: true, task: {:prepare, ref, bucket}})
+          _ ->
+            %{ref: ref} =
+              Task.async(fn ->
+                stop_running(folder)
+                executable = program(folder)
+                File.mkdir_p!(data)
+                if snapshot, do: restore(executable, data, snapshot)
+                executable
+              end)
+
+            noreply(%{state | leader: true, task: {:prepare, ref, bucket}})
+        end
 
       {:error, _lacks} ->
         noreply(%{state | leader: false})
@@ -396,12 +421,6 @@ defmodule GreptimeDB.Server do
 
     File.write!(Path.join(folder, "config.toml"), config)
 
-    # The shell ends as GreptimeDB does, with its status, so this process stops too and is started again; what watches
-    # its input writes nowhere, as the port stays open while anything holds its output. It stops GreptimeDB (SIGTERM,
-    # which it shuts down cleanly on) once its input closes, as it does when this process ends.
-    script =
-      ~S{exec 3<&0; "$0" standalone start -c "$1" "$2" </dev/null & child=$!; (cat <&3; kill $child) >/dev/null 2>&1 & wait $child}
-
     # The bucket's keys are given in its environment, as GreptimeDB reads its config there too, never in a file.
     storage = %{
       "BUCKET" => name,
@@ -410,28 +429,96 @@ defmodule GreptimeDB.Server do
       "SECRET_ACCESS_KEY" => bucket["secret_access_key"]
     }
 
-    port =
-      Port.open({:spawn_executable, System.find_executable("sh")}, [
-        :binary,
-        :exit_status,
-        :stderr_to_stdout,
-        {:cd, folder},
-        env: for({key, value} <- storage, do: {~c"GREPTIMEDB_STANDALONE__STORAGE__#{key}", String.to_charlist(value)}),
-        args: [
+    # A heartbeat of this start's own, so one a runtime stopped before it said it ran (`running.json`) isn't kept up by
+    # the next start's: any other's is removed, which stops what it kept up.
+    heartbeat = Path.join(folder, "heartbeat-#{random()}")
+    File.touch!(heartbeat)
+    for stale <- Path.wildcard(Path.join(folder, "heartbeat-*")), stale != heartbeat, do: File.rm(stale)
+
+    # In a session of its own, so nothing that stops this runtime stops it, and with a shell beside it that stops it
+    # (SIGTERM, which it shuts down cleanly on) once its heartbeat is older than `heartbeat_timeout/0`, as where its
+    # runtime was killed and no other took it up. That shell looks at it every `heartbeat_checked/0`: a period, as no
+    # event says a file has gone untouched. It says GreptimeDB's process ID, and ends.
+    script = ~S"""
+    "$0" standalone start -c "$1" "$2" </dev/null >/dev/null 2>&1 & child=$!
+    (while kill -0 $child 2>/dev/null; do
+      sleep "$4"
+      [ $(( $(date +%s) - $(stat -c %Y "$3" 2>/dev/null || echo 0) )) -gt "$5" ] && kill $child
+    done) </dev/null >/dev/null 2>&1 &
+    echo $child
+    """
+
+    {said, 0} =
+      System.cmd(
+        "setsid",
+        [
+          "-w",
+          "sh",
           "-c",
           script,
           executable,
           Path.join(folder, "config.toml"),
-          "--user-provider=static_user_provider:file:" <> Path.join(folder, "users")
-        ]
-      ])
+          "--user-provider=static_user_provider:file:" <> Path.join(folder, "users"),
+          heartbeat,
+          "#{div(GreptimeDB.Leader.heartbeat_checked(), 1000)}",
+          "#{div(GreptimeDB.Leader.heartbeat_timeout(), 1000)}"
+        ],
+        cd: folder,
+        env: for({key, value} <- storage, do: {"GREPTIMEDB_STANDALONE__STORAGE__#{key}", value})
+      )
 
+    pid = String.to_integer(String.trim(said))
+
+    # What the next runtime takes up, in a file only this machine's user reads, as it has the users' passwords.
+    running = %{"pid" => pid, "heartbeat" => heartbeat, "http" => http, "users" => users, "config" => configured()}
+    File.write!(Path.join(folder, "running.json"), JSON.encode!(running))
+    File.chmod!(Path.join(folder, "running.json"), 0o600)
+
+    adopted(state, JSON.decode!(JSON.encode!(running)))
+  end
+
+  # GreptimeDB as it runs, started here or by the runtime before: its heartbeat touched now, and asked when it's ready.
+  defp adopted(state, running) do
     for name <- [:"greptimedb.memory", :"greptimedb.disk"],
         do: Histogram.create(name, %{unit: :By, advisory_params: %{explicit_bucket_boundaries: []}})
 
+    File.touch!(running["heartbeat"])
     send(self(), :ready?)
-    %{state | program: port, http: http, users: users}
+    users = %{one: running["users"]["one"], reader: running["users"]["reader"]}
+    %{state | pid: running["pid"], heartbeat: running["heartbeat"], http: running["http"], users: users}
   end
+
+  # GreptimeDB as this service last started it on this machine (`running.json`), where that process still runs this
+  # version's program with this config, and nil otherwise. Whether it's that program is by its file, so a process ID
+  # since taken by another program isn't taken for it.
+  defp running(folder) do
+    configured = configured()
+
+    with {:ok, json} <- File.read(Path.join(folder, "running.json")),
+         %{"pid" => pid, "config" => ^configured} = running <- JSON.decode!(json),
+         {:ok, %{inode: inode, major_device: device}} <- File.stat("/proc/#{pid}/exe"),
+         {:ok, %{inode: ^inode, major_device: ^device}} <- File.stat(Path.join([folder, release(), "greptime"])) do
+      running
+    else
+      _ -> nil
+    end
+  end
+
+  # GreptimeDB as this service last started it on this machine stopped, where it still runs: what holds the lock on its
+  # metadata, or writes to the bucket where this server isn't the leader. It's waited for, up to a minute.
+  defp stop_running(folder) do
+    if running = running(folder) do
+      System.cmd("sh", ["-c", ~S{kill "$1" && timeout 60 tail --pid="$1" -f /dev/null}, "sh", "#{running["pid"]}"])
+    end
+
+    File.rm(Path.join(folder, "running.json"))
+  end
+
+  defp alive?(pid), do: pid != nil and match?({:ok, _}, File.read_link("/proc/#{pid}/exe"))
+
+  # Which config and program a GreptimeDB that runs was started with, so one this code doesn't start as it is isn't
+  # taken up.
+  defp configured, do: Base.encode16(:crypto.hash(:sha256, @config <> @version), case: :lower)
 
   # GreptimeDB's metadata in `data` as `snapshot` has it, in place of what's there, and with no write-ahead log: what
   # was in it before the bucket's data was flushed by another server is older than that data.
@@ -506,9 +593,10 @@ defmodule GreptimeDB.Server do
     end
   end
 
-  # GreptimeDB as the code before started it (its config, its users, where it keeps its data) isn't what this code
-  # reads and writes, so it starts again in this code, as it does where its server starts on an older version and
-  # takes the newer as it syncs (PTC, 2 Dec: every write and query failed on what version 4 had started).
+  # This process as the code before kept it isn't what this code reads and writes, so it starts again in this code, as
+  # it does where its server starts on an older version and takes the newer as it syncs (PTC, 2 Dec: every write and
+  # query failed on what version 4 had started), taking GreptimeDB up where it runs with this code's config
+  # (`running/1`), and otherwise starting it again.
   @impl GenServer
   def code_change(_old, _state, _extra), do: {:error, "GreptimeDB starts again in the new code"}
 
@@ -569,11 +657,9 @@ defmodule GreptimeDB.Server do
     end
   end
 
-  # GreptimeDB's resident memory, by `ps` of the program `sh` started, and its folder's size on disk, by `du`.
-  defp measure(port, folder) do
-    {:os_pid, shell} = Port.info(port, :os_pid)
-    {child, 0} = System.cmd("pgrep", ["-P", "#{shell}", "greptime"])
-    {rss, 0} = System.cmd("ps", ["-o", "rss=", "-p", String.trim(child)])
+  # GreptimeDB's resident memory, by `ps`, and its folder's size on disk, by `du`.
+  defp measure(pid, folder) do
+    {rss, 0} = System.cmd("ps", ["-o", "rss=", "-p", "#{pid}"])
     {du, 0} = System.cmd("du", ["-sk", Path.join(folder, "data_home")])
 
     for {name, kib} <- [{:"greptimedb.memory", rss}, {:"greptimedb.disk", hd(String.split(du))}],
@@ -614,9 +700,7 @@ defmodule GreptimeDB.Server do
 
   # GreptimeDB's program, downloaded and checked once, in the service's folder.
   defp program(folder) do
-    {system, machine} = {uname("-s"), uname("-m")}
-    target = @releases[{system, machine}] || raise "GreptimeDB has no release for #{system} on #{machine}"
-    name = "greptime-#{target}-#{@version}"
+    name = release()
     executable = Path.join([folder, name, "greptime"])
 
     if not File.exists?(executable) do
@@ -633,6 +717,13 @@ defmodule GreptimeDB.Server do
     end
 
     executable
+  end
+
+  # The name of GreptimeDB's release for this machine, which its folder is called.
+  defp release do
+    {system, machine} = {uname("-s"), uname("-m")}
+    target = @releases[{system, machine}] || raise "GreptimeDB has no release for #{system} on #{machine}"
+    "greptime-#{target}-#{@version}"
   end
 
   defp release_sha256(name) do

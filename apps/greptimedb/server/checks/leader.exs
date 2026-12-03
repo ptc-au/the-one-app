@@ -19,7 +19,8 @@
 # Not checked, because no model can: that a stops GreptimeDB before b starts its own. GreptimeDB has no fencing of its
 # writes to the bucket, so that rests on time, the wait against how often a leader looks (`GreptimeDB.Server`), which
 # no doc bounds (`monotonic-clock`, `apps/database/server/checks/assumptions.exs`); and the wait's end is b's wall clock,
-# read again as it starts again, which NTP may step.
+# read again as it starts again, which NTP may step. Where a's runtime ends, GreptimeDB stops itself, in time as
+# `heartbeat.exs` checks, by that same reliance on time.
 root = Path.expand("../../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:exqlite, "~> 0.43"}])
 Code.require_file("apps/greptimedb/server/greptimedb/leader.ex", root)
