@@ -475,10 +475,10 @@ defmodule GreptimeDB.Server do
     echo $child
     """
 
-    {said, 0} =
-      System.cmd(
-        "setsid",
+    [program | arguments] =
+      own_unit() ++
         [
+          "setsid",
           "-w",
           "sh",
           "-c",
@@ -490,7 +490,10 @@ defmodule GreptimeDB.Server do
           "#{div(GreptimeDB.Leader.heartbeat_checked(), 1000)}",
           "#{div(GreptimeDB.Leader.heartbeat_timeout(), 1000)}",
           "#{div(GreptimeDB.Leader.kill_after(), 1000)}"
-        ],
+        ]
+
+    {said, 0} =
+      System.cmd(program, arguments,
         cd: folder,
         env: for({key, value} <- storage, do: {"GREPTIMEDB_STANDALONE__STORAGE__#{key}", value})
       )
@@ -550,6 +553,23 @@ defmodule GreptimeDB.Server do
     end
 
     File.rm(Path.join(folder, "running.json"))
+  end
+
+  # What GreptimeDB is started in, so it outlives this server's unit where systemd runs it (`INVOCATION_ID`, as systemd
+  # sets for each unit it starts): a transient scope of systemd's own, as stopping a unit kills everything in its
+  # control group (`KillMode=mixed`), which a `systemctl restart` of `one` does (`systemd-scope`, `checks/assumptions.exs`).
+  # Elsewhere, as under a terminal, nothing kills its session, so it starts directly.
+  defp own_unit do
+    if System.get_env("INVOCATION_ID"),
+      do: [
+        "systemd-run",
+        "--user",
+        "--scope",
+        "--collect",
+        "--quiet",
+        "--description=GreptimeDB of #{OneCore.Service.server()}"
+      ],
+      else: []
   end
 
   defp alive?(pid), do: pid != nil and match?({:ok, _}, File.read_link("/proc/#{pid}/exe"))

@@ -12,6 +12,17 @@
         "(not a request it had already sent, which the bucket may still apply)"
   },
   %{
+    id: "systemd-scope",
+    says:
+      "systemd-run --scope creates a transient .scope unit, in which the command is run directly by systemd-run, its " <>
+        "processes moved to the scope's own control group; stopping a unit kills the processes of that unit's control " <>
+        "group (KillMode=), not another unit's.",
+    doc: "https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html",
+    rules_out:
+      "a `systemctl restart` of `one`'s own unit killing GreptimeDB, where its server runs under systemd " <>
+        "(`INVOCATION_ID`, https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)"
+  },
+  %{
     id: "file-mtime",
     says: "Touching a file sets its last modification time to the current time, which stat %Y gives in seconds since the epoch.",
     doc: "https://man7.org/linux/man-pages/man1/stat.1.html",
