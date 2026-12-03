@@ -66,7 +66,9 @@ what's there.
 - `opentelemetry_logs`: warnings, errors and crashes, and records (`record`), and what the edge's Workers logged and
   threw (`service_name` `one-edge`, `log_attributes` `one.worker`): `timestamp`, `severity_number` (13 a
   warning, 17 an error, as OpenTelemetry numbers them), `severity_text`, `body`,
-  `log_attributes` (JSON), `resource_attributes` (JSON), `trace_id`.
+  `log_attributes` (JSON), `resource_attributes` (JSON, the same as a span's: `service.name`, `host.name`, the machine, or `edge`), `trace_id`. An
+  attribute's name has dots in it, so a path to one is quoted: `json_get_string(resource_attributes, '["host.name"]')`
+  (`'host.name'` reads `host`, then `name` in it, and is null).
 - A table per metric, as Prometheus names them: a histogram is `<name>_bucket` (with `le`), `_count` and `_sum`, its
   attributes and every resource attribute label columns (`one_app`, `one_tool`, `host_name`), `greptime_timestamp`
   and `greptime_value`, each a minute's change. `one_tool_duration_milliseconds` (how long each tool took),
