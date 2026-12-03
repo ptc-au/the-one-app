@@ -7,8 +7,9 @@
 // the network's address and a phone: with it on, the apps run on this computer while it's awake and in the cloud while
 // it sleeps, every 3.2 s; with it off, in the cloud only. It changes as the switch does.
 import { createEffect, createSignal, For, Show } from "solid-js"
-import { Button, client, defineVars, type Element, illustration, Image, Path, reducedMotion, Svg, styles, Switch, Text, toast, tokens, View } from "ui"
+import { client, defineVars, type Element, illustration, Path, reducedMotion, Svg, styles, Switch, Text, toast, tokens, View } from "ui"
 import { Box, circle, Panel, type Part, Shape, Words } from "./art.tsx"
+import { OnboardingStep } from "./step.tsx"
 import { device } from "./store.ts"
 import { network } from "./welcome.tsx"
 
@@ -31,16 +32,6 @@ const PHASE = 3200
 const ROUND = { card: 14 }
 
 const own = defineVars({
-  title: 24,
-  titleNarrow: 20,
-  titleLeading: 28,
-  titleLeadingNarrow: 23,
-  titleSpacing: -0.48,
-  titleSpacingNarrow: -0.4,
-  mark: 34,
-  markNarrow: 28,
-  subtitle: 13.5,
-  subtitleLeading: 18.25,
   perk: 14.5,
   perkLeading: 19,
   perkGap: 11,
@@ -49,7 +40,6 @@ const own = defineVars({
   optionLeading: 19,
   small: 12.5,
   smallLeading: 17,
-  narrowGap: 14,
   pillPad: 5,
   cardPadBlock: 11,
   cardPadInline: 12,
@@ -63,22 +53,7 @@ const own = defineVars({
 })
 
 const look = styles({
-  screen: (width: number, height: number) => ({ width, height, alignItems: "center", justifyContent: "center" }),
-  wide: (width: number) => ({ width, flexDirection: "column", gap: tokens.grid[4] }),
-  columns: (height: number) => ({ height, flexDirection: "row", gap: tokens.grid[5] }),
-  side: { flexGrow: 1, flexShrink: 1, flexBasis: 0, flexDirection: "column", justifyContent: "space-between", gap: tokens.grid[4] },
   body: { flexDirection: "column", gap: tokens.grid[3] },
-  narrow: (width: number) => ({ width, paddingInline: tokens.grid[4], flexDirection: "column", gap: own.narrowGap }),
-  brand: { flexDirection: "column", alignItems: "flex-start", gap: tokens.grid[1], paddingStart: tokens.grid[0.5] },
-  brandNarrow: { flexDirection: "column", alignItems: "center", gap: tokens.grid[1.5] },
-  heading: { flexDirection: "row", alignItems: "center", gap: tokens.grid[2.5] },
-  headingNarrow: { flexDirection: "row", alignItems: "center", gap: tokens.grid[2] },
-  mark: { width: own.mark, height: own.mark },
-  markNarrow: { width: own.markNarrow, height: own.markNarrow },
-  title: { fontSize: own.title, fontWeight: 700, lineHeight: own.titleLeading, letterSpacing: own.titleSpacing, color: tokens.colour.label },
-  titleNarrow: { fontSize: own.titleNarrow, fontWeight: 700, lineHeight: own.titleLeadingNarrow, letterSpacing: own.titleSpacingNarrow, color: tokens.colour.label },
-  subtitle: { fontSize: own.subtitle, lineHeight: own.subtitleLeading, color: tokens.colour.secondaryLabel },
-  centred: { textAlign: "center" },
   perks: { flexDirection: "column", gap: own.perkGap },
   perk: { flexDirection: "row", alignItems: "center", gap: tokens.grid[2.5] },
   glyph: { width: own.glyph, height: own.glyph },
@@ -89,7 +64,6 @@ const look = styles({
   option: { fontSize: own.option, fontWeight: 600, lineHeight: own.optionLeading, color: tokens.colour.label },
   small: { fontSize: own.small, lineHeight: own.smallLeading, color: tokens.colour.secondaryLabel },
   strong: { fontWeight: 600, color: tokens.colour.label },
-  go: { alignSelf: "stretch" },
   caption: { position: "absolute", start: 0, end: 0, bottom: tokens.grid[2.5], alignItems: "center", pointerEvents: "none" },
   pill: illustration("The caption pill's shadow and its rise into place, as the mockup draws them", {
     flexDirection: "row",
@@ -300,20 +274,6 @@ export function OwnServer(props: { width: number; height: number; onContinue: ()
     }
     props.onContinue()
   }
-  const wide = () => props.width >= 600
-
-  const Heading = (heading: { narrow?: boolean }) => (
-    <View style={heading.narrow ? look.brandNarrow : look.brand}>
-      <View style={heading.narrow ? look.headingNarrow : look.heading}>
-        <Image src={network().light} srcDark={network().dark} alt="" style={heading.narrow ? look.markNarrow : look.mark} />
-        <Text role="heading" aria-level={1} style={heading.narrow ? look.titleNarrow : look.title}>
-          Your own server
-        </Text>
-      </View>
-      <Text style={[look.subtitle, heading.narrow && look.centred]}>Do the behind-the-scenes work on {name()} while it's awake, instead of in the cloud.</Text>
-    </View>
-  )
-
   const Perk = (perk: { d: string; children: string }) => (
     <View style={look.perk}>
       <Svg viewBox="0 0 16 16" aria-hidden="true" style={look.glyph}>
@@ -373,49 +333,17 @@ export function OwnServer(props: { width: number; height: number; onContinue: ()
     )
   }
 
-  const Continue = () => (
-    <Button shape={wide() ? undefined : "capsule"} loading={starting()} onPress={go} style={look.go}>
-      Continue
-    </Button>
-  )
-
   return (
-    <View style={look.screen(props.width, props.height)}>
-      <Show
-        when={wide()}
-        fallback={(() => {
-          const width = Math.min(props.width, 480)
-          const inner = width - 32
-          return (
-            <View style={look.narrow(width)}>
-              {props.progress}
-              <Heading narrow />
-              <Picture width={inner} height={Math.round((inner * 3.4) / 4)} />
-              <Body />
-              <Continue />
-            </View>
-          )
-        })()}
-      >
-        {(() => {
-          const width = Math.min(props.width - 48, 960)
-          const panel = Math.round(((width - 20) * 1.2) / 2.2)
-          // As tall as the mockup's picture, about 0.7 of its width, never under 330, and what fits under the heading.
-          const height = Math.min(props.height - 48 - 90, Math.max(330, Math.round(panel * 0.7)))
-          return (
-            <View style={look.wide(width)}>
-              <Heading />
-              <View style={look.columns(height)}>
-                <View style={look.side}>
-                  <Body />
-                  <Continue />
-                </View>
-                <Picture width={panel} height={height} />
-              </View>
-            </View>
-          )
-        })()}
-      </Show>
-    </View>
+    <OnboardingStep
+      width={props.width}
+      height={props.height}
+      title="Your own server"
+      subtitle={`Do the behind-the-scenes work on ${name()} while it's awake, instead of in the cloud.`}
+      progress={props.progress}
+      loading={starting()}
+      onContinue={go}
+      body={Body}
+      picture={(size) => <Picture width={size.width} height={size.height} />}
+    />
   )
 }
