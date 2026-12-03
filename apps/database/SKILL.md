@@ -45,9 +45,8 @@ Its words:
 - One server at a time writes a database, and a call that reaches another is passed on to it. So the tool may
   start again on another server, and `fun` may run more than once. Do everything that touches the database
   inside `fun`, and what reaches outside, such as sending a message, after `transaction` returns.
-- An app's scheduled jobs (its `jobs/0`) are called by the server writing its database, and when each last
-  ran is kept there too, in the table `database_scheduled`. A job's call marks that it ran in its own first
-  transaction, so what it wrote and its having run are kept together or not at all: a server that takes over
-  makes the call again only if neither was. So a job does its work in one transaction, in the process its
-  tool is called in, and what reaches outside after `transaction` returns, which then happens at most once.
-  A job that makes no transaction is marked when its call ends, and may be called again after a failover.
+- An app's scheduled jobs (its `jobs/0`) and timers are called by the server writing its database, once each
+  time they're due: when each last ran is kept there too, in the table `database_scheduled`, marked as the
+  call is made, so a server that takes over, or one started again, doesn't make it again, even while the first
+  call runs on. A call cut short, as its server stops, isn't made again until the job's next time: a job that
+  takes long carries on from where it got to then, as the work it left is still there.

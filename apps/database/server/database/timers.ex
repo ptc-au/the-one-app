@@ -57,6 +57,49 @@ defmodule Database.Timers do
   end
 
   @doc """
+  In a transaction, the app's scheduled `jobs` and its timers that are due at `now`, each `{job, at, called}`: its name
+  here, the time it was due at, and what to call. Each is marked as run as it's found, in this same transaction: so
+  whichever server holds the lease next finds it run, and it's called once, by the server that found it, even while
+  its call runs on after the lease moved or that server stopped. A call cut short, as its server stops, isn't made
+  again: a job's next is at its next time, and a timer's at its next `every`, or never.
+
+  A job is due at each whole multiple of its `every` seconds, and the newest of those that passed is the one that's
+  made up for. One that's new is first due at the next. A timer is due at its `at` (`Database.timer/5`), and one that
+  repeats is next due at the first of its times after `now`.
+  """
+  def due(db, jobs, now), do: jobs_due(db, jobs, now) ++ timers_due(db, now)
+
+  defp jobs_due(db, jobs, now) do
+    Database.query(db, "create table if not exists database_scheduled (job text primary key, fired integer not null) without rowid")
+    fired = Map.new(Database.query(db, "select job, fired from database_scheduled"), &{&1["job"], &1["fired"]})
+
+    Enum.flat_map(jobs, fn called ->
+      job = "#{called.tool} #{JSON.encode!(called.inputs)}"
+      at = div(now, called.every) * called.every
+
+      case fired[job] do
+        fired when fired != nil and fired >= at ->
+          []
+
+        fired ->
+          Database.query(db, "insert into database_scheduled (job, fired) values (?, ?) on conflict (job) do update set fired = excluded.fired", [job, at])
+          if fired, do: [{job, at, called}], else: []
+      end
+    end)
+  end
+
+  defp timers_due(db, now) do
+    Database.query(db, table())
+
+    for %{"job" => job, "tool" => tool, "inputs" => inputs, "at" => at} <-
+          Database.query(db, "select job, tool, inputs, at from database_timers where at <= ?", [now]) do
+      Database.query(db, "update database_timers set at = at + every * ((? - at) / every + 1) where job = ? and every is not null", [now, job])
+      Database.query(db, "delete from database_timers where job = ? and every is null", [job])
+      {"timer " <> job, at, %{tool: tool, inputs: JSON.decode!(inputs)}}
+    end
+  end
+
+  @doc """
   Runs `fun` in a transaction by `transact`, which runs a function with the database in one. Where `fun` sets a timer
   earlier than any alarm the database is sure of, an alarm under `prefix` is written for it, and it's run again.
   """

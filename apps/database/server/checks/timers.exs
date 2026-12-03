@@ -4,6 +4,11 @@
 # (`Database.Timers.reconcile/2`), over the model checker's bucket and its SQLite fake for the database
 # (`tooling/explore`), with a server stopping partway and the bucket losing a call. After each interleaving, while
 # the database has a timer, an alarm must be there no later than the first one, or nothing would ever fire it.
+#
+# And two servers' schedule calls, as the lease moves from one to the other, or one stops and starts again, each
+# calling what its transaction found due (`Database.Timers.due/3`) and that call running on: no job or timer is called
+# twice for the time it was due at. Today's call marked as run only as it ended, which this must fail, as it did on
+# 3 Dec when soft-delete's `expire` ran on two servers 18 s apart.
 root = Path.expand("../../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}])
 
@@ -52,6 +57,33 @@ stranded = fn _run ->
     do: "the first timer is at #{first} and the alarms are at #{inspect(Enum.sort(dues))}: nothing fires it"
 end
 
+# A server's schedule call at `now`: what it finds due is called, each call running on, as it's kept in the bucket
+# under `runs/<job> <at>/<server>`.
+scheduled = fn server, now ->
+  fn _world ->
+    jobs = [%{tool: "expire", inputs: %{}, every: 60}]
+    due = Explore.Database.transaction(nil, [], &Timers.due(&1, jobs, now))
+    for {job, at, _called} <- due, do: Explore.Bucket.put("runs/#{job} #{at}/#{server}", "")
+  end
+end
+
+# A world where `expire` last ran for 0, and `timers` are set.
+ran = fn timers ->
+  fn ->
+    world.(timers, [], nil).()
+    Explore.Database.transaction(nil, [], &Timers.due(&1, [%{tool: "expire", inputs: %{}, every: 60}], 0))
+  end
+end
+
+twice = fn _run ->
+  runs = for key <- Explore.Bucket.list_all("runs/"), do: key |> String.replace_prefix("runs/", "") |> Path.split()
+
+  case for {job, servers} <- Enum.group_by(runs, &hd/1, &List.last/1), length(servers) > 1, do: {job, servers} do
+    [] -> nil
+    [{job, servers} | _] -> "#{job} was called by #{Enum.join(servers, " and ")}"
+  end
+end
+
 scenarios = [
   %{
     # Board's lease lapsed at 100 and its alarm fired; as the schedule's call removes it, a new claim's lease is set
@@ -88,6 +120,23 @@ scenarios = [
     crashes: 1,
     loses: 1,
     always: stranded
+  },
+  %{
+    # The lease moves from one server to the other, or one stops and starts again, as a long call runs on.
+    name: "two schedule calls for the same times, as the first's calls run on",
+    world: ran.([{"lease", 100}, {"tick", 90}]),
+    requests: %{a: scheduled.("a", 120), b: scheduled.("b", 125)},
+    crashes: 1,
+    loses: 1,
+    always: twice
+  },
+  %{
+    name: "a schedule call after the next time",
+    world: ran.([]),
+    requests: %{a: scheduled.("a", 120), b: scheduled.("b", 185)},
+    crashes: 1,
+    loses: 1,
+    always: twice
   }
 ]
 

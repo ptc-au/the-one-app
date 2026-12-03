@@ -32,14 +32,12 @@ defmodule Database do
     lease = Lease.of(call)
     if lease == self(), do: raise("A transaction is already running here: use `query` inside it")
 
-    job = Lease.job(lease)
     # What the caller has seen of this database (`OneCore.Call.session/2`): it's answered no older.
     key = call.own.prefix
     at_least = if options[:latest], do: :latest, else: Call.session(call, key)
 
-    case ask(lease, {call.own.codec, {:transaction, schema, fun, job, at_least}}, :codec_changed) do
+    case ask(lease, {call.own.codec, {:transaction, schema, fun, at_least}}, :codec_changed) do
       {:ok, result, number} ->
-        if job, do: Lease.marked()
         Call.seen(call, key, number)
         result
 

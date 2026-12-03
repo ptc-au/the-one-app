@@ -28,13 +28,10 @@ defmodule Database.Lease do
   write the bucket hasn't answered within `@written_within` is answered as taking longer, never as failed, and its copy
   thrown away, since whether the write got there only the log says.
 
-  The server holding the lease also makes the calls of the app's scheduled jobs. When each job last ran is a
-  row of the database, in `database_scheduled`: the time it was due at. A job that's due is called in a process
-  of its own, whose transactions carry the job and that time (`job/0`), and the first that commits marks it as run,
-  in that same transaction, or is refused where it's marked already. So the mark and what the call wrote reach the
-  log in one entry, or neither does, whichever process keeps the database by then: a server that takes the lease, or
-  this one's started again, reads from the log whether the call is still to make, and a call it makes again meanwhile
-  writes nothing. A call that made no transaction is marked when it ends.
+  The server holding the lease also makes the calls of the app's scheduled jobs and timers. Each is marked as run in
+  the transaction that finds it due (`Database.Timers.due/3`), and called, in a process of its own, only once that's
+  in the log: so the log's fencing has one server make each call, once, and a server that takes the lease, or this
+  one started again, finds it made, even while that call runs on. A call is never stopped by the lease moving.
 
   A call says what wraps the artifact it has (`OneCore.Artifact`). If that isn't what this was opened with, the
   database closes, and the call opens it again: an encrypted artifact's keys are given anew to a server that was
@@ -129,9 +126,8 @@ defmodule Database.Lease do
 
   # What it keeps besides its state. `db` is the copy while it's open, with the build of `Sqlite` that opened it,
   # `{sqlite, db}`, which is the build it's used with (`OneCore.Nif`), `number` the log's last entry it read or
-  # wrote, `logged` the pages logged since the last snapshot and `pages` the copy's size, and `firing` the
-  # scheduled jobs being called here: each one's `job` and the time it was due `at`, by its call's process, and
-  # whether it's `marked` as run yet; `lost_to` the server that last took the lease from this one; `renewing` the look
+  # wrote, `logged` the pages logged since the last snapshot and `pages` the copy's size; `lost_to` the server that
+  # last took the lease from this one; `renewing` the look
   # at the log under way in the background, `unreached` why the last look couldn't read the bucket, `used` when by its
   # monotonic clock it last ran a transaction, and `ticking` whether it looks again every `@renew_every`; `reader` the
   # copy's second connection, which only reads, `checked` the server it follows that it read the log for, as that one
@@ -157,8 +153,7 @@ defmodule Database.Lease do
     ticking: false,
     number: 0,
     logged: 0,
-    pages: 0,
-    firing: %{}
+    pages: 0
   ]
 
   # How long, in milliseconds, a server that's stopping waits for the bucket to answer its handing the lease on: the
@@ -168,21 +163,6 @@ defmodule Database.Lease do
   # How long, in milliseconds, a server whose own copy of the database failed takes no lease after it handed this one
   # on, so a server that can open files takes it rather than this one again (`failed/4`).
   @failed_for 60_000
-
-  @doc """
-  The scheduled job of the database `lease` that this process is the call of, `{job, at}`, until a transaction it
-  made there has marked it as run (`marked/0`), or `nil`. A job's call may write to other apps' databases too, as
-  one keeping something in its person's Vault does, and those have no schedule of its.
-  """
-  def job(lease) do
-    case Process.get(__MODULE__) do
-      {^lease, job, at} -> {job, at}
-      _ -> nil
-    end
-  end
-
-  @doc "This process's scheduled job is marked as run."
-  def marked, do: Process.delete(__MODULE__)
 
   @doc """
   The process for the database that is the calling app's own artifact, on the server running the call. It
@@ -272,23 +252,20 @@ defmodule Database.Lease do
   end
 
   # A transaction on a database that isn't being looked at in the background starts that first.
-  def handle_event({:call, _from} = type, {_codec, {:transaction, _, _, _, _}} = content, state, %{ticking: false} = data)
+  def handle_event({:call, _from} = type, {_codec, {:transaction, _, _, _}} = content, state, %{ticking: false} = data)
       when state in [:holding, :writing] do
     {:keep_state, %{data | ticking: true}, [{{:timeout, :renew}, @renew_every, nil}, {:next_event, type, content}]}
   end
 
-  def handle_event({:call, _from} = type, {_codec, {:transaction, schema, fun, job, at_least}} = content, state, data) do
+  def handle_event({:call, _from} = type, {_codec, {:transaction, schema, fun, at_least}} = content, state, data) do
     data = %{data | used: System.monotonic_time(:millisecond)}
 
     transact(
       {type, content},
       state,
       data,
-      # A job's call is marked as run first, so what its transaction does to its own timer, as setting it for the next
-      # time, is what's kept.
       fn db ->
         migrate(db, schema)
-        if job, do: mark(db, job)
         fun.(db)
       end,
       at_least
@@ -296,7 +273,7 @@ defmodule Database.Lease do
   end
 
   def handle_event({:call, _from} = type, {_codec, {:schedule, jobs, _fire, now}} = content, state, data),
-    do: transact({type, content}, state, data, &due(&1, jobs, now))
+    do: transact({type, content}, state, data, &Database.Timers.due(&1, jobs, now))
 
   # What the look in the background found. One that finds another server took the lease has it lose it now.
   def handle_event(:info, {ref, renewal}, state, %{renewing: %Task{ref: ref}} = data) do
@@ -338,18 +315,6 @@ defmodule Database.Lease do
   end
 
   def handle_event({:timeout, :written}, nil, _state, _data), do: :keep_state_and_data
-
-  # A job's call ended. One that committed no transaction is marked as run now, unless the lease has gone: then the
-  # server holding it makes the call.
-  def handle_event(:info, {:DOWN, _monitor, :process, caller, _why} = down, state, data) do
-    case pop_in(data.firing[caller]) do
-      {%{marked: false} = firing, data} when state in [:holding, :writing] ->
-        transact({:info, down}, state, data, &mark(&1, {firing.job, firing.at}))
-
-      {_firing, data} ->
-        {:keep_state, data}
-    end
-  end
 
   # Its server says it's stopping, or it isn't ready and another that may hold it is (`yields?/1`): the lease is
   # handed on now, once a write being logged is done.
@@ -562,41 +527,21 @@ defmodule Database.Lease do
     {:keep_state, data, actions}
   end
 
-  # What a transaction gave, once that's safe to say, and what follows from it: a call that asked is answered, the
-  # job whose call made it is marked as run, and the jobs a schedule found due are called, each in a process of its
-  # own. A call that has marked its job as run is done with it, even while its process is still ending. A database
-  # is kept as a snapshot once its log is long enough.
+  # What a transaction gave, once that's safe to say, and what follows from it: a call that asked is answered, and the
+  # jobs a schedule found due, marked as run by then, are called, each in a process of its own. A database is kept as a
+  # snapshot once its log is long enough.
   # A transaction's answer says the log's entry the copy was at, which it's as of (`OneCore.Call.seen/3`).
-  defp done({{:call, {caller, _tag} = from}, {_codec, {:transaction, _schema, _fun, job, _at_least}}}, ran, data) do
-    data =
-      if job && data.firing[caller] && match?({:ok, _}, ran), do: put_in(data.firing[caller].marked, true), else: data
-
+  defp done({{:call, from}, {_codec, {:transaction, _schema, _fun, _at_least}}}, ran, data) do
     {snapshot(data, ran), [{:reply, from, with({:ok, result} <- ran, do: {:ok, result, data.number})}]}
   end
 
   defp done({{:call, from}, {_codec, {:schedule, _jobs, fire, _now}}}, {:ok, due} = ran, data) do
-    calling = for {_caller, %{job: job, marked: false}} <- data.firing, do: job
-
-    lease = self()
-
-    firing =
-      for {job, at, called} <- due, job not in calling, into: data.firing do
-        {caller, _monitor} =
-          spawn_monitor(fn ->
-            Process.put(__MODULE__, {lease, job, at})
-            fire.(called)
-          end)
-
-        {caller, %{job: job, at: at, marked: false}}
-      end
-
-    {snapshot(%{data | firing: firing}, ran), [{:reply, from, :ok}]}
+    for {_job, _at, called} <- due, do: spawn(fn -> fire.(called) end)
+    {snapshot(data, ran), [{:reply, from, :ok}]}
   end
 
   defp done({{:call, from}, {_codec, {:schedule, _jobs, _fire, _now}}}, raised, data),
     do: {data, [{:reply, from, raised}]}
-
-  defp done({:info, {:DOWN, _monitor, :process, _caller, _why}}, ran, data), do: {snapshot(data, ran), []}
 
   # Another server wrote the log's next entry: the lease is theirs, and what this one committed to its copy since
   # is thrown away with it, a write being logged too. An event in `actions` is handled again where it is now, which for
@@ -672,63 +617,6 @@ defmodule Database.Lease do
   end
 
   defp unpin(reader), do: {:ok, _} = sqlite(reader, "commit")
-
-  # The jobs and timers that are due at `now`: each one's name here, the time it was due at, and the job. A job is due
-  # at each whole multiple of its `every` seconds, and the newest of those that passed is the one that's made up
-  # for. One that's new is first due at the next. A timer is due at its `at` (`Database.timer/5`).
-  defp due(db, jobs, now), do: jobs_due(db, jobs, now) ++ timers_due(db, now)
-
-  defp timers_due(db, now) do
-    Database.query(db, Database.Timers.table())
-
-    for %{"job" => job, "tool" => tool, "inputs" => inputs, "at" => at} <-
-          Database.query(db, "select job, tool, inputs, at from database_timers where at <= ?", [now]),
-        do: {"timer " <> job, at, %{tool: tool, inputs: JSON.decode!(inputs)}}
-  end
-
-  defp jobs_due(db, jobs, now) do
-    Database.query(db, """
-    create table if not exists database_scheduled (job text primary key, fired integer not null) without rowid
-    """)
-
-    fired = Map.new(Database.query(db, "select job, fired from database_scheduled"), &{&1["job"], &1["fired"]})
-
-    Enum.flat_map(jobs, fn called ->
-      job = "#{called.tool} #{JSON.encode!(called.inputs)}"
-      at = div(now, called.every) * called.every
-
-      case fired[job] do
-        nil ->
-          Database.query(db, "insert into database_scheduled (job, fired) values (?, ?)", [job, at])
-          []
-
-        fired when fired < at ->
-          [{job, at, called}]
-
-        _fired ->
-          []
-      end
-    end)
-  end
-
-  # Marks a job as run for the time it was due at. If it's marked already, a server that held the lease
-  # meanwhile made the call, and this one's writes aren't kept.
-  defp mark(db, {"timer " <> job, at}) do
-    # One that repeats is next due at the first of its times after now, and one that doesn't is done.
-    repeated = """
-    update database_timers set at = at + every * ((cast(strftime('%s', 'now') as integer) - at) / every + 1)
-    where job = ? and at = ? and every is not null returning job
-    """
-
-    if Database.query(db, repeated, [job, at]) == [] and
-         Database.query(db, "delete from database_timers where job = ? and at = ? and every is null returning job", [job, at]) == [],
-       do: raise("Another server made this timer's call")
-  end
-
-  defp mark(db, {job, at}) do
-    marked = "update database_scheduled set fired = ? where job = ? and fired < ? returning job"
-    if Database.query(db, marked, [at, job, at]) == [], do: raise("Another server made this scheduled call")
-  end
 
   # Reads the log: following the server it names, or holding with the database opened if it names this one.
   # `reached` is called once the bucket has answered its first read. It's a span, `database catch up`, of how long that
