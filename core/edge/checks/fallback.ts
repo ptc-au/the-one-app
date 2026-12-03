@@ -126,7 +126,7 @@ function machine(name: string, step: typeof decide, breaks = false): Machine<Sta
       const ago = (at: number | null) => (at === null ? null : Math.min(state.now - at, WAKE + 1));
       const kept = { started: ago(state.kept.started), slept: ago(state.kept.slept) };
       const unserved = state.unserved && { since: ago(state.unserved.since), at: ago(state.unserved.at) };
-      return JSON.stringify({ ...state, now: 0, kept, unserved, went: ago(state.went), called: ago(state.called), alarm: state.alarm === null ? null : Math.max(state.alarm - state.now, -WAKE - 1) });
+      return { ...state, now: 0, kept, unserved, went: ago(state.went), called: ago(state.called), alarm: state.alarm === null ? null : Math.max(state.alarm - state.now, -WAKE - 1) };
     },
     always: (before, label, after) => {
       const looked = after.now > before.now;

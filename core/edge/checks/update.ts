@@ -54,15 +54,14 @@ const REACHED = new Set(["prepared", "went", "started", "ready"]);
 
 /**
  * `value` as a world's key has it: each time in it (each of its own numbers, where they're all `times`) as how far it
- * is from `now`, as the decisions read the time only against now, what decides nothing left out, and its fields in one
- * order, whatever order they were set in.
+ * is from `now`, as the decisions read the time only against now, and what decides nothing left out.
  */
 function relative(value: unknown, now: number, times = false): unknown {
   if (typeof value !== "object" || value === null) return value;
   if (Array.isArray(value)) return value.map((each) => relative(each, now));
   const record = "server_update_status" in value;
   const out: Record<string, unknown> = {};
-  for (const name of Object.keys(value).sort()) {
+  for (const name of Object.keys(value)) {
     const each = (value as Record<string, unknown>)[name];
     if (each === undefined || (record && REPORTED.has(name))) continue;
     out[name] = typeof each !== "number" ? relative(each, now) : REACHED.has(name) ? 0 : times || SINCE.has(name) ? each - now : each;
@@ -415,7 +414,7 @@ function machine(setup: Setup): Machine<World> {
     // The decisions read the time only against now, so two worlds a time apart are one: each time is kept as how far
     // it is from now. When each step was reached changes nothing that follows.
     key: ({ now, updater: { timings, behind, ...updater }, reported, servers, ...counts }) =>
-      JSON.stringify([counts, relative(updater, now), relative(behind, now, true), relative(reported, now), relative(servers, now)]),
+      [counts, relative(updater, now), relative(behind, now, true), relative(reported, now), relative(servers, now)],
     always: (before, label, after) => {
       const restarting = keys.filter((key) => after.servers[key].since !== undefined);
       if (restarting.length > 1) return `${restarting.join(" and ")} restart at once`;

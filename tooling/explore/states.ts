@@ -34,8 +34,8 @@ export type Machine<S> = {
   init: S[];
   /** Everything that can happen next, each as what it's called and the state after. */
   moves: (state: S) => [string, S][];
-  /** What of a state decides what can happen next, by which two states are one: all of it, where left out, whatever order its fields were set in. */
-  key?: (state: S) => string;
+  /** What of a state decides what can happen next, by which two states are one: all of it, where left out. A value, whose fields count whatever order they were set in. */
+  key?: (state: S) => unknown;
   /** The invariant, which must hold of each step: a sentence saying how it was violated, or null. */
   always: (before: S, label: string, after: S) => string | null;
   /** The invariant that must hold where nothing more can happen. */
@@ -89,9 +89,88 @@ export async function search(file: string, index: number, threads = Number(proce
   return { states: Math.min(Atomics.load(counts, COUNT), most), short: Atomics.load(counts, STOP) === 1, violated };
 }
 
-/** A state as its key, all of it, whatever order its fields were set in. */
-const canonical = (state: unknown) =>
-  JSON.stringify(state, (_, value) => (value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1))) : value));
+// A state's key is hashed field by field as it's walked, in two 32-bit lanes, rather than written out as a string and
+// hashed: a field's hash doesn't depend on the order of the others (an object's is the sum of its fields' hashes), so
+// nothing is sorted or copied. Two keys are one state where their hashes (64 bits, as before) are, the collision
+// chance the head of this file gives.
+const scratch = new Float64Array(1);
+const bits = new Uint32Array(scratch.buffer);
+const mix = (h: number) => {
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  return h ^ (h >>> 16);
+};
+const names = new Map<string, [number, number]>();
+let low = 0;
+let high = 0;
+/** Sets `low` and `high` to the hash of `value`, as JSON would write it: `undefined` fields left out, and in an array as null. */
+function walk(value: unknown): void {
+  switch (typeof value) {
+    case "string": {
+      let a = 0x811c9dc5 ^ value.length;
+      let b = 0x9e3779b9;
+      for (let at = 0; at < value.length; at++) {
+        const code = value.charCodeAt(at);
+        a = Math.imul(a ^ code, 0x01000193);
+        b = Math.imul(b + code, 0x85ebca6b) ^ (b >>> 11);
+      }
+      low = mix(a ^ 1);
+      high = mix(b ^ a ^ 2);
+      return;
+    }
+    case "number":
+      if (!Number.isFinite(value)) break;
+      scratch[0] = value === 0 ? 0 : value;
+      low = mix(bits[0] ^ mix(bits[1] ^ 3));
+      high = mix(bits[1] + 4 + Math.imul(bits[0], 0x9e3779b1));
+      return;
+    case "boolean":
+      low = value ? 5 : 6;
+      high = value ? 7 : 8;
+      return;
+    case "object":
+      if (value === null) break;
+      if (Array.isArray(value)) {
+        let a = value.length + 9;
+        let b = 10;
+        for (const each of value) {
+          walk(each);
+          a = mix(Math.imul(a, 31) + low);
+          b = mix(Math.imul(b, 37) ^ high);
+        }
+        low = a;
+        high = b;
+        return;
+      }
+      {
+        let a = 11;
+        let b = 12;
+        for (const name in value) {
+          const each = (value as Record<string, unknown>)[name];
+          if (each === undefined) continue;
+          let named = names.get(name);
+          if (!named) {
+            walk(name);
+            names.set(name, (named = [low, high]));
+          }
+          const [nameLow, nameHigh] = named;
+          walk(each);
+          a = (a + mix(nameLow + Math.imul(low, 0x9e3779b1))) | 0;
+          b = (b + mix(nameHigh ^ Math.imul(high, 0x85ebca6b))) | 0;
+        }
+        low = mix(a);
+        high = mix(b);
+        return;
+      }
+  }
+  low = 13;
+  high = 14;
+}
+/** The hash of a state's key, 64 bits, never 0. */
+const hashed = (key: unknown) => {
+  walk(key);
+  return (BigInt.asIntN(32, BigInt(high)) << 32n) | BigInt(low >>> 0) || 1n;
+};
 
 /** One worker: depth first from what it's given, giving away the moves nearest the start of its path to one that's idle. */
 async function work<S>(machine: Machine<S>, worker: number, { table: buffer, counts: countsBuffer }: Shared) {
@@ -99,10 +178,10 @@ async function work<S>(machine: Machine<S>, worker: number, { table: buffer, cou
   const counts = new Int32Array(countsBuffer);
   const mask = table.length - 1;
   const most = machine.most ?? 20_000_000;
-  const key = machine.key ?? canonical;
+  const key = machine.key ?? ((state: S) => state);
   /** Whether the state is new, entering its hash in the table if so: linear probing, by compare-and-swap. */
   const enters = (state: S) => {
-    const hash = BigInt.asIntN(64, Bun.hash.xxHash64(key(state))) || 1n;
+    const hash = hashed(key(state));
     for (let at = Number(hash & BigInt(mask)); ; at = (at + 1) & mask) {
       const there = Atomics.compareExchange(table, at, 0n, hash);
       if (there === 0n) return Atomics.add(counts, COUNT, 1) < most || (Atomics.store(counts, STOP, 1), false);
