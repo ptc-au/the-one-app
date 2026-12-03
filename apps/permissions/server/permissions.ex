@@ -23,13 +23,13 @@ defmodule Permissions do
   @impl true
   def icon, do: "icon.svg"
 
-  # An owner is an editor, and an editor is a viewer: what each relation is enough for. An installer adds apps
+  # An owner is an editor, and an editor is a viewer: what each relation is enough for. A deployer adds apps
   # for a user, a group or the network, which their owner does too, and is nothing more.
   @enough %{
     "viewer" => ~w(viewer editor owner),
     "editor" => ~w(editor owner owner),
     "owner" => ~w(owner owner owner),
-    "installer" => ~w(installer owner owner)
+    "deployer" => ~w(deployer owner owner)
   }
 
   @schema [
@@ -90,7 +90,7 @@ defmodule Permissions do
       description: "Who: users/<name>, groups/<name>, everyone, an app's artifact's name, or a link's holder"
     }
 
-    relation = %{type: "string", enum: ~w(viewer editor owner installer member parent), description: "The relation"}
+    relation = %{type: "string", enum: ~w(viewer editor owner deployer member parent), description: "The relation"}
     reaching = %{type: "string", enum: ~w(viewer editor owner), description: "The relation. viewer if left out"}
     tuple = %{type: "object", properties: %{artifact: artifact, relation: relation, who: who}}
     tuple = Map.put(tuple, :required, ["artifact", "relation", "who"])
@@ -169,7 +169,7 @@ defmodule Permissions do
             "or may install apps for it",
         inputs: %{
           type: "object",
-          properties: %{artifact: artifact, relation: Map.put(relation, :enum, ~w(viewer editor owner installer))},
+          properties: %{artifact: artifact, relation: Map.put(relation, :enum, ~w(viewer editor owner deployer))},
           required: ["artifact", "relation"]
         },
         outputs: %{type: "object", properties: %{users: %{type: "array", items: %{type: "string"}, description: "users/<name>, or everyone"}}, required: ["users"]}
@@ -370,13 +370,13 @@ defmodule Permissions do
       else: {:refuse, "#{who} isn't a member of #{of}. Whoever owns it adds them, with permissions_share."}
   end
 
-  def hook("reach", %{"who" => who, "relation" => "installer", "artifact" => artifact}, call) do
-    if transaction(call, &may?(&1, who, "installer", artifact)),
+  def hook("reach", %{"who" => who, "relation" => "deployer", "artifact" => artifact}, call) do
+    if transaction(call, &may?(&1, who, "deployer", artifact)),
       do: :ok,
       else:
         {:refuse,
-         "#{who} can't install apps for #{artifact}. Whoever can installs it for them, or its owner lets them, " <>
-           "with permissions_share --relation installer."}
+         "#{who} can't deploy apps for #{artifact}. Whoever can deploys it for them, or its owner lets them, " <>
+           "with permissions_share --relation deployer."}
   end
 
   def hook("reach", %{"who" => who, "relation" => relation, "artifact" => artifact}, call) do
@@ -432,7 +432,7 @@ defmodule Permissions do
   end
 
   # Whoever may see an artifact, or is in it, sees who has which relation to it: everyone in the network sees who
-  # owns it and installs its apps. A tuple's who is a user, a group, whose members are followed, or everyone,
+  # owns it and deploys its apps. A tuple's who is a user, a group, whose members are followed, or everyone,
   # which is said as it is.
   def call("users", %{"artifact" => artifact, "relation" => relation}, call) do
     transaction(call, fn db ->
@@ -811,9 +811,9 @@ defmodule Permissions do
 
   # Raises unless whoever asks may write or remove a tuple with this relation to the artifact: an owner or an
   # editor shares up to their own relation, and only an owner adds or removes an owner, a member or a parent, or
-  # says who installs apps: a group's members see what's made for it.
+  # says who deploys apps: a group's members see what's made for it.
   defp shares!(db, call, artifact, relation) do
-    owner = relation in ["owner", "member", "installer", "parent"]
+    owner = relation in ["owner", "member", "deployer", "parent"]
     reaches!(db, asking(call), if(owner, do: "owner", else: "editor"), artifact)
   end
 

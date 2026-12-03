@@ -288,7 +288,7 @@ defmodule OneCore.Tools.Definitions do
     %{
       name: "deploy",
       exempts_app: true,
-      installs: true,
+      deploys: true,
       task_support: :optional,
       description: """
       Adds an app for you, or updates it, from a commit of its git repo (`from`), which the server fetches, or from
@@ -386,7 +386,7 @@ defmodule OneCore.Tools.Definitions do
     },
     %{
       name: "apps",
-      installs: true,
+      deploys: true,
       read_only: true,
       description: """
       Lists the apps that run for you, as `npm ls` does packages: your own, your groups' and the network's, and asked
@@ -438,7 +438,7 @@ defmodule OneCore.Tools.Definitions do
     %{
       name: "apps_update",
       exempts_app: true,
-      installs: true,
+      deploys: true,
       task_support: :optional,
       description: """
       Updates an app that runs for you to the latest commit of the git repo it was deployed from, on its branch
@@ -452,7 +452,7 @@ defmodule OneCore.Tools.Definitions do
     %{
       name: "apps_trust",
       exempts_app: true,
-      installs: true,
+      deploys: true,
       task_support: :optional,
       description: """
       Makes an app trusted, running on a server acting for whoever it's for with everything it can reach, or untrusted,

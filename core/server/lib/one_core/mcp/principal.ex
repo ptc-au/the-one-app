@@ -6,7 +6,7 @@ defmodule OneCore.Mcp.Principal do
 
   A request is for whoever it's from, unless it says who else: a group, the network, or a person. It then runs for
   them, with their artifacts, once the apps that validate `reach` say whoever asked is their `member`, or, for a tool
-  of One Core's that says `installs` (what's installed for them), their `installer`, as a network's owner is of each
+  of One Core's that says `deploys` (what's deployed for them), their `deployer`, as a network's owner is of each
   person, as Google Workspace's admin assigns an app to one user. An app's tool runs only as far as whoever asked may
   what that app made for them (`OneCore.Apps.Calls`).
   """
@@ -32,7 +32,7 @@ defmodule OneCore.Mcp.Principal do
   - `device`, in what came in at the network's address, is the device the edge says it's from: it proved
     that there, as a connection proves a key here. Over a connection, it's the device a run of a client runs for,
     with `attestation` (`OneCore.User.device/2`).
-  - `subject` names who else the request is for: a group, the network, or for a tool that `installs`, a person.
+  - `subject` names who else the request is for: a group, the network, or for a tool that `deploys`, a person.
 
   Otherwise it's from whoever's device `from` is. `relations` are what whoever asked is to be of whoever else it's
   for, any one of them.

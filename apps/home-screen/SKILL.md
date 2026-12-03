@@ -33,7 +33,7 @@ Its words:
   saying why.
 - One about whoever opens it (`subject: "user"`) is only in a user's App Library, wherever it's installed, and opens
   for them.
-- Installing an app puts its code on a server, so for the network only its owners and those they let (`installer`,
+- Installing an app puts its code on a server, so for the network only its owners and those they let (`deployer`,
   see `permissions`) do it, and for a group, its owners. Whoever can't asks one of them themselves.
 
 ## Categories

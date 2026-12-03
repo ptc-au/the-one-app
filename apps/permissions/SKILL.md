@@ -15,7 +15,7 @@ app deciding, nobody but the network's first owner does anything.
 Its words:
 
 - **Relation tuple**: one line of who may do what, as in Zanzibar: an artifact, a relation (`owner`, `editor`, `viewer`,
-  `installer`, `parent`, `member`) and a subject, as in SpiceDB and OpenFGA. An owner is an editor, and an editor is a viewer. A
+  `deployer`, `parent`, `member`) and a subject, as in SpiceDB and OpenFGA. An owner is an editor, and an editor is a viewer. A
   user, a group, everyone, a server, an app and the holder of a sharing link are all a subject. Whoever asks for a
   call is its actor. Avoid: fact, grant.
 
@@ -38,9 +38,9 @@ Its words:
   name, and to a user or a group to everything that's theirs: a group's owner owns its apps and what they keep. `member` puts a user or
   a group in a group. `parent` names another artifact as who, and gives whoever has a relation to that one the
   same relation to this.
-- `installer` of the network (or of a group) may install apps for it, as its owner does, and nothing more an owner
-  may: `share --artifact network --relation installer --who users/carol`, which only an owner writes or removes.
-  `users --artifact network --relation installer` lists who may, owners among them; anyone in the network sees it.
+- `deployer` of the network (or of a group) may deploy apps for it, as its owner does, and nothing more an owner
+  may: `share --artifact network --relation deployer --who users/carol`, which only an owner writes or removes.
+  `users --artifact network --relation deployer` lists who may, owners among them; anyone in the network sees it.
 - `share` writes a tuple and `unshare` removes one, or finds it already gone. An owner or an editor shares with viewers and editors, and
   only an owner adds an owner, a group's member or a parent. `unshare` refuses to remove the last owner of the network or of a group. Whoever asks shares only what they may themselves,
   whoever the call runs for. `shared` lists an artifact's tuples,

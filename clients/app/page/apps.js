@@ -120,12 +120,12 @@ function launcherIn(resources) {
   return got.launcher
 }
 
-/// Who may install for everyone, if not this person, who then can't install a Home Screen: "Only Andre can install a
+/// Who may arrange everyone's Home Screen, if not this person, who then can't install a Home Screen: "Only Andre can install a
 /// Home Screen for Everyone", by the names they go by, as the App Store says it. Nothing where they can, or where
 /// the network can't say.
 async function only() {
   try {
-    const [{ who }, { users }] = await Promise.all([call("permissions_check", { artifact: "network" }), call("permissions_users", { artifact: "network", relation: "installer" })])
+    const [{ who }, { users }] = await Promise.all([call("permissions_check", { artifact: "network" }), call("permissions_users", { artifact: "network", relation: "owner" })])
     if (users.includes(who) || users.includes("everyone")) return undefined
     const { people } = await call("sign-in_everyone").catch(() => ({ people: [] }))
     const called = (/** @type {string} */ user) => people.find((/** @type {{ who: string }} */ person) => person.who === user)?.called ?? user.replace(/^users\//, "").replace(/^./, (first) => first.toUpperCase())
