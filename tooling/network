@@ -37,8 +37,7 @@
 #
 # It builds what isn't built, then starts the network's server in the folder, which is where everything the network
 # keeps goes but its bucket: each server's home, its edge's, a client's home and the logs. A new network has every app of this
-# repo deployed for it, and installs the ones a network starts with (`OneCore.Apps.Lifecycle.make_first_owner/1`); after that,
-# deploy an app you change into it. Starting again in the same folder carries on with what's there, on the same
+# repo deployed for it, running for everyone in it; after that, deploy an app you change into it. Starting again in the same folder carries on with what's there, on the same
 # ports. Without `start`, it runs in the foreground, as `docker compose up` does, and says `READY <address>` once it
 # answers; Ctrl-C stops it. Its PID is in the folder's `pid`, and each server's is in `<folder>/<server>.pid`.
 #

@@ -1,16 +1,13 @@
 defmodule OneCore.Tools.Agents do
   @moduledoc "One Core's own tools an agent finds and runs the others with: `skills`, `search`, and code mode's `execute` and `call`, as `OneCore.Tools` calls them, with their definitions in `OneCore.Tools.Definitions`."
   alias OneCore.{CodeMode, Apps, Search, Skills}
-  alias OneCore.Apps.Deploy
 
   @doc "Runs its tool `name` with `inputs`, as `OneCore.Tools.call/5` hands it on."
   def run("skills", inputs, {_actor, subject}, _forward, _request) do
     with {:error, why} <- Skills.run(inputs, subject), do: raise(why), else: ({:ok, read} -> read)
   end
 
-  # What anyone has deployed is read from the bucket, meanwhile.
   def run("search", %{"query" => query} = inputs, {_actor, subject}, _forward, request) do
-    deployed = Task.async(&Deploy.deployed/0)
     tools = request.tools.()
 
     %{
@@ -20,7 +17,6 @@ defmodule OneCore.Tools.Agents do
           Map.get(inputs, "limit", 8),
           tools,
           Apps.reached(subject),
-          Task.await(deployed, 30_000),
           request.mode
         )
     }

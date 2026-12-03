@@ -34,8 +34,8 @@ defmodule Mix.Tasks.Network do
 
   makes the user of that name the network's first owner, which a network gets once (`OneCore.User`), and where
   people sign in, says where they join. Before it has one, every app of this repo is deployed for the network, as
-  their author publishes them, so it has them to install: making its first owner installs the ones a network starts
-  with. After that, an app changed here is deployed into it as any is (`one deploy`).
+  their author publishes them, and runs for everyone in it. After that, an app changed here is deployed into it as any
+  is (`one deploy`).
 
       mix network <folder> --development
 
@@ -47,13 +47,6 @@ defmodule Mix.Tasks.Network do
 
   has the server ask the code reloader running as that node, by its short name, before it answers a client's request,
   which loads what changed in this checkout into it (`tooling/code_reloader.exs`).
-
-      mix network <folder> <server> --without <app>
-
-  starts a server after removing that app from what's installed for whoever the server is for. It's the way back
-  for whoever runs one of their servers, when an app that decides who may do what has broken and so refuses
-  its own removal: nothing is asked of any app. With none left deciding, nobody does anything but the
-  network's first owner, who puts it back.
 
   Run by `one serve run`, which says so in `ONE_SERVER_STATUS`, it's told what it is and its start's reads on its
   input, as a release is (`OneCore.Release.listen/0`).
@@ -74,7 +67,6 @@ defmodule Mix.Tasks.Network do
              address: :string,
              development: :boolean,
              subject: :string,
-             without: :string,
              owner: :string,
              name: :string,
              reloader: :string
@@ -88,8 +80,7 @@ defmodule Mix.Tasks.Network do
     end
   end
 
-  # Deploys each of this repo's apps for the network from its folder, as `one deploy --files-from` sends it,
-  # installing none: each is the network's to install. They're deployed side by side, as people deploy apps to a
+  # Deploys each of this repo's apps for the network from its folder, as `one deploy --files-from` sends it. They're deployed side by side, as people deploy apps to a
   # network, since one at a time took 21 s of a network's start. A network started here runs on this machine alone, so
   # an app's `server/checksums.json` names only the builds of its NIFs and programs for this kind of machine, and the
   # others (37 of a network's 93 MB in its bucket) are neither downloaded nor kept.
@@ -111,7 +102,7 @@ defmodule Mix.Tasks.Network do
           do: %{files | "server/checksums.json" => built_here(sums)},
           else: files
 
-      case Deploy.deploy("network", name, files, nil, true, fn _version -> false end) do
+      case Deploy.deploy("network", name, files, nil, true) do
         {:ok, _number, _warnings} -> Logger.info("#{name} is deployed for the network")
         {:error, why} -> Logger.error("#{name} wasn't deployed for the network: #{why}")
       end
@@ -162,18 +153,6 @@ defmodule Mix.Tasks.Network do
 
             one add_server --key #{key}
         """)
-    end
-
-    if without = options[:without] do
-      owner = options[:subject] || "network"
-
-      case OneCore.Apps.Lifecycle.uninstall(owner, without, {nil, owner}) do
-        %{} ->
-          Mix.shell().info("#{without} is removed from what's installed for #{options[:subject] || "the network"}.")
-
-        {:error, why} ->
-          Mix.shell().error("#{without} wasn't removed: #{why}")
-      end
     end
 
     if owner = options[:owner] do

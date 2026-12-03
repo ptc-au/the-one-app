@@ -52,7 +52,7 @@ defmodule OneCore.Apps.Git do
   @doc "Removes what servers of builds before `fetch/4` kept: a clone of each repo they read, in `git/`."
   def forget_kept, do: File.rm_rf(Path.join(Server.home(), "git"))
 
-  # What git fetches a source from: `owner/repo` is on GitHub, as `one install` reads it, and `<transport>::<address>`
+  # What git fetches a source from: `owner/repo` is on GitHub, as `one deploy` reads it, and `<transport>::<address>`
   # its bundle.
   defp url(source, trusted, bundle, copy) do
     cond do

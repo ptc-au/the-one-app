@@ -2,7 +2,7 @@ defmodule OneCore.Search do
   @moduledoc """
   Code mode's `search`, and `one search`: the tools for a task among those whoever asks has, best first, each with
   the exact way to call it, what it does, whether it only reads and whether it runs as a task, then the skill of each
-  app they're in. It also offers the apps they could install that match, from what anyone has deployed.
+  app they're in.
 
   It ranks as the `search()` inside a code mode script does (OpenCode's, `@opencode/codemode`'s `tool-runtime.js`),
   over the same tools: field-weighted BM25 over each tool's name, its app's name, its description, its inputs'
@@ -30,16 +30,13 @@ defmodule OneCore.Search do
 
   @doc """
   The answer to `query`, at most `limit` of `tools` (as MCP lists them, an app's saying whose it is in `_meta`),
-  `running` being the apps they're from and `deployed` what anyone has deployed. Its calls are written for
-  `mode`: `:code` or `:cli`.
+  `running` being the apps they're from. Its calls are written for `mode`: `:code` or `:cli`.
   """
-  def run(query, limit, tools, running, deployed, mode) do
+  def run(query, limit, tools, running, mode) do
     matches = query |> rank(index(tools, running)) |> Enum.take(max(limit, 1))
-    installed = MapSet.new(running, fn {_name, version} -> version.artifact end)
-    could = installable(deployed, installed, query, matches == [], mode)
 
     if matches == [] do
-      nothing(could, Enum.sort(Map.keys(running)), mode)
+      nothing(Enum.sort(Map.keys(running)), mode)
     else
       calls = for entry <- matches, do: call(entry.app, entry.tool, mode)
       room = @matches - Enum.sum(for call <- calls, do: String.length(call) + 4)
@@ -55,7 +52,7 @@ defmodule OneCore.Search do
         end
 
       shown = for(entry <- matches, entry.app != nil, do: {entry.app, running[entry.app]}) |> Enum.uniq()
-      Enum.join(lines ++ skills(shown, mode) ++ could, "\n\n")
+      Enum.join(lines ++ skills(shown, mode), "\n\n")
     end
   end
 
@@ -231,50 +228,7 @@ defmodule OneCore.Search do
     end
   end
 
-  # The apps whoever asked could install that match, ranked as tools are, by their names, what they're for and
-  # their tools' names: those with one of the words in their name, or, when nothing they have matches, any. All
-  # there is of one is what its listing says.
-  defp installable(deployed, installed, query, none, mode) do
-    entries =
-      for app <- deployed, not MapSet.member?(installed, app.app) do
-        %{
-          path: app.app,
-          app: app,
-          fields: %{
-            name: [],
-            namespace: [Path.basename(app.app), app.title],
-            description: [app.description],
-            namespaceDescription: [],
-            parameters: app.tools
-          },
-          length: 1
-        }
-      end
-      |> Enum.sort_by(& &1.path)
-
-    words = MapSet.new(search_words(query))
-
-    named = fn entry ->
-      Enum.any?(entry.fields.namespace, &Enum.any?(search_words(&1), fn word -> word in words end))
-    end
-
-    case query |> rank(index(entries)) |> Enum.filter(&(none or named.(&1))) |> Enum.take(5) do
-      [] ->
-        []
-
-      could ->
-        lines =
-          for %{app: app} <- could do
-            install = call(nil, %{name: "install", inputs: nil}, mode, app: app.app)
-            about = if app.description == "", do: "", else: ": " <> String.trim_trailing(app.description, ".")
-            "- #{app.title} (#{app.app})#{about}. #{install} installs it for you."
-          end
-
-        ["Not installed for you yet, and may do it:\n" <> Enum.join(lines, "\n")]
-    end
-  end
-
-  defp nothing(could, apps, mode) do
+  defp nothing(apps, mode) do
     make =
       case mode do
         :cli ->
@@ -284,13 +238,7 @@ defmodule OneCore.Search do
           ~s(If no app does it yet, make one: the skill building-apps says how, `skills { name: "building-apps" }`.)
       end
 
-    case could do
-      [] ->
-        "Nothing matches. Try other words, or an app's name: #{Enum.join(apps, ", ")}. #{make}"
-
-      could ->
-        Enum.join(["Nothing installed for you does that." | could] ++ [make], "\n\n")
-    end
+    "Nothing matches. Try other words, or an app's name: #{Enum.join(apps, ", ")}. #{make}"
   end
 
   # The skill of each app a match is in, read at once, as many as fit, and how to read the rest.

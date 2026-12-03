@@ -2,7 +2,7 @@ defmodule OneCore.Tools.Builds do
   @moduledoc "One Core's own tools for the platform's builds: which there are, downloading them, and the network's update, as `OneCore.Tools` calls them, with their definitions in `OneCore.Tools.Definitions`."
   import OneCore.Tools.Helpers
   alias OneCore.{Apps, Bucket, Builds, Cache, Protocol, Release, Server, Servers, User}
-  alias OneCore.Apps.{Installed, Store}
+  alias OneCore.Apps.Store
 
   @doc "Runs its tool `name` with `inputs`, as `OneCore.Tools.call/5` hands it on."
   def run("builds", inputs, {actor, subject} = principal, _pass, _request) do
@@ -120,11 +120,11 @@ defmodule OneCore.Tools.Builds do
     end
   end
 
-  # The apps installed for `owner` whose version doesn't run on this server's platform, and why
+  # The apps that run for `owner` whose version doesn't run on this server's platform, and why
   # (`OneCore.Apps.Version.platform/1`). Only one not running here is read from what it said of itself, all at once.
   defp waiting(owner) do
     running = Apps.running(owner)
-    apps = for {name, %{"app" => app}} <- Installed.read(owner), is_binary(app) and not is_map_key(running, name), do: {name, app}
+    apps = for {name, app} <- OneCore.Apps.Visible.running(owner), not is_map_key(running, name), do: {name, app}
     latest = Bucket.read_all(Enum.map(apps, fn {_name, app} -> Store.listing(app) end))
 
     for {{name, app}, latest} <- Enum.zip(apps, latest),

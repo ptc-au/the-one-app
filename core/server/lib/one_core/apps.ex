@@ -1,7 +1,7 @@
 defmodule OneCore.Apps do
   @moduledoc """
   Runs a network's apps on this server, while it keeps running: which versions run, and for whom. Deploying one
-  is `OneCore.Apps.Deploy`, adding and removing one `OneCore.Apps.Installed`, calling one
+  is `OneCore.Apps.Deploy`, what runs for whom `OneCore.Apps.Visible`, calling one
   `OneCore.Apps.Calls`, and what the bucket keeps of one `OneCore.Apps.Store`.
 
   A call runs on the version that was latest when it began. That version stays loaded until its last call ends,
@@ -307,8 +307,6 @@ defmodule OneCore.Apps do
     end
 
     if sync(owner, [], only), do: changed([owner], nil, deployed)
-    # An app updated by a server elsewhere may require what isn't installed for them yet.
-    if Servers.here?(owner), do: Task.start(fn -> OneCore.Apps.Lifecycle.required(owner) end)
     :ok
   end
 

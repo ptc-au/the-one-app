@@ -1241,8 +1241,7 @@ defmodule OneCore.Mcp do
         :code ->
           """
           `search` finds the tools for a task across every app, with each one's exact call in a script and its \
-          app's skill: search before you guess, to learn an app, and before saying you can't, since it offers \
-          apps you could install. `call` calls one or several at once, by their paths, and `execute` runs a short \
+          app's skill: search before you guess, to learn an app, and before saying you can't. `call` calls one or several at once, by their paths, and `execute` runs a short \
           script where one call's answer feeds the next, `const r = await tools.<app>.<tool>({ ... }); return r`: \
           what it returns comes back to you. Skills name tools <app>_<tool>, which in a script is \
           tools.<app>.<tool>, and One Core's own are tools.<tool>.\
@@ -1251,8 +1250,8 @@ defmodule OneCore.Mcp do
         _ ->
           """
           Every tool is listed, and your client's own tool search finds them. Where `one` runs, every tool is also a \
-          command: gmail_search is `one gmail search`, and `one search <words>` finds the tools for a task and offers \
-          apps you could install: use it before saying you can't.\
+          command: gmail_search is `one gmail search`, and `one search <words>` finds the tools for a task: use it \
+          before saying you can't.\
           """
       end
 

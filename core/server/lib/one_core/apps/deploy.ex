@@ -10,7 +10,7 @@ defmodule OneCore.Apps.Deploy do
   alias OneCore.Call.State
   alias OneCore.{Entrypoint, Bucket, Builds, Sandbox, Server, Servers}
   alias OneCore.Apps
-  alias OneCore.Apps.{Installed, Calls, Lifecycle, LoadedVersion, Precompiled, Requires, Store, Version}
+  alias OneCore.Apps.{Calls, LoadedVersion, Precompiled, Requires, Store, Version}
   alias OneCore.Apps.Version.Compile
 
   @network "network"
@@ -35,7 +35,8 @@ defmodule OneCore.Apps.Deploy do
 
   @doc """
   Deploys an app for `owner` from its files by their paths: the app that `name` is for them is updated, for
-  everyone who has it, and if there's none it's a new app of theirs, installed for them. Its app, if it has one, is
+  everyone it runs for, and if there's none it's a new app of theirs, which runs for whoever can see it
+  (`OneCore.Apps.Visible`). Its app, if it has one, is
   built first (`OneCore.Entrypoint`). `from` is the git repo its files came from, as `OneCore.Apps.Store.keep/8` takes
   it, and `trusted` whether it's trusted, where an untrusted app runs in a sandbox (`OneCore.Sandbox`), each as the
   version before had it if `:stored`. Gives its version's number and the compiler's warnings.
@@ -44,11 +45,7 @@ defmodule OneCore.Apps.Deploy do
   reads, and what it wrote is swept by `OneCore.Apps.Store.prune/1`. Everything after is derived from `latest` by
   whoever looks (`OneCore.Apps.sync/2`, `deployed/0`), so one that stops after is deployed all the same.
   """
-  def deploy(owner, name, files, from \\ :stored, trusted \\ :stored),
-    do: deploy(owner, name, files, from, trusted, fn _version -> true end)
-
-  @doc "Deploys as `deploy/5` does, installing it for `owner` only where `install?` says so of the version."
-  def deploy(owner, name, files, from, trusted, install?) do
+  def deploy(owner, name, files, from \\ :stored, trusted \\ :stored) do
     began = System.os_time(:millisecond)
     artifact = target(owner, name, from)
     trusted = if trusted == :stored, do: Store.trusted?(artifact), else: trusted != false
@@ -65,21 +62,19 @@ defmodule OneCore.Apps.Deploy do
          built = Store.deployment(built, was),
          _ = stage.(if(trusted, do: "Compiling its code", else: "Compiling its code in its sandbox")),
          {:ok, version, warnings} <- step("compile", fn -> loaded(artifact, built, trusted) end) do
-      # The deploy holds the version it loaded until it ends, however it ends: what it's installed for holds it after.
+      # The deploy holds the version it loaded until it ends, however it ends: whoever it runs for holds it after.
       try do
-        install = install?.(version)
-
         with {:ok, styling} <- step("lint", fn -> Entrypoint.lint(files, version, trusted) end),
              :ok <- if(why = Version.waiting(name, version), do: {:error, why}, else: :ok),
              :ok <- described(name, version),
              :ok <- routed(name, version, files),
-             :ok <- if(install, do: fits_deploy(owner, name, version), else: :ok),
+             :ok <- fits_deploy(owner, name, version),
              {:ok, warnings} <- if(trusted, do: {:ok, warnings}, else: Sandbox.check(owner, version, built)),
              _ = stage.("Keeping it in the bucket"),
              # Its files, what it describes and that it's listed are written first, and none is read until `latest`
              # names them.
              {:ok, number} <- step("keep", fn -> Store.keep(artifact, name, version, built, files, from, trusted, was) end),
-             :ok <- committed(owner, name, %{"number" => number, "code" => version.code, "trusted" => trusted}, version, install, began) do
+             :ok <- committed(owner, name, %{"number" => number, "code" => version.code, "trusted" => trusted}, version, began) do
           warnings = Enum.join(Enum.reject([warnings, styling | untasked(name, version, built)], &(&1 == "")), "\n")
           {:ok, number, warnings}
         end
@@ -119,25 +114,10 @@ defmodule OneCore.Apps.Deploy do
   def repo(_from), do: nil
 
 
-  # The app a deploy for `owner` makes a version of: the one `name` is for them, or a new one of theirs. Where that's
-  # a narrower owner's copy, a person's own installed for everyone, and what's deployed comes from the same git repo,
-  # it's the same app, and it moves to them: it's deployed as theirs, `<owner>/apps/<name>`, which supersedes the
-  # copy (`OneCore.Apps.Lifecycle.supersede/2`), so the app has one copy, the broadest.
-  #
-  # An app is its repo and its folder there (`Store.identity/2`), so a deploy of one that's another owner's app
-  # already, as broad as this owner or broader, is that app's next version, not a second copy.
-  def target(owner, name, from) do
-    ours = "#{owner}/apps/#{name}"
-
-    case same(owner, name, from) || Apps.app(owner, name) do
-      nil ->
-        ours
-
-      app ->
-        moves = broader?(owner, Store.whose(app)) and Store.repo(from) != nil and Store.repo(from) == Store.repo(app)
-        if moves, do: ours, else: app
-    end
-  end
+  # The app a deploy for `owner` makes a version of: the one `name` is for them, or a new one of theirs. An app is its
+  # repo and its folder there (`Store.identity/2`), so a deploy of one that's another owner's app already, as broad
+  # as this owner or broader, is that app's next version, not a second copy.
+  def target(owner, name, from), do: same(owner, name, from) || Apps.app(owner, name) || "#{owner}/apps/#{name}"
 
   # The broadest app deployed from the same repo and folder, by the same name, that isn't narrower than `owner`.
   defp same(owner, name, %{} = from) do
@@ -158,31 +138,19 @@ defmodule OneCore.Apps.Deploy do
   defp breadth("groups/" <> _), do: 1
   defp breadth(_user), do: 0
 
-  # After `latest`: its author has it installed by the installation machine's own move for an app they deployed, and
-  # the servers of whoever has it take it, this one at once, with the version the deploy loaded. The deploy answers
-  # once this one runs it, as the others load it: one restarting onto a new build answers nothing until it's up, and
-  # held every deploy that long (133 s while a network updated). It supersedes the narrower copies of itself, once
-  # it's answered.
-  defp committed(owner, name, %{"number" => number} = latest, %Version{artifact: artifact} = version, install, began) do
+  # After `latest`: the servers of whoever it runs for take it, this one at once, with the version the deploy loaded.
+  # The deploy answers once this one runs it, as the others load it: one restarting onto a new build answers nothing
+  # until it's up, and held every deploy that long (133 s while a network updated).
+  defp committed(owner, name, %{"number" => number} = latest, %Version{artifact: artifact} = version, began) do
     forget([artifact])
-    moved = step("installed", fn -> if install, do: Installed.change(owner, name, {:deployed, artifact, nil}), else: %{} end)
+    whose = Store.whose(artifact)
     # The other servers load it while this one takes it over.
-    owners = Enum.uniq([owner | Installed.installed_for(artifact)])
+    owners = Enum.uniq([owner, whose | Apps.installed_for(artifact)])
     Server.notify_servers(owners, "reload", %{apps: [artifact], versions: %{artifact => latest}, deployed: %{name => began}})
-
-    step("sync", fn -> if install, do: Apps.sync(owner, [{artifact, number, {:ok, version}}], %{artifact => nil}) end)
+    step("sync", fn -> Apps.sync(whose, [{artifact, number, {:ok, version}}], %{artifact => nil}) end)
     # This server's clients are told it moved, and when its deploy began, as the others tell theirs.
-    if install, do: Apps.changed([owner], nil, %{name => began})
-
-    case moved do
-      {:error, why} ->
-        {:error, "#{name} is deployed as version #{number}, and isn't installed for #{owner}: #{why}"}
-
-      _ ->
-        # What it supersedes is moved after the deploy answers: it reads every app anyone has deployed.
-        if install, do: Task.Supervisor.start_child(OneCore.Asks, fn -> Lifecycle.supersede(owner, artifact) end)
-        :ok
-    end
+    Apps.changed(owners, nil, %{name => began})
+    :ok
   end
 
   # A step of a deploy, as a span of the call's trace, so its trace says where a deploy's time goes.
@@ -319,7 +287,7 @@ defmodule OneCore.Apps.Deploy do
     end
   end
 
-  # A person reads an app by its title, never by the name it's installed as.
+  # A person reads an app by its title, never by the name it's deployed as.
   defp titled(%{title: nil}),
     do:
       {:error,
@@ -388,7 +356,7 @@ defmodule OneCore.Apps.Deploy do
   Which apps are listed, and their latest versions, are the network's blobs `deployed/<whose>/<name>`
   (`OneCore.Apps.Listings`), and what each says is read as that version described itself (`OneCore.Apps.Store.described/2`): so it's never older than what
   runs. It's three trips to the bucket with a request for each app, and changes only when someone deploys, so
-  it's kept: read again behind a request once it's five minutes old, as `OneCore.Apps` looks at what's installed,
+  it's kept: read again behind a request once it's five minutes old, as `OneCore.Apps` looks at what runs for someone,
   and for the apps this server deploys or is told have changed, read again alone (`forget/1`), and all of it as
   this server reconnects or renames someone.
   """
@@ -457,7 +425,7 @@ defmodule OneCore.Apps.Deploy do
   def table, do: :ets.new(__MODULE__, [:named_table, :public, read_concurrency: true])
 
   @doc """
-  Whether an app fits whoever it's installed for: the apps it requires are there for them, and one with scheduled
+  Whether an app fits whoever it runs for: the apps it requires are there for them, and one with scheduled
   jobs requires an app that keeps them. `:ok`, or `{:error, why}`.
   """
   def fits(owner, name, version) do
@@ -472,7 +440,7 @@ defmodule OneCore.Apps.Deploy do
 
   @doc """
   Whether a version has the launcher: the app in the category `launcher`, which every client opens first. A network
-  has exactly one, installed for the network.
+  has exactly one, the network's.
   """
   def launcher?(version), do: Enum.any?(version.entrypoints, &(&1.category == "launcher"))
 
@@ -484,7 +452,7 @@ defmodule OneCore.Apps.Deploy do
         :ok
 
       owner != @network ->
-        {:error, "#{name} is a launcher, which every client opens first, so it's installed only for the network."}
+        {:error, "#{name} is a launcher, which every client opens first, so it's only the network's."}
 
       others != [] ->
         [other | _] = others
@@ -561,10 +529,8 @@ defmodule OneCore.Apps.Deploy do
         if unchanged?(artifact, hash, name, files, Store.trusted?(about)) do
           Store.built(artifact)
         else
-          # It stays as installed, or not, as it was.
-          install? = fn _version -> Apps.app(whose, name) == artifact end
 
-          with {:error, why} <- rebuilt(whose, name, files, install?),
+          with {:error, why} <- rebuilt(whose, name, files),
                true <- Store.about(artifact)["ui"] != code,
                do: Logger.error("#{artifact}'s app wasn't built again against this server's UI library: #{why}")
         end
@@ -598,8 +564,8 @@ defmodule OneCore.Apps.Deploy do
   def at_once(items, fun), do: items |> Task.async_stream(fun, max_concurrency: @at_once, ordered: false, timeout: :infinity) |> Stream.run()
 
   # One app that couldn't be built again is said, and the rest are still built.
-  defp rebuilt(whose, name, files, install?) do
-    with {:error, why, _details} <- deploy(whose, name, files, :stored, :stored, install?), do: {:error, why}
+  defp rebuilt(whose, name, files) do
+    with {:error, why, _details} <- deploy(whose, name, files, :stored, :stored), do: {:error, why}
   rescue
     error -> {:error, Exception.message(error)}
   end
@@ -614,7 +580,7 @@ defmodule OneCore.Apps.Deploy do
     end
   end
 
-  # The apps an app requires are there before it is: installed for `owner`, or for the network.
+  # The apps an app requires are there before it is: they run for `owner`, their own or the network's.
   defp required(owner, name, requires) do
     running = Apps.running(owner)
 
@@ -626,12 +592,11 @@ defmodule OneCore.Apps.Deploy do
         why =
           case Enum.map(missing, &elem(&1, 0)) do
             [one] ->
-              "#{name} requires #{one}, which isn't installed for #{owner} or the network. Add it for them first, " <>
-                "or deploy it."
+              "#{name} requires #{one}, which doesn't run for #{owner}. Deploy it first, or share its repo with them."
 
             many ->
-              "#{name} requires #{Enum.join(many, ", ")}, which aren't installed for #{owner} or the network. " <>
-                "Add them for them first, or deploy them."
+              "#{name} requires #{Enum.join(many, ", ")}, which don't run for #{owner}. Deploy them first, or share " <>
+                "their repos with them."
           end
 
         details = for {req, reason} <- missing, do: Map.put(Requires.source(owner, req, owner), :why, reason)
@@ -641,8 +606,13 @@ defmodule OneCore.Apps.Deploy do
 
   defp check(name, files) do
     cond do
-      Installed.named(name) != :ok ->
-        Installed.named(name)
+      not (is_binary(name) and name =~ ~r/^[a-z][a-z0-9-]*\z/) ->
+        {:error, "An app's name is lowercase letters, digits and hyphens, starting with a letter"}
+
+      # A client finds the UI library where it finds an app's files, by this name (`OneCore.Mcp`), and apps' icons
+      # by theirs (`OneCore.Apps.Icons`).
+      name in ~w(ui icons) ->
+        {:error, "#{name} is One Core's own, where clients find #{if name == "ui", do: "the UI library", else: "apps' icons"}: name the app something else"}
 
       not (is_map(files) and map_size(files) > 0 and Enum.all?(Map.values(files), &is_binary/1)) ->
         {:error, "An app's files are text by their paths"}

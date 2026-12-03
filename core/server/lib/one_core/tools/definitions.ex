@@ -53,15 +53,7 @@ defmodule OneCore.Tools.Definitions do
     }
   }
 
-  # Where an install is in its life (`OneCore.Apps.Installed`).
-  @state %{
-    type: ["string", "null"],
-    enum: ["installing", "installed", "not_installed", "recently_deleted", nil],
-    description:
-      "Where it is in its life for whoever it's installed for: installing, installed, not installed where installing failed (why, Try Again), in Recently Deleted, or null once it's gone"
-  }
-
-  # What a tool that moves an install or an app answers: where it is now, for whoever it's installed for.
+  # Whether an app's version runs on this server's platform.
   @platform %{
     type: ["object", "null"],
     description:
@@ -76,42 +68,25 @@ defmodule OneCore.Tools.Definitions do
     }
   }
 
-  # What a tool that moves an install or an app answers: where it is now, for whoever it's installed for.
-  @moved %{
+  # An app as it runs for someone, as `apps` lists it and a tool that changes it answers.
+  @app %{
     type: "object",
     properties: %{
-      name: %{type: "string", description: "The name it's installed by"},
-      for: %{type: "string", description: "Who it's installed for"},
-      app: %{type: ["string", "null"], description: "Its artifact, or null once it's not installed any more"},
-      state: @state,
-      stage: %{
-        type: ["string", "null"],
-        enum: ["requirements", "fetching", "building", "starting", nil],
-        description: "While installing: installing its requirements, fetching its code, building it, or starting it"
-      },
-      why: %{type: ["string", "null"], description: "Why it isn't installed, where installing failed"},
-      deleted: %{
-        type: ["integer", "null"],
-        description: "When it was uninstalled, in ms since 1970, while it's in Recently Deleted"
-      },
-      version: %{type: ["integer", "null"], description: "The app's version, the same for everyone who has it"},
+      name: %{type: "string", description: "The name it runs by"},
+      for: %{type: "string", description: "Who it runs for"},
+      app: %{type: "string", description: "Its artifact"},
+      version: %{type: ["integer", "null"], description: "The app's version, the same for everyone it runs for"},
       trusted: %{type: ["boolean", "null"], description: "Whether the app is trusted, or runs in a sandbox"},
       requires: @requires,
-      platform: @platform,
-      also: %{
-        type: "array",
-        items: %{type: "string"},
-        description:
-          "What else installing it installed, a line each saying why: Gmail uses Google Account to reach your mail, so it's installed too"
-      }
+      platform: @platform
     },
-    required: ["name", "for", "app", "state", "requires"]
+    required: ["name", "for", "app", "requires"]
   }
 
-  # A tool that takes only the name an app is installed by.
+  # A tool that takes only the name an app runs by.
   @named %{
     type: "object",
-    properties: %{name: %{type: "string", description: "The name it's installed by"}},
+    properties: %{name: %{type: "string", description: "The name it runs by"}},
     required: ["name"]
   }
 
@@ -180,7 +155,7 @@ defmodule OneCore.Tools.Definitions do
       name: "skills",
       description: """
       Lists the skills you have and reads one. A skill says when and how to use an app's tools, and One Core's own \
-      say how to make an app (building-apps), install one (installing-apps) and write its screens (ui). {} lists \
+      say how to make an app (building-apps), add someone else's (adding-apps) and write its screens (ui). {} lists \
       every skill, each with its app, name, what it's for and its other files; { app: "gmail" } lists one \
       app's; { app: "gmail", name: "gmail" } reads that skill, and { name: "building-apps" } one of One \
       Core's own; add file to read one of its other files.\
@@ -224,9 +199,8 @@ defmodule OneCore.Tools.Definitions do
       name: "search",
       description: """
       Finds the tools for a task across every app: give a few words, like "unread email" or "add an event". \
-      Answers the best matches, each with its exact call and what it does, then each one's app's skill, and \
-      the apps you could install that do it. Search before guessing, to learn an app, and before saying you \
-      can't.\
+      Answers the best matches, each with its exact call and what it does, then each one's app's skill. \
+      Search before guessing, to learn an app, and before saying you can't.\
       """,
       inputs: %{
         type: "object",
@@ -238,7 +212,7 @@ defmodule OneCore.Tools.Definitions do
       },
       outputs: %{
         type: "object",
-        properties: %{text: %{type: "string", description: "The matches, their skills and what you could install"}},
+        properties: %{text: %{type: "string", description: "The matches and their skills"}},
         required: ["text"]
       },
       read_only: true
@@ -323,16 +297,13 @@ defmodule OneCore.Tools.Definitions do
       once, with its tools listed and called as <name>_<tool>. If either fails, it says why, and the version already
       running stays. One from a repo of this network's is deployed by whoever may edit the repo, and is the repo's
       owner's; one from elsewhere is added by an owner of whoever it's for.
-      The skill `building-apps` says how to write an app. It's yours, and is installed for you: asked for a group
-      or for the network, it's theirs. Its code runs on a server of yours, so you need one: set one up in Devices, or
-      ask whoever may install apps for everyone to install it for everyone. An untrusted app
-      (`trusted: false`) runs in a sandbox, a VM of its own on any of the network's servers, so it needs no server of
-      yours: it then reaches only what One Core hands it, and the tools of the apps its requires/0 names, and no
-      website. It answers with those apps. One nobody has installed is removed as anything deleted is, by the app that keeps what's deleted,
-      where there is one (soft-delete).
-      `one install <owner>/<repo> --app <name>` deploys one from a git repo, saying where it came from (`from`).
-      Where a group or the network has a member's own copy of it, deploying it for them from the same repo makes it
-      theirs: the one copy from then on, and the member's goes to Recently Deleted, keeping what they kept.
+      The skill `building-apps` says how to write an app. It's yours, and runs for you and whoever can see its repo:
+      asked for a group or for the network, it's theirs, and runs for their members. Its code runs on a server of
+      yours, so you need one: set one up in Devices, or ask an owner of the network to deploy it for everyone. An
+      untrusted app (`trusted: false`) runs in a sandbox, a VM of its own on any of the network's servers, so it needs
+      no server of yours: it then reaches only what One Core hands it, and the tools of the apps its requires/0 names,
+      and no website. It answers with those apps. It's removed as anything deleted is, by the app that keeps what's
+      deleted (soft-delete).
       `one deploy --files-from <folder>` in a git repo sends its remote and commit, not its files, and
       `one deploy <git url>` deploys the app at a repo, someone else's too, at its default branch's latest commit
       (`--ref` for another). What's live is a commit: it's refused where that
@@ -372,7 +343,7 @@ defmodule OneCore.Tools.Definitions do
           new: %{
             type: "boolean",
             description:
-              "Whether a new app is meant where one by this name is installed for someone else you're in: the network, a group of yours or you. Left out, that's refused, since the new one would answer first, empty"
+              "Whether a new app is meant where one by this name is someone else's you're in: the network's, a group's of yours or yours. Left out, that's refused, since the new one would answer first, empty"
           }
         },
         required: ["name"]
@@ -418,17 +389,16 @@ defmodule OneCore.Tools.Definitions do
       installs: true,
       read_only: true,
       description: """
-      Lists the apps installed for you and for the network, as `npm ls` does packages: asked for a group, for it
-      and the network, and those of yours in Recently Deleted or that failed to install. Each with the name it's
-      installed by, who it's installed `for`, its artifact (`app`), where the install is in its life (`state`, its
-      `stage` while installing, `why` it isn't installed), and of the app, the same for everyone who has it: its
-      `version`, whether it's `trusted` or runs in a sandbox, the other apps it `requires` and the ones it's
-      `required_by`, the hash of the files it was deployed from (`source`), and, if it was installed from a git repo, where
-      from (`from`): its `source`, the `ref` asked for, the `commit`, whether it had changes not committed (`dirty`),
-      and the `hash` of the files as installed, which differs from `source` once it's changed since. Nothing watches
-      a repo: `apps_update` takes an app to its repo's latest commit. With `name`, only the apps installed by that name, as `npm ls <package>` lists one.
+      Lists the apps that run for you, as `npm ls` does packages: your own, your groups' and the network's, and asked
+      for a group, its own and the network's. Each with the name it runs by, who it runs `for`, its artifact (`app`),
+      and of the app, the same for everyone it runs for: its `version`, whether it's `trusted` or runs in a sandbox,
+      the other apps it `requires` and the ones it's `required_by`, the hash of the files it was deployed from
+      (`source`), and, if it was deployed from a git repo, where from (`from`): its `source`, the `ref` asked for, the
+      `commit`, whether it had changes not committed (`dirty`), and the `hash` of the files as deployed. Nothing
+      watches a repo: `apps_update` takes an app to its repo's latest commit. With `name`, only the apps by that
+      name, as `npm ls <package>` lists one.
       """,
-      inputs: %{type: "object", properties: %{name: %{type: "string", description: "Only the apps installed by this name"}}},
+      inputs: %{type: "object", properties: %{name: %{type: "string", description: "Only the apps by this name"}}},
       outputs: %{
         type: "object",
         properties: %{
@@ -436,12 +406,12 @@ defmodule OneCore.Tools.Definitions do
           apps: %{
             type: "array",
             items:
-              Map.update!(@moved, :properties, fn properties ->
+              Map.update!(@app, :properties, fn properties ->
                 Map.merge(properties, %{
                   required_by: %{
                     type: "array",
                     items: %{type: "string"},
-                    description: "The apps installed for the same owner that require it, directly or through another"
+                    description: "The apps that run for the same owner that require it, directly or through another"
                   },
                   source: %{
                     type: ["string", "null"],
@@ -449,7 +419,7 @@ defmodule OneCore.Tools.Definitions do
                   },
                   from: %{
                     type: ["object", "null"],
-                    description: "The git repo it was installed from, if it was",
+                    description: "The git repo it was deployed from, if it was",
                     properties: %{
                       source: %{type: "string"},
                       ref: %{type: ["string", "null"]},
@@ -466,76 +436,18 @@ defmodule OneCore.Tools.Definitions do
       }
     },
     %{
-      name: "install",
-      installs: true,
-      task_support: :optional,
-      description: """
-      Adds an app someone else deployed for you: asked for a group or for the network, for them. Also tries
-      again one that failed to install. It's installing, a stage at a time, until it answers: installed, with what
-      it requires, or not installed, saying why.
-      Anyone installs for themselves; for the network, a group or a person, their owners and installers do (a
-      network's owner for anyone in it), and anyone else asks one of them to, themselves. Its code runs on a server of whoever it's for, unless it's untrusted.
-      `one install <owner>/<repo> --app <name>` installs one from a git repo instead, as a copy of your own.
-      It's the same app, with its one version and whether it's trusted, for everyone who has it, with an artifact of
-      its own for whoever it's installed for. An app has one copy: installed for a group or the network, it supersedes
-      the copies of the same app (the same name from the same git repo) that only they have, whose installs move to
-      it, keeping what each person kept, and which go to Recently Deleted. One in use for a group you're in or for the
-      network is open to you; one that isn't, whoever it belongs to shares with you first, as a viewer. The apps it
-      requires are installed for you first.
-      """,
-      inputs: %{
-        type: "object",
-        properties: %{
-          app: %{type: "string", description: "The app, by its artifact's name: users/alice/apps/notes"},
-          name: %{type: "string", description: "What to call it. Its own name, if left out"}
-        },
-        required: ["app"]
-      },
-      outputs: @moved
-    },
-    %{
-      name: "uninstall",
-      exempts_app: true,
-      installs: true,
-      description: """
-      Removes an app from what's installed for you. It waits in Recently Deleted with what it kept and made for
-      you, as one item, for 30 days, when Recently Deleted's restore brings it back as it was (`soft-delete
-      restore`), and is then removed for good with them. It stays whoever's it is. Where other apps you have require it, it's refused, saying which and why: they can't
-      work without it. Ask the person, and on their yes uninstall it again with `confirm`, which takes them to Recently
-      Deleted with it, as one, and Restore brings them all back. What it only requires stays installed.
-      """,
-      inputs: %{
-        type: "object",
-        properties: %{
-          name: %{type: "string", description: "The name it's installed by"},
-          confirm: %{type: "boolean", description: "That the person said yes to the apps that require it going with it"}
-        },
-        required: ["name"]
-      },
-      outputs: @moved
-    },
-    %{
       name: "apps_update",
       exempts_app: true,
       installs: true,
       task_support: :optional,
       description: """
-      Updates an app you have to the latest commit of the git repo it was deployed from, on its branch (Update), for
-      everyone who has it: nothing watches a repo, so this or a deploy is what brings a newer version. Its version
-      before keeps running while it's updating, and if it fails, saying why. Whoever installed it, or someone who may
-      install where it's used, updates it; read what changed first (the skill installing-apps).
+      Updates an app that runs for you to the latest commit of the git repo it was deployed from, on its branch
+      (Update), for everyone it runs for: nothing watches a repo, so this or a deploy is what brings a newer version.
+      Its version before keeps running while it's updating, and if it fails, saying why. An owner of whoever the app
+      is, or an editor of it, updates it; read what changed first, as it runs with what it's given.
       """,
       inputs: @named,
-      outputs: @moved
-    },
-    %{
-      name: "apps_retry",
-      exempts_app: true,
-      installs: true,
-      task_support: :optional,
-      description: "Tries again what failed (Try Again): installing an app of yours, or its update.",
-      inputs: @named,
-      outputs: @moved
+      outputs: @app
     },
     %{
       name: "apps_trust",
@@ -543,19 +455,19 @@ defmodule OneCore.Tools.Definitions do
       installs: true,
       task_support: :optional,
       description: """
-      Makes an app trusted, running on a server acting for whoever has it with everything it can reach, or untrusted,
-      running in a sandbox with only what it's given, for everyone who has it: it's deployed again the other way.
+      Makes an app trusted, running on a server acting for whoever it's for with everything it can reach, or untrusted,
+      running in a sandbox with only what it's given, for everyone it runs for: it's deployed again the other way.
       Whoever owns the app switches it.
       """,
       inputs: %{
         type: "object",
         properties: %{
-          name: %{type: "string", description: "The name it's installed by"},
+          name: %{type: "string", description: "The name it runs by"},
           trusted: %{type: "boolean", description: "Whether it's trusted, or runs in a sandbox"}
         },
         required: ["name", "trusted"]
       },
-      outputs: @moved
+      outputs: @app
     },
     %{
       name: "upload",

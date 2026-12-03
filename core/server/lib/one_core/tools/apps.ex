@@ -1,11 +1,11 @@
 defmodule OneCore.Tools.Apps do
-  @moduledoc "One Core's own tools that deploy, install, update and remove apps, and read and upload to them, as `OneCore.Tools` calls them, with their definitions in `OneCore.Tools.Definitions`."
+  @moduledoc "One Core's own tools that deploy and update apps, and read and upload to them, as `OneCore.Tools` calls them, with their definitions in `OneCore.Tools.Definitions`."
   import OneCore.Tools.Helpers
   alias OneCore.{Artifact, Call, Hooks, Apps, User}
-  alias OneCore.Apps.{Installed, Calls, Deploy, Lifecycle, Requires, Store, Version}
+  alias OneCore.Apps.{Calls, Deploy, Lifecycle, Requires, Store, Version}
 
   # An app is its repo's owner's where that's a repo of the network's (`Deploy.owner/2`), and whoever's deployed it
-  # otherwise. Deploying over one is changing it, and a new one is installed for whoever it's deployed for. Either way it's loaded where it will run.
+  # otherwise. Deploying over one is changing it, and a new one runs for whoever can see it. Either way it's loaded where it will run.
   # An untrusted app runs on any server acting for whoever it's for whose machine has the sandbox's wall, the
   # network's among them (`OneCore.Apps.walled?/1`).
   @doc "Runs its tool `name` with `inputs`, as `OneCore.Tools.call/5` hands it on."
@@ -90,60 +90,32 @@ defmodule OneCore.Tools.Apps do
 
     # A user's own, then those of the groups they're in, whose tools they call too (`OneCore.Apps.copies/1`), then
     # the network's.
-    installed =
+    running =
       for at <- Enum.uniq(List.wrap(owner) ++ Hooks.groups(subject) ++ Apps.chain(subject)),
-          {name, record} <- Enum.sort(Installed.read(at)),
+          {name, version} <- Enum.sort(Apps.versions([at])),
           inputs["name"] in [nil, name],
-          at == owner or record["state"] in ["installing", "installed"],
-          do: {at, name, record}
+          do: {at, name, version.artifact}
 
-    %{for: owner, apps: listed(installed)}
-  end
-
-  def run("install", %{"app" => app} = inputs, {actor, subject} = principal, forward, _request) do
-    name = Map.get(inputs, "name", Path.basename(app))
-    runs(subject, Store.trusted?(app), forward)
-    opens!(principal, app)
-    reaches!(principal, subject, "installer")
-    moved!(subject, name, Lifecycle.install(subject, name, app, actor))
-  end
-
-  def run("uninstall", %{"name" => name} = inputs, {_actor, subject} = principal, forward, _request) do
-    at(subject, forward)
-    reaches!(principal, subject, "owner")
-    moved!(subject, name, Lifecycle.uninstall(subject, name, principal, inputs["confirm"] == true))
+    %{for: owner, apps: listed(running)}
   end
 
   def run("apps_update", %{"name" => name}, {_actor, subject} = principal, forward, _request) do
     app = updates!(principal, subject, name, forward)
 
     case Lifecycle.update(app) do
-      {:ok, _number} -> moved!(subject, name, Installed.read(subject)[name])
+      {:ok, _number} -> about(subject, name, app)
       {:error, why} -> raise why
     end
   end
 
-  # Try Again: installing it, where that failed.
-  def run("apps_retry", %{"name" => name}, {_actor, subject} = principal, forward, _request) do
-    case record!(subject, name) do
-      %{"state" => "not_installed", "app" => app} ->
-        runs(subject, Store.trusted?(app), forward)
-        reaches!(principal, subject, "installer")
-        moved!(subject, name, Lifecycle.retry(subject, name))
-
-      _ ->
-        raise "Nothing of #{name} failed for #{subject}, so there's nothing to try again."
-    end
-  end
-
-  # An app's trust is its owner's to switch, for everyone who has it, where it's deployed again.
+  # An app's trust is its owner's to switch, for everyone it runs for, where it's deployed again.
   def run("apps_trust", %{"name" => name, "trusted" => trusted}, {_actor, subject} = principal, forward, _request) do
-    app = record!(subject, name)["app"]
+    app = app!(subject, name)
     whose = Store.whose(app)
     runs(whose, trusted, forward)
     reaches!(principal, app, "owner")
     with {:error, why} <- Lifecycle.trust(app, trusted), do: raise(why)
-    moved!(subject, name, Installed.read(subject)[name])
+    about(subject, name, app)
   end
 
   # A file sent this way lands in the app's own artifact, whoever's its calls for them reach (`Calls.whose/3`), under a
@@ -167,8 +139,8 @@ defmodule OneCore.Tools.Apps do
 
   defp requires(version), do: version.requires
 
-  # Has a server that runs an app installed for `owner`, `trusted` or not, run this call, if this one doesn't, since
-  # what it deploys or installs runs there (`OneCore.Apps.runs?/1`).
+  # Has a server that runs an app of `owner`'s, `trusted` or not, run this call, if this one doesn't, since what it
+  # deploys runs there (`OneCore.Apps.runs?/1`).
   defp runs(owner, trusted, forward) do
     cond do
       # A server behind the network builds nothing, as it would against what's older (`OneCore.Servers.behind?/0`).
@@ -183,42 +155,31 @@ defmodule OneCore.Tools.Apps do
     end
   end
 
-  # Each install as `apps` lists it, with its app's version, trust and where it came from, read at once, and
-  # what runs for each owner asked once for all of theirs, where it was asked three times for each (25 Nov: 1.2 s).
-  defp listed(installed) do
-    apps = for {_at, _name, record} <- installed, do: record["app"]
-    latest = Enum.map(Task.async_stream(apps, &Store.looked/1, max_concurrency: 16, timeout: :infinity), fn {:ok, about} -> about end)
-    owners = installed |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
-    running = Map.new(owners, &{&1, Apps.running(&1)})
-    versions = Map.new(owners, &{&1, Apps.versions([&1])})
+  # Each app as `apps` lists it, with its version, trust and where it came from, read at once, and what runs for each
+  # owner asked once for all of theirs, where it was asked three times for each (25 Nov: 1.2 s).
+  defp listed(running) do
+    latest = Enum.map(Task.async_stream(running, &Store.looked(elem(&1, 2)), max_concurrency: 16, timeout: :infinity), fn {:ok, about} -> about end)
+    versions = Map.new(Enum.uniq(Enum.map(running, &elem(&1, 0))), &{&1, Apps.versions([&1])})
 
-    for {{at, name, record}, about} <- Enum.zip(installed, latest) do
+    for {{at, name, app}, about} <- Enum.zip(running, latest) do
       at
-      |> moved(name, record, about, running[at])
+      |> about(name, app, about, versions[at])
       |> Map.merge(%{source: about["source"], from: about["from"], required_by: Requires.required_by(versions[at], name)})
     end
   end
 
-  # Where an install is in its life for `owner`, with its app's version and trust, as a tool that moves
-  # either answers: `record` is its record, or `nil` once it's gone.
-  defp moved(owner, name, record), do: moved(owner, name, record, nil, Apps.running(owner))
+  # The app `app`, by the name `name` it runs by for `owner`, with its version and trust, as a tool that changes it
+  # answers.
+  defp about(owner, name, app), do: about(owner, name, app, Store.about(app), Apps.versions([owner]))
 
-  # `running` is what runs for `owner` (`OneCore.Apps.running/1`).
-  defp moved(owner, name, record, about, running) do
-    record = record || %{}
-    app = record["app"]
-    about = about || if(app, do: Store.about(app), else: %{})
-
+  # `running` is what runs for `owner` (`OneCore.Apps.versions/1`).
+  defp about(owner, name, app, about, running) do
     %{
       name: name,
       for: owner,
       app: app,
-      state: record["state"],
-      stage: record["stage"],
-      why: record["why"],
-      deleted: record["deleted"],
       version: about["number"],
-      trusted: if(app, do: Store.trusted?(about)),
+      trusted: Store.trusted?(about),
       requires: requires(running[name]),
       platform: platform(running, name, app, about)
     }
@@ -226,42 +187,27 @@ defmodule OneCore.Tools.Apps do
 
   # Whether an app's version runs on this server's platform: one running here does, and only one that doesn't is
   # read from what it said of itself.
-  defp platform(_running, _name, nil, _about), do: nil
-
   defp platform(running, name, app, about) do
     if is_map_key(running, name), do: %{state: :runs, why: nil}, else: Store.platform(name, app, about)
   end
 
-  # What failed is an error for whoever asked, as it is where it was asked: the record says so too, until it's tried
-  # again.
-  defp moved!(_owner, _name, {:error, why}), do: raise(why)
+  defp app!(owner, name), do: Apps.app(owner, name) || raise("There's no app named #{name} for #{owner}.")
 
-  defp moved!(_owner, name, %{"state" => "not_installed", "why" => why}),
-    do: raise("#{why}\n\n#{name} wasn't installed. Try again (apps_retry).")
-
-  defp moved!(owner, name, record) do
-    moved = moved(owner, name, record)
-    if also = record["also"], do: Map.put(moved, :also, also), else: moved
-  end
-
-  defp record!(owner, name), do: Installed.read(owner)[name] || raise("#{name} isn't installed for #{owner}.")
-
-  # The app `name` is for `owner`, whose update whoever asked may take: someone who may install for whoever's the app
-  # is, or an editor of it, since its update is for everyone who has it, not only for whoever installed this copy.
-  # Its update is deployed where it is: on a server of whoever the app is, which runs their apps where it's trusted.
+  # The app `name` is for `owner`, whose update whoever asked may take: an owner of whoever the app is, or an editor
+  # of it, since its update is for everyone it runs for. Its update is deployed where it is: on a server of whoever
+  # the app is, which runs their apps where it's trusted.
   defp updates!(principal, owner, name, forward) do
-    app = record!(owner, name)["app"]
+    app = app!(owner, name)
     whose = Store.whose(app)
     runs(whose, Store.trusted?(app), forward)
 
-    if reaches(principal, whose, "installer") != :ok,
+    if reaches(principal, whose, "owner") != :ok,
       do: reaches!(principal, app, "editor")
 
     app
   end
 
-  # Raises where an app named `name` is installed for someone else whoever finds the new one is in, whose apps they
-  # find too: a new one would answer first for whoever it's deployed for, empty, as a second copy. That's the person
+  # Raises where an app named `name` runs for someone else whoever finds the new one is in, whose apps they find too: a new one would answer first for whoever it's deployed for, empty, as a second copy. That's the person
   # it's for, or for a group or the network, whoever asked.
   defp elsewhere!({actor, subject}, name) do
     finds = if match?("users/" <> _, subject), do: subject, else: actor
@@ -276,13 +222,13 @@ defmodule OneCore.Tools.Apps do
       [owner | _] ->
         to = if owner == actor, do: "for yourself (no ONE_SUBJECT)", else: "for #{owner} (ONE_SUBJECT=#{owner})"
 
-        raise "#{name} is installed for #{owner}, so this would make a second, empty #{name} for #{subject} that answers " <>
+        raise "#{name} is #{owner}'s, so this would make a second, empty #{name} for #{subject} that answers " <>
                 "first. To update the one there is, deploy it #{to}; to make a second one, say `new: true` (`--new`)."
     end
   end
 
-  # Raises unless whoever asked may read an app's code and add it: a `viewer` of it, or a member of a group or
-  # the network that it's whoever's or installed for, as the apps that validate `reach` say. That's VISION's "what's
+  # Raises unless whoever asked may read an app's code: a `viewer` of it, or a member of the group or the network
+  # that it's whoever's, as the apps that validate `reach` say. That's VISION's "what's
   # made is open to everyone inside once it's in use": what only its author has is theirs and whoever they share
   # it with, and taking it away from a group takes it away from them. Only its code is opened: what it keeps for
   # anyone is never the app's artifact, and is reached as ever.

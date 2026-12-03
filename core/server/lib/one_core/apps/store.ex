@@ -9,8 +9,8 @@ defmodule OneCore.Apps.Store do
   `versions/<number>`, with when; only the live version and the one before keep their files
   (`prune/1`). Each deploy's set is its own
   (`deployment/2`), so one that goes back to an earlier version's files writes them again. `latest` names the files it was deployed from too, by their
-  hash, its `source`, and the git repo it was installed from, if it was, its `from`: as a lock file has it, where
-  it was fetched from, the ref asked for, the commit and the hash of the files as installed (`one install`). Each
+  hash, its `source`, and the git repo it was deployed from, if it was, its `from`: as a lock file has it, where
+  it was fetched from, the ref asked for, the commit and the hash of the files as deployed (`one deploy`). Each
   version after keeps its `from`, so one whose `source` isn't that hash was changed since. `trusted` says whether it's
   trusted: an untrusted app runs in a sandbox (`OneCore.Sandbox`). `ui` is the code of the UI library its client
   is built right for: the one it was built against, or a newer one that builds the same from its source
@@ -173,7 +173,7 @@ defmodule OneCore.Apps.Store do
 
   @doc """
   The git repo an app was deployed from, as its latest version says (`about/1`), or as a deploy's `from` says,
-  written one way however it was given: `owner/repo` for GitHub's, as `one install` takes it. `nil` for none.
+  written one way however it was given: `owner/repo` for GitHub's, as `one deploy` takes it. `nil` for none.
   """
   def repo(artifact) when is_binary(artifact), do: repo(about(artifact)["from"])
 

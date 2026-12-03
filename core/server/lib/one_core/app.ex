@@ -4,21 +4,20 @@ defmodule OneCore.App do
   as One Core: its Elixir in `server/`, what runs in a client in `client/`, and its edge function, if it has one, in
   `edge/`. Its skill is at its top. Deploying it (the `deploy` tool) hands the server those files: it compiles its
   Elixir, says what's wrong if it doesn't compile, and otherwise runs it at once, with no restart. The app is
-  whoever's deployed it, and is installed for them: a user, or the group or the network they asked for. Someone else
-  has it too once it's installed for them (the `install` tool), and what's installed for the network is everyone's. An app is
-  updated by deploying it again, which everyone who has it runs at once: an app has one version. A trusted app
-  installed from a git repo also takes the repo's newer commits by itself, and an untrusted one offers them as its
+  its repo's owner's, or whoever's deployed it: a user, or the group or the network they asked for. It runs for whoever
+  can see it: the network's for everyone, and one from someone's repo for whoever may see the repo, as sharing the repo
+  publishes it. An app is updated by deploying it again, which everyone who has it runs at once: an app has one
+  version. A trusted app deployed from a git repo also takes the repo's newer commits by itself, and an untrusted one offers them as its
   update (`apps`).
 
   Its server code runs with all of its machine's access, on the network's own servers (`OneCore.Apps.runs?/1`). A network is trusted, and its people aren't assumed to mean it harm: keeping apps apart
-  is the sandbox's, for an app nobody vouches for. Anyone deploys or installs one for themselves; for a group, a
-  person or the network, their owners or an `installer` of them do (`permissions`), and anyone else asks them
-  by the network's launcher, whose skill says how. While none of the servers it runs on is on, a call to it says so. Calls already running finish on the version they started on, and the next call
+  is the sandbox's, for an app nobody vouches for. Whoever may edit an app's repo deploys it; one from elsewhere
+  (GitHub, another network) is added by an owner of whoever it's for. While none of the servers it runs on is on, a call to it says so. Calls already running finish on the version they started on, and the next call
   gets the new one. An app a program ships with can have native code that the clients are built with, in
   `client/native/`, which is never deployed.
 
   An app can be untrusted instead (`deploy` with `trusted: false`), and an untrusted app runs in a sandbox: its
-  server code runs in an Erlang VM of its own, for each user, group or network it's installed for, behind its
+  server code runs in an Erlang VM of its own, for each user, group or network it runs for, behind its
   machine's sandbox, never in the server's.
   Any of the network's servers runs it for anyone, so it needs no server of yours, and whatever its code tries, it
   reaches only what's offered it, as whoever it runs for. What's offered is this interface, each function a message
@@ -108,8 +107,8 @@ defmodule OneCore.App do
     is its `mimeType` alone.
   - A `SKILL.md` at the root of the folder, if the app has one, is its skill: text for agents on when and how
     to use its tools, which an agent reads when it needs it, at `skill://hello/hello/SKILL.md`, and `one hello`
-    shows with the app's tools. Its address starts with the name the app is installed by, which is where an
-    agent finds it: installed as `greeter`, it's `skill://greeter/hello/SKILL.md`, which the `skills` tool reads as
+    shows with the app's tools. Its address starts with the name the app runs by, which is where an
+    agent finds it: deployed as `greeter`, it's `skill://greeter/hello/SKILL.md`, which the `skills` tool reads as
     `{ app: "greeter", name: "hello" }`, and `search` gives it with the tools of it that match. It's an Agent
     Skill (agentskills.io): it starts with the skill's `name`, which is the app's, and its `description`, one line
     saying when an agent should read it, as YAML between two lines of `---`, whose words `search` finds the app's
@@ -147,8 +146,8 @@ defmodule OneCore.App do
 
         Use `greet` when someone arrives, once for each of them.
   - The third argument to `call/3` is an `OneCore.Call`. Its `own` is the app's own artifact for whoever the call
-    runs for, which only this app reaches: installed for the network, it keeps each person's apart, as an Android app
-    installed for every user of a device does, and one installed for a user keeps that user's. An app whose data is
+    runs for, which only this app reaches: one of the network's keeps each person's apart, as an Android app on a
+    device does for each of its users, and one that runs for a group keeps the group's. An app whose data is
     the network's as a whole, such as its permissions or its backups, or that keeps everyone's together and apart
     itself, says so with `def own, do: :network`: its `own` is then the network's for every call, one for everyone.
     It keeps what it needs there as blobs through `OneCore.Artifact`: `read/2` gives `{:ok,
@@ -179,9 +178,9 @@ defmodule OneCore.App do
   - `OneCore.Call.owns?(call)` says whether whoever asked owns whoever the call runs for: themselves, or the
     group or the network as its `owner`. A tool that changes what's a group's as a whole asks it.
   - `OneCore.Call.apps(call)` lists the apps whoever the call runs for finds, theirs and the network's,
-    each with who it was installed for, its entrypoints and its widgets. A Home Screen page is drawn from it.
+    each with whose it is, its entrypoints and its widgets. A Home Screen page is drawn from it.
   - `OneCore.Call.deployed(call)` lists every app anyone in the network has deployed, as it's listed (its icon,
-    subtitle, category, apps and widgets), whether or not it's installed for anyone now: an app store is drawn from it.
+    subtitle, category, apps and widgets), whether or not it runs for anyone now: an app store is drawn from it.
   - Make a tool an MCP task ([Tasks](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/tasks))
     with `task_support: :optional` when it can take more than a few seconds, works through stages, or waits on a
     person. Callers can then start it, carry on, check back, and cancel it. `Call.stage` sets the task's
@@ -240,9 +239,8 @@ defmodule OneCore.App do
     provider's key is the network's or its person's, in the Vault, never the app's own (`ai-gateway`'s skill).
   - `requires/0`, if the app has one, names the other apps it needs, which are its requirements, each with
     why, as a person reads it after "Gmail uses Google Account":
-    `def requires, do: %{"google-account" => "to reach your mail"}`. A requirement is there for whoever it's installed
-    for where it's installed for them or for the network (`OneCore.Apps.Requires`), and installing an app
-    installs its requirements. `deploy`, `install` and `apps` say them, and `apps` says the other way, what
+    `def requires, do: %{"google-account" => "to reach your mail"}`. A requirement runs for whoever the app runs for
+    (`OneCore.Apps.Requires`), or `deploy` says it doesn't. `deploy` and `apps` say them, and `apps` says the other way, what
     each app is required by. An untrusted app calls the tools of only the apps it requires.
     It names the platform too, as `"core"`, where it uses what's new in it: the lowest version it runs on, as an
     Elixir requirement, `%{"core" => ">= 0.16.0", ...}`, as Android's `minSdkVersion` is. It runs on that and every
@@ -317,9 +315,9 @@ defmodule OneCore.App do
   - A job names one of the app's `tool`s, the `inputs` to call it with if it takes any, and `every`: how many
     seconds apart. It's due at each whole multiple of that since 1970 in UTC, so `every: 3600` is on the hour and
     `every: 86_400` is at midnight UTC, and first at the next one after it's deployed.
-  - The call is made on one server, for whoever the app was installed for, when a server is up: once for each of
-    them, with `call.subject` the user, the group or the network, and `call.actor` nobody. One installed for the
-    network that keeps each person's data apart is called for each person who keeps something with it too, with
+  - The call is made on one server, for whoever the app runs for, when a server is up: once for each of
+    them, with `call.subject` the user, the group or the network, and `call.actor` nobody. One of the
+    network's that keeps each person's data apart is called for each person who keeps something with it too, with
     their own `own`. Times that
     passed with none up are made up for with one call when one is back.
   - Nobody is told a job ran, as they are a person's call: one that changes what a screen shows calls
@@ -353,8 +351,8 @@ defmodule OneCore.App do
   - `hook/3` is called with the hook's name, what the moment is about, a map with string keys, and an
     `OneCore.Call`: it runs as this app, for whoever the moment is about, with the app's own artifact. A
     hook gives an app nothing it couldn't already reach.
-  - An app hooks into the moments of whoever it was installed for: one installed for a user mutates and validates only
-    what runs for that user, and one installed for the network does for everyone.
+  - An app hooks into the moments of whoever it runs for: one that runs for a user mutates and validates only
+    what runs for that user, and one of the network's does for everyone.
   #{OneCore.App.Manifest.listed()}
 
   An app that knows which app it needs calls it (`OneCore.Call.tool/4`, `OneCore.Call.app/2`). One that can't
@@ -443,14 +441,14 @@ defmodule OneCore.App do
 
   - An entrypoint may say its `category`, one of the app's categories above, where it's for something else than its
     app (`category: "Devices"`); One Core passes it to the launcher as it is, which otherwise places it by its app's. One
-    Core knows one more, `launcher`: the app every client opens first, which draws the rest. A network has exactly one, installed
-    for the network, so installing a second is refused, and so is uninstalling it; deploying another as its new
-    version replaces it. A client knows two more: `app-store`, the App Store, which installs and removes apps, which it
+    Core knows one more, `launcher`: the app every client opens first, which draws the rest. A network has exactly one, the
+    network's; deploying another as its new version replaces it. A client knows two more: `app-store`, the App
+    Store, where a person finds apps, which it
     opens itself where there's no launcher yet; and `settings`, where apps' settings are, which a link to an app with
     no page of its own opens at that app.
   - An entrypoint may say its `subject`, who it's opened for, which One Core passes to the launcher as it is too:
     `subject: "user"` is an entrypoint about whoever opens it, as Settings and Notifications are, which is opened for them wherever
-    it's installed. Without one, it's opened for whoever it's installed for, or whose page it's on.
+    it runs. Without one, it's opened for whoever the app's screens choose (`_meta.subject`), else whose it is.
   - An entrypoint may say its `badge`, one of the app's tools that only reads, whose answer's `count` is the red count
     on its icon while it's more than 0, as an iPhone's app sets its own: what's waiting for whoever's looking, as
     Settings counts what waits in its sections, such as devices waiting to sign in as them (`badge: "badge"`). A Home Screen asks it again whenever
@@ -699,7 +697,7 @@ defmodule OneCore.App do
   - What a service keeps on its machine goes in `OneCore.Service.folder(self())`, a folder of its own there,
     which stays through its app's updates and goes when it's removed from that server. It runs as whoever
     runs its server there, with their files and their programs.
-  - A service removed from a server, or whose app is uninstalled, stops with `{:shutdown, :removed}`: its
+  - A service removed from a server, or whose app is deleted, stops with `{:shutdown, :removed}`: its
     `terminate/2` removes what it put on the machine outside its folder, such as a launchd agent, systemd unit or
     scheduled task. Any other reason, as when its server stops, leaves them.
   - When the app is updated, the service's process carries on in the new code with what it holds, and
@@ -751,7 +749,7 @@ defmodule OneCore.App do
 
   Check your app before the people it's for get it:
 
-  - Deploy it to a test install first: for yourself alone, under a name of its own (`tracker-test`), not for the
+  - Deploy it as a test first: for yourself alone, under a name of its own (`tracker-test`), not for the
     group or the network it's for.
   - Try it as the people who'll use it: do what they'll do, on the devices they'll use, a phone first.
   - Take real pictures of its screens (the `chrome`, `iphone-simulator`, `android-emulator` and `computer-use`

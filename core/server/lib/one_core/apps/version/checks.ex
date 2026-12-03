@@ -188,7 +188,7 @@ defmodule OneCore.Apps.Version.Checks do
       if(description[:events] not in [nil, []] and not (is_map(requires) and is_map_key(requires, "database")),
         do: "#{prefix}events(): what happens in an app is kept in its database (`OneCore.Events`), so it requires \"database\""
       ),
-      if(own not in [:subject, :network, :installed],
+      if(own not in [:subject, :network],
         do:
           "#{prefix}own(): got #{Shape.given(own)}, expected :subject, whoever each call runs for (the default), or " <>
             ":network, the network's for every call, everyone's together"
@@ -236,7 +236,7 @@ defmodule OneCore.Apps.Version.Checks do
     do: is_binary(requirement) and match?({:ok, _}, Elixir.Version.parse_requirement(requirement))
 
   defp requirement?({name, why}),
-    do: OneCore.Apps.Installed.named(name) == :ok and is_binary(why) and String.trim(why) != ""
+    do: is_binary(name) and name =~ ~r/^[a-z][a-z0-9-]*\z/ and is_binary(why) and String.trim(why) != ""
 
   # A scheduled job calls one of the app's tools with inputs the tool takes, so one that could never run is
   # found out when it's deployed.
