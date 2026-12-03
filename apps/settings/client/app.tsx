@@ -27,11 +27,6 @@ interface Added {
 }
 
 /** Where an app's update is, as `apps` answers it. */
-interface Update {
-  state: string
-  stage?: string | null
-}
-
 /** An app as Settings lists it: `settings_apps` with what `apps` says of it. */
 interface App {
   name: string
@@ -42,16 +37,9 @@ interface App {
   removes: boolean
   state?: string
   trusted?: boolean | null
-  update?: Update | null
+  from?: { source: string } | null
   required_by?: string[]
 }
-
-/// What an update says to a person. Why one failed is for the network's telemetry and the agents (`apps`), never a person's screen.
-const updateText = (update: Update) => (update.state === "failed" ? "This update can't be installed yet" : "Update ready")
-
-/// Whether an app has an update to take: not one whose updates can't be checked (`unchecked`), as a private repo's
-/// can't from servers that can't sign in there, which its page says instead.
-const updating = (app: App) => !!app.update && app.update.state !== "unchecked"
 
 /** What `services` answers that an app's page shows: where its services run, and what the machines that can't lack. */
 interface Serving {
@@ -214,7 +202,6 @@ function Sidebar(props: { shown?: string }) {
                 start={<Tile icon={app().icon} />}
                 heading={app().title}
                 text={words() ? "App" : undefined}
-                end={<Show when={updating(app())}><Badge variant="secondary">Update</Badge></Show>}
                 current={props.shown === `app:${app().for}:${app().name}`}
                 onPress={() => choose(`app:${app().for}:${app().name}`)}
               />
@@ -325,11 +312,7 @@ async function doing(does: () => Promise<unknown>) {
   }
 }
 
-/// The apps with a newer version waiting, as Settings' Updates answers them (`settings_updates`).
-const waiting = createProjection(() => json<{ apps: App[] }>("settings_updates"))
-changed(() => refresh(waiting))
-
-/// What's waiting to update: this device and each app with a newer version ready. The network's servers' is Software
+/// What's waiting to update: this device. Nothing watches an app's repo: its page's Update takes it to the latest commit. The network's servers' is Software
 /// Update's, at the top of Servers (Devices).
 const updates = createProjection(async () => {
   const [mine, network, here] = await Promise.all([json<Builds>("builds"), json<Builds>("builds", {}, "network").catch(() => undefined) /* whoever isn't one of the network's owners isn't let read its builds */, client()])
@@ -344,10 +327,9 @@ function Updates() {
   const press = (id: string, does: () => Promise<unknown>) => async () => {
     setWorking(id)
     await doing(does)
-    ;[updates, waiting].forEach(refresh)
+    refresh(updates)
     setWorking()
   }
-  const ready = () => waiting.apps
   return (
     <Screen heading="Updates" back>
       <Errored heading="Can't show what's waiting to update">
@@ -359,20 +341,6 @@ function Updates() {
               action={<Show when={updates.behind}><Button variant="outline" loading={working() === "here"} onPress={press("here", () => client({ update: true }).then(({ message }) => toast(message)))}>Update</Button></Show>}
             />
           </List>
-          <Show when={ready().length}>
-            <Section heading="Apps">
-              <List each={ready()} keyed={(app) => `${app.for}:${app.name}`}>
-                {(app) => (
-                  <Row
-                    start={<Tile icon={app().icon} />}
-                    heading={app().title}
-                    text={updateText(app().update!)}
-                    action={<Button variant="outline" loading={working() === app().name} onPress={press(app().name, () => call("apps_update", { name: app().name }, { subject: app().for }))}>Update</Button>}
-                  />
-                )}
-              </List>
-            </Section>
-          </Show>
         </Loading>
       </Errored>
     </Screen>
@@ -454,11 +422,8 @@ function AppPage(props: { identity: string }) {
         <Show when={allowed()}>
           {(allowed) => <Row heading="Notifications" end={<Switch aria-label="Notifications" value={allowed().allowed} onValueChange={(on) => allow(app().app, on)} />} />}
         </Show>
-        <Show when={app().update?.state === "unchecked"}>
-          <Row heading="Updates aren't checked" text="Your network's servers can't read where it's from." />
-        </Show>
-        <Show when={updating(app())}>
-          <Row heading="Update ready" text={app().update!.state === "failed" ? updateText(app().update!) : undefined} action={<Button variant="outline" loading={working() === "update"} onPress={update}>Update</Button>} />
+        <Show when={app().from}>
+          {(from) => <Row heading="From" text={from().source.replace(/^https?:\/\//, "").replace(/\.git$/, "")} action={<Button variant="outline" loading={working() === "update"} onPress={update}>Update</Button>} />}
         </Show>
       </List>
       <For each={services()} keyed={(one) => one.key}>

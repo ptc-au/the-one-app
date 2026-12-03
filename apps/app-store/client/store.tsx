@@ -69,7 +69,6 @@ interface Install {
   deleted: number | null
   trusted: boolean | null
   version: number | null
-  update: { state: "available" | "updating" | "failed" } | null
   requires: Record<string, string>
   required_by: string[]
 }
@@ -149,7 +148,7 @@ async function act(owner: Owner, app: string | null, what: string, run: () => Pr
   } catch (error) {
     const now = await json<{ apps: Install[] }>("apps", {}, owner.subject).catch(() => ({ apps: [] as Install[] }))
     const shown = now.apps.find((install) => install.for === owner.who && install.app === app)
-    if (!(shown?.state === "not_installed" || shown?.update?.state === "failed")) toast(error as Error)
+    if (shown?.state !== "not_installed") toast(error as Error)
   } finally {
     setWorking()
     refresh(owners)
@@ -158,7 +157,6 @@ async function act(owner: Owner, app: string | null, what: string, run: () => Pr
 
 const install = (owner: Owner, listed: Listed) => act(owner, listed.app, "install", () => call("install", { app: listed.app }, { subject: owner.subject }))
 const retry = (owner: Owner, done: Install) => act(owner, done.app, "retry", () => call("apps_retry", { name: done.name }, { subject: owner.subject }))
-const update = (owner: Owner, done: Install) => act(owner, done.app, "update", () => call("apps_update", { name: done.name }, { subject: owner.subject }))
 
 /// Uninstalls, first warning where apps installed for them require it: they go too.
 async function uninstall(market: Market, owner: Owner, done: Install) {
@@ -345,12 +343,6 @@ function Where(props: { market: Market; all: Owners; owner: Owner; listed: Liste
             <Quiet>Untrusted</Quiet>
           </Show>
           <Switch fallback={<Quiet>Ready for your AI</Quiet>}>
-            <Match when={now().update?.state === "updating"}>
-              <Busy>Updating</Busy>
-            </Match>
-            <Match when={now().update?.state === "available" && may()}>
-              <Button variant="secondary" loading={busy("update")} onPress={() => update(props.owner, now())}>Update</Button>
-            </Match>
             <Match when={props.listed.entrypoints.length}>
               <Button variant="secondary" onPress={() => open(now().name, { subject: props.owner.subject })}>Open</Button>
             </Match>
@@ -376,16 +368,15 @@ function Where(props: { market: Market; all: Owners; owner: Owner; listed: Liste
   return <Row heading={props.owner.name} text={text()} end={end()} />
 }
 
-/// What's failed of an app for an owner, on the app's page: installing it, or its update. Why is for the network's telemetry and the agents (`apps`), not a person.
+/// What's failed of an app for an owner, on the app's page: installing it. Why is for the network's telemetry and the agents (`apps`), not a person.
 function Failed(props: { all: Owners; owner: Owner; listed: Listed }) {
   const done = () => props.owner.installs.find((install) => install.app === props.listed.app)
   const busy = () => working() === `${props.owner.who}|${props.listed.app}|retry`
-  const heading = () => (done()?.state === "not_installed" ? `Couldn't install for ${props.owner.name}` : `Couldn't update for ${props.owner.name}`)
   return (
-    <Show when={done()?.state === "not_installed" || done()?.update?.state === "failed"}>
+    <Show when={done()?.state === "not_installed"}>
       <Problem
-        heading={heading()}
-        text={done()!.state === "not_installed" ? "This can't be installed yet" : "This update can't be installed yet"}
+        heading={`Couldn't install for ${props.owner.name}`}
+        text="This can't be installed yet"
         action={<Show when={!only(props.all, props.owner)}><Button loading={busy()} onPress={() => retry(props.owner, done()!)}>Try Again</Button></Show>}
       />
     </Show>

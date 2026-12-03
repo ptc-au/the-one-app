@@ -91,9 +91,9 @@ defmodule Settings do
         ui: "client/index.html",
         path: "updates",
         runtime_version: 4,
-        description: "The apps you have with a newer version waiting, each with its update, as `apps` says it: Settings' Updates.",
+        description: "Settings' Updates: this device's update. An app's is its page's Update (`apps_update`).",
         inputs: %{type: "object", properties: %{}},
-        outputs: %{type: "object", properties: %{apps: %{type: "array", items: %{type: "object"}}}, required: ["apps"]}
+        outputs: %{type: "object", properties: %{}}
       },
       %{
         name: "app",
@@ -102,7 +102,7 @@ defmodule Settings do
         path: "apps/{name}",
         runtime_version: 4,
         description:
-          "One app you have, as `apps` lists it: Settings' page of it, who has it, its update and Remove App, at /settings/apps/notes.",
+          "One app you have, as `apps` lists it: Settings' page of it, who has it, Update and Remove App, at /settings/apps/notes.",
         inputs: %{
           type: "object",
           properties: %{
@@ -125,7 +125,7 @@ defmodule Settings do
         read_only: true,
         description:
           "The apps you have, as Settings lists them: each one's name, who it's installed for, its title and icon, " <>
-            "and whether you may remove it. `apps` says the rest: its state, whether it's trusted, its update.",
+            "and whether you may remove it. `apps` says the rest: its state, whether it's trusted, where it's from.",
         inputs: %{type: "object", properties: %{}},
         outputs: %{
           type: "object",
@@ -181,13 +181,7 @@ defmodule Settings do
     if one, do: %{section: one}, else: raise(Call.Refused, "#{app} adds no section #{inputs["section"]} to Settings.")
   end
 
-  def call("updates", _inputs, call) do
-    %{apps: apps} = call("apps", %{}, call)
-    # Each app's record is read at once: one after another, they took 6 to 7 s on a network of 60 apps.
-    updates = Apps.Update.read_all(Enum.map(apps, & &1.app))
-    waiting = for {app, update} <- Enum.zip(apps, updates), update["state"] not in [nil, "unchecked"], do: Map.put(app, :update, update)
-    %{apps: waiting}
-  end
+  def call("updates", _inputs, _call), do: %{}
 
   def call("app", %{"name" => name} = inputs, call) do
     %{apps: apps} = call("apps", %{}, call)
