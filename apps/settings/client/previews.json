@@ -1040,10 +1040,7 @@
       "encryption_key": {
         "slot": 1
       },
-      "sign-in_encrypt_for_passkeys": {},
-      "sign-in_waiting": {
-        "waiting": []
-      }
+      "sign-in_encrypt_for_passkeys": {}
     },
     "size": [
       1100,
