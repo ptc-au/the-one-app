@@ -189,16 +189,8 @@ defmodule OneCore.Edge do
     [{"one-key", key()}, {"one-at", at}, {"one-signature", signature}, {"one-token", token()}]
   end
 
-  @doc """
-  This server's token: the list of servers it's on. A network's first server shows the secret its edge was
-  deployed with too, the server's `:first` setting, which is what lets it write the network's first list.
-  """
-  def token do
-    case Application.get_env(:one_core, :first) do
-      nil -> encode(%{list: list()})
-      first -> encode(%{list: list(), first: first})
-    end
-  end
+  @doc "This server's token: the list of servers it's on."
+  def token, do: encode(%{list: list()})
 
   # How long a client's token lasts, in milliseconds. A client asks a server for the next half an hour before it
   # ends (`RENEW` in `core/client/src/lib.rs`), and one that's taken out of its network is given none: so it uses the

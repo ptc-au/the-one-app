@@ -5,8 +5,8 @@
 // as any network server is (`OneCore.Tunnel`), so the edge's calls reach it once it's on, and the edge holds calls
 // meanwhile (`origin.ts`).
 //
-// It's a server as any other is (`image/entrypoint.sh`): the first time, it joins the network as one whose owner adds it
-// at the network's address with a passkey, and it says the link and code for that in its log. Its disk is its image's
+// It's a server as any other is (`image/entrypoint.sh`): the first time, it joins the network as one given the network's
+// keys, its Worker's secrets, and puts itself on the network's list. Its disk is its image's
 // again at every start, so what makes it the same server each time, its keys and its record, `ONE_HOME`'s `key`,
 // `network`, `server/state.json` and `server/home/key`, is kept here once it's joined, in the Durable Object's storage,
 // and handed to it as it starts (`ONE_IDENTITY`), which it then takes the network's latest build from, and its apps as
@@ -166,7 +166,7 @@ export class Fallback extends DurableObject<FallbackEnv> {
 
   /**
    * Keeps what makes the server the same server next time, once it's joined, and its key, by which it's told from the
-   * others. Until it has joined, says the link and code its owner adds it by, which `one serve on` printed.
+   * others. Until it has joined, says what `one serve on` printed.
    */
   async keep() {
     const { container } = this;

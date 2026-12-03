@@ -280,10 +280,10 @@ answers() {
 # keeps its bucket in, as an R2 account holds many, started by the first network that needs it and stopped once the
 # last of them has, with its data in a folder of its own. A network's bucket is named in its folder's `edge.env`, made
 # up once, so a new network in a folder used before has a new one; and one whose folder has gone, or names another, is
-# removed. Its edge alone is given the store's keys, with the secret a network's first server shows. They're kept with
+# removed. Its edge and its servers are given the store's keys. They're kept with
 # its port, so started again it's at the same address, which a server installed with `one serve on` still reaches.
 [[ ! -d $folder/bucket ]] || { echo "$folder keeps its bucket in the folder, as a network did before it was one of the machine's bucket store's: start it in a new folder." >&2 && exit 1; }
-[[ -s $folder/edge.env ]] || (umask 077 && echo "name=network-$(random 8) first=$(random 16) gateway=$(free_port)" >"$folder/edge.env")
+[[ -s $folder/edge.env ]] || (umask 077 && echo "name=network-$(random 8) gateway=$(free_port)" >"$folder/edge.env")
 # The network's address, `gateway`, is the port of `tooling/gateway.ts`, which passes each connection on to the edge, on
 # `edge_port`, so the edge can be made to go away for a while (`tooling/network gap`).
 grep -q edge_port "$folder/edge.env" || echo "edge_port=$(free_port)" >>"$folder/edge.env"
@@ -346,7 +346,7 @@ ln -sfn "$store/bucket.log" "$folder/bucket.log"
   if (!response.ok && response.status !== 409) throw new Error(`the bucket answered ${response.status}`);') &
 making_bucket=$!
 # `wrangler dev` gives the presigner its secrets from the environment.
-(cd "$root/core/edge" && BUCKET=http://$bucket/$name ACCESS_KEY_ID=$access SECRET_ACCESS_KEY=$secret FIRST_SERVER=$first \
+(cd "$root/core/edge" && BUCKET=http://$bucket/$name ACCESS_KEY_ID=$access SECRET_ACCESS_KEY=$secret \
   TUNNEL_TOKEN=$tunnel RELAY_TOKEN=$relay_tunnel WRANGLER_SEND_METRICS=false exec bun edge.js dev "${live[@]}" --port "$edge_port" \
   --var "ORIGIN:http://127.0.0.1:$origin_port" --var "RELAY_ORIGIN:http://127.0.0.1:$relay_port" \
   --inspector-port "$(free_port)" --persist-to "$folder/edge") >"$folder/edge.log" 2>&1 &
@@ -362,7 +362,7 @@ rm -f "$folder/outside.json"
 started+=($!) names+=(emulate)
 emulate=$!
 # A passkey is for a name, which on one machine is `localhost`.
-at_address=(--address "http://localhost:$gateway" --first "$first")
+at_address=(--address "http://localhost:$gateway")
 
 # Each server is an Erlang node named after its folder and this network's, with a cookie only this network's folder
 # holds, so `iex --remsh` attaches to it. An installed server is no node at all (`core/server/rel/env.sh.eex`).

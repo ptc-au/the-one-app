@@ -97,7 +97,7 @@ export BUILD_SIGNING_KEY
 
 # Publishes the builds in each of the folders given as the core's release, `builds` on GitHub, which every network
 # takes its builds from (`OneCore.Builds`), its edge telling its updater within five minutes (`core/edge/updater/core.ts`),
-# and a new network's first server is installed from (`one serve on --first`): each file by its SHA-256, and for each
+# and a new network's first server is installed from (`one serve on --address`): each file by its SHA-256, and for each
 # kind of machine, `<target>.json`, the latest of each name for it, `server-code` in every one, with its link there.
 # A `one` keeps `serving`, the build that first had what a server runs of it (`serves`), so one that changed only the
 # app around `one serve run` restarts no server. The builds before stay, as a machine may be downloading one as the
@@ -110,7 +110,7 @@ publish() {
   echo "Publishing to the core's release, $repo $tag"
   gh release view "$tag" -R "$repo" >/dev/null 2>&1 ||
     gh release create "$tag" -R "$repo" --latest=false --title "The latest builds" \
-      --notes "What every network's servers and devices take, and a new network's first server is installed from: \`one serve on --address <address> --first <secret> --owner <name>\` (core/edge/README.md)." >/dev/null
+      --notes "What every network's servers and devices take, and a new network's first server is installed from: \`one serve on --address <address> --owner <name>\` (core/edge/README.md)." >/dev/null
   REPO=$repo TAG=$tag BUILD=$build flock "${XDG_CACHE_HOME:-$HOME/.cache}/the-one-app/publish.lock" bun -e '
     const { REPO, TAG, BUILD, BUILD_SIGNING_KEY } = process.env;
     const { readdirSync, mkdtempSync, copyFileSync, writeFileSync, rmSync } = require("node:fs");

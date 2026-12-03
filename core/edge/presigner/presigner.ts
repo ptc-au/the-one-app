@@ -94,7 +94,6 @@ interface Token {
   by?: string
   until?: number
   signature?: string
-  first?: string
 }
 
 /** What a token says, or nothing if it isn't one. */
@@ -104,14 +103,6 @@ function claims(token: string): Token {
   } catch {
     return {};
   }
-}
-
-const utf8 = new TextEncoder();
-/** Whether two secrets are the same, in a time that doesn't say how alike they are. */
-function same(one: unknown, other: unknown) {
-  if (typeof one !== "string" || typeof other !== "string") return false;
-  const [a, b] = [utf8.encode(one), utf8.encode(other)];
-  return a.length === b.length && crypto.subtle.timingSafeEqual(a, b);
 }
 
 export default {
@@ -213,31 +204,6 @@ export class Network extends WorkerEntrypoint<Env> {
    */
   unsigned(url: string, headers: HeadersInit): Response {
     return unsigned(new Request(url, { headers }));
-  }
-}
-
-/**
- * Puts a server on the network's list, for the part of the edge that signs people in alone (`edge.js`): what One
- * Core's `add_server` does, once the network's owner approved it there with a passkey (`apps/sign-in/edge/auth.ts`),
- * so a network whose servers are all off takes a new one with none to ask.
- */
-export class Servers extends WorkerEntrypoint<Env> {
-  /** Adds the server whose key is `key` to the network's list, which a network has from its first server on. */
-  async add(key: string): Promise<void> {
-    if (!isKey(key)) throw new Error("That isn't a server's key");
-    const at = blob(this.env, `${NETWORK}servers`);
-    // Said before it's written, as `sign` says it of a write it signs, so no list read from now on is believed until it lands.
-    await changes(this.env).hold("any");
-    for (;;) {
-      const got = await bucket(this.env).fetch(at);
-      if (got.status === 404) throw new Error("This network has no server yet: its first is made with the secret its edge was deployed with");
-      if (!got.ok) throw new Error(`The bucket answered ${got.status} for ${NETWORK}servers`);
-      const keys: string[] = await got.json();
-      if (keys.includes(key)) return;
-      const wrote = await bucket(this.env).fetch(at, { method: "PUT", body: JSON.stringify([...keys, key]), headers: { "if-match": got.headers.get("etag")! } });
-      if (wrote.ok) return;
-      if (wrote.status !== 412) throw new Error(`The bucket answered ${wrote.status} for ${NETWORK}servers`);
-    }
   }
 }
 
@@ -444,13 +410,6 @@ async function allowed(env: Env, by: string, token: string | null, { operation, 
   const icon = ICON.test(key) && (operation === "read" || operation === "write");
   const opens = server === by || (server !== undefined && operation === "read") || (OPEN.test(key) && reads) || icon;
   const installer = ((operation === "write" || operation === "remove") && INSTALLED.exec(key)?.[1]) || (!reads && DEPLOYED.exec(key)?.[1]);
-  // A new network has no server yet, so nobody is on a list. The first is whichever shows the secret this
-  // edge was deployed with (`FIRST_SERVER`), which only whoever deployed it knows: it reads what any server reads as
-  // it starts, as who was renamed (`OneCore.User`), and writes the network's list. The secret writes no list after
-  // that, since the bucket lets only the first write land. It says whom it's for first, in its own blob, which
-  // `OneCore.Servers.joined?/2` does before it writes the list.
-  const shown = same(claims(token ?? "").first, env.FIRST_SERVER);
-  const first = shown && ((operation === "write" && (key === NETWORK + "servers" || server === by)) || (OPEN.test(key) && reads));
   // Every list that could let it is read at once, each once: one trip to `Changes`.
   const [network, owners, open, installed] = await Promise.all([
     servers(lists, NETWORK),
@@ -458,7 +417,7 @@ async function allowed(env: Env, by: string, token: string | null, { operation, 
     opens ? admits(lists, by, token) : null,
     installer ? servers(lists, installer + "/") : null,
   ]);
-  if (network.includes(by) || owners.includes(by) || first || open || installed?.includes(by)) return null;
+  if (network.includes(by) || owners.includes(by) || open || installed?.includes(by)) return null;
   const of = [NETWORK, owner(key), installer ? installer + "/" : undefined].filter((list): list is string => !!list);
   const lacking = await Promise.all([...new Set(of)].map((list) => notActing(lists, by, list)));
   return `You aren't on its list of servers: to ${operation} ${key}, ${lacking.join("; ")}`;

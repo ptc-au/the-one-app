@@ -24,11 +24,11 @@ defmodule Mix.Tasks.Network do
   calls the server that name, where it would otherwise be called what its machine is: a server says so to the
   others, and apps name a machine by it. Two servers on one machine each need one.
 
-      mix network <folder> --address <address> --first <secret>
+      mix network <folder> --address <address>
 
-  starts a server of a network that has an edge (`edge/`). Its bucket is the one the presigner there signs
-  for, and it and its client reach each other through the relay there when they can't directly. `--first` is the
-  secret the edge was deployed with, which a network's first server shows the first time it starts.
+  starts a server of a network that has an edge (`edge/`). Its bucket is the one at `BUCKET`, signed with the keys
+  in its environment, as a deployed server's, and it and its client reach each other through the relay there when
+  they can't directly.
 
       mix network <folder> --owner <name>
 
@@ -72,7 +72,6 @@ defmodule Mix.Tasks.Network do
     case OptionParser.parse!(args,
            strict: [
              address: :string,
-             first: :string,
              development: :boolean,
              subject: :string,
              without: :string,
@@ -131,7 +130,6 @@ defmodule Mix.Tasks.Network do
     bucket = if address, do: {OneCore.Bucket.S3, address}, else: {OneCore.Bucket.Folder, Path.join(folder, "bucket")}
     Application.put_env(:one_core, :bucket, bucket)
     Application.put_env(:one_core, :address, address)
-    Application.put_env(:one_core, :first, options[:first])
     Application.put_env(:one_core, :development, options[:development] == true)
     Application.put_env(:one_core, :owner, options[:subject] || "network")
     Application.put_env(:one_core, :home, Path.join(folder, server))

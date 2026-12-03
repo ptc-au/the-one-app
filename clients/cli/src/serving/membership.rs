@@ -4,10 +4,9 @@ use super::*;
 
 /// Makes this device a server of whoever it's for: its person, or the group or network `ONE_SUBJECT` names. It's put
 /// on their list, its build downloaded and checked, the system set to run it, and it's started: active once it
-/// answers by its key. One that fails is taken back off, and nothing of it is left. Where no server puts it on the
-/// list, as in a network whose servers are all off, the network's owner adds it as the network's at its address, with
-/// a passkey, by the link and code `ask` is given to show them (`owned`).
-pub async fn on(client: &Client, ask: impl Fn(&client::DeviceAuthorization) -> Result<()>) -> Result<String> {
+/// answers by its key. One that fails is taken back off, and nothing of it is left. One given the network's keys puts
+/// itself on the network's list (`keyed`).
+pub async fn on(client: &Client) -> Result<String> {
     let address = client.address().context("A server is for a network with an address, and this one has none.")?;
     let here = Here::of(&client::home()?);
     fs::create_dir_all(&here.folder)?;
@@ -30,7 +29,7 @@ pub async fn on(client: &Client, ask: impl Fn(&client::DeviceAuthorization) -> R
         }
         ServerMembership::Inactive | ServerMembership::Joining => {}
     }
-    if let Err(error) = join(client, &here, &key, &who, ask).await {
+    if let Err(error) = join(client, &here, &key, &who).await {
         drop(lock);
         let left = undo_joining(client, &here, &key).await;
         return Err(error.context(format!("This device isn't a server{left}")));
@@ -53,7 +52,7 @@ pub(super) async fn registered(here: &Here, key: &str, who: &str) -> Result<&'st
     })
 }
 
-pub(super) async fn join(client: &Client, here: &Here, key: &str, who: &str, ask: impl Fn(&client::DeviceAuthorization) -> Result<()>) -> Result<()> {
+pub(super) async fn join(client: &Client, here: &Here, key: &str, who: &str) -> Result<()> {
     let joining = |stage| {
         move |record: &mut Record| {
             record.server_membership = ServerMembership::Joining;
@@ -64,20 +63,19 @@ pub(super) async fn join(client: &Client, here: &Here, key: &str, who: &str, ask
         joining(ServerMembershipStage::Registering)(record);
         record.subject = Some(who.to_owned());
     })?;
-    // A machine given the network's keys, in the env file its secrets manager writes beside its server
-    // (`client::system`), is let in by them: its server puts itself on the network's list as it first starts.
-    let keyed = fs::read_to_string(here.folder.join("env")).is_ok_and(|env| env.lines().any(|line| line.starts_with("BUCKET=")));
-    let owned = match keyed {
-        true => false,
-        false => match listed(client, here, "add_server", key).await {
-            Ok(_) => false,
-            Err(refused) => owned(client, here, ask).await.map_err(|why| why.context(format!("No server put it on the list ({refused:#})")))?,
-        },
-    };
+    // A machine given the network's keys is let in by them: its server puts itself on the network's list as it first
+    // starts, on the core's latest release, which needs no server on. Any other is put on a list by a server acting for
+    // whoever it's for, which gives it the network's builds.
+    let keyed = keyed(here);
+    if !keyed {
+        listed(client, here, "add_server", key).await.context(format!(
+            "No server put it on the list. A server of the network's is given its keys in {}, which its server lists itself by",
+            here.folder.join("env").display()
+        ))?;
+    }
     here.change(joining(ServerMembershipStage::Downloading))?;
     if record.current.is_none() {
-        // With no server to ask for its builds, it takes the core's latest release, as a network's first server does.
-        let builds = if owned { released().await? } else { download(client, &program()?).await? };
+        let builds = if keyed { released().await? } else { download(client, &program()?).await? };
         let build = here.take(&builds, &record.told(ServerDaemonStatus::Starting), None).await?;
         here.change(|record| record.current = Some(Pair { build, program: client::build().to_owned() }))?;
     }
@@ -98,17 +96,11 @@ pub(super) async fn join(client: &Client, here: &Here, key: &str, who: &str, ask
     Ok(())
 }
 
-/// Has the network's owner put this device's server on the network's list, at the network's address with a passkey,
-/// as `add_server` would for them: a device whose server no server put on a list, as where the network's are all off
-/// (`apps/sign-in/edge/auth.ts`). The server's key asks for the code they approve, which `ask` shows them, and it's the
-/// network's from then on. Gives `true` once they approved it.
-async fn owned(client: &Client, here: &Here, ask: impl Fn(&client::DeviceAuthorization) -> Result<()>) -> Result<bool> {
-    let address = client.address().context("A server is for a network with an address, and this one has none.")?;
-    let asked = client::DeviceAuthorization::server(&address, &client::key(&here.folder.join("home/key"))?).await?;
-    ask(&asked)?;
-    asked.approved().await?;
-    here.change(|record| record.subject = Some("network".to_owned()))?;
-    Ok(true)
+/// Whether this machine was given the network's keys: in the env file its secrets manager writes beside its server
+/// (`client::system`), or in its environment, as the fallback server's container is given its Worker's secrets.
+fn keyed(here: &Here) -> bool {
+    env::var_os("BUCKET").is_some()
+        || fs::read_to_string(here.folder.join("env")).is_ok_and(|env| env.lines().any(|line| line.starts_with("BUCKET=")))
 }
 
 /// The core's latest release for this kind of machine (`RELEASES`), which a server takes where no server gives it its
@@ -152,20 +144,20 @@ pub(super) fn said_left(left: Vec<String>) -> String {
     if left.is_empty() { String::new() } else { format!(", though {}", left.join("; ")) }
 }
 
-/// Makes this device the first server of a new network, at `address`, whose edge was deployed with the secret
-/// `first` (`core/edge/README.md`), with the user `owner` its first owner. There's no server yet to sign in to or to
-/// download from, so this device isn't signed in, its build is the core's latest release (`RELEASES`), and the server
-/// says the secret as it first starts, which writes the network's first list of servers, and then makes `owner` its
-/// first owner, saying where they join (`OneCore.Apps.Lifecycle.found/1`). Otherwise it's a server as `on` makes one,
-/// the network's, run by the system: its device signs in once its owner has joined, as any does.
-pub async fn first(address: &str, first: &str, owner: &str) -> Result<String> {
+/// Makes this device the first server of a new network, at `address` (`core/edge/README.md`), with the user `owner`
+/// its first owner. There's no server yet to sign in to or to download from, so this device isn't signed in, and its
+/// build is the core's latest release (`RELEASES`). Given the network's keys (`keyed`), the server writes the
+/// network's first list of servers as it first starts, and then makes `owner` its first owner, saying where they join
+/// (`OneCore.Apps.Lifecycle.found/1`). Otherwise it's a server as `on` makes one, the network's, run by the system:
+/// its device signs in once its owner has joined, as any does.
+pub async fn first(address: &str, owner: &str) -> Result<String> {
     let home = client::home()?;
     let network = home.join("network");
     ensure!(!network.exists(), "This device is in a network already, and a new network's first server is in none.");
     fs::create_dir_all(&home)?;
     fs::write(&network, json!({"address": address}).to_string())?;
     let here = Here::of(&home);
-    fs::create_dir_all(&here.folder)?;
+    ensure!(keyed(&here), "A network's first server is given the network's keys first, in {}.", here.folder.join("env").display());
     let lock = here.lock()?.context("This device is already becoming a server, or stopping being one.")?;
     let key = here.key()?;
     let joining = |stage| {
@@ -183,9 +175,9 @@ pub async fn first(address: &str, first: &str, owner: &str) -> Result<String> {
         let build = here.take(&builds, &record.told(ServerDaemonStatus::Starting), None).await?;
         here.change(|record| record.current = Some(Pair { build, program: client::build().to_owned() }))?;
         here.change(joining(ServerMembershipStage::Installing))?;
-        // Said only to the first start: `serve run` writes the system's registration again without them.
+        // Said only to the first start: `serve run` writes the system's registration again without it.
         let mut env = unit_env("network".to_owned(), None).await?;
-        env.extend([("ONE_FIRST", first.to_owned()), ("ONE_FIRST_OWNER", owner.to_owned())]);
+        env.push(("ONE_FIRST_OWNER", owner.to_owned()));
         let server = kept(&here, &key, &program()?, env);
         client::system::install(&server)?;
         here.change(joining(ServerMembershipStage::Starting))?;

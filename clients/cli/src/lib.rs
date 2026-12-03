@@ -84,7 +84,7 @@ pub fn main() -> ExitCode {
 /// making it a server (`serving`), and updating it.
 const COMMANDS: &str = "Besides the tools:\n\n\
                            {one} serve on       makes it a server of yours, which starts whenever it does\n\
-                           {one} serve on --address <address> --first <secret> --owner <name>\n\
+                           {one} serve on --address <address> --owner <name>\n\
                                               makes it a new network's first server (core/edge/README.md)\n\
                            {one} serve off      stops it being one, and removes it\n\
                            {one} update         takes the latest build: this device's, or on a server the network's Update Now\n\
@@ -108,8 +108,8 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
     }
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     // A new network's first server, which has no network to sign in to yet.
-    if let ["serve", "on", "--address", address, "--first", first, "--owner", owner] = words.as_slice() {
-        return Ok(printed(serving::first(address, first, owner).await?));
+    if let ["serve", "on", "--address", address, "--owner", owner] = words.as_slice() {
+        return Ok(printed(serving::first(address, owner).await?));
     }
     let service = match words.as_slice() {
         ["serve", "run", ..] => "server",
@@ -129,8 +129,8 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
     };
     let client = Client::open(client::home()?, service, resolvers(), tools).await?;
     // A server runs whether or not its device is signed in, as a new network's first server's isn't until its owner
-    // has joined: the network knows a server by its own key. So is one made for whoever `ONE_SUBJECT` names, as a
-    // network whose servers are all off signs no device in, and its owner adds the server at its address (`serving::on`).
+    // has joined: the network knows a server by its own key. So is one made for whoever `ONE_SUBJECT` names, as one
+    // given the network's keys, which lists itself (`serving::on`).
     let server = matches!(words.as_slice(), ["serve", "run", ..]) || (words == ["serve", "on"] && env::var_os("ONE_SUBJECT").is_some());
     if !server {
         signed_in(&client).await?;
@@ -157,13 +157,7 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
             let result = client.request("tools/call", request).await?;
             printed(text(&result))
         }
-        ["serve", "on"] => printed(
-            serving::on(&client, |asked| {
-                eprintln!("No server put this one on the list. The network's owner adds it at {}, if it shows {}", asked.link, asked.code);
-                Ok(())
-            })
-            .await?,
-        ),
+        ["serve", "on"] => printed(serving::on(&client).await?),
         ["serve", "off"] => printed(serving::off(&client).await?),
         ["serve", "run", ..] => {
             serving::run(client.clone()).await?;
