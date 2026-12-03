@@ -330,7 +330,7 @@ defmodule ServerDebug do
 
     artifact = version.artifact
     # The app's own processes are shown where everyone it's installed for here is whoever `subject` is.
-    own? = Enum.all?(Apps.installed_for(artifact), &(&1 == target.whose))
+    own? = Enum.all?(Apps.running_for(artifact), &(&1 == target.whose))
 
     label = fn pid ->
       case Apps.Process.which(pid) do

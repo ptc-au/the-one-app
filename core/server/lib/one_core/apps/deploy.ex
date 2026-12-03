@@ -145,7 +145,7 @@ defmodule OneCore.Apps.Deploy do
     forget([artifact])
     whose = Store.whose(artifact)
     # The other servers load it while this one takes it over.
-    owners = Enum.uniq([owner, whose | Apps.installed_for(artifact)])
+    owners = Enum.uniq([owner, whose | Apps.running_for(artifact)])
     Server.notify_servers(owners, "reload", %{apps: [artifact], versions: %{artifact => latest}, deployed: %{name => began}})
     step("sync", fn -> Apps.sync(whose, [{artifact, number, {:ok, version}}], %{artifact => nil}) end)
     # This server's clients are told it moved, and when its deploy began, as the others tell theirs.

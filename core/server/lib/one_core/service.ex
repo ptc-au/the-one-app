@@ -234,7 +234,7 @@ defmodule OneCore.Service do
     members = Servers.members(Server.key())
 
     whos =
-      for at <- Apps.installed_for(app),
+      for at <- Apps.running_for(app),
           {_name, %Version{artifact: ^app} = version} <- Apps.versions([at]),
           who <- Apps.runs_for(at, version.own),
           if(version.trusted, do: Apps.loads?(at), else: Apps.walled?(Server.key())) and Servers.here?(who),

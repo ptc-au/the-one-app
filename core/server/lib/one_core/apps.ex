@@ -187,12 +187,12 @@ defmodule OneCore.Apps do
   def caught_up(versions) do
     behind = for {artifact, number} <- versions, number > (number(artifact) || 0), do: artifact
     only = Map.new(behind, &{&1, nil})
-    for owner <- Enum.uniq(Enum.flat_map(behind, &installed_for/1)), do: sync(owner, [], only)
+    for owner <- Enum.uniq(Enum.flat_map(behind, &running_for/1)), do: sync(owner, [], only)
     :ok
   end
 
-  @doc "Everyone this server has looked at that the app `artifact` is installed for."
-  def installed_for(artifact), do: ask({:installed_for, artifact})
+  @doc "Everyone this server has looked at that the app `artifact` runs for."
+  def running_for(artifact), do: ask({:running_for, artifact})
 
   @doc "The version running here of the app `artifact`, or `nil`: also where it's only described here."
   def version(artifact), do: ask({:version, artifact})
@@ -705,7 +705,7 @@ defmodule OneCore.Apps do
   def handle_call({:number, artifact}, _from, state),
     do: {:reply, state.latest[artifact] || state.described[artifact], state}
 
-  def handle_call({:installed_for, artifact}, _from, state) do
+  def handle_call({:running_for, artifact}, _from, state) do
     {:reply, for({owner, installed} <- state.installed, artifact in Map.values(installed), do: owner), state}
   end
 

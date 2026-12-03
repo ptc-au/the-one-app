@@ -151,7 +151,7 @@ defmodule AppStore do
     deployed =
       Call.deployed(call)
       |> Enum.filter(& &1.icon)
-      |> Task.async_stream(&Map.put(&1, :runs_for, OneCore.Apps.installed_for(&1.app)), max_concurrency: 16)
+      |> Task.async_stream(&Map.put(&1, :runs_for, OneCore.Apps.running_for(&1.app)), max_concurrency: 16)
       |> Enum.map(fn {:ok, app} -> app end)
       # Each app once: copies of the same one (`OneCore.Apps.Store.same?/2`) show as the broadest.
       |> Enum.group_by(&{Path.basename(&1.app), &1[:repo] || &1.app})
