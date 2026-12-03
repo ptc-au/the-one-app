@@ -1,6 +1,6 @@
 # www
 
-the One App's own website, at <https://one.ptcau.dev>: three Workers on Cloudflare, each deployable on its own.
+the One App's own website, at <https://one.ptcau.dev>: four Workers on Cloudflare, each deployable on its own.
 
 - `gateway/` answers one.ptcau.dev (a custom domain) and sends `/apps` and everything under it to the app
   directory, and the rest to the marketing site, by service binding.

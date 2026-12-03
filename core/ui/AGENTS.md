@@ -43,7 +43,7 @@ library as a page's type check sees it.
 ## Motion
 
 Motion is the renderer's, on its own thread, never a turn of a page's JS a frame (`clients/app/renderer/src/view/transition.rs`,
-`motion.rs`). A style says it, by the ecosystem's names:
+`clients/app/renderer/src/motion.rs`). A style says it, by the ecosystem's names:
 
 - `transitionProperty` and `transition` (a motion token, eased or a spring): a change moves, and a spring turned
   midway keeps its speed, as SwiftUI's and Motion's do.

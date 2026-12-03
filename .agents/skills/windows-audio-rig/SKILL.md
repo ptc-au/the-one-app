@@ -15,7 +15,7 @@ runs, so stop it when you're done.
 - `rig ssh '<PowerShell>'` runs as the built-in administrator. Over SSH there is no desktop: a program that needs one (the
   app, the Sound panel, SoundVolumeView) is run by a scheduled task with `/it` (`schtasks /create /tn x /tr … /sc once /st
   00:00 /it /f`, then `/run`). `rig shot` is what the screen shows; `rig click` clicks it (1280x800).
-- The first start from nothing is `rig install` (about 25 minutes, no one at the keyboard): `Autounattend.xml` and
+- The first start from nothing is `rig install`, unattended: `Autounattend.xml` and
   `setup.ps1` are on the disc `make-disc.sh` makes, with OpenSSH, the AudioDeviceCmdlets module and SoundVolumeView.
 
 ## The microphones
