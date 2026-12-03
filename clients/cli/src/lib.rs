@@ -122,12 +122,17 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
         #[allow(unused_mut)]
         let mut tools = remote_shell_client::tools();
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        tools.push(Arc::new(client::load::Load));
+        tools.extend::<[Arc<dyn client::DeviceTools>; 2]>([Arc::new(client::load::Load), Arc::new(client::ai_usage::Reader)]);
         tools
     } else {
         Vec::new()
     };
     let client = Client::open(client::home()?, service, resolvers(), tools).await?;
+    // A server's machine keeps its person's agent tools' files as its network says, as a computer's app does.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if service == "server" {
+        client::agent_files::keep(client.clone());
+    }
     // A server runs whether or not its device is signed in, as a new network's first server's isn't until its owner
     // has joined: the network knows a server by its own key. So is one made for whoever `ONE_SUBJECT` names, as one
     // given the network's keys, which lists itself (`serving::on`).

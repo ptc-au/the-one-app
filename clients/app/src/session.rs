@@ -281,9 +281,16 @@ async fn open(home: std::path::PathBuf) -> anyhow::Result<Arc<Client>> {
         // How busy the computer is (Device Activity).
         #[cfg(not(mobile))]
         tools.push(Arc::new(::client::load::Load));
+        // The AI plans signed in on this computer.
+        #[cfg(not(mobile))]
+        tools.push(Arc::new(::client::ai_usage::Reader));
         // A native window's inspector, which is this program's own.
         tools.push(Arc::new(native::Inspector));
-        Client::open(home, "app", cli::resolvers(), tools).await
+        let client = Client::open(home, "app", cli::resolvers(), tools).await?;
+        // The files its person's agent tools read, kept as their network says.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        ::client::agent_files::keep(client.clone());
+        Ok(client)
     };
     CLIENT.get_or_try_init(open).await.cloned()
 }

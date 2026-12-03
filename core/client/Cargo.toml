@@ -22,6 +22,8 @@ hpke = { version = "0.15", default-features = false, features = ["alloc", "getra
 # Reading the edge's clock from its `Date`, by which this device corrects its own (`ask` in `src/lib.rs`).
 httpdate = "1"
 iroh.workspace = true
+# The times AI plans' windows reset at, which a provider says in RFC 3339 (`src/ai_usage.rs`).
+jiff = { version = "0.2", default-features = false, features = ["std"] }
 # Asking the presigner at a network's address, with the TLS iroh reaches the relay there with.
 reqwest = { version = "0.13", default-features = false, features = ["http2", "json", "query", "rustls-no-provider"] }
 serde = { version = "1", features = ["derive"] }
@@ -42,6 +44,10 @@ tokio.workspace = true
 
 [build-dependencies]
 serde_json.workspace = true
+
+# OpenCode's database, which holds its sign-in (`src/ai_usage.rs`).
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+rusqlite = { version = "0.41", features = ["bundled"] }
 
 # What a phone is called, which only its system says (`name` in `src/lib.rs`).
 [target.'cfg(target_os = "macos")'.dependencies]

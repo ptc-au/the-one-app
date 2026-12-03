@@ -109,6 +109,11 @@ impl Client {
         Ok(self.listed.lock().expect("no ask panics").clone().unwrap_or_default())
     }
 
+    /// Whether the server lists a tool of this name that only reads, as an app's native code asks before it calls one.
+    pub async fn lists(&self, tool: &str) -> bool {
+        self.listed().await.is_ok_and(|listed| listed.reads.contains(tool))
+    }
+
     /// Refreshes what this client knows of the tools in the background, once at a time.
     pub fn refresh_listed(&self) {
         let Some(client) = self.me.upgrade() else { return };
