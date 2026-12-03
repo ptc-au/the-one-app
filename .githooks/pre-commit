@@ -9,6 +9,16 @@ dirs=$(git rev-parse --path-format=absolute --git-dir --git-common-dir)
   exit 1
 }
 
+# No kept tests: a change is checked by whoever makes it, with a throwaway test that isn't committed. The renderer's
+# tests (clients/app/renderer/tests) and model checks (a checks/ folder) are the two kept.
+tests=$(git diff --cached --name-only --diff-filter=A | grep -E '(_test\.exs?|\.(test|spec)\.[cm]?[jt]sx?|_test\.(rs|go|py))$|(^|/)(tests?|__tests__)/' |
+  grep -vE '^clients/app/renderer/tests/|(^|/)checks/')
+[ -z "$tests" ] || {
+  echo "These are tests, which aren't kept here: check your change with them, then leave them out of the commit (AGENTS.md):" >&2
+  echo "$tests" | sed 's/^/    /' >&2
+  exit 1
+}
+
 # A folder that moved leaves nothing behind where it was: a file still there is one the move missed, as two builds
 # left in plugins/ by the rename to apps/ were (1f5d085ee). A folder moved is one most of whose files moved with the
 # same path under it: a few files moved between two apps laid out alike (apps/<name>/edge/page/) leave the rest.

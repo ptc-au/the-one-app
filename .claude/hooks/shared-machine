@@ -22,11 +22,44 @@ done < <(grep -oE '(^|[^[:alnum:]_-])ps([[:space:]][^|;&]*)?' <<<"$command")
   grep -qE '(^|[^[:alnum:]_-])h?top[^|;&]*[[:space:]]-[[:alpha:]]*c' <<<"$command"; } &&
   refuse "This reads every process's command line, which holds other agents' work and secrets. Look at your own by PID."
 
+# A wait loop holds a turn on a guess: run the command in the foreground, or in the background and let the harness
+# say when it ends (AGENTS.md).
+grep -qE '(^|[;&|({[:space:]])sleep[[:space:]]+[0-9.]+|(^|[;&|[:space:]])(until[[:space:]][^;]*|while[[:space:]]+(true|:))[[:space:]]*;[[:space:]]*do' <<<"$command" &&
+  refuse "No wait loops or sleeps here: run the command in the foreground, or start it in the background and let your harness tell you when it ends."
+
+# Every worktree shares one stash, and a force-push erased two agents' commits once.
+grep -qE '(^|[^[:alnum:]_-])git([[:space:]]+-[^[:space:]]+)*[[:space:]]+stash([[:space:]]+(push|save|pop|apply|drop|clear)|[[:space:]]*($|[;&|]))' <<<"$command" &&
+  refuse "git stash is one stack every worktree shares: set work aside with a temporary commit instead."
+grep -qE '(^|[^[:alnum:]_-])git([[:space:]]+-[^[:space:]]+)*[[:space:]]+push[^;&|]*[[:space:]](-f|--force|--force-with-lease|--force-if-includes)([[:space:]=]|$)|(^|[^[:alnum:]_-])git[^;&|]*[[:space:]]push[^;&|]*[[:space:]]\+[^[:space:]]+:' <<<"$command" &&
+  refuse "Never force-push main: fetch, rebase onto origin/main and push again."
+
 # A folder every agent keeps its work in is never removed whole: a job's cleanup ran `rm -rf ~/wt` and wiped other
 # agents' live worktrees and their unsaved edits (26 Nov).
 grep -qE '(^|[^[:alnum:]_-])rm[[:space:]]+(-[[:alnum:]-]+[[:space:]]+)*-[[:alpha:]]*[rR][[:alpha:]]*[[:space:]]' <<<"$command" &&
   grep -qE '(~|\$HOME|/home/[^/[:space:]]+)/(wt|scratch|\.t3/worktrees|\.t3/worktrees/[^/[:space:]]+)/?(\*)?([[:space:];&|"'"'"']|$)' <<<"$command" &&
   refuse "This removes a folder every agent keeps its work in, or everything in it. Remove only your own worktree (\`git worktree remove <your path>\`) and your own files, by their exact paths."
+
+# A wildcard in a shared temp folder matches other agents' files: `rm -rf /tmp/one-*` did.
+grep -qE '(^|[^[:alnum:]_-])rm[[:space:]][^|;&]*(/tmp|/var/tmp)/[^[:space:]]*\*' <<<"$command" &&
+  refuse "A wildcard here matches other agents' files too: remove only the exact paths you made."
+
+# The installed client's files hold this device's token for the owner's live network.
+grep -qE 'app\.theone\.client' <<<"$command" && grep -qE '(^|[^[:alnum:]_-])(cat|head|tail|less|more|sed|grep|rg|jq|cp|xxd|strings)[[:space:]]' <<<"$command" &&
+  refuse "The client's own files hold this device's token: never print or copy them. Use a network of your own (tooling/network) to see what a client keeps."
+
+# Only the owner changes the live network's Vault.
+grep -qE '(^|[^[:alnum:]_/.-])one[[:space:]]+vault[[:space:]]+(set|use|grant|remove|remove_field|forget_version|restore_version)([[:space:]]|$)' <<<"$command" &&
+  [[ $command != *ONE_HOME=* && -z ${ONE_HOME:-} ]] &&
+  refuse "This changes the owner's live Vault, which only the owner does. On a network of your own, set ONE_HOME first."
+
+# A release killed by a timeout halfway leaves a network half updated.
+grep -qE '(^|[^[:alnum:]_-])timeout[[:space:]][^|;&]*tooling/release' <<<"$command" &&
+  refuse "Never wrap tooling/release in timeout: one stopped halfway leaves the network half updated. Run it in the foreground or the background."
+
+# tooling/network runs target/debug/one from the worktree it's in: a target folder set elsewhere, or shared between
+# worktrees, has it run another worktree's build.
+grep -qE '(^|[[:space:];&])CARGO_TARGET_DIR=|cargo[^|;&]*--target-dir' <<<"$command" &&
+  refuse "Don't set CARGO_TARGET_DIR or --target-dir: tooling/network runs target/debug/one from your worktree, and a target folder set elsewhere has it run another worktree's build."
 
 # The Mac is the owner's, and shared: two simulators at once took its load to 300 (17 Nov).
 if grep -qE 'simctl[[:space:]]+boot([[:space:]]|$)' <<<"$command"; then

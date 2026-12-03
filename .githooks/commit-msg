@@ -7,6 +7,18 @@
 # `feat(home-screen)!` taking the platform to its next minor with it did (9c43d976a).
 root=$(cd "$(dirname "$0")/.." && pwd)
 subject=$(grep -v '^#' "$1" | sed -n '/./{p;q;}')
+
+# Each commit is a Conventional Commit (conventionalcommits.org): `type(area): what changes, for whoever uses it`.
+echo "$subject" | grep -qE '^(fixup! |squash! |amend! )*(feat|fix|refactor|perf|revert|build|docs|chore|test|ci|style)(\([a-z0-9,./_-]+\))?!?: .' || {
+  echo "\`$subject\` isn't a Conventional Commit: \`type(area): what changes, for whoever uses it\`, type one of feat, fix, refactor, perf, revert, build, docs, chore, test, ci or style." >&2
+  exit 1
+}
+
+# A commit says who it's for, never what wrote it: harnesses add these lines whatever this repo asks.
+grep -v '^#' "$1" | grep -qiE '^co-authored-by:|generated with|^🤖' && {
+  echo "Remove the attribution line (Co-Authored-By, \"Generated with\"): no commit here carries one, whatever your harness adds." >&2
+  exit 1
+}
 grep -q '^BREAKING[ -]CHANGE:' "$1" || case $subject in *'!:'*) ;; *) exit 0 ;; esac
 type=$(echo "$subject" | sed -n 's/^\([a-z]*\).*/\1/p')
 scopes=$(echo "$subject" | sed -n 's/^[a-z]*(\([^)]*\)).*/\1/p' | tr ', ' '\n\n')
