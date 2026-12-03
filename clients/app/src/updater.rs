@@ -10,9 +10,11 @@
 //! whatever it heard. What it decides it reports (`one.client.update.*`), as Telemetry shows.
 //!
 //! A computer's app takes a newer build of itself (on a device that's also a server, beside its server, which runs it
-//! from its next start, or by its server as it restarts on one that changed what it runs, `cli::serving`), or keeps a
-//! newer page, and starts again on it (`computer::restart`), its app windows
-//! opening again where they were. A phone's app reloads a newer page once it's off screen. An iPhone's own builds come
+//! from its next start, or by its server as it restarts on one that changed what it runs, `cli::serving`), and starts
+//! again on it (`computer::restart`), its app windows opening again where they were. A newer page it loads in place,
+//! as a browser reloads a tab, keeping the program and its connections to its servers (`computer::page`): starting
+//! again for each one cost every call 1.1 to 1.3 s while it connected again, as the network's edge was deployed every
+//! few minutes (3 Dec). A phone's app reloads a newer page once it's off screen. An iPhone's own builds come
 //! from its store (TestFlight), and an Android phone's from its network, whose own APK Software Update publishes
 //! (`tooling/installers`): downloaded, and installed in place once the app's off screen (`apk`). Either waits while a
 //! window on screen holds something its person typed and hasn't sent: in a web view a field typed in that still holds
@@ -32,6 +34,9 @@ use serde_json::{Value, json};
 static EDITING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 /// A newer build or page is in place, to start again on, or reload, once nothing typed is in the way.
 static DUE: AtomicBool = AtomicBool::new(false);
+/// What's due is a newer build of this program, which it starts again on, not only a page.
+#[cfg(not(mobile))]
+static PROGRAM: AtomicBool = AtomicBool::new(false);
 /// The edge's build the network last said, whose page has been asked for.
 static EDGE: Mutex<Option<String>> = Mutex::new(None);
 /// One build taken at a time.
@@ -237,7 +242,7 @@ async fn take(latest: &str) {
     }
     {
         let _one = TAKING.lock().await;
-        if !DUE.load(Ordering::Relaxed) {
+        if !PROGRAM.load(Ordering::Relaxed) {
             let Ok(views) = crate::views() else { return };
             // On a device that's also a server, it's put in place beside the server, which runs it from its next
             // start, or, where it changed what a server runs, by its server as it restarts on it (`replaced`).
@@ -260,10 +265,9 @@ async fn in_place() {
     let Ok(program) = cli::serving::program() else { return };
     let Ok(Some(there)) = cli::serving::build_of(&program).await else { return };
     // The system says each change to the program's folder, often several for one replacement: the first is taken.
-    if cli::serving::count(&there) > cli::serving::count(::client::build()) && !DUE.swap(true, Ordering::Relaxed) {
+    if cli::serving::count(&there) > cli::serving::count(::client::build()) && !PROGRAM.swap(true, Ordering::Relaxed) {
         report("one.client.update.due", json!({"one.build.next": there}));
-        WAITING.store(false, Ordering::Relaxed);
-        ready().await
+        due().await
     }
 }
 
@@ -309,7 +313,7 @@ pub fn gone(label: &str) {
     crate::spawn(ready());
 }
 
-/// Starts again on what's due, or on a phone reloads it, unless a window on screen holds something typed, or a phone's
+/// Starts again on a newer build that's due, or loads a newer page in place, unless a window on screen holds something typed, or a phone's
 /// window is on screen.
 pub async fn ready() {
     if !DUE.load(Ordering::Relaxed) {
@@ -329,10 +333,10 @@ pub async fn ready() {
         return;
     }
     #[cfg(not(mobile))]
-    {
+    if PROGRAM.load(Ordering::Relaxed) {
         // What it reports is kept, and told from the next start where it isn't before.
         report("one.client.update.restart", json!({}));
-        crate::app().shell.restart()
+        return crate::app().shell.restart();
     }
     #[cfg(target_os = "android")]
     if let Some(apk) = APK.lock().expect("nothing panics holding it").take() {
@@ -342,14 +346,14 @@ pub async fn ready() {
         }
         return;
     }
-    #[cfg(mobile)]
-    {
-        eprintln!("reloading the window's new page");
-        if let Ok(home) = crate::app().shell.home() {
-            crate::page::load(&home);
-        }
-        crate::app().shell.reload()
+    report("one.client.update.reload", json!({}));
+    if let Ok(home) = crate::app().shell.home() {
+        crate::page::load(&home);
     }
+    #[cfg(mobile)]
+    crate::app().shell.reload();
+    #[cfg(not(mobile))]
+    crate::computer::page();
 }
 
 /// Which window on screen holds something its person typed and hasn't sent, if one does: its label, or `native`.

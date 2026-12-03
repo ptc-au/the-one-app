@@ -5,8 +5,8 @@
 //! the app they run on (`native`, from `page/update.json`), the lowest runtime version the UI library's tables need
 //! (`runtime`), and each file's SHA-256, the page's (`files`) and the UI library's (`ui`). As the app opens, and as its
 //! network says its edge is another build (`updater`), it asks for that, and keeps a newer one it runs on in its home
-//! (`update`), which it loads as it next starts or reloads (`load`): a computer's app starts again on it by itself, and
-//! a phone's reloads it once it's off screen. It loads the copies built into it while it keeps none newer that it runs
+//! (`update`), which it loads as it next starts or reloads (`load`): a computer's app loads it in place, and a phone's
+//! reloads it once it's off screen (`updater`). It loads the copies built into it while it keeps none newer that it runs
 //! on, so with no network too. So a change to either is an edge deploy's, not a new build of the app's.
 //!
 //! Apps' pages don't load this UI library: theirs is the one their server built them with, which it serves beside
@@ -141,7 +141,7 @@ fn hex(file: &[u8]) -> String {
 }
 
 /// Asks the network for its page, and keeps it in `home` if this build runs it and it's newer than the one built in
-/// and every one kept, for the next start. Older ones kept go, since each run holds the page it loads. → whether it
+/// and every one kept, to load (`load`). Older ones kept go, since each run holds the page it loads. → whether it
 /// kept one.
 pub async fn update(client: &::client::Client, home: &Path) -> anyhow::Result<bool> {
     let Some(address) = client.address() else { return Ok(false) };
@@ -184,7 +184,7 @@ pub async fn update(client: &::client::Client, home: &Path) -> anyhow::Result<bo
     for older in std::fs::read_dir(&folder)?.flatten().map(|entry| entry.path()).filter(|path| *path != whole) {
         let _ = std::fs::remove_dir_all(older);
     }
-    eprintln!("kept the network's page {}, for the next start", update.version);
+    eprintln!("kept the network's page {}", update.version);
     Ok(true)
 }
 
