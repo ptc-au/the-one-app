@@ -148,10 +148,12 @@ const before = Object.fromEntries(await Promise.all(built.workers.map(async ({ n
 const deployed = [];
 const deploy = async (/** @type {string} */ name, /** @type {string} */ file, /** @type {string[]} */ ...more) => {
   // A Worker's secrets are kept between deploys; a network's first deploy is given them by a file `secrets` beside it,
-  // and the edge is given its tunnels' tokens each time, which are the same until a tunnel's made again.
+  // and the edge and the fallback server, which hands them to its container as its environment, are given the
+  // tunnels' tokens each time, which are the same until a tunnel's made again.
   const kept = `${here}/workers/${name}/secrets`;
   const given = `${here}/workers/${name}/deploying.secrets`;
-  const secrets = (existsSync(kept) ? await Bun.file(kept).text() : "") + (name === edge.name ? `\nTUNNEL_TOKEN=${network.token}\nRELAY_TOKEN=${relay.token}\n` : "");
+  const tunnels = ["edge", "fallback"].includes(built.workers.find((worker) => worker.name === name).kind);
+  const secrets = (existsSync(kept) ? await Bun.file(kept).text() : "") + (tunnels ? `\nTUNNEL_TOKEN=${network.token}\nRELAY_TOKEN=${relay.token}\n` : "");
   if (secrets.trim()) await Bun.write(given, secrets, { mode: 0o600 });
   const failed = await wrangler("deploy", "-c", config(name, file), ...(secrets.trim() ? ["--secrets-file", given] : []), ...more);
   rmSync(given, { force: true });

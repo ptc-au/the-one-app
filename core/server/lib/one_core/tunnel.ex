@@ -17,8 +17,8 @@ defmodule OneCore.Tunnel do
   Cloudflare can't be told to try another, so one that held or refused them would stall every call it's the closest
   replica for (as a rolling update would, server by server).
 
-  The edge gives a network server both tunnels' tokens as it asks (`/presigner/tunnel`), so a server that starts
-  joins by itself, and a machine keeps no secret for them. A server that isn't one of the network's own runs neither:
+  A network server has both tunnels' tokens in its environment, as its machine's env file holds them (one from before
+  asks the edge for them, `/presigner/tunnel`). A server that isn't one of the network's own runs neither:
   its person's computer takes no calls. One added to the network's list joins as it hears so, once it runs the network's
   apps, and one taken off leaves (PTC, 2 Dec: one added stayed out, and one taken off would have been sent calls, until
   each started again).
@@ -193,9 +193,22 @@ defmodule OneCore.Tunnel do
   defp again(%{again: nil} = state), do: %{state | again: Process.send_after(self(), :run, @again)}
   defp again(state), do: state
 
-  # The tunnels' tokens and the origin secret, as the edge gives them to one of the network's servers, which the
-  # origin is given as they come.
+  # The tunnels' tokens, from the server's environment (`TUNNEL_TOKEN`, `RELAY_TOKEN`, which its machine's env file
+  # holds), and the origin secret the edge's requests carry, which is the edge's own from the same token (`secret` in
+  # `core/edge/origin.ts`): the origin is given it as they're read. A server with none in its environment asks the
+  # edge for them.
   defp tokens do
+    case System.get_env("TUNNEL_TOKEN") do
+      nil ->
+        from_edge()
+
+      token ->
+        Server.admit(Base.encode16(:crypto.hash(:sha256, "one-origin\n" <> token), case: :lower))
+        %{"token" => token, "relay" => System.fetch_env!("RELAY_TOKEN")}
+    end
+  end
+
+  defp from_edge do
     path = "/presigner/tunnel"
 
     response =

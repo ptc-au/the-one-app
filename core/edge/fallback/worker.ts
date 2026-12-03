@@ -33,6 +33,9 @@ declare global {
     NETWORK: Service<Network>;
     /** The network's address, which `deploy.js` gives it. */
     ADDRESS: string;
+    /** The tunnels' tokens, which `deploy.js` gives it, as a server machine's env file has them. */
+    TUNNEL_TOKEN: string;
+    RELAY_TOKEN: string;
   }
 }
 
@@ -130,7 +133,14 @@ export class Fallback extends DurableObject<FallbackEnv> {
       instance: INSTANCE,
       enableInternet: true,
       // It steps aside while another server is ready, so it takes no calls then and stops (`OneCore.Servers.Aside`).
-      env: { ONE_ADDRESS: this.env.ADDRESS, ONE_FALLBACK: "1", ...(identity && { ONE_IDENTITY: identity }) },
+      // Its environment is a server machine's env file's, from the Worker's secrets.
+      env: {
+        ONE_ADDRESS: this.env.ADDRESS,
+        ONE_FALLBACK: "1",
+        TUNNEL_TOKEN: this.env.TUNNEL_TOKEN,
+        RELAY_TOKEN: this.env.RELAY_TOKEN,
+        ...(identity && { ONE_IDENTITY: identity }),
+      },
     });
     await this.container.setInactivityTimeout(INACTIVE);
     const key = await this.ctx.storage.get<string>("key");
