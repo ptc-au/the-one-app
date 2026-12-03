@@ -1,5 +1,5 @@
 # A restore never brings back part of something that was being erased: `elixir apps/backups/server/checks/restore.exs`.
-# It runs the real `Backups.Run` backing up to a folder while the real `SoftDelete` purges an item, in every interleaving
+# It runs the real `Backups.Run` backing up to a destination, a folder here, while the real `SoftDelete` purges an item, in every interleaving
 # the bucket could take their calls (`tooling/explore`), then restores what the backup holds of it, and
 # checks each artifact of the item came back whole or not at all.
 root = Path.expand("../../../..", __DIR__)
@@ -22,6 +22,34 @@ defmodule OneCore.Service do
   def call(_call, module, function, args, _machine), do: apply(module, function, [nil | args])
 end
 
+# The network's storage, as a folder: what `Backups.Destination` is to a bucket of S3-compatible storage.
+defmodule Backups.Destination do
+  def open(_call, destination), do: %{destination: destination}
+  def put(%{destination: %{"folder" => folder}}, name, data), do: write(folder, name, data)
+  def put_file(%{destination: %{"folder" => folder}}, name, path), do: write(folder, name, File.read!(path))
+  def get(%{destination: %{"folder" => folder}}, name), do: with({:ok, data} <- File.read(Path.join(folder, name)), do: data)
+  def remove(%{destination: %{"folder" => folder}}, name), do: File.rm(Path.join(folder, name)) && :ok
+
+  def digest(%{destination: %{"folder" => folder}}, name) do
+    file = Path.join(folder, name)
+    if File.exists?(file), do: {File.stat!(file).size, Backups.Run.digest_file(file)}
+  end
+
+  def list(%{destination: %{"folder" => folder}}, prefix) do
+    for file <- Path.wildcard(Path.join(folder, "**")),
+        File.regular?(file),
+        name = Path.relative_to(file, folder),
+        String.starts_with?(name, prefix),
+        do: {name, File.stat!(file, time: :posix).mtime * 1000}
+  end
+
+  defp write(folder, name, data) do
+    file = Path.join(folder, name)
+    File.mkdir_p!(Path.dirname(file))
+    File.write!(file, data)
+  end
+end
+
 defmodule OneCore.Hooks do
   def validate("reach", _about, _principal), do: :ok
 
@@ -40,8 +68,7 @@ Code.with_diagnostics([log: false], fn ->
   for file <-
         ~w(core/server/lib/one_core/edge/unreachable.ex core/server/lib/one_core/bucket.ex core/server/checks/explore/bucket.ex core/server/lib/one_core/artifact.ex
            core/server/lib/one_core/user.ex apps/soft-delete/server/soft_delete.ex
-           apps/backups/server/backups.ex apps/backups/server/backups/destination.ex apps/backups/server/backups/disk.ex
-           apps/backups/server/backups/run.ex),
+           apps/backups/server/backups.ex apps/backups/server/backups/run.ex),
       do: Code.require_file(file, root)
 end)
 
@@ -51,7 +78,7 @@ blobs = %{"text" => "Buy milk", "title" => "Shopping"}
 soft_delete = %{app: "soft-delete", own: struct(OneCore.Artifact, prefix: "network/own/soft-delete/"), actor: "users/alice", subject: "users/alice"}
 backups = %{app: "backups", actor: nil, subject: "network", server: "s1", forwarded: false}
 folder = Path.join(System.tmp_dir!(), "restore-check-#{System.pid()}")
-disk = %{"id" => "d1", "name" => "Disk", "kind" => "folder", "folder" => folder, "machine" => nil}
+disk = %{"id" => "d1", "name" => "Disk", "folder" => folder}
 
 # Alice deleted her note: it's aside, waiting to be purged.
 world = fn ->

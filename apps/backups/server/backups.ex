@@ -1,9 +1,7 @@
 defmodule Backups do
   @moduledoc """
-  Backups: copies of the whole bucket, every user's and group's blobs as they are, to a folder on one of the network's
-  machines, as on a disk plugged into it, through the service `Backups.Disk`, or to S3-compatible storage, whose keys
-  are an item in the network's Vault, or the network's own storage, whose bucket and keys are in its servers'
-  environment (`Backups.Destination.network/0`). A blob that's encrypted in the bucket is encrypted in a backup too. Whoever can
+  Backups: copies of the whole bucket, every user's and group's blobs as they are, to the network's own S3-compatible
+  storage, whose bucket and keys are in its servers' environment (`Backups.Destination.network/0`). A blob that's encrypted in the bucket is encrypted in a backup too. Whoever can
   reach the destination restores, with `one restore` and no network running (`apps/backups/client/native/src/lib.rs`,
   which says what a destination holds).
 
@@ -11,7 +9,7 @@ defmodule Backups do
   destination's objects holds what, so a blob that's there already isn't sent again (`Backups.Run`).
   """
   @behaviour OneCore.App
-  alias Backups.{Disk, Run}
+  alias Backups.Run
   alias OneCore.{Call, Service}
   require Logger
 
@@ -48,7 +46,23 @@ defmodule Backups do
     "create table watched (destination text not null, server text not null, boot text not null, beats integer not null, at integer not null, primary key (destination, server))",
     # A backup's list of blobs is read back from its destination, where it's kept as it was sent, by its digest
     # (`Backups.Run`): here, every backup kept held all of it, 11 MB a backup, which made this database 364 MB.
-    "alter table backups drop column listed"
+    "alter table backups drop column listed",
+    # Backups goes only to the network's own storage: a destination a person added, and what's kept of it, goes.
+    "delete from backups where destination in (select id from destinations where kind != 'network')",
+    "delete from objects where destination in (select id from destinations where kind != 'network')",
+    "delete from problems where destination in (select id from destinations where kind != 'network')",
+    "delete from runs where destination in (select id from destinations where kind != 'network')",
+    "delete from listed where destination in (select id from destinations where kind != 'network')",
+    "delete from told where destination in (select id from destinations where kind != 'network')",
+    "delete from watched where destination in (select id from destinations where kind != 'network')",
+    "delete from destinations where kind != 'network'",
+    "alter table destinations drop column kind",
+    "alter table destinations drop column machine",
+    "alter table destinations drop column folder",
+    "alter table destinations drop column endpoint",
+    "alter table destinations drop column bucket",
+    "alter table destinations drop column region",
+    "alter table destinations drop column item"
   ]
 
   # How often each schedule backs up, in seconds.
@@ -72,7 +86,6 @@ defmodule Backups do
     %{
       "core" => ">= 0.48.45",
       "database" => "to keep where and when you back up",
-      "vault" => "to keep your storage's keys",
       "notifications" => "to tell you when a backup couldn't be made"
     }
   end
@@ -130,32 +143,20 @@ defmodule Backups do
         name: "destinations",
         read_only: true,
         description:
-          "Where backups go, each with when it last finished, how big it is, how long it took, its backups and what's wrong if anything is; how often they're made; which are kept; and the machines a folder can be on",
+          "Where backups go, each with when it last finished, how big it is, how long it took, its backups and what's wrong if anything is; how often they're made; and which are kept",
         inputs: %{type: "object", properties: %{}},
         outputs: %{
           type: "object",
           properties: %{
             every: %{type: "string", enum: ["hour", "day", "week", "never"], description: "How often backups are made"},
             retention: %{type: "string", description: "Which backups are kept"},
-            machines: %{
-              type: "array",
-              description: "The machines a folder can be on",
-              items: %{
-                type: "object",
-                properties: %{key: %{type: "string"}, name: %{type: ["string", "null"]}},
-                required: ["key", "name"]
-              }
-            },
             destinations: %{
               type: "array",
               items: %{
                 type: "object",
                 properties: %{
                   name: %{type: "string"},
-                  kind: %{type: "string", enum: ["folder", "s3", "network"]},
-                  where: %{type: "string", description: "Its folder, or its storage and bucket"},
-                  machine: %{type: ["string", "null"], description: "The machine its folder is on"},
-                  item: %{type: ["string", "null"], description: "The Vault item it's reached with"},
+                  where: %{type: "string", description: "Its storage and bucket"},
                   size: %{type: "integer", description: "How much it holds, in bytes"},
                   last: %{anyOf: [backup, %{type: "null"}], description: "The newest backup"},
                   backups: %{type: "array", items: backup, description: "Newest first"},
@@ -184,11 +185,11 @@ defmodule Backups do
                     }
                   }
                 },
-                required: ~w(name kind where machine item size last backups overdue state running problem)
+                required: ~w(name where size last backups overdue state running problem)
               }
             }
           },
-          required: ["every", "retention", "machines", "destinations"]
+          required: ["every", "retention", "destinations"]
         }
       },
       %{
@@ -198,54 +199,6 @@ defmodule Backups do
           "How many destinations need you, the red count on Backups in Settings: their last backup failed, or none finished within their schedule and a day",
         inputs: %{type: "object", properties: %{}},
         outputs: %{type: "object", properties: %{count: %{type: "integer"}}, required: ["count"]}
-      },
-      %{
-        name: "add",
-        changes: ["destinations", "badge"],
-        ui: "client/forms.html",
-        runtime_version: 4,
-        description:
-          "Adds a destination to back up to: a folder on a machine of the network's, as on a disk plugged into it, or S3-compatible storage. It's tried first",
-        inputs: %{
-          type: "object",
-          properties: %{
-            name: %{type: "string", description: "What to call it. The folder's or the bucket's name if left out"},
-            folder: %{type: "string", description: "A folder, by its whole path on the machine"},
-            machine: %{
-              type: "string",
-              description:
-                "The key of the machine the folder is on, which runs Backups.Disk. The first that does, if left out"
-            },
-            endpoint: %{
-              type: "string",
-              description: "S3-compatible storage's address, as https://<account>.r2.cloudflarestorage.com"
-            },
-            bucket: %{type: "string", description: "The bucket's name there, and a folder in it after a /, if any"},
-            region: %{type: "string", description: "Its region, if it has them. auto if left out"},
-            item: %{
-              type: "string",
-              description:
-                "The network's Vault item with its access_key_id and secret_access_key, switched on for backups"
-            }
-          }
-        },
-        outputs: %{
-          type: "object",
-          properties: %{
-            name: destination,
-            kind: %{type: "string", enum: ["folder", "s3", "network"]},
-            where: %{type: "string"},
-            every: %{type: "string", description: "How often backups go there: hour, day, week or never"}
-          },
-          required: ["name", "kind", "where", "every"]
-        }
-      },
-      %{
-        name: "remove",
-        changes: ["destinations", "badge"],
-        description: "Stops backing up to a destination. What's there stays",
-        inputs: %{type: "object", properties: %{destination: destination}, required: ["destination"]},
-        outputs: %{type: "object", properties: %{destination: destination}, required: ["destination"]}
       },
       %{
         name: "now",
@@ -556,17 +509,13 @@ defmodule Backups do
     %{
       every: every,
       retention: @retention,
-      machines: for(machine <- Service.servers(call, Disk), do: %{key: machine, name: Service.name(machine)}),
       destinations:
         for destination <- destinations do
           listed = backups[destination["id"]] || []
 
           %{
             name: destination["name"],
-            kind: destination["kind"],
-            where: where(destination),
-            machine: destination["machine"] && Service.name(destination["machine"]),
-            item: destination["item"],
+            where: where(),
             size: sizes[destination["id"]] || 0,
             last: List.first(listed),
             backups: for(backup <- listed, do: Map.drop(backup, ["destination"])),
@@ -577,77 +526,6 @@ defmodule Backups do
           }
         end
     }
-  end
-
-  defp owned("add", inputs, call) do
-    destination =
-      case inputs do
-        %{"folder" => folder} ->
-          if Path.type(folder) != :absolute, do: raise("A folder is given by its whole path, as /mnt/disk/backups.")
-
-          machine =
-            inputs["machine"] || List.first(Service.servers(call, Disk)) ||
-              raise "No machine runs Backups.Disk, which a folder is reached through: install it on the one the disk is on."
-
-          %{
-            "kind" => "folder",
-            "folder" => folder,
-            "machine" => machine,
-            "name" => inputs["name"] || Path.basename(folder)
-          }
-
-        %{"endpoint" => endpoint, "bucket" => bucket, "item" => item} ->
-          %{
-            "kind" => "s3",
-            "endpoint" => String.trim_trailing(endpoint, "/"),
-            "bucket" => String.trim(bucket, "/"),
-            "region" => inputs["region"] || "auto",
-            "item" => item,
-            "name" => inputs["name"] || bucket |> String.split("/") |> hd()
-          }
-
-        _ ->
-          raise "Choose a folder, or S3-compatible storage.\n\nSay a `folder` (on a `machine`), or S3-compatible storage's `endpoint`, `bucket` and Vault `item`."
-      end
-
-    destination =
-      Map.put(destination, "id", Base.encode16(:crypto.strong_rand_bytes(8), case: :lower))
-
-    Backups.Destination.try(call, destination)
-
-    transaction(call, fn db ->
-      if query(db, "select 1 from destinations where name = ?", [destination["name"]]) != [],
-        do: raise("There's a destination called #{destination["name"]} already.")
-
-      columns = ~w(id name kind machine folder endpoint bucket region item)
-
-      query(
-        db,
-        "insert into destinations (#{Enum.join(columns, ", ")}, added) values (#{Enum.map_join(columns, ", ", fn _ -> "?" end)}, ?)",
-        Enum.map(columns, &destination[&1]) ++ [System.os_time(:millisecond)]
-      )
-    end)
-
-    %{
-      name: destination["name"],
-      kind: destination["kind"],
-      where: where(destination),
-      every: transaction(call, &setting(&1, "every"))
-    }
-  end
-
-  defp owned("remove", %{"destination" => name}, call) do
-    transaction(call, fn db ->
-      [destination] = named(db, name)
-      for table <- ~w(destinations), do: query(db, "delete from #{table} where id = ?", [destination["id"]])
-
-      for table <- ~w(backups objects problems runs listed told),
-          do: query(db, "delete from #{table} where destination = ?", [destination["id"]])
-    end)
-
-    Logger.info("one.backup", record?: true, attributes: %{"event.name" => "one.backup", "one.destination" => name, "one.outcome" => "removed"})
-
-    %{destination: name}
   end
 
   defp owned("now", inputs, call) do
@@ -718,10 +596,7 @@ defmodule Backups do
   end
 
   @doc false
-  def where(%{"kind" => "folder", "folder" => folder}), do: folder
-  def where(%{"kind" => "s3", "endpoint" => endpoint, "bucket" => bucket}), do: "#{URI.parse(endpoint).host}/#{bucket}"
-
-  def where(%{"kind" => "network"}) do
+  def where do
     case System.get_env("BACKUPS_BUCKET") do
       nil -> "the network's storage"
       bucket -> with %URI{host: host, path: path} <- URI.parse(bucket), do: host <> path
@@ -753,26 +628,19 @@ defmodule Backups do
     end)
   end
 
-  # The network's own destination is there wherever a server's environment has its bucket. Where the network kept it
-  # in the Vault item `Backups R2` before, that destination, with its backups and what it holds, is this one.
+  @doc false
+  def query({database, db}, sql, values \\ []), do: database.query(db, sql, values)
+
+  # The network's own destination is there wherever a server's environment has its bucket.
   defp network(database, db) do
     if System.get_env("BACKUPS_BUCKET") do
       database.query(
         db,
-        "update destinations set name = 'Network Storage', kind = 'network', endpoint = null, bucket = null, region = null, item = null where item = 'Backups R2'",
-        []
-      )
-
-      database.query(
-        db,
-        "insert into destinations (id, name, kind, added) select 'network', 'Network Storage', 'network', ? where not exists (select 1 from destinations where kind = 'network')",
+        "insert into destinations (id, name, added) select 'network', 'Network Storage', ? where not exists (select 1 from destinations)",
         [System.os_time(:millisecond)]
       )
     end
   end
-
-  @doc false
-  def query({database, db}, sql, values \\ []), do: database.query(db, sql, values)
 
   defp destinations(db), do: query(db, "select * from destinations order by added")
 

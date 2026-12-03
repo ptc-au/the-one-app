@@ -1,8 +1,8 @@
-// Backups: the destinations backups go, each saying when it was last backed up and how big it is, or
-// what's wrong; how often they're made and which are kept. A destination opens beside the list with its backups,
-// Restore, Check and Stop Backing Up Here. Backups are the network's, so every call is for the network.
+// Backups: where backups go, saying when it was last backed up and how big it is, or what's wrong; how often they're
+// made and which are kept. It opens beside the list with its backups, Restore and Check. Backups are the network's, so
+// every call is for the network.
 import { createProjection, createSignal, Match, refresh, Show, Switch } from "solid-js"
-import { Button, call, changed, confirm, date, Empty, Errored, Field, Icon, Input, List, Loading, plural, Problem, RadioGroup, Row, Screen, Section, Select, Sheet, since, size, Spinner, Split, Status, styles, Text, toast, tokens, View } from "ui"
+import { Button, call, changed, date, Empty, Errored, Field, Input, List, Loading, plural, Problem, RadioGroup, Row, Screen, Section, Select, Sheet, since, size, Spinner, Split, Status, styles, Text, toast, tokens } from "ui"
 
 const look = styles({
   note: { color: tokens.colour.secondaryLabel },
@@ -21,10 +21,7 @@ interface Backup {
 /** Where backups go, as `backups_destinations` answers it. */
 interface Destination {
   name: string
-  kind: "folder" | "s3" | "network"
   where: string
-  machine?: string
-  item?: string
   size: number
   last?: { at: number }
   /** No backup has finished there within its schedule and a day. */
@@ -35,12 +32,11 @@ interface Destination {
   backups: Backup[]
 }
 
-/** What `backups_destinations` answers: the destinations, how often backups are made, which are kept, and the machines that can hold them. */
+/** What `backups_destinations` answers: the destinations, how often backups are made and which are kept. */
 interface All {
   destinations: Destination[]
   every: string
   retention: string
-  machines: { key: string; name?: string }[]
 }
 
 const network = { subject: "network" }
@@ -94,20 +90,11 @@ async function doing<T>(does: () => Promise<T>): Promise<T | true | false> {
 }
 
 /// What's open, as the section's screen says it (`settings_section`'s own arguments): a destination beside the list,
-/// `destination`; the form to add one over it, `add` (the kind, `folder` or `s3`); the form to restore from the one open,
-/// `restore` (the backup, or nothing for the newest). Each is a step Back goes back from. A form is filled in with what
-/// its tool would be given, where it's said: `add`'s `name`, `folder`, `machine`, `endpoint`, `bucket` and `item`, and
-/// `restore`'s `blobs`.
+/// `destination`; the form to restore from the one open, `restore` (the backup, or nothing for the newest). Each is a
+/// step Back goes back from. The form is filled in with what its tool would be given, where it's said: `blobs`.
 interface Open {
   destination?: string
-  add?: string
   restore?: string
-  name?: string
-  folder?: string
-  machine?: string
-  endpoint?: string
-  bucket?: string
-  item?: string
   blobs?: string
 }
 interface Shown {
@@ -130,14 +117,9 @@ const schedules = [
     { value: "never", label: "Manually" },
 ]
 
-/// A destination, opened: what's wrong with it, where it is, its backups, Check and Stop Backing Up Here.
+/// A destination, opened: what's wrong with it, where it is, its backups, Restore and Check.
 function Opened(props: { destination: Destination; show: Shown["show"] }) {
   const destination = () => props.destination
-  const stop = async () => {
-    const question = { heading: `Stop backing up to ${destination().name}?`, text: "What's there now stays there.", action: "Stop Backing Up", destructive: true }
-    if (!(await confirm(question))) return
-    if (await doing(() => call("backups_remove", { destination: destination().name }, network))) props.show()
-  }
   const check = press("check", async () => {
     const [checked] = JSON.parse(await call("backups_check", { destination: destination().name }, network)).checks as { backup: string | null; objects?: number }[]
     toast(checked.backup ? `Read back ${checked.objects} objects. Every one is as it was sent.` : "There's no backup here yet.")
@@ -164,13 +146,7 @@ function Opened(props: { destination: Destination; show: Shown["show"] }) {
         </Match>
       </Switch>
       <List>
-        <Row heading={destination().kind === "folder" ? "Folder" : "Bucket"} text={destination().where} />
-        <Show when={destination().machine}>
-          <Row heading="On" end={destination().machine} />
-        </Show>
-        <Show when={destination().item}>
-          <Row heading="Keys" end={`${destination().item}, in the Vault`} />
-        </Show>
+        <Row heading="Bucket" text={destination().where} />
         <Row heading="Size" end={size(destination().size)} />
       </List>
       <Show when={destination().backups.length}>
@@ -186,70 +162,7 @@ function Opened(props: { destination: Destination; show: Shown["show"] }) {
           <Row heading="Check" end={working() === "check" ? <Spinner /> : undefined} onPress={working() === "check" ? undefined : check} />
         </List>
       </Show>
-      <List>
-        <Row heading="Stop Backing Up Here…" destructive onPress={stop} />
-      </List>
     </Screen>
-  )
-}
-
-/// Adds a destination: a folder on one of the network's machines, as on a disk plugged into it, or S3-compatible storage
-/// whose keys are an item in the Vault for Everyone. It's tried before it's added, so a typo shows here.
-function AddSheet(props: { machines: All["machines"]; kind?: string; given: Open; show: Shown["show"] }) {
-  const [kind, setKind] = createSignal(() => (props.kind === "s3" ? "s3" : "folder"))
-  const [machine, setMachine] = createSignal<string | undefined>(() => props.given.machine)
-  const [typed, setTyped] = createSignal<Record<string, string>>(() => {
-    const { name, folder, endpoint, bucket, item } = props.given
-    return Object.fromEntries(Object.entries({ name, folder, endpoint, bucket, item }).filter((pair): pair is [string, string] => pair[1] !== undefined))
-  })
-  const [missing, setMissing] = createSignal<string[]>([])
-  const machines = () => props.machines.map((machine) => ({ value: machine.key, label: machine.name ?? machine.key.slice(0, 8) }))
-  const type = (name: string) => (text: string) => (setTyped({ ...typed(), [name]: text }), setMissing(missing().filter((one) => one !== name)))
-  const required = () => (kind() === "folder" ? (props.machines.length ? ["folder"] : []) : ["endpoint", "bucket", "item"])
-  const add = async () => {
-    const empty = required().filter((name) => !typed()[name]?.trim())
-    setMissing(empty)
-    if (empty.length) return
-    const sent = Object.fromEntries(
-      [...(kind() === "folder" ? [["machine", machine() ?? props.machines[0]?.key]] : []), ...required().map((name) => [name, typed()[name]]), ["name", typed().name]].filter(([, value]) => value),
-    )
-    setWorking("add")
-    if (await doing(() => call("backups_add", sent, network))) props.show()
-    setWorking()
-  }
-  const error = (name: string) => (missing().includes(name) ? "Fill in this field." : undefined)
-  return (
-    <Sheet heading="Add Destination" open={props.kind !== undefined} onClose={() => props.show()}>
-      <RadioGroup value={kind()} onValueChange={setKind} options={[{ value: "folder", label: "A Disk" }, { value: "s3", label: "S3-Compatible Storage" }]} />
-      <Show when={kind() === "folder"}>
-        <Show
-          when={props.machines.length}
-          fallback={<Problem warn heading="No machine can hold backups yet" text="Switch on Backups to a disk for the machine the disk is plugged into, in Devices." />}
-        >
-          <Field label="Machine">
-            <Select.Root items={machines()} value={machine() ?? props.machines[0].key} onValueChange={setMachine} />
-          </Field>
-          <Field label="Folder" hint="Its whole path on that machine." error={error("folder")}>
-            <Input placeholder="/mnt/disk/backups" autoCapitalize="none" autoCorrect={false} spellCheck={false} value={typed().folder} onChangeText={type("folder")} onSubmitEditing={add} required />
-          </Field>
-        </Show>
-      </Show>
-      <Show when={kind() === "s3"}>
-        <Field label="Endpoint" error={error("endpoint")}>
-          <Input inputMode="url" placeholder="https://<account>.r2.cloudflarestorage.com" value={typed().endpoint} onChangeText={type("endpoint")} onSubmitEditing={add} required />
-        </Field>
-        <Field label="Bucket" error={error("bucket")}>
-          <Input placeholder="backups" autoCapitalize="none" autoCorrect={false} spellCheck={false} value={typed().bucket} onChangeText={type("bucket")} onSubmitEditing={add} required />
-        </Field>
-        <Field label="Keys" hint="An item in the Vault for Everyone, with an access key ID and a secret access key, switched on for Backups." error={error("item")}>
-          <Input placeholder="Backups Storage" value={typed().item} onChangeText={type("item")} onSubmitEditing={add} required />
-        </Field>
-      </Show>
-      <Field label="Name" hint="What to call it. The folder's or the bucket's name if left empty.">
-        <Input value={typed().name} onChangeText={type("name")} onSubmitEditing={add} />
-      </Field>
-      <Button loading={working() === "add"} disabled={kind() === "folder" && !props.machines.length} onPress={add}>Add</Button>
-    </Sheet>
   )
 }
 
@@ -360,12 +273,9 @@ function Backups(props: { all: All } & Shown) {
     <>
       <Split open={!!opened()} onClose={() => props.show()} pick="Pick a destination to see its backups." detail={<Show when={opened()}><Opened destination={opened()!} show={props.show} /></Show>}>
         <Screen heading="Backups" back action={<Show when={destinations().length}><Button loading={working() === "now" || backingUp()} onPress={now}>Back Up Now</Button></Show>}>
-          <Show when={destinations().length} fallback={<Empty action={<Button onPress={() => props.show({ add: "folder" })}>Add Destination</Button>}>Nothing is backed up yet.</Empty>}>
+          <Show when={destinations().length} fallback={<Empty>Nothing is backed up yet.</Empty>}>
             <List each={destinations()} keyed={(destination) => destination.name}>
               {(destination) => <Row heading={destination().name} text={<Text style={[warns(destination()) && look.warns]}>{about(destination())}</Text>} current={props.inputs.destination === destination().name} onPress={() => props.show({ destination: destination().name })} />}
-            </List>
-            <List>
-              <Row start={<Icon name="plus" />} heading="Add Destination" onPress={() => props.show({ add: "folder" })} />
             </List>
             <Section heading="Schedule">
               <List>
@@ -376,7 +286,6 @@ function Backups(props: { all: All } & Shown) {
           </Show>
         </Screen>
       </Split>
-      <AddSheet machines={props.all.machines} kind={props.inputs.add} given={props.inputs} show={props.show} />
       <RestoreSheet destination={opened()} from={props.inputs.restore} blobs={props.inputs.blobs} show={props.show} />
     </>
   )

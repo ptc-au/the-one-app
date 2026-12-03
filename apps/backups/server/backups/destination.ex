@@ -1,11 +1,8 @@
 defmodule Backups.Destination do
   @moduledoc """
-  Where backups go, reached by name: a folder on a machine of the network's, through the service `Backups.Disk`
-  there, or a bucket of S3-compatible storage, signed with the keys in the network's Vault item that it names, or the
-  network's own, whose bucket and keys are in the server's environment (`network/0`).
+  Where backups go: the network's own bucket of S3-compatible storage, whose bucket and keys are in the server's
+  environment (`network/0`).
   """
-  alias Backups.Disk
-  alias OneCore.Service
 
   @doc """
   The network's own bucket and its keys: `BACKUPS_BUCKET` (`https://<account>.r2.cloudflarestorage.com/<name>`),
@@ -21,41 +18,12 @@ defmodule Backups.Destination do
     %{values | bucket: String.trim(path || "", "/")} |> Map.put(:endpoint, "#{scheme}://#{host}")
   end
 
-  @doc "A destination ready to reach: a folder's call to its machine, or a bucket's keys, read from the Vault or the server's environment once."
-  def open(call, %{"kind" => "folder"} = destination), do: %{destination: destination, call: call}
-
-  def open(call, %{"kind" => "network"} = destination) do
+  @doc "A destination ready to reach: the network's bucket and its keys, read from the server's environment once."
+  def open(_call, destination) do
     %{endpoint: endpoint, bucket: bucket, access_key_id: id, secret_access_key: secret} = network()
-    destination = Map.merge(destination, %{"endpoint" => endpoint, "bucket" => bucket, "region" => "auto"})
-    %{destination: destination, call: call, sign: [access_key_id: id, secret_access_key: secret, service: :s3, region: "auto"]}
+    destination = Map.merge(destination, %{"endpoint" => endpoint, "bucket" => bucket})
+    %{destination: destination, sign: [access_key_id: id, secret_access_key: secret, service: :s3, region: "auto"]}
   end
-
-  def open(call, %{"kind" => "s3", "item" => item} = destination) do
-    vault = OneCore.Call.app(call, "vault")
-
-    sign = [
-      access_key_id: vault.value(call, item, "access_key_id"),
-      secret_access_key: vault.value(call, item, "secret_access_key"),
-      service: :s3,
-      region: destination["region"]
-    ]
-
-    %{destination: destination, call: call, sign: sign}
-  end
-
-  @doc "Tries a destination before it's added: writes something there, reads it back and removes it."
-  def try(call, destination) do
-    opened = open(call, destination)
-    tried = "tried-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
-    put(opened, tried, "tried")
-    if get(opened, tried) != "tried", do: raise("What was written to #{Backups.where(destination)} didn't read back.")
-    remove(opened, tried)
-  rescue
-    failed -> reraise "#{Backups.where(destination)} didn't work: #{Exception.message(failed)}", __STACKTRACE__
-  end
-
-  def put(%{destination: %{"kind" => "folder"} = destination, call: call}, name, data),
-    do: Service.call(call, Disk, :put, [destination["folder"], name, Base.encode64(data)], destination["machine"])
 
   def put(opened, name, data), do: s3(opened, :put, name, body: data) |> ok(name)
 
@@ -63,19 +31,6 @@ defmodule Backups.Destination do
   @part 1_048_576
 
   @doc "Sends the file at `path` as `name`, a part at a time, so only a little of it is held at once."
-  def put_file(%{destination: %{"kind" => "folder"} = destination, call: call}, name, path) do
-    # Each part is a call of its own, as a call is held whole, and the last one names what they wrote.
-    parts = div(File.stat!(path).size + @part - 1, @part)
-
-    path
-    |> parts()
-    |> Stream.concat(if(parts == 0, do: [""], else: []))
-    |> Stream.with_index()
-    |> Enum.each(fn {data, at} ->
-      Service.call(call, Disk, :write, [destination["folder"], name, at * @part, Base.encode64(data), at == max(parts - 1, 0)], destination["machine"])
-    end)
-  end
-
   def put_file(opened, name, path),
     do: s3(opened, :put, name, body: parts(path), headers: [content_length: File.stat!(path).size]) |> ok(name)
 
@@ -84,10 +39,6 @@ defmodule Backups.Destination do
   defp parts(path), do: path |> File.stream!(@part) |> Stream.each(fn _part -> :erlang.garbage_collect() end)
 
   @doc "The size and SHA-256 digest of what's at `name`, hashed as it's read, or `nil`."
-  def digest(%{destination: %{"kind" => "folder"} = destination, call: call}, name) do
-    with [size, digest] <- Service.call(call, Disk, :digest, [destination["folder"], name], destination["machine"]), do: {size, digest}
-  end
-
   def digest(opened, name) do
     # Each part is collected once it's hashed, as one sent is (`parts/1`).
     hash = fn {:data, data}, {request, response} ->
@@ -109,11 +60,6 @@ defmodule Backups.Destination do
   end
 
   @doc "What's at `name`, or `nil`."
-  def get(%{destination: %{"kind" => "folder"} = destination, call: call}, name) do
-    with data when is_binary(data) <- Service.call(call, Disk, :get, [destination["folder"], name], destination["machine"]),
-         do: Base.decode64!(data)
-  end
-
   def get(opened, name) do
     case s3(opened, :get, name) do
       %{status: 200, body: data} -> data
@@ -122,17 +68,9 @@ defmodule Backups.Destination do
     end
   end
 
-  def remove(%{destination: %{"kind" => "folder"} = destination, call: call}, name),
-    do: Service.call(call, Disk, :remove, [destination["folder"], name], destination["machine"])
-
   def remove(opened, name), do: s3(opened, :delete, name) |> ok(name)
 
   @doc "The names starting with `prefix`, in order, each with when it was last written, in milliseconds: `{name, modified}`."
-  def list(%{destination: %{"kind" => "folder"} = destination, call: call}, prefix) do
-    for [name, modified] <- Service.call(call, Disk, :list, [destination["folder"], prefix], destination["machine"]),
-        do: {name, modified}
-  end
-
   def list(opened, prefix, next \\ nil) do
     params =
       [{"list-type", "2"}, {"prefix", folder(opened) <> prefix}] ++
