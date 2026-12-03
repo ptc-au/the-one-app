@@ -13,10 +13,10 @@ interface Opened {
 // `open("claims")`, as `bridge.ts`'s, asks the server to open the app for whoever it's for, which makes their data, and
 // asks them for each permission it needs that they haven't allowed, as a phone does the first time an app needs one:
 // Don't Allow, which isn't asked again for this app, or Continue, which opens where they allow it, as Google's
-// sign-in. An app whose last open here had nothing to ask is shown at once, the server asked beside it, as a phone opens
-// an app whose permissions are settled without a word; one that had, or that this page hasn't opened yet, is shown once
-// it's asked, which a finger landing on its icon (`behind`) starts, so its tap waits for that rather than asking again.
-// A web address or a file asks nothing.
+// sign-in. An app whose last open on this device had nothing to ask is shown at once, the server asked beside it, as a
+// phone opens an app whose permissions are settled without a word; one that had, or that hasn't been opened here yet,
+// is shown once it's asked, which a finger landing on its icon (`behind`) starts, so its tap waits for that rather than
+// asking again. A web address or a file asks nothing.
 export const open: typeof Page.open = async (app, options = {}) => {
   if (/^(https?:|data:|\/\.file\/)/.test(app)) return shown(app, options)
   const name = app.split(/[#/]/, 1)[0]
@@ -36,8 +36,26 @@ export const open: typeof Page.open = async (app, options = {}) => {
   return shown(app, options)
 }
 
-/// The apps, by `<subject>|<name>`, whose last open here asked nothing, so they're shown at once.
-const settled = new Set<string>()
+/// The apps, by `<subject>|<name>`, whose last open on this device asked nothing, so they're shown at once: kept on
+/// it, so a page loaded again, as it is with each update, opens them at once too.
+const SETTLED = "one.opened"
+const settled = new Set<string>(kept())
+
+function kept(): string[] {
+  try {
+    return JSON.parse(localStorage.getItem(SETTLED) ?? "[]") as string[]
+  } catch {
+    return []
+  }
+}
+
+function keep() {
+  try {
+    localStorage.setItem(SETTLED, JSON.stringify([...settled]))
+  } catch {
+    // Refused, as in a private window: this page still opens them at once.
+  }
+}
 
 /// The server's `open` of an app, asked as a finger landed on its icon, by `<subject>|<name>`, with when.
 const landed = new Map<string, { at: number; answer: Promise<Opened | undefined> }>()
@@ -52,8 +70,10 @@ const opening = (name: string, subject?: string): Promise<Opened | undefined> =>
 
 async function asked(key: string, name: string, subject: string | undefined, opened: Opened | undefined) {
   if (!opened) return
+  const was = settled.has(key)
   if (opened.asks.length) settled.delete(key)
   else settled.add(key)
+  if (was !== settled.has(key)) keep()
   const app = opened.title ?? name
   const denied: string[] = []
   for (const ask of opened.asks) {
