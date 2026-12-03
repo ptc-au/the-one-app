@@ -236,7 +236,9 @@ impl Display {
         run_on_main(|main| {
             // An app's window gives the One App its Dock icon and Cmd-Tab entry, as a regular app's.
             if first {
+                let began = std::time::Instant::now();
                 NSApplication::sharedApplication(main).setActivationPolicy(objc2_app_kit::NSApplicationActivationPolicy::Regular);
+                eprintln!("the One App became a regular app, as its first app window opens, in {} ms", began.elapsed().as_millis());
             }
             let shared = Arc::new(Shared { id, part: 0, placed: Mutex::default(), queue, size: Mutex::new((Size::default(), 1.0)), title_row: Arc::default(), dragged: Arc::default(), shown: Default::default(), attached: Default::default(), synced: Default::default() });
             let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(options.size.width.0.into(), options.size.height.0.into()));

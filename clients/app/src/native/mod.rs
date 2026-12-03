@@ -339,13 +339,18 @@ async fn window(started: Instant, entrypoint: &str, subject: Option<&str>, link:
         crate::hosts::forget(entrypoint, subject);
     }
 
+    let asked_tokens = Instant::now();
     tokens().await?;
+    eprintln!("{view}: its tokens in {} µs", asked_tokens.elapsed().as_micros());
     Opening::step(&view, "tokens");
     // Its window, made at once, and its channel, which its page starts on once it's read (`started`).
     let window: Arc<OnceLock<WindowId>> = Arc::default();
     let asked: Arc<Mutex<HashMap<String, Asked>>> = Arc::default();
+    let asked_native = Instant::now();
     let native = Native::get()?;
+    let got_native = asked_native.elapsed();
     Opening::step(&view, "native");
+    eprintln!("{view}: the windows' thread's handle in {} µs, its opening's step in {} µs", got_native.as_micros(), (asked_native.elapsed() - got_native).as_micros());
     let to = channel(entrypoint, subject, link, launcher, menu_bar, asked.clone(), native, Place::Window(window.clone()))?;
     Opening::step(&view, "channel");
     let options = options(&kind, entrypoint, subject, &name);
