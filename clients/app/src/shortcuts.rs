@@ -138,9 +138,9 @@ fn scaled(whole: &resvg::tiny_skia::Pixmap, side: u32) -> anyhow::Result<resvg::
 #[cfg(not(target_os = "android"))]
 fn badged_pixmap(icon: &str) -> anyhow::Result<resvg::tiny_skia::Pixmap> {
     use resvg::tiny_skia::{FillRule, FilterQuality, Mask, PathBuilder, Pixmap, PixmapPaint, Transform};
-    // The network's logo, as the app keeps it (`logo`), or the One App's ring where it has none.
+    // The network's logo, the white one, as the app keeps it (`logo`), or the One App's ring where it has none.
     let mark = match ::client::home().ok().and_then(|home| crate::logo::kept(&home)) {
-        Some(logo) => Pixmap::decode_png(&logo.light)?,
+        Some(logo) => Pixmap::decode_png(&logo.dark)?,
         None => Pixmap::decode_png(include_bytes!("../../../icons/ring.png"))?,
     };
     let body = Pixmap::decode_png(&png(icon, 824)?)?;
@@ -172,7 +172,7 @@ fn badged_pixmap(icon: &str) -> anyhow::Result<resvg::tiny_skia::Pixmap> {
     corner.draw_pixmap(0, 0, mark.as_ref(), &paint, at, None);
     // Each with a shadow below it, so it reads on any colour.
     let mut whole = canvas()?;
-    for (layer, sigma, down, opacity) in [(&app, 10.0, 10, 0.30), (&corner, 14.0, 8, 0.45)] {
+    for (layer, sigma, down, opacity) in [(&app, 10.0, 10, 0.30), (&corner, 14.0, 8, 0.85)] {
         whole.draw_pixmap(0, down, shadow(layer, sigma, opacity).as_ref(), &PixmapPaint::default(), Transform::identity(), None);
         whole.draw_pixmap(0, 0, layer.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
     }
