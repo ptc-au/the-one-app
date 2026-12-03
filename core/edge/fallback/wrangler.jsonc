@@ -7,6 +7,9 @@
   "workers_dev": false,
   // Every minute it looks whether the network has a server ready.
   "triggers": { "crons": ["* * * * *"] },
+  // Workers Logs, which keep its container's own output too: what the server said as it started, where it never
+  // reached the network's telemetry (3 Dec: it waited for a clock nothing in a container synchronises).
+  "observability": { "enabled": true },
   // The server's image, which its Durable Object starts and stops itself (Cloudflare's `durable_object` scheduling
   // policy, under which a deploy leaves a running container as it is). `deploy.js` gives it as the image it pushed to
   // the account's registry, so deploying needs no Docker where that's there.
