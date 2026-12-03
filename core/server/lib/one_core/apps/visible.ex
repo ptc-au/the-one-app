@@ -15,13 +15,13 @@ defmodule OneCore.Apps.Visible do
   alias OneCore.Apps.{Deploy, Store}
 
   @doc """
-  The apps that run for `owner`, by name, with each one's artifact, of `deployed` (`Deploy.deployed/0`). With `reach`
+  The apps that run for `owner`, by name, with each one's artifact, of `deployed` (`Deploy.apps/0`). With `reach`
   false, only their own and the network's: as while this server starts its apps, when the apps that say who may see
   what can't be asked, and what's shared with them is found at their next sync; and on a server that isn't one of the
   network's, which passes every call on to one that is (`OneCore.Apps.runs?/1`), and which only a server acting for
   the network may ask for the network.
   """
-  def running(owner, reach \\ Servers.network?(Server.key()), deployed \\ Deploy.deployed()) do
+  def running(owner, reach \\ Servers.network?(Server.key()), deployed \\ Deploy.apps()) do
     deployed
     |> Enum.filter(&runs_for?(owner, &1.app, &1[:from], reach))
     |> Enum.map(& &1.app)

@@ -355,6 +355,14 @@ defmodule OneCore.Apps.Deploy do
   end
 
   @doc """
+  Every app anyone has deployed, as its latest listing says it (`OneCore.Apps.Listings`): `[%{app: artifact, from:
+  where it was deployed from}]`, all that says whom it runs for (`OneCore.Apps.Visible.running/3`). It's a list of the
+  listings and a read of each that changed, where `deployed/0` reads every app's description too and works out its
+  tools' schemas, which held a server's first call for a new user 2.5 s on 1 CPU (4 Dec).
+  """
+  def apps, do: for({artifact, about} <- OneCore.Apps.Listings.latest(), do: %{app: artifact, from: about["from"]})
+
+  @doc """
   Every app anyone has deployed, as its latest version has it: `[%{app: artifact, description: its skill's,
   tools: [names], requires: %{name => why}, trusted: ..., repo: ..., title: ..., icon: ..., subtitle: ..., about: ...,
   category: ..., entrypoints: [...], widgets: [...]}]`, what a person reads of it as `Version.listing/1` gives it, its

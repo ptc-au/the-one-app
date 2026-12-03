@@ -644,55 +644,38 @@ defmodule OneCore.Apps do
 
   defp started(key, state) do
     try do
-      # Every app's latest version is read from one list as whose apps run here and what's installed for them are
-      # (`OneCore.Apps.Listings`). One not listed, or every one where the list couldn't be read, is read alone, as
-      # it's loaded.
+      # Every app's latest version is read from one list (`OneCore.Apps.Listings`), beside whose apps run here.
       listed =
         Task.async(fn ->
-          OneCore.Start.step("start apps latest", fn ->
-            try do
-              Listings.latest()
-            rescue
-              unanswered ->
-                Logger.warning("Every app's latest version is read alone: #{Exception.message(unanswered)}")
-                %{}
-            end
-          end)
+          try do
+            {:ok, OneCore.Start.step("start apps latest", &Listings.latest/0)}
+          rescue
+            unanswered -> {:error, unanswered}
+          end
         end)
 
-      installed = fn owner ->
-        try do
-          {:ok, :timer.tc(fn -> Visible.running(owner, false) end, :millisecond)}
-        rescue
-          unanswered -> {:error, unanswered}
-        end
-      end
-
-      # Whose apps ran here when it last started, as kept in its home: their lists of servers, and what's installed for
-      # them, are read beside who it runs apps for now, each a trip to the bucket, and taken only for whoever it still
-      # runs apps for.
-      last = Path.join(Server.home(), "here")
-      before = with {:ok, binary} <- File.read(last), [_ | _] = owners <- :erlang.binary_to_term(binary), do: owners, else: (_ -> [])
-      early = Map.new(before, &{&1, Task.async(fn -> installed.(&1) end)})
       here = OneCore.Start.step("start apps here", fn -> here(key) end)
-      if here != before, do: File.write(last, :erlang.term_to_binary(here))
-      Enum.each(Map.drop(early, here), fn {_owner, task} -> Task.shutdown(task, :brutal_kill) end)
+      listed = with {:error, unanswered} <- Task.await(listed, :infinity), do: raise(unanswered), else: ({:ok, listed} -> listed)
 
-      # What's installed for each is read at once, and every app of theirs is loaded beside the others, as one
-      # owner's are: an app two of them have is loaded once, and taken over by each.
+      # What's installed for each is worked out from the same list (`OneCore.Apps.Deploy.apps/0`), where reading
+      # everyone's apps again held the personal network's fallback 2.7 s (3 Dec).
+      deployed = for {artifact, about} <- listed, do: %{app: artifact, from: about["from"]}
+
       reads =
         OneCore.Start.step("start apps installed", fn ->
-          here
-          |> Enum.map(&(early[&1] || Task.async(fn -> installed.(&1) end)))
-          |> Task.await_many(:infinity)
-          |> then(&Enum.zip(here, &1))
+          for owner <- here do
+            try do
+              {owner, {:ok, :timer.tc(fn -> Visible.running(owner, false, deployed) end, :millisecond)}}
+            rescue
+              unanswered -> {owner, {:error, unanswered}}
+            end
+          end
         end)
 
       looking =
         Enum.uniq(for {_owner, {:ok, {_ms, installed}}} <- reads, artifact <- Map.values(installed), do: artifact)
 
-      listed = Task.await(listed, :infinity)
-
+      # Each app of theirs is loaded beside the others: one two of them have is loaded once, and taken over by each.
       {loading, newer} =
         :timer.tc(fn -> OneCore.Start.step("start apps loaded", fn -> Store.newer(looking, %{}, true, listed) end) end, :millisecond)
 
