@@ -170,6 +170,11 @@ defmodule Mix.Tasks.Network do
         """)
     end
 
+    # Running is what the network's edge is told and sends it calls for (`OneCore.Server.up?/0`): said before that, a
+    # client's first call through the edge on a restart was told no server was on. And a server that isn't up takes no
+    # database's lease, which making the first owner asks Permissions' and Sign-In's for.
+    Server.await_up()
+
     if owner = options[:owner] do
       if User.first_owner() == nil and Servers.here?("network"), do: publish()
 
@@ -210,9 +215,6 @@ defmodule Mix.Tasks.Network do
       :ok = :erpc.call(reloader, CodeReloader, :serving, [node()], :infinity)
     end
 
-    # Running is what the network's edge is told and sends it calls for (`OneCore.Server.up?/0`): said before that, a
-    # client's first call through the edge on a restart was told no server was on.
-    Server.await_up()
     # Said once it's reached by its key, through the network's relay, which the first server runs once it's up.
     Server.online(:timer.seconds(30))
     Mix.shell().info("A server is running in #{folder}: #{Server.key()}. Its client: ONE_HOME=#{client}")
