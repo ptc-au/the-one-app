@@ -97,6 +97,6 @@ export function decide(seen: Seen, kept: Kept): { act: Do; kept: Kept; why: stri
   if (ready || seen.restarting) return nothing;
   const wanted = unserved !== null && unserved.at > slept && now - unserved.at < HOLD;
   const alarmed = seen.alarms.some((alarm) => alarm > slept && alarm <= now);
-  const why = wanted ? "a call found no server to take it" : alarmed ? "an alarm is due" : now - slept >= WAKE ? "its timed jobs are due" : "";
+  const why = wanted ? "a request found no server to take it" : alarmed ? "an alarm is due" : now - slept >= WAKE ? "its timed jobs are due" : "";
   return why ? { act: "start", kept: { started: now, slept: kept.slept }, why } : nothing;
 }
