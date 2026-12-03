@@ -99,6 +99,14 @@ defmodule OneCore.Application do
           Apps.started()
           OneCore.Bucket.Prefetch.done()
 
+          # What its apps need of its environment and it lacks is said now, once, rather than by the first call that needs it.
+          for {app, missing} <- Apps.missing_environment(),
+              do:
+                Logger.error(
+                  "#{app} needs #{Enum.map_join(missing, ", ", fn {variable, why} -> "#{variable} (#{why})" end)} in this server's environment, " <>
+                    "which the network's owners add to its servers' env file"
+                )
+
           if standby do
             # What its first look after taking over reads, whether it's behind (`Servers.Aside`), is read while the build
             # before still answers.

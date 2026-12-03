@@ -27,6 +27,7 @@ defmodule OneCore.App.Manifest do
     jobs: [],
     events: [],
     requires: %{},
+    environment: %{},
     own: :subject
   ]
 
@@ -59,6 +60,7 @@ defmodule OneCore.App.Manifest do
     schedule: 3,
     icon: 0,
     requires: 0,
+    environment: 0,
     own: 0,
     sensitive: 0
   ]
@@ -99,6 +101,7 @@ defmodule OneCore.App.Manifest do
       @callback schedule(OneCore.Call.t(), jobs :: [map], fire :: (map -> term)) :: term
       @callback icon() :: String.t()
       @callback requires() :: %{String.t() => String.t()}
+      @callback environment() :: %{String.t() => String.t()}
       @callback own() :: :subject | :network
       @callback sensitive() :: boolean
       @optional_callbacks unquote(@callbacks)

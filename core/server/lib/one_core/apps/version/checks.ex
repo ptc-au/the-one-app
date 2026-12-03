@@ -27,7 +27,7 @@ defmodule OneCore.Apps.Version.Checks do
     } =
       description
 
-    %{offers: offers, jobs: jobs, events: events, requires: requires, own: own} = description
+    %{offers: offers, jobs: jobs, events: events, requires: requires, environment: environment, own: own} = description
 
     prefix = if app, do: Version.own_name(app) <> ".", else: ""
 
@@ -61,6 +61,7 @@ defmodule OneCore.Apps.Version.Checks do
                     events: Enum.map(events, &Map.put_new(&1, :delivery, [:poll, :webhook])),
                     jobs: jobs,
                     own: own,
+                    environment: environment,
                     requires: Map.delete(requires, "core"),
                     core: requires["core"]
                 }}
@@ -176,7 +177,7 @@ defmodule OneCore.Apps.Version.Checks do
   end
 
   defp other_problems(description, app, prefix) do
-    %{icon: icon, exports: exports, hooks: hooks, requires: requires, own: own} = description
+    %{icon: icon, exports: exports, hooks: hooks, requires: requires, environment: environment, own: own} = description
 
     List.flatten([
       if(not (icon == nil or is_binary(icon)), do: "#{prefix}icon(): got #{Shape.given(icon)}, expected a file's path"),
@@ -185,6 +186,11 @@ defmodule OneCore.Apps.Version.Checks do
       ),
       hook_problems(hooks, app, prefix),
       requires_problems(requires, prefix),
+      if(not (is_map(environment) and Enum.all?(environment, fn {name, why} -> is_binary(name) and is_binary(why) end)),
+        do:
+          "#{prefix}environment(): got #{Shape.given(environment)}, expected a map of the names the server's environment has " <>
+            "for it, each with what it's for: %{\"CLOUDFLARE_API_TOKEN\" => \"to deploy the network's edge\"}"
+      ),
       if(description[:events] not in [nil, []] and not (is_map(requires) and is_map_key(requires, "database")),
         do: "#{prefix}events(): what happens in an app is kept in its database (`OneCore.Events`), so it requires \"database\""
       ),

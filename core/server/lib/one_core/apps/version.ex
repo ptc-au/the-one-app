@@ -63,6 +63,7 @@ defmodule OneCore.Apps.Version do
     :core,
     settings: [],
     requires: %{},
+    environment: %{},
     exports: [],
     own: :subject,
     trusted: true

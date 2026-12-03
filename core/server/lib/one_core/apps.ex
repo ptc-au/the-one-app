@@ -189,6 +189,17 @@ defmodule OneCore.Apps do
     end
   end
 
+  @doc """
+What the network's apps running here read of this server's environment (`environment/0`, `OneCore.App`) and it hasn't,
+by app: each name with what it's for. Where the server's env file lacks one, the app fails at the first call that needs it.
+"""
+  def missing_environment do
+    for {name, %Version{environment: environment}} <- versions(["network"]),
+        missing = Enum.sort(for({variable, why} <- environment, System.get_env(variable) == nil, do: {variable, why})),
+        missing != [],
+        do: {name, missing}
+  end
+
   @doc "The app that `name` is for `owner`, as its artifact's name, or `nil` if none is installed for them by that name."
   def app(owner, name) do
     case versions([owner]) do
