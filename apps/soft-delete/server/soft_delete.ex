@@ -369,7 +369,7 @@ defmodule SoftDelete do
     icons = Map.new(Call.deployed(call), &{Path.basename(&1[:app]), OneCore.Apps.Icons.address(&1[:icon])})
 
     deleted =
-      for {id, %{"state" => state} = record} <- records(call), state in ["deleted", "purging"], owns_item?(call, record) do
+      for {id, %{"state" => state} = record} <- records(call), state in ["deleted", "purging"], shown?(call, record) do
         %{
           item: id,
           state: state,
@@ -421,7 +421,7 @@ defmodule SoftDelete do
   end
 
   def call("purge_all", _inputs, call) do
-    results = for {id, %{"state" => "deleted"} = record} <- records(call), owns_item?(call, record), do: purge(call, id)
+    results = for {id, %{"state" => "deleted"} = record} <- records(call), shown?(call, record), do: purge(call, id)
     failed = for {:error, _why} <- results, do: :failed
 
     if failed != [],
@@ -723,6 +723,11 @@ defmodule SoftDelete do
   end
 
   # Whoever owns an item's artifact owns it, and an uninstalled app's is whoever it was installed for.
+  # What's in Recently Deleted for whoever a call runs for: a group's items for a group, and for anyone else whatever
+  # they own, which everyone's kept together in the network's.
+  defp shown?(%Call{subject: "groups/" <> _ = group} = call, record), do: record["owner"] == group and owns_item?(call, record)
+  defp shown?(call, record), do: owns_item?(call, record)
+
   defp owns_item?(call, %{"app" => %{}, "owner" => owner}),
     do: if(call.subject == owner, do: Call.owns?(call), else: owner(call, owner) == :ok)
   defp owns_item?(call, %{"artifacts" => [name]}), do: owner(call, name) == :ok
