@@ -14,6 +14,9 @@
 # - `one writer`: GreptimeDB on a is gone before b starts its own, so the two never write the bucket at once;
 # - `taken up`: where a's runtime ends while it renews its lease each minute, a runtime that takes over within 30 s finds
 #   GreptimeDB still running, as a release's hand-over and a restart of `one serve run` take a few seconds.
+# - `held`: while a's renewals land (`GreptimeDB.Leader.minute/2`, each within 60 s, as the blob's conditional write
+#   does or fails), its heartbeat is touched however long its saves take, never ending or failing (4 Dec: two slow
+#   flushes in a row stopped it, as the renewal waited on them).
 # Each mutant must be killed, or this check can't tell; `before` is the code before GreptimeDB was fenced (3 Dec), which
 # relied on GreptimeDB stopping within 25 s, and touched its heartbeat while its runtime ran, lease or none.
 root = Path.expand("../../../..", __DIR__)
@@ -133,5 +136,79 @@ failed =
       {why, false} -> IO.puts("BROKEN #{name}: #{why}") || true
     end
   end
+
+# `held`: a's minutes, at `phase` (s) after its lease began, and every 60 s after, start what `minute` says; a renewal
+# takes `renewal` s and lands, renewing the lease as of when it began; the saves take what `saves` says, in turn
+# (`:never`: it never ends), each `:kept`, renewing the lease as of when it ended, or `:unsaved`. In `before`, the save
+# renewed the lease as it began and said so only as it ended, unsaved or not. Every second, the lease lets a touch.
+minute_before = fn running, _ready -> if :save in running, do: [], else: [:save] end
+
+held_rules = [
+  {"as now", %{minute: &Leader.minute/2, before: false}, false},
+  {"mutant: before, the renewal waited on the save", %{minute: minute_before, before: true}, true},
+  {"mutant: no renewal while a save runs",
+   %{minute: fn running, ready -> if :save in running, do: [], else: Leader.minute(running, ready) end, before: false},
+   true}
+]
+
+held = fn rules, phase, renewal, saves ->
+  Enum.reduce_while(0..600, {0, [], saves}, fn t, {kept, running, saves} ->
+    {done, running} = Enum.split_with(running, fn {_kind, _began, ends, _outcome} -> ends == t end)
+
+    kept =
+      Enum.reduce(done, kept, fn
+        {:renew, began, _ends, _} = _task, kept -> max(kept, began)
+        {:save, _began, ends, :kept}, kept -> max(kept, ends)
+        {:save, began, _ends, :unsaved}, kept -> if rules.before, do: max(kept, began), else: kept
+      end)
+
+    {running, saves} =
+      if t >= phase and rem(t - phase, 60) == 0 do
+        kinds = Enum.map(running, &elem(&1, 0))
+
+        Enum.reduce(rules.minute.(kinds, true), {running, saves}, fn
+          :renew, {running, saves} ->
+            {[{:renew, t, t + renewal, nil} | running], saves}
+
+          :save, {running, [{takes, outcome} | rest] = saves} ->
+            ends = if takes == :never, do: nil, else: t + takes
+            {[{:save, t, ends, outcome} | running], if(rest == [], do: saves, else: rest)}
+        end)
+      else
+        {running, saves}
+      end
+
+    if Leader.beats?(kept * 1000, t * 1000),
+      do: {:cont, {kept, running, saves}},
+      else: {:halt, "held: the heartbeat stopped #{t - kept} s after the lease was renewed, at #{t} s"}
+  end)
+  |> case do
+    why when is_binary(why) -> why
+    _ -> nil
+  end
+end
+
+save_kinds = for takes <- [1, 70, 200, :never], outcome <- [:kept, :unsaved], do: {takes, outcome}
+
+failed =
+  failed ++
+    for {name, rules, must_be_killed} <- held_rules do
+      why =
+        Enum.find_value([1, 15, 30, 45, 60], fn phase ->
+          Enum.find_value([1, 30, 60], fn renewal ->
+            Enum.find_value(for(a <- save_kinds, b <- save_kinds, c <- save_kinds, do: [a, b, c]), fn saves ->
+              with why when why != nil <- held.(rules, phase, renewal, saves),
+                   do: "#{why} (minutes at #{phase} s, renewals take #{renewal} s, saves #{inspect(saves)})"
+            end)
+          end)
+        end)
+
+      case {why, must_be_killed} do
+        {nil, false} -> IO.puts("ok     #{name}") && false
+        {why, true} when why != nil -> IO.puts("ok     #{name}: killed as it must: #{why}") && false
+        {nil, true} -> IO.puts("BROKEN #{name}: it must be killed, and wasn't") || true
+        {why, false} -> IO.puts("BROKEN #{name}: #{why}") || true
+      end
+    end
 
 System.halt(if Enum.any?(failed), do: 1, else: 0)

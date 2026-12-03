@@ -64,6 +64,16 @@ defmodule GreptimeDB.Leader do
   def beats?(kept, now), do: is_integer(kept) and now - kept < @beats
 
   @doc """
+  What a leader starts each minute, of what it has running (`running`, `:renew` and `:save`) and whether GreptimeDB is
+  ready: a renewal of its lease (`resume/3`), and where GreptimeDB is ready a save of its metadata (`save/4`), each
+  where none of its kind runs, and each on its own, so a slow save, as a slow bucket makes one, never holds up the
+  renewal that its heartbeat waits on (`beats?/2`, `apps/greptimedb/server/checks/heartbeat.exs`).
+  """
+  def minute(running, ready) do
+    for {kind, start?} <- [renew: true, save: ready], start? and kind not in running, do: kind
+  end
+
+  @doc """
   The server `me` elected at `now` (ms since the epoch), for `OneCore.Artifact.get_and_update/3`: the blob naming `me`
   the leader, with the snapshot that was there, both what it writes and what it gives. Elected in another's place, the
   blob says until when it waits (`until`, `waits/3`), so a server that starts again meanwhile waits out the rest. Not

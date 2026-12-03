@@ -27,5 +27,18 @@
     says: "Touching a file sets its last modification time to the current time, which stat %Y gives in seconds since the epoch.",
     doc: "https://man7.org/linux/man-pages/man1/stat.1.html",
     rules_out: "the shell beside GreptimeDB reading its heartbeat as other than when its runtime last touched it"
+  },
+  %{
+    id: "auto-flush",
+    says:
+      "auto_flush_interval: Interval to auto flush a region if it has not flushed yet. Each region worker looks every " <>
+        "60 s (CHECK_REGION_INTERVAL) and flushes the regions not flushed within it; a flush with empty memtables " <>
+        "writes nothing.",
+    doc:
+      "https://github.com/GreptimeTeam/greptimedb/blob/v1.3.2/config/standalone.example.toml, " <>
+        "https://github.com/GreptimeTeam/greptimedb/blob/v1.3.2/src/mito2/src/worker/handle_flush.rs (flush_periodically)",
+    rules_out:
+      "a table's new data staying only in the leader's write-ahead log, on its own disk, for more than about two " <>
+        "minutes, so the leader needn't flush every table itself (`GreptimeDB.Server`)"
   }
 ]
