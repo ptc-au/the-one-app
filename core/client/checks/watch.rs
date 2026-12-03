@@ -6,6 +6,12 @@
 //! watchers they know at the time, after the write is in. The servers share one database (`Database`), so a read on
 //! either sees every write before it.
 //!
+//! A server may restart and forget the client, and the client then connects to it again to ask (`Client::opened`):
+//! it asks over the new connection at once, telling the server it watches beside the ask, not before it, and once the
+//! server has answered that, reads again what it told it it reads and what it asked there, as a client subscribes
+//! again and then reads. The model has the server forget as the client connects, once, while nothing is on the wire.
+//! 
+//!
 //! Every message arrives, in any order: a lost one is a change missed until the view's answer is stale (`STALE_TIME`
 //! in `cache.rs`), as before. Once nothing is on its way, what the view shows is what the database holds.
 //!
@@ -29,6 +35,10 @@ enum Message {
     Answer { tool: usize, value: u8, ask: u8 },
     /// A server tells the client the app's tools changed.
     Changed,
+    /// A new connection to a server tells it the client watches, with what it reads (`Client::watching_over`).
+    Connect { server: usize, reads: BTreeSet<String> },
+    /// The server answered it, which the client hears with what it said it reads.
+    Connected { reads: BTreeSet<String> },
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
@@ -47,6 +57,10 @@ struct World {
     watched: Watched,
     /// Each round said, with how many servers answered it.
     rounds: BTreeMap<u64, u8>,
+    /// Whether the client has connected again to a server that forgot it, and the tools it asked over that connection
+    /// before the server answered its watch (`Reached::unwatched`).
+    reconnected: bool,
+    unwatched: BTreeSet<usize>,
     wire: Vec<Message>,
 }
 
@@ -55,6 +69,8 @@ enum Action {
     Open(usize),
     Write { server: usize, tool: usize },
     Tell(usize),
+    /// A server restarts and forgets the client, which connects to it again to ask for `tool`.
+    Reconnect { server: usize, tool: usize },
     Deliver(usize),
 }
 
@@ -68,6 +84,8 @@ enum Mutant {
     ExactToolsOnly,
     /// The client never says what it reads.
     NeverSays,
+    /// Nothing is asked again once a new connection's server heard the client watching.
+    NoReadAgainOnConnect,
 }
 
 struct Watch {
@@ -118,6 +136,8 @@ impl Model for Watch {
             asks: [0, 0],
             watched: Watched::default(),
             rounds: BTreeMap::new(),
+            reconnected: false,
+            unwatched: BTreeSet::new(),
             wire: Vec::new(),
         }]
     }
@@ -138,6 +158,15 @@ impl Model for Watch {
         for server in 0..2 {
             if w.telling[server] > 0 {
                 actions.push(Action::Tell(server));
+            }
+        }
+        // Once, while nothing is on the wire, as a server restarted is found as the client next asks: the bound that
+        // keeps the states few enough to check.
+        if !w.reconnected && w.wire.is_empty() {
+            for server in 0..2 {
+                for tool in (0..2).filter(|tool| w.opened[*tool]) {
+                    actions.push(Action::Reconnect { server, tool });
+                }
             }
         }
         let mut seen = BTreeSet::new();
@@ -172,6 +201,14 @@ impl Model for Watch {
                     return Some(Self::send(w, Message::Changed));
                 }
             }
+            Action::Reconnect { server, tool } => {
+                w.reconnected = true;
+                w.servers[server] = BTreeSet::new();
+                let reads = w.watched.reads().clone();
+                w = Self::send(w, Message::Connect { server, reads });
+                w.unwatched.insert(tool);
+                return Some(Self::ask(w, tool));
+            }
             Action::Deliver(at) => {
                 let message = w.wire.remove(at);
                 match message {
@@ -204,6 +241,18 @@ impl Model for Watch {
                         }
                         if first {
                             return Some(self.reading(w));
+                        }
+                    }
+                    Message::Connect { server, reads } => {
+                        w.servers[server] = reads.clone();
+                        return Some(Self::send(w, Message::Connected { reads }));
+                    }
+                    Message::Connected { reads } => {
+                        let unwatched = std::mem::take(&mut w.unwatched);
+                        if self.mutant != Mutant::NoReadAgainOnConnect {
+                            for tool in (0..2).filter(|tool| unwatched.contains(tool) || reads.contains(TOOLS[*tool])) {
+                                w = Self::ask(w, tool);
+                            }
                         }
                     }
                     // The view asks again for each of the app's tools it was answered (`Changed::covers`).
@@ -241,7 +290,7 @@ fn every_order_the_network_gives() {
 
 #[test]
 fn mutants_are_caught() {
-    for mutant in [Mutant::NoReadAgain, Mutant::ExactToolsOnly, Mutant::NeverSays] {
+    for mutant in [Mutant::NoReadAgain, Mutant::ExactToolsOnly, Mutant::NeverSays, Mutant::NoReadAgainOnConnect] {
         let checked = checked(mutant);
         assert!(
             checked.discovery("once nothing is on its way, the view shows what the database holds").is_some(),

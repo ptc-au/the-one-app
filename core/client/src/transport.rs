@@ -127,6 +127,9 @@ pub struct Reached {
     /// Held while its client watches over it, which keeps it from being `IDLE`: the app's next call is asked over it
     /// at once, not after a new connection's handshake and watch (Surface and iPhone, 3 Dec: 0.7 s to 2 s a call).
     watched: std::sync::Mutex<Option<Asking>>,
+    /// While its client watches and its server hasn't yet answered being told so (`Client::watching_over`), the tools
+    /// called over it, which are read again once it has.
+    unwatched: std::sync::Mutex<Option<std::collections::BTreeSet<String>>>,
     gone: AtomicBool,
 }
 
@@ -217,7 +220,7 @@ impl Reached {
                 }
             }
         });
-        Ok(Self { connection, received, asking, watched: Default::default(), gone: AtomicBool::new(false), attestation: String::new() })
+        Ok(Self { connection, received, asking, watched: Default::default(), unwatched: Default::default(), gone: AtomicBool::new(false), attestation: String::new() })
     }
 
     pub fn connection(&self) -> &iroh::endpoint::Connection {
@@ -237,8 +240,12 @@ impl Reached {
     /// made again (`relink`, as each run is as it starts and as it's back online) has another, which a server checks
     /// against the connection's key: a request said before then and asked over a connection of the new run, as one
     /// hedged to another server is, had the server find the device nobody's (20 and 21 Nov, as servers restarted).
-    /// A server's connection has none.
+    /// A server's connection has none. A tool called before its server has heard its client watching is kept, to read
+    /// again once it has (`unwatched`).
     pub(crate) fn said(&self, request: &Value) -> Vec<u8> {
+        if let (Some(unwatched), Some(tool)) = (self.unwatched.lock().expect("no ask panics").as_mut(), request["params"]["name"].as_str().filter(|_| request["method"] == "tools/call")) {
+            unwatched.insert(tool.to_owned());
+        }
         if self.attestation.is_empty() {
             return request.to_string().into_bytes();
         }
@@ -442,9 +449,10 @@ impl Client {
         }
         let Ok(Some(servers)) = self.servers(false).await else { return };
         let watches = servers.into_iter().map(|server| async move {
-            if let Some(open) = self.connect(server).await
-                && !watching
-            {
+            let Some(open) = self.connect(server).await else { return };
+            if watching {
+                self.watching_over(&open).await;
+            } else {
                 let mut unwatch = json!({"jsonrpc": "2.0", "method": WATCH, "params": {}});
                 self.say(&mut unwatch);
                 let _ = open.ask(&open.said(&unwatch), |_| {}).await;
@@ -471,12 +479,8 @@ impl Client {
         self.runtime.spawn(async move {
             client.watch(true).await;
             let newly: Vec<String> = client.watched.lock().expect("no view panics").answered(round).into_iter().collect();
-            if newly.is_empty() {
-                return;
-            }
-            let changed = Changed::Tools(newly);
-            for view in views {
-                view.refresh(&changed).await;
+            if !newly.is_empty() {
+                client.read_again(Changed::Tools(newly)).await;
             }
         });
     }
@@ -486,8 +490,7 @@ impl Client {
         self.views.lock().expect("no view panics").push(Arc::downgrade(view));
     }
 
-    /// Connects to `server`, hears what it tells and asks this client over the connection, and if this client is
-    /// watching, says so first, with where a server reaches it and the device it runs for.
+    /// Connects to `server`, and hears what it tells and asks this client over the connection.
     async fn connect(&self, server: EndpointAddr) -> Option<Reached> {
         let link = self.link();
         let mut open = Reached::connect(&link.endpoint, server, CONNECT).await.ok()?;
@@ -495,20 +498,65 @@ impl Client {
         tokio::spawn(receive_notifications(open.connection().clone(), self.notifications.clone()));
         tokio::spawn(answer(self.me.clone(), open.connection().clone()));
         tokio::spawn(straight(self.me.clone(), open.connection().clone()));
+        Some(open)
+    }
+
+    /// A connection made to ask over (`reached`, `elsewhere`), asked over at once: if this client is watching, its
+    /// server is told so beside what's asked, not before it, which held every call of a client that had just started
+    /// 1.1 to 1.3 s (the app, 3 Dec). Once it has heard, what this client told it it reads, and what was asked over
+    /// it meanwhile, is read again, as a client subscribes again and then reads: a server that restarted had forgotten
+    /// this client, and told it nothing changed until then (`checks/watch.rs`). A client that has only just started
+    /// reads nothing yet, so it has nothing to read again.
+    fn opened(&self, open: Reached) -> Arc<Reached> {
+        let open = Arc::new(open);
         if self.watching.load(Ordering::Relaxed) {
-            // Where it says a server reaches it is its network's relay, so it says so once it's there, as a client
-            // that has only just opened, as one a push woke, isn't yet.
-            if link.network.is_some() {
-                let _ = tokio::time::timeout(CONNECT, link.endpoint.online()).await;
-            }
+            *open.unwatched.lock().expect("no ask panics") = Some(Default::default());
+            let (client, watched) = (self.me.clone(), open.clone());
+            tokio::spawn(async move {
+                let Some(client) = client.upgrade() else { return };
+                let tools = client.watching_over(&watched).await;
+                if !tools.is_empty() {
+                    client.read_again(Changed::Tools(tools.into_iter().collect())).await;
+                }
+            });
+        }
+        open
+    }
+
+    /// Tells the server at the other end of `open` that this client is watching, with where a server reaches it, the
+    /// device it runs for, and what it reads. → what it told it it reads, with the tools called over it before the
+    /// server answered (`unwatched`), or nothing where it didn't answer.
+    async fn watching_over(&self, open: &Reached) -> std::collections::BTreeSet<String> {
+        let link = self.link();
+        // Where it says a server reaches it is its network's relay, so it says so once it's there, as a client that
+        // has only just opened, as one a push woke, isn't yet.
+        if link.network.is_some() {
+            let _ = tokio::time::timeout(CONNECT, link.endpoint.online()).await;
+        }
+        let reads = self.watched.lock().expect("no view panics").reads().clone();
+        let said = async {
             let here = address(&link.endpoint, link.network.as_ref()).ok()?;
-            let reads = self.watched.lock().expect("no view panics").reads().clone();
-            let mut watch = json!({"jsonrpc": "2.0", "method": WATCH, "params": {"address": here, "reads": reads}});
+            let mut watch = json!({"jsonrpc": "2.0", "method": WATCH, "params": {"address": here, "reads": &reads}});
             self.say(&mut watch);
-            open.ask(&open.said(&watch), |_| {}).await.ok()?;
+            open.ask(&open.said(&watch), |_| {}).await.ok()
+        };
+        let said = said.await;
+        let unwatched = open.unwatched.lock().expect("no ask panics").take().unwrap_or_default();
+        if said.is_none() {
+            return Default::default();
+        }
+        if self.watching.load(Ordering::Relaxed) {
             *open.watched.lock().expect("no ask panics") = Some(Asking::new(&open.asking));
         }
-        Some(open)
+        reads.into_iter().chain(unwatched).collect()
+    }
+
+    /// Has every view ask again for what `changed` covers.
+    async fn read_again(&self, changed: Changed) {
+        let views: Vec<_> = self.views.lock().expect("no view panics").iter().filter_map(std::sync::Weak::upgrade).collect();
+        for view in views {
+            view.refresh(&changed).await;
+        }
     }
 
     /// What this device answers a server that asked it `message`, `from` being the server's key: a call of a tool of
@@ -574,7 +622,7 @@ impl Client {
                 continue;
             }
             if let Some(open) = self.first(servers.clone()).await {
-                return Ok(reach.open.insert(Arc::new(open)).clone());
+                return Ok(reach.open.insert(self.opened(open)).clone());
             }
             tried = Some(servers);
         }
@@ -592,7 +640,7 @@ impl Client {
         for now in [false, true] {
             let Ok(Some(servers)) = self.servers(now).await else { continue };
             if let Some(open) = self.first(servers.into_iter().filter(|server| server.id != stuck).collect()).await {
-                return Some(Arc::new(open));
+                return Some(self.opened(open));
             }
         }
         None
