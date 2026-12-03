@@ -6,9 +6,8 @@ defmodule SoftwareUpdate do
   rolls it back if not, and says how it went (`OneCore.Release.edge_deployed/2`).
 
   It deploys with the network's Cloudflare API token, `CLOUDFLARE_API_TOKEN` in the server's environment, as wrangler
-  reads it, which the server's secrets manager gives it (`core/edge/README.md`). A server without it has `api_token`
-  of the item `@item` in the network's Vault, switched on for this app, only where it opens the Vault: the token
-  never leaves the server that reads it, so one that doesn't says so, and the update has the next deploy it.
+  reads it, which the server's secrets manager gives it (`core/edge/README.md`). A server without it says so, and the
+  update has the next one deploy it.
 
   It also keeps which of the network's devices get dev builds (`dev_builds`), as the network's one setting: every
   device is on until it's switched off, so a new one starts on. `tooling/release client` builds only for the devices
@@ -26,8 +25,6 @@ defmodule SoftwareUpdate do
   require Logger
   alias OneCore.{Artifact, Bucket, Call, Servers}
 
-  @item "Cloudflare edge deploy"
-
   # The kinds of computer and phone an installer is for: a Mac with Apple silicon or Intel, Windows, Linux on x86-64,
   # and Android; and Windows' program, which its app updates to.
   @platforms ~w(mac mac-intel windows windows-program linux android)
@@ -39,7 +36,6 @@ defmodule SoftwareUpdate do
   def requires do
     %{
       "core" => ">= 0.34.403",
-      "vault" => "to deploy your network's edge with its Cloudflare token",
       "sign-in" => "to list your devices"
     }
   end
@@ -264,8 +260,7 @@ defmodule SoftwareUpdate do
 
   @impl true
   def hook("edge", %{"build" => build}, call) do
-    # A deploy takes minutes, and a hook ten seconds at most, and so does reading its token from the Vault, which
-    # waits while a server it needs restarts in the rollout that brought this build.
+    # A deploy takes minutes, and a hook ten seconds at most.
     Task.start(fn ->
       # The edge asks again while a deploy runs (PTC, 2 Dec: 13 s after the first, for each of 41 builds), and a second
       # deploy of the build empties the folder the first runs in, so both failed, though the edge reached the build.
@@ -288,13 +283,11 @@ defmodule SoftwareUpdate do
     :ok
   end
 
-  # The token, read on this server, which is never passed on to another that opens the Vault.
   defp token(call) do
-    {:ok, System.get_env("CLOUDFLARE_API_TOKEN") || OneCore.Call.app(call, "vault").value(%{call | forwarded: true}, @item, "api_token")}
-  rescue
-    error -> {:setup, "Software Update can't use the network's Cloudflare token, #{@item} in its Vault: #{Exception.message(error)}"}
-  catch
-    :throw, {OneCore.Call, :forwarding_loop} -> {:setup, "#{OneCore.Servers.name(call.server) || "This server"} doesn't open the network's Vault"}
+    case System.get_env("CLOUDFLARE_API_TOKEN") do
+      nil -> {:setup, "#{OneCore.Servers.name(call.server) || "This server"} has no CLOUDFLARE_API_TOKEN in its environment"}
+      token -> {:ok, token}
+    end
   end
 
   # Why a deploy failed, from what it said: the error Bun says it threw, as its last line is only Bun's version (PTC, 2

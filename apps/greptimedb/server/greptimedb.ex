@@ -44,7 +44,6 @@ defmodule GreptimeDB do
   def requires,
     do: %{
       "core" => ">= 0.37.390",
-      "vault" => "to keep the keys to the bucket your telemetry is kept in",
       "database" => "to run GreptimeDB on one server at a time"
     }
 
@@ -172,17 +171,15 @@ defmodule GreptimeDB do
 
   @doc """
   The bucket GreptimeDB keeps its data in, and its keys: `GREPTIMEDB_BUCKET`, `GREPTIMEDB_ACCESS_KEY_ID` and
-  `GREPTIMEDB_SECRET_ACCESS_KEY` in the server's environment, which its secrets manager gives it, or else the network's
-  Vault item. Called by `GreptimeDB.Server`.
+  `GREPTIMEDB_SECRET_ACCESS_KEY` in the server's environment, which its secrets manager gives it. Called by
+  `GreptimeDB.Server`.
   """
-  def bucket(call) do
-    case System.get_env("GREPTIMEDB_BUCKET") do
-      nil ->
-        Call.app(call, "vault").values(call, "GreptimeDB bucket")
-
-      bucket ->
-        %{"bucket" => bucket, "access_key_id" => System.fetch_env!("GREPTIMEDB_ACCESS_KEY_ID"), "secret_access_key" => System.fetch_env!("GREPTIMEDB_SECRET_ACCESS_KEY")}
-    end
+  def bucket(_call) do
+    keys = %{"bucket" => "GREPTIMEDB_BUCKET", "access_key_id" => "GREPTIMEDB_ACCESS_KEY_ID", "secret_access_key" => "GREPTIMEDB_SECRET_ACCESS_KEY"}
+    values = Map.new(keys, fn {field, name} -> {field, System.get_env(name)} end)
+    missing = for {field, nil} <- values, do: keys[field]
+    if missing != [], do: raise("this server has no #{Enum.join(missing, ", ")} in its environment")
+    values
   end
 
   @doc """

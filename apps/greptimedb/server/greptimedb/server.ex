@@ -4,7 +4,7 @@ defmodule GreptimeDB.Server do
   telemetry, which every server, client and the edge send their OTLP to, and agents read in SQL. The service runs on
   every network server that can run it (`lacks/0`), and starts GreptimeDB once it's elected (`elect/1`), or as it
   starts where it was the leader before (`GreptimeDB.Leader.resume/2`). Its data is in a bucket of its own, with keys
-  scoped to that bucket alone (`GreptimeDB.bucket/1`: the server's environment, or the network's Vault item), kept
+  scoped to that bucket alone (`GreptimeDB.bucket/1`, from the server's environment), kept
   for 14 days (`ttl` of the database `public`). The service's folder holds its write-ahead log, its tables' metadata
   and its cache. Nothing of it is reached from outside the machine: it listens on 127.0.0.1 only, on ports chosen as it
   starts, and everything reaches it through this service's functions, as one of two users made as it starts: `one`,
@@ -273,7 +273,7 @@ defmodule GreptimeDB.Server do
     if OneCore.Release.status()["server_daemon_status"] == "stopping", do: {:noreply, saving(state)}, else: {:noreply, state}
   end
 
-  # The bucket and its keys, from the network's Vault, read as the app for whoever it runs for here. Where there's
+  # The bucket and its keys, from the server's environment, by the app for whoever it runs for here. Where there are
   # none, the service says so (`services`), and it's elected again in a minute.
   defp bucket do
     case Enum.take(OneCore.Service.acts_for(), 1) do

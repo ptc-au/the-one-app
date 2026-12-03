@@ -13,9 +13,9 @@ every network server that can run it, the Cloudflare fallback too, and the one h
 GreptimeDB (its job `elect`, each minute). That one saves GreptimeDB's metadata to the app's artifact each minute, so
 whichever server runs it next reads the same data; what's lost when it moves is what was written since the last
 minute's save, and what's exported while none runs it (about 3 minutes for a server that stopped without warning).
-Its data is in a bucket of its own: the network's Vault item "GreptimeDB bucket", switched on
-for greptimedb, with the bucket's S3 address (`bucket`, `https://<account>.r2.cloudflarestorage.com/<name>`) and an
-`access_key_id` and `secret_access_key` for that bucket alone, asked for with `vault_request` whose `hosts` is the bucket's host (`<account>.r2.cloudflarestorage.com`). Until it's there, `services` says GreptimeDB lacks it. Every server sends what its OpenTelemetry SDK gathered once a minute, each device what it gathered
+Its data is in a bucket of its own, named in each server's environment (its env file, which its secrets manager
+writes): the bucket's S3 address, `GREPTIMEDB_BUCKET` (`https://<account>.r2.cloudflarestorage.com/<name>`), and
+`GREPTIMEDB_ACCESS_KEY_ID` and `GREPTIMEDB_SECRET_ACCESS_KEY`, keys for that bucket alone. Until they're there, `services` says GreptimeDB lacks it. Every server sends what its OpenTelemetry SDK gathered once a minute, each device what it gathered
 of itself (stamped `one.device` and `one.for`, as its request proved), and the edge a span for each request it handled,
 a minute at a time, even one that never reached a server. It's kept 14 days. It holds names, sizes, durations and
 outcomes, never what anyone wrote, was given or answered. Nothing of it is open outside that machine: it's read

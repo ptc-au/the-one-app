@@ -23,9 +23,7 @@ tracks. A session takes nothing: its offer goes with its tracks. `sfu_tracks` an
 `sfu_renegotiate` takes the answer to the SFU's offer, the others an offer of the app end's. A `sessionId`
 is letters, digits, dashes and underscores.
 
-It needs the item `Cloudflare TURN` in the Vault of whoever it's installed for (the network's, most often): `key_id`
-(not secret) and `api_token`, a TURN key's id and secret from Cloudflare (Realtime › TURN, or the API's
-`/accounts/<id>/calls/turn_keys`), with `rtc.live.cloudflare.com` its site, switched on for `webrtc`. The SFU needs
-`Cloudflare SFU` there too: `app_id`, a Realtime app's id, and `app_token`, its API token, with the same site and
-also switched on for `webrtc`. Ask for either with `vault_request` and `app: webrtc`, which puts it in that Vault;
-never in the chat. Without it, a live view says so, and that its owners add it.
+It needs a TURN key from Cloudflare (Realtime › TURN, or the API's `/accounts/<id>/calls/turn_keys`) in each server's
+environment (its env file, which its secrets manager writes): `CLOUDFLARE_TURN_KEY_ID` and
+`CLOUDFLARE_TURN_KEY_API_TOKEN`. The SFU needs a Realtime app's `CLOUDFLARE_SFU_APP_ID` and `CLOUDFLARE_SFU_APP_TOKEN`
+there too. Without them, a live view says so, and that the network's owners add them.

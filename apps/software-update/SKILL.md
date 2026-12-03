@@ -16,11 +16,8 @@ deploy checks Cloudflare says the edge is live as that build and rolls every Wor
 Now tries again: `edge_update` says `needs_setup` where this app can't use the token, and `failed`, with why, where
 the deploy went back.
 
-It deploys with the network's Cloudflare API token: the field `api_token` of the item `Cloudflare edge deploy` in the
-network's Vault, switched on for this app, a token that can edit Workers and read the zone of the network's address.
-Only a server that opens the network's Vault reads it, and it never leaves that server. To set it up, keep the token
-there (`vault set`, as a plain tool on a device, `ONE_SUBJECT=network`, `secret: true`), and ask its person to switch
-it on for this app with `vault request` (`app: "software-update"`), whose link they open and Allow.
+It deploys with the network's Cloudflare API token, `CLOUDFLARE_API_TOKEN` in each server's environment (its env
+file, which its secrets manager writes), a token that can edit Workers and read the zone of the network's address.
 
 ## Dev builds
 
