@@ -37,20 +37,23 @@ defmodule OneCore.Apps.Deploy do
   Deploys an app for `owner` from its files by their paths: the app that `name` is for them is updated, for
   everyone it runs for, and if there's none it's a new app of theirs, which runs for whoever can see it
   (`OneCore.Apps.Visible`). Its app, if it has one, is
-  built first (`OneCore.Entrypoint`). `from` is the git repo its files came from, as `OneCore.Apps.Store.keep/8` takes
-  it, and `trusted` whether it's trusted, where an untrusted app runs in a sandbox (`OneCore.Sandbox`), each as the
-  version before had it if `:stored`. Gives its version's number and the compiler's warnings.
+  built first (`OneCore.Entrypoint`). `from` is the git repo and commit its files came from, as
+  `OneCore.Apps.Store.keep/8` takes it, and `trusted` whether it's trusted, where an untrusted app runs in a sandbox
+  (`OneCore.Sandbox`), each as the build before had it if `:stored`. Gives its build's commit and the compiler's
+  warnings.
 
-  It's committed when its `latest` is swapped, as a git ref is: one that fails or stops before changes nothing anyone
-  reads, and what it wrote is swept by `OneCore.Apps.Store.prune/1`. Everything after is derived from `latest` by
+  It's committed when its listing is written, as a git ref is: one that fails or stops before changes nothing anyone
+  reads, and what it wrote is swept by `OneCore.Apps.Store.prune/1`. Everything after is derived from the listing by
   whoever looks (`OneCore.Apps.sync/2`, `deployed/0`), so one that stops after is deployed all the same.
   """
   def deploy(owner, name, files, from \\ :stored, trusted \\ :stored) do
     began = System.os_time(:millisecond)
     artifact = target(owner, name, from)
     trusted = if trusted == :stored, do: Store.trusted?(artifact), else: trusted != false
-    # What it commits against, read before it writes anything (`OneCore.Apps.Store.keep/8`).
+    from = if from == :stored, do: Store.about(artifact)["from"], else: from
+    # What it commits against, read before it writes anything (`OneCore.Apps.Store.keep/8`), and so its build's name.
     was = Store.latest(artifact)
+    code = Store.code(from, files, was)
 
     stage = &State.stage(State.id(), &1)
 
@@ -59,9 +62,8 @@ defmodule OneCore.Apps.Deploy do
          {:ok, files} <- step("precompiled", fn -> if(trusted, do: Precompiled.fill(files), else: {:ok, files}) end),
          _ = stage.("Building its app"),
          {:ok, built} <- step("build", fn -> built(name, files, trusted) end),
-         built = Store.deployment(built, was),
          _ = stage.(if(trusted, do: "Compiling its code", else: "Compiling its code in its sandbox")),
-         {:ok, version, warnings} <- step("compile", fn -> loaded(artifact, Version.code(built), built, trusted) end) do
+         {:ok, version, warnings} <- step("compile", fn -> loaded(artifact, code, built, trusted) end) do
       # The deploy holds the version it loaded until it ends, however it ends: whoever it runs for holds it after.
       try do
         with {:ok, styling} <- step("lint", fn -> Entrypoint.lint(files, version, trusted) end),
@@ -71,12 +73,12 @@ defmodule OneCore.Apps.Deploy do
              :ok <- fits_deploy(owner, name, version),
              {:ok, warnings} <- if(trusted, do: {:ok, warnings}, else: Sandbox.check(owner, version, built)),
              _ = stage.("Keeping it in the bucket"),
-             # Its files, what it describes and that it's listed are written first, and none is read until `latest`
-             # names them.
-             {:ok, number} <- step("keep", fn -> Store.keep(artifact, name, version, built, files, from, trusted, was) end),
-             :ok <- committed(owner, name, %{"number" => number, "code" => version.code, "trusted" => trusted}, version, began) do
+             # Its build and what it describes are written first, and none is read until its listing names them.
+             {:ok, commit} <- step("keep", fn -> Store.keep(artifact, name, version, built, files, from, trusted, was) end),
+             listed = %{"generation" => Store.generation(code), "code" => code, "trusted" => trusted},
+             :ok <- committed(owner, name, listed, version, began) do
           warnings = Enum.join(Enum.reject([warnings, styling | untasked(name, version, built)], &(&1 == "")), "\n")
-          {:ok, number, warnings}
+          {:ok, commit, warnings}
         end
       after
         LoadedVersion.release([version])
@@ -146,16 +148,16 @@ defmodule OneCore.Apps.Deploy do
   defp breadth("groups/" <> _), do: 1
   defp breadth(_user), do: 0
 
-  # After `latest`: the servers of whoever it runs for take it, this one at once, with the version the deploy loaded.
+  # After its listing: the servers of whoever it runs for take it, this one at once, with the version the deploy loaded.
   # The deploy answers once this one runs it, as the others load it: one restarting onto a new build answers nothing
   # until it's up, and held every deploy that long (133 s while a network updated).
-  defp committed(owner, name, %{"number" => number} = latest, %Version{artifact: artifact} = version, began) do
+  defp committed(owner, name, %{"generation" => generation} = latest, %Version{artifact: artifact} = version, began) do
     forget([artifact])
     whose = Store.whose(artifact)
     # The other servers load it while this one takes it over.
     owners = Enum.uniq([owner, whose | Apps.running_for(artifact)])
     Server.notify_servers(owners, "reload", %{apps: [artifact], versions: %{artifact => latest}, deployed: %{name => began}})
-    step("sync", fn -> Apps.sync(whose, [{artifact, number, {:ok, version}}], %{artifact => nil}) end)
+    step("sync", fn -> Apps.sync(whose, [{artifact, generation, {:ok, version}}], %{artifact => nil}) end)
     # This server's clients are told it moved, and when its deploy began, as the others tell theirs.
     Apps.changed(owners, nil, %{name => began})
     :ok
@@ -385,7 +387,7 @@ defmodule OneCore.Apps.Deploy do
 
   @doc """
   Reads again what was kept of what everyone has deployed, for the apps in `artifacts` that changed, or with `:all`
-  the next ask reads all of it again. A deploy changes one app, and a server told so reads what that one's `latest`
+  the next ask reads all of it again. A deploy changes one app, and a server told so reads what that one's listing
   says, where every app's was read again as each of them was deployed (a release deploys many).
   """
   def forget(:all), do: :ets.delete(__MODULE__, :deployed)
@@ -513,7 +515,7 @@ defmodule OneCore.Apps.Deploy do
   Builds again, from its source, the app of each app anyone has deployed whose client isn't known to be built right for
   this server's UI library (`OneCore.Apps.Store`'s `ui`), installed or not, as a server acting for whoever the app is,
   as they would deploy it again, and deploys it only if that gives another client. A client that comes out the same is
-  made no new version: its `latest` says so, and no server reads or loads anything more of it. A server does it once
+  made no new build: its listing says so, and no server reads or loads anything more of it. A server does it once
   it's up, on a build no published server build is newer than: so a server release builds every app once, and a server
   left on an older build never builds them back. For each whose apps they are, one server does it (`rebuilds?/2`), and
   the others run what it built as each version reaches them. One another server built meanwhile against the same UI
@@ -523,10 +525,13 @@ defmodule OneCore.Apps.Deploy do
   """
   def rebuild do
     code = Entrypoint.library().code
+    deployed = if newest?(), do: deployed(), else: []
+    # An app kept by its files' hash is moved to a build named by its commit first (`Store.move/1`).
+    latest = if deployed == [], do: %{}, else: OneCore.Apps.Listings.latest()
 
     stale =
-      for %{app: artifact, trusted: trusted, ui: ui} <- if(newest?(), do: deployed(), else: []),
-          ui != code,
+      for %{app: artifact, trusted: trusted, ui: ui} <- deployed,
+          ui != code or Store.commit(latest[artifact]["code"] || "") == nil,
           whose = Store.whose(artifact),
           Apps.runs?(trusted),
           do: {whose, artifact}
@@ -538,6 +543,8 @@ defmodule OneCore.Apps.Deploy do
 
     at_once(Enum.filter(stale, fn {whose, _artifact} -> whose in ours end), fn {whose, artifact} ->
       name = Path.basename(artifact)
+
+      with {:error, why} <- Store.move(artifact), do: Logger.error("#{artifact} wasn't moved to a build named by its commit: #{inspect(why)}")
 
       with %{"code" => hash} = about <- Store.about(artifact),
            true <- about["ui"] != code and newest?() do
@@ -567,7 +574,7 @@ defmodule OneCore.Apps.Deploy do
     end
   end
 
-  # An app's client as built. A set deployed before `latest` said the UI library holds its code in `client/ui`, which
+  # An app's client as built. A set deployed before listings said the UI library holds its code in `client/ui`, which
   # is no part of what was built.
   defp client(files),
     do: for({path, text} <- files, String.starts_with?(path, "client/") and path != "client/ui", into: %{}, do: {path, text})

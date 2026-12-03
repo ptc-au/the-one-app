@@ -180,13 +180,14 @@ defmodule OneCore.Apps do
   end
 
   @doc """
-  Has this server run the apps `versions` names on those versions or newer, each by its number, as a call another
+  Has this server run the apps `versions` names on those versions or newer, each by its generation
+  (`OneCore.Apps.Listings`), as a call another
   server passed on says it began on them (`OneCore.Call`): each app it has an older version of is synced first, for
   everyone this server has looked at that it's installed for, as a deploy's `reload` would have it a moment later.
   A version that couldn't be loaded leaves the one here, as any sync does.
   """
   def caught_up(versions) do
-    behind = for {artifact, number} <- versions, number > (number(artifact) || 0), do: artifact
+    behind = for {artifact, generation} <- versions, generation > (generation(artifact) || 0), do: artifact
     only = Map.new(behind, &{&1, nil})
     for owner <- Enum.uniq(Enum.flat_map(behind, &running_for/1)), do: sync(owner, [], only)
     :ok
@@ -198,8 +199,14 @@ defmodule OneCore.Apps do
   @doc "The version running here of the app `artifact`, or `nil`: also where it's only described here."
   def version(artifact), do: ask({:version, artifact})
 
-  @doc "The number of the version of the app `artifact` this server has, running or only described here, or `nil`."
-  def number(artifact), do: ask({:number, artifact})
+  @doc """
+  The generation of the app `artifact`'s listing (`OneCore.Apps.Listings`) whose build this server has, running or only
+  described here, or `nil`.
+  """
+  def generation(artifact), do: ask({:generation, artifact})
+
+  @doc "What `generation/1` gives, by the name Server Debug calls it, until it calls it that."
+  def number(artifact), do: generation(artifact)
 
   @doc """
   Every app running here that has scheduled jobs, for whoever keeps something with it: who it runs for, its name
@@ -431,7 +438,7 @@ defmodule OneCore.Apps do
   Says what's installed for `owner` changed, and returns once a sync that read it after that has finished: whether
   anything that runs here changed. A sync reads what runs for them (`OneCore.Apps.Visible.running/2`), and runs
   each app's latest version, or with `only`, only those apps', each by its artifact with its latest version where
-  whoever said so knew it (its `number`, `code` and whether it's `trusted`), as a deploy does, or `nil`. `loaded` are
+  whoever said so knew it (its `generation`, `code` and whether it's `trusted`), as a deploy does, or `nil`. `loaded` are
   versions already loaded here, each as `OneCore.Apps.Store.newer/3` gives one, held by the caller. An app whose latest version took over has its processes follow it, and its services installed here
   that weren't running start.
 
@@ -455,7 +462,7 @@ defmodule OneCore.Apps do
   # One sync: what runs for `owner` is read, the versions newer than what's here are loaded, and they take over.
   defp sync_once(owner, loaded, only) do
     installed = Visible.running(owner)
-    known = for {artifact, _number, _loaded} <- loaded, do: artifact
+    known = for {artifact, _generation, _loaded} <- loaded, do: artifact
     runs = loads?(owner)
     {latest, here} = ask({:latest, runs})
     looked = Enum.uniq(Map.values(installed)) -- (known ++ here)
@@ -469,14 +476,14 @@ defmodule OneCore.Apps do
     {changed, any} = ask({:looked, owner, runs, installed, loaded ++ newer, Map.keys(latest) ++ here})
     # A process waiting for a sync, as one whose own code brought the newer version in does, can't follow until it ends.
     waiting = ask(:waiting)
-    LoadedVersion.release(for {_artifact, _number, {:ok, version}} <- newer, do: version)
+    LoadedVersion.release(for {_artifact, _generation, {:ok, version}} <- newer, do: version)
 
     for artifact <- changed do
       for process <- __MODULE__.Process.all(artifact), process not in waiting, do: __MODULE__.Process.follow(process)
       Services.start(artifact)
     end
 
-    for {artifact, number, {:ok, version}} <- loaded ++ newer, artifact in changed do
+    for {artifact, _generation, {:ok, version}} <- loaded ++ newer, artifact in changed do
       # Each says an app's version that runs here: a record, so when and where an app started is kept (`OneCore.Otlp`).
       {runs, text} =
         case Version.runs(version) do
@@ -485,12 +492,12 @@ defmodule OneCore.Apps do
           :elsewhere -> {"elsewhere", "is listed here, and runs on the network's servers"}
         end
 
-      Logger.info("#{artifact}: version #{number} #{text}",
+      Logger.info("#{artifact}: build #{version.code} #{text}",
         record?: true,
         attributes: %{
           "event.name" => "one.app.started",
           "one.app" => Path.basename(artifact),
-          "one.version" => number,
+          "one.build" => version.code,
           "one.runs" => runs
         }
       )
@@ -628,7 +635,7 @@ defmodule OneCore.Apps do
             with {:ok, {read, installed}} <- read do
               try do
                 mine =
-                  for {artifact, _number, _loaded} = version <- newer, artifact in Map.values(installed), do: version
+                  for {artifact, _generation, _loaded} = version <- newer, artifact in Map.values(installed), do: version
 
                 {state, _changed, _any} = took_over(state, owner, true, installed, mine)
 
@@ -645,7 +652,7 @@ defmodule OneCore.Apps do
             end
         end
 
-      LoadedVersion.release(for {_artifact, _number, {:ok, version}} <- newer, do: version)
+      LoadedVersion.release(for {_artifact, _generation, {:ok, version}} <- newer, do: version)
       {here, state}
     rescue
       unanswered -> {[], unstarted(state, "everyone", unanswered)}
@@ -713,7 +720,7 @@ defmodule OneCore.Apps do
   def handle_call(:installed, _from, state), do: {:reply, state.installed, state}
   def handle_call({:version, artifact}, _from, state), do: {:reply, loaded(state.running[artifact]), state}
 
-  def handle_call({:number, artifact}, _from, state),
+  def handle_call({:generation, artifact}, _from, state),
     do: {:reply, state.latest[artifact] || state.described[artifact], state}
 
   def handle_call({:running_for, artifact}, _from, state) do
@@ -803,7 +810,7 @@ defmodule OneCore.Apps do
     if sync?(state, ref), do: {:noreply, done(state, ref, {:crashed, why})}, else: {:noreply, state}
   end
 
-  defp handed(loaded), do: for({_artifact, _number, {:ok, version}} <- loaded, do: version)
+  defp handed(loaded), do: for({_artifact, _generation, {:ok, version}} <- loaded, do: version)
 
   defp sync?(state, ref), do: Enum.any?(state.syncs, fn {_owner, sync} -> sync.ref == ref end)
 
@@ -847,7 +854,7 @@ defmodule OneCore.Apps do
   end
 
   # What's installed for `owner` is `installed` now, and each version in `loaded` takes over from its app's if it's
-  # newer: deploys that finish out of order still leave the one with the highest number, as the bucket has it. Where
+  # newer: deploys that finish out of order still leave the one of the latest generation, as the bucket has it. Where
   # this server `loads` the owner's apps, a version described takes over too: it's one that waits here for this
   # server's update (`OneCore.Apps.Store.loaded/2`), and one that loads nowhere leaves none, as a stale copy never runs
   # in place of the latest. An app that's installed for nobody this server has looked at no longer runs here. Each
@@ -855,31 +862,31 @@ defmodule OneCore.Apps do
   # longer run. Gives the apps whose version changed, and whether anything did.
   defp took_over(state, owner, loads, installed, loaded) do
     {state, changed} =
-      Enum.reduce(loaded, {state, []}, fn {artifact, number, loaded}, {state, changed} ->
+      Enum.reduce(loaded, {state, []}, fn {artifact, generation, loaded}, {state, changed} ->
         version = with {:ok, version} <- loaded, do: version
         # A version described for an owner whose apps run elsewhere is kept apart from the ones loaded, which it never
         # takes over from. An untrusted one runs here as one loaded does.
-        numbers =
+        generations =
           if runs(version) == :elsewhere and not loads, do: :described, else: :latest
 
         cond do
-          numbers == :described and is_map_key(state.latest, artifact) ->
+          generations == :described and is_map_key(state.latest, artifact) ->
             {state, changed}
 
-          number <= Map.get(Map.fetch!(state, numbers), artifact, 0) ->
+          generation <= Map.get(Map.fetch!(state, generations), artifact, 0) ->
             {state, changed}
 
           # A listing written again for the same build, as a prune does, changes nothing that runs.
           match?(%Version{under: under} when under == version.under, state.running[artifact]) ->
-            {Map.update!(state, numbers, &Map.put(&1, artifact, number)), changed}
+            {Map.update!(state, generations, &Map.put(&1, artifact, generation)), changed}
 
           version == :error ->
-            {%{state | latest: Map.put(state.latest, artifact, number), running: Map.delete(state.running, artifact)},
+            {%{state | latest: Map.put(state.latest, artifact, generation), running: Map.delete(state.running, artifact)},
              [artifact | changed]}
 
           true ->
-            state = Map.update!(state, numbers, &Map.put(&1, artifact, number))
-            state = if numbers == :latest, do: %{state | described: Map.delete(state.described, artifact)}, else: state
+            state = Map.update!(state, generations, &Map.put(&1, artifact, generation))
+            state = if generations == :latest, do: %{state | described: Map.delete(state.described, artifact)}, else: state
             {put_in(state.running[artifact], version), [artifact | changed]}
         end
       end)
@@ -899,8 +906,8 @@ defmodule OneCore.Apps do
     state = %{
       state
       | running: running,
-        latest: Map.filter(state.latest, fn {artifact, _number} -> artifact in artifacts end),
-        described: Map.filter(state.described, fn {artifact, _number} -> artifact in artifacts end)
+        latest: Map.filter(state.latest, fn {artifact, _generation} -> artifact in artifacts end),
+        described: Map.filter(state.described, fn {artifact, _generation} -> artifact in artifacts end)
     }
 
     LoadedVersion.installed(

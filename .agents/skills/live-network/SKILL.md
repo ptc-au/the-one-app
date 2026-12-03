@@ -16,13 +16,12 @@ anything you build, use a network of your own (`local-network`).
 
 An app of this repo is live on the owner's network about 3 seconds after you deploy it, with no server release:
 
-    ONE_SUBJECT=network one deploy --name <app> --files-from apps/<app>     # what's pushed to main
-    files=$(cd apps/<app> && for f in $(git ls-files .); do jq -n --arg k "$f" --rawfile v "$f" '{($k):$v}'; done | jq -s add)
-    ONE_SUBJECT=network one deploy --name <app> --files "$files"             # your worktree, not committed (text files)
+    ONE_SUBJECT=network one deploy --name <app> --files-from apps/<app>     # the commit pushed to main
+    ONE_SUBJECT=network one deploy https://github.com/ptc-au/the-one-app --name <app> --path apps/<app> --ref <commit>   # back to an earlier one
 
-It compiles first and refuses with the compile error, keeping the version that runs. It reaches this network's servers
-only: every other network takes the app at its next server release (`release`). Put back with the first form, from
-`main` (a clean worktree of it), which replaces the worktree's copy. Don't leave a try deployed.
+What's live is a commit: changes not committed are tried on a local network (`local-network`), never deployed here. It
+compiles first and refuses with the compile error, keeping the build that runs. It reaches this network's servers
+only: every other network takes the app at its next server release (`release`).
 
 `ONE_SERVER=<machine's name, or the server's key>` before any command (or in the environment of the `one mcp` an
 agent's MCP entry runs) has an app's tool run on that server, which only that server runs, where otherwise the

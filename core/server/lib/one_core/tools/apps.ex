@@ -16,8 +16,13 @@ defmodule OneCore.Tools.Apps do
     subject = Deploy.owner(subject, inputs["from"])
     principal = {actor, subject}
 
-    if match?(%{"dirty" => true}, inputs["from"]) and not Application.get_env(:one_core, :development, false),
+    development = Application.get_env(:one_core, :development, false)
+
+    if match?(%{"dirty" => true}, inputs["from"]) and not development,
       do: raise("#{name} wasn't deployed: its files have changes not committed. Commit them, push, then deploy.")
+
+    if is_map_key(inputs, "files") and not is_map_key(inputs, "from") and not development,
+      do: raise("#{name} wasn't deployed: what's live is a commit. Commit its files, push, then deploy from the repo (`one deploy --files-from <folder>`).")
 
     # The app it's a version of: the one `name` is for them, or another owner's deployed from the same repo and
     # folder, which it's the next version of (`Deploy.target/3`), where whoever asked may edit it.
@@ -54,16 +59,16 @@ defmodule OneCore.Tools.Apps do
     # that commit's.
     {files, from} =
       case inputs do
-        %{"files" => files} -> {Store.received(files), Map.get(inputs, "from", :stored)}
+        %{"files" => files} -> {Store.received(files), inputs["from"]}
         %{"from" => %{"source" => _} = from} -> fetched!(name, from, trusted, subject)
         _ -> raise "#{name} wasn't deployed: give its files, or the git repo and commit they're at (from)."
       end
 
     case Deploy.deploy(subject, name, files, from, trusted) do
-      {:ok, number, warnings} ->
+      {:ok, commit, warnings} ->
         %{
           name: name,
-          version: number,
+          commit: commit,
           trusted: trusted,
           requires: requires(Apps.running(subject)[name]),
           warnings: if(warnings == "", do: nil, else: warnings),
@@ -107,7 +112,7 @@ defmodule OneCore.Tools.Apps do
     app = updates!(principal, subject, name, forward)
 
     case Lifecycle.update(app) do
-      {:ok, _number} -> about(subject, name, app)
+      {:ok, _commit} -> about(subject, name, app)
       {:error, why} -> raise why
     end
   end
@@ -169,7 +174,7 @@ defmodule OneCore.Tools.Apps do
     for {{at, name, app}, about} <- Enum.zip(running, latest) do
       at
       |> about(name, app, about, versions[at])
-      |> Map.merge(%{source: about["source"], from: about["from"], required_by: Requires.required_by(versions[at], name)})
+      |> Map.merge(%{from: about["from"], required_by: Requires.required_by(versions[at], name)})
     end
   end
 
@@ -183,7 +188,7 @@ defmodule OneCore.Tools.Apps do
       name: name,
       for: owner,
       app: app,
-      version: about["number"],
+      commit: about["from"]["commit"],
       trusted: Store.trusted?(about),
       requires: requires(running[name]),
       platform: platform(running, name, app, about)

@@ -96,7 +96,7 @@ defmodule OneCore.Apps.Lifecycle do
       Deploy.at_once(folders, fn {name, files} ->
         if behind?(copy, name, commit) do
           case Deploy.deploy("network", name, Map.new(files), from, true) do
-            {:ok, number, _warnings} -> Logger.info("#{name} is deployed for the network at the core's #{short}, as version #{number}")
+            {:ok, _commit, _warnings} -> Logger.info("#{name} is deployed for the network at the core's #{short}")
             failed -> Logger.error("#{name} wasn't deployed for the network at the core's #{short}: #{inspect(failed)}")
           end
         end
@@ -149,7 +149,7 @@ defmodule OneCore.Apps.Lifecycle do
 
   # An app's name where a person reads it.
   defp title(artifact, name) do
-    with {_number, code, _tag} <- Store.latest(artifact),
+    with {_generation, code, _tag} <- Store.latest(artifact),
          {:ok, version} <- Store.described(artifact, code),
          title when is_binary(title) <- version.title,
          do: title,
@@ -215,7 +215,7 @@ defmodule OneCore.Apps.Lifecycle do
   @doc """
   Updates the app `artifact` to the latest commit of its git repo's branch, or of the ref it was deployed from
   (Update), for everyone it runs for: it's deployed as `one deploy <git url>` would. Nothing watches a repo, so it's
-  this or a deploy that brings a newer version. Gives its version's number, or `{:error, why}`.
+  this or a deploy that brings a newer build. Gives its commit, or `{:error, why}`.
   """
   def update(artifact) do
     whose = Store.whose(artifact)
@@ -226,8 +226,8 @@ defmodule OneCore.Apps.Lifecycle do
          stage("Getting #{title(artifact, name)}'s code"),
          {:ok, files, latest} <- fetch(name, Map.delete(from, "commit"), Store.trusted?(about), whose),
          true <- latest["commit"] != from["commit"] || {:error, "#{name} is up to date: #{from["source"]} has nothing newer."},
-         {:ok, number, _warnings} <- Deploy.deploy(whose, name, files, Map.drop(latest, ["hash"]), :stored) do
-      {:ok, number}
+         {:ok, commit, _warnings} <- Deploy.deploy(whose, name, files, latest, :stored) do
+      {:ok, commit}
     else
       {:error, why, _details} -> {:error, why}
       {:error, why} -> {:error, why}

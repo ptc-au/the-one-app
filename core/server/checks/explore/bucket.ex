@@ -12,12 +12,11 @@ defmodule Explore.Bucket do
   def start do
     if :ets.whereis(__MODULE__) != :undefined, do: :ets.delete(__MODULE__)
     :ets.new(__MODULE__, [:named_table, :public])
-    :ets.insert(__MODULE__, {:tag, 0})
     Application.put_env(:one_core, :bucket, {__MODULE__, nil})
   end
 
   @doc "Puts `data` at `key` with no step, as a world is set up."
-  def put(key, data), do: :ets.insert(__MODULE__, {{:blob, key}, data, tag(), nil})
+  def put(key, data), do: :ets.insert(__MODULE__, {{:blob, key}, data, tag(data), nil})
 
   @doc """
   Every key that starts with `prefix`, in order, as `OneCore.Bucket.list/1` guarantees, listed with no step, for an
@@ -33,11 +32,13 @@ defmodule Explore.Bucket do
     end
   end
 
-  defp tag, do: :ets.update_counter(__MODULE__, :tag, 1)
+  # A blob's ETag is the MD5 of its bytes, as S3's and R2's are for a blob written whole (`etag-md5` in
+  # `assumptions.exs`): the same bytes written again have the same one, so a write over it still lands.
+  defp tag(data), do: Base.encode16(:crypto.hash(:md5, data), case: :lower)
 
   defp step(label, key), do: Explore.step(called(label, key), {touches(label), key})
 
-  defp called(label, key), do: "#{label} #{key |> String.split("/") |> Enum.take(-2) |> Enum.join("/") |> String.replace(~r/([0-9a-f]{8})[0-9a-f]{56}/, "\\1…")}"
+  defp called(label, key), do: "#{label} #{key |> String.split("/") |> Enum.take(-3) |> Enum.join("/") |> String.replace(~r/([0-9a-f]{8})[0-9a-f]{56}/, "\\1…")}"
   defp touches(label), do: %{"read" => :read, "list" => :list}[label] || :write
 
   # A change sent across the internet, which may be lost, held up or sent twice on the way.
@@ -63,14 +64,14 @@ defmodule Explore.Bucket do
 
   @impl true
   def write(_, key, data, id) do
-    sent("write", key, fn -> if :ets.insert_new(__MODULE__, {{:blob, key}, data, tag(), id}), do: :ok, else: :exists end)
+    sent("write", key, fn -> if :ets.insert_new(__MODULE__, {{:blob, key}, data, tag(data), id}), do: :ok, else: :exists end)
   end
 
   @impl true
   def replace(_, key, data, tag, id) do
     sent("replace", key, fn ->
       case :ets.lookup(__MODULE__, {:blob, key}) do
-        [{_, _, ^tag, _}] -> :ets.insert(__MODULE__, {{:blob, key}, data, tag(), id}) && :ok
+        [{_, _, ^tag, _}] -> :ets.insert(__MODULE__, {{:blob, key}, data, tag(data), id}) && :ok
         _ -> :changed
       end
     end)

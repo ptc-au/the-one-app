@@ -1,23 +1,21 @@
 defmodule OneCore.Apps.Store do
   @moduledoc """
   An app as the bucket keeps it. An app is an artifact whose blobs are code, and it's whoever's deployed it:
-  `<theirs>/apps/<name>`. Each set of files deployed is kept at `code/<its hash>/`, and where the server built
-  some of them (an app), the files as they were deployed are kept at `source/<the same hash>/`. Its latest version,
-  which set it runs now with that version's number, is its listing among every app deployed (`listing/1`), and a copy
-  of it is kept beside its files as `latest` (`record/1`). A deploy replaces the listing only if it's unchanged, so two
-  deploys at once can't both be the app's next version, and first writes the version it replaces to
-  `versions/<number>`, with when; only the live version and the one before keep their files
-  (`prune/1`). Each deploy's set is its own
-  (`deployment/2`), so one that goes back to an earlier version's files writes them again. `latest` names the files it was deployed from too, by their
-  hash, its `source`, and the git repo it was deployed from, if it was, its `from`: as a lock file has it, where
-  it was fetched from, the ref asked for, the commit and the hash of the files as deployed (`one deploy`). Each
-  version after keeps its `from`, so one whose `source` isn't that hash was changed since. `trusted` says whether it's
-  trusted: an untrusted app runs in a sandbox (`OneCore.Sandbox`). `ui` is the code of the UI library its client
-  is built right for: the one it was built against, or a newer one that builds the same from its source
-  (`built/1`). What a set of files says of itself once loaded is
-  kept at `described/<its hash>`, for the servers that don't load it (`described/2`). A deploy writes a set, and
-  what it describes, before it swaps the listing, which is what commits it (`keep/8`): one that stops before leaves a set
-  no version names, which `prune/1` sweeps.
+  `<theirs>/apps/<name>`. Its version is a git commit: a deploy fetches it, builds it once and makes it live, and going
+  back is deploying an earlier commit. Each build is kept at `commits/<commit>/<generation>/` (`build/2`): its files as
+  the server keeps them, `build/`, what it said of itself, `description` (`describe/1`), and while it's live, the files
+  it was deployed from, `source.zip` (`source/2`), so it's built again on a newer UI library, Elixir or OTP without the
+  git host. Which build is live is its listing among every app deployed (`listing/1`), with the build before, where it
+  came from (`from`: the repo, the ref asked for, the commit, the app's folder) and whether it's `trusted`: an
+  untrusted app runs in a sandbox (`OneCore.Sandbox`). `ui` is the code of the UI library its client is built right
+  for (`built/1`).
+
+  A deploy writes its build before it writes the listing, which is what commits it, only over the listing it read
+  (`keep/8`): one that stops before leaves a build no listing names, which `prune/1` sweeps, keeping the live build and
+  the one before.
+
+  Apps deployed before builds were named by their commit are kept at `code/<hash>/`, `source/<hash>/` and
+  `described/<hash>`, read as they are until each is moved (`move/1`).
   """
   require Logger
   alias OneCore.{Bucket, BuildCache, Cache, Entrypoint}
@@ -27,12 +25,7 @@ defmodule OneCore.Apps.Store do
   @doc "Whose the app `artifact` is: a user, a group or the network."
   def whose(artifact), do: String.replace_suffix(artifact, "/apps/" <> Path.basename(artifact), "")
 
-  # Each deploy's set of files is its own, by an id named for the `latest` it read before it wrote anything, kept among
-  # them as One Core's own file `deployment`, as `client/ui` is (`OneCore.Entrypoint`). `latest` never says the same
-  # twice (its number and its prunes are counted), so no deploy writes files an earlier one that read another wrote,
-  # which a prune may have chosen to remove (`prune/1`); and an app's first deploy, which read none, is the same set
-  # for the same files on every network, so a server of another network on the machine loads what it was compiled to
-  # (`OneCore.Apps.Version.Compile`).
+  # What a build kept by its files' hash had among them to make its set its own: One Core's, not the app's.
   @deployment "deployment"
 
   @doc """
@@ -42,22 +35,19 @@ defmodule OneCore.Apps.Store do
   named by its files' hash, and kept at `code/<hash>/`, until every app's moved.
   """
   def build(artifact, code) do
-    case commit(code) do
-      nil -> "#{artifact}/code/#{code}/"
-      commit -> "#{artifact}/commits/#{commit}/#{generation(code)}/build/"
-    end
+    if commit(code), do: folder(artifact, code) <> "build/", else: "#{artifact}/code/#{code}/"
   end
+
+  # Everything of the build named `code`: its files, what it said of itself, and the zip of its source.
+  defp folder(artifact, code), do: "#{artifact}/commits/#{commit(code)}/#{generation(code)}/"
 
   @doc "What the build named `code` said of itself where it was loaded (`describe/1`)."
   def description_key(artifact, code) do
-    case commit(code) do
-      nil -> "#{artifact}/described/#{code}"
-      commit -> "#{artifact}/commits/#{commit}/#{generation(code)}/description"
-    end
+    if commit(code), do: folder(artifact, code) <> "description", else: "#{artifact}/described/#{code}"
   end
 
-  @doc "The archive of the files the commit `commit` of the app `artifact` was deployed from, kept while it's live."
-  def source_key(artifact, commit), do: "#{artifact}/commits/#{commit}/source.zip"
+  @doc "The zip of the files the build named `code` was deployed from, kept while it's live (`prune/1`)."
+  def source_key(artifact, code), do: folder(artifact, code) <> "source.zip"
 
   @doc """
   The commit a build named `code` was built from (`build/2`): its git commit, or for files not committed, as only a
@@ -115,7 +105,7 @@ defmodule OneCore.Apps.Store do
   """
   def source(artifact, code) do
     with commit when commit != nil <- commit(code),
-         {:ok, zip, _tag} <- Bucket.read(source_key(artifact, commit)) do
+         {:ok, zip, _tag} <- Bucket.read(source_key(artifact, code)) do
       unzip(zip)
     else
       nil ->
@@ -142,7 +132,7 @@ defmodule OneCore.Apps.Store do
   end
 
   @doc """
-  An app's latest version as the bucket has it, its number and the set of files it runs, and the blob's tag.
+  An app's live build as its listing says it, the listing's generation and the build's name, and the blob's tag.
   `nil` if there's no such app.
   """
   def latest(artifact) do
@@ -155,8 +145,8 @@ defmodule OneCore.Apps.Store do
   end
 
   @doc """
-  What the app `artifact`'s latest version says of itself: its `number`, `code`, `source` and, where the files came
-  from a git repo, `from`. Empty if there's no such app.
+  What the app `artifact`'s listing says of its live build: its `generation`, `code`, `before`, `from`, `trusted` and
+  `ui`. Empty if there's no such app.
   """
   def about(artifact) do
     with {:ok, listed, _tag} <- Bucket.read(listing(artifact)), %{} = version <- Listings.decoded(listed), do: version, else: (_ -> %{})
@@ -170,13 +160,10 @@ defmodule OneCore.Apps.Store do
   def listing(artifact), do: "network/deployed/#{whose(artifact)}/#{Path.basename(artifact)}"
 
   @doc """
-  The app's own record of its latest version, `latest` among its files, written after its listing changes
-  (`recorded/2`): it goes where its files go, aside with them when the app is deleted and back when it's restored
-  (`copy/1`), and the servers of builds before 0.42.37 read it.
+  The copy of its listing an app deployed before listings said a generation kept among its files, `latest`: it went
+  aside with them when the app was deleted and comes back when it's restored (`copy/1`).
   """
   def record(artifact), do: "#{artifact}/latest"
-
-  defp recorded(artifact, listed), do: Bucket.update(record(artifact), fn _was -> listed end)
 
   @doc """
   Has the app `artifact`'s listing (`listing/1`) say what its own record says (`record/1`), as an app restored is
@@ -272,125 +259,171 @@ defmodule OneCore.Apps.Store do
     end
   end
 
-  @doc "A deploy's `files`, with the id that makes its set of files its own (`keep/8`), from `was`, the app's `latest/1` it read."
-  def deployment(files, was), do: Map.put(files, @deployment, Version.code(was))
+  @doc """
+  The name of the build a deploy makes (`build/2`): the commit its files are, from `from`, as the deploy resolved it,
+  and the generation its listing moves to, one after `was`'s (`latest/1`). Files not committed, as only a network being
+  built takes, are `<commit>.dirty.<hash>` or, from no commit, `dirty.<hash>`, as a server build's name has it
+  (`tooling/version`).
+  """
+  def code(from, deployed, was) do
+    commit =
+      case from do
+        %{"commit" => commit, "dirty" => true} -> "#{commit}.dirty.#{short(deployed)}"
+        %{"commit" => commit} when is_binary(commit) -> commit
+        _ -> "dirty.#{short(deployed)}"
+      end
+
+    "#{commit}.#{if(was, do: elem(was, 0), else: 0) + 1}"
+  end
+
+  defp short(files), do: binary_part(Version.code(files), 0, 12)
 
   @doc """
-  Commits a deploy: writes its set of files, as `deployment/2` made them, and what its `version` says of itself
-  (`describe/1`), and makes it the app's next version, then prunes the app (`prune/1`). `files` are as the server
-  keeps them, and `deployed` as they were deployed. `was` is the app's `latest` as the deploy read it before it wrote
-  anything (`latest/1`): `latest` is replaced only if it's still that, so two deploys at once can't both be the app's
-  next version, and one that a prune began after can't name what the prune removes. The version being replaced goes
-  to the app's history first, so every version but the latest is there, and `from`, the git repo its files came
-  from, is kept with it (`:stored` keeps what the version before said, and `nil` says they came from none), and
-  whether it's `trusted`. Gives the version's number.
+  Commits a deploy: writes its build (`build/2`), what its `version` says of itself (`describe/1`) and the files it was
+  deployed from as one zip (`source_key/2`), then makes it the app's live build, in its listing. `files` are as the
+  server keeps them, and `deployed` as they were deployed. `was` is the app's listing as the deploy read it before it
+  wrote anything (`latest/1`): it's replaced only if it's still that, a write conditional on its ETag, so of two
+  deploys at once one is live and the other is told so. Its build is named by the generation that write moves the
+  listing to (`code/3`), which no write before it reached, so a deploy never writes a blob a prune chose to remove
+  (`prune/1`). Two deploys at once from the same listing write the same build of the same commit, the same bytes,
+  since only a server on the network's latest build deploys (`OneCore.Servers.behind?/0`). `from` is the git repo its
+  files came from and `trusted` whether it's trusted. Gives the build's commit.
   """
   def keep(artifact, name, version, files, deployed, from, trusted, was) do
-    code = Version.code(files)
-    sources = if deployed != Map.delete(files, @deployment), do: deployed, else: %{}
-
-    # The version being replaced goes to the history.
-    history =
-      with {before, code, _tag} <- was do
-        replaced = JSON.encode!(%{code: code, replaced: System.os_time(:second)})
-        [fn -> Bucket.write("#{artifact}/versions/" <> String.pad_leading("#{before}", 8, "0"), replaced) end]
-      else
-        nil -> []
-      end
-
-    # Each blob is written at once beside the others, as a bucket at an address takes a round trip for each.
-    writes =
-      [fn -> :ok = describe(version) end | history] ++
-        for({path, text} <- files, do: fn -> Bucket.write("#{artifact}/code/#{code}/#{path}", text) end) ++
-        for({path, text} <- sources, do: fn -> Bucket.write("#{artifact}/source/#{code}/#{path}", text) end)
-
-    Stream.run(Task.async_stream(writes, & &1.(), max_concurrency: 16, timeout: :infinity))
-    number = if was, do: elem(was, 0) + 1, else: 1
-    source = Version.code(deployed)
-
-    from =
-      case from do
-        :stored -> about(artifact)["from"]
-        nil -> nil
-        from -> Map.put(from, "hash", source)
-      end
+    code = version.code
 
     next =
-      %{number: number, code: code, source: source, from: from, trusted: trusted, ui: Entrypoint.library().code}
+      %{
+        generation: generation(code),
+        code: code,
+        before: with({_generation, before, _tag} <- was, do: before),
+        from: from,
+        trusted: trusted,
+        ui: Entrypoint.library().code
+      }
       |> Map.reject(&is_nil(elem(&1, 1)))
       |> JSON.encode!()
 
-    wrote =
-      with {_before, _code, tag} <- was do
-        Bucket.replace(listing(artifact), next, tag)
-      else
-        nil -> Bucket.update(listing(artifact), &if(&1 && Listings.decoded(&1), do: {:error, :deployed}, else: next))
-      end
-
-    # Another deploy of this app got there first, or a prune began since this one read `latest`, and whoever asked
+    # Another deploy of this app got there first, or a prune began since this one read the listing, and whoever asked
     # for this one hasn't seen it. What's pruned is nobody's to wait for.
-    if wrote == :ok do
-      forget([artifact])
-      Task.Supervisor.start_child(OneCore.Asks, fn -> recorded(artifact, next) end)
-      {:ok, number}
-    else
-      {:error, "#{name} was deployed by someone else just now. Look at it, and do this again."}
+    case listed(artifact, code, files, deployed, next, was, [fn -> :ok = describe(version) end]) do
+      :ok ->
+        forget([artifact])
+        {:ok, from && from["commit"]}
+
+      _refused ->
+        {:error, "#{name} was deployed by someone else just now. Look at it, and do this again."}
     end
   end
 
   @doc """
-  Says that the client of the app `artifact`'s latest version is what this server's UI library builds from its source
-  too, as its `latest` says by the code of the library (`ui`): replaced only if it's unchanged, so a deploy after
-  it was read isn't undone. No version is made, so no server loads or reads anything. `:ok`, or not where it changed.
+  What `keep/8` writes, in its order, for the model checker to run as it is (`core/server/checks/deploys.exs`): the build
+  named `code`, its `files`, the zip of `deployed` and each of `also`, all at once, then `listing`, only over `was`
+  (`latest/1`). `:ok`, or not where the listing was changed since.
+  """
+  def listed(artifact, code, files, deployed, listing, was, also \\ []) do
+    prefix = build(artifact, code)
+    zip = zip(deployed)
+
+    # Each blob is written at once beside the others, as a bucket at an address takes a round trip for each.
+    writes =
+      [fn -> Bucket.write(source_key(artifact, code), zip) end | also] ++
+        for({path, text} <- files, do: fn -> Bucket.write(prefix <> path, text) end)
+
+    Stream.run(Task.async_stream(writes, & &1.(), max_concurrency: 16, timeout: :infinity))
+
+    with {_generation, _code, tag} <- was do
+      Bucket.replace(listing(artifact), listing, tag)
+    else
+      nil -> Bucket.update(listing(artifact), &if(&1 && Listings.decoded(&1), do: {:error, :deployed}, else: listing))
+    end
+  end
+
+  @doc """
+  Says that the client of the app `artifact`'s live build is what this server's UI library builds from its source too,
+  as its listing says by the code of the library (`ui`): replaced only if it's unchanged, so a deploy after it was read
+  isn't undone. No build is made, so no server loads or reads anything. `:ok`, or not where it changed.
   """
   def built(artifact) do
     with {:ok, listed, tag} <- Bucket.read(listing(artifact)), %{} = version <- Listings.decoded(listed) do
-      built = JSON.encode!(Map.put(version, "ui", Entrypoint.library().code))
-      with :ok <- Bucket.replace(listing(artifact), built, tag), do: recorded(artifact, built)
+      Bucket.replace(listing(artifact), JSON.encode!(written(version, %{"ui" => Entrypoint.library().code})), tag)
     else
       _ -> :absent
     end
   end
 
-  # Which of an app's versions keep their files: the live one, which every server runs, and the one before it, which
-  # a server still moving to it may run, and a device open on it may still read. An app goes back further by being
-  # deployed again from an earlier commit.
-  @versions_kept 2
+  # A listing written again, with `changes`: its generation counts each write (`OneCore.Apps.Listings`). One written
+  # before listings said a generation says its number, which counted the same.
+  defp written(version, changes), do: version |> Map.delete("number") |> Map.merge(changes) |> Map.update!("generation", &(&1 + 1))
 
   @doc """
-  Removes the files of the app `artifact`'s versions but the live one and the one before (`@versions_kept`), as the
-  servers do once a day (`OneCore.Apps.Lifecycle`): the set each ran, the files it was deployed from and what it said of itself, and its entry in
-  `versions/`. Nothing runs them, and nothing
-  goes back to one: an app goes back by being deployed again. A set a kept version runs too stays. So do the sets no
-  version names, as `git gc` removes what no ref reaches: what a deploy that failed, stopped or is still under way
-  wrote. Gives how many blobs went.
+  Moves the app `artifact`, kept as builds were before they were named by their commit, by its files' hash
+  (`code/<hash>/`), to a build named by its commit (`build/2`) at its listing's next generation: its files, what it
+  said of itself and the files it was deployed from, which then its listing names, written only if it's unchanged.
+  One whose files were changed since the commit it says, or that came from none, is `dirty` (`code/3`). A server does
+  it for each app it builds again (`OneCore.Apps.Deploy.rebuild/0`), until every network's apps are moved. Gives
+  `:ok`, or `:absent` for one moved already or not deployed, or `{:error, why}` where its listing changed meanwhile.
+  """
+  def move(artifact) do
+    with {:ok, json, tag} <- Bucket.read(listing(artifact)),
+         %{"code" => hash, "generation" => generation} = latest <- Listings.decoded(json),
+         nil <- commit(hash) do
+      deployed = source(artifact, hash)
+      from = latest["from"] && Map.delete(latest["from"], "hash")
+      named = if latest["from"] && latest["from"]["hash"] not in [nil, latest["source"]], do: Map.put(from, "dirty", true), else: from
+      code = code(named, deployed, {generation, hash, tag})
+      prefix = build(artifact, code)
 
-  What it removes is chosen from one `latest`, which it replaces with itself, counted, before it removes anything:
-  a deploy under way read `latest` before it wrote its set (`keep/8`), so its swap is refused and it names
-  nothing removed, and every deploy after writes a set of its own that wasn't there to be chosen. One that finds
-  `latest` changed meanwhile removes nothing: the deploy that changed it prunes after.
+      described =
+        with {:ok, description, _tag} <- Bucket.read(description_key(artifact, hash)),
+             do: [fn -> Bucket.write(description_key(artifact, code), JSON.encode!(Map.put(JSON.decode!(description), "code", code))) end],
+             else: (_ -> [])
+
+      writes =
+        [fn -> Bucket.write(source_key(artifact, code), zip(deployed)) end | described] ++
+          for({path, text} <- files(artifact, hash), path != @deployment, do: fn -> Bucket.write(prefix <> path, text) end)
+
+      Stream.run(Task.async_stream(writes, & &1.(), max_concurrency: 16, timeout: :infinity))
+      moved = latest |> Map.drop(["number", "source"]) |> Map.merge(%{"generation" => generation(code), "code" => code, "from" => from})
+
+      with :ok <- Bucket.replace(listing(artifact), JSON.encode!(Map.reject(moved, &is_nil(elem(&1, 1)))), tag) do
+        forget([artifact])
+        :ok
+      end
+    else
+      _ -> :absent
+    end
+  end
+
+  @doc """
+  Removes every build of the app `artifact` but the live one and the one before, which a server still moving to the
+  live one may run and a device open on it may still read, and every zip of its source but the live build's, as the
+  servers do once a day (`OneCore.Apps.Lifecycle`). An app goes back further by being deployed again from an earlier
+  commit, which builds it again. So go the builds no listing names, as `git gc` removes what no ref reaches: what a
+  deploy that failed, stopped or is still under way wrote. Gives how many blobs went.
+
+  What it removes is chosen from one listing, which it writes again, a generation on, before it removes anything: a
+  deploy under way read the listing before, so its write is refused and it names nothing removed, and every deploy
+  after names its build by a generation no build had (`keep/8`). One that finds the listing changed meanwhile removes
+  nothing: the deploy that changed it is pruned the next day.
   """
   def prune(artifact) do
-    with {:ok, json, tag} <- Bucket.read(listing(artifact)), %{"number" => _} = latest <- Listings.decoded(json) do
-      history = Bucket.list("#{artifact}/versions/")
-      replaced = Enum.zip_with(history, Bucket.read_all(history), fn blob, {:ok, text, _tag} -> {blob, replaced(text)} end)
-      {old, retained} =
-        Enum.split_with(replaced, fn {blob, _replaced} -> String.to_integer(Path.basename(blob)) <= latest["number"] - @versions_kept end)
-
-      retained = MapSet.new([latest["code"] | Enum.map(retained, &elem(&1, 1)["code"])])
+    with {:ok, json, tag} <- Bucket.read(listing(artifact)),
+         %{"code" => code} = latest <- Listings.decoded(json),
+         true <- commit(code) != nil do
+      kept = for build <- [code, latest["before"]], build != nil and commit(build) != nil, do: folder(artifact, build)
+      before = if latest["before"], do: source_key(artifact, latest["before"])
 
       gone =
-        for(
-          prefix <- ~w(code source described),
-          blob <- Bucket.list("#{artifact}/#{prefix}/"),
-          set(artifact, prefix, blob) not in retained,
-          do: blob
-        ) ++ Enum.map(old, &elem(&1, 0))
+        for prefix <- ~w(commits/ code/ source/ described/ versions/),
+            blob <- Bucket.list("#{artifact}/#{prefix}"),
+            blob == before or not Enum.any?(kept, &String.starts_with?(blob, &1)),
+            do: blob
 
-      counted = JSON.encode!(Map.update(latest, "pruned", 1, &(&1 + 1)))
+      # What builds before builds were named by commit kept beside them goes once the app's build is.
+      gone = gone ++ for(blob <- [record(artifact)], Bucket.size(blob) != :absent, do: blob)
 
-      if gone != [] and Bucket.replace(listing(artifact), counted, tag) == :ok do
-        recorded(artifact, counted)
+      if gone != [] and Bucket.replace(listing(artifact), JSON.encode!(written(latest, %{})), tag) == :ok do
         Stream.run(Task.async_stream(gone, &Bucket.remove/1, max_concurrency: 16, timeout: :infinity))
         length(gone)
       else
@@ -401,21 +434,9 @@ defmodule OneCore.Apps.Store do
     end
   end
 
-  # An entry of `versions/`: the code of the version it replaced, and when. One written before they said when holds the
-  # code alone, and was replaced longer ago than any kept.
-  defp replaced(text) do
-    case JSON.decode(text) do
-      {:ok, %{"code" => _, "replaced" => _} = replaced} -> replaced
-      _ -> %{"code" => text, "replaced" => 0}
-    end
-  end
-
-  # The hash of the set a blob of `prefix` is in: `code/<hash>/<path>`, `source/<hash>/<path>`, `described/<hash>`.
-  defp set(artifact, prefix, blob), do: blob |> String.replace_prefix("#{artifact}/#{prefix}/", "") |> String.split("/") |> hd()
-
   @doc """
   The versions in the bucket of the apps `artifacts` that are newer than the ones in `latest`: each one's
-  app, its number, and the version loaded (`loaded/2`), which is the version described for one that waits here and
+  app, its generation, and the version loaded (`loaded/2`), which is the version described for one that waits here and
   `:error` for one that loads nowhere, or with `load` false the version described (`described/2`), leaving out one
   not described yet. An untrusted one is never loaded here, only described. Read and loaded at once: a bucket at an address is asked for each over the
   internet, and a version loaded may be compiled.

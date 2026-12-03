@@ -25,6 +25,12 @@
     rules_out: "a conditional write that overwrites another, or two that both land"
   },
   %{
+    id: "etag-md5",
+    says: "A blob written whole has the MD5 of its bytes as its ETag, so the same bytes written again have the same ETag.",
+    doc: "https://docs.aws.amazon.com/AmazonS3/latest/API/API_Object.html",
+    rules_out: "a write of the same bytes changing what a write conditional on its ETag compares"
+  },
+  %{
     id: "r2-conditional-put",
     says: "R2's PutObject takes If-Match and If-None-Match.",
     doc: "https://developers.cloudflare.com/r2/api/s3/api/",

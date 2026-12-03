@@ -75,7 +75,7 @@ defmodule OneCore.Tools.Definitions do
       name: %{type: "string", description: "The name it runs by"},
       for: %{type: "string", description: "Who it runs for"},
       app: %{type: "string", description: "Its artifact"},
-      version: %{type: ["integer", "null"], description: "The app's version, the same for everyone it runs for"},
+      commit: %{type: ["string", "null"], description: "The git commit its live build is from, the same for everyone it runs for"},
       trusted: %{type: ["boolean", "null"], description: "Whether the app is trusted, or runs in a sandbox"},
       requires: @requires,
       platform: @platform
@@ -309,8 +309,8 @@ defmodule OneCore.Tools.Definitions do
       `one deploy <git url>` deploys the app at a repo, someone else's too, at its default branch's latest commit
       (`--ref` for another). What's live is a commit: it's refused where that
       commit isn't on the remote's default branch, or has changes not committed (but on a local network being built),
-      and, as `git push` refuses a non-fast-forward, where the live version came from a commit that yours doesn't
-      contain, unless `--force`.
+      and, as `git push` refuses a non-fast-forward, where the live build came from a commit that yours doesn't
+      contain, unless `--force`. Going back is deploying an earlier commit (`--ref <commit>`), which is built again.
       """,
       inputs: %{
         type: "object",
@@ -320,12 +320,12 @@ defmodule OneCore.Tools.Definitions do
             Map.put(
               @files,
               :description,
-              "The app's files by their paths in it: each one's text, or {\"base64\": ...} for one that isn't text"
+              "The app's files by their paths in it: each one's text, or {\"base64\": ...} for one that isn't text. Only a network being built takes them; any other fetches a commit's (from)"
             ),
           from: %{
             type: ["object", "null"],
             description:
-              "The git repo its files are at: its `source` (owner/repo, a URL or a path), the `ref` asked for, the `commit`, the app's folder in it (`path`: \"\" for the repo itself, and apps/<name> where it's left out and the repo has no SKILL.md), and whether they had changes not committed (`dirty`), which only a network being built takes. With no `files`, the server fetches them from that commit, or the ref's, or the default branch's where neither is given. Left out, the version before's stays; null says they came from none",
+              "The git repo its files are at: its `source` (owner/repo, a URL or a path), the `ref` asked for, the `commit`, the app's folder in it (`path`: \"\" for the repo itself, and apps/<name> where it's left out and the repo has no SKILL.md), and whether they had changes not committed (`dirty`), which only a network being built takes. With no `files`, the server fetches them from that commit, or the ref's, or the default branch's where neither is given",
             properties: %{
               source: %{type: "string"},
               ref: %{type: ["string", "null"]},
@@ -348,7 +348,7 @@ defmodule OneCore.Tools.Definitions do
         type: "object",
         properties: %{
           name: %{type: "string", description: "The app's name"},
-          version: %{type: "integer", description: "The version now running"},
+          commit: %{type: ["string", "null"], description: "The git commit its build now running is from"},
           trusted: %{type: "boolean", description: "Whether it's trusted, or runs in a sandbox"},
           requires: @requires,
           warnings: %{type: ["string", "null"], description: "What the compiler warns of, if anything"},
@@ -358,7 +358,7 @@ defmodule OneCore.Tools.Definitions do
               "What a person reads of it where it's listed, as the app directory takes it: its title, icon, subtitle, about, category, apps and widgets"
           }
         },
-        required: ["name", "version", "trusted", "requires", "warnings", "listing"]
+        required: ["name", "commit", "trusted", "requires", "warnings", "listing"]
       }
     },
     %{
@@ -387,10 +387,10 @@ defmodule OneCore.Tools.Definitions do
       description: """
       Lists the apps that run for you, as `npm ls` does packages: your own, your groups' and the network's, and asked
       for a group, its own and the network's. Each with the name it runs by, who it runs `for`, its artifact (`app`),
-      and of the app, the same for everyone it runs for: its `version`, whether it's `trusted` or runs in a sandbox,
-      the other apps it `requires` and the ones it's `required_by`, the hash of the files it was deployed from
-      (`source`), and, if it was deployed from a git repo, where from (`from`): its `source`, the `ref` asked for, the
-      `commit`, whether it had changes not committed (`dirty`), and the `hash` of the files as deployed. Nothing
+      and of the app, the same for everyone it runs for: the `commit` its live build is from, whether it's `trusted` or
+      runs in a sandbox, the other apps it `requires` and the ones it's `required_by`, and the git repo it was deployed
+      from (`from`): its `source`, the `ref` asked for, the `commit`, and whether it had changes not committed
+      (`dirty`). Nothing
       watches a repo: `apps_update` takes an app to its repo's latest commit. With `name`, only the apps by that
       name, as `npm ls <package>` lists one.
       """,
@@ -409,10 +409,6 @@ defmodule OneCore.Tools.Definitions do
                     items: %{type: "string"},
                     description: "The apps that run for the same owner that require it, directly or through another"
                   },
-                  source: %{
-                    type: ["string", "null"],
-                    description: "The hash of the files its version was deployed from"
-                  },
                   from: %{
                     type: ["object", "null"],
                     description: "The git repo it was deployed from, if it was",
@@ -420,8 +416,7 @@ defmodule OneCore.Tools.Definitions do
                       source: %{type: "string"},
                       ref: %{type: ["string", "null"]},
                       commit: %{type: "string"},
-                      dirty: %{type: "boolean"},
-                      hash: %{type: "string"}
+                      dirty: %{type: "boolean"}
                     }
                   }
                 })

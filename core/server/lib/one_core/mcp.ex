@@ -278,16 +278,17 @@ defmodule OneCore.Mcp do
   defp told("changed", params),
     do: Apps.changed(for owner <- List.wrap(params["owners"]), is_binary(owner), User.owner?(owner), do: owner)
 
-  # An app's new version as the server that deployed it said (`versions`): its number, code and whether it's trusted.
-  defp deployed_version(%{"number" => number, "code" => code} = version) when is_integer(number) and is_binary(code),
-    do: Map.take(version, ["number", "code", "trusted"])
+  # An app's new build as the server that deployed it said (`versions`): its generation, code and whether it's trusted.
+  defp deployed_version(%{"code" => code} = version) when is_binary(code) do
+    with %{} = version <- OneCore.Apps.Listings.version(version), do: Map.take(version, ["generation", "code", "trusted"])
+  end
 
   defp deployed_version(_version), do: nil
 
   # A call another server passed on runs here on the versions of its apps it began on there, or newer
   # (`OneCore.Call`'s `_meta.versions`).
   defp caught_up(forwarded, %{"versions" => %{} = versions}) when forwarded in [true, :to] do
-    Apps.caught_up(for {artifact, number} <- versions, is_binary(artifact) and is_integer(number), into: %{}, do: {artifact, number})
+    Apps.caught_up(for {artifact, generation} <- versions, is_binary(artifact) and is_integer(generation), into: %{}, do: {artifact, generation})
   end
 
   defp caught_up(_forwarded, _meta), do: :ok

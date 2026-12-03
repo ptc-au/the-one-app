@@ -116,6 +116,8 @@ The checks, each with how long it took alone on four:
   lose a report or fail an update at any step: `bun tooling/explore/states.ts core/edge/checks/update.ts`, about 6
   minutes, each of its threads holding about 450 MB.
 - One Core's pure modules: `elixir core/server/checks/pure.exs`, a second.
+- An app's deploys, roll backs and prunes in the bucket: `elixir core/server/checks/deploys.exs`, a few seconds; each
+  `MUTANT` its header names must say BROKEN.
 - The edge's minute of spans, each kept once in the bucket: `bun tooling/explore/explore.ts
   apps/greptimedb/edge/checks/alarm.ts` after `bun install` in `apps/greptimedb/edge`, a few seconds.
 

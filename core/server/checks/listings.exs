@@ -11,7 +11,7 @@ Code.with_diagnostics([log: false], fn ->
 end)
 
 listing = "network/deployed/network/notes"
-version = fn n -> JSON.encode!(%{number: n, code: "c#{n}"}) end
+version = fn n -> JSON.encode!(%{generation: n, code: "c#{n}"}) end
 
 world = fn ->
   :fuse.install(:bucket_fuse, {{:standard, 5, 10_000}, {:reset, 60_000}})
@@ -38,14 +38,14 @@ read = fn ->
   {versions, cache} = OneCore.Apps.Listings.latest(cached)
   Explore.step("save the copy", {:write, "copy"})
   :ets.insert(:server, {:cache, cache})
-  {before, versions["network/apps/notes"]["number"]}
+  {before, versions["network/apps/notes"]["generation"]}
 end
 
 stale = fn run ->
   Enum.find_value(run.results, fn
     {who, {:ok, reads}} ->
       Enum.find_value(List.wrap(reads), fn
-        {before, read} when not is_integer(read) or read < before -> "#{who} read version #{inspect(read)}, where #{before} was deployed before it began"
+        {before, read} when not is_integer(read) or read < before -> "#{who} read generation #{inspect(read)}, where #{before} was deployed before it began"
         _ -> nil
       end)
 

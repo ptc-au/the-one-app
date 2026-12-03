@@ -66,7 +66,7 @@ defmodule OneCore.Apps.Requires do
   defp described(nil), do: :error
 
   defp described(artifact) do
-    with {_number, code, _tag} <- Store.latest(artifact), do: Store.described(artifact, code), else: (_ -> :error)
+    with {_generation, code, _tag} <- Store.latest(artifact), do: Store.described(artifact, code), else: (_ -> :error)
   end
 
   @doc """

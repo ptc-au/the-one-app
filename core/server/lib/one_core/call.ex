@@ -663,15 +663,15 @@ defmodule OneCore.Call do
   end
 
   # What the call asks of the server it's passed to, saying the version of each app it runs on here (`_meta.versions`,
-  # each app's number), so that server runs it on none older (`OneCore.Apps.caught_up/1`): a service started again on
+  # each app's generation), so that server runs it on none older (`OneCore.Apps.caught_up/1`): a service started again on
   # its app's new version calls functions the version before didn't have, and another server may not have loaded the
   # new one yet (2 Dec: "greptimedb has no function resumed" on both networks).
   defp request(%__MODULE__{request: {method, params}} = call) do
     artifacts = [call.app_artifact | for({_name, {artifact, _module}} <- call.loaded || %{}, do: artifact)]
     versions =
-      for artifact <- artifacts, artifact != nil, number = Apps.number(artifact), is_integer(number),
+      for artifact <- artifacts, artifact != nil, generation = Apps.generation(artifact), is_integer(generation),
           into: %{},
-          do: {artifact, number}
+          do: {artifact, generation}
 
     {method, Map.update(params, :_meta, %{versions: versions}, &Map.put(&1, :versions, versions))}
   end
