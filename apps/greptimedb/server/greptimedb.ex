@@ -177,7 +177,12 @@ defmodule GreptimeDB do
   `GreptimeDB.Server`.
   """
   def bucket(_call) do
-    keys = %{"bucket" => "GREPTIMEDB_BUCKET", "access_key_id" => "GREPTIMEDB_ACCESS_KEY_ID", "secret_access_key" => "GREPTIMEDB_SECRET_ACCESS_KEY"}
+    keys = %{
+      "bucket" => "GREPTIMEDB_BUCKET",
+      "access_key_id" => "GREPTIMEDB_ACCESS_KEY_ID",
+      "secret_access_key" => "GREPTIMEDB_SECRET_ACCESS_KEY"
+    }
+
     values = Map.new(keys, fn {field, name} -> {field, System.get_env(name)} end)
     missing = for {field, nil} <- values, do: keys[field]
     if missing != [], do: raise("this server has no #{Enum.join(missing, ", ")} in its environment")
@@ -190,14 +195,17 @@ defmodule GreptimeDB do
   """
   def elect(call, me, now), do: change(call, &Leader.elect(&1, me, now))
 
-  @doc "Whether the server `me` is the leader still, or the first (`GreptimeDB.Leader.resume/2`). Called by `GreptimeDB.Server`."
-  def resume(call, me), do: change(call, &Leader.resume(&1, me))
+  @doc """
+  Whether the server `me` is the leader still at `now`, or the first, renewing its lease (`GreptimeDB.Leader.resume/3`).
+  Called by `GreptimeDB.Server`.
+  """
+  def resume(call, me, now), do: change(call, &Leader.resume(&1, me, now))
 
   @doc """
-  The blob, where the server `me`, starting again, is the leader still, or the first, and otherwise `false`
-  (`GreptimeDB.Leader.resumed/2`). Called by `GreptimeDB.Server`.
+  The blob, where the server `me`, starting again at `now`, is the leader still, or the first, and otherwise `false`
+  (`GreptimeDB.Leader.resumed/3`). Called by `GreptimeDB.Server`.
   """
-  def resumed(call, me), do: change(call, &Leader.resumed(&1, me))
+  def resumed(call, me, now), do: change(call, &Leader.resumed(&1, me, now))
 
   @doc """
   GreptimeDB's metadata, `snapshot`, saved by the server `me` at `now` where it's still the leader: `kept`, or `lost`
@@ -257,7 +265,10 @@ defmodule GreptimeDB do
   end
 
   defp dropped(signal, why) do
-    Counter.create(:"greptimedb.exports.dropped", %{description: "An export GreptimeDB didn't take, which was dropped, by signal and why"})
+    Counter.create(:"greptimedb.exports.dropped", %{
+      description: "An export GreptimeDB didn't take, which was dropped, by signal and why"
+    })
+
     Counter.add(:"greptimedb.exports.dropped", 1, %{"signal" => signal, "why" => why})
     :ok
   end

@@ -1,7 +1,7 @@
 # Who runs GreptimeDB, in every interleaving: `elixir apps/greptimedb/server/checks/leader.exs`.
 #
 # Server a is the leader, and saves GreptimeDB's metadata twice, as it does each minute (`GreptimeDB.Server`): it looks
-# whether it's still the leader, flushes, and saves (`GreptimeDB.Leader.resume/2`, `save/3`). Meanwhile server b is
+# whether it's still the leader, flushes, and saves (`GreptimeDB.Leader.resume/3`, `save/3`). Meanwhile server b is
 # elected (`elect/3`), as the server holding the database lease is, and starts from the snapshot it read, where it's
 # still the leader then. Each change is a conditional write of the one blob, as `OneCore.Artifact.get_and_update/3`
 # makes it (`conditional-writes`, `core/server/checks/assumptions.exs`), and either server may stop at any step. After
@@ -16,11 +16,9 @@
 # Dec); while one that hasn't saved for longer is, so a leader that's gone is replaced. `MUTANT=before` runs the
 # election before the lease, which must fail.
 #
-# Not checked, because no model can: that a stops GreptimeDB before b starts its own. GreptimeDB has no fencing of its
-# writes to the bucket, so that rests on time, the wait against how often a leader looks (`GreptimeDB.Server`), which
-# no doc bounds (`monotonic-clock`, `apps/database/server/checks/assumptions.exs`); and the wait's end is b's wall clock,
-# read again as it starts again, which NTP may step. Where a's runtime ends, GreptimeDB stops itself, in time as
-# `heartbeat.exs` checks, by that same reliance on time.
+# Not checked here: that a's GreptimeDB is gone before b starts its own. GreptimeDB has no fencing of its writes to the
+# bucket, so a runs it only while its lease holds, and the shell beside it stops it and then kills it, by a's wall clock
+# against b's (NTP keeps them within milliseconds), as `heartbeat.exs` checks.
 root = Path.expand("../../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:exqlite, "~> 0.43"}])
 Code.require_file("apps/greptimedb/server/greptimedb/leader.ex", root)
@@ -78,7 +76,7 @@ end
 # a's minute, twice: still the leader? Then a flush, and its snapshot saved.
 leader = fn _world ->
   for snapshot <- ["s1", "s2"] do
-    if Blob.get_and_update(&Leader.resume(&1, "a")) do
+    if Blob.get_and_update(&Leader.resume(&1, "a", Explore.time(:system, :millisecond))) do
       Explore.step("flush")
       Blob.get_and_update(&Leader.save(&1, "a", snapshot, Explore.time(:system, :millisecond)))
     end
@@ -92,7 +90,7 @@ now = fn -> Explore.time(:system, :millisecond) end
 elected = fn _world ->
   blob = Blob.get_and_update(&elect.(&1, "b", now.()))
   snapshot = if Leader.restore?(blob), do: blob["snapshot"]
-  if blob["leader"] == "b" and Blob.get_and_update(&Leader.resume(&1, "b")), do: {:started, snapshot}
+  if blob["leader"] == "b" and Blob.get_and_update(&Leader.resume(&1, "b", now.())), do: {:started, snapshot}
 end
 
 # b elected in a's place, and started again 10 s later, within its wait (`GreptimeDB.Server`): it starts GreptimeDB
@@ -105,7 +103,7 @@ elected_restarted = fn _world ->
   if blob["leader"] == "b" do
     Explore.jump(10_000)
 
-    case Blob.get_and_update(&Leader.resumed(&1, "b")) do
+    case Blob.get_and_update(&Leader.resumed(&1, "b", now.())) do
       false -> nil
       blob -> {:starts_at, now.() + Leader.waits(blob, "b", now.()), elected_at}
     end
@@ -114,7 +112,7 @@ end
 
 # b, elected, started again before it took GreptimeDB up: it starts from the snapshot, not from its own disk.
 restarted = fn _world ->
-  case Blob.get_and_update(&Leader.resumed(&1, "b")) do
+  case Blob.get_and_update(&Leader.resumed(&1, "b", now.())) do
     false -> nil
     was -> {:started, if(Leader.restore?(was), do: was["snapshot"])}
   end
@@ -122,7 +120,7 @@ end
 
 # a, the one server that ran GreptimeDB before there was a blob, takes it up from its disk, and saves as it's ready.
 resumed = fn _world ->
-  if Blob.get_and_update(&Leader.resume(&1, "a")) do
+  if Blob.get_and_update(&Leader.resume(&1, "a", Explore.time(:system, :millisecond))) do
     Explore.step("flush")
     Blob.get_and_update(&Leader.save(&1, "a", "s1", Explore.time(:system, :millisecond)))
   end

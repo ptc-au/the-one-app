@@ -3,7 +3,7 @@ defmodule GreptimeDB.Server do
   GreptimeDB, standalone, on the one server elected to run it, the leader (`GreptimeDB.Leader`): the network's
   telemetry, which every server, client and the edge send their OTLP to, and agents read in SQL. The service runs on
   every network server that can run it (`lacks/0`), and starts GreptimeDB once it's elected (`elect/1`), or as it
-  starts where it was the leader before (`GreptimeDB.Leader.resume/2`). Its data is in a bucket of its own, with keys
+  starts where it was the leader before (`GreptimeDB.Leader.resumed/3`). Its data is in a bucket of its own, with keys
   scoped to that bucket alone (`GreptimeDB.bucket/1`, from the server's environment), kept
   for 14 days (`ttl` of the database `public`). The service's folder holds its write-ahead log, its tables' metadata
   and its cache. Nothing of it is reached from outside the machine: it listens on 127.0.0.1 only, on ports chosen as it
@@ -155,7 +155,9 @@ defmodule GreptimeDB.Server do
     Process.send_after(self(), :heartbeat, GreptimeDB.Leader.heartbeat_interval())
     # `task` is what's under way in a task of its own, so this process answers meanwhile: `{:prepare, ref, bucket}`,
     # GreptimeDB's program downloaded and its metadata restored, or `{:save, ref}`.
-    {:ok, published(%{pid: nil, heartbeat: nil, http: nil, users: nil, ready: false, leader: false, task: nil})}
+    # `kept` is when its lease began, the `saved` of the last write naming it the leader that landed.
+    {:ok,
+     published(%{pid: nil, heartbeat: nil, http: nil, users: nil, ready: false, leader: false, kept: nil, task: nil})}
   end
 
   # Whether it's the leader, and GreptimeDB's ports and users where it's ready, are kept in a table of its own each time
@@ -190,7 +192,7 @@ defmodule GreptimeDB.Server do
   # from the snapshot where there is one, once the wait its election set is over.
   def handle_info(:resume, state) do
     with true <- File.dir?(metadata()),
-         %{} = blob <- leader(context(), :resumed, []) do
+         %{} = blob <- leader(context(), :resumed, [System.os_time(:millisecond)]) do
       waited(state, blob)
     else
       # GreptimeDB left running by the runtime before, where this server is no longer the leader.
@@ -220,7 +222,11 @@ defmodule GreptimeDB.Server do
   def handle_info(:elect, state), do: noreply(state)
 
   def handle_info({:handover, snapshot}, state) do
-    if leader(context(), :resume, []), do: started(state, snapshot), else: noreply(%{state | leader: false})
+    now = System.os_time(:millisecond)
+
+    if leader(context(), :resume, [now]),
+      do: started(%{state | kept: now}, snapshot),
+      else: noreply(%{state | leader: false})
   rescue
     error -> elect_failed(error, state)
   end
@@ -261,10 +267,11 @@ defmodule GreptimeDB.Server do
     noreply(state)
   end
 
-  # GreptimeDB's heartbeat touched, where it runs here, so it runs on (`GreptimeDB.Leader.heartbeat_timeout/0`).
+  # GreptimeDB's heartbeat touched, where it runs here and this server's lease holds, so it runs on
+  # (`GreptimeDB.Leader.beats?/2`).
   def handle_info(:heartbeat, state) do
     Process.send_after(self(), :heartbeat, GreptimeDB.Leader.heartbeat_interval())
-    if state.pid, do: File.touch!(state.heartbeat)
+    if state.pid, do: beat(state)
     if state.pid && not alive?(state.pid), do: send(self(), :gone)
     noreply(state)
   end
@@ -275,23 +282,32 @@ defmodule GreptimeDB.Server do
 
   def handle_info(:gone, state), do: noreply(state)
 
-  # GreptimeDB's program downloaded and its metadata restored: it starts.
-  def handle_info({ref, executable}, %{task: {:prepare, ref, bucket}} = state) do
+  # GreptimeDB's program downloaded and its metadata restored, and this server still the leader: it starts.
+  def handle_info({ref, prepared}, %{task: {:prepare, ref, bucket}} = state) do
     Process.demonitor(ref, [:flush])
-    noreply(start(%{state | task: nil}, bucket, executable))
+
+    case prepared do
+      {executable, kept} -> noreply(start(%{state | task: nil, kept: kept}, bucket, executable))
+      "lost" -> noreply(%{state | task: nil, leader: false})
+    end
   end
 
-  # Saved, or lost: GreptimeDB stops there and then, as another is elected.
-  def handle_info({ref, saved}, %{task: {:save, ref}} = state) do
+  # Saved, its lease renewed, or lost: GreptimeDB stops there and then, as another is elected.
+  def handle_info({ref, {saved, kept}}, %{task: {:save, ref}} = state) do
     Process.demonitor(ref, [:flush])
-    state = %{state | task: nil}
+    state = %{state | task: nil, kept: kept || state.kept}
 
-    if saved == "lost" and state.pid do
-      folder = OneCore.Service.folder(self())
-      Task.start(fn -> stop_running(folder) end)
-      noreply(%{state | pid: nil, heartbeat: nil, http: nil, users: nil, ready: false, leader: false})
-    else
-      noreply(state)
+    cond do
+      saved != "lost" ->
+        noreply(state)
+
+      state.pid ->
+        folder = OneCore.Service.folder(self())
+        Task.start(fn -> stop_running(folder) end)
+        noreply(%{state | pid: nil, heartbeat: nil, http: nil, users: nil, ready: false, leader: false})
+
+      true ->
+        noreply(%{state | leader: false})
     end
   end
 
@@ -352,7 +368,7 @@ defmodule GreptimeDB.Server do
   defp started(state, snapshot) do
     case bucket() do
       {:ok, bucket} ->
-        %{folder: folder, data: data} = context()
+        %{folder: folder, data: data} = context = context()
         snapshot = snapshot && Base.decode64!(snapshot)
 
         # GreptimeDB as the runtime before left it running is taken up, snapshot or none: it's newer than any
@@ -370,7 +386,9 @@ defmodule GreptimeDB.Server do
                 executable = program(folder)
                 File.mkdir_p!(data)
                 if snapshot, do: restore(executable, data, snapshot)
-                executable
+                # Its lease renewed as it starts, as the download may have taken longer than it lasts.
+                now = System.os_time(:millisecond)
+                if leader(context, :resume, [now]), do: {executable, now}, else: "lost"
               end)
 
             noreply(%{state | leader: true, task: {:prepare, ref, bucket}})
@@ -384,6 +402,7 @@ defmodule GreptimeDB.Server do
   # The leader named in `blob` starts GreptimeDB from its snapshot, once the wait its election set is over.
   defp waited(state, blob) do
     snapshot = if GreptimeDB.Leader.restore?(blob), do: blob["snapshot"]
+    state = %{state | kept: blob["saved"]}
 
     case GreptimeDB.Leader.waits(blob, OneCore.Service.server(), System.os_time(:millisecond)) do
       0 ->
@@ -439,13 +458,19 @@ defmodule GreptimeDB.Server do
 
     # In a session of its own, so nothing that stops this runtime stops it, and with a shell beside it that stops it
     # (SIGTERM, which it shuts down cleanly on) once its heartbeat is older than `heartbeat_timeout/0`, as where its
-    # runtime was killed and no other took it up. That shell looks at it every `heartbeat_checked/0`: a period, as no
-    # event says a file has gone untouched. It says GreptimeDB's process ID, and ends.
+    # runtime was killed and no other took it up, or its lease lapsed, and kills it `kill_after/0` later where it still
+    # runs. That shell looks at it every `heartbeat_checked/0`: a period, as no event says a file has gone untouched. It
+    # says GreptimeDB's process ID, and ends.
     script = ~S"""
     "$0" standalone start -c "$1" "$2" </dev/null >/dev/null 2>&1 & child=$!
-    (while kill -0 $child 2>/dev/null; do
+    (stopped=; while kill -0 $child 2>/dev/null; do
       sleep "$4"
-      [ $(( $(date +%s) - $(stat -c %Y "$3" 2>/dev/null || echo 0) )) -gt "$5" ] && kill $child
+      now=$(date +%s)
+      if [ -n "$stopped" ]; then
+        [ $(( now - stopped )) -ge "$6" ] && kill -KILL $child
+      elif [ $(( now - $(stat -c %Y "$3" 2>/dev/null || echo 0) )) -gt "$5" ]; then
+        kill $child; stopped=$now
+      fi
     done) </dev/null >/dev/null 2>&1 &
     echo $child
     """
@@ -463,7 +488,8 @@ defmodule GreptimeDB.Server do
           "--user-provider=static_user_provider:file:" <> Path.join(folder, "users"),
           heartbeat,
           "#{div(GreptimeDB.Leader.heartbeat_checked(), 1000)}",
-          "#{div(GreptimeDB.Leader.heartbeat_timeout(), 1000)}"
+          "#{div(GreptimeDB.Leader.heartbeat_timeout(), 1000)}",
+          "#{div(GreptimeDB.Leader.kill_after(), 1000)}"
         ],
         cd: folder,
         env: for({key, value} <- storage, do: {"GREPTIMEDB_STANDALONE__STORAGE__#{key}", value})
@@ -484,10 +510,16 @@ defmodule GreptimeDB.Server do
     for name <- [:"greptimedb.memory", :"greptimedb.disk"],
         do: Histogram.create(name, %{unit: :By, advisory_params: %{explicit_bucket_boundaries: []}})
 
-    File.touch!(running["heartbeat"])
     send(self(), :ready?)
     users = %{one: running["users"]["one"], reader: running["users"]["reader"]}
-    %{state | pid: running["pid"], heartbeat: running["heartbeat"], http: running["http"], users: users}
+    state = %{state | pid: running["pid"], heartbeat: running["heartbeat"], http: running["http"], users: users}
+    beat(state)
+    state
+  end
+
+  # Its heartbeat touched, where this server's lease holds (`GreptimeDB.Leader.beats?/2`).
+  defp beat(state) do
+    if GreptimeDB.Leader.beats?(state.kept, System.os_time(:millisecond)), do: File.touch!(state.heartbeat)
   end
 
   # GreptimeDB as this service last started it on this machine (`running.json`), where that process still runs this
@@ -507,10 +539,14 @@ defmodule GreptimeDB.Server do
   end
 
   # GreptimeDB as this service last started it on this machine stopped, where it still runs: what holds the lock on its
-  # metadata, or writes to the bucket where this server isn't the leader. It's waited for, up to a minute.
+  # metadata, or writes to the bucket where this server isn't the leader. It's waited for, and killed where it's still
+  # shutting down after `GreptimeDB.Leader.kill_after/0`, as nothing bounds how long that takes.
   defp stop_running(folder) do
     if running = running(folder) do
-      System.cmd("sh", ["-c", ~S{kill "$1" && timeout 60 tail --pid="$1" -f /dev/null}, "sh", "#{running["pid"]}"])
+      script =
+        ~S(kill "$1" && timeout "$2" tail --pid="$1" -f /dev/null || { kill -KILL "$1"; tail --pid="$1" -f /dev/null; })
+
+      System.cmd("sh", ["-c", script, "sh", "#{running["pid"]}", "#{div(GreptimeDB.Leader.kill_after(), 1000)}"])
     end
 
     File.rm(Path.join(folder, "running.json"))
@@ -537,8 +573,9 @@ defmodule GreptimeDB.Server do
     ])
   end
 
-  # Its data flushed and metadata saved in a task, where GreptimeDB is ready and the last save is done.
-  defp saving(%{ready: true, task: nil} = state) do
+  # Its lease renewed, and where GreptimeDB is ready its data flushed and metadata saved, in a task, where it's the
+  # leader and the last save is done.
+  defp saving(%{leader: true, task: nil} = state) do
     context = context()
     %{ref: ref} = Task.async(fn -> save(context, state) end)
     %{state | task: {:save, ref}}
@@ -547,17 +584,24 @@ defmodule GreptimeDB.Server do
   defp saving(state), do: state
 
   # Every table's memtable flushed to the bucket, and GreptimeDB's metadata saved to the app's artifact, where this
-  # server is still the leader: `kept` or `lost`. Whether it is is looked at first, as a flush writes to the bucket,
-  # where another leader may be writing now. What failed is said, and tried again in a minute.
+  # server is still the leader and GreptimeDB is ready: `kept`, `renewed` or `lost`, with when its lease began, where a
+  # write renewed it. Whether it is is looked at first, renewing its lease, as a flush writes to the bucket, where
+  # another leader may be writing now. What failed is said, and tried again in a minute.
   defp save(context, state) do
-    if leader(context, :resume, []), do: flushed(context, state), else: "lost"
+    now = System.os_time(:millisecond)
+
+    cond do
+      not leader(context, :resume, [now]) -> {"lost", nil}
+      not state.ready -> {"renewed", now}
+      true -> flushed(context, state, now)
+    end
   rescue
     error ->
       Logger.warning("GreptimeDB's metadata wasn't saved: #{Exception.message(error)}")
-      "unsaved"
+      {"unsaved", nil}
   end
 
-  defp flushed(context, state) do
+  defp flushed(context, state, renewed) do
     %{"results" => [%{"rows" => tables}]} =
       sql(
         state,
@@ -578,7 +622,16 @@ defmodule GreptimeDB.Server do
     executable = program(context.folder)
     snapshot!(executable, data, ["save", "--store-addrs", "raftengine://" <> copy, "--file-path", "snapshot"])
     snapshot = File.read!(Path.join(data, "snapshot.metadata.fb"))
-    leader(context, :save, [Base.encode64(snapshot), System.os_time(:millisecond)])
+    now = System.os_time(:millisecond)
+
+    case leader(context, :save, [Base.encode64(snapshot), now]) do
+      "kept" -> {"kept", now}
+      lost -> {lost, nil}
+    end
+  rescue
+    error ->
+      Logger.warning("GreptimeDB's metadata wasn't saved: #{Exception.message(error)}")
+      {"unsaved", renewed}
   end
 
   # GreptimeDB's own `greptime cli meta snapshot`, of its metadata (raft-engine, as standalone keeps it), its file

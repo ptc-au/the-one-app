@@ -1,16 +1,21 @@
-# GreptimeDB outliving its runtime, against every election after that runtime ends: `elixir
+# GreptimeDB outliving its runtime, against every election after that runtime's last write: `elixir
 # apps/greptimedb/server/checks/heartbeat.exs`.
 #
-# A runtime that runs GreptimeDB touches its heartbeat every `heartbeat_interval/0` until it ends, at any moment between
-# two touches; the shell beside GreptimeDB looks at it every `heartbeat_checked/0`, at any phase, and stops GreptimeDB
-# once it's older than `heartbeat_timeout/0`, by whole seconds, as `date +%s` and `stat -c %Y` read it
-# (`GreptimeDB.Server.start/3`). Another server is elected at any second after (`GreptimeDB.Leader.elect/3`, with the
-# leader's last save at any age, or none) and starts once its wait is over (`waits/3`). Of every one:
-# - `stopped first`: GreptimeDB is told to stop at least 25 s before the other starts its own, so the two never write
-#   the bucket at once where it shuts down within that, which no doc bounds (as leader.exs says of the wait itself);
-# - `taken up`: a runtime that takes over within 30 s of the one before ending finds GreptimeDB still running, as a
-#   release's hand-over and a restart of `one serve run` take a few seconds.
-# Each mutant must be killed, or this check can't tell.
+# Server a runs GreptimeDB, and its lease began at `kept`, its last write naming it the leader that landed
+# (`GreptimeDB.Leader.resume/3`, `save/4`). After that none of its writes lands, whether its runtime ended (at any
+# moment after) or it only stopped reaching the blob. While it runs, it touches GreptimeDB's heartbeat every
+# `heartbeat_interval/0`, at any phase, where `beats?/2` lets it. The shell beside GreptimeDB looks at the heartbeat
+# every `heartbeat_checked/0`, at any phase, tells GreptimeDB to stop (SIGTERM) once it's older than
+# `heartbeat_timeout/0`, and kills it (SIGKILL) at its first look `kill_after/0` after, by whole seconds, as `date +%s`
+# and `stat -c %Y` read them (`GreptimeDB.Server.start/3`). How long GreptimeDB takes to stop once told is any time
+# at all, as no doc bounds it; SIGKILL ends it, as nothing can catch it (`sigkill`, `checks/assumptions.exs`).
+# Server b is elected at the first second the real election names it (`GreptimeDB.Leader.elect/3`), and starts once its
+# wait is over (`waits/3`). Of every one:
+# - `one writer`: GreptimeDB on a is gone before b starts its own, so the two never write the bucket at once;
+# - `taken up`: where a's runtime ends while it renews its lease each minute, a runtime that takes over within 30 s finds
+#   GreptimeDB still running, as a release's hand-over and a restart of `one serve run` take a few seconds.
+# Each mutant must be killed, or this check can't tell; `before` is the code before GreptimeDB was fenced (3 Dec), which
+# relied on GreptimeDB stopping within 25 s, and touched its heartbeat while its runtime ran, lease or none.
 root = Path.expand("../../../..", __DIR__)
 Code.require_file("apps/greptimedb/server/greptimedb/leader.ex", root)
 alias GreptimeDB.Leader
@@ -18,59 +23,110 @@ alias GreptimeDB.Leader
 real = %{
   interval: Leader.heartbeat_interval(),
   timeout: Leader.heartbeat_timeout(),
-  checked: Leader.heartbeat_checked()
+  checked: Leader.heartbeat_checked(),
+  kill_after: Leader.kill_after(),
+  beats?: &Leader.beats?/2
 }
+
+always = fn _kept, _now -> true end
 
 rules = [
   {"as now", real, false},
+  {"mutant: before, no SIGKILL and touched whatever the lease", %{real | kill_after: nil, beats?: always}, true},
+  {"mutant: no SIGKILL", %{real | kill_after: nil}, true},
+  {"mutant: touched whatever the lease", %{real | beats?: always}, true},
+  {"mutant: killed 80 s after it's told to stop", %{real | kill_after: 80_000}, true},
   {"mutant: touched once a minute, as its save is", %{real | interval: 60_000}, true},
-  {"mutant: a timeout as long as the lease's wait", %{real | timeout: 75_000}, true},
   {"mutant: a timeout shorter than a hand-over", %{real | timeout: 20_000}, true}
 ]
 
-# When the shell tells GreptimeDB to stop: at its first look, at `phase` and every `checked` after, where the heartbeat
-# touched at `touched` is older than `timeout` by whole seconds.
-stops = fn %{timeout: timeout, checked: checked}, touched, phase ->
-  Stream.iterate(phase, &(&1 + checked))
-  |> Enum.find(fn now -> div(now, 1000) - div(touched, 1000) > div(timeout, 1000) end)
+# The shell's first look at or after `time`, where it looks at `phase` and every `checked` after.
+look = fn time, phase, checked -> time + rem(rem(phase - time, checked) + checked, checked) end
+
+# When GreptimeDB on a is told to stop, and when it's killed (nil: never), where its heartbeat was last touched at
+# `touched`.
+stops = fn rules, touched, phase ->
+  term =
+    Stream.iterate(look.(touched, phase, rules.checked), &(&1 + rules.checked))
+    |> Enum.find(fn now -> div(now, 1000) - div(touched, 1000) > div(rules.timeout, 1000) end)
+
+  kill =
+    rules.kill_after &&
+      Stream.iterate(term + rules.checked, &(&1 + rules.checked))
+      |> Enum.find(fn now -> div(now, 1000) - div(term, 1000) >= div(rules.kill_after, 1000) end)
+
+  {term, kill}
 end
 
-# The runtime ends at `ended`; ms since the epoch, as the blob's times are.
-ended = 1_800_000_000_000
+# a's last touch: at `phase` and every `interval` after, until `ended` (nil: it runs on), while `beats?` lets it.
+touched = fn rules, kept, ended, phase ->
+  until = ended || kept + 600_000
+
+  Stream.iterate(look.(kept - rules.interval, phase, rules.interval), &(&1 + rules.interval))
+  |> Stream.take_while(&(&1 <= until))
+  |> Enum.filter(&rules.beats?.(kept, &1))
+  |> List.last()
+end
+
+# When b starts, elected at the first second the election names it, over a's blob with its lease at `kept`.
+starts = fn kept ->
+  was = %{"leader" => "a", "snapshot" => "s", "saved" => kept}
+
+  Stream.iterate(kept, &(&1 + 1000))
+  |> Enum.find_value(fn elected ->
+    {blob, _} = Leader.elect(was, "b", elected)
+    if blob["leader"] == "b", do: elected + Leader.waits(blob, "b", elected)
+  end)
+end
+
+# ms since the epoch, as the blob's times are.
+kept = 1_800_000_000_000
+b_starts = starts.(kept)
+halves = fn every -> 0..(every - 1)//500 end
 
 failed =
   for {name, rules, must_be_killed} <- rules do
-    found =
-      Enum.find_value(0..(rules.interval - 1)//1000, fn since ->
-        touched = ended - since
+    one_writer =
+      Enum.find_value([nil | Enum.to_list(0..300_000//1000)], fn after_kept ->
+        ended = after_kept && kept + after_kept
 
-        Enum.find_value(0..(rules.checked - 1)//1000, fn phase ->
-          stopped = stops.(rules, touched, ended - 120_000 + phase)
+        Enum.find_value(halves.(rules.interval), fn phase ->
+          last = touched.(rules, kept, ended, kept + phase)
 
-          cond do
-            stopped <= ended + 30_000 ->
-              "taken up: GreptimeDB stopped #{div(stopped - ended, 1000)} s after its runtime ended, touched #{div(since, 1000)} s before"
+          Enum.find_value(halves.(rules.checked), fn look_phase ->
+            {term, kill} = stops.(rules, last, kept + look_phase)
 
-            true ->
-              Enum.find_value([nil, ended - 200_000, ended - 60_000, ended], fn saved ->
-                was = %{"leader" => "a", "snapshot" => "s", "saved" => saved}
+            if kill == nil or kill >= b_starts do
+              runtime = if ended, do: "its runtime ended #{div(after_kept, 1000)} s after", else: "its runtime ran on"
 
-                Enum.find_value(0..120_000//1000, fn after_ ->
-                  elected = ended + after_
-                  {blob, _} = Leader.elect(was, "b", elected)
-                  starts = blob["leader"] == "b" && elected + Leader.waits(blob, "b", elected)
-
-                  if starts && stopped + 25_000 > starts,
-                    do:
-                      "stopped first: GreptimeDB stopped #{div(stopped - ended, 1000)} s after its runtime ended, " <>
-                        "and b, elected #{div(after_, 1000)} s after, started at #{div(starts - ended, 1000)} s"
-                end)
-              end)
-          end
+              "one writer: a's lease began at 0 and #{runtime}; GreptimeDB was told to stop at " <>
+                "#{div(term - kept, 1000)} s, " <>
+                if(kill, do: "killed at #{div(kill - kept, 1000)} s", else: "and may run on") <>
+                ", and b started at #{div(b_starts - kept, 1000)} s"
+            end
+          end)
         end)
       end)
 
-    case {found, must_be_killed} do
+    taken_up =
+      Enum.find_value(0..75_000//1000, fn renewed_before ->
+        ended = kept + renewed_before
+
+        Enum.find_value(halves.(rules.interval), fn phase ->
+          last = touched.(rules, kept, ended, kept + phase)
+
+          Enum.find_value(halves.(rules.checked), fn look_phase ->
+            {term, _kill} = stops.(rules, last, kept + look_phase)
+
+            if term <= ended + 30_000,
+              do:
+                "taken up: GreptimeDB was told to stop #{div(term - ended, 1000)} s after its runtime ended, " <>
+                  "#{div(renewed_before, 1000)} s after its lease was renewed"
+          end)
+        end)
+      end)
+
+    case {one_writer || taken_up, must_be_killed} do
       {nil, false} -> IO.puts("ok     #{name}") && false
       {why, true} when why != nil -> IO.puts("ok     #{name}: killed as it must: #{why}") && false
       {nil, true} -> IO.puts("BROKEN #{name}: it must be killed, and wasn't") || true
