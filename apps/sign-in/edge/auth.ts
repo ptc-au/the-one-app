@@ -1,7 +1,7 @@
 // Who signs in to a network, and what they let act as them: Better Auth, kept in this Worker's own database. A
-// person signs in with a passkey, or with Google where the network has a Google client (`GOOGLE_CLIENT_ID`): someone
-// invited joins with their Google account as with a passkey, and anyone whose Google Workspace domain the network's
-// owner named (`domains`) joins by signing in. An assistant becomes theirs when they answer that one question
+// person signs in with a passkey. Where the network has a Google client (`GOOGLE_CLIENT_ID`), Google is only how
+// someone sets up: an invitation for one Google account, or a Google Workspace domain the network's owner named
+// (`domains`), proves who they are, and they go straight on to make a passkey (`/passkey/setup`). An assistant becomes theirs when they answer that one question
 // for it, and a new device when they also say the code it shows matches the one they're shown, as Better Auth's
 // device authorization has it, or when a device or assistant of theirs lets it in by that code. Whose each device is,
 // a server keeps a copy of, which it copies from here (`whose`), so a call asks nothing here. What a person goes by
@@ -10,7 +10,7 @@
 import { env, waitUntil } from "cloudflare:workers";
 import { betterAuth, getCurrentAdapter } from "better-auth";
 import { APIError, createAuthEndpoint, createAuthMiddleware, getAuthoritativeSessionFromCtx, getOAuthState, getSessionFromCtx } from "better-auth/api";
-import { setSessionCookie } from "better-auth/cookies";
+import { deleteSessionCookie, setSessionCookie } from "better-auth/cookies";
 import { jwt, testUtils } from "better-auth/plugins";
 import { cimd } from "@better-auth/cimd";
 import { mcp } from "@better-auth/mcp";
@@ -164,8 +164,6 @@ const DEVICE_CODE_LASTS = 30 * 60 * 1000;
 const DELIVERED = 60 * 1000;
 /** A browser's sign-in page asks for a code as `browser-<32 hex>`, a name nobody's key has. */
 const BROWSER_CLIENT = /^browser-[0-9a-f]{32}$/;
-/** What someone who has joined is told as they continue with Google. */
-const GOOGLE_IS_FOR_JOINING = "Google is for joining, and you've joined. Sign in with your passkey, or with a QR code from a device where you're signed in.";
 /** Google's token endpoint, where a refresh token a person gave as they joined is checked (`google_check`). */
 const GOOGLE_TOKEN = "https://oauth2.googleapis.com/token";
 /** How long an invitation lasts, in milliseconds. */
@@ -535,10 +533,27 @@ const devices = () => ({
     inviteState: createAuthEndpoint("/invite/state", { method: "GET", query: z.object({ invite: z.string() }) }, async (ctx) =>
       ctx.json({ email: (await invited(ctx.context.adapter, ctx.query.invite)).email ?? null }),
     ),
-    /** The ways besides a passkey someone signs in here, which the sign-in page offers: Google, where it's set up. */
+    /** How someone sets up here, which the sign-in page offers: Google, where it's set up, and the domains whose people may with it. */
     socialProviders: createAuthEndpoint("/social-providers", { method: "GET" }, async (ctx) =>
-      ctx.json({ providers: env.GOOGLE_CLIENT_ID ? ["google"] : [] }),
+      ctx.json({ providers: env.GOOGLE_CLIENT_ID ? ["google"] : [], domains: await domains() }),
     ),
+    /**
+     * What Google's proof, as the browser comes back from it, is made into: a link to make a passkey by, for the person
+     * Google just proved, and how many they have. The session Google made ends here, so nobody is signed in by Google alone:
+     * they make a passkey, which signs them in, or use one they have.
+     */
+    passkeySetup: createAuthEndpoint("/passkey/setup", { method: "POST" }, async (ctx) => {
+      const session = await getAuthoritativeSessionFromCtx(ctx);
+      const made = session as { session: { passkey?: string | null; codeFrom?: string | null; createdAt: Date; token: string } } | null;
+      if (!session || made!.session.passkey || made!.session.codeFrom || Date.now() - new Date(session.session.createdAt).getTime() >= FRESH * 1000)
+        throw new APIError("FORBIDDEN", { message: "Google didn't just say who you are. Start again." });
+      const adapter = await getCurrentAdapter(ctx.context.adapter);
+      const passkeys = await adapter.findMany({ model: "passkey", where: [{ field: "userId", value: session.user.id }] });
+      const link = await invitation(adapter, session.user, 15 * 60 * 1000);
+      await ctx.context.internalAdapter.deleteSession(made!.session.token);
+      deleteSessionCookie(ctx);
+      return ctx.json({ link, passkeys: passkeys.length });
+    }),
     /**
      * What the sign-in page opens a signed-in device's code with (`phone_code`): the code is used up, and this browser is
      * signed in as that device's person, in a session of its own, which says which device let it in (`codeFrom`).
@@ -814,7 +829,7 @@ export function options(origin: string, secret: string, database: BetterAuthOpti
         return { error: "not_invited", errorDescription: "This network lets your Google account in only with an invitation. Ask its owner for one." };
       },
     },
-    // A network with a Google client signs people in with it too, choosing the account each time.
+    // A network with a Google client sets people up with it, choosing the account each time.
     // It asks for offline access, so Google gives a refresh token the network checks with every day (`google_check`),
     // which Google gives only as it asks for consent.
     socialProviders: env.GOOGLE_CLIENT_ID
@@ -851,15 +866,7 @@ export function options(origin: string, secret: string, database: BetterAuthOpti
       // session (`worker.ts`).
       session: {
         create: {
-          // Google proves someone is who joins, once: someone with a passkey whose Google gave its refresh token
-          // already signs in with the passkey, or a QR code from a device they're signed in on.
-          before: async (session, ctx) => {
-            if (ctx?.params?.id !== "google") return;
-            const adapter = await getCurrentAdapter(ctx.context.adapter);
-            const user = await adapter.findOne<User>({ model: "user", where: [{ field: "id", value: session.userId }] });
-            const passkeys = await adapter.findMany({ model: "passkey", where: [{ field: "userId", value: session.userId }] });
-            if (user?.googleSince && passkeys.length) throw new APIError("FORBIDDEN", { code: "google_is_for_joining", message: GOOGLE_IS_FOR_JOINING });
-          },
+          // The session Google makes lasts until the page asks what to make of it (`/passkey/setup`).
           after: async (session, ctx) => {
             await replaced(session, ctx);
             if (ctx?.params?.id !== "google") return;

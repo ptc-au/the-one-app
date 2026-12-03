@@ -89,6 +89,7 @@ import files from "@phosphor-icons/core/assets/regular/files.svg?raw"
 import briefcase from "@phosphor-icons/core/assets/regular/briefcase.svg?raw"
 import percent from "@phosphor-icons/core/assets/regular/percent.svg?raw"
 import arrowRight from "@phosphor-icons/core/assets/regular/arrow-right.svg?raw"
+import key from "@phosphor-icons/core/assets/regular/key.svg?raw"
 
 // The Phosphor icons the UI library draws with, by Phosphor's own names: each one path in a 256 square.
 const svgs = {
@@ -125,6 +126,7 @@ const svgs = {
   briefcase,
   percent,
   "arrow-right": arrowRight,
+  key,
   "arrow-counter-clockwise": arrowCounterClockwise,
   "arrow-down": arrowDown,
   "arrow-up": arrowUp,

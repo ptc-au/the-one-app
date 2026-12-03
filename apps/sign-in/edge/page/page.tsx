@@ -9,13 +9,14 @@
 // says), and Use Another Device gives the link and the code to open where they're signed in, for a passkey the app
 // can't reach. Opened from the code a signed-in device showed (`#phone=`), it signs this browser in, with no passkey,
 // and says why when the code was used or has ended. Signing in, it shows a QR code of its own, beside the buttons on a
-// computer and behind "Sign in with a QR code" on a phone, which a device where its person is signed in scans and lets
+// sheet behind "Scan from my phone", which a device where its person is signed in scans and lets
 // in (Let In, in Devices): it says once it's scanned, and signs in once it's let in, or says Not Me. Every passkey is asked for its PRF output, which unlocks its person's key (`passkey.ts`): a device
 // approved with one that can holds the key as it comes in, and a device that's in but doesn't hold it opens this page
-// to Unlock with Passkey. Where the network signs people in with Google too, Continue with Google is the first way,
-// and the passkey the second: Google sends them back here, to carry on with what the page was opened for.
+// to Unlock with Passkey. Where the network trusts an email domain, "Set up with your account" is for someone new: Google
+// proves they're of it and sends them back here (`Flow` `setup`), straight on to make their passkey, which signs them in.
+// Google never signs anyone in by itself.
 import { createEffect, createSignal, Show } from "solid-js"
-import { Button, CodeTabs, Field, Icon, Image, Input, QrCode, render, Sheet, SignIn, styles, Text, tokens, View, viewport, type CodeProblem } from "ui"
+import { Button, CodeTabs, Field, Icon, Image, Input, QrCode, render, Sheet, SignIn, styles, Text, tokens, View, type CodeProblem } from "ui"
 import { createAuthClient } from "better-auth/client"
 import { deviceAuthorizationClient } from "better-auth/client/plugins"
 import { passkeyClient } from "@better-auth/passkey/client"
@@ -27,6 +28,8 @@ const markDark = "/Logo-dark.png"
 /// The network's name, as its manifest says it (`../worker.ts`): the app its notes send someone back to, and the tab's,
 /// which a password manager may name what it saves here by.
 const [app, setApp] = createSignal("the One App")
+/// The network as people call it for short, "PTC" for "the PTC App": its name without the article and the word App.
+const short = () => app().replace(/^the /i, "").replace(/ App$/, "")
 fetch("/manifest.webmanifest")
   .then((response) => response.json())
   .then(({ name }) => {
@@ -75,21 +78,23 @@ const params = new URLSearchParams(location.search)
 /// Where someone goes once they're signed in: the page of this network's that sent them here to sign in first
 /// (`callbackURL`, as Better Auth names it), or their Home Screen.
 const home = /^\/(?!\/)/.test(params.get("callbackURL") ?? "") ? params.get("callbackURL")! : "/"
-/// Whether the network signs people in with Google (`/social-providers` in `edge/auth.ts`).
+/// Whether the network lets Google prove who someone is (`/social-providers` in `edge/auth.ts`), and whether it trusts an
+/// email domain, which is what lets anyone set up with no invitation.
 const [google, setGoogle] = createSignal(false)
+const [trusts, setTrusts] = createSignal(false)
 fetch("/sign-in/auth/social-providers")
   .then((response) => response.json())
-  .then(({ providers }) => setGoogle(providers.includes("google")))
+  .then(({ providers, domains }) => (setGoogle(providers.includes("google")), setTrusts(domains.length > 0)))
   .catch((error) => report("sign_in.page.providers", error))
-/// Why someone is here again: Google's sign-in didn't let them in, as Better Auth sends them back, or the web client
+/// Why someone is here again: Google didn't say who they are, as Better Auth sends them back, or the web client
 /// was signed in but its servers didn't know it as anyone's (`clients/web/host.js`).
 const refused = params.get("error_description") ?? params.get("error") ?? undefined
 
 /// How the page was opened, which picks what it does: someone joining with an invitation, someone who has joined
 /// making another passkey (the app's Sign In & Security), an assistant's request to be let in, which Better Auth carries signed
 /// in the query and goes back as it came, a new device's code in a browser, or in the app's own window, a device of
-/// theirs asking for their key (the Vault's Unlock with Passkey), or a passkey made ready to unlock it, and otherwise
-/// signing in.
+/// theirs asking for their key (the Vault's Unlock with Passkey), or a passkey made ready to unlock it, and
+/// someone back from Google, who set up, and otherwise signing in.
 type Flow =
   | { flow: "join"; invite: string }
   | { flow: "addPasskey"; another: string; replaces?: string; unlock?: string }
@@ -98,6 +103,7 @@ type Flow =
   | { flow: "deviceInApp"; code: string }
   | { flow: "unlock"; device?: string; scope?: string }
   | { flow: "phone"; token: string }
+  | { flow: "setup" }
   | { flow: "signIn" }
 
 // What it's opened for is read once, as it loads: a browser that opens another link to it in the same tab, which
@@ -116,7 +122,9 @@ const flow: Flow = params.has("client_id")
       ? { flow: "phone", token: opened.get("phone")! }
       : params.has("user_code")
         ? { flow: params.has("app") ? "deviceInApp" : "device", code: params.get("user_code")! }
-        : { flow: "signIn" }
+        : params.has("setup")
+          ? { flow: "setup" }
+          : { flow: "signIn" }
 
 /// Why the app shows a new code, in the words the device says it in (`NotApproved` in `core/client/src/lib.rs`).
 const why = flow.flow === "deviceInApp" ? { denied: "It was denied where you signed in.", expired: "Its code expired before it was approved. Try again.", removed: "This device was removed from your network." }[params.get("why") ?? ""] : undefined
@@ -138,6 +146,7 @@ type Stage =
   | { stage: "ready"; app: App }
   | { stage: "confirm" }
   | { stage: "invited"; email: string | null }
+  | { stage: "setUp"; link: string; passkeys: number }
   | { stage: "created"; by?: string; on?: string[] }
   | { stage: "unlocking"; doing: string }
   | { stage: "unlocked"; handed: [whose: string, names: string[]][] }
@@ -197,7 +206,7 @@ const ended = {
 }
 
 /// Starts answering what the page was opened for, or does so again after it failed: an invitation is checked, which
-/// may be only for one Google account, an assistant is named, and a device's code is claimed once this person is
+/// may be only for one Google account, someone back from Google is given a way to make a passkey, an assistant is named, and a device's code is claimed once this person is
 /// signed in here.
 async function begin() {
   setStage({ stage: "checking" })
@@ -226,6 +235,10 @@ async function begin() {
     if (flow.flow === "phone") {
       await ask("/one-time-token/sign-in", { token: flow.token })
       return location.replace(home)
+    }
+    if (flow.flow === "setup") {
+      const { link, passkeys } = await ask<{ link: string; passkeys: number }>("/passkey/setup", {})
+      return setStage({ stage: "setUp", link, passkeys })
     }
     if (flow.flow === "join") {
       const response = await fetch(`/sign-in/auth/invite/state?invite=${encodeURIComponent(flow.invite)}`)
@@ -280,31 +293,21 @@ async function answered(result: Answered, prf: Uint8Array | undefined | null) {
   shownCode = key ? await code(key) : undefined
 }
 
-/// Signs in with Google, which brings them back to this page, as it was opened, to carry on: someone joining or just
-/// signing in to Home, as a passkey does, with their invitation and the name they typed, if they did. Back here,
-/// they're signed in, as of just now. A plain sign-in came back to this page, where nothing carries on, and showed
-/// Sign in again to someone signed in (22 Nov).
+/// Has Google say who they are, which brings them back here to make their passkey (`setup`), with their invitation and the
+/// name they typed, if they did. Google only proves it: nobody is signed in by it.
 async function withGoogle() {
   const back = new URL(location.href)
   back.searchParams.delete("error")
   back.searchParams.delete("error_description")
   const { error } = await auth.signIn.social({
     provider: "google",
-    callbackURL: flow.flow === "join" ? "/" : flow.flow === "signIn" ? home : back.href,
+    callbackURL: "/sign-in/?setup",
     errorCallbackURL: back.href,
     ...(flow.flow === "join" && { additionalData: { invite: flow.invite, called: called().trim() } }),
   })
   if (error) throw new Error(error.message ?? "Google didn't answer. Try again.")
   // Google's page is opening.
   await new Promise(() => {})
-}
-
-/// Whether whoever is signed in here signs in again with Google, which is only for someone joining: one whose session
-/// Google made, as it signs in nobody with a passkey once it has their refresh token (`GOOGLE_IS_FOR_JOINING` in
-/// `edge/auth.ts`). Anyone else uses their passkey.
-async function signsInWithGoogle() {
-  const session = (await auth.getSession()).data?.session as { passkey?: string | null; codeFrom?: string | null } | undefined
-  return google() && !!session && !session.passkey && !session.codeFrom
 }
 
 /// Whether this browser's session was made in the last few minutes, as the edge asks of whoever approves something.
@@ -517,6 +520,17 @@ async function afterAdding() {
   await unlock(flow.unlock || undefined, undefined).catch((error: Error) => void setStage({ stage: "failed", why: error.message }))
 }
 
+/// Makes the passkey of someone Google just proved (`setup`), by the link the edge gave them, and signs them in with it.
+async function makeYours() {
+  const { link } = stage() as { link: string }
+  const result = await auth.passkey.addPasskey({ context: link, createSession: true, extensions: PRF, returnWebAuthnResponse: true })
+  const { error } = result
+  if ((error as { code?: string } | null)?.code === "ERROR_AUTHENTICATOR_PREVIOUSLY_REGISTERED") throw new Error("This device has a passkey of yours already. Sign in with it.")
+  if (error) throw await plainly("make", error)
+  await made(result as Answered, false)
+  location.replace("/")
+}
+
 /// The passkey question, and what answering it lets in. Someone joining makes their passkey, and is signed in
 /// with it. Whoever was signed in here before no longer is.
 async function signIn() {
@@ -539,10 +553,7 @@ async function signIn() {
     if (result.error) throw await plainly("make", result.error)
     await made(result as Answered, false)
   } else if (flow.flow === "assistant" && (await signedInJustNow())) {
-    // Signed in just now, with Google or a passkey: Allow needs nothing more.
-  } else if (flow.flow === "assistant" && (await signsInWithGoogle())) {
-    // Someone who signs in with Google does so again, and comes back here to Allow.
-    return withGoogle()
+    // Signed in just now: Allow needs nothing more.
   } else await withPasskey()
   // What stops it is a stage of its own, which for a passkey that can't unlock offers to make one that can.
   if (flow.flow === "unlock") return unlock(flow.device, flow.scope).catch((error: Error) => setStage({ stage: "failed", why: error.message }))
@@ -573,7 +584,7 @@ async function respond(yes: boolean) {
   }
   // The edge approves only for someone who signed in in the last five minutes (`edge/auth.ts`).
   const fresh = used && Date.now() - used.at < 4 * 60_000
-  if (server ? !fresh : !fresh && !(await signedInJustNow())) await (!used && !server && (await signsInWithGoogle()) ? withGoogle() : withPasskey())
+  if (server ? !fresh : !fresh && !(await signedInJustNow())) await withPasskey()
   await ask("/device/approve", { userCode: (flow as { code: string }).code })
   setStage({ stage: "approved", name, server, unlocked: !server && (await handedTo(device, name)) })
 }
@@ -619,13 +630,13 @@ function shows(): Shows {
   switch (flow.flow) {
     case "deviceInApp":
       if (how() === "away") return { heading: "Sign in on another device", button: shares ? "Share Link" : copied() ? "Copied" : "Copy Link", onSignIn: share, stop: "Back", onStop: () => setHow("passkey"), elsewhere: true }
-      return { heading: "Sign in", note: "Check this code where you sign in", code: shown, problem: why, button: "Sign in", onSignIn: () => location.assign(link.href), stop: "Use Another Device", onStop: () => setHow("away") }
+      return { heading: "Sign in", note: "Check this code where you sign in", code: shown, problem: why, button: withPasskeyButton, onSignIn: () => location.assign(link.href), stop: scanButton, onStop: () => setSheet(true), more: "Use Another Device", onMore: () => setHow("away") }
     case "device":
       switch (now.stage) {
         case "checking":
           return { heading: "Approve a device", status: "Checking you're signed in…" }
         case "needsSignIn":
-          return google() ? { heading: "Sign in", problem: refused, ...withGoogleFirst("Use a Passkey") } : { heading: "Sign in", problem: refused, button: "Sign in", onSignIn: signIn }
+          return { heading: "Sign in", problem: refused, button: withPasskeyButton, onSignIn: signIn }
         case "claiming":
           return { heading: "Approve a device", status: "Finding the device…" }
         case "comparing":
@@ -724,11 +735,26 @@ function shows(): Shows {
     case "join":
       if (now.stage === "failed") return { heading: "Join", problem: now.why, button: "Try Again", onSignIn: begin }
       if (now.stage !== "invited") return { heading: "Join", status: "Checking your invitation…" }
-      // Only Google can say whose email it is.
-      if (now.email) return { heading: "Join", only: now.email, problem: refused, button: "Continue with Google", onSignIn: withGoogle }
-      return google() ? { heading: "Join", problem: refused, ...withGoogleFirst("Create a Passkey"), asksName: true } : { heading: "Join", problem: refused, button: "Create a passkey", onSignIn: signIn, asksName: true }
+      // Only Google can say whose email it is, and then they make their passkey.
+      if (now.email) return { heading: "Join", only: now.email, problem: refused, button: "Continue with Google", onSignIn: withGoogle, asksName: true }
+      return { heading: "Join", problem: refused, button: "Create a passkey", onSignIn: signIn, asksName: true }
+    case "setup":
+      if (now.stage === "failed") return { heading: "Set up", problem: now.why, button: "Start Again", onSignIn: () => location.replace("/sign-in/") }
+      if (now.stage !== "setUp") return { heading: "Set up", status: "Checking your account…" }
+      // Someone with a passkey already uses it, or makes one on this device.
+      if (now.passkeys) return { heading: "Welcome back", problem: refused, button: withPasskeyButton, onSignIn: signIn, stop: "Make a passkey on this device", onStop: makeYours }
+      return { heading: "Make your passkey", problem: refused, button: "Create a passkey", onSignIn: makeYours }
     case "signIn":
-      return google() ? { heading: "Sign in", problem: refused, ...withGoogleFirst("Use a Passkey") } : { heading: "Sign in", problem: refused, button: "Sign in", onSignIn: signIn }
+      return {
+        heading: "Sign in",
+        problem: refused,
+        button: withPasskeyButton,
+        onSignIn: signIn,
+        stop: scanButton,
+        onStop: () => setSheet(true),
+        setup: google() && trusts() ? `Set up with your ${short()} account` : undefined,
+        onSetup: withGoogle,
+      }
   }
 }
 
@@ -741,8 +767,9 @@ function DoneMark() {
   )
 }
 
-/// Continue with Google as the button, and the passkey as the second way, `passkey` saying what that does.
-const withGoogleFirst = (passkey: string) => ({ button: "Continue with Google", onSignIn: withGoogle, stop: passkey, onStop: signIn })
+/// The two ways to sign in: a passkey, and a QR code a phone scans.
+const withPasskeyButton = <><Icon name="key" along />Sign in with passkey</>
+const scanButton = <><Icon name="qr-code" along />Scan from my phone</>
 
 /// The app's logo, or its initial on a plain tile when it has none or it doesn't load, joined to the network's mark.
 function Logos(props: { app: App }) {
@@ -805,9 +832,6 @@ function Can(props: { children: string }) {
 
 /// The link a signed-in device's camera opens to let in the device showing `code`: Devices, with Let In.
 const letIn = (code: string) => `${location.origin}/settings/sign-in/devices?let_in=${code}`
-
-/// Whether the page is a computer's, wide enough for its code beside its buttons; a phone's opens it in a sheet.
-const wide = () => viewport().width >= 720
 
 /// This browser's own code, which a device where its person is signed in scans to let it in, as a device asks for
 /// one (RFC 8628's device authorization, `scope` `browser`): where it is, and whatever device scanned it, as it
@@ -879,12 +903,11 @@ function scannedCode(text: string): CodeProblem | void {
 const Codes = () =>
   flow.flow === "signIn" ? <CodeTabs show={<OwnCode {...own()} onAgain={() => void showOwnCode()} />} onScan={scannedCode} /> : <OwnCode {...own()} onAgain={() => void showOwnCode()} />
 
-/// Whether the phone's sheet with this browser's code is open.
+/// Whether the sheet with this browser's code is open (Scan from my phone).
 const [sheet, setSheet] = createSignal(false)
-/// A browser signing in shows its own code from the start on a computer, and on a phone once its sheet opens. The
-/// app's own window shows the code its device has, which needs no asking.
-const signsInByCode = () => flow.flow === "signIn" && stage().stage !== "failed"
-const showsCode = () => (flow.flow === "signIn" && (wide() || sheet())) || flow.flow === "deviceInApp"
+/// A browser signing in shows its own code once its sheet opens. The app's own window shows the code its device has,
+/// which needs no asking.
+const showsCode = () => (flow.flow === "signIn" && sheet()) || flow.flow === "deviceInApp"
 createEffect(
   () => flow.flow === "signIn" && showsCode() && ownCode() === undefined,
   (needed) => void (needed && !asking && showOwnCode()),
@@ -915,9 +938,10 @@ render(
       onStop={shows().onStop}
       beside={shows().beside}
       done={shows().done}
-      aside={showsCode() && wide() && (signsInByCode() || flow.flow === "deviceInApp") && how() === "passkey" ? <Codes /> : undefined}
-      more={!wide() && (signsInByCode() || (flow.flow === "deviceInApp" && how() === "passkey")) ? "Sign in with a QR code" : undefined}
-      onMore={() => setSheet(true)}
+      setup={shows().setup}
+      onSetup={shows().onSetup}
+      more={shows().more}
+      onMore={shows().onMore}
     >
       <Sheet heading="Sign in with a QR code" open={sheet()} onClose={() => setSheet(false)}>
         <Show when={sheet()}>

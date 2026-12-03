@@ -1,6 +1,6 @@
 import { Button, Empty, History, Icon, Input, List, ListStyle, Menu, QrCode, Row, type Scenes, Screen, Section, SignIn, Split, styles, Text, View } from "ui"
 
-const look = styles({ code: { alignItems: "center", gap: 12, textAlign: "center" }, window: { height: 720 }, narrow: { height: 475 }, phone: { height: 844 }, pane: { width: 300, height: 475 }, toolbar: { flexDirection: "row", alignItems: "center", gap: 8, paddingInline: 16, paddingBlock: 12 }, total: { flexGrow: 1, textAlign: "end" }, steps: { flexDirection: "row", justifyContent: "space-between", paddingInline: 16, paddingBlock: 12 }, step: { gap: 16 }, question: { fontSize: 28, fontWeight: 700 } })
+const look = styles({ window: { height: 720 }, narrow: { height: 475 }, phone: { height: 844 }, pane: { width: 300, height: 475 }, toolbar: { flexDirection: "row", alignItems: "center", gap: 8, paddingInline: 16, paddingBlock: 12 }, total: { flexGrow: 1, textAlign: "end" }, steps: { flexDirection: "row", justifyContent: "space-between", paddingInline: 16, paddingBlock: 12 }, step: { gap: 16 }, question: { fontSize: 28, fontWeight: 700 } })
 
 /// A network's logo, as its edge serves it: a picture of its own.
 const network = (letter: string, fill: string) =>
@@ -356,9 +356,8 @@ export default {
       </View>
     ),
   },
-  // A computer's sign-in page: its own code beside the buttons, which a phone where its person is signed in scans to
-  // let it in, as Discord's and Steam's sign-in pages have it.
-  "Screens/Sign-in on a computer, with its code": {
+  // A computer's sign-in page: a passkey, a phone's QR code, and under a line what's for someone new.
+  "Screens/Sign-in on a computer": {
     alone: true,
     layout: "fullscreen",
     size: [960, 640],
@@ -367,53 +366,56 @@ export default {
       <View style={look.window}>
         <SignIn
           heading="Sign in"
-          button="Continue with Google"
+          button={<><Icon name="key" along />Sign in with passkey</>}
           onSignIn={() => {}}
-          stop="Use a Passkey"
+          stop={<><Icon name="qr-code" along />Scan from my phone</>}
           onStop={() => {}}
-          aside={
-            <View style={look.code}>
-              <QrCode link="https://network.example.com/settings/sign-in/devices?let_in=8MQJSNU3" label="A code a phone scans to let this device in" />
-              <Text>Scan with your phone's camera</Text>
-            </View>
-          }
+          setup="Set up with your PTC account"
+          onSetup={() => {}}
         />
       </View>
     ),
   },
-  // Once a phone has scanned it: the code faded under Scanned, until Let In there.
-  "Screens/Sign-in on a computer, its code scanned": {
+  // Once a phone has scanned the code: it fades under Scanned, until Let In there.
+  "Screens/A QR code, scanned": {
     alone: true,
-    layout: "fullscreen",
-    size: [960, 640],
-    touch: false,
-    render: () => (
-      <View style={look.window}>
-        <SignIn
-          heading="Sign in"
-          button="Continue with Google"
-          onSignIn={() => {}}
-          stop="Use a Passkey"
-          onStop={() => {}}
-          aside={
-            <View style={look.code}>
-              <QrCode link="https://network.example.com/settings/sign-in/devices?let_in=8MQJSNU3" label="A code a phone scans to let this device in" scanned="Scanned" />
-              <Text>Scanned by Andre's iPhone</Text>
-            </View>
-          }
-        />
-      </View>
-    ),
+    render: () => <QrCode link="https://network.example.com/settings/sign-in/devices?let_in=8MQJSNU3" label="A code a phone scans to let this device in" scanned="Scanned" />,
   },
-  // A phone's sign-in page: as it was, and one quiet way more, which opens its code in a sheet.
-  "Screens/Sign-in on a phone, with a QR code": {
+  // A phone's sign-in page, as an invite-only network has it: no line for someone new.
+  "Screens/Sign-in on a phone": {
     alone: true,
     layout: "fullscreen",
     touch: true,
     safeArea: [47, 0, 34, 0],
     render: () => (
       <View style={look.phone}>
-        <SignIn heading="Sign in" button="Continue with Google" onSignIn={() => {}} stop="Use a Passkey" onStop={() => {}} more="Sign in with a QR code" onMore={() => {}} />
+        <SignIn
+          heading="Sign in"
+          button={<><Icon name="key" along />Sign in with passkey</>}
+          onSignIn={() => {}}
+          stop={<><Icon name="qr-code" along />Scan from my phone</>}
+          onStop={() => {}}
+        />
+      </View>
+    ),
+  },
+  // A phone's sign-in page on a network that trusts an email domain.
+  "Screens/Sign-in on a phone, with set up": {
+    alone: true,
+    layout: "fullscreen",
+    touch: true,
+    safeArea: [47, 0, 34, 0],
+    render: () => (
+      <View style={look.phone}>
+        <SignIn
+          heading="Sign in"
+          button={<><Icon name="key" along />Sign in with passkey</>}
+          onSignIn={() => {}}
+          stop={<><Icon name="qr-code" along />Scan from my phone</>}
+          onStop={() => {}}
+          setup="Set up with your PTC account"
+          onSetup={() => {}}
+        />
       </View>
     ),
   },

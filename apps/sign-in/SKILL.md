@@ -4,14 +4,15 @@ description: Read before inviting someone to a network or taking someone out, wh
 metadata:
   title: "Sign-In"
   subtitle: "People, devices and passkeys"
-  about: "Invite people to your network, who sign in with a passkey or Google and no password. See and remove your devices and the AI assistants you let in."
+  about: "Invite people to your network, who sign in with a passkey and no password. See and remove your devices and the AI assistants you let in."
   category: "Privacy & Security"
 ---
 
 Sign-in is how people get into a network, and what acts as each of them: their devices, and the assistants they
 let in. A person signs in with a passkey at the network's address, or with a QR code a device of theirs scans. Google,
-where its edge has a Google client, is for joining: it proves once that they're who's invited or of the organisation's
-domain, and then signs in nobody who has a passkey. Every day it's asked whether each account still stands
+where its edge has a Google client, is only how someone sets up ("Set up with your PTC account", shown only where
+the network trusts a domain): it proves they're who's invited or of the organisation's domain, and they go straight on
+to make a passkey. It signs nobody in by itself. Every day it's asked whether each account still stands
 (`check_google`): whoever it refuses (suspended, deleted, out of the domain) is taken out, and the owners are told. An assistant becomes theirs when they answer
 that one question for it, and a new device when they also say the code it shows matches.
 
@@ -42,7 +43,7 @@ that one question for it, and a new device when they also say the code it shows 
   shows it, that signs another device's browser in as its person once, within two minutes, with no passkey. That browser
   is one of theirs in `devices` (`from` says which device's code signed it in), signed out by `remove_device` without
   signing out the one that showed it. It reaches what its person does, but lets no other device in and holds no key, so
-  the Vault stays locked. Only an app, or a browser signed in with a passkey or Google, shows one.
+  the Vault stays locked. Only an app, or a browser signed in with a passkey, shows one.
 - A device that isn't in shows a QR code too, on the sign-in page or in the app's own window: a link to Devices with
   `let_in` and its code, which a device of its person's opens with its camera. `scanned` says what it is (its name,
   `browser` or `app`, roughly where it asked from and when) and makes it theirs to answer; show that, and only `approve`
@@ -70,7 +71,7 @@ that one question for it, and a new device when they also say the code it shows 
   devices, assistants and passkeys stop working, they're in no group and shared nothing, and what they made stays,
   under a username nobody else is given. Whoever invites does it.
 - A device that isn't in yet shows a code and a link at the network's address. Its person opens the link where
-  they sign in, with a passkey or Google, on the device or any device of theirs, and says whether the code there
+  they sign in, with a passkey, on the device or any device of theirs, and says whether the code there
   matches. Pass both on as they are: the code is what keeps a stranger's device out. A device signed in reaches
   what's unencrypted at once, and what's encrypted once their passkey lets it hold the key.
   A device's code ends after 30 minutes and it shows another, so an old link says so and offers the new code. The
