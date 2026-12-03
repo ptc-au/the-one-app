@@ -22,7 +22,7 @@ end)
 # loop). Each call is a function of the server it runs on and how it reached it, which `run/2` runs and `forward/2`
 # runs again elsewhere.
 defmodule OneCore.Call do
-  defstruct [:actor, :subject, :caller, :own, :folder, :app, :app_artifact, :server, :forwarded, :installed]
+  defstruct [:actor, :subject, :caller, :own, :folder, :app, :app_artifact, :server, :forwarded, :for]
   def app(_call, "database"), do: Database
   def app(_call, "encryption"), do: Encryption
   def app(_call, "notifications"), do: Notifications

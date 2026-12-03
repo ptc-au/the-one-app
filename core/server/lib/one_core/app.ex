@@ -689,7 +689,7 @@ defmodule OneCore.App do
     they would from its own tools.
   - A service calls the app's functions with `OneCore.Service.app(self(), who, :rang, [4])`, which runs
     `Hello.rang(call, 4)` for `who`: one of `OneCore.Service.acts_for()`, which are who the app was installed for that
-    this server acts for, or one the app passed it, as `call.installed` or `call.subject`. That function has the call, so
+    this server acts for, or one the app passed it, as `call.for` or `call.subject`. That function has the call, so
     it's where a service keeps anything in the app's artifact or its database, and says so with
     `OneCore.Call.changed/1` where that changes what a screen shows: nobody else is told it ran. In a function of the service,
     `service` goes where `self()` does. Whoever its server is for comes first in `acts_for()`, so a service

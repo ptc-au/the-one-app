@@ -294,7 +294,7 @@ defmodule GitHubSync do
   # The app's key is the network's, in its Vault, and the app uses it as the network, as its jobs run, whoever's push
   # it's passing on: who may push is Git Repos' to say, before it asks.
   defp token(call, app) do
-    network = %{call | actor: nil, subject: call.installed}
+    network = %{call | actor: nil, subject: call.for}
     GitHub.token(call, app["id"], app["org"], Call.app(network, "vault").value(network, @item, "private_key"))
   end
 

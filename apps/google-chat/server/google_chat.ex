@@ -289,7 +289,7 @@ defmodule GoogleChat do
   # What's the network's is set up by its owners, and kept for whoever the app is installed for.
   def call("configure", inputs, call) do
     cond do
-      not installed?(call) and Call.owns?(%{call | subject: call.installed}) -> Call.tool(installed(call), call.app, "configure", inputs)
+      not installed?(call) and Call.owns?(%{call | subject: call.for}) -> Call.tool(installed(call), call.app, "configure", inputs)
       installed?(call) and (itself?(call) or Call.owns?(call)) -> run("configure", inputs, call)
       true -> raise Call.Refused, "Only the network's owners set up where Google sends Google Chat's events."
     end
@@ -446,11 +446,11 @@ defmodule GoogleChat do
   defp answer(status), do: {:ok, %{status: status, headers: [["content-type", "application/json"]], body: "{}"}}
 
   # Whether the call runs for whoever the app is installed for, where what's the network's is kept.
-  defp installed?(call), do: call.subject == call.installed
+  defp installed?(call), do: call.subject == call.for
 
   # The same call, for whoever the app is installed for. Whoever asked still asks: a server acting for a person asks
   # one acting for the network only for someone who may ask for it.
-  defp installed(call), do: %{call | subject: call.installed}
+  defp installed(call), do: %{call | subject: call.for}
 
   # Whether this app called it, for itself: One Core says which app called, and nothing asked can say.
   defp itself?(call), do: call.caller == call.app_artifact

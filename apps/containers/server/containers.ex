@@ -697,7 +697,7 @@ defmodule Containers do
 
     if map_size(updates) > 0 do
       # The settings are whoever's it was installed for, so it's they who must be owned, not whoever it runs for.
-      if not Call.owns?(%{call | subject: call.installed}), do: raise(Call.Refused, "Only its owner changes Containers' settings")
+      if not Call.owns?(%{call | subject: call.for}), do: raise(Call.Refused, "Only its owner changes Containers' settings")
       changed = Map.merge(settings, updates)
 
       case Artifact.read(call.own, "settings") do

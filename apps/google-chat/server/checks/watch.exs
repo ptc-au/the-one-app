@@ -17,7 +17,7 @@ root = Path.expand("../../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:exqlite, "~> 0.43"}])
 
 defmodule OneCore.Call do
-  defstruct [:actor, :subject, :installed, :app, :caller, :app_artifact]
+  defstruct [:actor, :subject, :for, :app, :caller, :app_artifact]
   def app(_call, "database"), do: Database
   def owns?(_call), do: true
 
@@ -210,7 +210,7 @@ Code.with_diagnostics([log: false], fn ->
 end)
 
 Logger.configure(level: :error)
-network = struct(OneCore.Call, actor: nil, subject: "network", installed: "network", app: "google-chat", app_artifact: "google-chat@1")
+network = struct(OneCore.Call, actor: nil, subject: "network", for: "network", app: "google-chat", app_artifact: "google-chat@1")
 as = fn who -> %{network | actor: who, subject: who} end
 space = "spaces/S"
 alice = "users/alice"

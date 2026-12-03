@@ -11,7 +11,7 @@ root = Path.expand("../../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}])
 
 defmodule OneCore.Call do
-  defstruct [:actor, :subject, :installed, :app, :caller]
+  defstruct [:actor, :subject, :for, :app, :caller]
   def app(_call, "database"), do: Database
 end
 
@@ -58,7 +58,7 @@ Code.with_diagnostics([log: false], fn ->
 end)
 
 Logger.configure(level: :error)
-call = struct(OneCore.Call, actor: nil, subject: "network", installed: "network", app: "google-chat-app")
+call = struct(OneCore.Call, actor: nil, subject: "network", for: "network", app: "google-chat-app")
 rows = &Explore.Database.query(nil, &1, &2)
 message = "spaces/S/messages/m1"
 

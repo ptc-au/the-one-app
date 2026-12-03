@@ -168,7 +168,7 @@ defmodule OneCore.Sandbox do
     try do
       about = %{
         "own" => [handle(context, call.own), Artifact.name(call.own)],
-        "installed" => call.installed,
+        "installed" => call.for,
         "subject" => call.subject,
         "actor" => call.actor,
         "caller" => call.caller,
@@ -200,7 +200,7 @@ defmodule OneCore.Sandbox do
 
     call = %Call{
       own: %Artifact{prefix: "#{owner}/own/#{name}/"},
-      installed: owner,
+      for: owner,
       folder: nil,
       server: Server.key(),
       subject: owner,
@@ -316,7 +316,7 @@ defmodule OneCore.Sandbox do
 
   # The bucket's keys of the alarms of the call's app, for whose data it keeps, which is all it may reach there.
   defp op("alarms", request, call, _context) do
-    alarms = "#{User.owner(Artifact.name(call.own))}/alarms/#{call.installed}/#{call.app}/"
+    alarms = "#{User.owner(Artifact.name(call.own))}/alarms/#{call.for}/#{call.app}/"
     key = request["list"] || request["write"] || request["remove"]
     if not (is_binary(key) and String.starts_with?(key, alarms)), do: raise("An app reaches only its own alarms, #{alarms}")
 

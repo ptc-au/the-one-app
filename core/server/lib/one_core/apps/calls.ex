@@ -547,7 +547,7 @@ defmodule OneCore.Apps.Calls do
   """
   def running(%Call{} = call, fun) do
     was = Logger.metadata()
-    Logger.metadata(app_artifact: call.app_artifact, installed: call.installed, subject: call.subject)
+    Logger.metadata(app_artifact: call.app_artifact, for: call.for, subject: call.subject)
 
     try do
       fun.()
@@ -594,7 +594,7 @@ defmodule OneCore.Apps.Calls do
 
     case Enum.find(servers, &(&1 == pin or named.(&1) == String.downcase(pin))) do
       nil ->
-        raise "No server called #{pin} runs #{call.app} for #{call.installed}. " <>
+        raise "No server called #{pin} runs #{call.app} for #{call.for}. " <>
                 if(servers == [], do: "None does.", else: "They're #{Enum.map_join(servers, ", ", &(OneCore.Servers.name(&1) || &1))}.")
 
       server ->
@@ -611,7 +611,7 @@ defmodule OneCore.Apps.Calls do
 
     %Call{
       own: %Artifact{prefix: own <> "/"},
-      installed: at,
+      for: at,
       folder: Path.join(Server.home(), own),
       server: Server.key(),
       subject: subject,

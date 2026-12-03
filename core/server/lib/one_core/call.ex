@@ -38,10 +38,10 @@ defmodule OneCore.Call do
   # What a process other than the call's own is told where it would have another server run the call (`pid`).
   @not_own "Another server runs this, and only the call's own process can have it run there: not one the app started for it."
 
-  @enforce_keys [:own, :installed, :folder, :server, :subject, :actor, :app, :app_artifact, :request, :loaded, :forwarded, :pid]
+  @enforce_keys [:own, :for, :folder, :server, :subject, :actor, :app, :app_artifact, :request, :loaded, :forwarded, :pid]
   defstruct [
     :own,
-    :installed,
+    :for,
     :folder,
     :server,
     :subject,
@@ -170,7 +170,7 @@ defmodule OneCore.Call do
       OneCore.Call.webhook(call, "events")
       #=> "/webhooks/network/google-chat/3q2-…"
   """
-  def webhook(%__MODULE__{installed: at, app: app}, name), do: OneCore.Apps.Webhooks.create(at, app, name)
+  def webhook(%__MODULE__{for: at, app: app}, name), do: OneCore.Apps.Webhooks.create(at, app, name)
 
   @doc """
   Runs `hook`, one this call's app offers (`offers/0`), for whoever this call runs for, as One Core runs its own:
@@ -182,7 +182,7 @@ defmodule OneCore.Call do
 
       OneCore.Call.run_hook(call, "removed", %{"artifact" => name, "what" => "restored"})
   """
-  def run_hook(%__MODULE__{installed: at, app: app, actor: actor, subject: subject}, hook, about) do
+  def run_hook(%__MODULE__{for: at, app: app, actor: actor, subject: subject}, hook, about) do
     name = "#{app}.#{hook}"
 
     case Hooks.offered(name, at) do
@@ -323,7 +323,7 @@ defmodule OneCore.Call do
        Map.merge(OneCore.Apps.Version.listing(version), %{
          name: name,
          app: version.artifact,
-         installed: at,
+         for: at,
          entrypoints: version.entrypoints,
          widgets: version.widgets,
          settings: version.settings,

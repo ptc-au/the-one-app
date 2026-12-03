@@ -257,7 +257,7 @@ defmodule GoogleChatApp do
   # theirs, and an app that requires it (a bridge) asks for itself. `renew_subscriptions` is the clock's too.
   @impl true
   def call(tool, inputs, %Call{caller: nil} = call) when tool != "renew_subscriptions" do
-    if not Call.owns?(%{call | subject: call.installed}),
+    if not Call.owns?(%{call | subject: call.for}),
       do: raise(Call.Refused, "Only the owners of whoever Google Chat App is installed for use it.")
 
     run(tool, inputs, call)

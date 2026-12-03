@@ -9,7 +9,7 @@ Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2
 # What Sign-in asks of One Core beyond the bucket: its edge says which devices wait, the network's owner is alice,
 # and each notice sent is one step, as it's sent across the network.
 defmodule OneCore.Call do
-  defstruct [:own, :installed, :folder, :server, :subject, :actor, :app]
+  defstruct [:own, :for, :folder, :server, :subject, :actor, :app]
 
   def tool(_call, "notifications", "send", inputs) do
     Explore.step("send to #{inputs["to"]}")

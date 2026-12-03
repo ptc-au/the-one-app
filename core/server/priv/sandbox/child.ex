@@ -8,7 +8,7 @@ defmodule OneCore.Call do
   # the server. `id` is the call's, which the server knows it by: a call that has ended asks nothing more.
   alias OneCore.Sandbox.Child
 
-  defstruct [:id, :own, :installed, :folder, :server, :subject, :actor, :caller, :app, :app_artifact, :loaded, :forwarded]
+  defstruct [:id, :own, :for, :folder, :server, :subject, :actor, :caller, :app, :app_artifact, :loaded, :forwarded]
 
   def app(%__MODULE__{loaded: loaded, app: app}, name) do
     case loaded do
@@ -342,7 +342,7 @@ defmodule OneCore.Sandbox.Child do
   defp called(id, what, about) do
     Process.put(:"$one_call", id)
     # Whose call it is, as a server's process running one says (`OneCore.Apps.Calls`).
-    Logger.metadata(installed: about["installed"], subject: about["subject"])
+    Logger.metadata(for: about["installed"], subject: about["subject"])
 
     result =
       try do
@@ -421,7 +421,7 @@ defmodule OneCore.Sandbox.Child do
     %OneCore.Call{
       id: id,
       own: artifact(about["own"]),
-      installed: about["installed"],
+      for: about["installed"],
       # Relative to the folder the VM starts in, where it may write: an AppContainer on Windows can't look at the folders
       # above an absolute path, so Elixir's `File.mkdir_p` on one fails with `:enotdir`.
       folder: Enum.at(about["own"], 1),

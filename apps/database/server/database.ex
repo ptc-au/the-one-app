@@ -292,7 +292,7 @@ defmodule Database do
 
   # Where this database's alarms are, for One Core's clock (`OneCore.Jobs`), `<whose>/alarms/<installed for>/<app>/`,
   # under whose data it is.
-  defp alarms(call), do: "#{OneCore.User.owner(OneCore.Artifact.name(call.own))}/alarms/#{call.installed}/#{call.app}/"
+  defp alarms(call), do: "#{OneCore.User.owner(OneCore.Artifact.name(call.own))}/alarms/#{call.for}/#{call.app}/"
 
   @doc "Runs one SQL statement in a transaction, with a `?` for each value, and gives its rows."
   def query({sqlite, db}, sql, values \\ []) do
