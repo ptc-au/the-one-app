@@ -9,7 +9,7 @@ defmodule Database do
   def icon, do: "icon.svg"
 
   @impl true
-  def requires, do: %{"core" => ">= 0.48.46"}
+  def requires, do: %{"core" => ">= 0.48.50"}
 
   require Logger
   alias Database.{Lease, Timers}
