@@ -178,11 +178,15 @@ const deploy = async (/** @type {string} */ name, /** @type {string} */ file, /*
   // tunnels' tokens each time, which are the same until a tunnel's made again.
   const kept = `${here}/workers/${name}/secrets`;
   const given = `${here}/workers/${name}/deploying.secrets`;
-  const tunnels = ["edge", "fallback"].includes(built.workers.find((worker) => worker.name === name).kind);
+  const { kind } = built.workers.find((worker) => worker.name === name);
+  const tunnels = ["edge", "fallback"].includes(kind);
   const secrets = (existsSync(kept) ? await Bun.file(kept).text() : "") + (tunnels ? `\nTUNNEL_TOKEN=${network.token}\nRELAY_TOKEN=${relay.token}\n` : "");
   if (secrets.trim()) await Bun.write(given, secrets, { mode: 0o600 });
   const failed = await wrangler("deploy", "-c", config(name, file), ...(secrets.trim() ? ["--secrets-file", given] : []), ...more);
   rmSync(given, { force: true });
+  // The fallback server is the edge's spare: one that doesn't deploy leaves the rest deployed (`fallback`, which says
+  // why), where it rolled back the whole edge (personal network, 4 Dec: Cloudflare refused its apps' containers).
+  if (failed && kind === "fallback") throw new Error(`${name} didn't deploy`);
   if (failed) await back(`${name} didn't deploy`);
   deployed.push(name);
 };
