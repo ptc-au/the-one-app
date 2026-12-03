@@ -20,6 +20,7 @@ defmodule OneCore.Apps do
   """
   use GenServer
   require Logger
+  require OpenTelemetry.Tracer, as: Tracer
   alias OneCore.{Bucket, Call, Hooks, Iroh, Jobs, Server, Servers, Services, Skills, User}
   alias OneCore.Apps.{Listings, LoadedVersion, Store, Version, Visible}
 
@@ -158,7 +159,12 @@ defmodule OneCore.Apps do
   @doc "The apps installed for `owners`, by name, the first's found first. One this server hasn't looked at is first."
   def versions(owners) do
     with :unknown <- ask({:running, owners}) do
-      Enum.each(owners, &sync/1)
+      # Under a span of its own, as it reads the bucket in another process: a server that rarely sees someone (the
+      # Cloudflare fallback, 3 Dec) spent 1.4 s of a call here with nothing to say so.
+      Tracer.with_span "apps sync", %{attributes: %{"one.for" => Enum.join(owners, " ")}} do
+        Enum.each(owners, &sync/1)
+      end
+
       ask({:running, owners})
     end
   end
