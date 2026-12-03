@@ -7,6 +7,7 @@
 // Parts of the platform talk where the protocols they speak overlap (`OneCore.Protocol`): a server says the range it
 // speaks, and its build, as it says what it is, and a call from outside says the edge's (`origin.ts`).
 import { verifiedKey, NETWORK } from "../ask.ts";
+import { reached } from "../origin.ts";
 import { admits, reader, servers } from "../presigner/presigner.ts";
 import { followCore } from "../updater/core.ts";
 import type { Input, Reported } from "../updater/rules.ts";
@@ -60,7 +61,7 @@ export default {
     if (url.pathname === "/relay/admits") return handleAdmits(env, request);
     // The relay itself, and iroh's probe of how far away it is, are the network server's that runs it, at the relay's
     // tunnel (`OneCore.Tunnel`): passed on as they are, a WebSocket's frames too, which the edge doesn't touch.
-    if (url.pathname === "/relay" || url.pathname === "/ping") return fetch(new Request(`${env.RELAY_ORIGIN}${url.pathname}${url.search}`, request));
+    if (url.pathname === "/relay" || url.pathname === "/ping") return reached(env, url.pathname === "/relay" ? "relay" : "ping", await fetch(new Request(`${env.RELAY_ORIGIN}${url.pathname}${url.search}`, request)));
     return refuse(404, "The relay is at /relay");
   },
 } satisfies ExportedHandler<Env>;

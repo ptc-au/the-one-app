@@ -30,7 +30,13 @@ export const assumptions = [
     id: "tunnel-530",
     says: "Cloudflare answers a request to a tunnel with no connected replica with error 1033, status 530.",
     doc: "https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-1xxx-errors/error-1033/",
-    rulesOut: "calls finding no server without the fallback hearing of it (`checks/fallback.ts`: a call that finds none sets `unserved`)",
+    rulesOut: "requests finding no server without the fallback hearing of it (`checks/fallback.ts`: any a client makes that finds none sets `unserved`)",
+  },
+  {
+    id: "container-clock",
+    says: "In the fallback's Cloudflare Container, a Firecracker microVM with its own kernel, no time service runs and no systemd booted it, so the kernel may never say its clock is synchronised (`adjtimex` keeps TIME_ERROR) and `time-sync.target` is never reached: the server starts there without waiting for either (`synchronised` in `clients/cli/src/serving.rs`), as it does for anything else only a booted host gives. Missing on 3 Dec: the server waited for the clock until it was stopped, every time.",
+    doc: "https://www.freedesktop.org/software/systemd/man/latest/systemd.special.html#time-sync.target, https://developers.cloudflare.com/containers/concepts/architecture/, https://github.com/firecracker-microvm/firecracker/blob/main/FAQ.md",
+    rulesOut: "a fallback that was started never answering (`checks/fallback.ts`: a container that's started answers by its next look)",
   },
   {
     id: "presence-notices",

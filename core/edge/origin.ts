@@ -6,10 +6,11 @@
 // the tunnel's hostname is on the internet like any other.
 //
 // Where no replica is connected, Cloudflare answers 530 (its error 1033): the network's fallback server is starting,
-// or none is on, and a call is held for one, tried again every `AGAIN`, until its time is up. Each time it finds none,
-// `Presence` is told (`unserved`), which is what wakes the fallback server (`fallback/decide.ts`), and how long calls
-// have found none is how a server that went without a word is taken as gone.
+// or none is on, and a call is held for one, tried again every `AGAIN`, until its time is up. Each time any request
+// finds none, `Presence` is told (`unserved`), which is what wakes the fallback server (`fallback/decide.ts`), and how
+// long held calls have found none is how a server that went without a word is taken as gone.
 import { hex } from "./ask.ts";
+import type { Request } from "./fallback/decide.ts";
 import { SPEAKS, here } from "./relay/common.ts";
 
 /** A W3C `traceparent`: its trace and span. */
@@ -44,6 +45,15 @@ export function step(parent: string | undefined, name: string, start: number, at
   console.log(JSON.stringify({ telemetry: { name, traceparent, parent, start, end: Date.now(), attributes, ...(error && { error }) } }));
 }
 
+/**
+ * `answer` from one of the network's tunnels to `request`, having told `Presence` where it found no server (530), which
+ * wakes the network's fallback server for whatever a client asked (`fallback/decide.ts`).
+ */
+export async function reached(env: Env, request: Request, answer: Response): Promise<Response> {
+  if (answer.status === 530) await here(env.PRESENCE, (presence) => presence.unserved(request)).catch(() => {});
+  return answer;
+}
+
 /** The header the origin secret is shown in. */
 const SECRET = "one-origin";
 
@@ -56,11 +66,11 @@ export async function secret(env: Env): Promise<string> {
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-/** Asks the network's servers at `path`, as `init` says, with the origin secret. */
-async function origin(env: Env, path: string, init: RequestInit = {}) {
+/** Asks the network's servers `request` at `path`, as `init` says, with the origin secret. */
+async function origin(env: Env, request: Request, path: string, init: RequestInit = {}) {
   const headers = new Headers(init.headers);
   headers.set(SECRET, await secret(env));
-  return fetch(`${env.ORIGIN}${path}`, { ...init, headers });
+  return reached(env, request, await fetch(`${env.ORIGIN}${path}`, { ...init, headers }));
 }
 
 /** `message` as the edge passes it to a server: saying the edge's protocol and build. */
@@ -74,7 +84,7 @@ function stamped(env: Env, message: string) {
  * milliseconds where none is connected, or the one it reached was stopping. `signal` is its caller's, whose going
  * the server hears as the request's (`origin.rs`), and stops it waiting.
  */
-export async function forward(env: Env, message: string, hold = HOLD, signal?: AbortSignal): Promise<Forwarded> {
+export async function forward(env: Env, message: string, hold = HOLD, signal?: AbortSignal, request: Request = "call"): Promise<Forwarded> {
   const start = Date.now();
   const until = start + hold;
   const body = stamped(env, message);
@@ -82,7 +92,7 @@ export async function forward(env: Env, message: string, hold = HOLD, signal?: A
   for (let tries = 1; ; tries++) {
     let why: string;
     try {
-      const answer = await origin(env, "/server/call", { method: "POST", body, signal });
+      const answer = await origin(env, request, "/server/call", { method: "POST", body, signal });
       if (answer.ok) {
         const answered = answer.status === 202 ? "" : await answer.text();
         step(parent, "origin call", start, { "one.tries": tries, "one.bytes": answered.length });
@@ -90,7 +100,6 @@ export async function forward(env: Env, message: string, hold = HOLD, signal?: A
       }
       // 530: no server is connected. 503: the one reached is stopping, or stepped aside.
       if (answer.status !== 530 && answer.status !== 503) return { why: `The network's servers answered ${answer.status}: ${(await answer.text()).slice(0, 200)}` };
-      if (answer.status === 530 && hold > 0) await here(env.PRESENCE, (presence) => presence.unserved()).catch(() => {});
       why = STARTING;
     } catch (error) {
       if (signal?.aborted) return { why: "Whoever asked went away" };
@@ -106,10 +115,10 @@ export async function forward(env: Env, message: string, hold = HOLD, signal?: A
 
 /** Tells the network's servers `message`, a JSON-RPC notification: the one it reaches tells the others (`OneCore.Mcp`). */
 export async function notify(env: Env, message: string): Promise<void> {
-  await forward(env, message, 0).catch(() => {});
+  await forward(env, message, 0, undefined, "notification").catch(() => {});
 }
 
 /** The stream of what the server it reaches tells the clients watching it (`notifications/one/changed`), as server-sent events. */
 export async function listen(env: Env, signal: AbortSignal): Promise<Response> {
-  return origin(env, "/server/listen", { signal, headers: { accept: "text/event-stream" } });
+  return origin(env, "listen", "/server/listen", { signal, headers: { accept: "text/event-stream" } });
 }

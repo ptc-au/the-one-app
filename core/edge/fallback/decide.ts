@@ -2,7 +2,7 @@
 // looked and what it kept in, what to do and what to keep out, which `checks/fallback.ts` runs through every
 // interleaving its assumptions allow.
 //
-// It runs only while it's used. It starts when a call finds no server to take it (the edge holds the call meanwhile,
+// It runs only while it's used. It starts when any request a client makes finds no server to take it (the edge holds a call meanwhile,
 // `origin.ts`), unless one of the network's servers is ready, or is restarting onto an update, which is back within
 // seconds and the edge holds calls for: so a release's restart doesn't start it, and a server that crashed or lost
 // its power has it started once a call finds none, within `LOOK`. One that went without a word is still ready as
@@ -44,6 +44,33 @@ export type Seen = {
 
 /** When calls began to find no server, one held after another, and when one last did, in ms since 1970. */
 export type Unserved = { since: number; at: number };
+
+/**
+ * What the edge asks the network's servers (`origin.ts`, `relay/relay.ts`): a call, held until a server takes it; a
+ * client listening for what they say (`GET /mcp`); the app's connection to the relay and iroh's probe of how far away
+ * it is (`/relay`, `/ping`), which run on the relay's own tunnel; and the edge's own notification to them, as of a
+ * server that came or went.
+ */
+export const REQUESTS = ["call", "listen", "relay", "ping", "notification"] as const;
+export type Request = (typeof REQUESTS)[number];
+
+/** How long after a call found no server another that does is still the same span of it: a held call tries every 250 ms. */
+export const STILL = 1_000;
+
+/**
+ * What `Presence` keeps once `request` found no server, at `now`, from what it kept (`was`): any a client makes wakes
+ * the fallback, as the app's own retries of the relay are all a person's devices may make while every server is off
+ * (3 Dec). Only a held call, which tries again every 250 ms, makes a span long enough to say a server that's ready went
+ * without a word (`BLIP`): the relay has a tunnel of its own, run by one server, which has none for a while as it
+ * moves to another, while the network's servers are ready. The edge's own notification wakes nothing, as it tells of
+ * the fallback stopping too.
+ */
+export function unserved(was: Unserved | null, now: number, request: Request): Unserved | null {
+  if (request === "notification") return was;
+  const ongoing = was !== null && now - was.at < STILL;
+  if (request === "call") return { since: ongoing ? was.since : now, at: now };
+  return ongoing ? was : { since: now, at: now };
+}
 
 /** What it keeps between looks: when it started, and when it last stopped. */
 export type Kept = { started: number | null; slept: number | null };

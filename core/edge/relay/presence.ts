@@ -22,7 +22,7 @@ import { servers as listed, reader } from "../presigner/presigner.ts";
 import type { Input, Reported } from "../updater/rules.ts";
 import { holder } from "./holder.ts";
 import type { Presence as Here, Protocol, ServerReadyReason, ServerStatus } from "./common.ts";
-import type { Unserved } from "../fallback/decide.ts";
+import { unserved, type Request, type Unserved } from "../fallback/decide.ts";
 
 /**
  * How long a server may say nothing before it's taken as gone: it says what it is every 15 s
@@ -48,8 +48,6 @@ const STOPPING = 60_000;
  * back is known again as it says what it is, so forgetting loses nothing.
  */
 const REAP = 24 * 60 * 60_000;
-/** How long after a call found no server another that does is still the same span of it: a held call tries every 250 ms. */
-const STILL = 1_000;
 
 /**
  * Says `name` happened, with `attributes`, and `error` where it's a problem, in Telemetry as a span of its own, with
@@ -197,13 +195,13 @@ export class Presence extends DurableObject<Env> {
   }
 
   /**
-   * A call found no server to take it (`origin.ts`), now: what wakes the network's fallback server
-   * (`fallback/decide.ts`). Calls that find none one after another, as a held call tries again, are one span of it.
+   * `request` found no server to take it (`origin.ts`), now: what wakes the network's fallback server
+   * (`fallback/decide.ts`).
    */
-  async unserved() {
-    const now = Date.now();
-    const was = await this.ctx.storage.get<Unserved>("unserved");
-    await this.ctx.storage.put("unserved", { since: was && now - was.at < STILL ? was.since : now, at: now } satisfies Unserved);
+  async unserved(request: Request) {
+    const was = (await this.ctx.storage.get<Unserved>("unserved")) ?? null;
+    const now = unserved(was, Date.now(), request);
+    if (now !== was) await this.ctx.storage.put("unserved", now);
   }
 
   /** When calls began to find no server, and when one last did (`unserved`), or `null`. */
