@@ -259,17 +259,19 @@ defmodule SoftwareUpdate do
   def hooks, do: ["edge"]
 
   @impl true
-  def hook("edge", %{"build" => build}, call) do
+  def hook("edge", %{"build" => build} = about, call) do
     # A deploy takes minutes, and a hook ten seconds at most.
     Task.start(fn ->
       # The edge asks again while a deploy runs (PTC, 2 Dec: 13 s after the first, for each of 41 builds), and a second
       # deploy of the build empties the folder the first runs in, so both failed, though the edge reached the build.
       # One runs at a time for a build, the name it's held under going when it ends, however it does; it says how it went.
-      if :global.register_name({__MODULE__, :edge, build}, self()) == :yes do
+      # Nor while one this server started may still run, as one a restart left does, which says nothing: the network's
+      # update waits for it, until its end of time (`core/edge/checks/edge-deploys.ts`).
+      if :global.register_name({__MODULE__, :edge, build}, self()) == :yes and not deploying?() do
         # A deploy that raises or exits says why it failed, as one that went back does: left unsaid, the update waits out its ten minutes.
         result =
           try do
-            with {:ok, token} <- token(call), do: deploy(build, token)
+            with {:ok, token} <- token(call), do: deploy(build, about["until"], token)
           rescue
             error -> {:error, Exception.message(error)}
           catch
@@ -281,6 +283,17 @@ defmodule SoftwareUpdate do
     end)
 
     :ok
+  end
+
+  # Where a deploy this server started keeps its end of time (`until`, ms since 1970), by which `deploy.js` has stopped
+  # itself, as long as it may run: the folder outlives a restart, which leaves a deploy running.
+  defp marker, do: Path.join([OneCore.Server.home(), "edge", "deploying"])
+
+  defp deploying? do
+    case File.read(marker()) do
+      {:ok, until} -> String.to_integer(String.trim(until)) > System.os_time(:millisecond)
+      _ -> false
+    end
   end
 
   defp token(call) do
@@ -298,8 +311,9 @@ defmodule SoftwareUpdate do
   end
 
   # Deploys this server's build of the edge from a copy of its own, where Bun installs Wrangler, to the network's
-  # address: `:ok`, or `{:error, why}`, the error it said (`why/1`).
-  defp deploy(build, token) do
+  # address, stopping before `until`, when the network's update may start another (ms since 1970), as `deploy.js` is
+  # told: `:ok`, or `{:error, why}`, the error it said (`why/1`).
+  defp deploy(build, until, token) do
     with ^build <- OneCore.Builds.build(),
          from when is_binary(from) <- OneCore.Release.edge(),
          address when is_binary(address) <- Application.get_env(:one_core, :address),
@@ -309,20 +323,26 @@ defmodule SoftwareUpdate do
       File.mkdir_p!(Path.dirname(folder))
       File.cp_r!(from, folder)
       env = [{"CLOUDFLARE_API_TOKEN", token}]
+      if until, do: File.write!(marker(), "#{until}")
 
-      with %{exit: 0} <- OneCore.Command.run([bun, "install", "--frozen-lockfile"], 300, cd: folder),
-           %{exit: 0, stdout: said} <- OneCore.Command.run([bun, "deploy.js", address], 600, cd: folder, env: env) do
-        Logger.info(String.trim(said))
-        File.rm_rf(folder)
-        :ok
-      else
-        %{stdout: said, stderr: errors} ->
-          said = said <> errors
-          why = why(said)
-          # Its cause first, as a log keeps only the start of what it's given (1,020 characters).
-          Logger.error("The edge wasn't deployed: #{why}\n#{said}")
-          {:error, why}
-      end
+      ended =
+        with %{exit: 0} <- OneCore.Command.run([bun, "install", "--frozen-lockfile"], 300, cd: folder),
+             %{exit: 0, stdout: said} <-
+               OneCore.Command.run([bun, "deploy.js", address | if(until, do: ["--until", "#{until}"], else: [])], 600, cd: folder, env: env) do
+          Logger.info(String.trim(said))
+          File.rm_rf(folder)
+          :ok
+        else
+          %{stdout: said, stderr: errors} ->
+            said = said <> errors
+            why = why(said)
+            # Its cause first, as a log keeps only the start of what it's given (1,020 characters).
+            Logger.error("The edge wasn't deployed: #{why}\n#{said}")
+            {:error, why}
+        end
+
+      File.rm(marker())
+      ended
     else
       {:error, why} -> {:error, why}
       nil -> {:error, "This server has no edge to deploy, or no address to deploy it to"}

@@ -182,7 +182,8 @@ defmodule OneCore.Release do
     "next_program" => nil,
     "went_back" => nil,
     "deploys_edge" => false,
-    "edge_went_back" => nil
+    "edge_went_back" => nil,
+    "edge_deployed" => nil
   }
 
   # What a line the program keeping it running said is, a `Told`.
@@ -414,9 +415,10 @@ defmodule OneCore.Release do
   end
 
   @doc """
-  Says how deploying the edge of `build` went (the hook `edge`): `:ok`; `{:setup, why}`, where it can't as the network
-  isn't set up for it, as with no token; or `{:error, why}`, where the deploy went back. The network's update says
-  which once, and never holds its servers for it (`core/edge/updater/updater.ts`).
+  Says how deploying the edge of `build` went (the hook `edge`), once it has ended: `:ok`; `{:setup, why}`, where it
+  can't as the network isn't set up for it, as with no token; or `{:error, why}`, where the deploy went back. The
+  network's update says which once, never holds its servers for it, and starts no other deploy until it's said
+  (`edge_deployed`) or its time is up (`core/edge/updater/rules.ts`).
   """
   def edge_deployed(build, result) do
     went =
@@ -426,7 +428,7 @@ defmodule OneCore.Release do
         {:error, why} -> %{"build" => build, "why" => why}
       end
 
-    told(%{"edge_went_back" => went})
+    told(%{"edge_went_back" => went, "edge_deployed" => build})
     :ok
   end
 

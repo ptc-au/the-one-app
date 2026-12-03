@@ -14,7 +14,9 @@ that build's edge, the part of the network at its address (`core/edge/updater/up
 the network, a server says it deploys the edge (`deploys_edge`), and one ready server on the build is told to. The
 deploy checks Cloudflare says the edge is live as that build and rolls every Worker back if not. It's tried once a build, and Update
 Now tries again: `edge_update` says `needs_setup` where this app can't use the token, and `failed`, with why, where
-the deploy went back.
+the deploy went back. One deploys at a time, whoever's build it is: a newer build's waits until the one under way says
+it ended, or its time is up, which that deploy stops itself a minute before, rolled back or not. A deploy by hand
+(`bun edge.js deploy`) refuses a network whose servers deploy its edge.
 
 It deploys with the network's Cloudflare API token, `CLOUDFLARE_API_TOKEN` in each server's environment (its env
 file, which its secrets manager writes), a token that can edit Workers and read the zone of the network's address.

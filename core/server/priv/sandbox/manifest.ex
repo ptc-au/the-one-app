@@ -317,9 +317,10 @@ defmodule OneCore.App.Manifest do
      """
      The network's edge is on an older build than its servers, and this server, on theirs, is to deploy its build's
      edge (`core/edge/updater/updater.ts`). It's observed by the apps installed for the network, and it's about the
-     `build`. An app that deploys the edge deploys `OneCore.Release.edge/0`, this server's build of it, with
-     `deploy.js` beside it, and says how that went with `OneCore.Release.edge_deployed/2`. A server says it deploys the
-     edge (`deploys_edge`) while an app hooks into this.
+     `build`, and `until`, when the network's update may start another deploy (ms since 1970), which this one stops
+     before. An app that deploys the edge deploys `OneCore.Release.edge/0`, this server's build of it, with
+     `deploy.js` beside it, given `--until`, and says how that went with `OneCore.Release.edge_deployed/2`. A server says
+     it deploys the edge (`deploys_edge`) while an app hooks into this.
      """},
     {"renamed", :collect,
      """
