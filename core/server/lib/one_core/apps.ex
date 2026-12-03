@@ -159,12 +159,7 @@ defmodule OneCore.Apps do
   @doc "The apps installed for `owners`, by name, the first's found first. One this server hasn't looked at is first."
   def versions(owners) do
     with :unknown <- ask({:running, owners}) do
-      # Under a span of its own, as it reads the bucket in another process: a server that rarely sees someone (the
-      # Cloudflare fallback, 3 Dec) spent 1.4 s of a call here with nothing to say so.
-      Tracer.with_span "apps sync", %{attributes: %{"one.for" => Enum.join(owners, " ")}} do
-        Enum.each(owners, &sync/1)
-      end
-
+      synced(owners)
       ask({:running, owners})
     end
   end
@@ -515,9 +510,18 @@ defmodule OneCore.Apps do
   # app this server doesn't run is looked for first.
   defp begin(owners, name) do
     with {:absent, _missing} <- ask({:begin, owners, name}),
-         _ = Enum.each(Enum.uniq(owners ++ [@network]), &sync/1),
+         _ = synced(Enum.uniq(owners ++ [@network])),
          {:absent, _missing} <- ask({:begin, owners, name}),
          do: {:error, "There's no app named #{name}"}
+  end
+
+  # A call that waits for this server to look at whose apps it runs does under a span of its own, as the look reads the
+  # bucket in another process: a server that rarely sees someone (the Cloudflare fallback, 3 Dec), or one that just
+  # started, spent 1.4 to 2 s of a call here with nothing to say so.
+  defp synced(owners) do
+    Tracer.with_span "apps sync", %{attributes: %{"one.for" => Enum.join(owners, " ")}} do
+      Enum.each(owners, &sync/1)
+    end
   end
 
   @doc "Returns once this server has started the apps it runs whether or not it's asked for them."
