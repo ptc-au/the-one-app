@@ -348,11 +348,15 @@ async fn window(started: Instant, entrypoint: &str, subject: Option<&str>, link:
     let asked: Arc<Mutex<HashMap<String, Asked>>> = Arc::default();
     let asked_native = Instant::now();
     let cpu_before = thread_cpu();
-    let native = Native::get()?;
+    let first = std::hint::black_box(Native::get()?);
+    let got_first = asked_native.elapsed();
+    let native = std::hint::black_box(Native::get()?);
     let got_native = asked_native.elapsed();
+    drop(first);
+    let dropped = asked_native.elapsed();
     let cpu = thread_cpu() - cpu_before;
     Opening::step(&view, "native");
-    eprintln!("{view}: the windows' thread's handle in {} µs ({cpu} µs on the CPU, on {:?} at QoS {}), its opening's step in {} µs", got_native.as_micros(), std::thread::current().name(), qos(), (asked_native.elapsed() - got_native).as_micros());
+    eprintln!("{view}: the windows' thread's handle in {} µs, again by {} µs, the first let go by {} µs ({cpu} µs on the CPU, on {:?} at QoS {})", got_first.as_micros(), got_native.as_micros(), dropped.as_micros(), std::thread::current().name(), qos());
     let to = channel(entrypoint, subject, link, launcher, menu_bar, asked.clone(), native, Place::Window(window.clone()))?;
     Opening::step(&view, "channel");
     let options = options(&kind, entrypoint, subject, &name);
