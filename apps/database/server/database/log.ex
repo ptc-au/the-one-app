@@ -8,9 +8,12 @@ defmodule Database.Log do
   blob with no pages.
 
   `snapshot/<number>` is the whole database file as it was after that log blob, which any SQLite opens. The newest
-  two are kept and the ones before them removed, since the log after a snapshot is all that's read with it. The
-  log itself is kept whole: no number is ever given up, which is what makes writing the next one the lease, and
-  it's what a database is put back to an earlier moment from.
+  two are kept and the ones before them removed, since the log after a snapshot is all that's read with it. So the
+  entries before the older snapshot are never read again by a server opening the database, and once that has been so
+  for two days each is replaced by one that holds nothing (`erase/2`), as 2.8 GB of Backups' own database's 38,581
+  entries were. No number is ever given up, which is what makes writing
+  the next one the lease: a server that was cut off for long, and writes the number after the last it read, finds it
+  taken, as it would have, and not that its write landed where no one reads.
 
   Nothing here needs more of the bucket than writing a blob only if it's absent.
 
@@ -71,8 +74,70 @@ defmodule Database.Log do
   """
   def keep(artifact, number, copy) do
     Artifact.upload_file(artifact, name("snapshot", number), copy)
-    for old <- Enum.drop(Enum.reverse(Artifact.list(artifact, "snapshot/")), 2), do: Artifact.remove(artifact, old)
+
+    case Enum.reverse(Artifact.list(artifact, "snapshot/")) do
+      [_newest, older | gone] ->
+        for old <- gone, do: Artifact.remove(artifact, old)
+        erase(artifact, older |> Path.basename() |> String.to_integer())
+
+
+      _only ->
+        :ok
+    end
+
     :ok
+  end
+
+  # How many entries at once are replaced, each a trip to the bucket.
+  @erased_together 16
+
+  # How long, in milliseconds, after the snapshot before them was the older of the two kept that entries are replaced:
+  # a backup of the bucket (`Backups`) reads a database's snapshot, and the entries after it later, so it holds those
+  # only while the snapshot it read is still one of the newest two, or a time longer than a backup takes has passed. This
+  # is paced by the clock of the server that keeps the snapshot, as a clock only paces a wait (`monotonic-clock` in
+  # `checks/assumptions.exs`).
+  @erased_after 2 * 86_400_000
+
+  # Replaces the entries before `older`, the older of the two snapshots kept, with ones that hold nothing, once it has
+  # been that for `@erased_after`. The blob `log/erased` says which of the entries are, and which snapshot was the older one
+  # since when.
+  defp erase(artifact, older) do
+    {marker, tag} =
+      case Artifact.read(artifact, "log/erased") do
+        {:ok, json, tag} -> {JSON.decode!(json), tag}
+        :absent -> {%{"erased" => 0, "bound" => 0, "at" => 0}, nil}
+      end
+
+    now = System.os_time(:millisecond)
+    erased = if marker["bound"] - 1 > marker["erased"] and now - marker["at"] >= @erased_after, do: erase(artifact, marker["erased"] + 1, marker["bound"] - 1), else: marker["erased"]
+    {bound, at} = if older > marker["bound"], do: {older, now}, else: {marker["bound"], marker["at"]}
+    kept = %{"erased" => erased, "bound" => bound, "at" => at}
+
+    if kept != marker do
+      json = JSON.encode!(kept)
+      if tag, do: Artifact.replace(artifact, "log/erased", json, tag), else: Artifact.write(artifact, "log/erased", json)
+    end
+  end
+
+  # Replaces the entries `first` to `last`, and gives `last`.
+  defp erase(artifact, first, last) do
+    nothing = :erlang.term_to_binary(%{server: nil}, [:compressed])
+
+    first..last
+    |> Task.async_stream(
+      fn number ->
+        # An entry is replaced where it's still the one that was listed, with the tag it was listed with.
+        case OneCore.Bucket.list_tagged(artifact.prefix <> name("log", number)) do
+          [{_key, tag}] -> Artifact.replace(artifact, name("log", number), nothing, tag)
+          [] -> :absent
+        end
+      end,
+      max_concurrency: @erased_together,
+      timeout: :infinity
+    )
+    |> Stream.run()
+
+    last
   end
 
   @doc """
