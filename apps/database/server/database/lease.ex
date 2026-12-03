@@ -1103,8 +1103,12 @@ defmodule Database.Lease do
   # A snapshot is kept once the log since the last one holds as many pages as the database, and at least `@least`,
   # after a transaction that didn't raise, in a process of its own: nothing waits for it, as the log is whole without
   # it, and one that fails is only a longer log to read for whoever opens the database next.
+  # It's kept from a copy of the file made here, as it is after that transaction, which the process sends a part at a
+  # time and then removes.
   defp snapshot(%{logged: logged, pages: pages} = data, {:ok, _result}) when logged >= pages and logged >= @least do
-    {prefix, artifact, number, copy} = {data.artifact.prefix, data.artifact, data.number, File.read!(file(data))}
+    {prefix, artifact, number} = {data.artifact.prefix, data.artifact, data.number}
+    copy = Path.join(data.folder, "snapshot-#{number}.sqlite")
+    File.cp!(file(data), copy)
 
     Task.start(fn ->
       try do
@@ -1112,6 +1116,8 @@ defmodule Database.Lease do
         Logger.info("#{prefix}: kept snapshot #{number}")
       catch
         kind, reason -> Logger.warning("#{prefix}: didn't keep snapshot #{number}: #{Exception.format_banner(kind, reason)}")
+      after
+        File.rm(copy)
       end
     end)
 

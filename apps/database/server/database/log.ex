@@ -65,11 +65,12 @@ defmodule Database.Log do
   end
 
   @doc """
-  Keeps `copy`, the database file's bytes, as the snapshot after the log's entry `number`, and removes the snapshots
-  before the one it follows. That one stays for a server that is about to read it.
+  Keeps the file at `copy`, the database file as it was, as the snapshot after the log's entry `number`, and removes
+  the snapshots before the one it follows. That one stays for a server that is about to read it. It's sent from the
+  file a part at a time, so however large the database, a server holds little of it.
   """
   def keep(artifact, number, copy) do
-    Artifact.write(artifact, name("snapshot", number), copy)
+    Artifact.upload_file(artifact, name("snapshot", number), copy)
     for old <- Enum.drop(Enum.reverse(Artifact.list(artifact, "snapshot/")), 2), do: Artifact.remove(artifact, old)
     :ok
   end
@@ -79,14 +80,14 @@ defmodule Database.Log do
   been removed since it was listed, which means there are newer ones.
   """
   def restore(artifact, number, entries, file) do
-    case if(number > 0, do: Artifact.read(artifact, name("snapshot", number)), else: {:ok, "", nil}) do
-      {:ok, snapshot, _tag} -> restore(snapshot, entries, file)
+    # The snapshot is read into the file a part at a time, as it's kept (`keep/3`).
+    case if(number > 0, do: Artifact.download_file(artifact, name("snapshot", number), file), else: File.write!(file, "")) do
       :absent -> :gone
+      _read -> apply_entries(entries, file)
     end
   end
 
-  defp restore(snapshot, entries, file) do
-    File.write!(file, snapshot)
+  defp apply_entries(entries, file) do
     {:ok, writing} = :file.open(file, [:read, :write, :raw, :binary])
 
     for %{pages: [{_number, first} | _] = pages, size: size} <- entries do
