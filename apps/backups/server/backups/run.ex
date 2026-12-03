@@ -38,11 +38,12 @@ defmodule Backups.Run do
   alias OneCore.Bucket
   import Backups, only: [transaction: 2, query: 3]
 
-  # How many blobs are read from the bucket at once.
+  # How many blobs are read from the bucket before they're sent, and how many of them at once.
   @together 32
+  @reads 8
   # How many objects are sent to a destination at once, and how big one is, in bytes, that's kept when it's sent
   # rather than with the rest of the blobs read with it.
-  @uploads 16
+  @uploads 8
   @kept_at 8_000_000
   # How often a backup under way says it still is, and how long after it last did it's taken to have been cut short.
   @beat 15_000
@@ -381,7 +382,8 @@ defmodule Backups.Run do
 
   # Reads the blobs `tagged` from the bucket that aren't `unchanged` since the last backup, a few at once, and sends
   # what the destination doesn't have: the blobs listed, and the objects sent, as the backup that `began` then while
-  # it's the one under way. A blob removed since it was listed isn't there to back up.
+  # it's the one under way. A blob removed since it was listed isn't there to back up. Each is read into a file of its
+  # own, hashed there and sent from there, so a backup holds a little of each at a time, however large the blobs.
   defp copy(call, opened, began, tagged, {known, unchanged}, {listed, sent}) do
     {kept, changed} = Enum.split_with(tagged, &is_map_key(unchanged, &1))
     listed = Enum.reduce(kept, listed, &[unchanged[&1] | &2])
@@ -392,48 +394,75 @@ defmodule Backups.Run do
     |> Enum.chunk_every(@together)
     |> Enum.reduce({listed, sent, known}, fn keys, {listed, sent, known} ->
       OneCore.Call.stage(call, "Backing up to #{opened.destination["name"]}: #{length(listed)} blobs listed")
+      folder = Path.join(System.tmp_dir!(), "backups-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower))
+      File.mkdir_p!(folder)
 
-      {read, new, known} =
-        for {key, {:ok, data, tag}} <- Enum.zip(keys, Bucket.read_all(keys)), reduce: {[], [], known} do
-          {read, new, known} ->
-            sha256 = digest(data)
+      try do
+        {read, new, known} =
+          for {key, {:ok, tag, file}} <- Enum.zip(keys, downloaded(keys, folder)), reduce: {[], [], known} do
+            {read, new, known} ->
+              {size, sha256} = {File.stat!(file).size, digest_file(file)}
 
-            {object, new, known} =
-              case known do
-                %{^sha256 => object} ->
-                  {object, new, known}
+              {object, new, known} =
+                case known do
+                  %{^sha256 => object} ->
+                    {object, new, known}
 
-                _ ->
-                  object = Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
-                  {object, [{object, data} | new], Map.put(known, sha256, object)}
-              end
+                  _ ->
+                    object = Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
+                    {object, [{object, file, size, sha256} | new], Map.put(known, sha256, object)}
+                end
 
-            {[%{key: key, tag: tag, object: object, size: byte_size(data), sha256: sha256} | read], new, known}
-        end
+              {[%{key: key, tag: tag, object: object, size: size, sha256: sha256} | read], new, known}
+          end
 
-      new = upload(call, opened, Enum.reverse(new))
+        new = upload(call, opened, Enum.reverse(new))
 
-      # What was sent and read is kept as it's sent, so a backup cut short, as by its server restarting, sends and
-      # reads none of it again.
-      transaction(call, fn db ->
-        claimed!(db, id, began)
-        keep(db, id, new)
+        # What was sent and read is kept as it's sent, so a backup cut short, as by its server restarting, sends and
+        # reads none of it again.
+        transaction(call, fn db ->
+          claimed!(db, id, began)
+          keep(db, id, new)
 
-        for blob <- read do
-          query(db, "insert or replace into listed (destination, key, tag, object, size, sha256) values (?, ?, ?, ?, ?, ?)", [
-            id,
-            blob.key,
-            blob.tag,
-            blob.object,
-            blob.size,
-            blob.sha256
-          ])
-        end
-      end)
+          for blob <- read do
+            query(db, "insert or replace into listed (destination, key, tag, object, size, sha256) values (?, ?, ?, ?, ?, ?)", [
+              id,
+              blob.key,
+              blob.tag,
+              blob.object,
+              blob.size,
+              blob.sha256
+            ])
+          end
+        end)
 
-      {read ++ listed, new ++ sent, known}
+        {read ++ listed, new ++ sent, known}
+      after
+        File.rm_rf(folder)
+      end
     end)
     |> then(fn {listed, sent, _known} -> {listed, sent} end)
+  end
+
+  # Reads each of `keys` from the bucket into a file in `folder`, `@reads` at once: `{:ok, tag, file}`, or `:absent`
+  # for one removed since it was listed. One that couldn't be read is raised as it would be alone.
+  defp downloaded(keys, folder) do
+    read = fn key ->
+      file = Path.join(folder, Base.encode16(:crypto.hash(:sha256, key), case: :lower))
+
+      try do
+        {:read, with({:ok, tag} <- Bucket.download_file(key, file), do: {:ok, tag, file})}
+      rescue
+        error -> {:raised, error, __STACKTRACE__}
+      end
+    end
+
+    for {:ok, outcome} <- Task.async_stream(keys, read, max_concurrency: @reads, timeout: :infinity) do
+      case outcome do
+        {:read, read} -> read
+        {:raised, error, stacktrace} -> reraise error, stacktrace
+      end
+    end
   end
 
   # Sends `objects`, a few at once, since each is a round trip to the destination that a small one is all of, and gives
@@ -444,10 +473,10 @@ defmodule Backups.Run do
 
     objects
     |> Task.async_stream(
-      fn {object, data} ->
+      fn {object, file, size, sha256} ->
         try do
-          Destination.put(opened, "objects/" <> object, data)
-          {:ok, %{object: object, sha256: digest(data), stored: byte_size(data), digest: digest(data)}}
+          Destination.put_file(opened, "objects/" <> object, file)
+          {:ok, %{object: object, sha256: sha256, stored: size, digest: sha256}}
         rescue
           failed -> {:error, Exception.message(failed)}
         end
@@ -631,9 +660,9 @@ defmodule Backups.Run do
 
   # An object as it's read back: its name, its size, and its digest, or `nil` where it isn't there.
   defp read_back(opened, object) do
-    case Destination.get(opened, "objects/" <> object) do
+    case Destination.digest(opened, "objects/" <> object) do
       nil -> {object, 0, nil}
-      data -> {object, byte_size(data), digest(data)}
+      {bytes, digest} -> {object, bytes, digest}
     end
   end
 
@@ -677,6 +706,15 @@ defmodule Backups.Run do
   defp listed(compressed), do: JSON.decode!(:zlib.uncompress(compressed))["blobs"]
 
   defp digest(data), do: Base.encode16(:crypto.hash(:sha256, data), case: :lower)
+
+  @doc "The SHA-256 digest of the file at `path`, hashed a part at a time."
+  def digest_file(path) do
+    path
+    |> File.stream!(1_048_576)
+    |> Enum.reduce(:crypto.hash_init(:sha256), &:crypto.hash_update(&2, &1))
+    |> :crypto.hash_final()
+    |> Base.encode16(case: :lower)
+  end
 
   @doc false
   def size(bytes) when bytes < 1_000, do: "#{bytes} bytes"

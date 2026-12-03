@@ -66,7 +66,7 @@ defmodule Backups do
   @impl true
   def requires do
     %{
-      "core" => ">= 0.37.184",
+      "core" => ">= 0.48.45",
       "database" => "to keep where and when you back up",
       "vault" => "to keep your storage's keys",
       "notifications" => "to tell you when a backup couldn't be made"

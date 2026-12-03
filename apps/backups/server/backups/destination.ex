@@ -38,6 +38,55 @@ defmodule Backups.Destination do
 
   def put(opened, name, data), do: s3(opened, :put, name, body: data) |> ok(name)
 
+  # How much of a file is sent, or hashed, at once.
+  @part 1_048_576
+
+  @doc "Sends the file at `path` as `name`, a part at a time, so only a little of it is held at once."
+  def put_file(%{destination: %{"kind" => "folder"} = destination, call: call}, name, path) do
+    # Each part is a call of its own, as a call is held whole, and the last one names what they wrote.
+    parts = div(File.stat!(path).size + @part - 1, @part)
+
+    path
+    |> parts()
+    |> Stream.concat(if(parts == 0, do: [""], else: []))
+    |> Stream.with_index()
+    |> Enum.each(fn {data, at} ->
+      Service.call(call, Disk, :write, [destination["folder"], name, at * @part, Base.encode64(data), at == max(parts - 1, 0)], destination["machine"])
+    end)
+  end
+
+  def put_file(opened, name, path),
+    do: s3(opened, :put, name, body: parts(path), headers: [content_length: File.stat!(path).size]) |> ok(name)
+
+  # The file at `path` a part at a time. Each part is let go once it's sent, but freed only once the process sending
+  # it is collected, which one with a small heap seldom is (Erlang's "binary leak"), so it's collected for each.
+  defp parts(path), do: path |> File.stream!(@part) |> Stream.each(fn _part -> :erlang.garbage_collect() end)
+
+  @doc "The size and SHA-256 digest of what's at `name`, hashed as it's read, or `nil`."
+  def digest(%{destination: %{"kind" => "folder"} = destination, call: call}, name) do
+    with [size, digest] <- Service.call(call, Disk, :digest, [destination["folder"], name], destination["machine"]), do: {size, digest}
+  end
+
+  def digest(opened, name) do
+    # Each part is collected once it's hashed, as one sent is (`parts/1`).
+    hash = fn {:data, data}, {request, response} ->
+      hash = Req.Response.get_private(response, :hash, :crypto.hash_init(:sha256))
+      :erlang.garbage_collect()
+      {:cont, {request, Req.Response.put_private(response, :hash, :crypto.hash_update(hash, data))}}
+    end
+
+    case s3(opened, :get, name, into: hash) do
+      %{status: 200} = got ->
+        {String.to_integer(hd(Req.Response.get_header(got, "content-length"))), got |> Req.Response.get_private(:hash, :crypto.hash_init(:sha256)) |> :crypto.hash_final() |> Base.encode16(case: :lower)}
+
+      %{status: 404} ->
+        nil
+
+      result ->
+        ok(result, name)
+    end
+  end
+
   @doc "What's at `name`, or `nil`."
   def get(%{destination: %{"kind" => "folder"} = destination, call: call}, name) do
     with data when is_binary(data) <- Service.call(call, Disk, :get, [destination["folder"], name], destination["machine"]),

@@ -26,6 +26,26 @@ defmodule Backups.Disk do
     "ok"
   end
 
+  @doc """
+  Writes `data` at byte `at` of what's being written as `name`, a part of it sent in a call of its own, and gives it
+  that name once it's `done`. The first part starts it again, so one cut short is written again whole.
+  """
+  def write(_service, folder, name, at, data, done) do
+    file = file(folder, name)
+    File.mkdir_p!(Path.dirname(file))
+    writing = file <> ".writing"
+    modes = if at == 0, do: [:write, :binary], else: [:read, :write, :binary]
+    File.open!(writing, modes, fn opened -> :ok = :file.pwrite(opened, at, Base.decode64!(data)) end)
+    if done, do: File.rename!(writing, file)
+    "ok"
+  end
+
+  @doc "The size and SHA-256 digest of what's at `name`, hashed a part at a time, or `nil`."
+  def digest(_service, folder, name) do
+    file = file(folder, name)
+    if File.exists?(file), do: [File.stat!(file).size, Backups.Run.digest_file(file)]
+  end
+
   def get(_service, folder, name) do
     case File.read(file(folder, name)) do
       {:ok, data} -> Base.encode64(data)
