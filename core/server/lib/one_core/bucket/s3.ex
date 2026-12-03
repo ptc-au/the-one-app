@@ -29,14 +29,20 @@ defmodule OneCore.Bucket.S3 do
     end
   end
 
-  # At most this many requests to the presigner, and as many to the bucket, are sent at once, and the rest wait their
-  # turn, however long. A server that starts asks for hundreds at once, and an uplink at home that's sent them all
-  # stalls every one of them past its timeout. Each one's timeout runs from when it's sent.
+  # A batch of reads (`read_all/2`) sends at most this many at once, and the rest wait their turn, however long. A
+  # server that starts asks for hundreds at once, and an uplink at home that's sent them all stalls every one of them
+  # past its timeout. Each one's timeout runs from when it's sent.
   @at_once 16
 
-  # Each read is a trip across the internet, so they're made together, as many at once as the pool has connections
-  # (`@at_once`): a day of Telemetry is some 700 blobs, and a process each, all asking at once, only waited on the pool
-  # while holding everything they'd read. One that couldn't be made is raised as it would be alone.
+  # How many connections the pool keeps to the presigner, and as many to the bucket: what the calls running at once
+  # ask beside each other, each batch at most `@at_once`. At 16, a second with more (PTC, 3 Dec: 396 seconds of 12 h,
+  # with 30% of its requests, as clients asked for pages and databases caught up together) had every request wait its
+  # turn, 0.3 to 1.2 s where one takes 70 ms.
+  @connections 64
+
+  # Each read is a trip across the internet, so they're made together, `@at_once` at a time: a day of Telemetry is
+  # some 700 blobs, and a process each, all asking at once, only waited on the pool while holding everything they'd
+  # read. One that couldn't be made is raised as it would be alone.
   @impl true
   def read_all(address, keys) do
     read = fn key ->
@@ -325,7 +331,7 @@ defmodule OneCore.Bucket.S3 do
 
   defp refused_by(address, _status, why), do: %RuntimeError{message: "The presigner at #{address} refused: #{why}"}
 
-  @pool [finch: [size: @at_once, pool_timeout: :infinity]]
+  @pool [finch: [size: @connections, pool_timeout: :infinity]]
 
   # Sends `ask` to the bucket itself, signed with its keys, as the presigner sends it (`request` in
   # `core/edge/presigner/presigner.ts`), and gives what the bucket answered, a write's name as a read says it
