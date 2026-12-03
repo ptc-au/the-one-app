@@ -53,3 +53,10 @@ deploy signs it with `PAGE_SIGNING_KEY` (resolved from `.env.schema` via `varloc
 without a key, but a local network's edge, which signs with a key of its own that no app trusts. `page/update.json` says the lowest build of the app the page runs on (`native`): a change to the page that
 needs something new of the app's Rust half (a command, an event) raises it to the build that adds that, so an app
 older than that keeps its own page until it's updated.
+
+The UI library the app's own pages draw with (its sign-in, update and recovery key screens, `src/hosts.rs`) comes the
+same way: built into the app (`ui` in `build.rs`) as where it starts, and the edge's `update.json` lists the network's
+build of it, served at `<address>/ui/client/`, which the app keeps with the page, on a computer too, where only that
+is used. So a change to the UI library alone is an edge deploy too. It's taken only where its tables need no newer
+runtime than the app's renderer (`runtime`), and a change to it that the app's own pages need a newer app for raises
+`native`, as the page's does. Apps' pages load the one their server built them with, not this.

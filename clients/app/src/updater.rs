@@ -33,7 +33,6 @@ static EDITING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 /// A newer build or page is in place, to start again on, or reload, once nothing typed is in the way.
 static DUE: AtomicBool = AtomicBool::new(false);
 /// The edge's build the network last said, whose page has been asked for.
-#[cfg(mobile)]
 static EDGE: Mutex<Option<String>> = Mutex::new(None);
 /// One build taken at a time.
 #[cfg(not(mobile))]
@@ -126,7 +125,6 @@ pub async fn heard(update: Value) {
     caught_up().await;
     #[cfg(target_os = "android")]
     apk().await;
-    #[cfg(mobile)]
     if let Some(edge) = update["edge"].as_str() {
         let before = EDGE.lock().expect("nothing panics holding it").replace(edge.to_owned());
         if before.as_deref() != Some(edge) {
@@ -147,7 +145,6 @@ pub async fn caught_up() {
     }
     #[cfg(target_os = "android")]
     apk().await;
-    #[cfg(mobile)]
     page().await
 }
 
@@ -271,8 +268,8 @@ async fn in_place() {
 }
 
 /// Asks the network for its page, which is due once a newer one is kept: one ask at a time, as each keeps what it
-/// downloads in the same folder (`page::update`). A computer's windows are native, with no page.
-#[cfg(mobile)]
+/// downloads in the same folder (`page::update`). A computer's windows are native, with no page, but it keeps the page
+/// for the UI library its own pages draw with, which comes with it.
 pub async fn page() {
     static ASKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one = ASKING.lock().await;
@@ -288,7 +285,6 @@ pub async fn page() {
     }
 }
 
-#[cfg(mobile)]
 async fn due() {
     DUE.store(true, Ordering::Relaxed);
     WAITING.store(false, Ordering::Relaxed);

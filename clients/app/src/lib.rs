@@ -48,7 +48,6 @@ mod memory;
 mod native;
 mod suspended;
 
-#[cfg(mobile)]
 pub(crate) mod page;
 mod updater;
 

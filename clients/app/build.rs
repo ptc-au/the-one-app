@@ -28,8 +28,9 @@ fn main() {
 }
 
 /// The UI library, as the client's own pages draw with it (`hosts::file`): built for this program from `core/ui` as it is
-/// (`bun build.js <folder>`), so they show before the device is in its network, and while its network's is newer than
-/// this program draws, as a system's own screens come with it. What a native host loads of it: Solid, the UI library
+/// (`bun build.js <folder>`), so they show before the device is in its network, with no network, and while its
+/// network's is newer than this program draws, as a system's own screens come with it. A newer one its network has
+/// goes in its place once it's kept (`page`). What a native host loads of it: Solid, the UI library
 /// built for one, and its tables.
 #[cfg(feature = "window")]
 fn ui() {

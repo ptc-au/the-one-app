@@ -145,7 +145,10 @@ if (what !== "pages") {
 }
 // The app's own page, as its window has it, at `/page/`, which the app keeps and loads from its next start if it's
 // newer than its own and it runs on it (`clients/app/src/page.rs`), with what's said of it in `update.json`: its
-// version, the lowest build of the app it runs on (`clients/app/page/update.json`), and each file's SHA-256. As
+// version, the lowest build of the app it runs on (`clients/app/page/update.json`), and each file's SHA-256; and the
+// same of the UI library at `/ui/client/`, which the app's own pages draw with, kept with the page (`ui`, each file
+// but its source maps and licence, by its path under `/ui/`), with the lowest runtime version its tables need
+// (`runtime`, their `v`), so a change to it is this deploy's, not a new build of the app's. As
 // Tauri's updater and Sparkle do, the app takes it only with `update.json.sig`, the platform's Ed25519 signature of
 // `update.json`, whose public half it has built in, so neither whoever runs the network's edge nor anything in front
 // of it can give the app a page of their own. PAGE_SIGNING_KEY is its private half, a PKCS#8 DER in base64 (resolved
@@ -159,7 +162,13 @@ const version = (await $`sh ${root}/tooling/version`.text()).trim();
     cpSync(`${app}/${file}`, `${web}/page/${basename(file)}`);
     files[basename(file)] = new Bun.CryptoHasher("sha256").update(await Bun.file(`${app}/${file}`).bytes()).digest("hex");
   }
-  const update = { version, ...(await Bun.file(`${app}/page/update.json`).json()), files };
+  const ui = {};
+  for (const file of new Glob("client/**/*").scanSync({ cwd: `${web}/ui`, followSymlinks: true })) {
+    if (file.endsWith(".map") || file.endsWith(".txt")) continue;
+    ui[file] = new Bun.CryptoHasher("sha256").update(await Bun.file(`${web}/ui/${file}`).bytes()).digest("hex");
+  }
+  const runtime = Math.max(...(await Promise.all(["tokens", "styles"].map((table) => Bun.file(`${web}/ui/client/${table}.json`).json()))).map((table) => table.v));
+  const update = { version, ...(await Bun.file(`${app}/page/update.json`).json()), runtime, files, ui };
   const said = Buffer.from(JSON.stringify(update));
   await Bun.write(`${web}/page/update.json`, said);
   const key = dev && !process.env.PAGE_SIGNING_KEY

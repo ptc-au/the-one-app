@@ -404,21 +404,26 @@ pub(crate) async fn talk(stream: impl AsyncRead + AsyncWrite + Send + 'static) {
     crate::updater::gone(&label);
 }
 
-// The UI library built into this program (`ui` in build.rs).
+// The UI library built into this program (`ui` in build.rs), which the network's goes in place of where it keeps a
+// newer one (`page`).
 include!(concat!(env!("OUT_DIR"), "/ui.rs"));
 
 /// One file of an app's, for an app's window, as the launcher's page loads one (`Views::file`).
 pub(crate) async fn file(address: &str) -> Result<Value, String> {
-    // The client's own pages are in this program, not the network's, and the UI library they're drawn with too.
-    if let Some(path) = address.strip_prefix(crate::native::CLIENT) {
-        let page = crate::native::PAGES.iter().find(|(page, _)| *page == path).map(|(_, file)| ("text/javascript", *file));
-        let ui = UI.iter().find(|(file, _)| *file == path).map(|(file, body)| (if file.ends_with(".json") { "application/json" } else { "text/javascript" }, *body));
-        let (kind, body) = page.or(ui).ok_or_else(|| format!("the client has no {path}"))?;
-        return Ok(json!({"kind": kind, "body": BASE64.encode(body)}));
-    }
+    // An app shim asks the One App, which keeps the network's UI library.
     #[cfg(target_os = "macos")]
     if let Some(upstream) = crate::app_shim::upstream() {
         return upstream.ask(json!({"file": address})).await.map_err(|error| error.as_str().map_or_else(|| error.to_string(), str::to_owned));
+    }
+    // The client's own pages are in this program, not the network's, and the UI library they're drawn with too, or
+    // the network's newer one it keeps.
+    if let Some(path) = address.strip_prefix(crate::native::CLIENT) {
+        let kind = if path.ends_with(".json") { "application/json" } else { "text/javascript" };
+        let page = crate::native::PAGES.iter().find(|(page, _)| *page == path).map(|(_, file)| BASE64.encode(file));
+        let ui = || path.starts_with("/ui/").then(|| crate::page::kept(path)).flatten().map(|file| BASE64.encode(&file));
+        let built_in = || UI.iter().find(|(file, _)| *file == path).map(|(_, body)| BASE64.encode(body));
+        let body = page.or_else(ui).or_else(built_in).ok_or_else(|| format!("the client has no {path}"))?;
+        return Ok(json!({"kind": kind, "body": body}));
     }
     let (kind, file) = crate::views()?.file(address).await.map_err(|error| format!("{error:#}"))?;
     Ok(json!({"kind": kind, "body": BASE64.encode(&file)}))
@@ -444,15 +449,16 @@ async fn open_file(address: &str) -> Result<(), String> {
 }
 
 /// The file at `address`, an app's for an app's window (`file`), as what it is never changes: the version it's of
-/// (`Views::resource`), or for the client's own pages, the client's, which is the same while it runs.
+/// (`Views::resource`), or for the client's own pages, the client's, with the network's page it keeps, which is
+/// another as a phone's window reloads on a newer one (`page::load`).
 pub(crate) async fn resource(address: &str) -> Result<String, String> {
-    if address.starts_with(crate::native::CLIENT) {
-        return Ok(address.to_owned());
-    }
     #[cfg(target_os = "macos")]
     if let Some(upstream) = crate::app_shim::upstream() {
         let resource = upstream.command("resource", json!({"address": address})).await;
         return resource.map(|resource| resource.as_str().unwrap_or_default().to_owned()).map_err(|error| error.to_string());
+    }
+    if address.starts_with(crate::native::CLIENT) {
+        return Ok(crate::page::version().map_or_else(|| address.to_owned(), |version| format!("{address}#{version}")));
     }
     let address = url::Url::parse(address).map_err(|error| error.to_string())?;
     let (resource, _) = crate::views()?.resource(&address).await.map_err(|error| format!("{error:#}"))?;

@@ -352,6 +352,8 @@ pub fn run() {
         Err(error) => return eprintln!("{error:#}"),
     };
     keep_log(&home);
+    // The network's page it keeps, whose UI library its own pages draw with (`page`).
+    crate::page::load(&home);
     // Started again by itself as it updates (`restart`), it's the app once the program before has ended (`handed`).
     // What it starts isn't started again.
     let restarted = std::env::var_os("ONE_RESTARTED").is_some();
