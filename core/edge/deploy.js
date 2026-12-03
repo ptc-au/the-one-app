@@ -260,7 +260,9 @@ async function released(/** @type {Record<string, {build: string, sha256: string
     mkdirSync(`${home}/server/home/cloudflared`, { recursive: true });
     await Bun.write(`${home}/server/home/cloudflared/${version}`, await fetched(`https://github.com/cloudflare/cloudflared/releases/download/${version}/${file}`, sha256));
     for (const program of [`${root}/data/bin/one`, `${home}/server/home/cloudflared/${version}`]) chmodSync(program, 0o755);
-    await create({ file: `${root}/layer.tar`, cwd: root, portable: true }, ["data"]);
+    // Not `portable`, whose tar has no owners' numbers, which Cloudflare's runtime image build refuses (4 Dec): the files
+    // are the deploying user's, which the container, run as root, reads as any.
+    await create({ file: `${root}/layer.tar`, cwd: root }, ["data"]);
     const tar = await Bun.file(`${root}/layer.tar`).bytes();
     return { gzipped: Bun.gzipSync(tar), diffId: `sha256:${new Bun.CryptoHasher("sha256").update(tar).digest("hex")}` };
   } finally {
