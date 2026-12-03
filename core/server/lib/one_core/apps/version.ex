@@ -246,10 +246,23 @@ defmodule OneCore.Apps.Version do
   against on every call: `takes` from its `inputs`, and `gives` from its `outputs`, where it says them.
   """
   def schemas(tool) do
-    resolve = &ExJsonSchema.Schema.resolve(OneCore.JSON.normalize(&1), custom_format_validator: {__MODULE__, :format})
-    tool = Map.put(tool, :takes, resolve.(tool.inputs))
-    if tool[:outputs], do: Map.put(tool, :gives, resolve.(tool.outputs)), else: tool
+    tool = Map.put(tool, :takes, resolve(tool.inputs))
+    if tool[:outputs], do: Map.put(tool, :gives, resolve(tool.outputs)), else: tool
   end
+
+  @doc """
+  What `tool` takes, as `schemas/1` reads it: read as a call first needs it, and kept a while for every tool that says
+  the same, where the tool was described without it (`OneCore.Apps.Version.Description.described/2`): reading every
+  app's at a server's start took nearly all of describing them, 0.6 to 0.9 s of 1 vCPU (4 Dec).
+  """
+  def takes(tool), do: tool[:takes] || resolved(tool.inputs)
+
+  @doc "What `tool` gives, as `takes/1` reads what it takes, or `nil` where it doesn't say."
+  def gives(tool), do: tool[:gives] || (tool[:outputs] && resolved(tool.outputs))
+
+  defp resolved(schema), do: OneCore.Cache.fetch(__MODULE__.Schemas, schema, fn -> {:commit, resolve(schema), expire: :timer.hours(1)} end)
+
+  defp resolve(schema), do: ExJsonSchema.Schema.resolve(OneCore.JSON.normalize(schema), custom_format_validator: {__MODULE__, :format})
 
   @doc """
   Whether `value` is of a `format` that's ours, which JSON Schema leaves to whoever checks it: an `upload` is the name

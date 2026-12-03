@@ -50,7 +50,7 @@ defmodule OneCore.Apps.Version.Description do
   A version of the app `artifact` from what it said of itself (`description/1`), and what it keeps as one held
   (`OneCore.Apps.LoadedVersion.described/2`): `{:ok, version, kept}`, or `:error` where that isn't one. It was written
   by a server that runs the app, whoever's that is, so only what's listed of it is taken, and what each tool takes
-  and gives is read from its inputs and outputs again.
+  and gives is read from its inputs and outputs again, as a call first needs it (`OneCore.Apps.Version.takes/1`).
   """
   def described(artifact, description) do
     with {:ok, %{} = json} <- JSON.decode(description) do
@@ -62,14 +62,12 @@ defmodule OneCore.Apps.Version.Description do
             do: %{name: service["name"], called: service["called"], needs: service["needs"], os: service["os"], auto: service["auto"] == true}
 
       under = {:described, artifact, json["code"]}
-      tools = Enum.map(said.tools, &Version.schemas/1)
-
       version =
         struct!(
           Version,
           said
           |> Map.merge(fields)
-          |> Map.merge(%{under: under, app: nil, tools: tools, services: services, artifact: artifact})
+          |> Map.merge(%{under: under, app: nil, tools: said.tools, services: services, artifact: artifact})
         )
 
       {:ok, version, %{files: json["files"], hashes: %{}, skills: Enum.map(json["skills"], &skill/1), own: %{}}}

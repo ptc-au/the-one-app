@@ -130,9 +130,11 @@ defmodule OneCore.Apps.Calls do
     about = Map.put(about, "task", tool[:task_support] != nil)
     name = Enum.join(List.wrap(about["app"]) ++ [about["tool"]], "_")
 
+    takes = Version.takes(tool)
+
     with :ok <- open_to(tool, about, principal),
-         :ok <- refused(given(tool.takes, about["inputs"]), -32602),
-         {:ok, hooked} <- hooked(about, tool.takes, principal),
+         :ok <- refused(given(takes, about["inputs"]), -32602),
+         {:ok, hooked} <- hooked(about, takes, principal),
          # A write asked before, here or of another server, isn't run again (`OneCore.Writes`).
          :run <- Writes.claim(tool, name, about["inputs"], principal) do
       about = hooked
@@ -174,7 +176,11 @@ defmodule OneCore.Apps.Calls do
 
   # What a tool answers is what its outputs say, so an answer that isn't fails here, loudly, rather than reaching
   # whoever asked in a shape nothing told them of. A tool of a version from before tools said it isn't checked.
-  defp answered(%{gives: gives} = tool, about, answer) do
+  defp answered(tool, about, answer), do: answered(tool, Version.gives(tool), about, answer)
+
+  defp answered(_tool, nil, _about, answer), do: {:ok, answer}
+
+  defp answered(tool, gives, about, answer) do
     case ExJsonSchema.Validator.validate(gives, structured(answer), error_formatter: false) do
       :ok ->
         {:ok, answer}
@@ -187,8 +193,6 @@ defmodule OneCore.Apps.Calls do
         {:error, why}
     end
   end
-
-  defp answered(_tool, _about, answer), do: {:ok, answer}
 
   @doc """
   An answer as JSON holds it, MCP's `structuredContent`: what a tool answered, or for a file, what kind it is
