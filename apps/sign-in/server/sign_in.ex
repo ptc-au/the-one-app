@@ -25,7 +25,7 @@ defmodule SignIn do
   def requires, do: %{"core" => ">= 0.37.184", "database" => "to keep what happens in it"}
 
   @impl true
-  def jobs, do: [%{tool: "notify", every: 60}, %{tool: "check_google", every: 86_400}]
+  def jobs, do: [%{tool: "check_google", every: 86_400}]
 
   # Nothing looks into it as it runs (`server-debug`): what it's given and keeps are what people sign in with.
   @impl true
@@ -216,9 +216,8 @@ defmodule SignIn do
         name: "waiting",
         read_only: true,
         description: """
-        Lists the devices that are showing a code and waiting to be let in: for the network's owners, those nobody has
-        opened yet, each with the `link` that opens where its owner approves it, with a passkey or Google; and for
-        anyone, the devices they scanned and haven't let in or turned away, whose `link` opens Let In
+        Lists the devices this person scanned the code of and hasn't let in or turned away, each with the `link` that
+        opens Let In
         """,
         inputs: none,
         outputs: %{
@@ -232,7 +231,7 @@ defmodule SignIn do
                   device: %{type: "string", description: "Its key"},
                   name: %{type: "string", description: "What it calls itself"},
                   command: %{type: ["string", "null"], description: "The command that ran it, if a terminal did"},
-                  link: %{type: "string", description: "Where its code is approved"}
+                  link: %{type: "string", description: "Where Let In opens"}
                 },
                 required: ["device", "name", "command", "link"]
               }
@@ -259,27 +258,6 @@ defmodule SignIn do
             unknown: %{type: "integer", description: "How many Google didn't answer for, asked again tomorrow"}
           },
           required: ["checked", "removed", "kept", "unknown"]
-        }
-      },
-      %{
-        name: "badge",
-        read_only: true,
-        description: "How many devices are waiting to be let in, the red count on Devices in Settings",
-        inputs: none,
-        outputs: %{type: "object", properties: %{count: %{type: "integer"}}, required: ["count"]}
-      },
-      %{
-        name: "notify",
-        description:
-          "Notifies the network's owners once when a device starts waiting to be let in, as the clock runs it, and again if it waits again after it was let in or stopped. Says which devices are waiting, and which it told them of just now",
-        inputs: none,
-        outputs: %{
-          type: "object",
-          properties: %{
-            waiting: %{type: "array", items: %{type: "string"}, description: "The devices waiting, by what they call themselves"},
-            told: %{type: "array", items: %{type: "string"}, description: "Those it notified the owners of just now"}
-          },
-          required: ["waiting", "told"]
         }
       },
       %{
@@ -682,7 +660,7 @@ defmodule SignIn do
   def settings do
     [
       %{in: "settings", name: "Sign In & Security", component: "passkeys", icon: "client/security.svg", group: "you", order: 0},
-      %{in: "settings", name: "Devices", component: "devices", icon: "client/icon.svg", group: "network", order: 1, badge: "badge"},
+      %{in: "settings", name: "Devices", component: "devices", icon: "client/icon.svg", group: "network", order: 1},
       %{in: "settings", name: "AI", component: "ai", icon: "client/connect.svg", group: "general", order: 3},
       %{in: "settings", name: "People & Groups", component: "people", icon: "client/users.svg", group: "network", order: 2, owner: true}
     ]
@@ -825,36 +803,6 @@ defmodule SignIn do
     %{who: who}
   end
 
-  # Whoever owns the network is told of a device when it shows its first code, which the edge says it's waiting with
-  # (its newest code is the one it shows: it asks for another each time its code ends, so each is told once while it's
-  # there). What's kept is who's waiting now, so one that's let in or stopped and waits again is told of again. It's
-  # kept before anyone is told, only if nobody changed it since it was read: a server that took Sign-in's database
-  # from one it couldn't reach makes this call again while the first may still be making it, and the one that keeps
-  # it first tells them.
-  def call("notify", _inputs, %Call{subject: "network"} = call) do
-    waiting = waiting_devices()
-
-    {told, tag} =
-      with {:ok, told, tag} <- Artifact.read(call.own, "told/devices"), do: {JSON.decode!(told), tag}, else: (:absent -> {[], nil})
-
-    kept = JSON.encode!(Enum.map(waiting, & &1["device"]))
-    kept = if tag, do: Artifact.replace(call.own, "told/devices", kept, tag), else: Artifact.write(call.own, "told/devices", kept)
-    new = if kept == :ok, do: Enum.reject(waiting, &(&1["device"] in told)), else: []
-
-    if new != [] do
-      names = Enum.map(new, & &1["name"])
-      {title, are} = {Enum.join(names, ", "), if(length(names) == 1, do: "is", else: "are")}
-      people = for "people/" <> name <- Artifact.list(call.own, "people/"), do: "users/" <> name
-
-      for to <- Enum.filter(people, &owns_network?(call, &1)),
-          do: Call.tool(call, "notifications", "send", %{"title" => "#{title} #{are} waiting to be let in", "text" => "Open Devices and let #{if length(names) == 1, do: "it", else: "them"} in.", "to" => to, "section" => "devices", "critical" => true})
-    end
-
-    %{waiting: Enum.map(waiting, & &1["name"]), told: Enum.map(new, & &1["name"])}
-  end
-
-  def call("notify", _inputs, _call), do: %{waiting: [], told: []}
-
   # Leaving still takes someone out: Google, which proved they were the organisation's as they joined, is asked every
   # day whether that still stands (the edge's `google_check`), and the network's owners are told of whoever it refuses.
   def call("check_google", _inputs, %Call{subject: "network"} = call) do
@@ -875,8 +823,6 @@ defmodule SignIn do
   def call("check_google", _inputs, _call), do: %{checked: 0, removed: [], kept: [], unknown: 0}
 
   def call("waiting", _inputs, call), do: %{waiting: waiting_for(call)}
-
-  def call("badge", _inputs, call), do: %{count: length(waiting_for(call))}
 
   # The servers whose key someone was told they're waiting for are kept, so each is told of once while it waits, and again
   # if it waits again after it was handed the key. The network's owners are told of the network's, and a person of their
@@ -1179,18 +1125,10 @@ defmodule SignIn do
 
   defp code(_key), do: nil
 
-  # The devices that show a code now and wait to be let in, newest code each, as the edge says, with where it's approved.
-  defp waiting_devices, do: Enum.map(ask(%{ask: "waiting"})["waiting"], &approve_link/1)
-
-  defp approve_link(waiting), do: waiting |> Map.put("link", address() <> "/sign-in/?user_code=" <> waiting["code"]) |> Map.delete("code")
-  defp let_in_link(waiting), do: waiting |> Map.put("link", address() <> "/settings/sign-in/devices?let_in=" <> waiting["code"]) |> Map.delete("code")
-
-  # What a person is asked to let in: the devices they scanned and haven't answered, which Let In opens, and, if they own
-  # the network, every device showing a code nobody has opened.
+  # What a person is asked to let in: the devices they scanned and haven't answered, which Let In opens.
   defp waiting_for(call) do
-    me = person(call)
-    %{"waiting" => unclaimed, "mine" => mine} = ask(%{ask: "waiting", who: me})
-    Enum.map(if(owns_network?(call, me), do: unclaimed, else: []), &approve_link/1) ++ Enum.map(mine, &let_in_link/1)
+    %{"mine" => mine} = ask(%{ask: "waiting", who: person(call)})
+    for waiting <- mine, do: waiting |> Map.put("link", address() <> "/settings/sign-in/devices?let_in=" <> waiting["code"]) |> Map.delete("code")
   end
 
   # Whether `who` owns the network, as the apps that validate `reach` say.

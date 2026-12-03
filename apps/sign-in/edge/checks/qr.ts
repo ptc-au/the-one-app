@@ -189,7 +189,7 @@ export const scenarios: Scenario<World>[] = [
         return { approve: await ask(w, { ask: "approve", who: "alice", code: "ABCD-2345", device: "d-alice" }) };
       },
       mallory: (w) => ask(w, { ask: "scanned", who: "mallory", code: "ABCD-2345", device: "d-mallory" }),
-      // Alice's Sign In & Security asks what's waiting for her to answer, as it does every few seconds.
+      // Alice asks what she scanned and hasn't answered.
       waiting: (w) => ask(w, { ask: "waiting", who: "alice" }),
     },
     after: async (w, results) => void (results.browser = await poll(w)),
