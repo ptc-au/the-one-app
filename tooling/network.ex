@@ -84,11 +84,24 @@ defmodule Mix.Tasks.Network do
   # network, since one at a time took 21 s of a network's start. A network started here runs on this machine alone, so
   # an app's `server/checksums.json` names only the builds of its NIFs and programs for this kind of machine, and the
   # others (37 of a network's 93 MB in its bucket) are neither downloaded nor kept.
-  defp publish do
-    Path.join(@root, "apps/*")
-    |> Path.wildcard()
-    |> Task.async_stream(&publish/1, max_concurrency: System.schedulers_online(), timeout: :infinity, ordered: false)
-    |> Stream.run()
+  # An app is deployed once the apps it requires are, so they go in waves, each deploying what the waves before
+  # let it, as a topological sort's levels do.
+  defp publish, do: publish(Path.wildcard(Path.join(@root, "apps/*")), nil)
+
+  defp publish(folders, last) do
+    waiting =
+      folders
+      |> Task.async_stream(&{&1, publish(&1)}, max_concurrency: System.schedulers_online(), timeout: :infinity, ordered: false)
+      |> Enum.flat_map(fn
+        {:ok, {folder, {:requires, why}}} -> [{folder, why}]
+        _ -> []
+      end)
+
+    cond do
+      waiting == [] -> :ok
+      length(waiting) == last -> for {folder, why} <- waiting, do: Logger.error("#{Path.basename(folder)} wasn't deployed for the network: #{why}")
+      true -> publish(Enum.map(waiting, &elem(&1, 0)), length(waiting))
+    end
   end
 
   defp publish(folder) do
@@ -104,6 +117,7 @@ defmodule Mix.Tasks.Network do
 
       case Deploy.deploy("network", name, files, nil, true) do
         {:ok, _number, _warnings} -> Logger.info("#{name} is deployed for the network")
+        {:error, why, %{missing: _}} -> {:requires, why}
         {:error, why} -> Logger.error("#{name} wasn't deployed for the network: #{why}")
       end
     end
