@@ -1695,7 +1695,6 @@
               "waiting",
               "approve",
               "deny",
-              "notify",
               "remove_device",
               "remove_passkey"
             ],
