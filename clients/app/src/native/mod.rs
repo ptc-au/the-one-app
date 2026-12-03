@@ -339,9 +339,7 @@ async fn window(started: Instant, entrypoint: &str, subject: Option<&str>, link:
         crate::hosts::forget(entrypoint, subject);
     }
 
-    let asked_tokens = Instant::now();
     tokens().await?;
-    eprintln!("{view}: its tokens in {} µs", asked_tokens.elapsed().as_micros());
     Opening::step(&view, "tokens");
     // Its window, made at once, and its channel, which its page starts on once it's read (`started`).
     let window: Arc<OnceLock<WindowId>> = Arc::default();
@@ -350,13 +348,14 @@ async fn window(started: Instant, entrypoint: &str, subject: Option<&str>, link:
     let cpu_before = thread_cpu();
     let first = std::hint::black_box(Native::get()?);
     let got_first = asked_native.elapsed();
+    let cpu_first = thread_cpu() - cpu_before;
     let native = std::hint::black_box(Native::get()?);
     let got_native = asked_native.elapsed();
     drop(first);
     let dropped = asked_native.elapsed();
     let cpu = thread_cpu() - cpu_before;
-    Opening::step(&view, "native");
-    eprintln!("{view}: the windows' thread's handle in {} µs, again by {} µs, the first let go by {} µs ({cpu} µs on the CPU, on {:?} at QoS {})", got_first.as_micros(), got_native.as_micros(), dropped.as_micros(), std::thread::current().name(), qos());
+    let probe = format!("native, the first in {} µs ({cpu_first} µs on the CPU), again by {} µs, let go by {} µs ({cpu} µs on the CPU) at QoS {}", got_first.as_micros(), got_native.as_micros(), dropped.as_micros(), qos());
+    Opening::step(&view, &probe);
     let to = channel(entrypoint, subject, link, launcher, menu_bar, asked.clone(), native, Place::Window(window.clone()))?;
     Opening::step(&view, "channel");
     let options = options(&kind, entrypoint, subject, &name);
