@@ -44,10 +44,12 @@ defmodule OneCore.Call.Deadline do
 
   @doc """
   What a server's `response` to a call passed on with a deadline tells the circuit breaker (`OneCore.Asks.next/3`):
-  it `:missed` where it didn't answer by then (`:late`) or went away after it was asked (`:stopped`), and
-  `:answered` where it said anything. One that couldn't be reached was never asked, which says nothing of it.
+  it `:missed` where it didn't answer by then (`:late`), and `:answered` where it said anything. One that couldn't be
+  reached was never asked, and one that went away after it was asked (`:stopped`) is restarting, which its presence
+  says (`OneCore.Servers.presence/1`): neither says it's slow. A server restarting for a release was skipped for 15 s
+  to 2 min after it was back and ready, for a call it went away from as it stopped (2-3 Dec, dig F2).
   """
-  def heard(response) when response in [:late, :stopped], do: :missed
-  def heard(:unreachable), do: nil
+  def heard(:late), do: :missed
+  def heard(response) when response in [:unreachable, :stopped], do: nil
   def heard(_response), do: :answered
 end

@@ -598,12 +598,16 @@ defmodule OneCore.Call do
 
   # `forwarded` is what the server asked is told of how the call reached it: `"to"` from one that can't run it, and
   # `true` from one that hands it to the server holding what it needs. `within` is its caller's deadline.
+  # The one server it's passed to is the only one asked, so the breaker leaves it out, as `ask_each/5` does where no
+  # other ran it: a database's lease holder back from a restart was skipped for 3 to 73 s, each of its calls failing
+  # unasked, though it was ready (2-3 Dec, digs D and F2).
   defp asks(ask, {_actor, subject} = principal, server, forwarded, within, opts, gone) do
     {method, params} = passed(ask, principal, forwarded)
     again = again?(method, params, subject, [server])
     # A write may be begun by the server by then, which what says it isn't there doesn't say it hasn't: one that is
     # kept to its idempotency key is answered from there, though this server took over meanwhile.
     gone = if reads?(method, params, subject), do: gone
+    opts = Keyword.put(opts, :breaker, false)
     response = within(server, method, params, deadline(server, again, within, opts), gone, opts)
     with :no_response <- answered(response, server, again), do: given_up()
   end

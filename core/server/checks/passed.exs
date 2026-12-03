@@ -17,7 +17,10 @@
 # - a read h1 didn't answer in time is answered by h3 (`next server`);
 # - a call answered as done was done (`honest`);
 # - h1 isn't asked within 15 s of missing a deadline (`breaker`), where h3 is there to run it;
-# - where h3 isn't, h1 is asked, so no call fails with no server asked (`asked`), as Permissions' did (PTC, 1 Dec).
+# - h1 isn't skipped for having restarted (`restarted`): only a missed deadline says it's slow, and one that went away
+#   is back once it's ready, as a server restarting for a release is (2-3 Dec, dig F2);
+# - where h3 isn't, h1 is asked, so no call fails with no server asked (`asked`), as Permissions' did (PTC, 1 Dec),
+#   and a database's lease holder that's passed a call alone (`OneCore.Call`'s `asks/7`, 2-3 Dec, dig D).
 # The code before (a write passed on had no deadline) and each mutant must be killed, or this check can't tell.
 root = Path.expand("../../..", __DIR__)
 Code.compiler_options(ignore_module_conflict: true)
@@ -54,6 +57,7 @@ rules = [
   {"mutant: the breaker never skips",
    %{real | deadline: fn kind, breaker, awaited -> Deadline.deadline(kind, if(match?({:skip, _}, breaker), do: reach, else: breaker), awaited) end}, true},
   {"mutant: a late answer counts as answered", %{real | heard: fn _ -> :answered end}, true},
+  {"before: a restart counts as a missed deadline", %{real | heard: fn :stopped -> :missed; response -> Deadline.heard(response) end}, true},
   {"before: a call only h1 could run fails unasked while its breaker's open", %{real | unskipped: false}, true},
   {"mutant: a write h1 was late with is run on h3", %{real | late_write: :run_elsewhere}, true},
   {"mutant: a read's deadline is a write's", %{real | deadline: fn :again, breaker, awaited -> Deadline.deadline(:once, breaker, awaited); kind, breaker, awaited -> Deadline.deadline(kind, breaker, awaited) end}, true}
@@ -91,8 +95,8 @@ call = fn rules, kind, does, now, missed, h3 ->
         end
 
       heard_at = now + if(waited == :infinity, do: 0, else: waited)
-      missed = if response == :hung, do: missed, else: Asks.next(missed, rules.heard.(response), heard_at) || nil
-      missed = if rules.heard.(response) == nil, do: missed, else: missed
+      heard = if response != :hung, do: rules.heard.(response)
+      missed = if heard, do: Asks.next(missed, heard, heard_at), else: missed
       # Where h1 runs it: as it answers, never, or at any later time while it's stuck.
       h1_ran = if behaviour.runs in [:yes, :later], do: [:h1], else: []
 
@@ -117,7 +121,7 @@ call = fn rules, kind, does, now, missed, h3 ->
 end
 
 broken = fn calls ->
-  misses = for %{asked_h1: true, response: response, at: at, waited: waited} <- calls, response not in [{:ok, :h1}, :hung], do: at + waited
+  misses = for %{asked_h1: true, response: :late, at: at, waited: waited} <- calls, do: at + waited
 
   Enum.find_value(calls, fn c ->
     cond do
@@ -132,6 +136,9 @@ broken = fn calls ->
 
       c.ended == :unasked ->
         "asked: a #{c.kind} at #{c.at} ms failed with no server asked"
+
+      not c.asked_h1 and not Enum.any?(misses, &(&1 <= c.at)) ->
+        "restarted: h1 was skipped at #{c.at} ms, though it never missed a deadline"
 
       c.h3 and c.kind == :read and c.asked_h1 and c.response != {:ok, :h1} and c.ended != {:ok, :h3} ->
         "next server: a read at #{c.at} ms that h1 didn't answer ended #{inspect(c.ended)}"

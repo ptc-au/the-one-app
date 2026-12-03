@@ -167,8 +167,11 @@ defmodule Database do
         :unreached ->
           unreachable(call)
 
+        # Said with why the holder wasn't asked, where it wasn't: the relay said it isn't ready.
         :connected ->
-          Logger.warning("#{app}'s database: #{holder} took its lease from this server and answers the network's relay, but didn't answer this server within #{waited} ms, and no other server could be asked, so this server doesn't take it back")
+          ready = OneCore.Servers.presence(server)
+          unasked = if ready["server_ready"] == false, do: " (it wasn't asked: the relay says it's #{ready["server_ready_reason"]})"
+          Logger.warning("#{app}'s database: #{holder} took its lease from this server and answers the network's relay, but didn't answer this server within #{waited} ms#{unasked}, and no other server could be asked, so this server doesn't take it back")
           unreachable(call)
 
         # This server is stopping, and hands on what it holds, or isn't one of its network's yet, or the relay says it
