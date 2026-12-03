@@ -17,8 +17,7 @@ defmodule OneCore.Tunnel do
   Cloudflare can't be told to try another, so one that held or refused them would stall every call it's the closest
   replica for (as a rolling update would, server by server).
 
-  A network server has both tunnels' tokens in its environment, as its machine's env file holds them (one from before
-  asks the edge for them, `/presigner/tunnel`). A server that isn't one of the network's own runs neither:
+  A network server has both tunnels' tokens in its environment, as its machine's env file holds them. A server that isn't one of the network's own runs neither:
   its person's computer takes no calls. One added to the network's list joins as it hears so, once it runs the network's
   apps, and one taken off leaves (PTC, 2 Dec: one added stayed out, and one taken off would have been sent calls, until
   each started again).
@@ -26,7 +25,7 @@ defmodule OneCore.Tunnel do
   use GenServer
   require Logger
   require OpenTelemetry.Tracer, as: Tracer
-  alias OneCore.{Edge, Server, Servers}
+  alias OneCore.{Server, Servers}
 
   # The cloudflared it runs, for each kind of machine a network server is, with its SHA-256, from Cloudflare's
   # releases (https://github.com/cloudflare/cloudflared/releases).
@@ -195,35 +194,11 @@ defmodule OneCore.Tunnel do
 
   # The tunnels' tokens, from the server's environment (`TUNNEL_TOKEN`, `RELAY_TOKEN`, which its machine's env file
   # holds), and the origin secret the edge's requests carry, which is the edge's own from the same token (`secret` in
-  # `core/edge/origin.ts`): the origin is given it as they're read. A server with none in its environment asks the
-  # edge for them.
+  # `core/edge/origin.ts`): the origin is given it as they're read.
   defp tokens do
-    case System.get_env("TUNNEL_TOKEN") do
-      nil ->
-        from_edge()
-
-      token ->
-        Server.admit(Base.encode16(:crypto.hash(:sha256, "one-origin\n" <> token), case: :lower))
-        %{"token" => token, "relay" => System.fetch_env!("RELAY_TOKEN")}
-    end
-  end
-
-  defp from_edge do
-    path = "/presigner/tunnel"
-
-    response =
-      Edge.send!(
-        method: :post,
-        url: Application.fetch_env!(:one_core, :address) <> path,
-        body: "",
-        headers: Edge.signed(path, "")
-      )
-
-    if response.status != 200,
-      do: raise("the edge didn't give the tunnels' tokens (#{response.status}): #{inspect(response.body)}")
-
-    Server.admit(response.body["secret"])
-    response.body
+    token = System.fetch_env!("TUNNEL_TOKEN")
+    Server.admit(Base.encode16(:crypto.hash(:sha256, "one-origin\n" <> token), case: :lower))
+    %{"token" => token, "relay" => System.fetch_env!("RELAY_TOKEN")}
   end
 
   # A network on this machine has no tunnel: its edge reaches the server's origin and relay itself, at the ports it

@@ -100,7 +100,7 @@ async function cloudflare(/** @type {string} */ path, /** @type {RequestInit} */
  * `relay`, which the one running the network's relay does: `OneCore.Tunnel`), made where there's none, and its
  * hostname, a name of its own beside the address (`<kind>.<zone>` for a network at its zone's apex, else `<its first
  * label>-<kind>.<zone>`), under one label so the zone's certificate covers it. Gives the hostname and the token a
- * connector runs with, which the edge hands the network's servers (`/presigner/tunnel`).
+ * connector runs with, which each network server has in its env file.
  */
 async function tunnel(/** @type {string} */ kind) {
   const account = `/accounts/${zone.account.id}/cfd_tunnel`;

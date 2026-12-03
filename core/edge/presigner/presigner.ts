@@ -10,7 +10,7 @@
 // lately, and runs no app code. An app's part is given only `Network` or `Own`: nothing but an ask signed by a
 // server's key reaches the rest.
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
-import { forward, notify, secret } from "../origin.ts";
+import { forward, notify } from "../origin.ts";
 import { presence } from "../relay/common.ts";
 import { AwsClient } from "aws4fetch";
 import { verifiedKey, unsigned, isKey, signedBy, hex, NETWORK } from "../ask.ts";
@@ -124,14 +124,7 @@ export default {
       // (`OneCore.Apps.runs?/1`). A person's own servers run only the services installed on their machines.
       return Response.json({ servers: await servers(lists, NETWORK) });
     }
-    // One of the network's own servers asks for the tunnel's token as it starts, to run its replica of it
-    // (`OneCore.Tunnel`), and the secret its origin checks the edge's requests by (`origin.ts`).
-    if (pathname === "/presigner/tunnel" && request.method === "POST") {
-      const lists = reader(env);
-      if (!(await admits(lists, by, token)) || !(await servers(lists, NETWORK)).includes(by)) return problem(403, "Only the network's own servers run its tunnel");
-      return Response.json({ token: env.TUNNEL_TOKEN, relay: env.RELAY_TOKEN, secret: await secret(env) });
-    }
-    return problem(404, "The presigner signs at /presigner/sign, reads at /presigner/read, writes at /presigner/write and lists servers at /presigner/servers, and gives a network server the tunnel at /presigner/tunnel");
+    return problem(404, "The presigner signs at /presigner/sign, reads at /presigner/read, writes at /presigner/write and lists servers at /presigner/servers");
   },
 } satisfies ExportedHandler<Env>;
 
