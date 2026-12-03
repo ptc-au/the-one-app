@@ -132,13 +132,29 @@ defmodule OneCore.Apps do
   """
   def hold(artifact) do
     pick = fn view ->
-      case loaded(view.running[artifact]) do
+      case view.running[artifact] do
         %Version{} = version -> {:ok, [version], version}
         nil -> :absent
       end
     end
 
-    View.held(&view/0, pick, &LoadedVersion.hold(&1, self()))
+    with {:ok, version} <- View.held(&view/0, pick, &LoadedVersion.hold(&1, self())) do
+      owner = Enum.find(running_for(artifact), &loads?/1)
+
+      cond do
+        owner && unloaded(owner, [version]) != [] ->
+          LoadedVersion.release([version])
+          load(owner, [version])
+          hold(artifact)
+
+        loaded(version) ->
+          {:ok, version}
+
+        true ->
+          LoadedVersion.release([version])
+          :absent
+      end
+    end
   end
 
   @doc "The apps something that runs for `who` finds, by name: each one's `Version`, which holds its tools, its skill and its apps."
@@ -492,17 +508,28 @@ defmodule OneCore.Apps do
         else: {Enum.filter(looked, &is_map_key(only, &1)), Map.reject(only, &is_nil(elem(&1, 1)))}
 
     newer = Store.newer(looked, latest, runs, told)
-    {changed, any} = ask({:looked, owner, runs, installed, loaded ++ newer, Map.keys(latest) ++ here})
-    # A process waiting for a sync, as one whose own code brought the newer version in does, can't follow until it ends.
-    waiting = ask(:waiting)
-    LoadedVersion.release(for {_artifact, _generation, {:ok, version}} <- newer, do: version)
+    held = for {_artifact, _generation, {:ok, version}} <- newer, do: version
+    {changed, waiting, any} = took(owner, runs, installed, loaded ++ newer, Map.keys(latest) ++ here, held)
 
+    # An app whose latest version took over has its processes follow it, and its services installed here start.
     for artifact <- changed do
       for process <- __MODULE__.Process.all(artifact), process not in waiting, do: __MODULE__.Process.follow(process)
       Services.start(artifact)
     end
 
-    for {artifact, _generation, {:ok, version}} <- loaded ++ newer, artifact in changed do
+    any
+  end
+
+  # What a look at `owner` loaded, `loaded`, takes over for them, as `installed` says, and `held`, what the caller held of
+  # it, is let go of. Gives the apps that changed, the processes waiting for a sync, and whether anything that runs here
+  # changed.
+  defp took(owner, runs, installed, loaded, here, held) do
+    {changed, any} = ask({:looked, owner, runs, installed, loaded, here})
+    # A process waiting for a sync, as one whose own code brought the newer version in does, can't follow until it ends.
+    waiting = ask(:waiting)
+    LoadedVersion.release(held)
+
+    for {artifact, _generation, {:ok, version}} <- loaded, artifact in changed do
       # Each says an app's version that runs here: a record, so when and where an app started is kept (`OneCore.Otlp`).
       {runs, text} =
         case Version.runs(version) do
@@ -529,7 +556,7 @@ defmodule OneCore.Apps do
       Jobs.reload()
     end
 
-    any
+    {changed, waiting, any}
   end
 
   # A call holds the latest version of its app and of each app whose code runs inside it, however far that goes. A
@@ -553,7 +580,67 @@ defmodule OneCore.Apps do
       end
     end
 
-    with {:ok, {at, versions}} <- View.held(&view/0, pick, &LoadedVersion.hold(&1, self())), do: {:ok, at, versions}
+    with {:ok, {at, versions}} <- View.held(&view/0, pick, &LoadedVersion.hold(&1, self())) do
+      case unloaded(at, Map.values(versions)) do
+        [] ->
+          {:ok, at, versions}
+
+        unloaded ->
+          LoadedVersion.release(Map.values(versions))
+          load(at, unloaded)
+          hold(owners, name)
+      end
+    end
+  end
+
+  # The versions of `versions`, apps installed for `owner`, that run here but are only described yet: a server starts
+  # with each of its apps described, and answers once it is, rather than once each is loaded (the Cloudflare fallback,
+  # 3 Dec: 4.5 to 6 s). The first call that needs one loads it (`load/2`), and the rest load behind the start, all at
+  # once, as a sync loads what's newer than what's here (`handle_continue/2`).
+  defp unloaded(owner, versions) do
+    view = view()
+    for %Version{} = version <- versions, runs(version) == :elsewhere, not is_map_key(view.latest, version.artifact), loads?(owner), do: version
+  end
+
+  # Loads `versions`, `at_once` at a time, each at the caller's priority, and has them take over for `owner` at once, as
+  # a sync does.
+  defp load(owner, versions, at_once \\ :infinity) do
+    view = view()
+    caller = self()
+    {:priority, priority} = Process.info(caller, :priority)
+
+    loaded =
+      versions
+      |> Task.async_stream(
+        fn %Version{artifact: artifact, code: code} ->
+          Process.flag(:priority, priority)
+          loaded = Store.loaded(artifact, code)
+          with {:ok, held} <- loaded, do: :ok = LoadedVersion.hold([held], caller)
+          {artifact, view.described[artifact] || 0, loaded}
+        end,
+        max_concurrency: if(at_once == :infinity, do: max(length(versions), 1), else: at_once),
+        timeout: :infinity
+      )
+      |> Enum.map(fn {:ok, loaded} -> loaded end)
+
+    held = for {_artifact, _generation, {:ok, version}} <- loaded, do: version
+    {changed, _waiting, _any} = took(owner, true, view.installed[owner] || %{}, loaded, [], held)
+    # Its services installed here start behind the call: what loads it may be one of them starting, or Services itself.
+    # Nothing of an app runs on its description, so no process of it has a version to follow from.
+    for artifact <- changed, do: Task.start(fn -> Services.start(artifact) end)
+    :ok
+  end
+
+  # What a call hasn't loaded of what the server started with only described, for each of `owners`, loads behind them,
+  # at low priority, as many at a time as there are schedulers: all at once, each would be loading as the first call
+  # came, which then waited for every one of them (4.6 s on 1 CPU, where it took 0.2 s alone, 4 Dec).
+  defp load_rest(owners) do
+    Process.flag(:priority, :low)
+
+    for owner <- owners, installed = view().installed[owner] do
+      versions = for {_name, artifact} <- installed, version = view().running[artifact], do: version
+      with [_ | _] = unloaded <- unloaded(owner, versions), do: load(owner, unloaded, System.schedulers_online())
+    end
   end
 
   # A call that waits for this server to look at whose apps it runs does under a span of its own, as the look reads the
@@ -636,7 +723,10 @@ defmodule OneCore.Apps do
     # again beside this, as reading what's installed for them may call an app, and what's theirs is adopted.
     # Whoever it runs apps for is looked at again too, for what's shared with them, which the apps that say who may see
     # what, starting here, couldn't say (`Visible.running/2`).
-    Task.start(fn -> for owner <- Enum.uniq(LoadedVersion.owners() ++ here), do: sync(owner) end)
+    Task.start(fn ->
+      load_rest(here)
+      for owner <- Enum.uniq(LoadedVersion.owners() ++ here), do: sync(owner)
+    end)
     # The tunnel looks again at whether it's on the network's list, which may have changed as the apps started.
     OneCore.Tunnel.synced()
     {:noreply, %{state | listed: OneCore.Start.step("start apps listed", fn -> Servers.network?(key) end)}}
@@ -675,9 +765,9 @@ defmodule OneCore.Apps do
       looking =
         Enum.uniq(for {_owner, {:ok, {_ms, installed}}} <- reads, artifact <- Map.values(installed), do: artifact)
 
-      # Each app of theirs is loaded beside the others: one two of them have is loaded once, and taken over by each.
+      # Each is described, which is a read of what it says of itself, and loaded once a call needs it or behind this.
       {loading, newer} =
-        :timer.tc(fn -> OneCore.Start.step("start apps loaded", fn -> Store.newer(looking, %{}, true, listed) end) end, :millisecond)
+        :timer.tc(fn -> OneCore.Start.step("start apps described", fn -> Store.newer(looking, %{}, false, listed) end) end, :millisecond)
 
       {state, waiting} =
         for {owner, read} <- reads, reduce: {state, []} do
@@ -687,10 +777,10 @@ defmodule OneCore.Apps do
                 mine =
                   for {artifact, _generation, _loaded} = version <- newer, artifact in Map.values(installed), do: version
 
-                {state, _changed, _any, more} = took_over(state, owner, true, installed, mine)
+                {state, _changed, _any, more} = took_over(state, owner, false, installed, mine)
 
                 Logger.info(
-                  "#{owner}'s #{map_size(installed)} apps started here: what's installed read in #{read} ms, the apps loaded in #{loading} ms"
+                  "#{owner}'s #{map_size(installed)} apps started here: what's installed read in #{read} ms, the apps described in #{loading} ms"
                 )
 
                 {state, waiting ++ more}
@@ -755,9 +845,11 @@ defmodule OneCore.Apps do
     {:reply, {changed, any}, published(state, waiting)}
   end
 
-  # What a look at someone compares the bucket with: for someone whose apps run here, the versions loaded, and
-  # otherwise the ones described, leaving out the apps loaded here for someone else, which serve them too.
-  def handle_call({:latest, true}, _from, state), do: {:reply, {state.latest, []}, state}
+  # What a look at someone compares the bucket with: for someone whose apps run here, the versions loaded, and those
+  # described as the server started, which load behind it (`load_rest/1`) or as a call needs them, so a look at them
+  # meanwhile doesn't load them all at once ahead of that call; and otherwise the ones described, leaving out the apps
+  # loaded here for someone else, which serve them too.
+  def handle_call({:latest, true}, _from, state), do: {:reply, {Map.merge(state.described, state.latest), []}, state}
   # An untrusted app runs here for anyone, so it's compared as one described is.
   def handle_call({:latest, false}, _from, state) do
     {untrusted, loaded} =
