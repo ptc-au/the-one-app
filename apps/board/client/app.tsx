@@ -177,8 +177,32 @@ const sent = () => {
 }
 createEffect(sent, (id) => void (id && goList({ id })))
 
+/// Whose board it shows: the person's own, a group's they're in, or Everyone's, the network's. The app chooses it, by
+/// each call's subject: at first the first of those with channels, then whichever the person picks.
+interface Whose {
+  subject: string
+  name: string
+}
+const whoseAnswer = createProjection(async (): Promise<{ all: Whose[]; first?: string }> => {
+  try {
+    const [{ people }, { groups }]: [{ people: { who: string }[] }, { groups: { group: string; called: string }[] }] = await Promise.all([
+      call("sign-in_people").then(JSON.parse),
+      call("permissions_groups").then(JSON.parse),
+    ])
+    const all = [{ subject: people[0].who, name: "Yours" }, ...groups.map(({ group, called }) => ({ subject: group, name: called })), { subject: "network", name: "Everyone" }]
+    const has = await Promise.all(all.map(({ subject }) => call("board_channels", {}, { subject }).then((text) => JSON.parse(text).channels.length > 0, () => false)))
+    return { all, first: (all[has.indexOf(true)] ?? all[0]).subject }
+  } catch {
+    // Where it can't say who the person is or which groups they're in, it's whoever it's called for.
+    return { all: [] }
+  }
+})
+const [picked, setPicked] = createSignal<string>()
+const subject = () => picked() ?? whoseAnswer.first
+const ask = (tool: string, inputs: object = {}) => call(tool, inputs, { subject: subject() })
+
 const channelsAnswer = createProjection(async (): Promise<{ channels: ChannelInfo[] }> => {
-  const res: { channels: ChannelInfo[] } = JSON.parse(await call("board_channels", {}))
+  const res: { channels: ChannelInfo[] } = JSON.parse(await ask("board_channels", {}))
   return res
 })
 const channelsData = () => channelsAnswer.channels
@@ -200,7 +224,7 @@ const threadsAnswer = createProjection(async (): Promise<{ threads: BoardMessage
   const threads: BoardMessage[] = []
   let next: string | null = null
   for (let page = 0; page < shown; page++) {
-    const res: { threads: BoardMessage[]; next: string | null } = JSON.parse(await call("board_read", next ? { ...base, before: next } : base))
+    const res: { threads: BoardMessage[]; next: string | null } = JSON.parse(await ask("board_read", next ? { ...base, before: next } : base))
     threads.push(...res.threads)
     next = res.next
     if (!next) break
@@ -214,7 +238,7 @@ const detailAnswer = createProjection(
     const id = openId()
     if (!id) return { value: null }
     const res: { thread: BoardMessage; replies: BoardMessage[]; channel_sync?: ChannelSyncInfo[] } = JSON.parse(
-      await call("board_thread", { id }),
+      await ask("board_thread", { id }),
     )
     return { value: res }
   },
@@ -263,7 +287,7 @@ function stateLabel(task: TaskInfo, detailed = false) {
 
 async function runTool(tool: string, args: Record<string, unknown>) {
   try {
-    await call(tool, args)
+    await ask(tool, args)
     return true
   } catch (error) {
     toast(error as Error)
@@ -292,7 +316,7 @@ function ComposeSheet() {
     setBusy(true)
     try {
       const tool = asTask() ? "board_task_create" : "board_post"
-      const created: { id: string } = JSON.parse(await call(tool, { channel: ch, body: text }))
+      const created: { id: string } = JSON.parse(await ask(tool, { channel: ch, body: text }))
       close()
       setBody("")
       goList({ channel: selectedChannel(), state: selectedState(), id: created.id })
@@ -552,16 +576,28 @@ function BoardApp() {
         detail={<Show when={openId()}>{(id) => <ThreadDetail id={id()} />}</Show>}
       >
         <Screen heading="Board" action={<Button onPress={() => navigate("board_post", selectedChannel() ? { channel: selectedChannel() } : {})}>New Post</Button>}>
-          <Show when={hasAny()}>
+          <Show when={whoseAnswer.all.length > 1 || hasAny()}>
             <View style={look.chips}>
-              <Menu.Root onSelect={(state) => goList({ channel: selectedChannel(), state, id: openId() })}>
-                <Menu.Trigger variant="secondary">{`Status: ${stateName(selectedState())}`}</Menu.Trigger>
-                <Menu.Positioner>
-                  <Menu.Content>
-                    <For each={STATES}>{(st) => <Menu.Item value={st.value}>{st.label}</Menu.Item>}</For>
-                  </Menu.Content>
-                </Menu.Positioner>
-              </Menu.Root>
+              <Show when={whoseAnswer.all.length > 1}>
+                <Menu.Root onSelect={(whose) => (setPicked(whose), goList())}>
+                  <Menu.Trigger variant="secondary">{whoseAnswer.all.find((one) => one.subject === subject())?.name ?? "Yours"}</Menu.Trigger>
+                  <Menu.Positioner>
+                    <Menu.Content>
+                      <For each={whoseAnswer.all}>{(one) => <Menu.Item value={one.subject}>{one.name}</Menu.Item>}</For>
+                    </Menu.Content>
+                  </Menu.Positioner>
+                </Menu.Root>
+              </Show>
+              <Show when={hasAny()}>
+                <Menu.Root onSelect={(state) => goList({ channel: selectedChannel(), state, id: openId() })}>
+                  <Menu.Trigger variant="secondary">{`Status: ${stateName(selectedState())}`}</Menu.Trigger>
+                  <Menu.Positioner>
+                    <Menu.Content>
+                      <For each={STATES}>{(st) => <Menu.Item value={st.value}>{st.label}</Menu.Item>}</For>
+                    </Menu.Content>
+                  </Menu.Positioner>
+                </Menu.Root>
+              </Show>
             </View>
           </Show>
 
