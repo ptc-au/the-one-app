@@ -16,6 +16,9 @@ tools for the network (`ONE_SUBJECT=network`, and `subject: "network"` from an a
   there, like a Vault item, is encrypted in the backup too, and the rest isn't. Whoever can reach a destination
   restores from it; no key is needed. What's in Recently Deleted as a backup begins or ends isn't in it, since it may
   be moving or being erased a blob at a time, and a restore would bring back part of it.
+- The network's own storage is a destination wherever its servers' environment has `BACKUPS_BUCKET`
+  (`https://<account>.r2.cloudflarestorage.com/<name>`), `BACKUPS_ACCESS_KEY_ID` and `BACKUPS_SECRET_ACCESS_KEY`,
+  which its secrets manager gives each server. It needs no `add` and no Vault item.
 - `destinations` lists where backups go, each with when it last finished, how long it took, how big it is, its backups,
   and what's wrong if anything is. It says how often backups are made and which
   are kept.

@@ -1,13 +1,34 @@
 defmodule Backups.Destination do
   @moduledoc """
   Where backups go, reached by name: a folder on a machine of the network's, through the service `Backups.Disk`
-  there, or a bucket of S3-compatible storage, signed with the keys in the network's Vault item that it names.
+  there, or a bucket of S3-compatible storage, signed with the keys in the network's Vault item that it names, or the
+  network's own, whose bucket and keys are in the server's environment (`network/0`).
   """
   alias Backups.Disk
   alias OneCore.Service
 
-  @doc "A destination ready to reach: a folder's call to its machine, or a bucket's keys, read from the Vault once."
+  @doc """
+  The network's own bucket and its keys: `BACKUPS_BUCKET` (`https://<account>.r2.cloudflarestorage.com/<name>`),
+  `BACKUPS_ACCESS_KEY_ID` and `BACKUPS_SECRET_ACCESS_KEY` in the server's environment, which its secrets manager gives
+  it, as GreptimeDB's bucket is (`GreptimeDB.bucket/1`).
+  """
+  def network do
+    names = %{bucket: "BACKUPS_BUCKET", access_key_id: "BACKUPS_ACCESS_KEY_ID", secret_access_key: "BACKUPS_SECRET_ACCESS_KEY"}
+    values = Map.new(names, fn {field, name} -> {field, System.get_env(name)} end)
+    missing = for {field, nil} <- values, do: names[field]
+    if missing != [], do: raise("this server has no #{Enum.join(missing, ", ")} in its environment")
+    %URI{scheme: scheme, host: host, path: path} = URI.parse(values.bucket)
+    %{values | bucket: String.trim(path || "", "/")} |> Map.put(:endpoint, "#{scheme}://#{host}")
+  end
+
+  @doc "A destination ready to reach: a folder's call to its machine, or a bucket's keys, read from the Vault or the server's environment once."
   def open(call, %{"kind" => "folder"} = destination), do: %{destination: destination, call: call}
+
+  def open(call, %{"kind" => "network"} = destination) do
+    %{endpoint: endpoint, bucket: bucket, access_key_id: id, secret_access_key: secret} = network()
+    destination = Map.merge(destination, %{"endpoint" => endpoint, "bucket" => bucket, "region" => "auto"})
+    %{destination: destination, call: call, sign: [access_key_id: id, secret_access_key: secret, service: :s3, region: "auto"]}
+  end
 
   def open(call, %{"kind" => "s3", "item" => item} = destination) do
     vault = OneCore.Call.app(call, "vault")

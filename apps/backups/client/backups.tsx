@@ -21,7 +21,7 @@ interface Backup {
 /** Where backups go, as `backups_destinations` answers it. */
 interface Destination {
   name: string
-  kind: "folder" | "s3"
+  kind: "folder" | "s3" | "network"
   where: string
   machine?: string
   item?: string

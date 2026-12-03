@@ -2,7 +2,8 @@ defmodule Backups do
   @moduledoc """
   Backups: copies of the whole bucket, every user's and group's blobs as they are, to a folder on one of the network's
   machines, as on a disk plugged into it, through the service `Backups.Disk`, or to S3-compatible storage, whose keys
-  are an item in the network's Vault. A blob that's encrypted in the bucket is encrypted in a backup too. Whoever can
+  are an item in the network's Vault, or the network's own storage, whose bucket and keys are in its servers'
+  environment (`Backups.Destination.network/0`). A blob that's encrypted in the bucket is encrypted in a backup too. Whoever can
   reach the destination restores, with `one restore` and no network running (`apps/backups/client/native/src/lib.rs`,
   which says what a destination holds).
 
@@ -151,7 +152,7 @@ defmodule Backups do
                 type: "object",
                 properties: %{
                   name: %{type: "string"},
-                  kind: %{type: "string", enum: ["folder", "s3"]},
+                  kind: %{type: "string", enum: ["folder", "s3", "network"]},
                   where: %{type: "string", description: "Its folder, or its storage and bucket"},
                   machine: %{type: ["string", "null"], description: "The machine its folder is on"},
                   item: %{type: ["string", "null"], description: "The Vault item it's reached with"},
@@ -232,7 +233,7 @@ defmodule Backups do
           type: "object",
           properties: %{
             name: destination,
-            kind: %{type: "string", enum: ["folder", "s3"]},
+            kind: %{type: "string", enum: ["folder", "s3", "network"]},
             where: %{type: "string"},
             every: %{type: "string", description: "How often backups go there: hour, day, week or never"}
           },
@@ -720,6 +721,13 @@ defmodule Backups do
   def where(%{"kind" => "folder", "folder" => folder}), do: folder
   def where(%{"kind" => "s3", "endpoint" => endpoint, "bucket" => bucket}), do: "#{URI.parse(endpoint).host}/#{bucket}"
 
+  def where(%{"kind" => "network"}) do
+    case System.get_env("BACKUPS_BUCKET") do
+      nil -> "the network's storage"
+      bucket -> with %URI{host: host, path: path} <- URI.parse(bucket), do: host <> path
+    end
+  end
+
   # How many bytes each destination holds: its objects, and its lists of blobs.
   defp sizes(call) do
     transaction(call, fn db ->
@@ -738,7 +746,29 @@ defmodule Backups do
   """
   def transaction(call, fun) do
     database = Call.app(call, "database")
-    database.transaction(call, @schema, &fun.({database, &1}))
+
+    database.transaction(call, @schema, fn db ->
+      network(database, db)
+      fun.({database, db})
+    end)
+  end
+
+  # The network's own destination is there wherever a server's environment has its bucket. Where the network kept it
+  # in the Vault item `Backups R2` before, that destination, with its backups and what it holds, is this one.
+  defp network(database, db) do
+    if System.get_env("BACKUPS_BUCKET") do
+      database.query(
+        db,
+        "update destinations set name = 'Network Storage', kind = 'network', endpoint = null, bucket = null, region = null, item = null where item = 'Backups R2'",
+        []
+      )
+
+      database.query(
+        db,
+        "insert into destinations (id, name, kind, added) select 'network', 'Network Storage', 'network', ? where not exists (select 1 from destinations where kind = 'network')",
+        [System.os_time(:millisecond)]
+      )
+    end
   end
 
   @doc false
