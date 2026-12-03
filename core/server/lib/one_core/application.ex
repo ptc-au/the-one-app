@@ -51,11 +51,13 @@ defmodule OneCore.Application do
         OneCore.Tunnel,
         # A server behind its network steps aside until it's updated, and the fallback while another is ready, and runs
         # none of what follows meanwhile.
-        Servers.Aside,
-        Servers.Aside.unless(Services),
-        Servers.Aside.unless(Jobs),
-        Servers.Aside.unless(OneCore.Apps.Lifecycle)
+        Servers.Aside
       ]
+
+      # What asks apps for what their databases hold by itself, as their services, scheduled jobs and looks for their
+      # updates do, starts once this server is up: one that isn't takes no lease, so with no other server ready,
+      # what it asked before then was refused (PTC's single server, 3 Dec: each start refused 8 apps' jobs).
+      working = for child <- [Services, Jobs, OneCore.Apps.Lifecycle], do: Servers.Aside.unless(child)
 
       standby = Release.standby?()
 
@@ -110,15 +112,18 @@ defmodule OneCore.Application do
           end
 
           Logger.info("This server's apps are started, #{OneCore.Start.done(%{"one.standby" => standby})}")
+
+          if Release.served?(),
+            do: Release.running(),
+            else: Release.told(%{"server_daemon_status" => "running"})
+
+          Server.await_up()
+          for child <- working, do: {:ok, _} = Supervisor.start_child(OneCore.Supervisor, child)
           OneCore.Hooks.observe("started", %{"server" => key}, {nil, OneCore.Servers.owner()})
 
           # One that put itself on the network's list as it started has the network's owners told (`Servers.joined?/2`).
           if Application.get_env(:one_core, :joined),
             do: OneCore.Hooks.observe("joined", %{"server" => key, "for" => "network", "by" => key}, {nil, "network"})
-
-          if Release.served?(),
-            do: Release.running(),
-            else: Release.told(%{"server_daemon_status" => "running"})
 
           # A new network's first server makes it, once it's running (`OneCore.Apps.Lifecycle.found/1`).
           if owner = Application.get_env(:one_core, :first_owner) do

@@ -16,6 +16,11 @@
 #    sleep, makes it answer wrong.
 # 4. Two servers opening a database whose lease was handed on, as one stopping hands it on, each holding it from what
 #    it read once its write of the log's next entry is `:ok`, without reading the log again: never both.
+# 5. A server starting alone on its network, with the lease its stopped build handed on, going from starting to running,
+#    as what asks its apps' databases by itself (`OneCore.Jobs`, the `started` hook) asks once, in the order
+#    `OneCore.Application` starts them: no call is refused, and the lease is held by the time they're done (liveness, the
+#    run's end being the bound). Started beside the server, as before 4 Dec, or before it says it's running, must be
+#    killed.
 # Where the lease goes, of the servers that may hold it, is `OneCore.Placement`'s, checked with calls in
 # `core/server/checks/placement.exs`: part 1 here is what makes taking it at once from a holder that isn't ready safe,
 # however wrongly it was judged, as the log's entry number is the fencing token that refuses a stale owner's writes.
@@ -309,6 +314,71 @@ opening =
   })
 
 
+# Part 5. Entry 1 hands the lease on, as h1 stopping does, and h2 is the only server, starting. Its status is what
+# `OneCore.Release` says (`starting`, then `running`), read where the lease process asks `takes/1` and where
+# `Database.taken_over/3` asks `OneCore.Server.up?/0`. A call goes as `taken_over` has it for a lease the log gives
+# nobody: the lease, asked to take it over (`:alone`), reads the log after entry 1 and asks `Rules.taken`; where that's
+# `:not_up`, no other server is ready to run it, so h2 takes it (`:unrun`) only if it's up by then, and the call is
+# refused otherwise. Where it takes, it writes entry 2 and holds the lease where the log names it.
+status = fn caller -> Explore.step("#{caller} reads h2's status", {:read, "status"}) && :ets.lookup_element(:status, :h2, 2) end
+
+call = fn caller ->
+  takes = if status.(caller) == "running", do: true, else: :not_up
+  entries = List.wrap(Log.entry(artifact, 2))
+
+  took =
+    case Rules.taken(entries, nil, :alone, "h2", takes, false, nil) do
+      :not_up -> if status.(caller) == "running", do: Rules.taken(entries, nil, :unrun, "h2", takes, false, nil), else: :refused
+      other -> other
+    end
+
+  case took do
+    :take ->
+      Log.write(artifact, 2, %{server: "h2"})
+      Rules.found(Log.entry(artifact, 2), "h2", true)
+
+    other ->
+      other
+  end
+end
+
+running = fn -> Explore.step("h2 is running", {:write, "status"}) && :ets.insert(:status, {:h2, "running"}) end
+# One after the other, as the database's lease process takes them (`Database.Lease`).
+callers = fn -> Enum.map([:jobs, :started], call) end
+
+# How `OneCore.Application` orders them: `up` says it's running, waits until it's up, then starts them. The mutants are
+# the order before 4 Dec, the clock started beside the server and the hook told before it said it was running, and
+# starting them in `up` before it's running.
+orders = %{
+  up: %{h2: fn _world -> running.() && callers.() end},
+  beside: %{h2: fn _world -> running.() && :running end, jobs: fn _world -> call.(:jobs) end, started: fn _world -> call.(:started) end},
+  before_running: %{h2: fn _world -> (called = callers.()) && running.() && called end}
+}
+
+starting = fn order ->
+  Explore.explore(%{
+    name: "a server starting alone, as what asks its apps by itself asks",
+    world: fn ->
+      world.()
+      Explore.Bucket.put(artifact.prefix <> "log/" <> String.pad_leading("1", 16, "0"), :erlang.term_to_binary(%{server: nil}))
+      if :ets.whereis(:status) != :undefined, do: :ets.delete(:status)
+      :ets.new(:status, [:named_table, :public])
+      :ets.insert(:status, {:h2, "starting"})
+    end,
+    requests: orders[order],
+    crashes: 0,
+    loses: 0,
+    always: fn run ->
+      answers = Enum.flat_map(run.results, fn {_name, {:ok, answer}} -> List.wrap(answer) ; _ -> [] end)
+
+      cond do
+        :refused in answers -> "a call was refused: h2 wasn't up, and no other server was ready"
+        entry.(2) != %{server: "h2"} -> "h2 is up and nobody holds the lease its apps need: #{inspect(entry.(2))}"
+        true -> nil
+      end
+    end
+  })
+end
 
 {interleavings, broken} = results
 IO.puts("#{if broken == %{}, do: "ok    ", else: "BROKEN"} the holder logs a write or hands the lease on as another server takes the lease: #{interleavings} interleavings")
@@ -327,4 +397,17 @@ IO.puts("#{if found, do: "ok    ", else: "WEAK  "} without the marker the check 
 IO.puts("#{if open_broken == %{}, do: "ok    ", else: "BROKEN"} two servers open a database whose lease was handed on: #{open_interleavings} interleavings")
 for {violation, run} <- open_broken, do: IO.puts("  #{violation}\n  counterexample:\n    #{Enum.join(run.trace, "\n    ")}\n  answers: #{inspect(run.results)}\n")
 
-System.halt(if broken != %{} or read_broken != %{} or open_broken != %{} or not found, do: 1, else: 0)
+{start_interleavings, start_broken} = starting.(:up)
+IO.puts("#{if start_broken == %{}, do: "ok    ", else: "BROKEN"} a server starting alone has what asks its apps by itself ask once it's up: #{start_interleavings} interleavings")
+for {violation, run} <- start_broken, do: IO.puts("  #{violation}\n  counterexample:\n    #{Enum.join(run.trace, "\n    ")}\n  answers: #{inspect(run.results)}\n")
+
+# Each order before `up` must be found refusing, or the check couldn't tell.
+killed =
+  for order <- [:beside, :before_running] do
+    {mutant_interleavings, mutant_broken} = starting.(order)
+    killed = Enum.any?(Map.keys(mutant_broken), &(&1 =~ "refused"))
+    IO.puts("#{if killed, do: "ok    ", else: "WEAK  "} started #{order}, the check finds a call refused (#{mutant_interleavings} interleavings)#{if killed, do: ": " <> Enum.join(Map.keys(mutant_broken), "; ")}")
+    killed
+  end
+
+System.halt(if broken != %{} or read_broken != %{} or open_broken != %{} or start_broken != %{} or not found or not Enum.all?(killed), do: 1, else: 0)
