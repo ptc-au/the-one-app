@@ -4330,7 +4330,9 @@
     "like": "Home, two pages",
     "answers": {
       "home-screen_pages for groups/family": {
-        "$error": "users/mira isn't a member of groups/family. Whoever owns it adds them, with permissions_share."
+        "$error": "users/mira isn't a member of groups/family. Whoever owns it adds them, with permissions_share.",
+        "$code": 7,
+        "$reason": "NOT_A_MEMBER"
       }
     }
   },
