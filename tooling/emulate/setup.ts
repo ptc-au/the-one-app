@@ -62,7 +62,6 @@ const emulated = (link: string) => {
 // What a browser does in a sign-in: follows each redirect with each site's cookies, picks the account on Google's page,
 // and lets the page the network answers with finish it, by asking its own address from the same browser.
 async function signIn(user: string, call: Awaited<ReturnType<typeof screen>>) {
-  await call("vault_access", { item: "Google client", who: "google-account" });
   const { url } = await call("google-account_sign_in", {});
   const jar = new Map<string, string[]>();
   const sent = (to: URL) => (jar.get(to.hostname) ?? []).join("; ");
@@ -91,15 +90,12 @@ async function signIn(user: string, call: Awaited<ReturnType<typeof screen>>) {
   throw new Error(`${user}'s Google sign-in didn't come back to the network`);
 }
 
-// What's installed and kept in each Vault already, which a network started again has: asked once, side by side.
+// What's installed already, which a network started again has: asked once, side by side.
 const users = ["owner", "alice", "bob"];
-const [network, owner, ...vaults] = await Promise.all([
+const [network, owner] = await Promise.all([
   one(["apps"], "owner", "network"),
   one(["apps"]),
-  ...users.map((user) => one(["vault", "list"], user)),
 ]);
-const kept = (user: string, item: string, fields: string[]) =>
-  vaults[users.indexOf(user)].items.some((it: any) => it.name === item && fields.every((field) => it.fields.some((f: any) => f.name === field)));
 
 // Installs the apps of this repo that aren't installed yet, side by side: for everyone in the network, or for owner.
 async function install(apps: string[], subject?: string) {
@@ -118,13 +114,9 @@ await Promise.all([
 ]);
 await install(["board-google-chat"]);
 
-// The network's Google client is the emulator's, each user keeping it in their Vault. The Chat app's service account
-// is in the servers' environment (`tooling/network`).
+// The network's Google client is the emulator's, in the servers' environment with the Chat app's service account
+// (`tooling/network`).
 const signedIn = users.map(async (user) => {
-  if (!kept(user, "Google client", ["client_id", "client_secret"])) {
-    await one(["vault", "set", "--item", "Google client", "--field", "client_id", "--value", "emulated.apps.googleusercontent.com", "--secret", "false", "--hosts", "oauth2.googleapis.com"], user);
-    await one(["vault", "set", "--item", "Google client", "--field", "client_secret", "--value", "GOCSPX-emulated"], user);
-  }
   await signIn(user, await screen(user));
   console.log(`${user}@example.com is signed in to Google`);
 });

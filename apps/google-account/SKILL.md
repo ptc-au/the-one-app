@@ -20,16 +20,22 @@ accounts through this one. `apps` lists the ones the person has.
 - `accounts` lists the accounts, each with whether it can be used now. Every tool of a Google app takes
   `account`: an address, or a part only it has. Left out, it's the first `accounts` lists.
 
-The first sign-in needs the item "Google client", in the person's Vault or, for everyone without one, in the
-network's (`ONE_SUBJECT=network`), as a workplace keeps one for its staff, where nobody then sets anything up: `client_id` (not secret) and
-`client_secret` of a Google Cloud OAuth client of the Web application kind, whose authorized redirect URI is the
-network's address followed by `/vault/callback`, with `oauth2.googleapis.com` its site, where its secret goes. When
-you make the client in a browser of yours, save it straight from there with `vault_save_from_browser` (the client's
-JSON download, `client_id` from `web.client_id` with `secret: false` and `client_secret` from `web.client_secret`,
-`hosts: ["oauth2.googleapis.com"]`), never reading it, and have the person (for the network's, an owner) switch it on for Google Account in the
-Vault, since an app signs in only with a client switched on for it. On its OAuth consent screen (Google Auth Platform, Branding), the Privacy policy link is
+A sign-in uses a Google client, which is a person's own item "Google client" in their Vault when they have one, and
+else the network's, which its owners put in every server's environment as `GOOGLE_ACCOUNT_CLIENT_ID` and
+`GOOGLE_ACCOUNT_CLIENT_SECRET`, as a workplace keeps one for its staff, where nobody then sets anything up. Both are
+a Google Cloud OAuth client whose authorized redirect URI is the network's address followed by `/vault/callback`.
+The network's secret goes only to Google's own token address, which this app has in its code: no app names an
+address for it, and nobody switches it on for an app.
+
+A person's own is `client_id` (not secret) and `client_secret`, of a client of the Web application kind, with
+`oauth2.googleapis.com` its site, where its secret goes. When you make it in a browser of yours, save it straight from
+there with `vault_save_from_browser` (the client's JSON download, `client_id` from `web.client_id` with `secret: false`
+and `client_secret` from `web.client_secret`, `hosts: ["oauth2.googleapis.com"]`), never reading it, and have the
+person switch it on for Google Account in the Vault, since an app signs in only with a client switched on for it.
+
+On the client's OAuth consent screen (Google Auth Platform, Branding), the Privacy policy link is
 the network's address followed by `/privacy`, the page every network serves naming its owner; once that's set,
 publish the app In production (Audience), unverified, so Google stops signing its accounts out every 7 days; or,
 where everyone signing in is in the Google Workspace that owns the project, make its Audience Internal, which needs
-neither. When the person has it, ask for it with `vault_request`;
+neither. When a person's own is what's missing, ask for it with `vault_request`;
 never ask for it in the chat.

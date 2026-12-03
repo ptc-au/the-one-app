@@ -44,15 +44,23 @@ defmodule OneCore.Call do
     end
   end
 
-  # The Vault's own tools it calls for its person (`Vault.call/3`): a call of its own, run on this server first, whose
-  # answer reaches it as JSON. Only the Vault calls them, as a server says it did.
-  def tool(call, "vault", tool, inputs) when tool in ~w(oauth_client oauth_token) do
+  # The Google app's own tools the Vault calls for a sign-in with the network's client (`google-account_oauth_client`,
+  # `oauth_token`): a call of the app's, which has the client in its server's environment and so runs only on one of the
+  # network's servers (`OneCore.Placement`), where its answer reaches the Vault as JSON.
+  def tool(call, "google", tool, inputs) when tool in ~w(oauth_client oauth_token) do
     as = %{call | caller: call.app_artifact, own: nil}
 
     result =
       run(call.server, fn server, forwarded ->
-        if Process.get(:believed) == false, do: raise("Only the Vault calls vault_#{tool}.")
-        Vault.SignIns.network(%{as | server: server, forwarded: forwarded}, tool, inputs)
+        call = %{as | server: server, forwarded: forwarded}
+        env = Servers.opens("network")
+
+        if env != nil and server not in env do
+          :no_response = forward(call, env)
+          raise "None of the servers with the network's client answered."
+        end
+
+        GoogleAccount.call(tool, inputs)
       end)
 
     JSON.decode!(JSON.encode!(result))
@@ -277,6 +285,19 @@ defmodule Req do
   end
 end
 
+# What the Google app's tools do with the network's client, which is in its server's environment.
+defmodule GoogleAccount do
+  def call("oauth_client", _inputs), do: %{client_id: "id", authorize: "https://accounts.example/auth"}
+
+  def call("oauth_token", %{"params" => params}) do
+    case Req.post("https://oauth2.example/token", form: Map.merge(params, %{"client_id" => "id", "client_secret" => "shh"})) do
+      {:ok, %{status: 200, body: tokens}} -> %{tokens: tokens}
+      {:ok, %{body: body}} -> %{error: body["error"], message: "Google gave no tokens. Sign in again."}
+      {:error, _unreached} -> raise "Google couldn't be reached for tokens."
+    end
+  end
+end
+
 defmodule Service do
   @doc "Starts what the service holds: the refresh token that's good now, and the codes that are."
   def start(refresh, codes) do
@@ -375,9 +396,9 @@ defmodule World do
     :ok = OneCore.Artifact.write(Vault.Store.root(db), "#{id}/item", JSON.encode!(Map.merge(record, %{"id" => id, "name" => name, "changed" => 0})))
   end
 
-  @doc "A sign-in's item, signed in with a refresh token that's the service's, and its client, kept by `client_in`."
-  def signed_in(call, client_in \\ nil) do
-    client(client_in || call)
+  @doc "A sign-in's item, signed in with a refresh token that's the service's, and its person's own client, unless it's the network's."
+  def signed_in(call, own_client \\ true) do
+    if own_client, do: client(call)
 
     create(call, "i1", "Google a", %{
       "kind" => "account",

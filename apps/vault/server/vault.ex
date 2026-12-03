@@ -822,36 +822,6 @@ defmodule Vault do
           },
           required: ["service", "status", "began", "apps"]
         }
-      },
-      %{
-        name: "oauth_client",
-        description: "The Vault's own, which only it calls, for its person: the network's OAuth client a sign-in of theirs uses, its client_id and sign-in page, never its secret",
-        inputs: %{
-          type: "object",
-          properties: %{service: %{type: "object", description: "The sign-in's service"}, app: %{type: "string", description: "The app it signs in for"}},
-          required: ["service", "app"]
-        },
-        outputs: %{type: "object", properties: %{client_id: %{type: "string"}, authorize: %{type: "string"}}}
-      },
-      %{
-        name: "oauth_token",
-        description: "The Vault's own, which only it calls, for its person: a token request of their sign-in, with the network's OAuth client",
-        inputs: %{
-          type: "object",
-          properties: %{
-            service: %{type: "object", description: "The sign-in's service: name, token and client"},
-            params: %{type: "object", additionalProperties: %{type: "string"}, description: "The request's grant_type and what it sends with it"}
-          },
-          required: ["service", "params"]
-        },
-        outputs: %{
-          type: "object",
-          properties: %{
-            tokens: %{type: "object", description: "What the service gave"},
-            error: %{type: ["string", "null"], description: "Or the service's error (RFC 6749 5.2)"},
-            message: %{type: "string", description: "And what's said of it"}
-          }
-        }
       }
     ]
   end
@@ -1043,13 +1013,6 @@ defmodule Vault do
     # who'd only used the web had none, and their badge failed every time it was asked.
     refused in Call.Refused -> if refused.reason == "KEY_NOT_SET_UP", do: %{count: 0}, else: reraise(refused, __STACKTRACE__)
   end
-
-  # What a sign-in asks of the network's client, which only the Vault asks, for its person.
-  def call(tool, inputs, %Call{caller: caller, app_artifact: caller} = call) when tool in ~w(oauth_client oauth_token),
-    do: SignIns.network(call, tool, inputs)
-
-  def call(tool, _inputs, _call) when tool in ~w(oauth_client oauth_token),
-    do: raise(Call.Refused, "Only the Vault calls vault_#{tool}, for a sign-in of its person's.")
 
   def call(tool, _inputs, %Call{caller: caller}) when caller != nil and tool not in @apps,
     do: raise("vault_#{tool} is its person's, not an app's. An app calls #{Enum.join(@apps, ", ")}.")

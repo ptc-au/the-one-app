@@ -183,7 +183,7 @@ defmodule Vault.SignIns do
   # Swaps the code for tokens, which the service gives once, and keeps them in the item, for the app that began it.
   defp signed!(call, db, sign_in, service, code) do
     code || raise "#{service["name"]} sent no code back."
-    tokens = exchange(call, db, service, code, sign_in["verifier"], address() <> "/vault/callback")
+    tokens = exchange(call, db, service, sign_in["app"], code, sign_in["verifier"], address() <> "/vault/callback")
     name = signed_in(sign_in["item"], service, tokens)
     app = sign_in["app"]
     ours!(Items.find(call, db, name), app, service["name"])
@@ -289,58 +289,17 @@ defmodule Vault.SignIns do
     end
   end
 
-  # The client a sign-in uses: its person's own item of that name, or else the network's, which its owners keep once
-  # for everyone in it, as a workplace registers one OAuth client for all its staff. Its secret goes only into this
-  # sign-in's requests to the service, and is never shown. The network's is used only where the network's Vault
-  # opens, by a call of the Vault's own that needs nothing of its person's Vault (`network/3`): a person's calls run
-  # where their Vault's database is (`OneCore.Placement`), as their own server, which needn't open the network's, and
-  # a network's server that does passed a call needing both back to it.
+  # The client a sign-in uses: its person's own item of that name, or else the network's, which belongs to the app the
+  # sign-in is for (`oauth_client`, `oauth_token`), as a workplace registers one OAuth client for all its staff and its
+  # owners give the app it: the app sends its secret, only where it says, and the Vault never has it.
   defp client(call, db, service, app) do
     case Items.find(call, db, service.client) do
-      nil -> Call.tool(call, "vault", "oauth_client", %{"service" => given(service), "app" => app})
+      nil -> Call.tool(call, Items.app_name(call, app), "oauth_client", %{})
       found -> described(call, db, service, found, app)
     end
   end
 
-  @doc """
-  What a sign-in of someone's asks of the network's client, which only the Vault asks, for its person (`oauth_client`,
-  `oauth_token`): on a server that opens the network's Vault, which this one passes it to where it doesn't.
-  """
-  def network(call, "oauth_client", %{"service" => given, "app" => app}) do
-    service = service(given)
-    {network, db} = network_vault(call)
-    described(network, db, service, network_client!(network, db, service.client), app)
-  end
-
-  def network(call, "oauth_token", %{"service" => service, "params" => params}) do
-    {network, db} = network_vault(call)
-    found = network_client!(network, db, service["client"])
-
-    if params["grant_type"] not in ~w(authorization_code refresh_token),
-      do: raise("A sign-in's token request swaps a code or a refresh token, never another grant.")
-
-    if not Vault.Fetch.to?(service["token"], found["hosts"]),
-      do: raise("#{service["client"]}'s secret goes only to its sites, and #{service["name"]}'s token address isn't one.")
-
-    case token_request(service, Items.fields(found), params) do
-      {:ok, tokens} -> %{tokens: tokens}
-      {:error, why, message} -> %{error: why, message: message}
-    end
-  end
-
-  defp network_client!(call, db, name),
-    do: Items.find(call, db, name) || raise("There's no item named #{name} in your Vault or the network's.")
-
-  # The network's Vault, which keeps the OAuth clients, on a server that opens it (`Store.opened/2`).
-  defp network_vault(call) do
-    network = %{call | subject: "network", actor: nil}
-    {network, Store.opened(call, network)}
-  end
-
-  # A service as an app gave it, to ask of the network.
-  defp given(service), do: Map.new(service, fn {key, value} -> {Atom.to_string(key), value} end)
-
-  # What a sign-in needs of its client: its client_id and where its person signs in. An app signs in with a client
+  # What a sign-in needs of its person's own client: its client_id and where its person signs in. An app signs in with a client
   # switched on for it, and nothing else of its person's. The code and its verifier go to the token address, which
   # redeems them for tokens, as its client_secret does: only to one of the client's sites, which its person chose.
   defp described(call, db, service, found, app) do
@@ -511,7 +470,7 @@ defmodule Vault.SignIns do
 
     renewal =
       try do
-        renew(call, db, item["oauth"], refresh)
+        renew(call, db, item["oauth"], item["app"], refresh)
       rescue
         error in RuntimeError ->
           Store.change!(db, item, &let_go(&1, mine))
@@ -611,27 +570,27 @@ defmodule Vault.SignIns do
     service.authorize <> "?" <> URI.encode_query(query)
   end
 
-  defp exchange(call, db, service, code, verifier, back) do
-    case tokens(call, db, service, %{"grant_type" => "authorization_code", "code" => code, "redirect_uri" => back, "code_verifier" => verifier}) do
+  defp exchange(call, db, service, app, code, verifier, back) do
+    case tokens(call, db, service, app, %{"grant_type" => "authorization_code", "code" => code, "redirect_uri" => back, "code_verifier" => verifier}) do
       {:ok, tokens} -> tokens
       {:error, _why, message} -> raise message
     end
   end
 
   # Tokens, or `:ended` where the service says the refresh token is no good any more.
-  defp renew(call, db, service, refresh_token) do
-    case tokens(call, db, service, %{"grant_type" => "refresh_token", "refresh_token" => refresh_token}) do
+  defp renew(call, db, service, app, refresh_token) do
+    case tokens(call, db, service, app, %{"grant_type" => "refresh_token", "refresh_token" => refresh_token}) do
       {:ok, tokens} -> {:ok, tokens}
       {:error, "invalid_grant", _message} -> :ended
       {:error, _why, message} -> raise message
     end
   end
 
-  # A token request with the client of `service`: its person's own, or the network's, asked of the network (`client/4`).
-  defp tokens(call, db, service, params) do
+  # A token request with the client of `service`: its person's own, or the network's, which the app `app` sends (`client/4`).
+  defp tokens(call, db, service, app, params) do
     case Items.find(call, db, service["client"]) do
       nil ->
-        case Call.tool(call, "vault", "oauth_token", %{"service" => service, "params" => params}) do
+        case Call.tool(call, Items.app_name(call, app), "oauth_token", %{"params" => params}) do
           %{"tokens" => tokens} -> {:ok, tokens}
           %{"error" => why, "message" => message} -> {:error, why, message}
         end
