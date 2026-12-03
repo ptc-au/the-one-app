@@ -81,8 +81,11 @@ const KEY: &str = "3fd5f3516020dafc3690044ac56dceef578b1f162b72ec4687af2d764192d
 /// a list for each kind of machine, `<target>.json`, as the network's `download` gives it, which `tooling/release`
 /// keeps as the network's latest.
 const RELEASES: &str = "https://github.com/ptc-au/the-one-app/releases/download/builds";
-/// How long every start of a build has to say it's running at the network's edge.
-const START: Duration = Duration::from_secs(180);
+/// How long every start of a build has to say it's running at the network's edge, as a startup probe's deadline: twice
+/// the longest a server's apps took to start in three days (29 s, p99 20 s, 3 Dec), so one that won't start is gone back
+/// from within a minute, where a build that stayed starting left its server unready for 3 min (2 Dec, 0.42.38). A
+/// start waiting for the network's edge has it from when it last said so (`Said::Waiting`).
+const START: Duration = Duration::from_secs(60);
 /// How long a server is given to stop: longer than it takes to answer what it took (`OneCore.Application`).
 const STOP: Duration = Duration::from_secs(20);
 /// How many of the last lines a build said are kept to say why it didn't start.

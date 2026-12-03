@@ -45,7 +45,7 @@ pub const ASSUMPTIONS: &[Assumption] = &[
 ];
 
 // Not assumed, so the code is right without it:
-// - That a good build starts and says it's running within `START` (180 s), on a machine under any load. A build that
+// - That a good build starts and says it's running within `START` (60 s), on a machine under any load. A build that
 //   doesn't is gone back from, saying why, and the network's update tries it again (`RETRIES` in
 //   `core/edge/updater/rules.ts`), as `core/edge/checks/update.ts` checks with updates that fail at any step: the
 //   deadline decides only how soon a slow start is given up, never which build a server ends on.
