@@ -11,7 +11,7 @@ defmodule OneCore.Tools.Apps do
   @doc "Runs its tool `name` with `inputs`, as `OneCore.Tools.call/5` hands it on."
   # What's live is a commit: changes not committed are deployed only to a network being built (`:development`), as a
   # local network is, where they're tried before they're committed (19 Nov).
-  def run("deploy", %{"name" => name, "files" => files} = inputs, {_actor, subject} = principal, forward, _request) do
+  def run("deploy", %{"name" => name} = inputs, {_actor, subject} = principal, forward, _request) do
     if match?(%{"dirty" => true}, inputs["from"]) and not Application.get_env(:one_core, :development, false),
       do: raise("#{name} wasn't deployed: its files have changes not committed. Commit them, push, then deploy.")
 
@@ -27,7 +27,16 @@ defmodule OneCore.Tools.Apps do
 
     if app == nil and inputs["new"] != true, do: elsewhere!(principal, name)
 
-    case Deploy.deploy(subject, name, Store.received(files), Map.get(inputs, "from", :stored), trusted) do
+    # Given its files, they're what's deployed; given only where they are, a commit of a git repo, the server fetches
+    # that commit's.
+    {files, from} =
+      case inputs do
+        %{"files" => files} -> {Store.received(files), Map.get(inputs, "from", :stored)}
+        %{"from" => %{"source" => _} = from} -> fetched!(name, from, trusted, subject)
+        _ -> raise "#{name} wasn't deployed: give its files, or the git repo and commit they're at (from)."
+      end
+
+    case Deploy.deploy(subject, name, files, from, trusted) do
       {:ok, number, warnings} ->
         %{
           name: name,
@@ -292,4 +301,11 @@ defmodule OneCore.Tools.Apps do
   # it with, and taking it away from a group takes it away from them. Only its code is opened: what it keeps for
   # anyone is never the app's artifact, and is reached as ever.
   defp opens!(principal, app), do: with({:refuse, why} <- Lifecycle.opens(principal, app), do: raise(why))
+
+  defp fetched!(name, from, trusted, subject) do
+    case Lifecycle.fetch(name, from, trusted, Store.whose(Apps.app(subject, name) || "#{subject}/apps/#{name}")) do
+      {:ok, files, from} -> {files, from}
+      {:error, why} -> raise "#{name} wasn't deployed: #{why}"
+    end
+  end
 end

@@ -105,11 +105,11 @@ defmodule OneCore.Apps.Git do
     end
   end
 
-  @doc "The files of `path` at `commit`, by their paths in it: `{:ok, files}`, or `{:error, why}`."
+  @doc "The files of `path` at `commit` (`\"\"` for the whole repo), by their paths in it: `{:ok, files}`, or `{:error, why}`."
   def files(copy, commit, path) do
-    with {:ok, tar} <- git(copy, ["archive", "--format=tar", "--end-of-options", commit, path], false),
+    with {:ok, tar} <- git(copy, ["archive", "--format=tar", "--end-of-options", commit | if(path == "", do: [], else: [path])], false),
          {:ok, entries} <- :erl_tar.extract({:binary, tar}, [:memory]) do
-      {:ok, Map.new(entries, fn {name, data} -> {String.replace_prefix(to_string(name), path <> "/", ""), data} end)}
+      {:ok, Map.new(entries, fn {name, data} -> {String.replace_prefix(to_string(name), if(path == "", do: "", else: path <> "/"), ""), data} end)}
     else
       {:error, why} when is_binary(why) -> {:error, why}
       {:error, why} -> {:error, inspect(why)}

@@ -27,7 +27,7 @@ defmodule OneCore.Apps.Lifecycle do
   each time the network's edge says a server came or went, and Try Again.
 
   It's a GenServer only for the clock and for that: once a day it looks for newer versions, for whoever this server
-  acts for; and it settles what lost its task as it starts and as servers come and go, one settle at a time: a server
+  acts for, and prunes the apps it takes (`OneCore.Apps.Store.prune/1`); and it settles what lost its task as it starts and as servers come and go, one settle at a time: a server
   coming or going while one runs has it run once more after, however many did, as each reads what's there anew.
   During a release servers say they changed every few seconds, and each settle reads every app's updates.
   """
@@ -76,6 +76,10 @@ defmodule OneCore.Apps.Lifecycle do
     Task.start(fn ->
       for owner <- Servers.here(), do: reconcile(owner)
       for %{app: artifact} = app <- Deploy.deployed(), takes?(app), in_use?(artifact), do: check(artifact)
+
+      # One of the servers that take each app removes what its versions before the last two kept.
+      for %{app: artifact, trusted: trusted} = app <- Deploy.deployed(), takes?(app), Servers.first?(Apps.servers(trusted)),
+          do: Store.prune(artifact)
     end)
 
     {:noreply, state}
@@ -824,6 +828,25 @@ defmodule OneCore.Apps.Lifecycle do
     end
   end
 
+  @doc """
+  The files of the app `name` at a git repo's commit, as a deploy takes them: `from` says the repo (`source`), the
+  `commit`, or the `ref` whose commit it is (the repo's default branch where neither is given), and the app's folder
+  in it (`path`): the repo itself where it has a `SKILL.md`, and `apps/<name>` otherwise, as a monorepo of apps has it.
+  It's fetched as an app that's `trusted` or not would be (`OneCore.Apps.Git`), for `whose`, whose apps give a repo
+  of the network's. `{:ok, files, from}`, with `from` naming the commit and the folder, or `{:error, why}`.
+  """
+  def fetch(name, %{"source" => source} = from, trusted, whose) do
+    with {:ok, copy} <- Git.fetch(source, trusted, &bundle(&1, whose)),
+         {:ok, commit} <- Git.commit(copy, from["commit"] || from["ref"]),
+         path = from["path"] || if(match?({:ok, _}, Git.tree(copy, commit, "SKILL.md")), do: "", else: "apps/#{name}"),
+         {:ok, files} when files != %{} <- Git.files(copy, commit, path) do
+      {:ok, files, Map.merge(from, %{"commit" => commit, "path" => path})}
+    else
+      {:ok, %{}} -> {:error, "#{source} has no app at #{from["path"] || "apps/#{name}"} in #{from["commit"] || from["ref"] || "its default branch"}"}
+      {:error, why} -> {:error, why}
+    end
+  end
+
   # A git source that's a repo an app holds, as the network's Git Repos does, as the bundle it gives for `whose`, the
   # app deployed from it (the hook `source`).
   defp bundle(source, whose) do
@@ -859,11 +882,11 @@ defmodule OneCore.Apps.Lifecycle do
       try do
         stage("Getting #{title}'s code")
 
-        with {:ok, copy} <- Git.fetch(source, Store.trusted?(Store.about(artifact)), &bundle(&1, whose)),
-             {:ok, files} <- Git.files(copy, commit, "apps/#{name}") do
+        from = %{"source" => source, "ref" => record["ref"], "commit" => commit}
+
+        with {:ok, files, from} <- fetch(name, from, Store.trusted?(Store.about(artifact)), whose) do
           step(artifact, "building")
           stage("Building #{title}")
-          from = %{"source" => source, "ref" => record["ref"], "commit" => commit}
           installed? = fn _version -> Apps.app(whose, name) == artifact end
           Deploy.deploy(whose, name, files, from, :stored, installed?)
         end

@@ -6,7 +6,7 @@ defmodule OneCore.Apps.Store do
   which set it runs now with that version's number, is its listing among every app deployed (`listing/1`), and a copy
   of it is kept beside its files as `latest` (`record/1`). A deploy replaces the listing only if it's unchanged, so two
   deploys at once can't both be the app's next version, and first writes the version it replaces to
-  `versions/<number>`, with when; only the last few versions, and those replaced in the last week, keep their files
+  `versions/<number>`, with when; only the live version and the one before keep their files
   (`prune/1`). Each deploy's set is its own
   (`deployment/2`), so one that goes back to an earlier version's files writes them again. `latest` names the files it was deployed from too, by their
   hash, its `source`, and the git repo it was installed from, if it was, its `from`: as a lock file has it, where
@@ -246,10 +246,7 @@ defmodule OneCore.Apps.Store do
     # for this one hasn't seen it. What's pruned is nobody's to wait for.
     if wrote == :ok do
       forget([artifact])
-      Task.Supervisor.start_child(OneCore.Asks, fn ->
-        recorded(artifact, next)
-        prune(artifact)
-      end)
+      Task.Supervisor.start_child(OneCore.Asks, fn -> recorded(artifact, next) end)
       {:ok, number}
     else
       {:error, "#{name} was deployed by someone else just now. Look at it, and do this again."}
@@ -270,16 +267,14 @@ defmodule OneCore.Apps.Store do
     end
   end
 
-  # Which of an app's versions keep their files: the latest, which every server runs, the two before it, and every one
-  # replaced in the last week, which a server still moving to the latest may run and list, and a device open on it may
-  # still read, as a CDN keeps a site's earlier hashed assets: a server release builds every app again, so a day of
-  # releases replaces an app's version many times.
-  @versions_kept 3
-  @kept_for 7 * 24 * 3600
+  # Which of an app's versions keep their files: the live one, which every server runs, and the one before it, which
+  # a server still moving to it may run, and a device open on it may still read. An app goes back further by being
+  # deployed again from an earlier commit.
+  @versions_kept 2
 
   @doc """
-  Removes the files of the app `artifact`'s versions before its last few (`@versions_kept`) and replaced over a week
-  ago (`@kept_for`): the set each ran, the files it was deployed from and what it said of itself, and its entry in
+  Removes the files of the app `artifact`'s versions but the live one and the one before (`@versions_kept`), as the
+  servers do once a day (`OneCore.Apps.Lifecycle`): the set each ran, the files it was deployed from and what it said of itself, and its entry in
   `versions/`. Nothing runs them, and nothing
   goes back to one: an app goes back by being deployed again. A set a kept version runs too stays. So do the sets no
   version names, as `git gc` removes what no ref reaches: what a deploy that failed, stopped or is still under way
@@ -294,12 +289,8 @@ defmodule OneCore.Apps.Store do
     with {:ok, json, tag} <- Bucket.read(listing(artifact)), %{} = latest <- Listings.decoded(json) do
       history = Bucket.list("#{artifact}/versions/")
       replaced = Enum.zip_with(history, Bucket.read_all(history), fn blob, {:ok, text, _tag} -> {blob, replaced(text)} end)
-      week_ago = System.os_time(:second) - @kept_for
-
       {old, retained} =
-        Enum.split_with(replaced, fn {blob, %{"replaced" => at}} ->
-          String.to_integer(Path.basename(blob)) <= latest["number"] - @versions_kept and at < week_ago
-        end)
+        Enum.split_with(replaced, fn {blob, _replaced} -> String.to_integer(Path.basename(blob)) <= latest["number"] - @versions_kept end)
 
       retained = MapSet.new([latest["code"] | Enum.map(retained, &elem(&1, 1)["code"])])
 

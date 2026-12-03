@@ -790,10 +790,19 @@ fn contains(folder: &Path, descendant: &str, commit: &str) -> Result<bool> {
     Ok(contains())
 }
 
-/// The commit a folder's files came from, whether it has changes not committed, and the repo it's from, or `None`
-/// for a folder in no git repo. A commit the remote's default branch doesn't have, fetched if it isn't here yet, is
-/// refused, as `deploy_folder` says.
-fn pushed(folder: &Path, name: &str) -> Result<Option<(String, bool, String)>> {
+/// Where a folder's files are in git: the commit they came from, whether it has changes not committed, the repo
+/// (its remote's URL, or the folder of a repo with none), whether that's a remote, and the folder's path in the repo.
+struct Pushed {
+    commit: String,
+    dirty: bool,
+    source: String,
+    remote: bool,
+    path: String,
+}
+
+/// Where a folder's files are in git, or `None` for a folder in no git repo. A commit the remote's default branch
+/// doesn't have, fetched if it isn't here yet, is refused, as `deploy_folder` says.
+fn pushed(folder: &Path, name: &str) -> Result<Option<Pushed>> {
     let Ok(commit) = git(folder, &["rev-parse", "HEAD"]) else { return Ok(None) };
     let dirty = !git(folder, &["status", "--porcelain", "--", "."])?.is_empty();
     let remote = git(folder, &["remote", "get-url", "origin"]);
@@ -811,13 +820,43 @@ fn pushed(folder: &Path, name: &str) -> Result<Option<(String, bool, String)>> {
             );
         }
     }
-    let source = remote.or_else(|_| git(folder, &["rev-parse", "--show-toplevel"]))?;
-    Ok(Some((commit, dirty, source)))
+    let path = git(folder, &["rev-parse", "--show-prefix"])?.trim_end_matches('/').to_owned();
+    let source = match &remote {
+        Ok(url) => url.clone(),
+        Err(_) => git(folder, &["rev-parse", "--show-toplevel"])?,
+    };
+    Ok(Some(Pushed { commit, dirty, source, remote: remote.is_ok(), path }))
 }
 
-/// `one deploy ... --files-from <folder> [--force]`. From a folder in a git repo, the deploy says which commit its
-/// files came from (`from`), and `dirty` where the folder has changes not committed, as a build does, which only a
-/// network being built takes (`OneCore.Tools.Apps`), so what's live is a commit on the default branch. As `git push`
+/// `one deploy <git url> [--name <name>] [--path <folder>] [--ref <ref>]`: deploys the app at a git repo, someone
+/// else's as well as yours, at its default branch's latest commit, or the ref's: the server fetches it. Its name is
+/// the repo's, or `--name`, and its folder in the repo the repo itself where it has a `SKILL.md`, `apps/<name>`
+/// otherwise, or `--path`.
+pub async fn deploy_repo(client: &Client, args: &[String]) -> Result<ExitCode> {
+    let source = &args[1];
+    let after = |flag: &str| args.iter().position(|arg| arg == flag).and_then(|at| args.get(at + 1)).cloned();
+    let name = after("--name").unwrap_or_else(|| {
+        source.trim_end_matches('/').trim_end_matches(".git").rsplit(['/', ':']).next().unwrap_or_default().to_owned()
+    });
+    let mut from = json!({"source": source});
+    if let Some(path) = after("--path") {
+        from["path"] = json!(path);
+    }
+    if let Some(reference) = after("--ref") {
+        from["ref"] = json!(reference);
+    }
+    let mut command = vec!["deploy".to_owned(), "--name".to_owned(), name, "--from".to_owned(), from.to_string()];
+    for flag in ["--trusted", "--new"] {
+        if let Some(value) = after(flag) {
+            command.extend([flag.to_owned(), value]);
+        }
+    }
+    crate::command(client, &command).await
+}
+
+/// `one deploy ... --files-from <folder> [--force]`. From a folder in a git repo with a remote, the deploy sends the
+/// remote and the commit (`from`), and the server fetches its files there. With changes not committed, it sends the
+/// files, marked `dirty`, as a build does, which only a network being built takes (`OneCore.Tools.Apps`), so what's live is a commit on the default branch. As `git push`
 /// refuses a non-fast-forward, it's refused where the live version came from a commit that one doesn't contain, so
 /// it would drop changes that are live, unless `--force`. And, as `tooling/release` refuses a build, it's refused
 /// where its repo has a remote and the commit isn't on the remote's default branch, fetched if it isn't there yet,
@@ -842,7 +881,7 @@ pub async fn deploy_folder(client: &Client, args: &[String]) -> Result<ExitCode>
     let of = asked["for"].as_str().context("`apps` says who it lists for")?.to_owned();
     let apps = asked["apps"].as_array().cloned().unwrap_or_default();
     built(client, &of, &name, &folder).await?;
-    let Some((commit, dirty, source)) = looked?? else { return crate::command(client, &args).await };
+    let Some(Pushed { commit, dirty, source, remote, path }) = looked?? else { return crate::command(client, &args).await };
 
     let live = apps.iter().find(|app| app["name"] == name.as_str() && app["for"] == of.as_str());
     let live = live.and_then(|app| app["from"]["commit"].as_str());
@@ -858,9 +897,14 @@ pub async fn deploy_folder(client: &Client, args: &[String]) -> Result<ExitCode>
         }
     }
 
-    let mut from = json!({"source": source, "commit": commit});
+    let mut from = json!({"source": source, "commit": commit, "path": path});
     if dirty {
         from["dirty"] = json!(true);
+    } else if remote {
+        // What's live is that commit, which the server fetches from the remote, so its files aren't sent.
+        if let Some(at) = args.iter().position(|arg| arg == "--files-from") {
+            args.drain(at..(at + 2).min(args.len()));
+        }
     }
     args.extend(["--from".to_owned(), from.to_string()]);
     let deployed = crate::command(client, &args).await?;

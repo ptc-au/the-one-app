@@ -345,7 +345,8 @@ defmodule OneCore.Tools.Definitions do
       installs: true,
       task_support: :optional,
       description: """
-      Adds an app for you, or updates it, from its files.
+      Adds an app for you, or updates it, from a commit of its git repo (`from`), which the server fetches, or from
+      its files. Its version is that commit: deploying an earlier one goes back to it.
       The server builds its client from its source in client/, compiles its Elixir in server/ and runs the app at
       once, with its tools listed and called as <name>_<tool>. If either fails, it says why, and the version already
       running stays.
@@ -359,7 +360,9 @@ defmodule OneCore.Tools.Definitions do
       `one install <owner>/<repo> --app <name>` deploys one from a git repo, saying where it came from (`from`).
       Where a group or the network has a member's own copy of it, deploying it for them from the same repo makes it
       theirs: the one copy from then on, and the member's goes to Recently Deleted, keeping what they kept.
-      `one deploy --files-from <folder>` in a git repo says so too. What's live is a commit: it's refused where that
+      `one deploy --files-from <folder>` in a git repo sends its remote and commit, not its files, and
+      `one deploy <git url>` deploys the app at a repo, someone else's too, at its default branch's latest commit
+      (`--ref` for another). What's live is a commit: it's refused where that
       commit isn't on the remote's default branch, or has changes not committed (but on a local network being built),
       and, as `git push` refuses a non-fast-forward, where the live version came from a commit that yours doesn't
       contain, unless `--force`.
@@ -377,14 +380,15 @@ defmodule OneCore.Tools.Definitions do
           from: %{
             type: ["object", "null"],
             description:
-              "The git repo its files came from, if they did: its `source` (owner/repo, a URL or a path), the `ref` asked for, the `commit`, and whether they had changes not committed (`dirty`), which only a network being built takes. Left out, the version before's stays; null says they came from none",
+              "The git repo its files are at: its `source` (owner/repo, a URL or a path), the `ref` asked for, the `commit`, the app's folder in it (`path`: \"\" for the repo itself, and apps/<name> where it's left out and the repo has no SKILL.md), and whether they had changes not committed (`dirty`), which only a network being built takes. With no `files`, the server fetches them from that commit, or the ref's, or the default branch's where neither is given. Left out, the version before's stays; null says they came from none",
             properties: %{
               source: %{type: "string"},
               ref: %{type: ["string", "null"]},
               commit: %{type: "string", pattern: "^[0-9a-f]{40}$"},
+              path: %{type: "string"},
               dirty: %{type: "boolean"}
             },
-            required: ["source", "commit"],
+            required: ["source"],
             additionalProperties: false
           },
           trusted: %{
@@ -398,7 +402,7 @@ defmodule OneCore.Tools.Definitions do
               "Whether a new app is meant where one by this name is installed for someone else you're in: the network, a group of yours or you. Left out, that's refused, since the new one would answer first, empty"
           }
         },
-        required: ["name", "files"]
+        required: ["name"]
       },
       outputs: %{
         type: "object",

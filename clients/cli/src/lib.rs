@@ -180,6 +180,8 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
             install::uninstall(&client, name).await?
         }
         ["deploy", ..] if words.contains(&"--files-from") => install::deploy_folder(&client, &args).await?,
+        // An app at a git repo, as `go install` takes a module's path.
+        ["deploy", repo, ..] if !repo.starts_with("--") => install::deploy_repo(&client, &args).await?,
         _ => command(&client, &args).await?,
     };
     client.close().await;
