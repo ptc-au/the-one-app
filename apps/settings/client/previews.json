@@ -1955,10 +1955,8 @@
       "backups_destinations": {
         "destinations": [
           {
-            "name": "Home Disk",
-            "kind": "folder",
-            "where": "/mnt/disk/backups",
-            "machine": "Studio",
+            "name": "Network Storage",
+            "where": "example.r2.cloudflarestorage.com/home-backups",
             "size": 18400000000,
             "last": {
               "at": 1767218400000
@@ -1987,47 +1985,10 @@
                 "took": 95000
               }
             ]
-          },
-          {
-            "name": "example-backups",
-            "kind": "s3",
-            "where": "https://example.r2.cloudflarestorage.com/example-backups",
-            "item": "Backups Storage",
-            "size": 17900000000,
-            "last": {
-              "at": 1767117600000
-            },
-            "state": "failed",
-            "problem": {
-              "kind": "unreachable",
-              "text": "The bucket didn't answer."
-            },
-            "backups": [
-              {
-                "name": "b2",
-                "at": 1767117600000,
-                "bytes": 2400000000,
-                "sent_bytes": 200000000,
-                "took": 95000
-              },
-              {
-                "name": "b1",
-                "at": 1767031200000,
-                "bytes": 2400000000,
-                "sent_bytes": 200000000,
-                "took": 95000
-              }
-            ]
           }
         ],
         "every": "day",
-        "retention": "Keeps hourly backups for a day, daily for a month and weekly for a year.",
-        "machines": [
-          {
-            "key": "m1abcdef",
-            "name": "Studio"
-          }
-        ]
+        "retention": "Keeps hourly backups for a day, daily for a month and weekly for a year."
       }
     },
     "size": [
