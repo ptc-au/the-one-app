@@ -321,7 +321,8 @@ defmodule OneCore.Tools.Definitions do
       its files. Its version is that commit: deploying an earlier one goes back to it.
       The server builds its client from its source in client/, compiles its Elixir in server/ and runs the app at
       once, with its tools listed and called as <name>_<tool>. If either fails, it says why, and the version already
-      running stays.
+      running stays. One from a repo of this network's is deployed by whoever may edit the repo, and is the repo's
+      owner's; one from elsewhere is added by an owner of whoever it's for.
       The skill `building-apps` says how to write an app. It's yours, and is installed for you: asked for a group
       or for the network, it's theirs. Its code runs on a server of yours, so you need one: set one up in Devices, or
       ask whoever may install apps for everyone to install it for everyone. An untrusted app

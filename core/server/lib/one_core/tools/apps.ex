@@ -32,10 +32,16 @@ defmodule OneCore.Tools.Apps do
     trusted = Map.get(inputs, "trusted", app == nil or Store.trusted?(app))
     runs(subject, trusted, forward)
 
-    case app do
-      nil -> reaches!(principal, subject, "installer")
-      # Whether it runs trusted, on its servers with their full access, is its owner's to switch, as `apps_trust` has it.
-      app -> reaches!(principal, app, if(trusted == Store.trusted?(app), do: "editor", else: "owner"))
+    # Whoever may change its repo deploys it, as sharing the repo publishes it; an app from elsewhere (GitHub, another
+    # network) is added by an owner of whoever it's for, and its next version deployed by an editor of it. Whether it
+    # runs trusted, on its servers with their full access, is its owner's to switch, as `apps_trust` has it.
+    repo = Deploy.repo(inputs["from"])
+
+    cond do
+      app != nil and trusted != Store.trusted?(app) -> reaches!(principal, app, "owner")
+      repo != nil -> reaches!(principal, repo, "editor")
+      app == nil -> reaches!(principal, subject, "owner")
+      true -> reaches!(principal, app, "editor")
     end
 
     if app == nil and inputs["new"] != true, do: elsewhere!(principal, name)
