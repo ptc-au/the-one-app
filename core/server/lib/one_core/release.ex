@@ -113,9 +113,12 @@ defmodule OneCore.Release do
 
       # Once the server has stopped, the runtime ends at once: the applications it started with took 3.6 s more to
       # stop (2 Dec, a release's take-over waiting on them), and what they'd still send of its telemetry didn't arrive.
+      # What its ports still have to write is given a second: a halt that flushes waits for every port's program to
+      # take it, and one that didn't held the runtime 3 s or more past its stop in a quarter of hand-overs, and
+      # until `one serve run` killed it 20 s on in a few, nobody answering by the server's key meanwhile (2-3 Dec).
       _closed ->
         Application.stop(:one_core)
-        System.halt(0)
+        :erlang.halt(0, flush_timeout: 1_000)
     end
   end
 
