@@ -25,7 +25,8 @@
 # its system's frameworks: from Linux, it's built on a Mac (`tooling/on-mac`: GitHub's runner, or the owner's), from
 # the same commit with the same Rust, and published with the rest. A server release and a client release run at once,
 # each in a checkout of its own, and one that asks for both publishes what both built as one update; a second of the
-# same kind waits for the first. One published while the network's
+# same kind waits for the first to build and publish, not for the network to take it, and then releases main as it is
+# then, so every release waiting with it is covered by its build. One published while the network's
 # update of the one before is under way takes its place there. A build the network has published from this commit, or
 # from a newer one, which has this one's changes, covers it: it's left as it is, so a release that finishes late
 # doesn't undo a newer one (and `publish` leaves out of a list any build older than the one in it, by the count in its name, for one that
@@ -206,7 +207,7 @@ live() {
   until said=$(one builds 2>/dev/null) && behind=$(jq -r --argjson want "$want" '
       def count: try (capture("\\+(?<n>[0-9]+)\\.").n | tonumber) catch 0;
       ([.servers[] | select(.connected == true and (.build | count) < $want)
-        | "\(.name) is on \(.build)\(if .went_back then ", went back: \(.went_back.why // .went_back)" else "" end)"][]),
+        | "\(.name) is on \(.build)\(if .went_back then ", went back: \(.went_back | .why? // .)" else "" end)"][]),
       (select(.network.network_update_status != "up_to_date") | "the network update is \(.network.network_update_status)")' <<<"$said") &&
     [[ -z $behind ]]; do
     if ((SECONDS >= deadline)); then
@@ -229,6 +230,7 @@ for want in "${wanted[@]}"; do
 done
 if ((${#want_servers[@]} && ${#want_clients[@]})); then
   pair=$(mktemp -d) && trap 'rm -rf "$pair"' EXIT
+  git fetch -q origin main && export ONE_RELEASE_COMMIT=$(git rev-parse origin/main)
   ONE_RELEASE_PAIR=$pair "$0" ${dry:+--dry-run} "${want_servers[@]}" > >(sed -u 's/^/server: /') 2>&1 &
   server=$!
   ONE_RELEASE_PAIR=$pair "$0" ${dry:+--dry-run} "${want_clients[@]}" > >(sed -u 's/^/client: /') 2>&1 &
@@ -242,7 +244,7 @@ if ((${#want_servers[@]} && ${#want_clients[@]})); then
   built=($(cat "$pair"/server "$pair"/client 2>/dev/null || :))
   status=0
   if ((${#built[@]})); then
-    build=$(tooling/version)
+    build=$(basename "${built[0]}")
     publish "${built[@]}" || status=1
     # While the client part goes on to the installers and TestFlight.
     if ((status)); then :
@@ -344,7 +346,8 @@ here="$(uname -s | sed -e s/Linux/linux/ -e s/Darwin/macos/)-$(uname -m | sed s/
 # release starts holds, so it's held until the last of them ends, even when the release is stopped and they aren't;
 # a pid file, released as the script ended, let a release start over the builds of one stopped before it, and two
 # releases take a lock released between their looks at it (18 Nov). A daemon a build starts would hold it too, as long
-# as it runs: the compiler cache's, sccache (`~/.cargo/config.toml`), is started before it's taken. A release looks at
+# as it runs: the compiler cache's, sccache (`~/.cargo/config.toml`), is started before it's taken. The release lets it
+# go once it has published (`unlock`), before it waits for the network to take its build. A release looks at
 # what the network has before it waits, and as it waits, and ends at once, as a covered one does, when the release it
 # waits for, or one published since, is of a commit that has its changes.
 kept=${XDG_CACHE_HOME:-$HOME/.cache}/the-one-app/release-$part
@@ -471,6 +474,7 @@ survey() {
 covered() {
   ((${#mine[@]})) && return
   printf '%s\n' "${notes[@]}"
+  unlock
   # The build that covers it is the one to wait for.
   [[ $part != server || -n $dry ]] || live "$(count "$(jq -r '.latest["server-code"].build // ""' <<<"$builds")")"
   exit
@@ -493,6 +497,15 @@ holding() {
   echo "$held_build from ${held_commit:0:12}, which has $build's changes, is publishing now."
 }
 
+# Lets the machine's lock go, once what needs its checkout (building and publishing) is done, so the next release
+# starts while this one waits for the network to take its build (`live`): it held it through that too, which was most
+# of each release's time, and releases queued behind each other for 40 minutes (4 Dec). What it releases goes first,
+# so no release waiting reads it as this one's once another holds the lock.
+unlock() {
+  [[ -n ${locked:-} ]] || return 0
+  rm -f "$kept.releasing" && flock -u 9 && locked=
+}
+
 survey && covered
 if [[ -z $dry ]]; then
   mkdir -p "$(dirname "$kept")"
@@ -502,14 +515,30 @@ if [[ -z $dry ]]; then
   # waits for the end of.
   while ! flock -n 9; do
     if holding; then [[ $part != server ]] || live "$(count "$held_build")"; exit; fi
-    [[ -n ${waiting:-} ]] || echo "Waiting for the $part release of $(cat "$kept.lock") on this machine to finish"
-    waiting=yes
+    holder=$(cat "$kept.lock")
+    [[ $holder == "${said:-}" ]] || echo "Waiting for the $part release of $holder on this machine to build and publish"
+    said=$holder
     flock -w 30 9 || { survey && covered; }
   done
+  # What a release stopped by SIGKILL left beside the lock isn't this one's.
+  rm -f "$kept.releasing"
+  locked=yes
+  trap 'status=$?; unlock; iphone_done $status' EXIT
+  # It releases main as it is now, which has the changes of every release that waited for this one and of each since
+  # whose commit is on main, so they end as covered, and the next ones wait for this one alone. Both parts of a release
+  # of both build the same commit (`ONE_RELEASE_COMMIT`).
+  git fetch -q origin main
+  commit=${ONE_RELEASE_COMMIT:-$(git rev-parse origin/main)}
+  # It builds in one checkout kept for releasing each part on this machine, put at the commit released, so each
+  # release builds, downloads and installs only what changed since the one before, rather than all of it again in
+  # each new worktree (most of a server's build, 17 Nov). A server's and a client's don't touch, so they build at once.
+  [[ -d $kept ]] || { git worktree prune && git worktree add -q --detach "$kept" "$commit"; }
+  git -C "$kept" checkout -q --detach -f "$commit"
+  root=$kept && cd "$root"
+  build=$(tooling/version)
   echo "$build, pid $$" >"$kept.lock"
   echo "$build $commit ${wanted[*]}" >"$kept.releasing"
-  trap 'status=$?; rm -f "$kept.releasing"; iphone_done $status' EXIT
-  # What the release before this one published.
+  # What the release before this one published, and what main has now.
   survey && covered
 fi
 ((${#notes[@]})) && printf '%s\n' "${notes[@]}"
@@ -520,14 +549,6 @@ done
 # Windows' installer is made with NSIS, as most Windows apps' are, and Linux has it as a package.
 [[ " ${mine[*]} " != *" one/windows-"* ]] || command -v makensis >/dev/null ||
   { echo "Windows' installer is made with makensis: sudo apt install nsis" >&2 && exit 1; }
-
-# It builds in one checkout kept for releasing each part on this machine, put at the commit released, so each release
-# builds, downloads and installs only what changed since the one before,
-# rather than all of it again in each new worktree (most of a server's build, 17 Nov). A server's and a client's don't
-# touch, so they build at once.
-[[ -d $kept ]] || { git worktree prune && git worktree add -q --detach "$kept" "$commit"; }
-git -C "$kept" checkout -q --detach -f "$commit"
-root=$kept && cd "$root"
 
 servers=($(printf '%s\n' "${mine[@]}" | sed -n 's|^server/||p'))
 
@@ -783,5 +804,6 @@ if [[ -n ${ONE_RELEASE_PAIR:-} ]]; then
   echo "Built: published with the $([[ $part == server ]] && echo clients || echo server) as one update"
 else
   ! ((${#mine[@]})) || publish "$out"
+  unlock
   if [[ $part == server ]]; then live "$(count "$build")"; else echo "A device takes the clients by itself, or with \`one update\`."; fi
 fi
