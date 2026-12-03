@@ -355,9 +355,11 @@ defmodule GreptimeDB.Server do
         %{folder: folder, data: data} = context()
         snapshot = snapshot && Base.decode64!(snapshot)
 
-        # From its own disk, GreptimeDB as the runtime before left it running is taken up; and otherwise, what runs
-        # here is stopped first, as it holds the lock on its metadata.
-        case snapshot == nil && running(folder) do
+        # GreptimeDB as the runtime before left it running is taken up, snapshot or none: it's newer than any
+        # snapshot, as one still running here means no other server has run it since (it stops itself within 50 s
+        # of its runtime's end, and a server elected in this one's place waits 75 s, `heartbeat.exs`). Otherwise
+        # what runs here is stopped first, as it holds the lock on its metadata.
+        case running(folder) do
           running when is_map(running) ->
             noreply(adopted(%{state | leader: true}, running))
 
