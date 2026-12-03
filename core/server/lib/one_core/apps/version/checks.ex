@@ -188,7 +188,7 @@ defmodule OneCore.Apps.Version.Checks do
       if(description[:events] not in [nil, []] and not (is_map(requires) and is_map_key(requires, "database")),
         do: "#{prefix}events(): what happens in an app is kept in its database (`OneCore.Events`), so it requires \"database\""
       ),
-      if(own not in [:subject, :network],
+      if(own not in [:subject, :network, :installed],
         do:
           "#{prefix}own(): got #{Shape.given(own)}, expected :subject, whoever each call runs for (the default), or " <>
             ":network, the network's for every call, everyone's together"
