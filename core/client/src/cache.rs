@@ -300,7 +300,15 @@ pub struct Subscription {
 
 impl Subscription {
     pub fn new(client: Arc<Client>, changed: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
-        Arc::new(Self { client, responses: Mutex::default(), changed: Box::new(changed), told: AtomicU64::new(0), asking: Mutex::default() })
+        let view = Arc::new(Self { client, responses: Mutex::default(), changed: Box::new(changed), told: AtomicU64::new(0), asking: Mutex::default() });
+        view.client.viewed(&view);
+        view
+    }
+
+    /// The tools whose answers the view reads, by name, which its client says to its servers (`Client::reading`).
+    pub(crate) fn tools(&self) -> Vec<String> {
+        let responses = self.responses.lock().expect("no view panics");
+        responses.values().filter(|query| query.method == "tools/call").filter_map(|query| query.params["name"].as_str().map(str::to_owned)).collect()
     }
 
     /// Answers what the view asks: the result of `method`. A write resolves as soon as its own answer arrives.
@@ -363,13 +371,16 @@ impl Subscription {
     async fn refetch(&self, which: impl Fn(&Query) -> bool) {
         let mut asks = Vec::new();
         let mut waiting = Vec::new();
+        let dropped;
         {
             let mut responses = self.responses.lock().expect("no view panics");
             let told = self.told.load(Ordering::Relaxed);
             // What it reads that was forgotten as it raced the view reading it after it was told is shown from what
             // was kept as it's read again, and asked again behind it (`read`): the view isn't told for it, which had
             // every view told, and read everything again, at every change anywhere (3 Dec: ~9,000 a day).
+            let before = responses.len();
             responses.retain(|_, query| query.read >= told);
+            dropped = before != responses.len();
             for (key, query) in responses.iter() {
                 if !which(query) {
                     continue;
@@ -388,6 +399,10 @@ impl Subscription {
         let joins = waiting.into_iter().map(|mut rx| async move {
             let _ = rx.wait_for(|done| *done).await;
         });
+        // What it no longer reads, its servers no longer tell it of.
+        if dropped {
+            self.client.reading();
+        }
         tokio::join!(join_all(fetches), join_all(joins));
     }
 
@@ -449,6 +464,8 @@ impl Subscription {
             read: self.told.load(Ordering::Relaxed),
         });
         drop(responses);
+        // What it reads now, its servers are told, to tell it as it changes.
+        self.client.reading();
         if revalidate {
             let shown = self.clone();
             let method = method.to_owned();

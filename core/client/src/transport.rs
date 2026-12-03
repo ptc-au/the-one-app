@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use tokio::time::{sleep, timeout};
 
-use crate::{Client, hex, auth::Network, rpc::unanswered, state::State, status::{Status, code}};
+use crate::{Changed, Client, Subscription, hex, auth::Network, rpc::unanswered, state::State, status::{Status, code}};
 
 /// What servers and clients speak.
 pub const ALPN: &[u8] = b"one/mcp/1";
@@ -447,6 +447,39 @@ impl Client {
         join_all(watches).await;
     }
 
+    /// Tells every server what its views read now (`watched`), as it watches, if that's changed, so each tells it only of
+    /// what they read; what's newly read is asked again once every server has answered, as `watched` says why.
+    pub(crate) fn reading(&self) {
+        let views: Vec<_> = {
+            let mut views = self.views.lock().expect("no view panics");
+            views.retain(|view| view.strong_count() > 0);
+            views.iter().filter_map(std::sync::Weak::upgrade).collect()
+        };
+        let reads = views.iter().flat_map(|view| view.tools()).collect();
+        let Some((round, _)) = self.watched.lock().expect("no view panics").reading(reads) else { return };
+        let Some(client) = self.me.upgrade() else { return };
+        if !self.watching.load(Ordering::Relaxed) {
+            client.watched.lock().expect("no view panics").answered(round);
+            return;
+        }
+        self.runtime.spawn(async move {
+            client.watch(true).await;
+            let newly: Vec<String> = client.watched.lock().expect("no view panics").answered(round).into_iter().collect();
+            if newly.is_empty() {
+                return;
+            }
+            let changed = Changed::Tools(newly);
+            for view in views {
+                view.refresh(&changed).await;
+            }
+        });
+    }
+
+    /// The views this client answers, each as it's made, whose reads it says to its servers (`reading`).
+    pub(crate) fn viewed(&self, view: &Arc<Subscription>) {
+        self.views.lock().expect("no view panics").push(Arc::downgrade(view));
+    }
+
     /// Connects to `server`, hears what it tells and asks this client over the connection, and if this client is
     /// watching, says so first, with where a server reaches it and the device it runs for.
     async fn connect(&self, server: EndpointAddr) -> Option<Reached> {
@@ -463,7 +496,8 @@ impl Client {
                 let _ = tokio::time::timeout(CONNECT, link.endpoint.online()).await;
             }
             let here = address(&link.endpoint, link.network.as_ref()).ok()?;
-            let mut watch = json!({"jsonrpc": "2.0", "method": WATCH, "params": {"address": here}});
+            let reads = self.watched.lock().expect("no view panics").reads().clone();
+            let mut watch = json!({"jsonrpc": "2.0", "method": WATCH, "params": {"address": here, "reads": reads}});
             self.say(&mut watch);
             open.ask(&open.said(&watch), |_| {}).await.ok()?;
         }

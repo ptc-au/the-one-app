@@ -65,3 +65,9 @@ stateright = "0.31"
 [[test]]
 name = "poll"
 path = "checks/poll.rs"
+
+# What a client says it reads and what a server tells it, checked in every order a network could deliver them
+# (`checks/watch.rs`): `cargo test -p client --test watch`.
+[[test]]
+name = "watch"
+path = "checks/watch.rs"

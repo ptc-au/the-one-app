@@ -183,10 +183,13 @@ defmodule OneCore.Mcp do
         end
 
       # A client saying an app of its is on screen, and where a server reaches it, or with no address, that none is,
-      # with the device it runs for, where it proves one as a request does.
-      {:ok, %{"method" => "notifications/one/watch", "params" => params} = notification} when from != nil ->
+      # with the device it runs for, where it proves one as a request does, and the tools its views read, where it
+      # says (`client::watched`), so it's told only of a change to those, for its person or for everyone.
+      {:ok, %{"method" => "notifications/one/watch", "params" => params}} when from != nil ->
         device = User.device(from, meta(params))
-        Server.watch(from, notification["params"]["address"], if(device != from, do: device))
+        user = with {:ok, {"users/" <> _ = user, _for}, _} <- Principal.asking(from, meta(params)), do: user, else: (_ -> nil)
+        reads = if is_list(params["reads"]), do: Enum.filter(params["reads"], &is_binary/1)
+        Server.watch(from, params["address"], if(device != from, do: device), user, reads)
         ""
 
       # A client saying what it measured of itself, as from the device and person its request proves it is, which
@@ -1211,17 +1214,20 @@ defmodule OneCore.Mcp do
     [%{type: "resource_link", uri: Artifact.link(artifact, blob, :read).url, name: prefix <> blob, mimeType: kind}]
   end
 
-  # After a tool that doesn't only read, every client connected here is told that something changed: the tool's
-  # app, or anything for One Core's own. An app's tool that says which of its reads it changes (`changes`) tells
-  # only those, and one that says none tells nobody.
+  # After a tool that doesn't only read, the clients connected here it concerns are told that something changed: the
+  # tool's app, or anything for One Core's own. An app's tool that says which of its reads it changes (`changes`)
+  # tells only those, and one that says none tells nobody. An app that keeps each person's data apart tells only
+  # whoever it was for (`OneCore.Apps.Calls.whose/3`).
   defp changed(name, result, {_actor, subject}) do
     tool = Calls.find(name, subject, Tools.Definitions.tools())
+    app = app(name)
+    whose = app && Calls.whose_user(app, subject)
 
     case tool do
       %{read_only: true} -> :ok
       %{changes: []} -> :ok
-      %{changes: [_ | _] = reads} -> Apps.changed([], app(name), nil, changes(app(name), reads))
-      _ -> Apps.changed([], app(name))
+      %{changes: [_ | _] = reads} -> Apps.changed([], app, nil, changes(app, reads), whose)
+      _ -> Apps.changed([], app, nil, nil, whose)
     end
 
     {:ok, result}

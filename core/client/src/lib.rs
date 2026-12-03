@@ -28,6 +28,7 @@ pub mod system;
 mod telemetry;
 pub use telemetry::report_unopened;
 mod transport;
+pub mod watched;
 
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -461,6 +462,9 @@ pub struct Client {
     says: Vec<(&'static str, String)>,
     /// Whether this client is to hear what changes, so its servers are to tell it.
     watching: AtomicBool,
+    /// What its views read, as it says it to each server it watches (`watched`), and the views (`Subscription`).
+    watched: std::sync::Mutex<watched::Watched>,
+    views: std::sync::Mutex<Vec<std::sync::Weak<Subscription>>>,
     /// What the native code of the apps the program ships with fills in of a tool's inputs (`resolve`).
     resolvers: Vec<Arc<dyn InputResolver>>,
     /// The tools of the device's own that the native code of the apps the program ships with answers a server.
@@ -569,7 +573,7 @@ impl Client {
         let client = Arc::new_cyclic(|me| Self {
             home, key, address, state: watch::Sender::new(state), admitting: Mutex::default(),
             again: Arc::default(), approval: Arc::default(), link, retired: std::sync::Mutex::default(), reach, notifications, says, watching, resolvers, tools,
-            listed, listing, tasks: std::sync::Mutex::default(), session, resource, telemetry: Arc::default(), sending: Mutex::default(), unanswered: std::sync::Mutex::default(),
+            listed, listing, tasks: std::sync::Mutex::default(), session, resource, telemetry: Arc::default(), sending: Mutex::default(), unanswered: std::sync::Mutex::default(), watched: std::sync::Mutex::default(), views: std::sync::Mutex::default(),
             waits: matches!(service, "app" | "widget").then_some(WAITS), me: me.clone(), runtime: tokio::runtime::Handle::current(),
         });
         accept(endpoint, client.me.clone());

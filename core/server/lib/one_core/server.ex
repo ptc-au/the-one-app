@@ -25,18 +25,23 @@ defmodule OneCore.Server do
   """
   def start_link(options), do: GenServer.start_link(__MODULE__, Map.new(options), name: __MODULE__)
 
-  @doc "Tells every client watching this server `notifications/one/<what>`, with `params`."
-  def tell(what, params) do
+  @doc """
+  Tells every client watching this server that it concerns `notifications/one/<what>`, with `params`: a change to
+  `whose` data, a user's, or with `nil`, everyone's, to the app or only the tools `params` names, or with neither,
+  anything. A client that said which tools its views read is told only of those (`client::watched`).
+  """
+  def tell(what, params, whose \\ nil) do
     notification = JSON.encode!(%{jsonrpc: "2.0", method: "notifications/one/" <> what, params: params})
-    GenServer.cast(__MODULE__, {:notify, notification})
+    GenServer.cast(__MODULE__, {:notify, notification, whose, params[:app], params[:tools]})
   end
 
   @doc """
-  Keeps that the client whose key is `client`, a run of `device`, wants to hear what changes, and is reached at
-  `address` to be told it. With no address, it no longer does. A client that can't be reached there is forgotten.
+  Keeps that the client whose key is `client`, a run of `device`, `user`'s, wants to hear what changes, of the tools
+  `reads` if it says, and is reached at `address` to be told it. With no address, it no longer does. A client that
+  can't be reached there is forgotten.
   """
-  def watch(client, address, device) do
-    with {nif, endpoint} <- endpoint(), do: nif.watch(endpoint, client, address && JSON.encode!(address), device)
+  def watch(client, address, device, user, reads) do
+    with {nif, endpoint} <- endpoint(), do: nif.watch(endpoint, client, address && JSON.encode!(address), device, user, reads)
 
     if address && device,
       do: Registry.dispatch(OneCore.Waiting, {:watching, device}, &for({process, _} <- &1, do: send(process, {:watching, device})))
@@ -526,8 +531,8 @@ defmodule OneCore.Server do
     {:noreply, server}
   end
 
-  def handle_cast({:notify, notification}, server) do
-    server.nif.notify(server.endpoint, notification)
+  def handle_cast({:notify, notification, whose, app, tools}, server) do
+    server.nif.notify(server.endpoint, notification, whose, app, tools)
     {:noreply, server}
   end
 

@@ -4,7 +4,7 @@
 //! the client has open if it has one, and otherwise over one the server makes to it. A server asks another as a
 //! client does, and asks a device that's watching the same way, over a connection it makes to the run watching.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::net::SocketAddr;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -78,6 +78,8 @@ impl Reached {
             .map(|(key, watcher)| {
                 let mut stored = serde_json::to_value(&watcher.address).unwrap_or_default();
                 stored["device"] = watcher.device.clone().into();
+                stored["user"] = watcher.user.clone().into();
+                stored["reads"] = serde_json::to_value(&watcher.reads).unwrap_or_default();
                 (key, stored)
             })
             .collect();
@@ -94,12 +96,14 @@ type Clients = Arc<Mutex<HashMap<String, Connection>>>;
 type Servers = Mutex<HashMap<String, (String, Option<Arc<client::Reached>>)>>;
 
 /// A client that wants to hear what changes: where it said a server reaches it, the device it runs for, if it proved
-/// one, and the connection this server made to it there to tell it something or ask it, while that's open. One thing
+/// one, the user that is, and the tools its views read, if it said (`client::watched`), and the connection this server made to it there to tell it something or ask it, while that's open. One thing
 /// at a time is said over it, so that many things to say at once make one connection.
 #[derive(Clone)]
 struct Watcher {
     address: EndpointAddr,
     device: Option<String>,
+    user: Option<String>,
+    reads: Option<BTreeSet<String>>,
     open: Arc<tokio::sync::Mutex<Option<Arc<client::Reached>>>>,
 }
 
@@ -227,8 +231,10 @@ fn start(
             .into_iter()
             .filter_map(|(key, stored)| {
                 let device = stored["device"].as_str().map(str::to_owned);
+                let user = stored["user"].as_str().map(str::to_owned);
+                let reads = serde_json::from_value(stored["reads"].clone()).ok();
                 let address = serde_json::from_value(stored).ok()?;
-                Some((key, Watcher { address, device, open: Arc::default() }))
+                Some((key, Watcher { address, device, user, reads, open: Arc::default() }))
             })
             .collect();
         let reached = Reached {
@@ -400,17 +406,27 @@ fn gone(message: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Keeps where the client whose key is `client` says a server reaches it while it wants to hear what changes, the
-/// JSON a client is told an address in, and the device it proved it runs for, or with no address, forgets it. A client
-/// says only where it is itself. A device watches from its latest run, as its app runs once, so a run of the same
+/// JSON a client is told an address in, the device it proved it runs for, that device's `user`, and the tools its views
+/// read, if it said, or with no address, forgets it. A client says only where it is itself. A device watches from its latest run, as its app runs once, so a run of the same
 /// device from before is forgotten.
 #[rustler::nif(schedule = "DirtyIo")]
-fn watch(reached: ResourceArc<Reached>, client: String, address: Option<String>, device: Option<String>) -> Atom {
+fn watch(
+    reached: ResourceArc<Reached>,
+    client: String,
+    address: Option<String>,
+    device: Option<String>,
+    user: Option<String>,
+    reads: Option<Vec<String>>,
+) -> Atom {
+    let reads: Option<BTreeSet<String>> = reads.map(|reads| reads.into_iter().collect());
     let address = address.and_then(|address| serde_json::from_str::<EndpointAddr>(&address).ok());
     let mut watchers = reached.watchers.lock().expect("no connection panics");
     let changed = match address.filter(|address| address.id.to_string() == client) {
         // A client says it each time it connects, which changes nothing once it's said.
         Some(address)
-            if watchers.get(&client).is_some_and(|watcher| watcher.address == address && watcher.device == device) =>
+            if watchers.get(&client).is_some_and(|watcher| {
+                watcher.address == address && watcher.device == device && watcher.user == user && watcher.reads == reads
+            }) =>
         {
             false
         }
@@ -418,7 +434,7 @@ fn watch(reached: ResourceArc<Reached>, client: String, address: Option<String>,
             if device.is_some() {
                 watchers.retain(|_, watcher| watcher.device != device);
             }
-            watchers.insert(client, Watcher { address, device, open: Arc::default() });
+            watchers.insert(client, Watcher { address, device, user, reads, open: Arc::default() });
             true
         }
         None => watchers.remove(&client).is_some(),
@@ -429,15 +445,20 @@ fn watch(reached: ResourceArc<Reached>, client: String, address: Option<String>,
     atoms::ok()
 }
 
-/// Sends `message` to every client that's watching: over the connection it has open to this server, or else over
-/// one made to it for this. A client that can't be reached where it said has gone, and is told nothing more. The
-/// browsers listening through the edge are told it too (`origin`).
+/// Sends `message` to every client that's watching that it concerns (`client::watched::tells`): a change to `whose`
+/// data, a user's, or with none, everyone's, to `app`'s tools or only `tools`, or with neither, anything. It goes over
+/// the connection the client has open to this server, or else over one made to it for this. A client that can't be
+/// reached where it said has gone, and is told nothing more. The browsers listening through the edge are told it too
+/// (`origin`).
 #[rustler::nif]
-fn notify(reached: ResourceArc<Reached>, message: Binary) -> Atom {
+fn notify(reached: ResourceArc<Reached>, message: Binary, whose: Option<String>, app: Option<String>, tools: Option<Vec<String>>) -> Atom {
     let _ = reached.told.send(String::from_utf8_lossy(message.as_slice()).into_owned());
     let message: Arc<[u8]> = message.as_slice().into();
     let watchers = reached.watchers.lock().expect("no connection panics").clone();
-    for (key, watcher) in watchers {
+    let concerns = |watcher: &Watcher| {
+        client::watched::tells(watcher.user.as_deref(), watcher.reads.as_ref(), whose.as_deref(), app.as_deref(), tools.as_deref())
+    };
+    for (key, watcher) in watchers.into_iter().filter(|(_, watcher)| concerns(watcher)) {
         let (reached, message) = (reached.clone(), message.clone());
         RUNTIME.spawn(async move {
             let asking = reached.clients.lock().expect("no connection panics").get(&key).cloned();
@@ -614,7 +635,7 @@ fn ask_run(reached: ResourceArc<Reached>, run: String, message: Binary, to: Loca
             match (id, relay) {
                 (Some(id), Some(relay)) => Some(
                     runs.entry(run.clone())
-                        .or_insert_with(|| Watcher { address: EndpointAddr::new(id).with_relay_url(relay), device: None, open: Arc::default() })
+                        .or_insert_with(|| Watcher { address: EndpointAddr::new(id).with_relay_url(relay), device: None, user: None, reads: None, open: Arc::default() })
                         .clone(),
                 ),
                 _ => None,

@@ -59,11 +59,11 @@ defmodule OneCore.Iroh do
 
   @doc """
   Keeps where the client whose key is `client` says a server reaches it while it wants to hear what changes:
-  `address`, the JSON a client is told one in, and `device`, the device it proved it runs for, if it did. With `nil`,
-  forgets it. It's kept in the file `watching` beside the server's key, which the endpoint starts with. A device
+  `address`, the JSON a client is told one in, `device`, the device it proved it runs for, if it did, `user`, whose
+  device that is, and `reads`, the tools its views read, if it said (`client::watched`). With `nil`, forgets it. It's kept in the file `watching` beside the server's key, which the endpoint starts with. A device
   watches from its latest run, so a run of the same device from before is forgotten.
   """
-  def watch(_endpoint, _client, _address, _device), do: :erlang.nif_error(:nif_not_loaded)
+  def watch(_endpoint, _client, _address, _device, _user, _reads), do: :erlang.nif_error(:nif_not_loaded)
 
   @doc "The devices watching, by their keys."
   def devices(_endpoint), do: :erlang.nif_error(:nif_not_loaded)
@@ -76,10 +76,11 @@ defmodule OneCore.Iroh do
   def ask_client(_endpoint, _device, _message, _to, _reference), do: :erlang.nif_error(:nif_not_loaded)
 
   @doc """
-  Sends `message` to every client that's watching, each on a stream of its own: over the connection it has open
-  to `endpoint`, or else over one made to it for this.
+  Sends `message` to every client that's watching that it concerns, each on a stream of its own: over the connection
+  it has open to `endpoint`, or else over one made to it for this. It's a change to `whose` data, a user's, or with
+  `nil`, everyone's, to `app`'s tools or only `tools`, or with neither, anything (`client::watched::tells`).
   """
-  def notify(_endpoint, _message), do: :erlang.nif_error(:nif_not_loaded)
+  def notify(_endpoint, _message, _whose, _app, _tools), do: :erlang.nif_error(:nif_not_loaded)
 
   @doc """
   Stops taking what's asked: whoever asks or connects from now on is refused, so they ask another server. Once

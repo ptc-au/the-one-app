@@ -348,7 +348,8 @@ defmodule OneCore.Call do
 
       OneCore.Call.changed(call)
   """
-  def changed(%__MODULE__{app: app}), do: OneCore.Apps.changed([], app)
+  def changed(%__MODULE__{app: app, own: %{prefix: own}}),
+    do: OneCore.Apps.changed([], app, nil, nil, OneCore.Apps.Calls.user(hd(String.split(own, "/own/"))))
 
   @doc """
   Says what the call is doing, a stage of the app's own, such as `"Copying 3 of 12"`: an MCP task's

@@ -635,6 +635,21 @@ defmodule OneCore.Apps.Calls do
   def whose(_at, %Version{own: :network}, _subject), do: "network"
   def whose(at, %Version{own: :subject}, subject), do: User.owner(subject) || at
 
+  @doc """
+  The user whose data `app`'s call for `subject` keeps (`whose/3`), as only their clients are told it changed, or `nil`
+  where it's a group's or the network's, which any of their members may read.
+  """
+  def whose_user(app, subject) do
+    case Apps.running(subject) do
+      %{^app => %Version{own: :subject}} -> user(User.owner(subject))
+      _ -> nil
+    end
+  end
+
+  @doc "`whose` where it's a user, else `nil`."
+  def user("users/" <> _ = user), do: user
+  def user(_whose), do: nil
+
   # Who asked and who for: one who is both.
   defp principal({_by, _for} = principal), do: principal
   defp principal(who) when is_binary(who), do: {who, who}
