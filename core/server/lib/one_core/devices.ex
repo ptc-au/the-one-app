@@ -53,7 +53,16 @@ defmodule OneCore.Devices do
   Asks the device whose key is `key` `app`'s `tool` with `arguments`: `{:ok, structured result}` or `{:error, why}`.
   """
   def ask(key, app, tool, arguments) do
-    request = JSON.encode!(%{jsonrpc: "2.0", id: 1, method: "tools/call", params: %{name: "#{app}_#{tool}", arguments: arguments}})
+    params = %{name: "#{app}_#{tool}", arguments: arguments}
+
+    # It says how long its call's caller has left to wait, as gRPC propagates a deadline (`OneCore.Call.Deadline`), so
+    # the device drops it then rather than run it for nobody, as Computer Use's queued screenshots ran (2 Dec).
+    params =
+      with until when is_integer(until) <- OneCore.Call.State.until(),
+           do: Map.put(params, :_meta, %{timeout: OneCore.Call.Deadline.left(until, System.monotonic_time(:millisecond), OneCore.Writes.awaited())}),
+           else: (_ -> params)
+
+    request = JSON.encode!(%{jsonrpc: "2.0", id: 1, method: "tools/call", params: params})
 
     case Server.ask_device(key, request, wake: false) do
       {:ok, answer} ->

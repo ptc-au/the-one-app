@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -18,12 +18,51 @@ use tokio::sync::oneshot;
 /// The protocol version this client asks for, the newest it knows.
 const PROTOCOL: &str = "2025-06-18";
 
+/// How many requests wait their turn for a program before more are refused, as a bounded queue sheds load: it's asked
+/// one at a time, as Cua Driver answers one at a time, and hundreds of screenshots queued behind one took 25-40 s each
+/// and ran on after their callers had gone (2 Dec). A request dropped while it waits, as one past its caller's deadline
+/// is (`Client::answer`), leaves the queue.
+const QUEUE: usize = 16;
+
 /// A running MCP server's program. It's stopped when this is dropped, or with `stop`.
 pub struct Server {
     child: tokio::sync::Mutex<Child>,
     stdin: Arc<tokio::sync::Mutex<ChildStdin>>,
     waiting: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>,
     next: AtomicU64,
+    /// The one request it's asked at a time.
+    turn: tokio::sync::Semaphore,
+    /// How many requests wait for their turn.
+    queued: Arc<AtomicUsize>,
+}
+
+/// A request waiting its turn, counted while it does.
+struct Queued(Arc<AtomicUsize>);
+
+impl Drop for Queued {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// A request asked of the program and not answered yet. One dropped unanswered, as one past its caller's deadline is,
+/// is forgotten and cancelled, as MCP's `notifications/cancelled` says.
+struct Asked {
+    id: u64,
+    waiting: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>,
+    stdin: Arc<tokio::sync::Mutex<ChildStdin>>,
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        if self.waiting.lock().expect("no panics").remove(&self.id).is_some() {
+            let (stdin, id) = (self.stdin.clone(), self.id);
+            tokio::spawn(async move {
+                let cancelled = json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id, "reason": "nobody waits for it"}});
+                let _ = write(&stdin, &cancelled).await;
+            });
+        }
+    }
 }
 
 impl Server {
@@ -36,7 +75,14 @@ impl Server {
         let stdout = child.stdout.take().context("no stdout")?;
         let waiting: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>> = Default::default();
         let stdin = Arc::new(tokio::sync::Mutex::new(stdin));
-        let server = Self { child: child.into(), stdin: stdin.clone(), waiting: waiting.clone(), next: AtomicU64::new(1) };
+        let server = Self {
+            child: child.into(),
+            stdin: stdin.clone(),
+            waiting: waiting.clone(),
+            next: AtomicU64::new(1),
+            turn: tokio::sync::Semaphore::new(1),
+            queued: Arc::default(),
+        };
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
@@ -72,9 +118,16 @@ impl Server {
 
     /// Asks the server `method` with `params`, and gives its result, or its error as one.
     pub async fn request(&self, method: &str, params: Value) -> Result<Value> {
+        let queued = Queued(self.queued.clone());
+        if self.queued.fetch_add(1, Ordering::Relaxed) >= QUEUE {
+            bail!("it's busy with {QUEUE} requests waiting already: try again in a moment");
+        }
+        let _turn = self.turn.acquire().await.context("the MCP server stopped")?;
+        drop(queued);
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (sender, answer) = oneshot::channel();
         self.waiting.lock().expect("no panics").insert(id, sender);
+        let _asked = Asked { id, waiting: self.waiting.clone(), stdin: self.stdin.clone() };
         self.write(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).await?;
         let mut answer = answer.await.context("the MCP server stopped before it answered")?;
         match answer.get_mut("error") {

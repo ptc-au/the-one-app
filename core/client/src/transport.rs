@@ -527,7 +527,16 @@ impl Client {
         let Some((tools, tool)) = found.filter(|_| request["method"] == "tools/call") else {
             return error(-32601, format!("This device has no {} {name}", request["method"].as_str().unwrap_or("method")));
         };
-        let result = match tools.call(tool, request["params"]["arguments"].clone()).await {
+        // Its server says how long its caller waits (`_meta.timeout`, as gRPC propagates a deadline): what isn't done by
+        // then is dropped, as nobody's waiting for it, and a program's queue moves on (`stdio::Server`).
+        let called = tools.call(tool, request["params"]["arguments"].clone());
+        let called = match request["params"]["_meta"]["timeout"].as_u64() {
+            Some(waits) => tokio::time::timeout(Duration::from_millis(waits), called).await.unwrap_or_else(|_| {
+                Err(anyhow::anyhow!("It wasn't done within the {} ms its caller waits, so it was dropped.", waits))
+            }),
+            None => called.await,
+        };
+        let result = match called {
             Ok(result) => result,
             Err(why) => json!({"content": [{"type": "text", "text": format!("{why:#}")}], "isError": true}),
         };
