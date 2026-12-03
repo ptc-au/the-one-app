@@ -5,7 +5,7 @@
 # shares.
 dirs=$(git rev-parse --path-format=absolute --git-dir --git-common-dir)
 [ "$(echo "$dirs" | sed -n 1p)" != "$(echo "$dirs" | sed -n 2p)" ] || {
-  echo "$(pwd) is this clone's main checkout, which every thread on this machine works beside. Commit from a worktree of your own: \`git worktree add <path> -b <branch> origin/main\`, and carry your change there (\`git diff HEAD > <file>\`, then \`git apply <file>\` in it)." >&2
+  echo "$(pwd) is this clone's main checkout, which every thread on this machine works beside. Commit from a worktree of your own, and leave this checkout as you found it: \`git diff HEAD > <file> && git worktree add <path> -b <branch> origin/main && git -C <path> apply <file> && git restore --staged --worktree -- \$(git diff HEAD --name-only)\`. Remove the worktree once it's pushed." >&2
   exit 1
 }
 
