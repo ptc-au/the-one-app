@@ -1,0 +1,7 @@
+{
+  "version": "2025.11.1",
+  "builds": {
+    "x86_64": { "file": "cloudflared-linux-amd64", "sha256": "991dffd8889ee9f0147b6b48933da9e4407e68ea8c6d984f55fa2d3db4bb431d" },
+    "aarch64": { "file": "cloudflared-linux-arm64", "sha256": "9979dc152097a29b6de4d1ef13e2f1821c67a6f096f88cc18f0fd25106305d3a" }
+  }
+}

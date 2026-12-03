@@ -28,12 +28,13 @@ defmodule OneCore.Tunnel do
   alias OneCore.{Server, Servers}
 
   # The cloudflared it runs, for each kind of machine a network server is, with its SHA-256, from Cloudflare's
-  # releases (https://github.com/cloudflare/cloudflared/releases).
-  @version "2025.11.1"
-  @builds %{
-    "x86_64" => {"cloudflared-linux-amd64", "991dffd8889ee9f0147b6b48933da9e4407e68ea8c6d984f55fa2d3db4bb431d"},
-    "aarch64" => {"cloudflared-linux-arm64", "9979dc152097a29b6de4d1ef13e2f1821c67a6f096f88cc18f0fd25106305d3a"}
-  }
+  # releases (https://github.com/cloudflare/cloudflared/releases): `priv/cloudflared.json`, which the fallback server's
+  # image is given it from too (`core/edge/deploy.js`).
+  @pin Path.expand("../../priv/cloudflared.json", __DIR__)
+  @external_resource @pin
+  @cloudflared JSON.decode!(File.read!(@pin))
+  @version @cloudflared["version"]
+  @builds @cloudflared["builds"]
 
   # How long it waits before starting one that ended again, in milliseconds.
   @again 5_000
@@ -250,7 +251,7 @@ defmodule OneCore.Tunnel do
   # cloudflared, kept in the server's home by its version, fetched once.
   defp program do
     arch = :erlang.system_info(:system_architecture) |> to_string() |> String.split("-") |> hd()
-    {name, sha256} = Map.fetch!(@builds, arch)
+    %{"file" => name, "sha256" => sha256} = Map.fetch!(@builds, arch)
     path = Path.join([Path.dirname(Server.key_file()), "cloudflared", @version])
 
     unless File.exists?(path) do
