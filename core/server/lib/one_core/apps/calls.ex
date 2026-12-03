@@ -629,10 +629,11 @@ defmodule OneCore.Apps.Calls do
   @doc """
   Whose own artifact an app installed for `at` keeps, in a call for `subject`, by what its `version` says (`own/0`):
   whoever the call runs for, a user, a group or the network, so one installed for the network keeps each person's data
-  apart, as an Android app installed for every user of a device does; or, for one that says `:installed`, whoever it
-  was installed for, everyone's together, as the network's Permissions and Backups are. They differ only for an app
-  installed for the network: one installed for a user or a group runs only for them.
+  apart, as an Android app installed for every user of a device does; or, for one that says `:network`, the network's
+  for every call, everyone's together, as Permissions and Backups are. `:installed`, whoever it was installed for,
+  goes with installs.
   """
+  def whose(_at, %Version{own: :network}, _subject), do: "network"
   def whose(at, %Version{own: :installed}, _subject), do: at
   def whose(at, %Version{own: :subject}, subject), do: User.owner(subject) || at
 

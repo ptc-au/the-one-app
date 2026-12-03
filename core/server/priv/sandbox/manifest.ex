@@ -64,7 +64,7 @@ defmodule OneCore.App.Manifest do
   ]
 
   @task_support [:optional, :required]
-  @owns [:subject, :installed]
+  @owns [:subject, :network, :installed]
   @hook_kinds [:observe, :mutate, :validate, :collect]
   @delivery [:poll, :webhook]
 
@@ -99,7 +99,7 @@ defmodule OneCore.App.Manifest do
       @callback schedule(OneCore.Call.t(), jobs :: [map], fire :: (map -> term)) :: term
       @callback icon() :: String.t()
       @callback requires() :: %{String.t() => String.t()}
-      @callback own() :: :subject | :installed
+      @callback own() :: :subject | :network | :installed
       @callback sensitive() :: boolean
       @optional_callbacks unquote(@callbacks)
     end

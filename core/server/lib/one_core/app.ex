@@ -150,7 +150,7 @@ defmodule OneCore.App do
     runs for, which only this app reaches: installed for the network, it keeps each person's apart, as an Android app
     installed for every user of a device does, and one installed for a user keeps that user's. An app whose data is
     the network's as a whole, such as its permissions or its backups, or that keeps everyone's together and apart
-    itself, says so with `def own, do: :installed`: its `own` is then whoever it was installed for's, one for everyone.
+    itself, says so with `def own, do: :network`: its `own` is then the network's for every call, one for everyone.
     It keeps what it needs there as blobs through `OneCore.Artifact`: `read/2` gives `{:ok,
     data, tag}` or `:absent`, `write/3` writes only if absent and gives `:ok` or `:exists`, `replace/4` takes that
     tag, replaces only if unchanged and gives `:ok` or `:changed`, `update/3` changes a record in one step (it's

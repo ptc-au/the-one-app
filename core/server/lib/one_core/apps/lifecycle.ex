@@ -564,7 +564,7 @@ defmodule OneCore.Apps.Lifecycle do
   # the same name installed for everyone, which keeps everyone's data together, so what theirs kept would only wait in
   # Recently Deleted.
   defp stranded(owner, versions, name) do
-    with {at, %Version{own: :installed}} <- beyond(owner, name),
+    with {at, %Version{own: own}} when own in [:network, :installed] <- beyond(owner, name),
          [_ | _] <- Bucket.list("#{owner}/own/#{name}/") do
       title = (versions[name] && versions[name].title) || name
 
@@ -689,7 +689,7 @@ defmodule OneCore.Apps.Lifecycle do
   # Whether what `holder` kept with their copy is what the install for `owner` wouldn't read for them: it keeps
   # everyone's together, as its own.
   defp stranded?(owner, holder, name, version),
-    do: owner in Apps.chain(holder) and version.own == :installed and Bucket.list("#{holder}/own/#{name}/") != []
+    do: owner in Apps.chain(holder) and version.own in [:network, :installed] and Bucket.list("#{holder}/own/#{name}/") != []
 
   # Whether what's installed for `owner` is for `who` too: the network is for everyone, and a group for its members.
   defp covers?(owner, owner), do: true
