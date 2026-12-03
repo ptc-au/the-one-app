@@ -39,7 +39,9 @@ const look = styles({
   warn: { backgroundColor: tokens.colour.orangeTint },
   symbol: { alignSelf: "flex-start", paddingTop: tokens.grid[0.5], color: tokens.colour.red },
   warnSymbol: { color: tokens.colour.orange },
-  words: { flexGrow: 1, flexShrink: 1, flexBasis: tokens.length.menu, minWidth: 0, gap: tokens.grid[0.5], alignItems: "flex-start" },
+  // Never narrower than its longest word, so an action wraps under the words rather than over a word that doesn't break (an
+  // environment variable's name, a path): as CSS's flex items are, whose `min-width: auto` this leaves.
+  words: { flexGrow: 1, flexShrink: 1, flexBasis: tokens.length.menu, gap: tokens.grid[0.5], alignItems: "flex-start" },
   heading: { fontWeight: tokens.weight.medium },
   said: { color: tokens.colour.secondaryLabel },
   // Show Details: quiet, under the sentence.
