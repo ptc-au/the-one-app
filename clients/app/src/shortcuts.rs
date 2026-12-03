@@ -459,6 +459,70 @@ mod device {
         Ok(copy)
     }
 
+    /// Gives a clone of the program a UUID of its own, a name's, as macOS's local network privacy uses a program's UUID
+    /// to know it and wants it unique (https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy).
+    /// It's patched in the clone and the ad-hoc signature's hash of the page it's in, which are two blocks that stop being
+    /// shared, where signing it again would write the whole program, 60 MB, for each bundle.
+    fn own_uuid(program: &Path, name: &str) -> anyhow::Result<()> {
+        use std::os::unix::fs::FileExt;
+
+        use sha2::{Digest, Sha256};
+
+        const LC_UUID: u32 = 0x1b;
+        const LC_CODE_SIGNATURE: u32 = 0x1d;
+        const CODE_DIRECTORY: u32 = 0;
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(program)?;
+        let word = |bytes: &[u8], at: usize, big: bool| {
+            let bytes = bytes[at..at + 4].try_into().unwrap();
+            if big { u32::from_be_bytes(bytes) } else { u32::from_le_bytes(bytes) }
+        };
+        // An arm64 or x86-64 Mach-O: a 32-byte header, whose 4th word's after the magic is the load commands' size.
+        let mut header = [0; 32];
+        file.read_exact_at(&mut header, 0)?;
+        anyhow::ensure!(word(&header, 0, false) == 0xfeed_facf, "not a 64-bit Mach-O");
+        let mut commands = vec![0; word(&header, 20, false) as usize];
+        file.read_exact_at(&mut commands, 32)?;
+        let (mut uuid, mut signature) = (None, None);
+        let mut at = 0;
+        while at + 8 <= commands.len() {
+            let (command, size) = (word(&commands, at, false), word(&commands, at + 4, false) as usize);
+            match command {
+                LC_UUID => uuid = Some(32 + at as u64 + 8),
+                LC_CODE_SIGNATURE => signature = Some((word(&commands, at + 8, false) as u64, word(&commands, at + 12, false) as usize)),
+                _ => {}
+            }
+            at += size.max(8);
+        }
+        let (uuid, (offset, size)) = uuid.zip(signature).ok_or_else(|| anyhow::anyhow!("no UUID or signature"))?;
+        // A name-based UUID (RFC 9562's version 5, with SHA-256).
+        let mut own: [u8; 16] = Sha256::digest(name.as_bytes())[..16].try_into().unwrap();
+        own[6] = own[6] & 0x0f | 0x50;
+        own[8] = own[8] & 0x3f | 0x80;
+        file.write_all_at(&own, uuid)?;
+        // Its code directory has a SHA-256 hash for each page of the program.
+        let mut blob = vec![0; size];
+        file.read_exact_at(&mut blob, offset)?;
+        let entries = word(&blob, 8, true) as usize;
+        let directory = (0..entries)
+            .find(|entry| word(&blob, 12 + entry * 8, true) == CODE_DIRECTORY)
+            .map(|entry| word(&blob, 16 + entry * 8, true) as usize)
+            .ok_or_else(|| anyhow::anyhow!("no code directory"))?;
+        let directory = &blob[directory..];
+        anyhow::ensure!(word(directory, 0, true) == 0xfade_0c02 && directory[37] == 2, "not an ad-hoc SHA-256 signature");
+        let hashes = word(directory, 16, true) as usize;
+        let page = if directory[39] == 0 { u64::from(word(directory, 32, true)) } else { 1 << directory[39] };
+        let (first, last) = (uuid / page, (uuid + 15) / page);
+        anyhow::ensure!(first == last, "its UUID is across two pages");
+        let start = first * page;
+        let mut bytes = vec![0; (page.min(u64::from(word(directory, 32, true)) - start)) as usize];
+        file.read_exact_at(&mut bytes, start)?;
+        let slot = (hashes + first as usize * 32) as u64
+            + (directory.as_ptr() as usize - blob.as_ptr() as usize) as u64
+            + offset;
+        file.write_all_at(&Sha256::digest(&bytes), slot)?;
+        Ok(())
+    }
+
     fn make(bundle: &Path, shortcut: &Shortcut, program: &Path, copy: &Path) -> anyhow::Result<()> {
         let text = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
         let plist = format!(
@@ -500,7 +564,9 @@ mod device {
         std::fs::create_dir_all(making.join("Contents/Resources"))?;
         // A clone: APFS shares its blocks until either changes, and this program is replaced as it's updated, never
         // changed, so its bundles are made again then (their `CFBundleVersion`).
-        std::fs::copy(copy, making.join("Contents/MacOS/one"))?;
+        let program = making.join("Contents/MacOS/one");
+        std::fs::copy(copy, &program)?;
+        own_uuid(&program, &super::app_id(&shortcut.entrypoint, None))?;
         std::fs::write(making.join("Contents/Resources/AppIcon.icns"), icon)?;
         std::fs::write(making.join("Contents/Info.plist"), plist)?;
         let _ = std::fs::remove_dir_all(bundle);
