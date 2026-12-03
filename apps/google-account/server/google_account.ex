@@ -36,7 +36,7 @@ defmodule GoogleAccount do
   @grant ~w(grant_type code redirect_uri code_verifier refresh_token)
 
   @impl true
-  def requires, do: %{"core" => ">= 0.37.340", "vault" => "to keep your Google sign-ins"}
+  def requires, do: %{"core" => ">= 0.48.13", "vault" => "to keep your Google sign-ins"}
 
   # It has no app, and its Google accounts are listed in the Vault, so it draws itself.
   @impl true
@@ -44,9 +44,15 @@ defmodule GoogleAccount do
 
   # A Google account is an item of the person's Vault, listed under Accounts, and added by signing in.
   @impl true
-  def hooks, do: ["vault.types", "privacy.sections"]
+  def hooks, do: ["vault.types", "privacy.sections", "permission"]
 
+  # An app that requires this one, opened by someone with no Google account yet, asks them to sign one in, as a phone
+  # asks for a permission the first time an app needs it.
   @impl true
+  def hook("permission", %{"requires" => requires}, call) do
+    if "google-account" in requires and emails(call) == [], do: %{"tool" => "sign_in", "inputs" => %{}}
+  end
+
   def hook("vault.types", _about, _call),
     do: [%{name: "Google account", section: "Accounts", prefix: "Google ", create: %{tool: "sign_in"}}]
 
