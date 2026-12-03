@@ -83,7 +83,7 @@ pub fn main() -> ExitCode {
 /// What isn't a tool: finding tools and running scripts with them, MCP, and what's about this device: its build,
 /// making it a server (`serving`), and updating it.
 const COMMANDS: &str = "Besides the tools:\n\n\
-                           {one} serve on       makes it a server of yours, which starts whenever it does\n\
+                           {one} serve on       makes it a server of the network's, on a machine given its keys, which starts whenever it does\n\
                            {one} serve on --address <address> --owner <name>\n\
                                               makes it a new network's first server (core/edge/README.md)\n\
                            {one} serve off      stops it being one, and removes it\n\

@@ -9,6 +9,11 @@ use super::*;
 pub async fn on(client: &Client) -> Result<String> {
     let address = client.address().context("A server is for a network with an address, and this one has none.")?;
     let here = Here::of(&client::home()?);
+    ensure!(
+        keyed(&here),
+        "Only a machine given the network's keys is one of its servers, in {}, which its admin's secrets manager writes.",
+        here.folder.join("env").display()
+    );
     fs::create_dir_all(&here.folder)?;
     let lock = here.lock()?.context("This device is already becoming a server, or stopping being one.")?;
     let key = here.key()?;
@@ -64,18 +69,10 @@ pub(super) async fn join(client: &Client, here: &Here, key: &str, who: &str) -> 
         record.subject = Some(who.to_owned());
     })?;
     // A machine given the network's keys is let in by them: its server puts itself on the network's list as it first
-    // starts, on the core's latest release, which needs no server on. Any other is put on a list by a server acting for
-    // whoever it's for, which gives it the network's builds.
-    let keyed = keyed(here);
-    if !keyed {
-        listed(client, here, "add_server", key).await.context(format!(
-            "No server put it on the list. A server of the network's is given its keys in {}, which its server lists itself by",
-            here.folder.join("env").display()
-        ))?;
-    }
+    // starts, on the core's latest release, which needs no server on.
     here.change(joining(ServerMembershipStage::Downloading))?;
     if record.current.is_none() {
-        let builds = if keyed { released().await? } else { download(client, &program()?).await? };
+        let builds = released().await?;
         let build = here.take(&builds, &record.told(ServerDaemonStatus::Starting), None).await?;
         here.change(|record| record.current = Some(Pair { build, program: client::build().to_owned() }))?;
     }
@@ -98,7 +95,7 @@ pub(super) async fn join(client: &Client, here: &Here, key: &str, who: &str) -> 
 
 /// Whether this machine was given the network's keys: in the env file its secrets manager writes beside its server
 /// (`serving::daemon`), or in its environment, as the fallback server's container is given its Worker's secrets.
-fn keyed(here: &Here) -> bool {
+pub(super) fn keyed(here: &Here) -> bool {
     env::var_os("BUCKET").is_some()
         || fs::read_to_string(here.folder.join("env")).is_ok_and(|env| env.lines().any(|line| line.starts_with("BUCKET=")))
 }
