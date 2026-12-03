@@ -3,7 +3,7 @@ import { type Scenes, type ScreenInputs, Screen, Section, Steps, LiveScreen } fr
 
 /** A network with no TURN key: its screen's stream says so. */
 const unkeyed = async ({ action }: ScreenInputs) => {
-  if (action === "stream") throw new Error("Live video needs a Cloudflare TURN key, which the network's owners add in the Vault and switch on for WebRTC.")
+  if (action === "stream") throw new Error("Live video needs a Cloudflare key, and this server has no CLOUDFLARE_TURN_KEY_ID in its environment, which the network's owners add to its servers' env file.")
   return { done: action }
 }
 
@@ -22,11 +22,11 @@ const inScreen = (screen: JSX.Element) => (
 
 export default {
   "Live screen/No TURN key": {
-    errors: ["Live video didn't connect: Live video needs a Cloudflare TURN key"],
+    errors: ["Live video didn't connect: Live video needs a Cloudflare key"],
     render: () => inScreen(<LiveScreen label="The desktop" screen={unkeyed} />),
   },
   "Live screen/Full": {
-    errors: ["Live video didn't connect: Live video needs a Cloudflare TURN key"],
+    errors: ["Live video didn't connect: Live video needs a Cloudflare key"],
     taps: ["Full Screen"],
     render: () => inScreen(<LiveScreen label="The desktop" screen={unkeyed} />),
   },
@@ -46,14 +46,14 @@ export default {
     alone: true,
     layout: "fullscreen",
     size: [728, 600],
-    errors: ["Live video didn't connect: Live video needs a Cloudflare TURN key"],
+    errors: ["Live video didn't connect: Live video needs a Cloudflare key"],
     render: () => inScreen(<LiveScreen label="The desktop" screen={unkeyed} />),
   },
   "Live screen/Wide window": {
     alone: true,
     layout: "fullscreen",
     size: [1900, 1000],
-    errors: ["Live video didn't connect: Live video needs a Cloudflare TURN key"],
+    errors: ["Live video didn't connect: Live video needs a Cloudflare key"],
     render: () => inScreen(<LiveScreen label="The desktop" screen={unkeyed} />),
   },
 } satisfies Scenes
