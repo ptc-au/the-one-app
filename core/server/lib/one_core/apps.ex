@@ -20,8 +20,8 @@ defmodule OneCore.Apps do
   """
   use GenServer
   require Logger
-  alias OneCore.{Call, Hooks, Iroh, Jobs, Server, Servers, Services, Skills, User}
-  alias OneCore.Apps.{Installed, Listings, LoadedVersion, Store, Version, Visible}
+  alias OneCore.{Bucket, Call, Hooks, Iroh, Jobs, Server, Servers, Services, Skills, User}
+  alias OneCore.Apps.{Listings, LoadedVersion, Store, Version, Visible}
 
   @network "network"
   # The app whose services say which servers can run untrusted apps (`walled?/1`): the network's, which One Core asks
@@ -132,13 +132,7 @@ defmodule OneCore.Apps do
   def hold(artifact), do: ask({:hold, artifact})
 
   @doc "The apps something that runs for `who` finds, by name: each one's `Version`, which holds its tools, its skill and its apps."
-  def running("users/" <> _ = who), do: versions(chain(who))
-
-  def running(who) do
-    running = versions(chain(who))
-    Visible.compare(who, for({_name, version} <- running, do: version.artifact))
-    running
-  end
+  def running(who), do: versions(chain(who))
 
   @doc """
   The copies of the apps `who` reaches, by each app's name, each `{whom it runs for, version}`, narrowest first. A
@@ -152,7 +146,6 @@ defmodule OneCore.Apps do
     else
       mine = for {name, version} <- running(who), do: {name, {who, version}}
       grouped = for group <- Hooks.groups(who), {name, version} <- versions([group]), do: {name, {group, version}}
-      Visible.compare(who, for({_name, {_whom, version}} <- mine ++ grouped, do: version.artifact))
       Enum.group_by(mine ++ grouped, &elem(&1, 0), &elem(&1, 1))
     end
   end
@@ -208,11 +201,29 @@ defmodule OneCore.Apps do
   def number(artifact), do: ask({:number, artifact})
 
   @doc """
-  Every app running here that has scheduled jobs: who it was installed for, its name there, the jobs, whether it's
-  trusted, and whose its own artifact is (`OneCore.Apps.Calls.whose/3`). One only described here has its jobs made
-  where it's loaded.
+  Every app running here that has scheduled jobs, for whoever keeps something with it: who it runs for, its name
+  there, the jobs, whether it's trusted, and whose its own artifact is (`OneCore.Apps.Calls.whose/3`). One only
+  described here has its jobs made where it's loaded. A person who keeps something with an app the network's running
+  for them is called by their own alarms (`OneCore.Jobs`).
   """
-  def scheduled, do: ask(:scheduled)
+  def scheduled do
+    for {owner, name, _jobs, _trusted, own} = app <- ask(:scheduled),
+        whose = if(own == :network, do: @network, else: owner),
+        "#{whose}/own/#{name}/" in keeping(whose),
+        do: app
+  end
+
+  # The apps `whose` keeps something with, each as its own folder, `network/own/<app>/`: read again five minutes after.
+  # Where the bucket doesn't answer, none, as no job could run then anyway.
+  defp keeping(whose) do
+    OneCore.Cache.fetch(__MODULE__, {:keeping, whose}, fn ->
+      {:commit, MapSet.new(Bucket.folders(whose <> "/own/")), expire: @looks_after}
+    end)
+  rescue
+    unreachable in [OneCore.Edge.Unreachable, Bucket.Refused] ->
+      Logger.info("No scheduled job is asked for #{whose} until the bucket answers: #{Exception.message(unreachable)}")
+      MapSet.new()
+  end
 
   @doc "What's installed for everyone this server has looked at, by who: each app's name there, with the app."
   def installed, do: ask(:installed)
@@ -425,7 +436,7 @@ defmodule OneCore.Apps do
 
   @doc """
   Says what's installed for `owner` changed, and returns once a sync that read it after that has finished: whether
-  anything that runs here changed. A sync reads what runs for them (`OneCore.Apps.Installed.running/1`), and runs
+  anything that runs here changed. A sync reads what runs for them (`OneCore.Apps.Visible.running/2`), and runs
   each app's latest version, or with `only`, only those apps', each by its artifact with its latest version where
   whoever said so knew it (its `number`, `code` and whether it's `trusted`), as a deploy does, or `nil`. `loaded` are
   versions already loaded here, each as `OneCore.Apps.Store.newer/3` gives one, held by the caller. An app whose latest version took over has its processes follow it, and its services installed here
@@ -450,7 +461,7 @@ defmodule OneCore.Apps do
 
   # One sync: what runs for `owner` is read, the versions newer than what's here are loaded, and they take over.
   defp sync_once(owner, loaded, only) do
-    installed = Installed.running(owner)
+    installed = Visible.running(owner)
     known = for {artifact, _number, _loaded} <- loaded, do: artifact
     runs = loads?(owner)
     {latest, here} = ask({:latest, runs})
@@ -547,7 +558,9 @@ defmodule OneCore.Apps do
 
     # Whoever else something loaded here is installed for, this looked at before it restarted: they're looked at
     # again beside this, as reading what's installed for them may call an app, and what's theirs is adopted.
-    Task.start(fn -> for owner <- LoadedVersion.owners() -- here, do: sync(owner) end)
+    # Whoever it runs apps for is looked at again too, for what's shared with them, which the apps that say who may see
+    # what, starting here, couldn't say (`Visible.running/2`).
+    Task.start(fn -> for owner <- Enum.uniq(LoadedVersion.owners() ++ here), do: sync(owner) end)
     # The tunnel looks again at whether it's on the network's list, which may have changed as the apps started.
     OneCore.Tunnel.synced()
     {:noreply, %{state | listed: OneCore.Start.step("start apps listed", fn -> Servers.network?(key) end)}}
@@ -573,7 +586,7 @@ defmodule OneCore.Apps do
 
       installed = fn owner ->
         try do
-          {:ok, :timer.tc(fn -> Installed.running(owner) end, :millisecond)}
+          {:ok, :timer.tc(fn -> Visible.running(owner, false) end, :millisecond)}
         rescue
           unanswered -> {:error, unanswered}
         end
