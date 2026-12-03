@@ -1,16 +1,19 @@
 defmodule WebRTC do
   @moduledoc """
   WebRTC: what an app needs to stream something to a person's app as live video, a screen most of all. It hands
-  out ICE servers for one stream: TURN credentials of Cloudflare Realtime's, made with the TURN key in the Vault of
-  whoever this is installed for (`Cloudflare TURN`, its `key_id` and `api_token`), which no code here ever holds.
+  out ICE servers for one stream: TURN credentials of Cloudflare Realtime's, made with the network's TURN key, its ID
+  and API token in the server's environment (`CLOUDFLARE_TURN_KEY_ID`, `CLOUDFLARE_TURN_KEY_API_TOKEN`), which its
+  secrets manager gives it. A server without them uses the Vault of whoever this is installed for (`Cloudflare
+  TURN`, its `key_id` and `api_token`), which no code here then holds.
 
   A stream's two ends reach each other only through TURN (`iceTransportPolicy: "relay"`), so neither learns the
   other's addresses, and every network can reach Cloudflare's. Signalling is the streaming app's own: its tool
   takes the app's SDP offer, whole, with its candidates, and answers with its end's SDP answer, as WHEP does, so a
   stream is two tool calls (`ice_servers`, then the offer) and needs nothing pushed.
 
-  It drives Cloudflare Realtime's SFU too, with the SFU key in the same Vault (`Cloudflare SFU`, its `app_id` and
-  `app_token`): a session, its tracks, renegotiation and closing, for a stream the SFU carries. The app's code
+  It drives Cloudflare Realtime's SFU too, with the SFU app's ID and token, in the environment as
+  `CLOUDFLARE_SFU_APP_ID` and `CLOUDFLARE_SFU_APP_TOKEN`, or else in the same Vault (`Cloudflare SFU`, its `app_id`
+  and `app_token`): a session, its tracks, renegotiation and closing, for a stream the SFU carries. The app's code
   drives it session by session, with the SDP offers and answers its own end makes, as Cloudflare's client does.
 
   The sender is this app's program, `server/bin/stream/`, one for every kind of screen: `sender` gives where each
@@ -24,6 +27,11 @@ defmodule WebRTC do
 
   @item "Cloudflare TURN"
   @sfu "Cloudflare SFU"
+  # Each item's fields, by the environment variables that give them where a server has them.
+  @env %{
+    @item => %{"key_id" => "CLOUDFLARE_TURN_KEY_ID", "api_token" => "CLOUDFLARE_TURN_KEY_API_TOKEN"},
+    @sfu => %{"app_id" => "CLOUDFLARE_SFU_APP_ID", "app_token" => "CLOUDFLARE_SFU_APP_TOKEN"}
+  }
   # How long a stream's credentials last. A stream that outlives them loses its relay, and its app connects again.
   @ttl 4 * 3600
 
@@ -210,7 +218,6 @@ defmodule WebRTC do
   def call("ice_servers", _inputs, call) do
     # The key is whoever this is installed for's, the network's most often, which every member uses.
     call = %{call | subject: call.installed}
-    needed!(call, @item)
 
     request = %{
       "item" => @item,
@@ -220,7 +227,7 @@ defmodule WebRTC do
       "body" => JSON.encode!(%{ttl: @ttl})
     }
 
-    case vault(call, "fetch", request, @item <> " key") do
+    case fetch(call, request, @item <> " key") do
       %{"status" => 201, "body" => body} -> %{"iceServers" => turn(JSON.decode!(body)["iceServers"])}
       %{"status" => status, "body" => body} -> raise "Cloudflare refused the network's TURN key (#{status}), so live video can't connect.\n\n#{body}"
     end
@@ -255,7 +262,6 @@ defmodule WebRTC do
   # Cloudflare Realtime's SFU, which a stream's app drives session by session: the same Vault, its own key.
   defp sfu(call, method, path, body, what) do
     call = %{call | subject: call.installed}
-    needed!(call, @sfu)
 
     # Cloudflare's `sessions/new` takes no body, and refuses `{}` ("Body JSON validation error:
     # sessionDescription", 400): a session is made first, and its tracks' offer goes with `tracks/new`.
@@ -268,7 +274,7 @@ defmodule WebRTC do
 
     request = if body == %{}, do: request, else: Map.put(request, "body", JSON.encode!(body))
 
-    case vault(call, "fetch", request, @sfu <> " key") do
+    case fetch(call, request, @sfu <> " key") do
       %{"status" => status, "body" => body} when status in 200..299 ->
         answered(body)
 
@@ -291,6 +297,23 @@ defmodule WebRTC do
 
   defp answered(""), do: %{}
   defp answered(body), do: JSON.decode!(body)
+
+  # A request to Cloudflare with an item's fields, `{{field}}` in its URL and headers: made here with the server's
+  # environment's, where it has them all, and otherwise by the Vault (`vault_fetch`), which fills them in itself.
+  defp fetch(call, %{"item" => item} = request, what) do
+    given = Map.new(@env[item], fn {field, name} -> {field, System.get_env(name)} end)
+
+    if Enum.all?(given, fn {_field, value} -> value end) do
+      fill = fn text -> Regex.replace(~r/\{\{(\w+)\}\}/, text, fn _all, field -> given[field] end) end
+      headers = for {name, value} <- request["headers"], do: {name, fill.(value)}
+      method = request["method"] |> String.downcase() |> String.to_existing_atom()
+      sent = Req.request!(method: method, url: fill.(request["url"]), headers: headers, body: request["body"], decode_body: false, retry: false)
+      %{"status" => sent.status, "body" => sent.body}
+    else
+      needed!(call, item)
+      vault(call, "fetch", request, what)
+    end
+  end
 
   # Without it there's nothing to ask Cloudflare, and what a person reads says who can add it.
   defp needed!(call, item) do

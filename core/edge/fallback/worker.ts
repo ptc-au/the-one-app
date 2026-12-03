@@ -34,14 +34,12 @@ declare global {
     /** The network's address, which `deploy.js` gives it. */
     ADDRESS: string;
     /**
-     * What a server machine's env file has: the tunnels' tokens, which `deploy.js` gives it, and the bucket's keys,
-     * which the network's secrets manager puts in its secrets where it has them (PTC's Infisical syncs them).
+     * What a server machine's env file has, as its secrets: the tunnels' tokens, which `deploy.js` gives it, and the
+     * rest (the bucket's keys, the apps' infrastructure keys), which the network's secrets manager puts there (PTC's
+     * Infisical syncs them).
      */
     TUNNEL_TOKEN: string;
     RELAY_TOKEN: string;
-    BUCKET?: string;
-    ACCESS_KEY_ID?: string;
-    SECRET_ACCESS_KEY?: string;
   }
 }
 
@@ -139,13 +137,11 @@ export class Fallback extends DurableObject<FallbackEnv> {
       instance: INSTANCE,
       enableInternet: true,
       // It steps aside while another server is ready, so it takes no calls then and stops (`OneCore.Servers.Aside`).
-      // Its environment is a server machine's env file's, from the Worker's secrets.
+      // Its environment is a server machine's env file's: every secret of the Worker's, each a string, as its bindings aren't.
       env: {
+        ...Object.fromEntries(Object.entries(this.env).filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[0] !== "ADDRESS")),
         ONE_ADDRESS: this.env.ADDRESS,
         ONE_FALLBACK: "1",
-        TUNNEL_TOKEN: this.env.TUNNEL_TOKEN,
-        RELAY_TOKEN: this.env.RELAY_TOKEN,
-        ...(this.env.BUCKET && { BUCKET: this.env.BUCKET, ACCESS_KEY_ID: this.env.ACCESS_KEY_ID!, SECRET_ACCESS_KEY: this.env.SECRET_ACCESS_KEY! }),
         ...(identity && { ONE_IDENTITY: identity }),
       },
     });

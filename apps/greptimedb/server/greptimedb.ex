@@ -170,8 +170,20 @@ defmodule GreptimeDB do
     %{recorded: length(records)}
   end
 
-  @doc "The bucket GreptimeDB keeps its data in, and its keys: the network's Vault item. Called by `GreptimeDB.Server`."
-  def bucket(call), do: Call.app(call, "vault").values(call, "GreptimeDB bucket")
+  @doc """
+  The bucket GreptimeDB keeps its data in, and its keys: `GREPTIMEDB_BUCKET`, `GREPTIMEDB_ACCESS_KEY_ID` and
+  `GREPTIMEDB_SECRET_ACCESS_KEY` in the server's environment, which its secrets manager gives it, or else the network's
+  Vault item. Called by `GreptimeDB.Server`.
+  """
+  def bucket(call) do
+    case System.get_env("GREPTIMEDB_BUCKET") do
+      nil ->
+        Call.app(call, "vault").values(call, "GreptimeDB bucket")
+
+      bucket ->
+        %{"bucket" => bucket, "access_key_id" => System.fetch_env!("GREPTIMEDB_ACCESS_KEY_ID"), "secret_access_key" => System.fetch_env!("GREPTIMEDB_SECRET_ACCESS_KEY")}
+    end
+  end
 
   @doc """
   The server `me` elected leader at `now` (`GreptimeDB.Leader.elect/3`), giving the blob it named: who leads, the

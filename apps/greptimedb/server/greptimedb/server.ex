@@ -3,9 +3,8 @@ defmodule GreptimeDB.Server do
   GreptimeDB, standalone, on the one server elected to run it, the leader (`GreptimeDB.Leader`): the network's
   telemetry, which every server, client and the edge send their OTLP to, and agents read in SQL. The service runs on
   every network server that can run it (`lacks/0`), and starts GreptimeDB once it's elected (`elect/1`), or as it
-  starts where it was the leader before (`GreptimeDB.Leader.resume/2`). Its data is in a bucket of its own (the
-  network's Vault item "GreptimeDB bucket", switched on for greptimedb: its S3 address `bucket`, `access_key_id` and
-  `secret_access_key`, scoped to that bucket alone, as the network's own bucket's keys are the presigner's alone), kept
+  starts where it was the leader before (`GreptimeDB.Leader.resume/2`). Its data is in a bucket of its own, with keys
+  scoped to that bucket alone (`GreptimeDB.bucket/1`: the server's environment, or the network's Vault item), kept
   for 14 days (`ttl` of the database `public`). The service's folder holds its write-ahead log, its tables' metadata
   and its cache. Nothing of it is reached from outside the machine: it listens on 127.0.0.1 only, on ports chosen as it
   starts, and everything reaches it through this service's functions, as one of two users made as it starts: `one`,

@@ -5,9 +5,10 @@ defmodule SoftwareUpdate do
   the edge (`OneCore.Release.edge/0`) with `deploy.js` beside it, which checks Cloudflare says the edge is live as that build and
   rolls it back if not, and says how it went (`OneCore.Release.edge_deployed/2`).
 
-  It deploys with the network's Cloudflare API token, `api_token` of the item `@item` in the network's Vault, switched
-  on for this app, and only on a server that opens the Vault: the token never leaves the server that reads it, so
-  one that doesn't says so, and the update has the next deploy it.
+  It deploys with the network's Cloudflare API token, `CLOUDFLARE_API_TOKEN` in the server's environment, as wrangler
+  reads it, which the server's secrets manager gives it (`core/edge/README.md`). A server without it has `api_token`
+  of the item `@item` in the network's Vault, switched on for this app, only where it opens the Vault: the token
+  never leaves the server that reads it, so one that doesn't says so, and the update has the next deploy it.
 
   It also keeps which of the network's devices get dev builds (`dev_builds`), as the network's one setting: every
   device is on until it's switched off, so a new one starts on. `tooling/release client` builds only for the devices
@@ -289,7 +290,7 @@ defmodule SoftwareUpdate do
 
   # The token, read on this server, which is never passed on to another that opens the Vault.
   defp token(call) do
-    {:ok, OneCore.Call.app(call, "vault").value(%{call | forwarded: true}, @item, "api_token")}
+    {:ok, System.get_env("CLOUDFLARE_API_TOKEN") || OneCore.Call.app(call, "vault").value(%{call | forwarded: true}, @item, "api_token")}
   rescue
     error -> {:setup, "Software Update can't use the network's Cloudflare token, #{@item} in its Vault: #{Exception.message(error)}"}
   catch
