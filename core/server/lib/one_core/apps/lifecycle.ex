@@ -1,15 +1,12 @@
 defmodule OneCore.Apps.Lifecycle do
   @moduledoc """
-  What moves an install through its life (`OneCore.Apps.Installed`) and an app through its updates
-  (`OneCore.Apps.Update`): installing, a stage at a time; uninstalling to Recently Deleted, and restoring or removing
+  What moves an install through its life (`OneCore.Apps.Installed`) and an app to a newer version: installing, a stage at a time; uninstalling to Recently Deleted, and restoring or removing
   for good as Recently Deleted does; and taking a newer version of an app, or switching whether it's trusted, for everyone who
   has it.
 
-  A newer version is a new commit at the git source an app was deployed from, which changes its folder and comes
-  after the commit it runs, so taking it loses nothing that's live: servers acting for whoever the app is look
-  once a day, and when someone asks (`apps_check`). A trusted app takes it at once; an untrusted one offers it,
-  for someone who may to Update once an agent has read what changed. A failed update leaves the version that ran
-  running. One deployed with changes not committed has no newer commit to take.
+  A newer version is a newer commit of the git repo an app was deployed from. Nothing watches a repo: it's taken when
+  someone deploys it, or presses Update (`update/1`), which deploys the latest commit of its branch. A failed update
+  leaves the version that ran running.
 
   An app requires others (`OneCore.Apps.Requires`). Installing it installs first each of its requirements that
   isn't there, as their own installs, and fails, naming it, where one can't be. Uninstalling one that others there are
@@ -36,7 +33,7 @@ defmodule OneCore.Apps.Lifecycle do
   alias OneCore.{Bucket, Hooks, Server, Servers, Tasks}
   alias OneCore.Call.State
   alias OneCore.Apps
-  alias OneCore.Apps.{Deploy, Git, Installed, LoadedVersion, Requires, Store, Update, Version}
+  alias OneCore.Apps.{Deploy, Git, Installed, LoadedVersion, Requires, Store, Version}
 
   @network "network"
   @day :timer.hours(24)
@@ -75,7 +72,6 @@ defmodule OneCore.Apps.Lifecycle do
 
     Task.start(fn ->
       for owner <- Servers.here(), do: reconcile(owner)
-      for %{app: artifact} = app <- Deploy.deployed(), takes?(app), in_use?(artifact), do: check(artifact)
 
       # One of the servers that take each app removes what its versions before the last two kept.
       for %{app: artifact, trusted: trusted} = app <- Deploy.deployed(), takes?(app), Servers.first?(Apps.servers(trusted)),
@@ -404,11 +400,8 @@ defmodule OneCore.Apps.Lifecycle do
       %{"state" => "installing", "app" => artifact} = record ->
         move(owner, name, {:install, artifact, record["by"], record["task"]})
 
-      %{"app" => artifact} = record ->
-        case settled(artifact) do
-          %{"state" => "failed"} -> with nil <- update(artifact), do: Installed.read(owner)[name] || record
-          _ -> {:error, "Nothing of #{name} failed for #{owner}, so there's nothing to try again."}
-        end
+      %{} ->
+        {:error, "Nothing of #{name} failed for #{owner}, so there's nothing to try again."}
 
       nil ->
         {:error, "#{name} isn't installed for #{owner}."}
@@ -443,11 +436,6 @@ defmodule OneCore.Apps.Lifecycle do
   """
   def settle do
     for owner <- Servers.here(), {name, record} <- Installed.read(owner), do: settled(owner, name, record)
-
-    for %{app: artifact, trusted: trusted} = app <- Deploy.deployed(),
-        takes?(app),
-        Servers.first?(Apps.servers(trusted)),
-        do: settled(artifact)
     :ok
   end
 
@@ -733,102 +721,6 @@ defmodule OneCore.Apps.Lifecycle do
   end
 
   @doc """
-  Looks at the git source of the app `artifact` for a commit after the one it runs that changed its folder: a
-  trusted app takes it at once, and an untrusted one offers it. Gives where its updates are. A server behind the
-  network looks at none: it would build the update against what's older (`OneCore.Servers.behind?/0`), and the
-  others look.
-  """
-  def check(artifact) do
-    case settled(artifact) do
-      %{"state" => "updating"} = record ->
-        record
-
-      record ->
-        if Servers.behind?(), do: record, else: checked(artifact)
-    end
-  end
-
-  defp checked(artifact) do
-    about = Store.about(artifact)
-
-    with %{"source" => source, "commit" => commit} = from <- about["from"] || :none,
-         false <- from["dirty"] == true,
-         {:ok, offer} when offer != nil <- newer(source, from["ref"], commit, artifact, Store.trusted?(about)),
-         %{} = record <-
-           doing({:update, artifact}, Store.whose(artifact), "apps_update", fn task ->
-             with %{} = record <- Update.change(artifact, {:newer, offer, Store.trusted?(about), Server.key(), task}) do
-               told(artifact)
-               if mine?(record), do: updating(artifact, record), else: record
-             end
-           end) do
-      record
-    else
-      # Said in its update, and logged once until why changes, where it was logged at every check.
-      {:error, why} ->
-        was = Update.read(artifact)
-
-        case Update.change(artifact, {:unchecked, why}) do
-          ^was -> was
-          record ->
-            Logger.warning("#{artifact}'s git source wasn't checked: #{why}")
-            told(artifact, record)
-        end
-
-      # Nothing at the source is newer than what runs. An offer or a failure still kept is of a commit it has gone
-      # past since, as a deploy from a later one does, and is no update.
-      {:ok, nil} ->
-        case Update.read(artifact) do
-          %{"state" => state} when state != "updating" -> told(artifact, Update.change(artifact, :current))
-          record -> record
-        end
-
-      _ ->
-        Update.read(artifact)
-    end
-  end
-
-  # Where the app's updates are, with one whose task is over ended: done where the version it took went live before
-  # its task ended, and failed, saying why, where it didn't.
-  defp settled(artifact) do
-    record = Update.read(artifact)
-
-    with %{"state" => "updating"} <- record,
-         %{} = task <- over(record["task"]) do
-      if (Store.about(artifact)["from"] || %{})["commit"] == record["commit"],
-        do: told(artifact, Update.change(artifact, :done)),
-        else: told(artifact, Update.change(artifact, {:fail, why(task)}))
-    else
-      _ -> record
-    end
-  end
-
-  # The newest commit at a git source that comes after `commit` and changed the app's folder, with the commits
-  # between, or `nil`.
-  defp newer(source, ref, commit, artifact, trusted) do
-    path = "apps/#{Path.basename(artifact)}"
-
-    with {:ok, copy} <- Git.fetch(source, trusted, &bundle(&1, Store.whose(artifact))),
-         {:ok, newest} <- Git.commit(copy, ref) do
-      cond do
-        newest == commit ->
-          {:ok, nil}
-
-        # What runs comes after the source's newest, as a deploy from a later commit does. A commit the source has no
-        # record of (one rebased since it was deployed) is no later than it: the source's newest is its update.
-        Git.ancestor?(copy, newest, commit) ->
-          {:ok, nil}
-
-        Git.tree(copy, newest, path) == Git.tree(copy, commit, path) ->
-          {:ok, nil}
-
-        true ->
-          with {:ok, commits} <- Git.commits(copy, commit, newest, path),
-               do: {:ok, %{"commit" => newest, "source" => source, "ref" => ref, "commits" => commits}}
-      end
-    end
-  end
-
-  @doc """
   The files of the app `name` at a git repo's commit, as a deploy takes them: `from` says the repo (`source`), the
   `commit`, or the `ref` whose commit it is (the repo's default branch where neither is given), and the app's folder
   in it (`path`): the repo itself where it has a `SKILL.md`, and `apps/<name>` otherwise, as a monorepo of apps has it.
@@ -840,6 +732,8 @@ defmodule OneCore.Apps.Lifecycle do
          {:ok, commit} <- Git.commit(copy, from["commit"] || from["ref"]),
          path = from["path"] || if(match?({:ok, _}, Git.tree(copy, commit, "SKILL.md")), do: "", else: "apps/#{name}"),
          {:ok, files} when files != %{} <- Git.files(copy, commit, path) do
+      # A ref that's the commit itself, as a deploy that goes back to one names it, is no branch to update along.
+      from = if from["ref"] == commit, do: Map.delete(from, "ref"), else: from
       {:ok, files, Map.merge(from, %{"commit" => commit, "path" => path})}
     else
       {:ok, %{}} -> {:error, "#{source} has no app at #{from["path"] || "apps/#{name}"} in #{from["commit"] || from["ref"] || "its default branch"}"}
@@ -860,57 +754,31 @@ defmodule OneCore.Apps.Lifecycle do
   end
 
   @doc """
-  Updates the app `artifact` to the commit its update offers (Update), or tries one that failed again, for everyone
-  who has it. Gives where its updates are once done: `nil` for up to date, or `{:error, why}`.
+  Updates the app `artifact` to the latest commit of its git repo's branch, or of the ref it was deployed from
+  (Update), for everyone who has it: it's deployed as `one deploy <git url>` would. Nothing watches a repo, so it's
+  this or a deploy that brings a newer version. Gives its version's number, or `{:error, why}`.
   """
   def update(artifact) do
-    doing({:update, artifact}, Store.whose(artifact), "apps_update", fn task ->
-      with %{} = record <- Update.change(artifact, {:update, Server.key(), task}) do
-        told(artifact)
-        updating(artifact, record)
-      end
-    end)
-  end
-
-  # Fetches the commit an update takes, and deploys it as the app's next version, for everyone who has it.
-  defp updating(artifact, %{"commit" => commit, "source" => source} = record) do
     whose = Store.whose(artifact)
     name = Path.basename(artifact)
-    title = title(artifact, name)
+    about = Store.about(artifact)
 
-    outcome =
-      try do
-        stage("Getting #{title}'s code")
-
-        from = %{"source" => source, "ref" => record["ref"], "commit" => commit}
-
-        with {:ok, files, from} <- fetch(name, from, Store.trusted?(Store.about(artifact)), whose) do
-          step(artifact, "building")
-          stage("Building #{title}")
-          installed? = fn _version -> Apps.app(whose, name) == artifact end
-          Deploy.deploy(whose, name, files, from, :stored, installed?)
-        end
-      rescue
-        error -> {:error, Exception.message(error)}
-      catch
-        :exit, why -> {:error, Exception.format_exit(why)}
+    with %{"source" => _} = from <- about["from"] || {:error, "#{name} wasn't deployed from a git repo, so it has nothing to update from."},
+         stage("Getting #{title(artifact, name)}'s code"),
+         {:ok, files, latest} <- fetch(name, Map.delete(from, "commit"), Store.trusted?(about), whose),
+         true <- latest["commit"] != from["commit"] || {:error, "#{name} is up to date: #{from["source"]} has nothing newer."},
+         {:ok, number, _warnings} <- Deploy.deploy(whose, name, files, Map.drop(latest, ["hash"]), :stored, fn _ -> Apps.app(whose, name) == artifact end) do
+      # What the new version requires that isn't there is installed for each that has it, by their servers.
+      for owner <- Enum.uniq([whose | Installed.in_use_for(artifact)]), Servers.here?(owner) do
+        with {:error, why} <- required(owner), do: Logger.warning("#{artifact}'s update for #{owner}: #{why}")
       end
 
-    case outcome do
-      {:ok, _number, _warnings} ->
-        # What the new version requires that isn't there is installed for each that has it, by their servers.
-        for owner <- Enum.uniq([whose | Installed.in_use_for(artifact)]), Servers.here?(owner) do
-          with {:error, why} <- required(owner), do: Logger.warning("#{artifact}'s update for #{owner}: #{why}")
-        end
-
-        told(artifact, Update.change(artifact, :done))
-
-      {:error, why} -> told(artifact, Update.change(artifact, {:fail, why}))
-      {:error, why, _details} -> told(artifact, Update.change(artifact, {:fail, why}))
+      {:ok, number}
+    else
+      {:error, why, _details} -> {:error, why}
+      {:error, why} -> {:error, why}
     end
   end
-
-  defp step(artifact, stage), do: told(artifact, Update.change(artifact, {:stage, stage}))
 
   @doc """
   Makes the app `artifact` trusted or untrusted, for everyone who has it: it's deployed again from the files it
@@ -959,9 +827,6 @@ defmodule OneCore.Apps.Lifecycle do
   defp artifact_of?(nil, _app), do: false
   defp artifact_of?(actor, app), do: app == actor or String.starts_with?(app, actor <> "/")
 
-  # Whether this server takes an update it moved to: only the one that did.
-  defp mine?(record), do: record["state"] == "updating" and record["by"] == Server.key()
-
   @doc """
   Whether this server takes the app `artifact`'s updates: it acts for whoever it is, and runs their apps where
   it's trusted. An app as everyone's deployed apps list it (`OneCore.Apps.Deploy.deployed/0`) says whether it's
@@ -970,23 +835,12 @@ defmodule OneCore.Apps.Lifecycle do
   def takes?(%{trusted: trusted}), do: Apps.runs?(trusted)
   def takes?(artifact), do: takes?(%{app: artifact, trusted: Store.trusted?(artifact)})
 
-  defp in_use?(artifact),
-    do: Installed.in_use_for(artifact) != [] or Apps.app(Store.whose(artifact), Path.basename(artifact)) == artifact
-
   # What runs for `owner` changed: it runs here, with what's loaded already, its clients are told what each of their
   # apps runs at now, and their other servers look.
   defp ran(owner, loaded \\ []) do
     Apps.sync(owner, loaded)
     Apps.changed([owner])
     Server.notify_servers([owner])
-  end
-
-  # Where an app's updates are moved, told to whoever has it installed, so their clients ask again.
-  defp told(artifact, record \\ nil) do
-    owners = Enum.uniq([Store.whose(artifact) | Installed.installed_for(artifact)])
-    Apps.changed(owners)
-    Server.notify_servers(owners, "changed")
-    record
   end
 
   # A move of an install's record, told to whoever watches what's installed for `owner`: gives the record it's at,

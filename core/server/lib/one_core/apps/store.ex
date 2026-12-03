@@ -163,7 +163,7 @@ defmodule OneCore.Apps.Store do
 
   @doc """
   Whether two apps are copies of the same app: the same artifact, or the same name deployed from the same git repo,
-  whose folder `apps/<name>` both take their updates from (`OneCore.Apps.Lifecycle.check/1`). An app that says no
+  whose folder `apps/<name>` both are. An app that says no
   repo is the same only as itself, so a different app that happens to share a name never is.
   """
   def same?(artifact, artifact), do: true

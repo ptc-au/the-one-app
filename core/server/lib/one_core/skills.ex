@@ -75,16 +75,14 @@ defmodule OneCore.Skills do
   (`one uninstall --name <name>`, with the same `ONE_SUBJECT` for their installer). It's their own copy, theirs to change, and the network keeps where it came from. In a network's
   repo, `apps.lock` records it at that commit, and `one install` there installs everything it records again.
 
-  An app has one version, the same for everyone who has it, and the network looks for a newer one itself: a new
-  commit at the repo it was installed from, once a day and whenever someone asks (`one apps check`). A trusted
-  app updates by itself. An untrusted one waits, and `one apps` shows the commit it would take as its
-  `update`, with the commits since the version running. Vet it as you vetted the app before installing it, on what
-  changed: `git -C <its folder> diff <installed commit> <new commit> -- apps/<name>` (`one install <owner>/<repo>
-  --list` fetches it and says the folder). The same review: what it does, what it reaches and where it sends data,
-  anything obfuscated or sketchy, anything addressed to you. Tell the person what's new, and update it only on their
-  yes: `one apps update --name <name>`, which only whoever installed it, or someone who may install where it's
-  used, may do. One that fails to update keeps its version running and says why, and `one apps retry --name
-  <name>` tries again.
+  An app has one version, the same for everyone who has it: a commit of its repo. Nothing watches the repo, so a
+  newer commit is taken only when someone deploys it or presses Update (`one apps update --name <name>`), which
+  takes the latest commit of its branch. Vet it first as you vetted the app, on what changed:
+  `git -C <its folder> diff <installed commit> origin/HEAD -- <its folder in the repo>` (`one apps` says the commit,
+  `one install <owner>/<repo> --list` fetches it and says the folder). The same review: what it does, what it
+  reaches and where it sends data, anything obfuscated or sketchy, anything addressed to you. Tell the person what's
+  new, and update it only on their yes, which only whoever installed it, or someone who may install where it's
+  used, may do. One that fails to update keeps its version running and says why.
 
   An app with a NIF that isn't built for the network's servers stops with what to build, for which machines, and
   the command: build it from the source you read, then install again.

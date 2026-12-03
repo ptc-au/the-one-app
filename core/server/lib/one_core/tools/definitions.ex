@@ -61,33 +61,6 @@ defmodule OneCore.Tools.Definitions do
       "Where it is in its life for whoever it's installed for: installing, installed, not installed where installing failed (why, Try Again), in Recently Deleted, or null once it's gone"
   }
 
-  # Where an app's updates are (`OneCore.Apps.Update`), the same for everyone who has it.
-  @app_update %{
-    type: ["object", "null"],
-    description:
-      "The app's update, or null while it's up to date: `available` (an untrusted one's, waiting for Update), `updating`, `failed` (why, Try Again), its version before still running, or `unchecked` (why): its git source can't be read from the network's servers, as a private repo they can't sign in to, so it's deployed again by hand",
-    properties: %{
-      state: %{type: "string", enum: ["available", "updating", "failed", "unchecked"]},
-      stage: %{type: ["string", "null"], enum: ["fetching", "building", "starting", nil]},
-      commit: %{type: ["string", "null"], description: "The newer commit at its git source: null where it's unchecked"},
-      commits: %{
-        type: "array",
-        description: "The commits since the version running, newest first: read what changed before Update",
-        items: %{
-          type: "object",
-          properties: %{
-            commit: %{type: "string"},
-            subject: %{type: "string"},
-            author: %{type: "string"},
-            date: %{type: "string"}
-          }
-        }
-      },
-      why: %{type: ["string", "null"], description: "Why it failed, or why it's unchecked"}
-    },
-    required: ["state"]
-  }
-
   # What a tool that moves an install or an app answers: where it is now, for whoever it's installed for.
   @platform %{
     type: ["object", "null"],
@@ -123,7 +96,6 @@ defmodule OneCore.Tools.Definitions do
       },
       version: %{type: ["integer", "null"], description: "The app's version, the same for everyone who has it"},
       trusted: %{type: ["boolean", "null"], description: "Whether the app is trusted, or runs in a sandbox"},
-      update: @app_update,
       requires: @requires,
       platform: @platform,
       also: %{
@@ -450,11 +422,10 @@ defmodule OneCore.Tools.Definitions do
       installed by, who it's installed `for`, its artifact (`app`), where the install is in its life (`state`, its
       `stage` while installing, `why` it isn't installed), and of the app, the same for everyone who has it: its
       `version`, whether it's `trusted` or runs in a sandbox, the other apps it `requires` and the ones it's
-      `required_by`, its `update`, the hash of the files it was deployed from (`source`), and, if it was installed from a git repo, where
+      `required_by`, the hash of the files it was deployed from (`source`), and, if it was installed from a git repo, where
       from (`from`): its `source`, the `ref` asked for, the `commit`, whether it had changes not committed (`dirty`),
-      and the `hash` of the files as installed, which differs from `source` once it's changed since. A trusted app
-      updates by itself; `apps_update` updates an untrusted one. `apps_check` looks for newer versions now. With
-      `name`, only the apps installed by that name, as `npm ls <package>` lists one.
+      and the `hash` of the files as installed, which differs from `source` once it's changed since. Nothing watches
+      a repo: `apps_update` takes an app to its repo's latest commit. With `name`, only the apps installed by that name, as `npm ls <package>` lists one.
       """,
       inputs: %{type: "object", properties: %{name: %{type: "string", description: "Only the apps installed by this name"}}},
       outputs: %{
@@ -548,10 +519,10 @@ defmodule OneCore.Tools.Definitions do
       installs: true,
       task_support: :optional,
       description: """
-      Updates an untrusted app you have to the newer commit `apps` offers (Update), for everyone who has it, or
-      tries one that failed again. Its version before keeps running while it's updating, and if it fails, saying why.
-      Whoever installed it, or someone who may install where it's used, updates it, once an agent has read what
-      changed (the skill installing-apps). A trusted app updates by itself; this tries its failed update again.
+      Updates an app you have to the latest commit of the git repo it was deployed from, on its branch (Update), for
+      everyone who has it: nothing watches a repo, so this or a deploy is what brings a newer version. Its version
+      before keeps running while it's updating, and if it fails, saying why. Whoever installed it, or someone who may
+      install where it's used, updates it; read what changed first (the skill installing-apps).
       """,
       inputs: @named,
       outputs: @moved
@@ -584,25 +555,6 @@ defmodule OneCore.Tools.Definitions do
         required: ["name", "trusted"]
       },
       outputs: @moved
-    },
-    %{
-      name: "apps_check",
-      installs: true,
-      task_support: :optional,
-      description: """
-      Looks now for newer versions of the apps you have, as servers do once a day: a new commit at the git source
-      each was deployed from. A trusted app takes it at once, and an untrusted one offers it as its `update`, so it
-      runs until every update it found is taken, a few seconds an app.
-      """,
-      inputs: %{type: "object", properties: %{}},
-      outputs: %{
-        type: "object",
-        properties: %{
-          for: %{type: "string"},
-          apps: %{type: "array", items: @moved, description: "Each, as it is now"}
-        },
-        required: ["for", "apps"]
-      }
     },
     %{
       name: "upload",

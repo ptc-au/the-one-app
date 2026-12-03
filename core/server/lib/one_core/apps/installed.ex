@@ -11,8 +11,8 @@ defmodule OneCore.Apps.Installed do
                                                                └─► as it was, of a group's copy, the broader one
 
   with a `stage` inside installing: its `requirements` installed first, then `fetching` its code, `building` it and
-  `starting` it. Whatever's installed runs the app's one version, the same everywhere it's installed: its updates
-  and whether it's trusted are the app's (`OneCore.Apps.Update`). Recently Deleted (the app soft-delete) purges and
+  `starting` it. Whatever's installed runs the app's one version, the same everywhere it's installed: its version
+  and whether it's trusted are the app's. Recently Deleted (the app soft-delete) purges and
   restores it, with what it kept, by its own clock and its own Restore: this machine has neither.
 
   An app has one copy (`OneCore.Apps.Lifecycle.supersede/2`). Installed or deployed for a group or the network, the

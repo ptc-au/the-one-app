@@ -1,8 +1,8 @@
 defmodule OneCore.Tools.Apps do
   @moduledoc "One Core's own tools that deploy, install, update and remove apps, and read and upload to them, as `OneCore.Tools` calls them, with their definitions in `OneCore.Tools.Definitions`."
   import OneCore.Tools.Helpers
-  alias OneCore.{Artifact, Bucket, Call, Hooks, Apps, User}
-  alias OneCore.Apps.{Installed, Calls, Deploy, Lifecycle, Requires, Store, Update, Version}
+  alias OneCore.{Artifact, Call, Hooks, Apps, User}
+  alias OneCore.Apps.{Installed, Calls, Deploy, Lifecycle, Requires, Store, Version}
 
   # An app is whoever's deployed it. Deploying over one is changing it, and a new one is installed for whoever it's
   # deployed for. Either way it's loaded where it will run.
@@ -99,19 +99,13 @@ defmodule OneCore.Tools.Apps do
     app = updates!(principal, subject, name, forward)
 
     case Lifecycle.update(app) do
-      {:error, why} ->
-        raise why
-
-      %{"state" => "failed", "why" => why} ->
-        raise "#{why}\n\n#{name}'s version before keeps running. Try again (apps_retry)."
-
-      _ ->
-        moved!(subject, name, Installed.read(subject)[name])
+      {:ok, _number} -> moved!(subject, name, Installed.read(subject)[name])
+      {:error, why} -> raise why
     end
   end
 
-  # Try Again: installing it, where that failed, or its app's update.
-  def run("apps_retry", %{"name" => name}, {_actor, subject} = principal, forward, request) do
+  # Try Again: installing it, where that failed.
+  def run("apps_retry", %{"name" => name}, {_actor, subject} = principal, forward, _request) do
     case record!(subject, name) do
       %{"state" => "not_installed", "app" => app} ->
         runs(subject, Store.trusted?(app), forward)
@@ -119,7 +113,7 @@ defmodule OneCore.Tools.Apps do
         moved!(subject, name, Lifecycle.retry(subject, name))
 
       _ ->
-        run("apps_update", %{"name" => name}, principal, forward, request)
+        raise "Nothing of #{name} failed for #{subject}, so there's nothing to try again."
     end
   end
 
@@ -131,18 +125,6 @@ defmodule OneCore.Tools.Apps do
     reaches!(principal, app, "owner")
     with {:error, why} <- Lifecycle.trust(app, trusted), do: raise(why)
     moved!(subject, name, Installed.read(subject)[name])
-  end
-
-  # Checked where their apps run, which take their updates (`Lifecycle.takes?/1`): another server would skip them.
-  def run("apps_check", _inputs, {_actor, subject}, forward, _request) do
-    owner = User.owner(subject) || "network"
-    runs(owner, true, forward)
-    records = Installed.read(owner)
-
-    apps = for {_name, %{"app" => app, "state" => "installed"}} <- records, Lifecycle.takes?(app), do: app
-    Enum.each(Enum.uniq(apps), &Lifecycle.check/1)
-
-    %{for: owner, apps: listed(for {name, record} <- Enum.sort(Installed.read(owner)), do: {owner, name, record})}
   end
 
   # A file sent this way lands in the app's own artifact, whoever's its calls for them reach (`Calls.whose/3`), under a
@@ -182,34 +164,28 @@ defmodule OneCore.Tools.Apps do
     end
   end
 
-  # Each install as `apps` lists it, with its app's version, trust, update and where it came from, read at once, and
+  # Each install as `apps` lists it, with its app's version, trust and where it came from, read at once, and
   # what runs for each owner asked once for all of theirs, where it was asked three times for each (25 Nov: 1.2 s).
   defp listed(installed) do
     apps = for {_at, _name, record} <- installed, do: record["app"]
     latest = Enum.map(Task.async_stream(apps, &Store.looked/1, max_concurrency: 16, timeout: :infinity), fn {:ok, about} -> about end)
-    updates = Bucket.read_all(Enum.map(apps, &(&1 <> "/update")))
     owners = installed |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
     running = Map.new(owners, &{&1, Apps.running(&1)})
     versions = Map.new(owners, &{&1, Apps.versions([&1])})
 
-    for {{at, name, record}, about, update} <- Enum.zip([installed, latest, updates]) do
-      update = with {:ok, json, _tag} when json != "" <- update, do: JSON.decode!(json), else: (_ -> nil)
-
+    for {{at, name, record}, about} <- Enum.zip(installed, latest) do
       at
-      |> moved(name, record, about, update, running[at])
+      |> moved(name, record, about, running[at])
       |> Map.merge(%{source: about["source"], from: about["from"], required_by: Requires.required_by(versions[at], name)})
     end
   end
 
-  # Where an install is in its life for `owner`, with its app's version, trust and update, as a tool that moves
+  # Where an install is in its life for `owner`, with its app's version and trust, as a tool that moves
   # either answers: `record` is its record, or `nil` once it's gone.
-  defp moved(owner, name, record) do
-    app = record && record["app"]
-    moved(owner, name, record, nil, app && Update.read(app), Apps.running(owner))
-  end
+  defp moved(owner, name, record), do: moved(owner, name, record, nil, Apps.running(owner))
 
   # `running` is what runs for `owner` (`OneCore.Apps.running/1`).
-  defp moved(owner, name, record, about, update, running) do
+  defp moved(owner, name, record, about, running) do
     record = record || %{}
     app = record["app"]
     about = about || if(app, do: Store.about(app), else: %{})
@@ -224,15 +200,6 @@ defmodule OneCore.Tools.Apps do
       deleted: record["deleted"],
       version: about["number"],
       trusted: if(app, do: Store.trusted?(about)),
-      update:
-        update &&
-          %{
-            state: update["state"],
-            stage: update["stage"],
-            commit: update["commit"],
-            commits: update["commits"] || [],
-            why: update["why"]
-          },
       requires: requires(running[name]),
       platform: platform(running, name, app, about)
     }
