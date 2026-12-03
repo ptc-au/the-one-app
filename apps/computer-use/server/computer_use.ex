@@ -367,14 +367,23 @@ defmodule ComputerUse do
     {answers, unanswered} = OneCore.Asks.each(Map.keys(stages), &stages[&1].(), @listing)
     answered = Map.new(answers)
     {:ok, lists, failed} = answered["apps"] || {:ok, %{}, %{}}
-    theirs = for {app, %{"screens" => list}} <- lists, s <- list, do: Map.put(s, "app", app)
     {desktops, from_desktops} = answered["computers"] || {[], %{}}
     {phones, from_phones} = answered["phones"] || {[], %{}}
 
-    failed =
-      Enum.reduce(lists, failed, fn {app, part}, failed ->
-        Enum.into(part["failed"], failed, fn {machine, why} -> {"#{app}/#{machine}", why} end)
+    # An app's part is `%{"screens" => [...], "failed" => %{machine => why}}`, and one in any other shape is that app
+    # failing, not every app's list.
+    {theirs, failed} =
+      Enum.reduce(lists, {[], failed}, fn
+        {app, %{"screens" => list, "failed" => machines}}, {theirs, failed} when is_list(list) and is_map(machines) ->
+          {theirs ++ for(s <- list, do: Map.put(s, "app", app)),
+           Enum.into(machines, failed, fn {machine, why} -> {"#{app}/#{machine}", why} end)}
+
+        {app, part}, {theirs, failed} ->
+          {theirs, Map.put(failed, app, "its answer isn't `screens` and `failed`, as `computer-use.screens` is answered")}
       end)
+
+    failed =
+      failed
       |> Map.merge(Map.new(Map.merge(from_desktops, from_phones), fn {name, why} -> {"computer-use/#{name}", why} end))
       |> Map.merge(Map.new(unanswered, fn {stage, why} -> {"computer-use/#{stage}", why} end))
 
