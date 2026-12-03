@@ -14,10 +14,16 @@
   // policy, under which a deploy leaves a running container as it is). `deploy.js` gives it as the image it pushed to
   // the account's registry, so deploying needs no Docker where that's there.
   "containers": [{ "name": "fallback", "scheduling_policy": "durable_object", "images": { "server": { "dockerfile": "./image/Dockerfile" } } }],
-  "exports": { "Fallback": { "type": "durable-object", "storage": "sqlite", "container": "fallback" } },
+  // Apps' containers (`apps.ts`), each from an image `deploy.js` adds to the container `apps` it gives them, once there
+  // are any: Cloudflare takes no container without an image.
+  "exports": {
+    "Fallback": { "type": "durable-object", "storage": "sqlite", "container": "fallback" },
+    "AppContainer": { "type": "durable-object", "storage": "sqlite" }
+  },
   "durable_objects": {
     "bindings": [
       { "name": "FALLBACK", "class_name": "Fallback" },
+      { "name": "APP_CONTAINER", "class_name": "AppContainer" },
       // The edge's, which says who's here.
       { "name": "PRESENCE", "class_name": "Presence", "script_name": "network-edge" }
     ]

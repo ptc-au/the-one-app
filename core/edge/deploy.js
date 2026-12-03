@@ -200,11 +200,12 @@ async function fallback(/** @type {{name: string, tag: string, image: string}} *
   if (!listed.ok) return console.log(`The fallback server isn't deployed: the core's latest release didn't read (${listed.status})`);
   const release = await listed.json();
   const tag = `${image}-${new Bun.CryptoHasher("sha256").update(JSON.stringify(PUT.map((what) => release[what].sha256))).digest("hex").slice(0, 16)}`;
-  // A new release is a new image, and the Worker is deployed again to start it.
-  worker.tag = new Bun.CryptoHasher("sha256").update(`${worker.tag} ${tag}`).digest("hex").slice(0, 24);
-  if (before[name]?.tag === worker.tag) return console.log(`The fallback server is as deployed (${worker.tag})`);
   const { username, password } = JSON.parse((await $`${process.execPath} x wrangler containers registries credentials registry.cloudflare.com --pull --push --json`.cwd(here).quiet()).text());
   const registry = new Registry(`https://registry.cloudflare.com/v2/${account}/${name}`, `Basic ${btoa(`${username}:${password}`)}`);
+  const apps = await appImages(new Registry(`https://registry.cloudflare.com/v2/${account}/${name}-apps`, registry.authorization));
+  // A new release is a new image, as is an app's, and the Worker is deployed again to start it.
+  worker.tag = new Bun.CryptoHasher("sha256").update(`${worker.tag} ${tag} ${JSON.stringify(apps)}`).digest("hex").slice(0, 24);
+  if (before[name]?.tag === worker.tag) return console.log(`The fallback server is as deployed (${worker.tag})`);
   let digest;
   try {
     digest = await registry.has(tag);
@@ -224,7 +225,14 @@ async function fallback(/** @type {{name: string, tag: string, image: string}} *
   }
   const shipped = await Bun.file(`${here}/${config(name)}`).json();
   const containers = shipped.containers.map((/** @type {object} */ container) => ({ ...container, images: { server: { image: `registry.cloudflare.com/${account}/${name}@${digest}` } } }));
-  await Bun.write(`${here}/${config(name, "deployed.jsonc")}`, JSON.stringify({ ...shipped, containers, vars: { ...shipped.vars, ADDRESS: at.origin } }, null, 2));
+  // The apps' containers (`fallback/apps.ts`) once there's an image for them: Cloudflare takes no container without one.
+  const exports = { ...shipped.exports };
+  if (Object.keys(apps).length) {
+    containers.push({ name: "apps", scheduling_policy: "durable_object", images: apps });
+    exports.AppContainer = { ...exports.AppContainer, container: "apps" };
+    console.log(`The apps' containers on Cloudflare are ${Object.keys(apps).join(", ")}`);
+  }
+  await Bun.write(`${here}/${config(name, "deployed.jsonc")}`, JSON.stringify({ ...shipped, containers, exports, vars: { ...shipped.vars, ADDRESS: at.origin } }, null, 2));
   await deploy(name, "deployed.jsonc", "--tag", worker.tag);
 }
 
@@ -270,6 +278,45 @@ async function released(/** @type {Record<string, {build: string, sha256: string
   }
 }
 
+/**
+ * The apps' container images, each by its name in the fallback's Worker (`app-<id>`, as `OneCore.Container.image/1`
+ * names it) and its reference in `registry`, where it's pushed the first time. The network's servers built each as its
+ * app was deployed and kept it in the network's bucket as an OCI archive, `containers/<id>.tar`
+ * (`OneCore.Container.Image`): the bucket is the account's that lets the network's address in (its CORS rules, above),
+ * which the token reads by Cloudflare's API. None where there's no such bucket.
+ */
+async function appImages(/** @type {Registry} */ registry) {
+  const api = `https://api.cloudflare.com/client/v4/accounts/${zone.account.id}/r2/buckets`;
+  const headers = { authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}` };
+  const asked = async (/** @type {string} */ path) => {
+    const answer = await fetch(`${api}${path}`, { headers, keepalive: false });
+    if (!answer.ok) throw new Error(`Cloudflare's R2 API refused ${path}: ${answer.status} ${await answer.text()}`);
+    return answer;
+  };
+  let bucket;
+  for (const { name } of (await (await asked("")).json()).result.buckets) {
+    const cors = await fetch(`${api}/${name}/cors`, { headers, keepalive: false });
+    if (cors.ok && (await cors.json()).result?.rules?.some((/** @type {any} */ rule) => rule.allowed?.origins?.includes(at.origin))) bucket = name;
+    if (bucket) break;
+  }
+  if (!bucket) return console.log(`No bucket of the account lets ${at.origin} in, so no app's container is on Cloudflare`), {};
+  /** @type {Record<string, {image: string}>} */
+  const images = {};
+  let cursor = "";
+  do {
+    const listed = await (await asked(`/${bucket}/objects?prefix=containers/&per_page=1000${cursor && `&cursor=${cursor}`}`)).json();
+    for (const { key } of listed.result) {
+      const id = /^containers\/([0-9a-f]{64})\.tar$/.exec(key)?.[1];
+      if (!id) continue;
+      const tag = id.slice(0, 16);
+      const digest = (await registry.has(tag)) ?? (await registry.archived(tag, await (await asked(`/${bucket}/objects/${key}`)).bytes()));
+      images[`app-${tag}`] = { image: `${registry.at.replace("https://", "").replace("/v2/", "/")}@${digest}` };
+    }
+    cursor = listed.result_info?.cursor ?? "";
+  } while (cursor);
+  return images;
+}
+
 /** A repository of the account's container registry, by the OCI Distribution API (https://github.com/opencontainers/distribution-spec). */
 class Registry {
   constructor(/** @type {string} */ at, /** @type {string} */ authorization) {
@@ -308,6 +355,35 @@ class Registry {
     location.searchParams.set("digest", digest);
     if (!(await this.ask(location.href, { method: "PUT", body: blob, headers: { "content-type": "application/octet-stream" } })).ok) throw new Error(`the registry lost the upload of ${digest}`);
     return digest;
+  }
+
+  /**
+   * Tags as `tag` the image in `archive`, an OCI archive as `podman save --format oci-archive` writes one, its layers
+   * gzipped where they aren't. Gives its digest.
+   */
+  async archived(/** @type {string} */ tag, /** @type {Uint8Array} */ archive) {
+    const root = mkdtempSync(`${tmpdir()}/app-image-`);
+    try {
+      await Bun.write(`${root}/image.tar`, archive);
+      await extract({ file: `${root}/image.tar`, cwd: root });
+      const blob = (/** @type {string} */ digest) => Bun.file(`${root}/blobs/${digest.replace(":", "/")}`).bytes();
+      const [{ digest }] = (await Bun.file(`${root}/index.json`).json()).manifests;
+      const manifest = JSON.parse(new TextDecoder().decode(await blob(digest)));
+      const layers = [];
+      for (const layer of manifest.layers) {
+        const bytes = await blob(layer.digest);
+        const gzipped = layer.mediaType === "application/vnd.oci.image.layer.v1.tar" ? Bun.gzipSync(bytes) : bytes;
+        const mediaType = gzipped === bytes ? layer.mediaType : `${layer.mediaType}+gzip`;
+        layers.push({ ...layer, mediaType, digest: await this.put(gzipped), size: gzipped.length });
+      }
+      await this.put(await blob(manifest.config.digest));
+      const body = JSON.stringify({ ...manifest, layers });
+      const answer = await this.ask(`manifests/${tag}`, { method: "PUT", body, headers: { "content-type": manifest.mediaType ?? "application/vnd.oci.image.manifest.v1+json" } });
+      console.log(`Pushed the app's image ${tag} to the account's registry`);
+      return answer.headers.get("docker-content-digest") ?? `sha256:${new Bun.CryptoHasher("sha256").update(body).digest("hex")}`;
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   }
 
   /** Tags as `tag` the image `base` with `layer` on top. Gives its digest. */

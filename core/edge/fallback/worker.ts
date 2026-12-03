@@ -24,7 +24,10 @@ import { hex } from "../ask.ts";
 import type { Network } from "../presigner/presigner.ts";
 import { here as asked, type Presence } from "../relay/common.ts";
 import type { Presence as Here } from "../relay/presence.ts";
+import { APPS } from "./apps.ts";
 import { decide, LOOK, type Kept } from "./decide.ts";
+
+export { AppContainer, Apps } from "./apps.ts";
 
 declare global {
   interface FallbackEnv {
@@ -156,6 +159,9 @@ export class Fallback extends DurableObject<FallbackEnv> {
       },
     });
     await this.container.setInactivityTimeout(INACTIVE);
+    // Where its server reaches the apps' containers (`apps.ts`), by this Worker's own entrypoint, which the edge's
+    // shared type of `ctx.exports` doesn't know of.
+    await this.container.interceptOutboundHttp(APPS, (this.ctx.exports as unknown as { Apps: Fetcher }).Apps);
     const key = await this.ctx.storage.get<string>("key");
     if (key) await asked(this.env.PRESENCE, (presence) => presence.starting(key));
     console.log(JSON.stringify({ fallback: "started", why, joined: !!identity }));
