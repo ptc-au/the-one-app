@@ -28,11 +28,11 @@ export type Size = "2x2" | "4x2" | "4x4"
 export type Item = (Entrypoint & { widget?: undefined; size?: undefined }) | (Widget & { entrypoint?: undefined })
 
 /** An app as an App Library has it: an entrypoint of its, or an app with none (`entrypoint` null), which opens its
- * section in Settings; its app's name, and who its app is installed for, by what name, and whether you may remove it. */
+ * section in Settings, which `settings` says: whose its app is, and by what name. */
 export interface Listed extends Omit<Entrypoint, "entrypoint"> {
   entrypoint: string | null
   title: string
-  installed: { for: string; name: string; removes: boolean }
+  settings: { for: string; name: string }
 }
 
 /** A category of an App Library, as it shows it: its apps by name. */

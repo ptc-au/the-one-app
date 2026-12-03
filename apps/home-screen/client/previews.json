@@ -113,10 +113,9 @@
                 "app": "notes",
                 "category": "Productivity",
                 "title": "Notes",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "notes",
-                  "removes": true
+                  "name": "notes"
                 }
               },
               {
@@ -127,10 +126,9 @@
                 "category": "Productivity",
                 "badge": "tasks_due",
                 "title": "Tasks",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "tasks",
-                  "removes": true
+                  "name": "tasks"
                 }
               },
               {
@@ -140,10 +138,9 @@
                 "app": "journal",
                 "category": "Productivity",
                 "title": "Journal",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "journal",
-                  "removes": true
+                  "name": "journal"
                 }
               }
             ]
@@ -159,10 +156,9 @@
                 "category": "Communication",
                 "badge": "mail_unread",
                 "title": "Mail",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "mail",
-                  "removes": true
+                  "name": "mail"
                 }
               },
               {
@@ -172,10 +168,9 @@
                 "app": "chat",
                 "category": "Communication",
                 "title": "Chat",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "chat",
-                  "removes": true
+                  "name": "chat"
                 }
               }
             ]
@@ -190,10 +185,9 @@
                 "app": "photos",
                 "category": "Media",
                 "title": "Photos",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "photos",
-                  "removes": true
+                  "name": "photos"
                 }
               },
               {
@@ -203,10 +197,9 @@
                 "app": "music",
                 "category": "Media",
                 "title": "Music",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "music",
-                  "removes": true
+                  "name": "music"
                 }
               }
             ]
@@ -221,10 +214,9 @@
                 "app": "maps",
                 "category": "Travel",
                 "title": "Maps",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "maps",
-                  "removes": true
+                  "name": "maps"
                 }
               }
             ]
@@ -239,10 +231,9 @@
                 "app": "weather",
                 "category": "Utilities",
                 "title": "Weather",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "weather",
-                  "removes": true
+                  "name": "weather"
                 }
               },
               {
@@ -252,10 +243,9 @@
                 "app": "clock",
                 "category": "Utilities",
                 "title": "Clock",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "clock",
-                  "removes": true
+                  "name": "clock"
                 }
               },
               {
@@ -265,10 +255,9 @@
                 "app": "files",
                 "category": "Utilities",
                 "title": "Files",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "files",
-                  "removes": true
+                  "name": "files"
                 }
               }
             ]
@@ -283,10 +272,9 @@
                 "app": "budget",
                 "category": "Finance",
                 "title": "Budget",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "budget",
-                  "removes": true
+                  "name": "budget"
                 }
               }
             ]
@@ -597,10 +585,9 @@
                 "app": "notes",
                 "category": "Productivity",
                 "title": "Notes",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "notes",
-                  "removes": true
+                  "name": "notes"
                 }
               },
               {
@@ -611,10 +598,9 @@
                 "category": "Productivity",
                 "badge": "tasks_due",
                 "title": "Tasks",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "tasks",
-                  "removes": true
+                  "name": "tasks"
                 }
               },
               {
@@ -624,10 +610,9 @@
                 "app": "journal",
                 "category": "Productivity",
                 "title": "Journal",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "journal",
-                  "removes": true
+                  "name": "journal"
                 }
               }
             ]
@@ -643,10 +628,9 @@
                 "category": "Communication",
                 "badge": "mail_unread",
                 "title": "Mail",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "mail",
-                  "removes": true
+                  "name": "mail"
                 }
               },
               {
@@ -656,10 +640,9 @@
                 "app": "chat",
                 "category": "Communication",
                 "title": "Chat",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "chat",
-                  "removes": true
+                  "name": "chat"
                 }
               }
             ]
@@ -674,10 +657,9 @@
                 "app": "photos",
                 "category": "Media",
                 "title": "Photos",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "photos",
-                  "removes": true
+                  "name": "photos"
                 }
               },
               {
@@ -687,10 +669,9 @@
                 "app": "music",
                 "category": "Media",
                 "title": "Music",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "music",
-                  "removes": true
+                  "name": "music"
                 }
               }
             ]
@@ -705,10 +686,9 @@
                 "app": "maps",
                 "category": "Travel",
                 "title": "Maps",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "maps",
-                  "removes": true
+                  "name": "maps"
                 }
               }
             ]
@@ -723,10 +703,9 @@
                 "app": "weather",
                 "category": "Utilities",
                 "title": "Weather",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "weather",
-                  "removes": true
+                  "name": "weather"
                 }
               },
               {
@@ -736,10 +715,9 @@
                 "app": "clock",
                 "category": "Utilities",
                 "title": "Clock",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "clock",
-                  "removes": true
+                  "name": "clock"
                 }
               },
               {
@@ -749,10 +727,9 @@
                 "app": "files",
                 "category": "Utilities",
                 "title": "Files",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "files",
-                  "removes": true
+                  "name": "files"
                 }
               }
             ]
@@ -767,10 +744,9 @@
                 "app": "budget",
                 "category": "Finance",
                 "title": "Budget",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "budget",
-                  "removes": true
+                  "name": "budget"
                 }
               }
             ]
@@ -1216,10 +1192,9 @@
                 "app": "notes",
                 "category": "Productivity",
                 "title": "Notes",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "notes",
-                  "removes": true
+                  "name": "notes"
                 }
               },
               {
@@ -1230,10 +1205,9 @@
                 "category": "Productivity",
                 "badge": "tasks_due",
                 "title": "Tasks",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "tasks",
-                  "removes": true
+                  "name": "tasks"
                 }
               },
               {
@@ -1243,10 +1217,9 @@
                 "app": "journal",
                 "category": "Productivity",
                 "title": "Journal",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "journal",
-                  "removes": true
+                  "name": "journal"
                 }
               }
             ]
@@ -1262,10 +1235,9 @@
                 "category": "Communication",
                 "badge": "mail_unread",
                 "title": "Mail",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "mail",
-                  "removes": true
+                  "name": "mail"
                 }
               },
               {
@@ -1275,10 +1247,9 @@
                 "app": "chat",
                 "category": "Communication",
                 "title": "Chat",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "chat",
-                  "removes": true
+                  "name": "chat"
                 }
               }
             ]
@@ -1293,10 +1264,9 @@
                 "app": "photos",
                 "category": "Media",
                 "title": "Photos",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "photos",
-                  "removes": true
+                  "name": "photos"
                 }
               },
               {
@@ -1306,10 +1276,9 @@
                 "app": "music",
                 "category": "Media",
                 "title": "Music",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "music",
-                  "removes": true
+                  "name": "music"
                 }
               }
             ]
@@ -1324,10 +1293,9 @@
                 "app": "maps",
                 "category": "Travel",
                 "title": "Maps",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "maps",
-                  "removes": true
+                  "name": "maps"
                 }
               }
             ]
@@ -1342,10 +1310,9 @@
                 "app": "weather",
                 "category": "Utilities",
                 "title": "Weather",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "weather",
-                  "removes": true
+                  "name": "weather"
                 }
               },
               {
@@ -1355,10 +1322,9 @@
                 "app": "clock",
                 "category": "Utilities",
                 "title": "Clock",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "clock",
-                  "removes": true
+                  "name": "clock"
                 }
               },
               {
@@ -1368,10 +1334,9 @@
                 "app": "files",
                 "category": "Utilities",
                 "title": "Files",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "files",
-                  "removes": true
+                  "name": "files"
                 }
               }
             ]
@@ -1386,10 +1351,9 @@
                 "app": "budget",
                 "category": "Finance",
                 "title": "Budget",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "budget",
-                  "removes": true
+                  "name": "budget"
                 }
               }
             ]
@@ -1683,10 +1647,9 @@
                       "app": "notes",
                       "category": "Productivity",
                       "title": "Notes",
-                      "installed": {
+                      "settings": {
                         "for": "users/mira",
-                        "name": "notes",
-                        "removes": true
+                        "name": "notes"
                       }
                     },
                     {
@@ -1697,10 +1660,9 @@
                       "category": "Productivity",
                       "badge": "tasks_due",
                       "title": "Tasks",
-                      "installed": {
+                      "settings": {
                         "for": "users/mira",
-                        "name": "tasks",
-                        "removes": true
+                        "name": "tasks"
                       }
                     },
                     {
@@ -1710,10 +1672,9 @@
                       "app": "journal",
                       "category": "Productivity",
                       "title": "Journal",
-                      "installed": {
+                      "settings": {
                         "for": "users/mira",
-                        "name": "journal",
-                        "removes": true
+                        "name": "journal"
                       }
                     }
                   ]
@@ -1729,10 +1690,9 @@
                       "category": "Communication",
                       "badge": "mail_unread",
                       "title": "Mail",
-                      "installed": {
+                      "settings": {
                         "for": "users/mira",
-                        "name": "mail",
-                        "removes": true
+                        "name": "mail"
                       }
                     },
                     {
@@ -1742,10 +1702,9 @@
                       "app": "chat",
                       "category": "Communication",
                       "title": "Chat",
-                      "installed": {
+                      "settings": {
                         "for": "users/mira",
-                        "name": "chat",
-                        "removes": true
+                        "name": "chat"
                       }
                     }
                   ]
@@ -1760,10 +1719,9 @@
                       "app": "photos",
                       "category": "Media",
                       "title": "Photos",
-                      "installed": {
+                      "settings": {
                         "for": "users/mira",
-                        "name": "photos",
-                        "removes": true
+                        "name": "photos"
                       }
                     },
                     {
@@ -1773,10 +1731,9 @@
                       "app": "music",
                       "category": "Media",
                       "title": "Music",
-                      "installed": {
+                      "settings": {
                         "for": "users/mira",
-                        "name": "music",
-                        "removes": true
+                        "name": "music"
                       }
                     }
                   ]
@@ -1791,10 +1748,9 @@
                       "app": "maps",
                       "category": "Travel",
                       "title": "Maps",
-                      "installed": {
+                      "settings": {
                         "for": "users/mira",
-                        "name": "maps",
-                        "removes": true
+                        "name": "maps"
                       }
                     }
                   ]
@@ -1809,10 +1765,9 @@
                       "app": "weather",
                       "category": "Utilities",
                       "title": "Weather",
-                      "installed": {
+                      "settings": {
                         "for": "users/mira",
-                        "name": "weather",
-                        "removes": true
+                        "name": "weather"
                       }
                     },
                     {
@@ -1822,10 +1777,9 @@
                       "app": "clock",
                       "category": "Utilities",
                       "title": "Clock",
-                      "installed": {
+                      "settings": {
                         "for": "users/mira",
-                        "name": "clock",
-                        "removes": true
+                        "name": "clock"
                       }
                     },
                     {
@@ -1835,10 +1789,9 @@
                       "app": "files",
                       "category": "Utilities",
                       "title": "Files",
-                      "installed": {
+                      "settings": {
                         "for": "users/mira",
-                        "name": "files",
-                        "removes": true
+                        "name": "files"
                       }
                     }
                   ]
@@ -1853,10 +1806,9 @@
                       "app": "budget",
                       "category": "Finance",
                       "title": "Budget",
-                      "installed": {
+                      "settings": {
                         "for": "users/mira",
-                        "name": "budget",
-                        "removes": true
+                        "name": "budget"
                       }
                     }
                   ]
@@ -2130,10 +2082,9 @@
                 "app": "notes",
                 "category": "Productivity",
                 "title": "Notes",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "notes",
-                  "removes": true
+                  "name": "notes"
                 }
               }
             ]
@@ -2148,10 +2099,9 @@
                 "app": "tasks",
                 "category": "Communication",
                 "title": "Tasks",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "tasks",
-                  "removes": true
+                  "name": "tasks"
                 }
               }
             ]
@@ -2166,10 +2116,9 @@
                 "app": "mail",
                 "category": "Media",
                 "title": "Mail",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "mail",
-                  "removes": true
+                  "name": "mail"
                 }
               }
             ]
@@ -2184,10 +2133,9 @@
                 "app": "chat",
                 "category": "Travel",
                 "title": "Chat",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "chat",
-                  "removes": true
+                  "name": "chat"
                 }
               }
             ]
@@ -2202,10 +2150,9 @@
                 "app": "photos",
                 "category": "Utilities",
                 "title": "Photos",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "photos",
-                  "removes": true
+                  "name": "photos"
                 }
               }
             ]
@@ -2220,10 +2167,9 @@
                 "app": "music",
                 "category": "Finance",
                 "title": "Music",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "music",
-                  "removes": true
+                  "name": "music"
                 }
               }
             ]
@@ -2238,10 +2184,9 @@
                 "app": "maps",
                 "category": "Health",
                 "title": "Maps",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "maps",
-                  "removes": true
+                  "name": "maps"
                 }
               }
             ]
@@ -2256,10 +2201,9 @@
                 "app": "weather",
                 "category": "Education",
                 "title": "Weather",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "weather",
-                  "removes": true
+                  "name": "weather"
                 }
               }
             ]
@@ -2274,10 +2218,9 @@
                 "app": "clock",
                 "category": "Games",
                 "title": "Clock",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "clock",
-                  "removes": true
+                  "name": "clock"
                 }
               }
             ]
@@ -2292,10 +2235,9 @@
                 "app": "files",
                 "category": "News",
                 "title": "Files",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "files",
-                  "removes": true
+                  "name": "files"
                 }
               }
             ]
@@ -2310,10 +2252,9 @@
                 "app": "budget",
                 "category": "Shopping",
                 "title": "Budget",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "budget",
-                  "removes": true
+                  "name": "budget"
                 }
               }
             ]
@@ -2328,10 +2269,9 @@
                 "app": "journal",
                 "category": "Social",
                 "title": "Journal",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "journal",
-                  "removes": true
+                  "name": "journal"
                 }
               }
             ]
@@ -2346,10 +2286,9 @@
                 "app": "notes12",
                 "category": "Weather",
                 "title": "Weather App",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "notes12",
-                  "removes": true
+                  "name": "notes12"
                 }
               }
             ]
@@ -2364,10 +2303,9 @@
                 "app": "tasks13",
                 "category": "Reading",
                 "title": "Reading App",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "tasks13",
-                  "removes": true
+                  "name": "tasks13"
                 }
               }
             ]
@@ -2382,10 +2320,9 @@
                 "app": "mail14",
                 "category": "Music",
                 "title": "Music App",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "mail14",
-                  "removes": true
+                  "name": "mail14"
                 }
               }
             ]
@@ -2400,10 +2337,9 @@
                 "app": "chat15",
                 "category": "Photography",
                 "title": "Photography App",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "chat15",
-                  "removes": true
+                  "name": "chat15"
                 }
               }
             ]
@@ -2418,10 +2354,9 @@
                 "app": "photos16",
                 "category": "Developer Tools",
                 "title": "Developer Tools App",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "photos16",
-                  "removes": true
+                  "name": "photos16"
                 }
               }
             ]
@@ -2436,10 +2371,9 @@
                 "app": "music17",
                 "category": "Business",
                 "title": "Business App",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "music17",
-                  "removes": true
+                  "name": "music17"
                 }
               }
             ]
@@ -2454,10 +2388,9 @@
                 "app": "maps18",
                 "category": "Lifestyle",
                 "title": "Lifestyle App",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "maps18",
-                  "removes": true
+                  "name": "maps18"
                 }
               }
             ]
@@ -2472,10 +2405,9 @@
                 "app": "weather19",
                 "category": "Sports",
                 "title": "Sports App",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "weather19",
-                  "removes": true
+                  "name": "weather19"
                 }
               }
             ]
@@ -2857,10 +2789,9 @@
                 "app": "notes",
                 "category": "Productivity",
                 "title": "Notes",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "notes",
-                  "removes": true
+                  "name": "notes"
                 }
               },
               {
@@ -2871,10 +2802,9 @@
                 "category": "Productivity",
                 "badge": "tasks_due",
                 "title": "Tasks",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "tasks",
-                  "removes": true
+                  "name": "tasks"
                 }
               },
               {
@@ -2884,10 +2814,9 @@
                 "app": "journal",
                 "category": "Productivity",
                 "title": "Journal",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "journal",
-                  "removes": true
+                  "name": "journal"
                 }
               }
             ]
@@ -2903,10 +2832,9 @@
                 "category": "Communication",
                 "badge": "mail_unread",
                 "title": "Mail",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "mail",
-                  "removes": true
+                  "name": "mail"
                 }
               },
               {
@@ -2916,10 +2844,9 @@
                 "app": "chat",
                 "category": "Communication",
                 "title": "Chat",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "chat",
-                  "removes": true
+                  "name": "chat"
                 }
               }
             ]
@@ -2934,10 +2861,9 @@
                 "app": "photos",
                 "category": "Media",
                 "title": "Photos",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "photos",
-                  "removes": true
+                  "name": "photos"
                 }
               },
               {
@@ -2947,10 +2873,9 @@
                 "app": "music",
                 "category": "Media",
                 "title": "Music",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "music",
-                  "removes": true
+                  "name": "music"
                 }
               }
             ]
@@ -2965,10 +2890,9 @@
                 "app": "maps",
                 "category": "Travel",
                 "title": "Maps",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "maps",
-                  "removes": true
+                  "name": "maps"
                 }
               }
             ]
@@ -2983,10 +2907,9 @@
                 "app": "weather",
                 "category": "Utilities",
                 "title": "Weather",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "weather",
-                  "removes": true
+                  "name": "weather"
                 }
               },
               {
@@ -2996,10 +2919,9 @@
                 "app": "clock",
                 "category": "Utilities",
                 "title": "Clock",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "clock",
-                  "removes": true
+                  "name": "clock"
                 }
               },
               {
@@ -3009,10 +2931,9 @@
                 "app": "files",
                 "category": "Utilities",
                 "title": "Files",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "files",
-                  "removes": true
+                  "name": "files"
                 }
               }
             ]
@@ -3027,10 +2948,9 @@
                 "app": "budget",
                 "category": "Finance",
                 "title": "Budget",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "budget",
-                  "removes": true
+                  "name": "budget"
                 }
               }
             ]
@@ -3819,10 +3739,9 @@
                 "app": "notes",
                 "category": "Productivity",
                 "title": "Notes",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "notes",
-                  "removes": true
+                  "name": "notes"
                 }
               },
               {
@@ -3833,10 +3752,9 @@
                 "category": "Productivity",
                 "badge": "tasks_due",
                 "title": "Tasks",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "tasks",
-                  "removes": true
+                  "name": "tasks"
                 }
               },
               {
@@ -3846,10 +3764,9 @@
                 "app": "journal",
                 "category": "Productivity",
                 "title": "Journal",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "journal",
-                  "removes": true
+                  "name": "journal"
                 }
               }
             ]
@@ -3865,10 +3782,9 @@
                 "category": "Communication",
                 "badge": "mail_unread",
                 "title": "Mail",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "mail",
-                  "removes": true
+                  "name": "mail"
                 }
               },
               {
@@ -3878,10 +3794,9 @@
                 "app": "chat",
                 "category": "Communication",
                 "title": "Chat",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "chat",
-                  "removes": true
+                  "name": "chat"
                 }
               }
             ]
@@ -3896,10 +3811,9 @@
                 "app": "photos",
                 "category": "Media",
                 "title": "Photos",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "photos",
-                  "removes": true
+                  "name": "photos"
                 }
               },
               {
@@ -3909,10 +3823,9 @@
                 "app": "music",
                 "category": "Media",
                 "title": "Music",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "music",
-                  "removes": true
+                  "name": "music"
                 }
               }
             ]
@@ -3927,10 +3840,9 @@
                 "app": "maps",
                 "category": "Travel",
                 "title": "Maps",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "maps",
-                  "removes": true
+                  "name": "maps"
                 }
               }
             ]
@@ -3945,10 +3857,9 @@
                 "app": "weather",
                 "category": "Utilities",
                 "title": "Weather",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "weather",
-                  "removes": true
+                  "name": "weather"
                 }
               },
               {
@@ -3958,10 +3869,9 @@
                 "app": "clock",
                 "category": "Utilities",
                 "title": "Clock",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "clock",
-                  "removes": true
+                  "name": "clock"
                 }
               },
               {
@@ -3971,10 +3881,9 @@
                 "app": "files",
                 "category": "Utilities",
                 "title": "Files",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "files",
-                  "removes": true
+                  "name": "files"
                 }
               },
               {
@@ -3984,10 +3893,9 @@
                 "app": "calculator",
                 "category": "Utilities",
                 "title": "Calculator",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "calculator",
-                  "removes": true
+                  "name": "calculator"
                 }
               },
               {
@@ -3997,10 +3905,9 @@
                 "app": "compass",
                 "category": "Utilities",
                 "title": "Compass",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "compass",
-                  "removes": true
+                  "name": "compass"
                 }
               },
               {
@@ -4010,10 +3917,9 @@
                 "app": "voice-memos",
                 "category": "Utilities",
                 "title": "Voice Memos",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "voice-memos",
-                  "removes": true
+                  "name": "voice-memos"
                 }
               }
             ]
@@ -4028,10 +3934,9 @@
                 "app": "budget",
                 "category": "Finance",
                 "title": "Budget",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "budget",
-                  "removes": true
+                  "name": "budget"
                 }
               }
             ]
@@ -4239,10 +4144,9 @@
                 "app": "network/apps/notes",
                 "category": "Productivity",
                 "title": "Notes",
-                "installed": {
+                "settings": {
                   "for": "network",
-                  "name": "notes",
-                  "removes": false
+                  "name": "notes"
                 }
               }
             ]
@@ -4257,10 +4161,9 @@
                 "app": "network/apps/ai-gateway",
                 "category": "AI",
                 "title": "AI Gateway",
-                "installed": {
+                "settings": {
                   "for": "network",
-                  "name": "ai-gateway",
-                  "removes": false
+                  "name": "ai-gateway"
                 }
               }
             ]
@@ -6532,10 +6435,9 @@
                 "app": "notes",
                 "category": "Productivity",
                 "title": "Notes",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "notes",
-                  "removes": true
+                  "name": "notes"
                 }
               },
               {
@@ -6546,10 +6448,9 @@
                 "category": "Productivity",
                 "badge": "tasks_due",
                 "title": "Tasks",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "tasks",
-                  "removes": true
+                  "name": "tasks"
                 }
               },
               {
@@ -6559,10 +6460,9 @@
                 "app": "journal",
                 "category": "Productivity",
                 "title": "Journal",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "journal",
-                  "removes": true
+                  "name": "journal"
                 }
               }
             ]
@@ -6578,10 +6478,9 @@
                 "category": "Communication",
                 "badge": "mail_unread",
                 "title": "Mail",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "mail",
-                  "removes": true
+                  "name": "mail"
                 }
               },
               {
@@ -6591,10 +6490,9 @@
                 "app": "chat",
                 "category": "Communication",
                 "title": "Chat",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "chat",
-                  "removes": true
+                  "name": "chat"
                 }
               }
             ]
@@ -6609,10 +6507,9 @@
                 "app": "photos",
                 "category": "Media",
                 "title": "Photos",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "photos",
-                  "removes": true
+                  "name": "photos"
                 }
               },
               {
@@ -6622,10 +6519,9 @@
                 "app": "music",
                 "category": "Media",
                 "title": "Music",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "music",
-                  "removes": true
+                  "name": "music"
                 }
               }
             ]
@@ -6640,10 +6536,9 @@
                 "app": "maps",
                 "category": "Travel",
                 "title": "Maps",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "maps",
-                  "removes": true
+                  "name": "maps"
                 }
               }
             ]
@@ -6658,10 +6553,9 @@
                 "app": "weather",
                 "category": "Utilities",
                 "title": "Weather",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "weather",
-                  "removes": true
+                  "name": "weather"
                 }
               },
               {
@@ -6671,10 +6565,9 @@
                 "app": "clock",
                 "category": "Utilities",
                 "title": "Clock",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "clock",
-                  "removes": true
+                  "name": "clock"
                 }
               },
               {
@@ -6684,10 +6577,9 @@
                 "app": "files",
                 "category": "Utilities",
                 "title": "Files",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "files",
-                  "removes": true
+                  "name": "files"
                 }
               }
             ]
@@ -6702,10 +6594,9 @@
                 "app": "budget",
                 "category": "Finance",
                 "title": "Budget",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "budget",
-                  "removes": true
+                  "name": "budget"
                 }
               }
             ]
@@ -7010,10 +6901,9 @@
                 "app": "notes",
                 "category": "Productivity",
                 "title": "Notes",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "notes",
-                  "removes": true
+                  "name": "notes"
                 }
               },
               {
@@ -7024,10 +6914,9 @@
                 "category": "Productivity",
                 "badge": "tasks_due",
                 "title": "Tasks",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "tasks",
-                  "removes": true
+                  "name": "tasks"
                 }
               },
               {
@@ -7037,10 +6926,9 @@
                 "app": "journal",
                 "category": "Productivity",
                 "title": "Journal",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "journal",
-                  "removes": true
+                  "name": "journal"
                 }
               }
             ]
@@ -7056,10 +6944,9 @@
                 "category": "Communication",
                 "badge": "mail_unread",
                 "title": "Mail",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "mail",
-                  "removes": true
+                  "name": "mail"
                 }
               },
               {
@@ -7069,10 +6956,9 @@
                 "app": "chat",
                 "category": "Communication",
                 "title": "Chat",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "chat",
-                  "removes": true
+                  "name": "chat"
                 }
               }
             ]
@@ -7087,10 +6973,9 @@
                 "app": "photos",
                 "category": "Media",
                 "title": "Photos",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "photos",
-                  "removes": true
+                  "name": "photos"
                 }
               },
               {
@@ -7100,10 +6985,9 @@
                 "app": "music",
                 "category": "Media",
                 "title": "Music",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "music",
-                  "removes": true
+                  "name": "music"
                 }
               }
             ]
@@ -7118,10 +7002,9 @@
                 "app": "maps",
                 "category": "Travel",
                 "title": "Maps",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "maps",
-                  "removes": true
+                  "name": "maps"
                 }
               }
             ]
@@ -7136,10 +7019,9 @@
                 "app": "weather",
                 "category": "Utilities",
                 "title": "Weather",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "weather",
-                  "removes": true
+                  "name": "weather"
                 }
               },
               {
@@ -7149,10 +7031,9 @@
                 "app": "clock",
                 "category": "Utilities",
                 "title": "Clock",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "clock",
-                  "removes": true
+                  "name": "clock"
                 }
               },
               {
@@ -7162,10 +7043,9 @@
                 "app": "files",
                 "category": "Utilities",
                 "title": "Files",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "files",
-                  "removes": true
+                  "name": "files"
                 }
               }
             ]
@@ -7180,10 +7060,9 @@
                 "app": "budget",
                 "category": "Finance",
                 "title": "Budget",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "budget",
-                  "removes": true
+                  "name": "budget"
                 }
               }
             ]
@@ -7635,10 +7514,9 @@
                 "app": "notes",
                 "category": "Productivity",
                 "title": "Notes",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "notes",
-                  "removes": true
+                  "name": "notes"
                 }
               },
               {
@@ -7649,10 +7527,9 @@
                 "category": "Productivity",
                 "badge": "tasks_due",
                 "title": "Tasks",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "tasks",
-                  "removes": true
+                  "name": "tasks"
                 }
               },
               {
@@ -7662,10 +7539,9 @@
                 "app": "journal",
                 "category": "Productivity",
                 "title": "Journal",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "journal",
-                  "removes": true
+                  "name": "journal"
                 }
               }
             ]
@@ -7681,10 +7557,9 @@
                 "category": "Communication",
                 "badge": "mail_unread",
                 "title": "Mail",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "mail",
-                  "removes": true
+                  "name": "mail"
                 }
               },
               {
@@ -7694,10 +7569,9 @@
                 "app": "chat",
                 "category": "Communication",
                 "title": "Chat",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "chat",
-                  "removes": true
+                  "name": "chat"
                 }
               }
             ]
@@ -7712,10 +7586,9 @@
                 "app": "photos",
                 "category": "Media",
                 "title": "Photos",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "photos",
-                  "removes": true
+                  "name": "photos"
                 }
               },
               {
@@ -7725,10 +7598,9 @@
                 "app": "music",
                 "category": "Media",
                 "title": "Music",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "music",
-                  "removes": true
+                  "name": "music"
                 }
               }
             ]
@@ -7743,10 +7615,9 @@
                 "app": "maps",
                 "category": "Travel",
                 "title": "Maps",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "maps",
-                  "removes": true
+                  "name": "maps"
                 }
               }
             ]
@@ -7761,10 +7632,9 @@
                 "app": "weather",
                 "category": "Utilities",
                 "title": "Weather",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "weather",
-                  "removes": true
+                  "name": "weather"
                 }
               },
               {
@@ -7774,10 +7644,9 @@
                 "app": "clock",
                 "category": "Utilities",
                 "title": "Clock",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "clock",
-                  "removes": true
+                  "name": "clock"
                 }
               },
               {
@@ -7787,10 +7656,9 @@
                 "app": "files",
                 "category": "Utilities",
                 "title": "Files",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "files",
-                  "removes": true
+                  "name": "files"
                 }
               }
             ]
@@ -7805,10 +7673,9 @@
                 "app": "budget",
                 "category": "Finance",
                 "title": "Budget",
-                "installed": {
+                "settings": {
                   "for": "users/mira",
-                  "name": "budget",
-                  "removes": true
+                  "name": "budget"
                 }
               }
             ]

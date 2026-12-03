@@ -200,7 +200,7 @@ export const opens = (listed: Listed): Entrypoint | undefined => (listed.entrypo
 /// (`one:settings#app&name=<app>&for=<whose>`), growing out of its icon as any app does.
 export const press = (listed: Listed, owner: Owner, behind?: boolean, from?: From) => {
   if (opens(listed)) return launch(opens(listed)!, owner, behind, from)
-  if (!behind) open(`settings#app&name=${encodeURIComponent(listed.installed.name)}&for=${encodeURIComponent(listed.installed.for)}`, { from })
+  if (!behind) open(`settings#app&name=${encodeURIComponent(listed.settings.name)}&for=${encodeURIComponent(listed.settings.for)}`, { from })
 }
 
 

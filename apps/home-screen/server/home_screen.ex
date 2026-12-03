@@ -84,13 +84,13 @@ defmodule HomeScreen do
         description: "Its app's name and its page: notes/client/index.html, or null for an app with none"
       })
       |> put_in([:properties, :title], %{type: "string", description: "Its app's name, as a person reads it"})
-      |> put_in([:properties, :installed], %{
+      |> put_in([:properties, :settings], %{
         type: "object",
-        description: "Whose its app is, by what name, and whether you may remove it: an owner of theirs",
-        properties: %{for: %{type: "string"}, name: %{type: "string"}, removes: %{type: "boolean"}},
-        required: ["for", "name", "removes"]
+        description: "Where its section is in Settings: whose its app is, and by what name",
+        properties: %{for: %{type: "string"}, name: %{type: "string"}},
+        required: ["for", "name"]
       })
-      |> Map.update!(:required, &(&1 ++ ["title", "installed"]))
+      |> Map.update!(:required, &(&1 ++ ["title", "settings"]))
 
     widget = %{
       type: "object",
@@ -303,9 +303,9 @@ defmodule HomeScreen do
           type: "object",
           properties: %{
             entrypoint: %{type: "string", description: "The app, on a page now"},
-            installed: %{type: "string", description: "Whose its app is"}
+            for: %{type: "string", description: "Whose its app is"}
           },
-          required: ["entrypoint", "installed"]
+          required: ["entrypoint", "for"]
         }
       },
       %{
@@ -434,7 +434,7 @@ defmodule HomeScreen do
       {app, found} ->
         id = "#{app.name}/#{found.page}"
         store(call, &last(&1, %{"entrypoint" => id}))
-        %{entrypoint: id, installed: app.for}
+        %{entrypoint: id, for: app.for}
     end
   end
 
@@ -506,20 +506,18 @@ defmodule HomeScreen do
   # and for each broader owner they're within: a user's has theirs, their groups' and the network's, a group's its own
   # and the network's. An app installed for more than one of them is there once, as the narrowest's. An app about
   # whoever opens it is only in a user's. Each is there as its entrypoints, but the launcher, or with none, as itself,
-  # which opens its section in Settings. Each says who it's
-  # `installed` for, by what name, and whether whoever asks may remove it: an owner of whoever that is.
+  # which opens its section in Settings. Each says where that is: whose its app is, and by what name.
   defp library(call) do
     admins = Call.owns?(%{call | subject: "network"})
 
     entries =
       for scope <- scopes(call),
-          removes <- [Call.owns?(%{call | subject: scope})],
           app <- Call.apps(%{call | subject: scope}),
           app.for == scope,
           entry <- shown(app, admins),
           match?("users/" <> _, call.subject) or entry[:subject] != "user" do
-        installed = %{for: scope, name: app.name, removes: removes}
-        {{app.app, entry.entrypoint}, opened(Map.merge(entry, %{title: app.title, installed: installed}), call.subject, scope)}
+        settings = %{for: scope, name: app.name}
+        {{app.app, entry.entrypoint}, opened(Map.merge(entry, %{title: app.title, settings: settings}), call.subject, scope)}
       end
       |> Enum.uniq_by(&elem(&1, 0))
       |> Enum.map(&elem(&1, 1))
