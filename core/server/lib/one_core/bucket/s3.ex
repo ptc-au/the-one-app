@@ -375,8 +375,8 @@ defmodule OneCore.Bucket.S3 do
     {method, url, headers}
   end
 
-  # The bucket's keys, as this server's environment has them, or `nil` where it has none.
-  defp keys do
+  @doc "The bucket's keys, as this server's environment has them, or `nil` where it has none."
+  def keys do
     with bucket when is_binary(bucket) <- System.get_env("BUCKET"),
          do: %{bucket: bucket, access_key_id: System.fetch_env!("ACCESS_KEY_ID"), secret_access_key: System.fetch_env!("SECRET_ACCESS_KEY")}
   end

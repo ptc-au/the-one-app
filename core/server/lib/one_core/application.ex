@@ -112,6 +112,10 @@ defmodule OneCore.Application do
           Logger.info("This server's apps are started, #{OneCore.Start.done(%{"one.standby" => standby})}")
           OneCore.Hooks.observe("started", %{"server" => key}, {nil, OneCore.Servers.owner()})
 
+          # One that put itself on the network's list as it started has the network's owners told (`Servers.joined?/2`).
+          if Application.get_env(:one_core, :joined),
+            do: OneCore.Hooks.observe("joined", %{"server" => key, "for" => "network", "by" => key}, {nil, "network"})
+
           if Release.served?(),
             do: Release.running(),
             else: Release.told(%{"server_daemon_status" => "running"})

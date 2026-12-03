@@ -274,7 +274,8 @@ defmodule OneCore.App.Manifest do
     {"joined", :observe,
      """
      A server was let act for someone. It's about the `server`'s key, who it's `for`, and `by`, the key of the
-     server that installed it.
+     server that installed it, or its own where it put itself on the network's list, as one given the network's keys
+     does as it first starts.
      """},
     {"wake", :collect,
      """

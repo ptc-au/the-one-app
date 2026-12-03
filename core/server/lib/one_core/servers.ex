@@ -76,8 +76,18 @@ defmodule OneCore.Servers do
     end)
   end
 
-  @doc "Who the server whose key is `key` acts for, both having said so: each member of it that has it on their list."
-  def acts_for(key), do: Enum.filter(members(key), &(key in listed(&1)))
+  @doc """
+  Who the server whose key is `key` acts for, both having said so: each member of it that has it on their list. One
+  that says whom it's for and is on none of their lists as they were read has them read again: it may have just put
+  itself on the network's, as a server given the network's keys does as it first starts (`joined?/2`), before anyone
+  told this one.
+  """
+  def acts_for(key) do
+    with [] <- Enum.filter(members(key), &(key in listed(&1))) do
+      for member <- members(key), do: Cache.invalidate(__MODULE__, {:listed, member})
+      Enum.filter(members(key), &(key in listed(&1)))
+    end
+  end
 
   @doc """
   Who this server is for: its owner, as it acts for them, or the network for one of the network's. What happens on it
@@ -610,15 +620,36 @@ defmodule OneCore.Servers do
     # One that chose them before and is on their list already, as one that starts again is, finds that out in one trip,
     # where writing what's there already, which the bucket refuses, takes another each.
     with :unknown <- chose_and_listed?(key, owner) do
-      # A server acts for whoever's list it's on that it chose, both ways, as the presigner has it too: it says whom it's
-      # for, its own blob, first, which the presigner lets it write whatever list it's on, and then reads that it's on
-      # theirs. One it chose before keeps them.
-      Bucket.write("servers/#{key}/members", JSON.encode!([owner]))
-      # A network with no list has no server yet, and whichever writes its list is its first. A server added to it since
-      # acts for the network by now, which the presigner wants before it signs that write, which then doesn't land.
-      if owner == @network, do: Bucket.write("#{@network}/servers", JSON.encode!([key]))
-      key in read("#{owner}/servers", [])
+      if OneCore.Bucket.S3.keys(), do: listed_itself?(key, owner), else: approved?(key, owner)
     end
+  end
+
+  # A server whose environment has the network's bucket keys, as its machine's env file gives them, is one of the
+  # network's servers: being given them is being let in. The first time it starts, as it says whom it's for, it puts
+  # itself on the network's list (`OneCore.Servers.List`), and the network's owners are told (`joined`, which
+  # Sign-In hooks). One that started before and was taken off since stays off.
+  defp listed_itself?(key, owner) do
+    case Bucket.write("servers/#{key}/members", JSON.encode!(Enum.uniq([owner, @network]))) do
+      :ok ->
+        :ok = Bucket.update("#{@network}/servers", &OneCore.Servers.List.add(&1, key))
+        Application.put_env(:one_core, :joined, true)
+        true
+
+      :exists ->
+        key in read("#{@network}/servers", [])
+    end
+  end
+
+  # One with no keys of its own is on a list that a server acting for them, or an owner's passkey, put it on.
+  defp approved?(key, owner) do
+    # A server acts for whoever's list it's on that it chose, both ways, as the presigner has it too: it says whom it's
+    # for, its own blob, first, which the presigner lets it write whatever list it's on, and then reads that it's on
+    # theirs. One it chose before keeps them.
+    Bucket.write("servers/#{key}/members", JSON.encode!([owner]))
+    # A network with no list has no server yet, and whichever writes its list is its first. A server added to it since
+    # acts for the network by now, which the presigner wants before it signs that write, which then doesn't land.
+    if owner == @network, do: Bucket.write("#{@network}/servers", JSON.encode!([key]))
+    key in read("#{owner}/servers", [])
   rescue
     Bucket.Refused -> false
   end
@@ -673,7 +704,7 @@ defmodule OneCore.Servers do
             else: {:error, "The first server to act for #{owner} is installed by one acting for the network"}
 
         keys ->
-          if key in JSON.decode!(keys), do: keys, else: JSON.encode!(JSON.decode!(keys) ++ [key])
+          OneCore.Servers.List.add(keys, key)
       end)
 
     invalidate()
@@ -688,14 +719,15 @@ defmodule OneCore.Servers do
   def remove(key, owner) do
     removed =
       Bucket.update("#{owner}/servers", fn
+        listed when owner == @network ->
+          OneCore.Servers.List.remove(listed, key)
+
         nil ->
           nil
 
         listed ->
-          case JSON.decode!(listed) do
-            [^key] when owner == @network -> {:error, "The network keeps a server. Add another before this one goes."}
-            keys -> if key in keys, do: JSON.encode!(keys -- [key]), else: listed
-          end
+          keys = JSON.decode!(listed)
+          if key in keys, do: JSON.encode!(keys -- [key]), else: listed
       end)
 
     invalidate()

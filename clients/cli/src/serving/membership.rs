@@ -64,9 +64,15 @@ pub(super) async fn join(client: &Client, here: &Here, key: &str, who: &str, ask
         joining(ServerMembershipStage::Registering)(record);
         record.subject = Some(who.to_owned());
     })?;
-    let owned = match listed(client, here, "add_server", key).await {
-        Ok(_) => false,
-        Err(refused) => owned(client, here, ask).await.map_err(|why| why.context(format!("No server put it on the list ({refused:#})")))?,
+    // A machine given the network's keys, in the env file its secrets manager writes beside its server
+    // (`client::system`), is let in by them: its server puts itself on the network's list as it first starts.
+    let keyed = fs::read_to_string(here.folder.join("env")).is_ok_and(|env| env.lines().any(|line| line.starts_with("BUCKET=")));
+    let owned = match keyed {
+        true => false,
+        false => match listed(client, here, "add_server", key).await {
+            Ok(_) => false,
+            Err(refused) => owned(client, here, ask).await.map_err(|why| why.context(format!("No server put it on the list ({refused:#})")))?,
+        },
     };
     here.change(joining(ServerMembershipStage::Downloading))?;
     if record.current.is_none() {
