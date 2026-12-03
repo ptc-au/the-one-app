@@ -167,14 +167,16 @@ export interface Question {
   heading: string
   text?: string
   action?: string
+  /** What the other button says, Cancel unless said: Don't Allow, for a permission. */
+  cancel?: string
   destructive?: boolean
 }
 
 let ask: ((question: Question) => Promise<boolean>) | undefined
 
 /// `await confirm({ heading: "Delete this note?", text: "It can't be brought back.", action: "Delete", destructive: true })`:
-/// asks before doing what can't be undone. → whether `action` (OK unless said) was chosen; Cancel, Escape and a
-/// press outside are no.
+/// asks before doing what can't be undone. → whether `action` (OK unless said) was chosen; Cancel (or `cancel`), Escape
+/// and a press outside are no.
 export function confirm(question: Question): Promise<boolean> {
   if (!ask) {
     const [asked, setAsked] = createSignal<Question>()
@@ -190,7 +192,7 @@ export function confirm(question: Question): Promise<boolean> {
         action={
           <>
             <Button variant="secondary" onPress={() => answered(false)}>
-              {messages.cancel}
+              {asked()?.cancel || messages.cancel}
             </Button>
             <Button variant={asked()?.destructive ? "destructive" : "default"} onPress={() => answered(true)}>
               {asked()?.action || messages.ok}

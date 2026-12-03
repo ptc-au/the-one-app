@@ -135,6 +135,17 @@ defmodule OneCore.Tools.Apps do
     end
   end
 
+  # Its data is made where its calls keep it, by a server acting for whoever it's installed for there, as `upload`'s is.
+  def run("open", %{"name" => name} = inputs, {_actor, subject} = principal, forward, _request) do
+    with %{^name => version} <- Apps.running(subject),
+         {installed, ^name} <- Apps.installed(subject, version.artifact) do
+      at(installed, forward)
+      OneCore.Apps.Open.open(installed, name, version, principal, inputs["denied"] || [])
+    else
+      _ -> raise "There's no app named #{name}"
+    end
+  end
+
   defp requires(nil), do: %{}
 
   defp requires(version), do: version.requires

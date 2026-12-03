@@ -6838,6 +6838,18 @@
       }
     }
   },
+  "Home, an app opened first asks for Google": {
+    "like": "Home, one page of apps",
+    "taps": [{ "role": "button", "name": "Mail", "nth": 0 }],
+    "wait": 600,
+    "answers": {
+      "open": {
+        "title": "Mail",
+        "asks": [{ "name": "google-account", "title": "Google Account", "why": "to reach your mail", "tool": "google-account_sign_in", "inputs": {} }],
+        "missing": []
+      }
+    }
+  },
   "Home, an app dropped where it doesn't open": {
     "like": "Home, editing",
     "taps": [

@@ -292,6 +292,15 @@ defmodule OneCore.App.Manifest do
      member of, as it would validate `reach` for them. What's answered is kept for a few seconds, and until a tool of
      the app is called that doesn't only read. `nil` is no part.
      """},
+    {"permission", :collect,
+     """
+     A person opens an app (`open`), and One Core is about to ask them for what it needs that they haven't allowed,
+     as a phone asks for a permission the first time an app needs it (`OneCore.Apps.Open`). It's about the `app`
+     opened, by its name, and `requires`, the names of the apps it requires, directly or through another. An app
+     among them that something must be allowed for first, as a Google account must be signed in, answers where it
+     isn't yet: `%{"tool" => "sign_in", "inputs" => %{}}`, one of its own tools, which gives the `url` the person opens
+     to allow it, as an OAuth sign-in does. `nil` is no part: it's granted, or it isn't one of them.
+     """},
     {"source", :collect,
      """
      A server is fetching the git repo an app was deployed from, to find its update or take one

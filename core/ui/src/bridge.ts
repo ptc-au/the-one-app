@@ -407,6 +407,8 @@ export const pinShortcut: typeof Page.pinShortcut = async (entrypoint) => (await
 /// of as it shows and goes back into as it closes, as an iPhone's do. `open("https://...")`, a web address, opens it
 /// in the device's own browser, outside the app, as an outside service's sign-in page is opened. `open(await call(...))`
 /// opens a file a tool answered with, in a tab of a browser or the app the device has for its kind of file.
+/// Opening an app asks its person first for each permission it needs that they haven't allowed, as a phone does
+/// (Don't Allow or Continue), then shows it (`opening.ts`).
 /// It never fails silently: where it can't, it says so in a toast and tells Telemetry, and where a browser blocked the
 /// new tab, as it does one that isn't opened by a tap just before (a file that took a few seconds to come), the toast
 /// has an Open button, whose tap a browser lets open it. It gives back nothing then, as it has no one to tell.

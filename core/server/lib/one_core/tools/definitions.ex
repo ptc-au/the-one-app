@@ -470,6 +470,54 @@ defmodule OneCore.Tools.Definitions do
       outputs: @app
     },
     %{
+      name: "open",
+      description: """
+      What a client calls as its person opens an app, as a phone opens one: makes the app's data for them, and its
+      requirements', so its scheduled jobs run for them, and gives what to ask them for first (`asks`), as a phone asks
+      for a permission the first time an app needs it: each a permission an app it requires says isn't allowed yet,
+      as a Google account not signed in, with the tool that allows it, which gives the `url` to open. One they said
+      Don't Allow to is given in `denied`, and isn't asked again for this app. `missing` is what it requires that
+      doesn't run here.
+      """,
+      inputs: %{
+        type: "object",
+        properties: %{
+          name: %{type: "string", description: "The name it runs by"},
+          denied: %{type: "array", items: %{type: "string"}, description: "The permissions, by name, they said Don't Allow to"}
+        },
+        required: ["name"]
+      },
+      outputs: %{
+        type: "object",
+        properties: %{
+          title: %{type: "string", description: "The app's name, as a person reads it"},
+          asks: %{
+            type: "array",
+            items: %{
+              type: "object",
+              properties: %{
+                name: %{type: "string", description: "The app it's of: google-account"},
+                title: %{type: "string", description: "That app's name, as a person reads it: Google Account"},
+                why: %{type: "string", description: "Why it's needed: to reach your mail"},
+                tool: %{type: "string", description: "The tool that allows it, which gives the url to open"},
+                inputs: %{type: "object"}
+              },
+              required: ["name", "title", "why", "tool", "inputs"]
+            }
+          },
+          missing: %{
+            type: "array",
+            items: %{
+              type: "object",
+              properties: %{name: %{type: "string"}, title: %{type: "string"}, by: %{type: "string"}, why: %{type: "string"}},
+              required: ["name", "title", "by", "why"]
+            }
+          }
+        },
+        required: ["asks", "missing"]
+      }
+    },
+    %{
       name: "upload",
       description: """
       Gives somewhere to send a file that's too large to go in a call: a link that takes it once, within a minute.

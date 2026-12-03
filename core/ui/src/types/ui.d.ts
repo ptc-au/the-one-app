@@ -771,7 +771,7 @@ export interface DeviceOrientation {
  * pointer or drifts instead. → the function that stops it, which lets the sensor go. */
 export declare function deviceorientation(listener: (event: DeviceOrientation) => void): () => void
 export declare function toast(text: string | Error, options?: { action?: { label: string; run: () => void } }): Promise<void>
-export declare function confirm(question: { heading: string; text?: string; action?: string; destructive?: boolean }): Promise<boolean>
+export declare function confirm(question: { heading: string; text?: string; action?: string; cancel?: string; destructive?: boolean }): Promise<boolean>
 /** `behind` only starts it, as a finger lands on its icon; `from` is where its icon or widget is drawn, with its corners'
  * `radius`, which it grows out of. A web address, or a file a tool answered with (`open(await call("notes_picture"))`),
  * opens in the device's browser or the app it has for that kind of file. It never fails silently: it says so in a toast and

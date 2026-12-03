@@ -1,0 +1,106 @@
+defmodule OneCore.Apps.Open do
+  @moduledoc """
+  An app opened by a person, as a phone's app is: its data is made, as its requirements' are, and what it needs that
+  they haven't allowed yet is asked for, then and there, as iOS and Android ask for a runtime permission the first
+  time an app needs it.
+
+  A permission is what an app it requires answers to One Core's `permission` hook (`OneCore.App.Manifest`), as a
+  Google account is google-account's: granted, where it answers nothing; otherwise to be asked, unless they said
+  Don't Allow to it for this app (denied), as the web's Permissions API has a permission `granted`, `denied` or
+  `prompt`. What's asked is read again each time the app is opened, never kept: so what a server starting didn't know
+  yet, or a deploy since added to what it requires, is asked at the next open.
+
+  Its data is `<whose>/own/<app>/`, as its calls have it (`OneCore.Apps.Calls.whose/3`), where `opened` is written once
+  as it's first opened, which is what a scheduled job runs for (`OneCore.Apps.scheduled/0`). A denial is a blob of its
+  own there, `denied/<permission>`, so two devices that each deny one don't write over each other.
+
+  `decide/1` and `deny/1` do no I/O: they're given what was read and give what to ask and write, which
+  `core/server/checks/open.exs` runs through a server starting, a deploy and two devices opening at once.
+  """
+  alias OneCore.{Apps, Bucket, Hooks}
+  alias OneCore.Apps.{Calls, Requires}
+
+  @doc """
+  What an open does, from what was read: `opened`, whether the app's data was made already, `denied`, the permissions
+  denied for it, and `permissions`, each permission its requirements say isn't granted, as `%{name: ...}`. Gives
+  `asks`, the permissions to ask for, and `writes`, the blobs to write under its data, each by its name there.
+  """
+  def decide(%{opened: opened, denied: denied, permissions: permissions}) do
+    %{
+      asks: Enum.reject(permissions, &(&1.name in denied)),
+      writes: if(opened, do: [], else: ["opened"])
+    }
+  end
+
+  @doc "The blobs that say Don't Allow to the permissions `names`, under the app's data: one each."
+  def deny(names), do: Enum.map(Enum.uniq(names), &"denied/#{&1}")
+
+  @doc """
+  Opens the app `name` for whoever `principal` asks for, its subject, which `installed` is who it's installed for there
+  and `version` its version: makes
+  its data and its requirements', writes the permissions `denied` given, and gives what to ask (`asks`) and the
+  requirements that don't run for them (`missing`), as the tool `open` answers.
+  """
+  def open(installed, name, version, {_actor, subject} = principal, denied) do
+    running = Apps.running(subject)
+    requires = closure(running, version.requires, %{})
+    prefix = data(installed, version, subject, name)
+
+    Enum.each(deny(denied), &Bucket.write(prefix <> &1, ""))
+
+    read = %{
+      opened: Bucket.size(prefix <> "opened") != :absent,
+      denied: Enum.map(Bucket.list(prefix <> "denied/"), &Path.basename/1),
+      permissions: permissions(name, requires, principal, running)
+    }
+
+    %{asks: asks, writes: writes} = decide(read)
+    Enum.each(writes, &Bucket.write(prefix <> &1, opened()))
+
+    # Its requirements' data is made with it, so their scheduled jobs run for them too.
+    for {required, _why} <- requires, version = running[required], version != nil do
+      at = with({at, _} <- Apps.installed(subject, version.artifact), do: at, else: (_ -> installed))
+      made = data(at, version, subject, required)
+      if Bucket.size(made <> "opened") == :absent, do: Bucket.write(made <> "opened", opened())
+    end
+
+    if writes != [], do: OneCore.Cache.invalidate(OneCore.Apps, {:keeping, Calls.whose(installed, version, subject)})
+
+    missing =
+      for requirement <- Requires.missing(subject, version.artifact, version.requires),
+          do: Map.take(requirement, [:name, :title, :by, :why])
+
+    %{title: version.title, asks: asks, missing: missing}
+  end
+
+  defp data(installed, version, subject, name), do: "#{Calls.whose(installed, version, subject)}/own/#{name}/"
+
+  defp opened, do: JSON.encode!(%{at: System.os_time(:millisecond)})
+
+  # Every app `requires` names, and those each requires in turn, by name, with why: the nearest's why for each, and
+  # nothing for the platform (`core`).
+  defp closure(running, requires, found) do
+    Enum.reduce(requires, found, fn {name, why}, found ->
+      cond do
+        name == "core" or is_map_key(found, name) -> found
+        version = running[name] -> closure(running, version.requires, Map.put(found, name, why))
+        true -> Map.put(found, name, why)
+      end
+    end)
+  end
+
+  # Each requirement that answers `permission` with something to ask, as its tool, its title and why it's needed.
+  defp permissions(name, requires, principal, running) do
+    {:ok, parts, _failed} = Hooks.collect("permission", %{"app" => name, "requires" => Map.keys(requires)}, principal)
+
+    for {by, %{"tool" => tool} = part} <- Enum.sort(parts), is_map_key(requires, by) do
+      %{
+        name: by,
+        title: (running[by] && running[by].title) || by,
+        why: requires[by],
+        tool: "#{by}_#{tool}",
+        inputs: part["inputs"] || %{}
+      }
+    end
+  end
+end
