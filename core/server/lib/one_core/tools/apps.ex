@@ -4,14 +4,18 @@ defmodule OneCore.Tools.Apps do
   alias OneCore.{Artifact, Call, Hooks, Apps, User}
   alias OneCore.Apps.{Installed, Calls, Deploy, Lifecycle, Requires, Store, Version}
 
-  # An app is whoever's deployed it. Deploying over one is changing it, and a new one is installed for whoever it's
-  # deployed for. Either way it's loaded where it will run.
+  # An app is its repo's owner's where that's a repo of the network's (`Deploy.owner/2`), and whoever's deployed it
+  # otherwise. Deploying over one is changing it, and a new one is installed for whoever it's deployed for. Either way it's loaded where it will run.
   # An untrusted app runs on any server acting for whoever it's for whose machine has the sandbox's wall, the
   # network's among them (`OneCore.Apps.walled?/1`).
   @doc "Runs its tool `name` with `inputs`, as `OneCore.Tools.call/5` hands it on."
   # What's live is a commit: changes not committed are deployed only to a network being built (`:development`), as a
   # local network is, where they're tried before they're committed (19 Nov).
-  def run("deploy", %{"name" => name} = inputs, {_actor, subject} = principal, forward, _request) do
+  def run("deploy", %{"name" => name} = inputs, {actor, subject}, forward, _request) do
+    # An app from a repo of the network's is its repo's owner's, whoever deploys it.
+    subject = Deploy.owner(subject, inputs["from"])
+    principal = {actor, subject}
+
     if match?(%{"dirty" => true}, inputs["from"]) and not Application.get_env(:one_core, :development, false),
       do: raise("#{name} wasn't deployed: its files have changes not committed. Commit them, push, then deploy.")
 

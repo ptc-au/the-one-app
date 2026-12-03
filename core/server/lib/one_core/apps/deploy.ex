@@ -89,6 +89,23 @@ defmodule OneCore.Apps.Deploy do
     end
   end
 
+  @doc """
+  Whose an app deployed from `from` is: its repo's owner, where the repo is one of this network's Git Repos
+  (`one::users/alice/made/git-repos/notes`, by whichever program's name), whoever deploys it; or `subject`, who it's
+  deployed for, where it's a repo elsewhere, as GitHub's, or another network's.
+  """
+  def owner(subject, %{"source" => source}) when is_binary(source) do
+    with [_, repo] <- Regex.run(~r{^[a-z][a-z0-9+.-]*::((?:users/[^/]+|groups/[^/]+|network)/made/git-repos/[^/]+)$}, source),
+         repo = OneCore.User.renamed(repo),
+         {:ok, _size} <- Bucket.size(repo <> "/repo.json") do
+      OneCore.User.owner(repo)
+    else
+      _ -> subject
+    end
+  end
+
+  def owner(subject, _from), do: subject
+
   # The app a deploy for `owner` makes a version of: the one `name` is for them, or a new one of theirs. Where that's
   # a narrower owner's copy, a person's own installed for everyone, and what's deployed comes from the same git repo,
   # it's the same app, and it moves to them: it's deployed as theirs, `<owner>/apps/<name>`, which supersedes the
