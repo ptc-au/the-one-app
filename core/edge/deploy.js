@@ -20,6 +20,9 @@ const here = import.meta.dir;
 const [address, ...flags] = process.argv.slice(2);
 const at = new URL(address ?? "");
 if (at.protocol !== "https:" || at.pathname !== "/") throw new Error("bun deploy.js https://<address> [--allow-downgrade]: a network's address, with no path");
+/** What of a release the fallback server's image holds. */
+const PUT = ["server-code", "server-runtime", "one-cli"];
+
 const allowDowngrade = flags.includes("--allow-downgrade");
 const unknown = flags.filter((flag) => flag !== "--allow-downgrade");
 if (unknown.length) throw new Error(`bun deploy.js https://<address> [--allow-downgrade]: not ${unknown.join(" ")}`);
@@ -222,9 +225,6 @@ async function fallback(/** @type {{name: string, tag: string, image: string}} *
   await Bun.write(`${here}/${config(name, "deployed.jsonc")}`, JSON.stringify({ ...shipped, containers, vars: { ...shipped.vars, ADDRESS: at.origin } }, null, 2));
   await deploy(name, "deployed.jsonc", "--tag", worker.tag);
 }
-
-/** What of a release the fallback server's image holds. */
-const PUT = ["server-code", "server-runtime", "one-cli"];
 
 /**
  * The layer of the core's release `release` (its list for linux-x86_64) the fallback server starts from with nothing to
