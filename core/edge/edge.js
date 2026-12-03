@@ -41,6 +41,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync } from 
 import { tmpdir } from "node:os";
 import { basename, dirname, relative, resolve } from "node:path";
 import { $, Glob } from "bun";
+import { RELEASES } from "./updater/releases.ts";
 
 const here = import.meta.dir;
 const root = resolve(here, "../..");
@@ -350,7 +351,7 @@ const ship = async (/** @type {string} */ config, /** @type {any} */ worker, /**
   }
 };
 for (const worker of [...all, [fallbackConfig, fallback, "fallback", built]]) await ship(...worker);
-await Bun.write(`${out}/workers.json`, JSON.stringify({ version, workers: listed }, null, 2));
+await Bun.write(`${out}/workers.json`, JSON.stringify({ version, releases: RELEASES, workers: listed }, null, 2));
 if (what === "build") process.exit(0);
 
 // Deployed from here, each Worker is given its secrets if it has any: a file `secrets` beside its `wrangler.jsonc`,

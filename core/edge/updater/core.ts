@@ -9,7 +9,7 @@
 import { networkApp } from "../presigner/presigner.ts";
 import { here } from "../relay/common.ts";
 
-const RELEASES = "https://github.com/ptc-au/the-one-app/releases/download/builds";
+import { RELEASES } from "./releases.ts";
 /** The kinds of machine the core makes builds for, as `OneCore.Builds` names them. */
 const TARGETS = ["linux-x86_64", "linux-aarch64", "macos-aarch64", "windows-x86_64"];
 
