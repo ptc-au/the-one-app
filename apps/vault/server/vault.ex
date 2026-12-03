@@ -82,7 +82,10 @@ defmodule Vault do
     do: [%{in: "settings", name: "Vault", component: "accounts", icon: "client/icon.svg", group: "network", order: 3, badge: "badge"}]
 
   @impl true
-  def hooks, do: ["privacy.sections", "soft-delete.moved"]
+  def hooks, do: ["privacy.sections", "soft-delete.moved", "encryption.artifacts"]
+
+  # What it keeps encrypted for whoever it's asked for: their Vault (`Encryption`'s `key`).
+  def hook("encryption.artifacts", _about, call), do: [Artifact.name(Store.items_artifact(call))]
 
   # An item an agent deleted, which its person is told of, as of an agent's other changes (`replaced!/5`): soft delete
   # says whether it was an agent (`agent`), and its id in Recently Deleted (`item`), which the notification opens.

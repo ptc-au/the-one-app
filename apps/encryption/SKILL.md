@@ -95,6 +95,9 @@ An app keeps something encrypted by requiring this app:
   their signature, which a device checks before it encrypts to them. The app, `one` and an agent's MCP on a device
   all encrypt it before it's sent, and `encryption.secret(call, input)` opens it on a chosen server. So no hook, log or other
   server reads it. What arrives as it was typed is refused.
+- An app answers the hook `encryption.artifacts` with the names of the artifacts it keeps encrypted for whoever it's
+  asked for (`[OneCore.Artifact.name(OneCore.Call.make(call, "notes"))]`), so the passkey that first makes someone's
+  key hands those to their servers too, before the app has used them.
 - `servers(artifact)` lists the servers that hold its keys.
 - Never answer with what's encrypted, raise it or log it: a tool's answer goes to agents and into what clients
   keep.

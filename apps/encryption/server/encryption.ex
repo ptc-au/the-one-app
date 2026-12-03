@@ -181,12 +181,13 @@ defmodule Encryption do
   @doc """
   How each artifact encrypted for `owner` stands: its epoch, the servers that hold its keys, those that should and don't
   (`missing`), and those that hold them and shouldn't (`extra`), each with what its machine is called, and each of
-  those as a person reads it (`problems`). An artifact is known once a server that should hold its keys ran a call of it (`Encryption.Keys`).
+  those as a person reads it (`problems`). An artifact is known once a server that should hold its keys ran a call of it (`Encryption.Keys`),
+  and `named` are more, as the apps that keep them name them before then (`encrypted/1`).
   """
-  def access(owner) do
+  def access(owner, named \\ []) do
     # Each artifact's blobs are read at once, and every artifact at once: a bucket that's far away, as R2 is from a
     # server in Australia, takes a round trip for each (2 s for one artifact, read one by one, on 23 Nov).
-    Artifact.list(index(owner))
+    Enum.uniq(Artifact.list(index(owner)) ++ named)
     |> Task.async_stream(&standing(owner, &1), max_concurrency: 16, timeout: :infinity)
     |> Enum.map(fn {:ok, standing} -> standing end)
   end
@@ -662,10 +663,17 @@ defmodule Encryption do
   end
 
   @impl true
+  # The artifacts the apps that encrypt for whose a call is keep encrypted, as each names them (`encryption.artifacts`):
+  # so the passkey that first makes a group's key hands their keys over too, before anyone has used them.
+  defp encrypted(call) do
+    {:ok, parts, _failed} = OneCore.Hooks.collect("encryption.artifacts", %{}, {call.actor, call.subject})
+    for {_app, names} <- parts, name <- List.wrap(names), is_binary(name), User.owner(name) == call.subject, do: name
+  end
+
   def call("key", inputs, call) do
     key = key(call)
     inputs = Map.update(inputs, "device", nil, &holder(call, &1))
-    access = Task.async(fn -> access(call.subject) end)
+    access = Task.async(fn -> access(call.subject, encrypted(call)) end)
     # A scheduled call is nobody's, so no key is encrypted to its owner's.
     wrapped = if is_binary(call.actor), do: "owners/" <> call.actor
     # Every blob this says is read at once, as `access/1`'s are.
