@@ -9,8 +9,8 @@ metadata:
 ---
 
 An untrusted app runs behind its server's own sandbox, bubblewrap: it reaches only what One Core hands it, and the tools and hosts its `permissions/0` names. When one
-can't reach something, it's that its permissions don't name it; deploying it trusted (`--trusted`), which only someone
-who may install for whoever it's for may do, runs it with its server's full access instead.
+can't reach something, it's that its permissions don't name it; an app runs trusted, with its server's full
+access, where it comes from a repo of this network, or an owner added it for the network or a group from a git URL.
 
 A server whose machine can't make that sandbox (no bubblewrap or user systemd on Linux, or one that doesn't allow it)
 says what it lacks, in `services` and in Device Activity, and runs untrusted apps once it has it.

@@ -140,10 +140,9 @@ defmodule Settings do
                   for: %{type: "string", description: "Who it's installed for"},
                   title: %{type: "string"},
                   icon: %{type: ["string", "null"], description: "ui://icons/<sha256>/icon.<ext>"},
-                  category: %{type: ["string", "null"]},
-                  removes: %{type: "boolean", description: "Whether whoever asked may remove it"}
+                  category: %{type: ["string", "null"]}
                 },
-                required: ["name", "app", "for", "title", "removes"]
+                required: ["name", "app", "for", "title"]
               }
             }
           },
@@ -208,12 +207,6 @@ defmodule Settings do
 
   def call("apps", _inputs, call) do
     listed = Call.apps(call)
-    # Whether whoever asks owns what each is installed for, asked once for each of those (the network, a group, them),
-    # all at once: each is a question for the app that decides who may reach what. One it didn't answer in time isn't
-    # removable from here now.
-    {owns, _failed} = OneCore.Asks.each(Enum.uniq(Enum.map(listed, & &1.for)), &Call.owns?(%{call | subject: &1}))
-    owns = Map.new(owns)
-
     apps =
       for app <- listed do
         %{
@@ -222,8 +215,7 @@ defmodule Settings do
           for: app.for,
           title: app.title || app.name,
           icon: Apps.Icons.address(app.icon),
-          category: app.category,
-          removes: owns[app.for] == true
+          category: app.category
         }
       end
 

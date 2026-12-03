@@ -36,9 +36,9 @@ defmodule OneCore.Skills do
   it's for (a person's own, else their group's, else the network's) with everything that server can reach: its
   files, the network, the person's other apps' tools and the Vault items it asks for. An untrusted app runs in a
   sandbox instead, a VM of its own on any of the network's servers, and reaches only its own data, what it's
-  shared, and the tools of the apps its `requires/0` names, and no website. Deploy a stranger's app untrusted
-  (`--trusted false`) unless an owner of whoever it's for says otherwise, and say so when it can't run that way
-  (deploying it says why). Either way, you check it for them, as a colleague would before running a stranger's
+  shared, and the tools of the apps its `requires/0` names, and no website. A stranger's app, deployed
+  for a person, runs this way: trust is by where it comes from, and an app an owner of the network or a group adds from
+  a git URL, or one of the network's own repos, is trusted. Say so when it can't run that way (deploying it says why). Either way, you check it for them, as a colleague would before running a stranger's
   script, and add it only once they say yes: the sandbox limits where its data can go, not what it does with what
   it's given.
 
@@ -68,8 +68,8 @@ defmodule OneCore.Skills do
 
   Then tell the person in plain words, before they decide: what it does, what it may reach ("It uses Gmail to
   read your mail"), whether it's untrusted, and anything that surprised you. Add it on their yes:
-  `one deploy <git url> --name <name> --ref <commit> --trusted false`, with `ONE_SUBJECT=groups/<name>` or `network`
-  for a group or everyone. The network keeps where it came from (`one apps`), and Recently Deleted removes it
+  `one deploy <git url> --name <name> --ref <commit>`, with `ONE_SUBJECT=groups/<name>` or `network` for a group or
+  everyone, which is also what makes it trusted: left to run for a person, it's walled. The network keeps where it came from (`one apps`), and Recently Deleted removes it
   (`soft-delete delete --artifact <its artifact>`).
 
   An app has one version, the same for everyone it runs for: a commit of its repo. Nothing watches the repo, so a

@@ -16,7 +16,7 @@ defmodule OneCore.App do
   gets the new one. An app a program ships with can have native code that the clients are built with, in
   `client/native/`, which is never deployed.
 
-  An app can be untrusted instead (`deploy` with `trusted: false`), and an untrusted app runs in a sandbox: its
+  An app is untrusted where it comes from outside the network and no owner added it (`OneCore.Apps.Deploy.trusted?/2`), and an untrusted app runs in a sandbox: its
   server code runs in an Erlang VM of its own, for each user, group or network it runs for, behind its
   machine's sandbox, never in the server's.
   Any of the network's servers runs it for anyone, so it needs no server of yours, and whatever its code tries, it

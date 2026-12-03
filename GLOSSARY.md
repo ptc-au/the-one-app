@@ -22,12 +22,13 @@ An app's own words are defined in that app's `SKILL.md`.
   short-lived access to them.
 - **Artifact**: a couple of blobs together in the bucket, with who may do what to them. Everything a network keeps is
   built on top of one: files, a database, a git repo. Avoid: space.
-- **App**: what you install and remove; it has one or more app entrypoints. It's an artifact whose blobs are code,
+- **App**: what you deploy and delete; it has one or more app entrypoints. It's an artifact whose blobs are code,
   and provides any of: app entrypoints, widgets, tools, scheduled jobs, services, an edge function and kinds of
-  artifact. It `requires` other apps, its requirements, and is a subject. A git repo can be where its code comes from,
-  but needn't be. Avoid: plugin, module.
+  artifact. It `requires` other apps, its requirements, and is a subject. Its code comes from a git repo, and its
+  version is a commit of it. Avoid: plugin, module, install.
 - **Owner**: whoever something belongs to: a user, a group or the network, as an artifact's name says. An app is
-  installed for an owner (`for`): that owner, and everyone in it, can use it, and it's in their App Library. Each
+  deployed for an owner (`for`): that owner, and everyone in it, can use it, and it's in their App Library; one from a
+  repo in the network runs for whoever may see the repo. Each
   owner's Home Screen is only how they arrange what they can use. Not the relation `owner`, which says who may share
   what an owner has.
 - **App entrypoint**: an icon an app puts in the launcher, with its name, category and page; people just see apps.
@@ -49,11 +50,12 @@ An app's own words are defined in that app's `SKILL.md`.
   front window's app's. It asks the network through the One App, which keeps the Home Screen, and each app's shortcut
   (`shortcuts`) opens it. Its title bar names its app, by its icon and name. In code, it's a native
   window (`native.rs`), and the host (`host.rs`) is what an app's shortcut starts, which asks the One App to open it.
-- **App Store**: the app that installs and removes apps, in the category `app-store`, which a client opens itself
-  where there's no launcher yet to open it from.
-- **Trusted**, **Untrusted**: the state of an installed app, apart from where it is in its lifecycle, and either
-  can become the other. A trusted app runs in its server's VM, on the narrowest server that's up and acts for whoever
-  it's installed for: their own, else one of their group's, else the network's. An untrusted app runs in a sandbox:
+- **App Store**: the app that shows the apps a person sees, in two sections: those of repos in the network and those an
+  owner added from outside it. It's in the category `app-store`, which a client opens itself where there's no launcher
+  yet to open it from.
+- **Trusted**, **Untrusted**: where an app comes from says which. One from a repo in the network, or that an owner
+  added from outside it, is trusted; any other is untrusted. A trusted app runs in its server's VM, on the narrowest
+  server that's up and acts for whoever it runs for: their own, else one of their group's, else the network's. An untrusted app runs in a sandbox:
   a VM of its own, for each user, group or network whose data it keeps, by any of the network's servers. The sandbox is only where an
   untrusted app runs (bubblewrap, Seatbelt, AppContainer), never what an app is. Avoid: sandboxed, sandbox mode.
 - **Widget**: what an app shows on a Home Screen page at a glance. The app returns a layout from a fixed list of parts, in
@@ -62,7 +64,7 @@ An app's own words are defined in that app's `SKILL.md`.
 - **Tool**: a named function an app defines, which the app's code runs on a server. Apps, agents and scheduled jobs
   all call the same tools. Avoid: action.
 - **Service**: a part of an app's server code that must run on particular machines, for what is only there: a Mac's
-  messages, a signed-in browser, a GPU. An instance runs on each server whose owner installed it, and keeps running
+  messages, a signed-in browser, a GPU. An instance runs on each server whose owner runs it, and keeps running
   between calls. It and the rest of its app call each other's functions, which nothing else can call. The app
   decides which instance it calls.
 - **Edge**: what of a network is always on and faces the internet, at the network's address: one Worker
@@ -82,8 +84,8 @@ An app's own words are defined in that app's `SKILL.md`.
   can't know of to hook into.
 - **Soft delete**: what a network does with an artifact someone deletes: it's kept, as it was, so it can be restored
   for 30 days, and then purged, as Rails' and Laravel's soft deletes keep a row. An artifact is **active**, then
-  **deleted**, **purging** while it's being deleted for good, and **purged**. Uninstalling an app deletes what it
-  kept and made for whoever it was installed for, together. People see it as Recently Deleted, the app's name.
+  **deleted**, **purging** while it's being deleted for good, and **purged**. Deleting an app deletes what it
+  kept and made for whoever it runs for, together. People see it as Recently Deleted, the app's name.
 - **Sharing link**: a subject that is whoever holds it, without signing in. Making one writes a relation tuple naming it.
 - **Gateway**: sends each request at the network's address where its path says.
 - **Relay**: passes traffic between a network's servers and clients when they can't reach each other directly. It
@@ -96,4 +98,4 @@ An app's own words are defined in that app's `SKILL.md`.
 - **Scheduled job**: a tool call made by the clock.
 - **Skill**: text for agents on when and how to use an app's tools, which an agent reads when it needs it. An app
   provides one as a file, and One Core has some of its own: building apps,
-  installing them and the UI library.
+  adding them and the UI library.

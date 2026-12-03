@@ -34,7 +34,6 @@ interface App {
   for: string
   title: string
   icon: string | null
-  removes: boolean
   state?: string
   trusted?: boolean | null
   from?: { source: string } | null
@@ -359,11 +358,6 @@ changed(() => refresh(serving))
 const [notifying, setNotifying] = createOptimisticStore(() => json<{ apps: { app: string; allowed: boolean }[] }>("notifications_apps"), null)
 
 /// A switch shows at once, and goes back with a toast if the server can't keep it.
-const trust = mutation<[name: string, owner: string, trusted: boolean]>({
-  guess: (name, owner, trusted) => setApps((all) => void (all.apps.find((one) => one.name === name && one.for === owner)!.trusted = trusted)),
-  write: (name, owner, trusted) => call("apps_trust", { name, trusted }, { subject: owner }),
-  refresh: apps,
-})
 const allow = mutation<[app: string, allow: boolean]>({
   guess: (app, allow) => setNotifying((all) => void (all.apps.find((one) => one.app === app)!.allowed = allow)),
   write: (app, allow) => call("notifications_allow", { app, allow }),
@@ -405,7 +399,6 @@ function AppPage(props: { identity: string }) {
           <Row
             heading="Trusted"
             text={app().trusted ? "Runs on your servers, with everything you can reach." : "Runs in a sandbox, with only what it's given."}
-            end={<Switch aria-label="Trusted" value={!!app().trusted} disabled={!app().removes} onValueChange={(on) => trust(app().name, app().for, on)} />}
           />
         </Show>
         <Show when={allowed()}>

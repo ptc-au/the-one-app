@@ -121,15 +121,12 @@ What users see, as the project's owner decided it. Only their decisions are here
 
 ## App Store (17 Nov)
 
-- Browsing and getting apps, quiet: managing what's installed is the App Library's (17 Nov), so there's no Installed.
-- Marketplace: one row for each of the nine app categories, cut so the next app shows, with See All; apps the size they are on the Home Screen.
-- An app's page has Get (17 Nov), which asks who to install it for, or installs it at once where there's only one owner you may install for; then a row for each owner, with Open and its state there, its version where it's installed; then Requires, each requirement's title and why, never "What you get", and Required by (17 Nov); then See All.
+- Browsing apps, quiet: every app you see is ready, so there's nothing to get or install and no Installed (4 Dec).
+- Two sections (4 Dec): "In <network>", the apps of repos in the network that you may see, and "Added by <network>", apps an owner added from a git URL outside it; in each, one row for each of the app categories, cut so the next app shows, with See All; apps the size they are on the Home Screen. A fork isn't on a shelf: it has a page of its own, linked from its original's, and links back.
+- An app's page (4 Dec) has Open, and Add to, which puts it on a Home Screen you may arrange; then Requires, each requirement's title and why; then 1 fork or Fork of; then See All. Two apps with a name each have a page, told apart as "ClickUp (James)".
 - Its own pages work inside it as an app's do (18 Nov): the Marketplace, a category, an app's page and its See All, with Back in the top row past its first screen, which has none, as no app's first screen has.
-- An app's page is laid out as iOS's App Store's (18 Nov): the top row under the status bar, with Back, and the app's name small in it once the big one has scrolled away; then a large icon with the name, what it is and Get (or Open, once there's nobody left to get it for) beside it; then the owners' rows and what it is.
-- Trusted and untrusted are said plainly. An update available, a failed install with why and Try Again, and for what was uninstalled, Uninstalled with a button to Recently Deleted, the one place things come back from.
-- Install installs what it requires too, saying why. Uninstalling one that others require warns first that they go too.
-- Uninstalling puts an app and its data in Recently Deleted, as one item, whose Restore brings both back for 30 days.
-- An owner you can't install for shows a plain line, "Only Andre can install for Everyone", with no button.
+- An app's page is laid out as iOS's App Store's (18 Nov): the top row under the status bar, with Back, and the app's name small in it once the big one has scrolled away; then a large icon with the name, what it is and Open and Add to beside it.
+- Trusted and untrusted are said plainly, as where the app comes from decides them. A deleted app comes back from Recently Deleted, the one place things come back from, as one item with its data, for 30 days.
 
 ## Devices, Sign In & Security and AI
 

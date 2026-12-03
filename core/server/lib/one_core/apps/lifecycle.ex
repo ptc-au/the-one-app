@@ -235,24 +235,6 @@ defmodule OneCore.Apps.Lifecycle do
   end
 
   @doc """
-  Makes the app `artifact` trusted or untrusted, for everyone it runs for: it's deployed again from the files it
-  was, the other way. `{:ok, number}`, or `{:error, why}`.
-  """
-  def trust(artifact, trusted) do
-    whose = Store.whose(artifact)
-    name = Path.basename(artifact)
-
-    with {_number, code, _tag} <- Store.latest(artifact) || {:error, "There's no app named #{Path.basename(artifact)}"},
-         {:ok, number, _warnings} <-
-           Deploy.deploy(whose, name, Store.source(artifact, code), :stored, trusted) do
-      {:ok, number}
-    else
-      {:error, why, _details} -> {:error, why}
-      other -> other
-    end
-  end
-
-  @doc """
   Whether whoever asked may read an app's code: a `viewer` of it, or a member of the group or the network that it's
   whoever's, as the apps that validate `reach` say. That's VISION's "what's made is open to everyone inside once it's
   in use": what only its author has is theirs and whoever they share it with. Only its code is opened: what it keeps

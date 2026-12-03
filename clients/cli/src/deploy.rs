@@ -172,7 +172,7 @@ pub async fn deploy_repo(client: &Client, args: &[String]) -> Result<ExitCode> {
         from["ref"] = json!(reference);
     }
     let mut command = vec!["deploy".to_owned(), "--name".to_owned(), name, "--from".to_owned(), from.to_string()];
-    for flag in ["--trusted", "--new"] {
+    for flag in ["--new"] {
         if let Some(value) = after(flag) {
             command.extend([flag.to_owned(), value]);
         }

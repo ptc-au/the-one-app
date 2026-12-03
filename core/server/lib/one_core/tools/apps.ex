@@ -29,16 +29,20 @@ defmodule OneCore.Tools.Apps do
         same -> same
       end
 
-    trusted = Map.get(inputs, "trusted", app == nil or Store.trusted?(app))
+    # Trust is by where it comes from (`Deploy.trusted?/2`), never asked for: a new version's is what its source says.
+    trusted =
+      case inputs do
+        %{"from" => %{"source" => _} = from} -> Deploy.trusted?(if(app, do: Store.whose(app), else: subject), from)
+        _ -> app == nil or Store.trusted?(app)
+      end
+
     runs(subject, trusted, forward)
 
     # Whoever may change its repo deploys it, as sharing the repo publishes it; an app from elsewhere (GitHub, another
-    # network) is added by an owner of whoever it's for, and its next version deployed by an editor of it. Whether it
-    # runs trusted, on its servers with their full access, is its owner's to switch, as `apps_trust` has it.
+    # network) is added by an owner of whoever it's for, and its next version deployed by an editor of it.
     repo = Deploy.repo(inputs["from"])
 
     cond do
-      app != nil and trusted != Store.trusted?(app) -> reaches!(principal, app, "owner")
       repo != nil -> reaches!(principal, repo, "editor")
       app == nil -> reaches!(principal, subject, "owner")
       true -> reaches!(principal, app, "editor")
@@ -106,16 +110,6 @@ defmodule OneCore.Tools.Apps do
       {:ok, _number} -> about(subject, name, app)
       {:error, why} -> raise why
     end
-  end
-
-  # An app's trust is its owner's to switch, for everyone it runs for, where it's deployed again.
-  def run("apps_trust", %{"name" => name, "trusted" => trusted}, {_actor, subject} = principal, forward, _request) do
-    app = app!(subject, name)
-    whose = Store.whose(app)
-    runs(whose, trusted, forward)
-    reaches!(principal, app, "owner")
-    with {:error, why} <- Lifecycle.trust(app, trusted), do: raise(why)
-    about(subject, name, app)
   end
 
   # A file sent this way lands in the app's own artifact, whoever's its calls for them reach (`Calls.whose/3`), under a

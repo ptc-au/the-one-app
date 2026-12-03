@@ -300,8 +300,9 @@ defmodule OneCore.Tools.Definitions do
       The skill `building-apps` says how to write an app. It's yours, and runs for you and whoever can see its repo:
       asked for a group or for the network, it's theirs, and runs for their members. Its code runs on a server of
       yours, so you need one: set one up in Devices, or ask an owner of the network to deploy it for everyone. An
-      untrusted app (`trusted: false`) runs in a sandbox, a VM of its own on any of the network's servers, so it needs
-      no server of yours: it then reaches only what One Core hands it, and the tools of the apps its requires/0 names,
+      app from a repo of this network, or one an owner added (from elsewhere, for the network or a group), is trusted and
+      runs on a server with its full access; any other runs in a sandbox, a VM of its own on any of the network's
+      servers, so it needs no server of yours: it then reaches only what One Core hands it, and the tools of the apps its requires/0 names,
       and no website. It answers with those apps. It's removed as anything deleted is, by the app that keeps what's
       deleted (soft-delete).
       `one deploy --files-from <folder>` in a git repo sends its remote and commit, not its files, and
@@ -334,11 +335,6 @@ defmodule OneCore.Tools.Definitions do
             },
             required: ["source"],
             additionalProperties: false
-          },
-          trusted: %{
-            type: "boolean",
-            description:
-              "Whether it's trusted, or runs in a sandbox. Left out, it's as the version before was, and a new one is trusted"
           },
           new: %{
             type: "boolean",
@@ -447,26 +443,6 @@ defmodule OneCore.Tools.Definitions do
       is, or an editor of it, updates it; read what changed first, as it runs with what it's given.
       """,
       inputs: @named,
-      outputs: @app
-    },
-    %{
-      name: "apps_trust",
-      exempts_app: true,
-      deploys: true,
-      task_support: :optional,
-      description: """
-      Makes an app trusted, running on a server acting for whoever it's for with everything it can reach, or untrusted,
-      running in a sandbox with only what it's given, for everyone it runs for: it's deployed again the other way.
-      Whoever owns the app switches it.
-      """,
-      inputs: %{
-        type: "object",
-        properties: %{
-          name: %{type: "string", description: "The name it runs by"},
-          trusted: %{type: "boolean", description: "Whether it's trusted, or runs in a sandbox"}
-        },
-        required: ["name", "trusted"]
-      },
       outputs: @app
     },
     %{

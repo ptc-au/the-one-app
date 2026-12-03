@@ -14,7 +14,7 @@ owner added from a git URL outside it (`added`). Each is by its artifact (`app`)
 page; a fork of one (`fork_of`) has its own, linked from its original's. An app runs for whoever can see it: the
 network's for everyone, and one from someone's repo for whoever may see the repo. Its page opens it, or adds it to a
 Home Screen the person may arrange (`home-screen_add`). Deploying, updating and trusting are One Core's own tools
-(`deploy`, `apps`, `apps_update`, `apps_trust`), which an agent calls itself. A deleted app is restored, with what it
+(`deploy`, `apps`, `apps_update`), which an agent calls itself. A deleted app is restored, with what it
 kept, in Recently Deleted (`soft-delete restore`), as everything deleted is.
 
 An app from outside the network is a stranger's code: the skill adding-apps says how to check it for the person and
