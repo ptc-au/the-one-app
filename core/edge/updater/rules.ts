@@ -238,7 +238,7 @@ export function update(
   // A server the relay knows that hasn't said more of itself here, as every one hasn't when this is first deployed,
   // is on the build the relay says, with no update under way.
   for (const [key, here] of Object.entries(presence)) reported[key] ??= { version: here?.version, server_update_status: "up_to_date" };
-  const before = JSON.stringify([state, instructions(state, reported)]);
+  const before = copy([state, instructions(state, reported)]);
   let concerned = false;
   state.edge = edgeVersion || state.edge;
 
@@ -279,7 +279,7 @@ export function update(
   for (const key of updateEdge(state, heard)) keep.add(key);
 
   const status = statusOf(state, reported);
-  const changed = JSON.stringify([state, instructions(state, reported)]) !== before;
+  const changed = !same([state, instructions(state, reported)], before);
   if (changed) heard.said.push(said(state, status, now));
   // Every server is told again what to do once anything changed, and as one that has something to do says what it
   // is, so one that missed being told, as one reconnecting does, hears it.
@@ -320,7 +320,7 @@ export function expire(was: State, reported: Record<string, Reported>, now: numb
   // Only one behind due to try again is asked as Update Now: a deadline under way isn't, or a server that's the last
   // for someone would restart as if a person asked it to (`now`).
   const due = state.network_update_status === "up_to_date" && (alarmAt(state) ?? Infinity) <= now;
-  return { state, said: out, due, changed: JSON.stringify(state) !== JSON.stringify(was) };
+  return { state, said: out, due, changed: !same(state, was) };
 }
 
 /** Whether a server takes an update: it's ready, or aside, as one behind its network is until it's updated. */
@@ -697,4 +697,21 @@ function edgeSaid(edge: EdgeUpdate, now: number): Said {
   return { telemetry: { name: "edge update", start: now, end: now, attributes: { "one.update.status": edge.status, "one.update.build": edge.build }, error } };
 }
 
-const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+/** A copy of `value`, as JSON would give it, without writing it out: a field that's `undefined` is left out. `structuredClone` is slower. */
+function copy<T>(value: T): T {
+  if (typeof value !== "object" || value === null) return value;
+  if (Array.isArray(value)) return value.map(copy) as unknown as T;
+  const out: Record<string, unknown> = {};
+  for (const name in value) if (value[name] !== undefined) out[name] = copy(value[name]);
+  return out as unknown as T;
+}
+
+/** Whether `a` and `b` are the same as JSON has them: a field that's `undefined` is no field. */
+function same(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || !a || !b || Array.isArray(a) !== Array.isArray(b)) return false;
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  if (Array.isArray(a)) return a.length === (b as unknown[]).length && a.every((each, at) => same(each, right[at]));
+  return Object.keys(left).every((name) => same(left[name], right[name])) && Object.keys(right).every((name) => right[name] === undefined || name in left);
+}
