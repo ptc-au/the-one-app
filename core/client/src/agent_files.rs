@@ -59,8 +59,16 @@ struct Apps {
 /// What this device last had of each tool's answer, with its hash.
 type Held<T> = Option<(String, T)>;
 
-/// Keeps the files for as long as the program runs.
+/// Keeps the files for as long as the program runs, for a network that's somewhere: one on this machine, as a developer
+/// starts to try a change (`tooling/network`), isn't one agent tools elsewhere in the home folder should follow.
 pub fn keep(client: Arc<Client>) {
+    let here = client.address().is_none_or(|address| {
+        let host = address.split("//").last().unwrap_or_default().split([':', '/']).next().unwrap_or_default();
+        matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+    });
+    if here {
+        return;
+    }
     tokio::spawn(async move {
         let (mut instructions, mut apps): (Held<Instructions>, Held<Apps>) = (None, None);
         let mut said = HashSet::new();
