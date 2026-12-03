@@ -75,6 +75,9 @@ function relative(value: unknown, now: number, times = false): unknown {
  */
 const DROPPED = 60_000;
 
+/** When the model begins, in ms since 1970: the decisions read a time only against another, so which doesn't matter, but it's not 0. */
+const START = 1_000_000;
+
 const BUILDS = ["0.1.0+100.a", "0.1.0+101.b", "0.1.0+102.c"];
 
 /** The `one` every server runs: a server build alone is published here. */
@@ -401,7 +404,8 @@ function machine(setup: Setup): Machine<World> {
             { record: { server_membership: "active", server_update_status: "up_to_date", current: { build: BUILDS[0], program: PROGRAM }, next: null, went_back: null }, build: BUILDS[0], up: "running", answering: true },
           ]),
         ),
-        now: 0,
+        // Never 0: a time of 0 is falsy, where `published` is read as unset (`begin`, `finish`), as no real time is.
+        now: START,
         published: 0,
         crashes: setup.crashes,
         hangs: setup.hangs ? 1 : 0,
