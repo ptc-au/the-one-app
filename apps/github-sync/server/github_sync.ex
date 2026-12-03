@@ -170,15 +170,21 @@ defmodule GitHubSync do
         token = token(call, app)
         fulls = GitHub.repos(call, token)
         repos = MapSet.new(fulls, &repo/1)
+        before = records(call)
 
         # A repo the installation no longer reaches stops syncing.
-        for %{"repo" => repo} <- records(call), repo not in repos, do: Artifact.remove(call.own, "repos/" <> repo)
+        for %{"repo" => repo} <- before, repo not in repos, do: Artifact.remove(call.own, "repos/" <> repo)
 
         for full <- fulls, do: synced(call, token, full)
-        Call.changed(call)
-        %{repos: records(call)}
+        kept = records(call)
+        # Only a sync that changed what a screen shows says so: one every minute that changed only when each repo
+        # last synced told every client every minute (3 Dec: 8,000 a week on the owner's Mac).
+        if unsynced(before) != unsynced(kept), do: Call.changed(call)
+        %{repos: kept}
     end
   end
+
+  defp unsynced(records), do: Enum.map(records, &Map.delete(&1, "synced"))
 
   # Syncs one repo, making it in the network the first time, and keeps how that went. Gives its record.
   defp synced(call, token, full) do
