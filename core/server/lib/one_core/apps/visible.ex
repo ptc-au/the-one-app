@@ -37,12 +37,13 @@ defmodule OneCore.Apps.Visible do
     end
   end
 
-  # Someone else's app is seen where its repo is one of this network's that they may see. It's asked of the network's
-  # apps, as `OneCore.Hooks.groups/1` asks: asked of theirs, it would wait for the sync of theirs that asks it.
+  # Someone else's app is seen where its repo is one of this network's that they may see. It's asked by nobody, of the
+  # network's apps, as a scheduled job asks: asked of theirs, it would wait for the sync of theirs that asks it, and
+  # asked by a group, only a server acting for the group may.
   defp sees?(who, from) do
     case Deploy.repo(from) do
       nil -> false
-      repo -> Hooks.validate("reach", %{"who" => who, "relation" => "viewer", "artifact" => repo}, {who, "network"}) == :ok
+      repo -> Hooks.validate("reach", %{"who" => who, "relation" => "viewer", "artifact" => repo}, {nil, "network"}) == :ok
     end
   end
 end
