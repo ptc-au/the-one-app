@@ -150,6 +150,7 @@ defmodule Database.Lease do
     :unreached,
     :used,
     :checked,
+    vacuum: false,
     ticking: false,
     number: 0,
     logged: 0,
@@ -298,7 +299,7 @@ defmodule Database.Lease do
         unpin(data.reader)
         checkpoint(data.db)
         logged = %{data | number: data.number + 1, logged: data.logged + writing.pages, pages: writing.size}
-        {data, actions} = done(writing.event, writing.ran, logged)
+        {data, actions} = writing.event |> done(writing.ran, logged) |> vacuuming()
         {:next_state, :holding, data, [cancel | actions]}
 
       :exists ->
@@ -341,6 +342,27 @@ defmodule Database.Lease do
   def handle_event(:info, :seen, {:following, _server}, data), do: {:keep_state, %{data | checked: nil}}
 
   def handle_event(:info, _message, _state, _data), do: :keep_state_and_data
+
+  # The copy is repacked, as a write that logs every page of the file once, which a snapshot follows. A connection that
+  # only reads keeps the copy as it was meanwhile. One SQLite couldn't repack, as for want of disk, only has the snapshot
+  # kept as it is, and the next after as many pages again.
+  def handle_event(:internal, :vacuum, :holding, data) do
+    Logger.info("#{data.artifact.prefix}: repacks its copy of #{File.stat!(file(data)).size} bytes")
+    pin(data.reader)
+
+    case sqlite(data.db, "vacuum") do
+      {:ok, _} ->
+        committed({:info, :vacuumed}, :holding, data, {:ok, nil})
+
+      {:error, why} ->
+        Logger.warning("#{data.artifact.prefix}: couldn't repack its copy: #{inspect(why)}")
+        unpin(data.reader)
+        checkpoint(data.db)
+        {:keep_state, keep_snapshot(data)}
+    end
+  end
+
+  def handle_event(:internal, :vacuum, _state, _data), do: :keep_state_and_data
 
   # It looks at the log in the background while it's in use, and stops once it hasn't been for `@renewed_while`, when
   # what its last look found is too old to go by.
@@ -523,7 +545,7 @@ defmodule Database.Lease do
   defp failed?(%{failed: at}), do: System.monotonic_time(:millisecond) - at < @failed_for
 
   defp answered(event, ran, data) do
-    {data, actions} = done(event, ran, data)
+    {data, actions} = event |> done(ran, data) |> vacuuming()
     {:keep_state, data, actions}
   end
 
@@ -542,6 +564,12 @@ defmodule Database.Lease do
 
   defp done({{:call, from}, {_codec, {:schedule, _jobs, _fire, _now}}}, raised, data),
     do: {data, [{:reply, from, raised}]}
+
+  defp done({:info, _message}, ran, data), do: {snapshot(data, ran), []}
+
+  # A copy found to be mostly free pages at the time of a snapshot (`snapshot/2`) is repacked first, by an event of its own.
+  defp vacuuming({%{vacuum: true} = data, actions}), do: {%{data | vacuum: false}, [{:next_event, :internal, :vacuum} | actions]}
+  defp vacuuming(done), do: done
 
   # Another server wrote the log's next entry: the lease is theirs, and what this one committed to its copy since
   # is thrown away with it, a write being logged too. An event in `actions` is handled again where it is now, which for
@@ -990,10 +1018,27 @@ defmodule Database.Lease do
 
   # A snapshot is kept once the log since the last one holds as many pages as the database, and at least `@least`,
   # after a transaction that didn't raise, in a process of its own: nothing waits for it, as the log is whole without
-  # it, and one that fails is only a longer log to read for whoever opens the database next.
+  # it, and one that fails is only a longer log to read for whoever opens the database next. A copy that's half free
+  # pages or more is repacked first (`handle_event(:internal, :vacuum, ...)`), so that the snapshot, and the file a
+  # server opens from it, is as big as what the database holds.
+  defp snapshot(%{logged: logged, pages: pages} = data, {:ok, _result}) when logged >= pages and logged >= @least do
+    if bloated?(data), do: %{data | vacuum: true}, else: keep_snapshot(data)
+  end
+
+  defp snapshot(data, _ran), do: data
+
+  # Whether the copy's free pages are at least half of it and `@least` (https://www.sqlite.org/pragma.html#pragma_freelist_count):
+  # SQLite never gives them back to the file but by `VACUUM`, which rewrites it in the least space
+  # (https://www.sqlite.org/lang_vacuum.html).
+  defp bloated?(%{db: db}) do
+    {:ok, [%{"freelist_count" => free}]} = sqlite(db, "pragma freelist_count")
+    {:ok, [%{"page_count" => pages}]} = sqlite(db, "pragma page_count")
+    free >= @least and free * 2 >= pages
+  end
+
   # It's kept from a copy of the file made here, as it is after that transaction, which the process sends a part at a
   # time and then removes.
-  defp snapshot(%{logged: logged, pages: pages} = data, {:ok, _result}) when logged >= pages and logged >= @least do
+  defp keep_snapshot(data) do
     {prefix, artifact, number} = {data.artifact.prefix, data.artifact, data.number}
     copy = Path.join(data.folder, "snapshot-#{number}.sqlite")
     File.cp!(file(data), copy)
@@ -1011,8 +1056,6 @@ defmodule Database.Lease do
 
     %{data | logged: 0}
   end
-
-  defp snapshot(data, _ran), do: data
 
   # Moves the write-ahead log's pages into the database file, and empties it for the next transaction.
   defp checkpoint(db) do
