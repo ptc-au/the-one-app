@@ -226,10 +226,10 @@ async function remove(device: Thing) {
   if (await doing(() => call("sign-in_remove_device", { device: device.id })) && device.here) client({ leave: true })
 }
 
-/// Takes a server off the list of whoever it acts for. It no longer runs their apps.
+/// Takes a server off the network's list. It no longer runs its apps.
 async function removeServer(server: Thing) {
   if (!(await confirm({ heading: `Remove ${server.name ?? "this server"}?`, text: "It stops running your apps. Another server takes its work.", action: "Remove", destructive: true }))) return
-  doing(() => call("remove_server", { key: server.id }, { subject: server.subject }))
+  doing(() => call("remove_server", { key: server.id }, { subject: "network" }))
 }
 
 const [working, setWorking] = createSignal<string>()

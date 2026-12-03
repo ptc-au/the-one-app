@@ -42,7 +42,7 @@ Its words:
   (`sign-in`'s `check`, which `check` calls). A job of someone's own that no server can open the key for is refused, not
   failed, and they are notified the same way, once; it runs again once their passkey hands the key over. A call that no
   server can open says which are waiting.
-- Choosing a server is adding it (`add_server`, `add_member`), and a server given the network's keys adds itself:
+- A server given the network's keys adds itself (an owner takes one off with `remove_server`):
   one that should hold someone's keys is handed them by another that holds them. Taking it off takes its slot out of
   the artifact at the next `check`, at the same epoch, so what's written after is under a key it held until its
   owner's passkey hands the keys over again, which starts a new one. What it read before, it read.

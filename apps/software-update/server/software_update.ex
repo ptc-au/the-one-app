@@ -249,7 +249,7 @@ defmodule SoftwareUpdate do
   # (`OneCore.Builds.say/1`), read as `one builds` reads them. A machine that was a server once, as every Mac and PC
   # was before 2 Dec, is a device like any other once it's off every list.
   defp server_devices(call) do
-    for {:ok, said, _tag} <- Bucket.read_all(for key <- OneCore.Apps.covering(call.subject), do: "servers/#{key}/build"),
+    for {:ok, said, _tag} <- Bucket.read_all(for key <- OneCore.Apps.servers(), do: "servers/#{key}/build"),
         device = JSON.decode!(said)["device"],
         is_binary(device),
         do: device
