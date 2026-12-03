@@ -1,7 +1,7 @@
 defmodule AppStore do
   @moduledoc """
-  App Store: the app a person installs and removes apps with, in the category `app-store`, which a client opens itself
-  where there's no launcher yet. Its Marketplace is `marketplace`; installing, updating, uninstalling and restoring
+  App Store: the app a person finds apps with and adds to a Home Screen, in the category `app-store`, which a client opens
+  itself where there's no launcher yet. Its Marketplace is `marketplace`; deploying, updating and restoring
   are One Core's own tools, which its app calls as they are.
   """
   @behaviour OneCore.App
@@ -9,7 +9,7 @@ defmodule AppStore do
   alias OneCore.Apps.{Icons, Store}
   alias OneCore.Call
 
-  # The app directory's list (www/app-directory/README.md): every app anyone has installed from a git repo.
+  # The app directory's list (www/app-directory/README.md): every app reported to it.
   @directory "https://one.ptcau.dev/apps/api/apps"
 
   @impl true
@@ -69,15 +69,15 @@ defmodule AppStore do
         widgets: %{type: "array", description: "Each one's name and sizes"},
         tools: %{type: "array", items: %{type: "string"}, description: "Its tools' names"},
         trusted: %{type: ["boolean", "null"], description: "Whether it's trusted, or runs in a sandbox"},
-        installed_for: %{
+        runs_for: %{
           type: "array",
           items: %{type: "string"},
-          description: "Who it's installed for: users, groups and the network"
+          description: "Who it runs for on this server: users, groups and the network"
         },
         requires: %{type: "array", items: requirement, description: "The apps it requires, each with why"}
       },
       required:
-        ~w(name app source title forks icon subtitle about category entrypoints widgets tools trusted installed_for requires)
+        ~w(name app source title forks icon subtitle about category entrypoints widgets tools trusted runs_for requires)
     }
 
     [
@@ -87,11 +87,11 @@ defmodule AppStore do
         ui: "client/index.html",
         runtime_version: 4,
         description: """
-        Lists every app the network can install, as its Marketplace shows them: each one anyone in the network
-        deployed (`app`, its artifact, which `install` takes), once, as its broadest copy, the one installed for the
-        most, with who it's installed for (`installed_for`) and the apps forked from it (`forks`), which aren't listed
+        Lists every app in the network, as its Marketplace shows them: each one anyone in the network deployed
+        (`app`, its artifact), once, as its broadest copy, the one that runs for the most, with who it runs for
+        (`runs_for`) and the apps forked from it (`forks`), which aren't listed
         apart, then each the app directory lists that isn't
-        among them (`app` null, `source` its git repo, which `one install` takes once the skill installing-apps
+        among them (`app` null, `source` its git repo, which `one deploy` takes once the skill adding-apps
         says it's checked). Each with what a person reads of it, its `category`, one of `categories`, and what it
         `requires`, each with why.
         """,
@@ -115,7 +115,7 @@ defmodule AppStore do
         path: "{name}",
         runtime_version: 4,
         description:
-          "An app's page in the Marketplace, by its name, as `marketplace` lists it: what it is, who it's installed for and what it requires. It's the App Store's screen of it, at /app-store/notes.",
+          "An app's page in the Marketplace, by its name, as `marketplace` lists it: what it is, who it runs for and what it requires. It's the App Store's screen of it, at /app-store/notes.",
         inputs: only_name,
         outputs: %{type: "object", properties: %{app: listed}, required: ["app"]}
       },
@@ -147,11 +147,11 @@ defmodule AppStore do
     # The directory is a website outside the network, asked while the network's own apps are read.
     directory = Task.async(fn -> directory(call) end)
 
-    # Who each is installed for, as its artifact says, read for every app at once.
+    # Who each runs for here.
     deployed =
       Call.deployed(call)
       |> Enum.filter(& &1.icon)
-      |> Task.async_stream(&Map.put(&1, :installed_for, OneCore.Apps.Installed.in_use_for(&1.app)), max_concurrency: 16)
+      |> Task.async_stream(&Map.put(&1, :runs_for, OneCore.Apps.installed_for(&1.app)), max_concurrency: 16)
       |> Enum.map(fn {:ok, app} -> app end)
       # Each app once: copies of the same one (`OneCore.Apps.Store.same?/2`) show as the broadest.
       |> Enum.group_by(&{Path.basename(&1.app), &1[:repo] || &1.app})
@@ -170,7 +170,7 @@ defmodule AppStore do
     here =
       for app <- deployed do
         app
-        |> Map.take([:app, :subtitle, :about, :category, :widgets, :tools, :trusted, :installed_for])
+        |> Map.take([:app, :subtitle, :about, :category, :widgets, :tools, :trusted, :runs_for])
         |> Map.merge(%{
           title: if(shared[app.title], do: "#{app.title} (#{whose(Store.whose(app.app))})", else: app.title),
           forks: Map.get(forks, app.app, []),
@@ -205,7 +205,7 @@ defmodule AppStore do
           widgets: app["widgets"] || [],
           tools: [],
           trusted: nil,
-          installed_for: [],
+          runs_for: [],
           requires: for(name <- app["requires"] || [], do: %{name: name, title: title.(name), why: nil})
         }
       end
@@ -216,11 +216,11 @@ defmodule AppStore do
     }
   end
 
-  # How far a copy of an app reaches: the broadest who it's installed for, then whose it is, the network before a group
+  # How far a copy of an app reaches: the broadest who it runs for, then whose it is, the network before a group
   # and a group before a user.
   defp breadth(app) do
     whose = Store.whose(app.app)
-    {Enum.max(Enum.map([whose | app.installed_for], &reach/1)), reach(whose)}
+    {Enum.max(Enum.map([whose | app.runs_for], &reach/1)), reach(whose)}
   end
 
   # Whose an app is, as a person reads it beside its name: a user by their first name, a group by its own.

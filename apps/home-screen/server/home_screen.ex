@@ -5,9 +5,9 @@ defmodule HomeScreen do
 
   Its pages hold what its owner put on them, apps and widgets, page by page in the order they arranged them, each page
   shown or hidden: an artifact made for them.
-  The App Library holds every app that runs for whoever it's for, by category: what's installed for them and for each
-  broader owner they're within (a user's has their groups' and the network's too, a group's the network's), each app
-  once. An app installed since goes there, not on a page. An app about whoever opens it (`subject: "user"`, as Vault
+  The App Library holds every app that runs for whoever it's for, by category: what runs for them and for each broader
+  owner they're within (a user's has their groups' and the network's too, a group's the network's), each app once. An
+  app that runs for them since goes there, not on a page. An app about whoever opens it (`subject: "user"`, as Vault
   and Devices say) is only in a user's, and is opened for them. A background app, one with no entrypoint of its own
   (Gmail, Database), is only ever in the App Library, where it opens its section in Settings: there's nothing of it
   to put on a page. The App Store is an app like any other, in its app's category.
@@ -86,7 +86,7 @@ defmodule HomeScreen do
       |> put_in([:properties, :title], %{type: "string", description: "Its app's name, as a person reads it"})
       |> put_in([:properties, :installed], %{
         type: "object",
-        description: "Who its app is installed for, by what name, and whether you may remove it: an owner of theirs",
+        description: "Whose its app is, by what name, and whether you may remove it: an owner of theirs",
         properties: %{for: %{type: "string"}, name: %{type: "string"}, removes: %{type: "boolean"}},
         required: ["for", "name", "removes"]
       })
@@ -294,8 +294,8 @@ defmodule HomeScreen do
       %{
         name: "add",
         description: """
-        Puts an app on your Home Screen, last on its last page: one installed for you, which is in your App Library,
-        or one of an app you can already use, in use for the network, which installs nothing. A background app, with
+        Puts an app on your Home Screen, last on its last page: one that runs for you, which is in your App Library.
+        A background app, with
         no screen of its own, can't go on a page. Asked for a group or for the network, on theirs.
         """,
         inputs: adding,
@@ -303,7 +303,7 @@ defmodule HomeScreen do
           type: "object",
           properties: %{
             entrypoint: %{type: "string", description: "The app, on a page now"},
-            installed: %{type: "string", description: "Who its app is in use for"}
+            installed: %{type: "string", description: "Whose its app is"}
           },
           required: ["entrypoint", "installed"]
         }
@@ -311,7 +311,7 @@ defmodule HomeScreen do
       %{
         name: "remove",
         description:
-          "Takes an app off your Home Screen's pages. It stays in the App Library, and `uninstall` removes it.",
+          "Takes an app off your Home Screen's pages. It stays in the App Library, and deleting it (`soft-delete delete`) stops it running.",
         inputs: adding,
         outputs: %{
           type: "object",
