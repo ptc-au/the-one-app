@@ -633,14 +633,12 @@ defmodule Backups do
   @doc false
   def query({database, db}, sql, values \\ []), do: database.query(db, sql, values)
 
-  # The network's own destination is there wherever a server's environment has its bucket.
+  # The network's own destination is there wherever a server's environment has its bucket. It's looked for first, so a
+  # transaction that only reads, as `badge`, writes nothing: one that wrote, even nothing, waited behind every write
+  # of a backup under way (`Database.transaction/4`), 4 to 10 s of Settings' badge on 4 Dec.
   defp network(database, db) do
-    if System.get_env("BACKUPS_BUCKET") do
-      database.query(
-        db,
-        "insert into destinations (id, name, added) select 'network', 'Network Storage', ? where not exists (select 1 from destinations)",
-        [System.os_time(:millisecond)]
-      )
+    if System.get_env("BACKUPS_BUCKET") && database.query(db, "select 1 from destinations limit 1") == [] do
+      database.query(db, "insert into destinations (id, name, added) values ('network', 'Network Storage', ?)", [System.os_time(:millisecond)])
     end
   end
 
