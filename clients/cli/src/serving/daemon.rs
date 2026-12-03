@@ -167,6 +167,11 @@ impl Launch {
         if standby {
             server.env("ONE_SERVER_STANDBY", "1");
         }
+        // What its network's admin sets for it, as their secrets manager writes it (Infisical's Agent, `op inject`):
+        // `env` in its folder, owner-only, read each time a build starts, so one changed since reaches the next.
+        if let Ok(given) = dotenvy::from_path_iter(here.folder.join("env")) {
+            server.envs(given.collect::<Result<Vec<_>, _>>().context("its env file isn't one line for each NAME=value")?);
+        }
         // What its last start read of the bucket is asked again as it boots, and told it on its input
         // (`prefetch`), where it kept what that was.
         #[cfg(unix)]

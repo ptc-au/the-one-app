@@ -97,7 +97,7 @@ pub(super) async fn join(client: &Client, here: &Here, key: &str, who: &str) -> 
 }
 
 /// Whether this machine was given the network's keys: in the env file its secrets manager writes beside its server
-/// (`client::system`), or in its environment, as the fallback server's container is given its Worker's secrets.
+/// (`serving::daemon`), or in its environment, as the fallback server's container is given its Worker's secrets.
 fn keyed(here: &Here) -> bool {
     env::var_os("BUCKET").is_some()
         || fs::read_to_string(here.folder.join("env")).is_ok_and(|env| env.lines().any(|line| line.starts_with("BUCKET=")))
