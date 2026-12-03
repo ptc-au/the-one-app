@@ -128,26 +128,22 @@ defmodule GitHubSync.GitHub do
   end
 
   @doc """
-  Whether GitHub's branches and tags of `full` are other than they were when `etags` were given, as a conditional
-  request asks (`If-None-Match`, which GitHub answers 304 without counting it against the app's rate limit): `:unchanged`,
-  or `{:moved, etags}` with the ones to ask with next, once whatever moved has been brought in. Without `etags`
-  (`nil`), they've moved.
+  Whether GitHub's refs of `full` (its branches and tags, and any other it keeps) are other than they were when `etag`
+  was given, as a conditional request asks (`If-None-Match`, which GitHub answers 304 without counting it against the
+  app's rate limit): `:unchanged`, or `{:moved, etag}` with the one to ask with next, once whatever moved has been
+  brought in. Without an `etag` (`nil`), they've moved.
   """
-  def moved(call, token, full, etags) do
-    now =
-      for kind <- ["heads", "tags"], into: %{} do
-        path = "/repos/#{full}/git/matching-refs/#{kind}"
-        had = etags && etags[kind]
-        headers = if had, do: Map.put(headers({:token, token}), "if-none-match", had), else: headers({:token, token})
+  def moved(call, token, full, etag) do
+    path = "/repos/#{full}/git/matching-refs/"
+    headers = if etag, do: Map.put(headers({:token, token}), "if-none-match", etag), else: headers({:token, token})
 
-        case Call.fetch(call, %{url: @api <> path, headers: headers}) do
-          %{status: 304} -> {kind, had}
-          %{status: 200, headers: %{"etag" => etag}} -> {kind, etag}
-          %{status: status, body: answer} -> refused("GET", path, status, answer)
-        end
-      end
-
-    if now == etags, do: :unchanged, else: {:moved, now}
+    case Call.fetch(call, %{url: @api <> path, headers: headers}) do
+      %{status: 304} -> :unchanged
+      %{status: 200, headers: %{"etag" => etag}} -> {:moved, etag}
+      # An empty repo has no refs to list, and has nothing to say it hasn't moved.
+      %{status: 409} -> {:moved, nil}
+      %{status: status, body: answer} -> refused("GET", path, status, answer)
+    end
   end
 
   @doc "GitHub's refs of `full`, each sha by its name, as a push is told them first (git's smart HTTP protocol)."

@@ -5,7 +5,7 @@ defmodule GitHubSync do
   (`connect`), whose private key the network's Vault keeps, and installed on an organisation for the repos chosen
   there. A repo made with `create` is made on GitHub by the app, so its installation reaches it at once.
 
-  - GitHub to the network: each minute (`sync`), each repo whose branches or tags moved on GitHub since it last synced
+  - GitHub to the network: each minute (`sync`), each repo whose refs moved on GitHub since it last synced
     (a conditional request, `GitHub.moved/4`), and each one that hasn't synced for an hour, is fetched and its
     branches and tags pushed into the network's repo of the same name, made the first time, through Git Repos' own
     `git` tool, as any push is. A repo the installation no longer reaches stops syncing, and its repo in the network
@@ -164,7 +164,7 @@ defmodule GitHubSync do
     app = connected(call) || raise(OneCore.Call.Refused, "GitHub Sync isn't connected to GitHub yet.")
     token = token(call, app)
     full = GitHub.create(call, token, app["org"], name, Map.get(inputs, "private", true))
-    synced(call, token, full)
+    synced(call, token, full, nil, moved(call, token, full, nil))
   end
 
   def call("sync", _inputs, call) do
@@ -181,8 +181,10 @@ defmodule GitHubSync do
         # A repo the installation no longer reaches stops syncing.
         gone = for %{"repo" => repo} <- before, repo not in repos, do: Artifact.remove(call.own, "repos/" <> repo)
 
-        # A minute in which nothing moved on GitHub asks it only whether anything did, and nothing else.
-        synced = for full <- fulls, do: synced(call, token, full)
+        # A minute in which nothing moved on GitHub asks it only whether anything did, of every repo at once.
+        known = Map.new(before, &{&1["repo"], &1})
+        moves = fulls |> Task.async_stream(&moved(call, token, &1, known[repo(&1)]), timeout: :infinity) |> Enum.map(fn {:ok, moved} -> moved end)
+        synced = for {full, moved} <- Enum.zip(fulls, moves), do: synced(call, token, full, known[repo(full)], moved)
         kept = if gone == [] and Enum.all?(synced, &(&1 == :unchanged)), do: before, else: records(call)
         # Only a sync that changed what a screen shows says so: one every minute that changed only when each repo
         # last synced told every client every minute (3 Dec: 8,000 a week on the owner's Mac).
@@ -193,22 +195,34 @@ defmodule GitHubSync do
 
   defp unsynced(records), do: Enum.map(records, &Map.delete(&1, "synced"))
 
-  # Syncs one repo, making it in the network the first time, if its branches or tags moved on GitHub since it last
-  # did (`GitHub.moved/4`), and keeps how that went. Gives its record, or `:unchanged`. A repo whose last sync failed
-  # syncs again whatever GitHub says.
-  defp synced(call, token, full) do
+  # Whether GitHub's refs of `full` moved since it last synced, `was` being its record (`GitHub.moved/4`): `:unchanged`,
+  # `{:moved, etag}`, or `{:error, why}`. A repo that isn't kept, or whose last sync failed, has moved whatever GitHub says.
+  defp moved(call, token, full, was) do
+    GitHub.moved(call, token, full, if(was && was["error"] == nil, do: Cache.get(__MODULE__, {:refs, full})))
+  rescue
+    error -> {:error, error}
+  end
+
+  # Syncs one repo, making it in the network the first time, if its refs moved on GitHub (`moved/3`), and keeps how that
+  # went. Gives its record, or `:unchanged`.
+  defp synced(call, token, full, was, moved) do
     repo = repo(full)
-    was = record(call, repo)
-    refs = if was && was["error"] == nil, do: Cache.get(__MODULE__, {:refs, full})
 
     try do
-      with {:moved, moved} <- GitHub.moved(call, token, full, refs) do
-        if was == nil and not Enum.any?(Call.tool(call, "git-repos", "list", %{})["repos"], &(&1["repo"] == repo)),
-          do: Call.tool(call, "git-repos", "create", %{"name" => name(full)})
+      case moved do
+        {:error, error} ->
+          raise error
 
-        pull(call, token, full, repo)
-        Cache.put(__MODULE__, {:refs, full}, moved, @resync)
-        kept(call, repo, %{"github" => full, "repo" => repo, "synced" => now(), "error" => nil})
+        :unchanged ->
+          :unchanged
+
+        {:moved, etag} ->
+          if was == nil and not Enum.any?(Call.tool(call, "git-repos", "list", %{})["repos"], &(&1["repo"] == repo)),
+            do: Call.tool(call, "git-repos", "create", %{"name" => name(full)})
+
+          pull(call, token, full, repo)
+          Cache.put(__MODULE__, {:refs, full}, etag, @resync)
+          kept(call, repo, %{"github" => full, "repo" => repo, "synced" => now(), "error" => nil})
       end
     rescue
       error ->
