@@ -83,7 +83,7 @@ impl Client {
                             if let Some(content) = content.as_object_mut() {
                                 content.remove("uri");
                             }
-                            write(&client.home.join("cache").join("sha256").join(hash), content.to_string().as_bytes())?;
+                            keep_file(&client.home.join("cache").join("sha256").join(hash), content.to_string().as_bytes())?;
                         }
                         client.keep("resources/read", &read, &response)
                     }
@@ -122,7 +122,7 @@ impl Client {
                 _ => Ok(()),
             };
         }
-        write(&file, response.to_string().as_bytes())
+        keep_file(&file, response.to_string().as_bytes())
     }
 
     /// What a server last answered `method` with.
@@ -283,16 +283,30 @@ fn unkept(response: &Value) -> bool {
 /// that's out of memory, a laptop that loses power) can leave the name on a file with nothing in it, as ext4 and f2fs
 /// do.
 pub(crate) fn write(file: &Path, bytes: &[u8]) -> Result<()> {
+    named(file, bytes, true)
+}
+
+/// Writes a file of the cache whole, as `write`, but leaves it to the system when it's on the disk, as a browser's
+/// HTTP cache does: one a system that died left with nothing in it isn't JSON, so it's read as not kept (`cached`)
+/// and asked again. A Mac's sync is `F_FULLFSYNC`, which empties the whole disk's cache and holds what else reads or
+/// writes it: an app's open wrote some of its answers here and waited 55-120 ms on them (4 Dec).
+fn keep_file(file: &Path, bytes: &[u8]) -> Result<()> {
+    named(file, bytes, false)
+}
+
+fn named(file: &Path, bytes: &[u8], synced: bool) -> Result<()> {
     let folder = file.parent().context("what's kept is kept in a folder")?;
     fs::create_dir_all(folder)?;
     let mut writing = tempfile::NamedTempFile::new_in(folder)?;
     writing.write_all(bytes)?;
-    writing.as_file().sync_all()?;
+    if synced {
+        writing.as_file().sync_all()?;
+    }
     // Named by std's rename, not tempfile's `persist`: on Windows, MoveFileEx alone is refused (Access is denied)
     // where another ask has the file open to read it, and std's rename then replaces it as POSIX's does.
     let written = writing.into_temp_path().keep()?;
     fs::rename(&written, file).inspect_err(|_| drop(fs::remove_file(&written)))?;
-    sync_folder(folder)
+    if synced { sync_folder(folder) } else { Ok(()) }
 }
 
 /// Puts the names in `folder` on the disk (fsync of the directory, as POSIX's rename needs for the name to last).
