@@ -9,6 +9,7 @@ import { BarEnd, Button, Icon, type IconName } from "./button.tsx"
 import { messages } from "../words.ts"
 import { createButton } from "../headless-components/button.ts"
 import { createPop } from "../headless-components/split.ts"
+import { anchor } from "../headless-components/toast.ts"
 import { ListKeys, ListStyle } from "./list.tsx"
 import { Empty } from "./states.tsx"
 import { Tips, type Tip } from "./tips.tsx"
@@ -369,6 +370,7 @@ export function Screen(props: { heading?: JSX.Element; action?: JSX.Element; flo
     (now) => void (now !== undefined && setRest(now)),
   )
   const keyboard = () => typing() > 0 && clear() < rest()
+  const [footHeight, setFootHeight] = createSignal(0)
   const [leadingHeight, setLeadingHeight] = createSignal(0)
   const [trailingHeight, setTrailingHeight] = createSignal(0)
   // Under a finger, a first screen draws its heading large itself.
@@ -395,6 +397,12 @@ export function Screen(props: { heading?: JSX.Element; action?: JSX.Element; flo
   // Where there's room, its floating actions are a row at its foot, as Mail's and Finder's bottom bars hold a pane's
   // add and its main action.
   const footed = () => !floating() && !!props.floatingActions
+  // Toasts rest above its controls at the window's foot, as a snackbar does above a bottom app bar and a FAB: how far
+  // up the tallest of them reaches, while they show.
+  createEffect(
+    () => Math.max(props.toolbar && !(!computer && keyboard()) ? toolbarHeight() : 0, footed() ? footHeight() : 0, floating() && !keyboard() ? safeArea().bottom + Math.max(leadingHeight(), trailingHeight()) : 0),
+    (height) => (height > 0 ? anchor(height) : undefined),
+  )
   const [scrolled, setScrolled] = createSignal(0)
   const [largeHeight, setLargeHeight] = createSignal(laid.large)
   const [barHeight, setBarHeight] = createSignal<number | undefined>(laid.bar)
@@ -521,7 +529,7 @@ export function Screen(props: { heading?: JSX.Element; action?: JSX.Element; flo
         </View>
       </Show>
       <Show when={footed()}>
-        <View role="toolbar" style={look.foot}>
+        <View role="toolbar" style={look.foot} onLayout={(event) => setFootHeight(event.currentTarget.getBoundingClientRect().height)}>
           <For each={props.floatingActions?.leading}>
             {(one) => (
               <Button size="icon" shape="capsule" variant={one.primary ? "default" : "secondary"} aria-label={one.label} disabled={one.disabled} onPress={one.onPress}>

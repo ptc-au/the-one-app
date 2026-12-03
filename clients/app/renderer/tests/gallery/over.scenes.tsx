@@ -1,5 +1,7 @@
 import { createSignal, For, onCleanup, Show } from "solid-js"
-import { Alert, Button, keydown, Menu, ReorderList, Screen, Sheet, Spinner, Text, toast, View, type Scenes } from "ui"
+import { Alert, Button, Icon, keydown, Menu, ReorderList, Screen, Sheet, Spinner, styles, Text, toast, View, type Scenes } from "ui"
+
+const phone = styles({ window: { height: 844 }, foot: { flexGrow: 1, justifyContent: "flex-end", alignItems: "flex-start", paddingBottom: 50 }, top: { paddingTop: 47 }, toolbar: { flexDirection: "row", alignItems: "center", gap: 8, paddingInline: 16, paddingBlock: 12 }, total: { flexGrow: 1, textAlign: "end" } })
 
 const OwnMenu = (props: { onSelect?: (value: string) => void; onOpenChange?: (open: boolean) => void }) => (
   <Menu.Root onSelect={props.onSelect} onOpenChange={props.onOpenChange}>
@@ -57,9 +59,61 @@ const undo = { role: "button", name: "Undo" }
 const deleted = { role: "listitem", name: "Note deleted" }
 const toastChecks = {
   "It goes by itself after its time": ["Delete Note", { expect: { shown: deleted } }, { wait: 7500 }, { expect: { shown: deleted } }, { wait: 1000 }, { expect: { gone: deleted } }],
+  "One that went under the pointer leaves the next its time": ["Delete Note", { wait: 300 }, undo, { hover: { x: 195, y: 100 } }, "Delete Note", { hover: { x: 195, y: 100 } }, { wait: 8500 }, { expect: { gone: deleted } }],
+  "Escape dismisses it": ["Delete Note", { expect: { shown: deleted } }, { key: "Escape" }, { expect: { gone: deleted } }],
   "Hovered, it stays, and goes once the pointer leaves": ["Delete Note", { hover: undo }, { wait: 9000 }, { expect: { shown: deleted } }, { hover: { x: 195, y: 420 } }, { wait: 8500 }, { expect: { gone: deleted } }],
   "Its action runs and closes it": ["Delete Note", { wait: 300 }, undo, { expect: { text: "Restored" } }, { expect: { gone: deleted } }],
   "In the background, its time stands still": ["Delete Note", { away: 9000 }, { expect: { shown: deleted } }],
+}
+
+/// A screen with a bottom bar of its own, a toolbar or floating actions, which a toast rests above, and what its button did, as text.
+const Barred = (props: { floating?: boolean }) => {
+  const [prepared, setPrepared] = createSignal(false)
+  const prepare = () => setPrepared(true)
+  return (
+    <Screen
+      heading="Claims"
+      largeTitleDisplayMode="never"
+      toolbar={
+        props.floating ? undefined : (
+          <View style={phone.toolbar}>
+            <Button size="icon" shape="capsule" aria-label="Scan" onPress={() => {}}>
+              <Icon name="camera" />
+            </Button>
+            <Text style={phone.total}>$130.87</Text>
+            <Button shape="capsule" onPress={prepare}>
+              Prepare
+              <Icon name="arrow-right" />
+            </Button>
+          </View>
+        )
+      }
+      floatingActions={props.floating ? { leading: [{ icon: "plus", label: "Add Receipt", onPress: () => {} }], trailing: { icon: "list-checks", label: "Prepare", onPress: prepare } } : undefined}
+    >
+      <Button onPress={() => toast("Removed the copy of Main Beach Fish Grotto", { action: { label: "Undo", run: () => {} } })}>Remove Copy</Button>
+      <Text>{prepared() ? "Prepared" : "Not prepared"}</Text>
+    </Screen>
+  )
+}
+const removed = { role: "listitem", name: "Removed the copy of Main Beach Fish Grotto" }
+const barChecks = (bar: string) => ({
+  "A toast rests above the bar, and the bar is still pressed": ["Remove Copy", { expect: { shown: removed } }, { expect: { apart: { of: removed, from: { role: "toolbar" } } } }, bar, { expect: { text: "Prepared" } }],
+})
+
+/// A control at the window's foot, level with a short toast but not under it: the strip the toasts are laid out in is the width
+/// of the window, and a press on it where no toast is goes to the screen.
+const Beside = () => {
+  const [pressed, setPressed] = createSignal(false)
+  return (
+    <View style={phone.window}>
+      <View style={phone.top} />
+      <Button onPress={() => toast("Saved")}>Save</Button>
+      <Text>{pressed() ? "Pressed" : "Not pressed"}</Text>
+      <View style={phone.foot}>
+        <Button variant="secondary" onPress={() => setPressed(true)}>Corner</Button>
+      </View>
+    </View>
+  )
 }
 
 /// A menu whose items are asked for again and again, each answer new objects, as a page's data refreshing does (the
@@ -218,8 +272,20 @@ export default {
   "Over the page/Toast": {
     alone: true,
     taps: ["Delete Note"],
+    motions: {
+      "Swiped down": { from: deleted, gesture: { drag: [0, 90] } },
+      "Swiped aside": { from: deleted, gesture: { drag: [160, 0] } },
+      "Pulled down a little": { from: deleted, gesture: { drag: [0, 20] } },
+    },
+    checks: {
+      "Pressed on its text, as a finger does, it goes as it would": [{ wait: 300 }, { role: "listitem", name: "Note deleted", position: { x: 20, y: 10 } }, { wait: 8500 }, { expect: { gone: deleted } }],
+      "Swiped down, it's gone": [{ wait: 400 }, { trace: "traces/toast-swipe-down.json" }, { expect: { gone: deleted } }],
+    },
     render: () => <Button onPress={() => toast("Note deleted", { action: { label: "Undo", run: () => {} } })}>Delete Note</Button>,
   },
+  "Over the page/Toast beside a control": { alone: true, layout: "fullscreen", touch: true, safeArea: [47, 0, 34, 0], render: () => <Beside />, taps: ["Save"], checks: { "A press beside it goes to the screen": ["Save", { expect: { shown: { role: "listitem", name: "Saved" } } }, "Corner", { expect: { text: "Pressed" } }] } },
+  "Over the page/Toast above a toolbar": { alone: true, layout: "fullscreen", touch: true, safeArea: [47, 0, 34, 0], render: () => <View style={phone.window}><Barred /></View>, taps: ["Remove Copy"], checks: barChecks("Prepare") },
+  "Over the page/Toast above floating actions": { alone: true, layout: "fullscreen", touch: true, safeArea: [47, 0, 34, 0], render: () => <View style={phone.window}><Barred floating /></View>, taps: ["Remove Copy"], checks: barChecks("Prepare") },
   // Hovered, as a pointer does: a computer's, in a narrow window.
   "Over the page/Toast, by itself": { render: () => <Toasts />, touch: false, checks: toastChecks, repeats: ["Delete Note", { wait: 300 }, undo, { wait: 600 }] },
   "Over the page/A tool's error as a toast": {
