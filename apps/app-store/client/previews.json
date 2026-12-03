@@ -223,6 +223,14 @@
       "permissions_groups": {
         "groups": []
       },
+      "home-screen_pages": {
+        "who": "users/sam",
+        "arranges": true,
+        "pages": [{ "items": [{ "entrypoint": "notes/client/index.html" }], "hidden": false }],
+        "library": [],
+        "widgets": [],
+        "apps": [{ "app": "users/sam/own/notes", "name": "notes" }, { "app": "users/sam/own/calendar-sync", "name": "calendar-sync" }]
+      },
       "sign-in_everyone": {
         "people": [
           {
@@ -1679,6 +1687,10 @@
   "App See All, linked to": {
     "like": "Marketplace",
     "page": "client/index.html#details&name=notes"
+  },
+  "App page, its Add to": {
+    "like": "Category",
+    "taps": ["Calendar Sync", { "role": "button", "name": "Add to" }]
   },
   "Install Failed": {
     "like": "Category",

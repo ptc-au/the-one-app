@@ -1,5 +1,5 @@
-// App Store: every app the network can install, a row of each category. An app's page has Get, which installs it, and
-// a row for each owner, with where its install is for them and what to do about it: managing what's installed is
+// App Store: every app the network can install, a row of each category. An app's page has Add to, which puts it on a
+// Home Screen, and a row for each owner, with where its install is for them and what to do about it: managing what's installed is
 // otherwise the App Library's. An app's page is a screen of its own, `app-store_app { name }` at /app-store/notes, as
 // GitHub's repos are, which a link, reload and Back open.
 import { createMemo, createProjection, createSignal, For, Match, refresh, Show, Switch } from "solid-js"
@@ -105,7 +105,23 @@ const owners = createMemo(async () => {
   )
   return { owners: all, me: all[0].who, called }
 })
-changed(() => (refresh(market), refresh(owners)))
+/** A Home Screen, as `home-screen_pages` answers it: whether this person arranges it, what's on it and what opens there. */
+interface Home {
+  subject?: string
+  name: string
+  arranges: boolean
+  pages: { items: { entrypoint?: string }[] }[]
+  apps: { app: string; name: string }[]
+}
+
+/// The Home Screens this person sees: theirs, their groups' and everyone's. One that can't be read isn't offered.
+const homes = createMemo(async () => {
+  const groups = await json<{ groups: { group: string; called: string }[] }>("permissions_groups").then(({ groups }) => groups)
+  const whose: { subject?: string; name: string }[] = [{ name: "You" }, ...groups.map(({ group, called }) => ({ subject: group, name: called })), { subject: "network", name: "Everyone" }]
+  const all = await Promise.all(whose.map((home) => json<Home>("home-screen_pages", {}, home.subject).then((pages) => ({ ...pages, ...home }), () => undefined)))
+  return all.filter((home) => !!home)
+})
+changed(() => (refresh(market), refresh(owners), refresh(homes)))
 
 type Owners = Awaited<ReturnType<typeof owners>>
 type Market = typeof market
@@ -156,7 +172,6 @@ async function act(owner: Owner, app: string | null, what: string, run: () => Pr
   }
 }
 
-const install = (owner: Owner, listed: Listed) => act(owner, listed.app, "install", () => call("install", { app: listed.app }, { subject: owner.subject }))
 const retry = (owner: Owner, done: Install) => act(owner, done.app, "retry", () => call("apps_retry", { name: done.name }, { subject: owner.subject }))
 
 /// Uninstalls, first warning where apps installed for them require it: they go too.
@@ -272,40 +287,34 @@ function Chip(props: { chosen: boolean; onPress: () => void; children: Element }
   )
 }
 
-/// Get, on an app's page: it installs the app for whoever it can still be installed for, and where that's more than one
-/// owner, asks who, in a menu under it. Once there's nobody left you may install it for, it's Open where the app has
-/// a screen and is installed, as an iPhone's App Store has it: for you first, then the owners after you.
-function Get(props: { all: Owners; listed: Listed }) {
-  const left = () => props.all.owners.filter((owner) => !only(props.all, owner) && !owner.installs.some((install) => install.app === props.listed.app))
-  const busy = () => left().some((owner) => working() === `${owner.who}|${props.listed.app}|install`)
-  const opens = () =>
-    props.listed.entrypoints.length
-      ? props.all.owners.flatMap((owner) => owner.installs.filter((done) => done.app === props.listed.app && done.state === "installed").map((done) => ({ owner, done })))[0]
-      : undefined
+/// Add to, on an app's page: it puts the app on any Home Screen this person may arrange where it opens, and isn't on
+/// already, as the App Library's long press does: theirs, a group's they edit, and everyone's if they own the network.
+/// Where it opens for them, Open is beside it.
+function AddTo(props: { listed: Listed }) {
+  const named = (home: Home) => home.apps.find((app) => app.app === props.listed.app)?.name
+  const where = () => homes().filter((home) => home.arranges && named(home) && !home.pages.some((page) => page.items.some((item) => item.entrypoint?.startsWith(`${named(home)}/`))))
+  const opens = () => (props.listed.entrypoints.length ? homes().find((home) => named(home)) : undefined)
+  const add = (home: Home) =>
+    call("home-screen_add", { entrypoint: named(home) }, { subject: home.subject }).then(
+      () => (toast(`Added to ${home.subject ? `${home.name}'s ` : ""}Home Screen`), refresh(homes)),
+      (error) => toast(error as Error),
+    )
   return (
-    <Show when={left().length || busy()} fallback={<Show when={opens()}>{(it) => <Button onPress={() => open(it().done.name, { subject: it().owner.subject })}>Open</Button>}</Show>}>
-      <Show
-        when={left().length > 1 && !busy()}
-        fallback={
-          <Button loading={busy()} onPress={() => install(left()[0], props.listed)}>
-            Get
-          </Button>
-        }
-      >
-        <Menu.Root onSelect={(value) => install(left().find((owner) => owner.who === value)!, props.listed)}>
-          <Menu.Trigger variant="default">Get</Menu.Trigger>
+    <View style={look.busy}>
+      <Show when={opens()}>{(home) => <Button onPress={() => open(named(home())!, { subject: home().subject })}>Open</Button>}</Show>
+      <Show when={props.listed.entrypoints.length && where().length}>
+        <Menu.Root onSelect={(value) => add(where().find((home) => (home.subject ?? "") === value)!)}>
+          <Menu.Trigger variant="secondary">Add to</Menu.Trigger>
           <Menu.Positioner>
             <Menu.Content>
-              <Menu.Group label="Install for">
-                <For each={left()} keyed={(owner) => owner.who}>
-                  {(owner) => <Menu.Item value={owner().who}>{owner().name}</Menu.Item>}
-                </For>
-              </Menu.Group>
+              <For each={where()} keyed={(home) => home.subject ?? ""}>
+                {(home) => <Menu.Item value={home().subject ?? ""}>{home().subject ? `${home().name}'s Home Screen` : "Home Screen"}</Menu.Item>}
+              </For>
             </Menu.Content>
           </Menu.Positioner>
         </Menu.Root>
       </Show>
-    </Show>
+    </View>
   )
 }
 
@@ -410,7 +419,7 @@ function Page(props: { market: Market; all: Owners; listed: Listed }) {
           </View>
           <Show when={props.listed.app}>
             <View style={look.row}>
-              <Get all={props.all} listed={props.listed} />
+              <AddTo listed={props.listed} />
             </View>
           </Show>
         </View>

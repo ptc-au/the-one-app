@@ -1,4 +1,4 @@
-import { onSettled, refresh, Show, untrack } from "solid-js"
+import { For, onSettled, refresh, Show, untrack } from "solid-js"
 import { call, confirm, covers, haptic, Icon, type IconName, Image, keydown, pinShortcut, Pressable, Text, toast, View, viewport } from "ui"
 import { type Held } from "./machine.ts"
 import { type Entrypoint, type Item, type Widget as WidgetItem, src } from "./types.ts"
@@ -55,9 +55,9 @@ export function Holding(props: { owner: Owner; index: number; held: Held }) {
     if (!listed || listed.installed.removes) return undefined
     return `This is ${whose(listed.installed.for)}'s, and you're not one of its owners.`
   }
-  const adding = () => {
+  const adding = (owner: Owner) => () => {
     dismiss()
-    addToHome(props.owner, props.index, props.held.item!)
+    addToHome(owner, untrack(owners).indexOf(owner), props.held.item!)
   }
   onSettled(() => {
     haptic("medium")
@@ -73,8 +73,9 @@ export function Holding(props: { owner: Owner; index: number; held: Held }) {
   const left = Math.max(12, Math.min(width - 252, held.x))
   const item = props.held.item
   const library = props.held.from === "library"
-  // It's added from here only where it opens, onto the pages of whoever Home was last on; elsewhere, it's carried there.
-  const adds = library && !!item && addable(item, props.owner)
+  // It's added from the App Library to any Home Screen whoever holds it may arrange where it opens: theirs, a group's
+  // they edit, and everyone's if they own the network.
+  const adds = library && item ? untrack(owners).filter((owner) => addable(item, owner)) : []
   // An app the device's own home screen opens by its link alone: one that opens for whoever opens it, not a group.
   const app = item && !item.widget ? (item as Entrypoint) : undefined
   const pinnable = pins() && !!app && (app.subject === "user" || (!app.subject && !props.owner.subject))
@@ -119,8 +120,12 @@ export function Holding(props: { owner: Owner; index: number; held: Held }) {
         <Show when={!library}>
           <HoldItem label="Edit Home Screen" icon="squares-four" onPress={edit} />
         </Show>
-        <Show when={adds}>
-          <HoldItem label={props.index ? `Add to ${props.owner.name}'s Home Screen` : "Add to Home Screen"} icon="plus-circle" onPress={adding} />
+        {/* One Home Screen it can go on is Add to Home Screen; more are each by whose, under it. */}
+        <Show when={adds.length > 1} fallback={<For each={adds}>{(owner) => <HoldItem label={owner.subject ? `Add to ${owner.name}'s Home Screen` : "Add to Home Screen"} icon="plus-circle" onPress={adding(owner)} />}</For>}>
+          <View style={looks.installedFor}>
+            <Text style={looks.note}>Add to Home Screen</Text>
+          </View>
+          <For each={adds}>{(owner) => <HoldItem label={owner.subject ? owner.name : "Yours"} icon="plus-circle" onPress={adding(owner)} />}</For>
         </Show>
         <Show when={pinnable}>
           <HoldItem label="Add to Android Home Screen" icon="device-mobile" onPress={pinning} />
