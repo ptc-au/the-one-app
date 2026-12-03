@@ -44,7 +44,7 @@ grep -qE '(^|[^[:alnum:]_-])rm[[:space:]][^|;&]*(/tmp|/var/tmp)/[^[:space:]]*\*'
   refuse "A wildcard here matches other agents' files too: remove only the exact paths you made."
 
 # The installed client's files hold this device's token for the owner's live network.
-grep -qE 'app\.theone\.client' <<<"$command" && grep -qE '(^|[^[:alnum:]_-])(cat|head|tail|less|more|sed|grep|rg|jq|cp|xxd|strings)[[:space:]]' <<<"$command" &&
+grep -qE '(\.local/share|\.config|Application Support|AppData)[^[:space:]]*/app\.theone\.client' <<<"$command" && grep -qE '(^|[^[:alnum:]_-])(cat|head|tail|less|more|sed|grep|rg|jq|cp|xxd|strings)[[:space:]]' <<<"$command" &&
   refuse "The client's own files hold this device's token: never print or copy them. Use a network of your own (tooling/network) to see what a client keeps."
 
 # Only the owner changes the live network's Vault.
