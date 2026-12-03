@@ -1,13 +1,15 @@
 // The web client's service worker: what shows a notification in a browser, as a phone's notification extension does
 // (`apps/notifications/client/native/src/lib.rs`). It holds this browser's notification key, made here once, which
 // the page registers with its push subscription (`host.js`), and a push carries the notification encrypted to it, as
-// a server sealed it (`apps/encryption/client/native/src/cipher.rs`): HPKE's base mode with X25519, HKDF-SHA256 and
+// a server sealed it (`apps/encryption/client/native/src/cipher.rs`): HPKE's base mode with X-Wing, HKDF-SHA256 and
+// AES-256-GCM, to the X-Wing key derived from it, which it registers signed by it, as a machine publishes one
+// (`x_wing`). One sealed before X-Wing, to a browser that registered none, is X25519, HKDF-SHA256 and
 // ChaCha20-Poly1305, to the key's X25519 form. A tap opens the app it's from, in a window of this address. `edge.js`
 // builds it, with what it imports.
 /// <reference lib="webworker" />
 import { Chacha20Poly1305 } from "@hpke/chacha20poly1305"
-import { CipherSuite, HkdfSha256 } from "@hpke/core"
-import { DhkemX25519HkdfSha256 } from "@hpke/dhkem-x25519"
+import { Aes256Gcm, CipherSuite, DhkemX25519HkdfSha256, HkdfSha256 } from "@hpke/core"
+import { XWing } from "@hpke/hybridkem-x-wing"
 import { ed25519 } from "@noble/curves/ed25519.js"
 import { bytesToHex as hex } from "@noble/curves/utils.js"
 import { get, set } from "idb-keyval"
@@ -25,15 +27,44 @@ async function key() {
   return secret
 }
 
-const suite = new CipherSuite({ kem: new DhkemX25519HkdfSha256(), kdf: new HkdfSha256(), aead: new Chacha20Poly1305() })
+const xWing = new CipherSuite({ kem: new XWing(), kdf: new HkdfSha256(), aead: new Aes256Gcm() })
+const x25519 = new CipherSuite({ kem: new DhkemX25519HkdfSha256(), kdf: new HkdfSha256(), aead: new Chacha20Poly1305() })
+/** What's encrypted with X-Wing starts with: its HPKE suite's IDs (X-Wing, HKDF-SHA256, AES-256-GCM). */
+const X_WING = [0x64, 0x7a, 0x00, 0x01, 0x00, 0x02]
+/** An X-Wing encapsulated key's length. */
+const ENCAPPED = 1120
+
+const text = (/** @type {string} */ what) => new TextEncoder().encode(what)
+
+/** The X-Wing private key of a machine's Ed25519 `secret`, as `cipher.rs` derives it: HKDF-SHA256 with no salt. @param {Uint8Array} secret */
+async function xWingSeed(secret) {
+  const hkdf = await crypto.subtle.importKey("raw", secret.slice(), "HKDF", false, ["deriveBits"])
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(32), info: text("one/encryption/2/x-wing") }, hkdf, 256))
+}
+
+/** This browser's X-Wing key as it registers it: the key and its Ed25519 signature of it, in base64 (`cipher.rs`'s `x_wing`). @param {Uint8Array} secret */
+async function xWingPublished(secret) {
+  const { publicKey } = await xWing.kem.generateKeyPairDerand(await xWingSeed(secret))
+  const public_ = new Uint8Array(await xWing.kem.serializePublicKey(publicKey))
+  const signature = ed25519.sign(new Uint8Array([...text("one/encryption/2/x-wing\n"), ...public_]), secret)
+  return btoa(String.fromCharCode(...public_, ...signature))
+}
 
 /** A notification as this browser opens it, from what its push carried (`n`, base64): `{title, text, app}`. @param {string} sealed */
 async function opened(sealed) {
   const secret = await key()
   const bytes = Uint8Array.from(atob(sealed), (char) => char.charCodeAt(0))
-  const recipientKey = await suite.kem.importKey("raw", ed25519.utils.toMontgomerySecret(secret).slice().buffer, false)
-  const info = new TextEncoder().encode(`one/notifications/1/notification\n${hex(ed25519.getPublicKey(secret))}`)
-  const plain = await suite.open({ recipientKey, enc: bytes.slice(0, 32).buffer, info: info.buffer }, bytes.slice(32).buffer)
+  const info = text(`one/notifications/1/notification\n${hex(ed25519.getPublicKey(secret))}`)
+  const plain =
+    bytes.length > X_WING.length + ENCAPPED && X_WING.every((byte, at) => bytes[at] === byte)
+      ? await xWing.open(
+          { recipientKey: await xWing.kem.deserializePrivateKey((await xWingSeed(secret)).buffer), enc: bytes.slice(X_WING.length, X_WING.length + ENCAPPED).buffer, info },
+          bytes.slice(X_WING.length + ENCAPPED).buffer,
+        )
+      : await x25519.open(
+          { recipientKey: await x25519.kem.importKey("raw", ed25519.utils.toMontgomerySecret(secret).slice().buffer, false), enc: bytes.slice(0, 32).buffer, info },
+          bytes.slice(32).buffer,
+        )
   return JSON.parse(new TextDecoder().decode(plain))
 }
 
@@ -56,7 +87,7 @@ async function register(own) {
     subscription = null
   }
   subscription ??= await pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: vapid })
-  const call = { name: "notifications_register", arguments: { ...own, via: "webpush", token: JSON.stringify(subscription), key: hex(ed25519.getPublicKey(await key())) }, _meta: { "io.modelcontextprotocol/clientInfo": { name: "one-web" } } }
+  const call = { name: "notifications_register", arguments: { ...own, via: "webpush", token: JSON.stringify(subscription), key: hex(ed25519.getPublicKey(await key())), x_wing: await xWingPublished(await key()) }, _meta: { "io.modelcontextprotocol/clientInfo": { name: "one-web" } } }
   const response = await fetch("/mcp", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: call }) })
   if (!response.ok) throw new Error(response.status === 401 ? "Sign in again." : "The network didn't answer.")
   const { result, error } = await response.json()

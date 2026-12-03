@@ -5,8 +5,8 @@
   "type": "module",
   "dependencies": {
     "@hpke/chacha20poly1305": "1.8.0",
-    "@hpke/core": "1.9.0",
-    "@hpke/dhkem-x25519": "1.8.0",
+    "@hpke/core": "1.10.1",
+    "@hpke/hybridkem-x-wing": "0.7.1",
     "@jridgewell/trace-mapping": "0.3.31",
     "@noble/curves": "2.4.0",
     "idb-keyval": "6.3.0",
