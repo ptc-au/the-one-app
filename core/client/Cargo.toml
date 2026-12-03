@@ -8,6 +8,8 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 data-encoding = "2"
+# A machine's X-Wing key, derived from its own (RFC 5869), as Encryption derives it (`sealed`).
+hkdf = "0.13"
 dirs = "7"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 # What this device is called, which its person is shown before they let it in.
@@ -16,7 +18,7 @@ gethostname = "1"
 ignore = "0.4"
 # Encrypting to a machine's key (RFC 9180), as Encryption does: what a server answered a write, to the device
 # that asked (`src/sealed.rs`).
-hpke = { version = "0.15", default-features = false, features = ["alloc", "getrandom", "x25519", "chacha"] }
+hpke = { version = "0.15", default-features = false, features = ["alloc", "getrandom", "x25519", "chacha", "mlkem", "aes"] }
 # Reading the edge's clock from its `Date`, by which this device corrects its own (`ask` in `src/lib.rs`).
 httpdate = "1"
 iroh.workspace = true

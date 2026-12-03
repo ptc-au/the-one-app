@@ -175,9 +175,10 @@ impl std::fmt::Debug for DeviceAuthorization {
 
 impl DeviceAuthorization {
     /// Asks the network's authorization server for a code to let the device with `key` in by, under this
-    /// machine's name, and the `command` that ran it if a terminal did, which the network lists it by.
+    /// machine's name, with its X-Wing key, and the `command` that ran it if a terminal did, which the network lists it by.
     async fn request(server: &AuthorizationServer, key: &SecretKey, command: Option<&str>) -> Result<Self> {
-        let mut ask = vec![("client_id", key.public().to_string()), ("name", name())];
+        // Its X-Wing key, signed by its own, goes with it, so whoever lets it in encrypts its person's key to it.
+        let mut ask = vec![("client_id", key.public().to_string()), ("name", name()), ("x_wing", crate::sealed::x_wing(key))];
         ask.extend(command.map(|command| ("command", command.to_owned())));
         let ask = serde_urlencoded::to_string(ask)?;
         let (given, response) = ask_edge(&server.device_authorization_endpoint, key, FORM, ask).await?;
