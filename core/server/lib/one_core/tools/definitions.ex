@@ -442,6 +442,8 @@ defmodule OneCore.Tools.Definitions do
     },
     %{
       name: "open",
+      # Asked again, it does what it did, as two devices opening at once do (`core/server/checks/open.exs`).
+      idempotent: true,
       description: """
       What a client calls as its person opens an app, as a phone opens one: makes the app's data for them, and its
       requirements', so its scheduled jobs run for them, and gives what to ask them for first (`asks`), as a phone asks

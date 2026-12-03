@@ -890,7 +890,7 @@ defmodule OneCore.Mcp do
         name: name,
         description: tool.description,
         inputSchema: tool.inputs,
-        annotations: %{readOnlyHint: tool[:read_only] == true}
+        annotations: %{readOnlyHint: tool[:read_only] == true, idempotentHint: tool[:idempotent] == true}
       }
 
       if tool[:outputs], do: Map.put(listed, :outputSchema, tool.outputs), else: listed

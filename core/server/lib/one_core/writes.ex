@@ -94,7 +94,8 @@ defmodule OneCore.Writes do
   def asked(_meta, _from, _client, _subject, _acting), do: nil
 
   @doc """
-  Claims the write this process's call is, where its request says a key and its tool `tool` doesn't only read, just
+  Claims the write this process's call is, where its request says a key and its tool `tool` neither only reads nor
+  does what it did when asked again (`idempotent`, as MCP's `idempotentHint` says), just
   before it runs, as `name` with `inputs` (as asked, before any hook changed them) for `{actor, subject}`. Gives `:run`
   where it runs here, `{:done, result}` with what it answered where it ran already or once it's done where it runs,
   or `{:not_run, why}` where it isn't to run here: it's still being done elsewhere, or the key isn't one, or was used for another call. That's an error
@@ -102,7 +103,7 @@ defmodule OneCore.Writes do
   """
   def claim(tool, name, inputs, {actor, subject}) do
     with {_id, %{write: %{} = write}} <- State.current(),
-         false <- tool[:read_only] == true,
+         false <- tool[:read_only] == true or tool[:idempotent] == true,
          path when is_binary(path) <- path(write) do
       claimed(write, path, asked(name, inputs), actor, subject)
     else
