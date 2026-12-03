@@ -17,7 +17,6 @@ Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2
 defmodule OneCore.Call do
   defstruct [:actor, :subject, :installed, :app, :caller]
   def app(_call, "database"), do: Database
-  def app(_call, "vault"), do: Vault
   def owns?(_call), do: true
   def fetch(_call, request), do: Google.fetch(request)
 end
@@ -35,19 +34,9 @@ defmodule OneCore.Hooks do
   def observe(_installed, _name, _data, _principal), do: :ok
 end
 
-# The Chat app's service account key, as the Vault keeps it: made once, as Google's are.
-defmodule Vault do
-  def value(_call, _item, "service_account_json") do
-    with [] <- :ets.lookup(:vault, :key) do
-      pem = :public_key.pem_encode([:public_key.pem_entry_encode(:RSAPrivateKey, :public_key.generate_key({:rsa, 1024, 65_537}))])
-      key = JSON.encode!(%{"client_email" => "chat@example.iam.gserviceaccount.com", "private_key" => pem})
-      :ets.insert(:vault, {:key, key})
-      key
-    else
-      [{:key, key}] -> key
-    end
-  end
-end
+# The Chat app's service account key, as the server's environment gives it: made once, as Google's are.
+pem = :public_key.pem_encode([:public_key.pem_entry_encode(:RSAPrivateKey, :public_key.generate_key({:rsa, 1024, 65_537}))])
+System.put_env("GOOGLE_CHAT_APP_CREDENTIALS", JSON.encode!(%{"client_email" => "chat@example.iam.gserviceaccount.com", "private_key" => pem}))
 
 # Google as `checks/assumptions.exs` has it. Each Workspace Events and Chat call is one ask the network may lose, hold up
 # or send twice; a token is no step, as it changes nothing at Google.
@@ -211,10 +200,10 @@ world = fn watched ->
     :fuse.install(:bucket_fuse, {{:standard, 5, 10_000}, {:reset, 60_000}})
     Explore.Bucket.start()
     Explore.Database.start()
-    for table <- [:google, :vault], do: if(:ets.whereis(table) != :undefined, do: :ets.delete_all_objects(table), else: :ets.new(table, [:named_table, :public]))
+    for table <- [:google], do: if(:ets.whereis(table) != :undefined, do: :ets.delete_all_objects(table), else: :ets.new(table, [:named_table, :public]))
 
     Explore.once(fn ->
-      GoogleChatApp.Store.save_config(network, %{"pubsub_topic" => Google.topic(), "vault_item" => "Google Chat App"})
+      GoogleChatApp.Store.save_config(network, %{"pubsub_topic" => Google.topic()})
 
       if watched != :nobody do
         GoogleChatApp.call("watch_space", %{"space" => space}, as.("users/alice"))

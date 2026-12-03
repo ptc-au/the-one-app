@@ -45,10 +45,8 @@ network, whose agents can follow its events. A person's own spaces stay theirs t
 In the Google Cloud project the Chat app is to live in:
 
 1. Turn on the **Google Chat API**, the **Google Workspace Events API** and **Cloud Pub/Sub**. Create a service
-   account with a **JSON key**, and put the key in the Vault, switched on for Google Chat App:
-   `vault_save_from_browser` takes the file the browser downloaded, or `vault_request` with `app:
-   "google-chat-app"`, the title **Google Chat App** and the field `service_account_json` asks the person to add it
-   on their own device. Google Chat App never asks for the key in chat.
+   account with a **JSON key**, and put the key file's contents in each server's environment (its env file, which its
+   secrets manager writes) as `GOOGLE_CHAT_APP_CREDENTIALS`. Google Chat App never asks for the key in chat.
 2. Create a Pub/Sub topic, `projects/<project>/topics/<topic>`, and give `chat-api-push@system.gserviceaccount.com`
    the **Pub/Sub Publisher** role on it.
 3. Call `configure` with the topic and the Chat app's `display_name`. It makes the webhook and answers its path:

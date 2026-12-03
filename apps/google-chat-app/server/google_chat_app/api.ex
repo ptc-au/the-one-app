@@ -263,7 +263,7 @@ defmodule GoogleChatApp.Api do
   end
 
   defp token(call, config, scope) do
-    %{"client_email" => email, "private_key" => pem} = key(call, config["vault_item"])
+    %{"client_email" => email, "private_key" => pem} = key()
     form = URI.encode_query(%{"grant_type" => @grant, "assertion" => assertion(email, pem, scope)})
 
     case Call.fetch(call, %{url: @token, method: "POST", headers: %{"content-type" => "application/x-www-form-urlencoded"}, body: form}) do
@@ -292,26 +292,17 @@ defmodule GoogleChatApp.Api do
     signed <> "." <> Base.url_encode64(:public_key.sign(signed, :sha256, :public_key.pem_entry_decode(entry)), padding: false)
   end
 
-  # The service account the Vault item `item` keeps, as its JSON key file has it: its `client_email` and `private_key`.
-  # It's in the Vault of whoever the app is installed for.
-  defp key(call, item) do
-    vault = %{call | actor: nil, subject: call.installed}
-
+  # The Chat app's service account, as its JSON key file has it (its `client_email` and `private_key`), in the server's
+  # environment, `GOOGLE_CHAT_APP_CREDENTIALS`, which its secrets manager gives it.
+  defp key do
     json =
-      try do
-        Call.app(vault, "vault").value(vault, item, "service_account_json")
-      rescue
-        error ->
-          raise Call.Refused,
-                "Google Chat App can't use its Chat app's service account key yet.\n\n" <>
-                  "Ask the Vault for it: vault_request with title #{item}, the field service_account_json (secret), " <>
-                  "hosts [\"googleapis.com\"] and app google-chat-app. Its person answers on their own device. " <>
-                  "The Vault said: #{Exception.message(error)}"
-      end
+      System.get_env("GOOGLE_CHAT_APP_CREDENTIALS") ||
+        raise Call.Refused,
+              "Google Chat App can't use its Chat app's service account key yet: this server has no GOOGLE_CHAT_APP_CREDENTIALS in its environment, which the network's owners add to its servers' env file."
 
     case JSON.decode(json) do
       {:ok, %{"client_email" => email, "private_key" => pem} = key} when is_binary(email) and is_binary(pem) -> key
-      _ -> raise Call.Refused, "#{item}'s service_account_json isn't a service account's JSON key file."
+      _ -> raise Call.Refused, "GOOGLE_CHAT_APP_CREDENTIALS isn't a service account's JSON key file."
     end
   end
 

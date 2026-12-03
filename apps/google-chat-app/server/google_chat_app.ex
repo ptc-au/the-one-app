@@ -1,7 +1,7 @@
 defmodule GoogleChatApp do
   @moduledoc """
-  Google Chat App: the network in Google Chat, as its own Chat app. Its service account, its JSON key in the Vault of
-  whoever it's installed for, posts, edits and deletes the app's own messages and lists the spaces it's in
+  Google Chat App: the network in Google Chat, as its own Chat app. Its service account, its JSON key in the server's
+  environment (`GOOGLE_CHAT_APP_CREDENTIALS`), posts, edits and deletes the app's own messages and lists the spaces it's in
   (`chat.bot`); and reads the messages of a space it's a member of and watches one with Google Workspace Events, with
   app authentication (`chat.app.messages.readonly`), whose events Google publishes to a Pub/Sub topic that pushes
   them to this app's webhook. No person's account is used, so nothing it does shows as a person. A Chat app can't
@@ -19,8 +19,6 @@ defmodule GoogleChatApp do
 
   alias GoogleChatApp.{Api, Store, Watch}
   alias OneCore.Call
-
-  @item "Google Chat App"
 
   # What Google says happened, as the hook and event it's followed by.
   @happened %{
@@ -46,8 +44,7 @@ defmodule GoogleChatApp do
   def requires do
     %{
       "core" => ">= 0.37.320",
-      "database" => "to keep what it's set up with, the spaces it watches and the events it has handled",
-      "vault" => "to read your Chat app's service account key"
+      "database" => "to keep what it's set up with, the spaces it watches and the events it has handled"
     }
   end
 
@@ -79,7 +76,6 @@ defmodule GoogleChatApp do
     page_size = %{type: "integer", description: "At most this many, 100 at most. 25 if left out"}
 
     config = %{
-      vault_item: string.("The Vault item that keeps the Chat app's service account key"),
       pubsub_topic: nullable.(string.("Where Google publishes the events of the spaces it watches")),
       display_name: nullable.(string.("The Chat app's name in Google Chat, as its Chat API configuration gives it")),
       webhook_path: nullable.(string.("Where Google sends events, after the network's address: /webhooks/network/google-chat-app/<token>"))
@@ -100,11 +96,10 @@ defmodule GoogleChatApp do
       %{
         name: "configure",
         description:
-          "Sets Google Chat App up: the Vault item that keeps the Chat app's service account key, the Pub/Sub topic its events come to, and its name in Google Chat. The webhook_path it answers is where Google sends events, the network's address plus it: the Chat app's HTTP endpoint, and the Pub/Sub topic's push subscription",
+          "Sets Google Chat App up: the Pub/Sub topic its events come to, and its name in Google Chat. The webhook_path it answers is where Google sends events, the network's address plus it: the Chat app's HTTP endpoint, and the Pub/Sub topic's push subscription",
         inputs: %{
           type: "object",
           properties: %{
-            vault_item: string.("The Vault item that keeps the service account's JSON key. #{@item} if left out"),
             pubsub_topic: string.("Where Google publishes a watched space's events: projects/<project>/topics/<topic>. Empty takes it away"),
             display_name: string.("The Chat app's name, as people see it in Google Chat. Empty takes it away")
           }
@@ -272,7 +267,7 @@ defmodule GoogleChatApp do
 
   defp run("configure", inputs, call) do
     config = Store.config(call)
-    values = %{"vault_item" => inputs["vault_item"] || config["vault_item"] || @item, "webhook_path" => config["webhook_path"] || Call.webhook(call, "events")}
+    values = %{"webhook_path" => config["webhook_path"] || Call.webhook(call, "events")}
     values = if Map.has_key?(inputs, "pubsub_topic"), do: Map.put(values, "pubsub_topic", topic(inputs["pubsub_topic"])), else: values
     values = if Map.has_key?(inputs, "display_name"), do: Map.put(values, "display_name", inputs["display_name"]), else: values
     Store.save_config(call, values)
@@ -477,14 +472,10 @@ defmodule GoogleChatApp do
 
   defp answer(status), do: {:ok, %{status: status, headers: [["content-type", "application/json"]], body: "{}"}}
 
-  defp configured!(call) do
-    config = Store.config(call)
-    Map.put(config, "vault_item", config["vault_item"] || @item)
-  end
+  defp configured!(call), do: Store.config(call)
 
   defp configured(config) do
     %{
-      vault_item: config["vault_item"] || @item,
       pubsub_topic: config["pubsub_topic"],
       display_name: config["display_name"],
       webhook_path: config["webhook_path"]
