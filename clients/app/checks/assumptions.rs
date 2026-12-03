@@ -30,4 +30,10 @@ pub const ASSUMPTIONS: &[Assumption] = &[
         doc: "https://docs.rs/tokio/latest/tokio/sync/broadcast/index.html",
         rules_out: "a message lost with no Lagged; a message heard twice",
     },
+    Assumption {
+        id: "mac-local-network",
+        says: "A Mac asks its user once for each program, to send to a local network's address; command-line tools run from Terminal or over SSH, and their child processes, are allowed. Any other process is tied to its responsible code (the app that started it, or a launchd agent's AssociatedBundleIdentifiers), or has an Info.plist embedded in its binary. It knows a program by its main executable's UUID, which must be unique to it: with none, or one shared with other programs, it may behave unpredictably.",
+        doc: "https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy",
+        rules_out: "a Mac's local network privacy needing more than the one permission given to the app; a shim's copy of the program (`shortcuts.rs`) with the app's UUID",
+    },
 ];

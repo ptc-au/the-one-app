@@ -194,8 +194,8 @@ fn start(
         // taken the port meanwhile, and then it's any that's free.
         let port_file = Path::new(&key_file).with_file_name("port");
         let port = std::fs::read_to_string(&port_file).ok().and_then(|port| port.trim().parse().ok()).unwrap_or(0);
-        let endpoint = match client::endpoint(key.clone(), network.as_ref(), port, true).await {
-            Err(_) if port != 0 => client::endpoint(key, network.as_ref(), 0, true).await,
+        let endpoint = match client::endpoint(key.clone(), network.as_ref(), port).await {
+            Err(_) if port != 0 => client::endpoint(key, network.as_ref(), 0).await,
             bound => bound,
         }
         .map_err(|error| format!("{error:#}"))?;

@@ -51,13 +51,7 @@ const IDLE: Duration = Duration::from_secs(60);
 /// With no other relay and no address lookup, nothing about a network goes to anyone outside it. A network on one
 /// machine has no address, and so no relay. It listens on `port`, or on any that's free with `0`. A server's NIF
 /// binds this same endpoint.
-///
-/// `lan` is whether it may use the machine's network interfaces. Without it, an endpoint on a network has no IP socket
-/// and reaches servers by the relay, and one with no network listens on loopback only. A Mac asks its user, once for
-/// each program it knows by a bundle, before one may send to a local network's address, and has nothing to ask about
-/// for a command-line program, which has none, so it's asked again at every network change (macOS's Local Network
-/// privacy: https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy).
-pub async fn endpoint(key: SecretKey, network: Option<&Network>, port: u16, lan: bool) -> Result<Endpoint> {
+pub async fn endpoint(key: SecretKey, network: Option<&Network>, port: u16) -> Result<Endpoint> {
     let mut probes = NetReportConfig::minimal();
     let relay = match network {
         Some(Network { address, token }) => {
@@ -68,7 +62,7 @@ pub async fn endpoint(key: SecretKey, network: Option<&Network>, port: u16, lan:
         }
         None => RelayMode::Disabled,
     };
-    let builder = Endpoint::builder(presets::Minimal)
+    Endpoint::builder(presets::Minimal)
         .secret_key(key)
         .alpns(vec![ALPN.to_vec()])
         // How soon a server that went away is found out is iroh's: a QUIC keep-alive every 5 s on the connection and
@@ -85,13 +79,11 @@ pub async fn endpoint(key: SecretKey, network: Option<&Network>, port: u16, lan:
                 .build(),
         )
         .relay_mode(relay)
-        .net_report_config(probes);
-    let builder = match (lan, network) {
-        (true, _) => builder.bind_addr(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))?,
-        (false, Some(_)) => builder.clear_ip_transports(),
-        (false, None) => builder.clear_ip_transports().bind_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?,
-    };
-    builder.bind().await.context("couldn't open a socket")
+        .net_report_config(probes)
+        .bind_addr(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))?
+        .bind()
+        .await
+        .context("couldn't open a socket")
 }
 
 /// Where `endpoint` is reached, as another is told it: its key, the machine's addresses on its networks, and the
@@ -341,9 +333,7 @@ impl Link {
         let key = SecretKey::generate();
         let attestation = hex(&device.sign(format!("one/run/1\n{}", key.public()).as_bytes()).to_bytes());
         let shown = network.as_ref().map(|network| network.shown(device, &attestation, tools));
-        // The app is a bundle that macOS asked once; whatever else a Mac runs here is not (`endpoint`).
-        let lan = tools || !cfg!(target_os = "macos");
-        let endpoint = endpoint(key, shown.as_ref(), 0, lan).await?;
+        let endpoint = endpoint(key, shown.as_ref(), 0).await?;
         Ok(Self { endpoint, network, who, attestation })
     }
 }
