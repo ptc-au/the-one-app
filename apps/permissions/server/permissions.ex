@@ -423,7 +423,7 @@ defmodule Permissions do
   def call("users", %{"artifact" => artifact, "relation" => relation}, call) do
     transaction(call, fn db ->
       if not (member?(db, asking(call), artifact) or may?(db, asking(call), "viewer", artifact)),
-        do: raise("#{asking(call)} isn't in #{artifact}, nor sees it, so doesn't see who has it.")
+        do: raise(OneCore.Call.Refused, "#{asking(call)} isn't in #{artifact}, nor sees it, so doesn't see who has it.")
 
       %{users: users_with(db, artifact, relation)}
     end)
@@ -431,7 +431,7 @@ defmodule Permissions do
 
   # Every user is in the network, so its members are every user a tuple names, as who or as whose an artifact is.
   def call("members", %{"of" => "network"}, call) do
-    if not user?(asking(call)), do: raise("Only a user lists the network's users.")
+    if not user?(asking(call)), do: raise(OneCore.Call.Refused, "Only a user lists the network's users.")
 
     transaction(call, fn db ->
       named = query(db, "select distinct who as name from tuples union select distinct artifact from tuples", [])
@@ -444,19 +444,19 @@ defmodule Permissions do
   def call("members", %{"of" => "groups/" <> _ = group}, call) do
     transaction(call, fn db ->
       if not (member?(db, asking(call), group) or may?(db, asking(call), "viewer", group)),
-        do: raise("#{asking(call)} isn't in #{group}, so doesn't see who is.")
+        do: raise(OneCore.Call.Refused, "#{asking(call)} isn't in #{group}, so doesn't see who is.")
 
       %{members: Enum.sort(Enum.filter(followed(db, @members, [group], []), &user?/1))}
     end)
   end
 
-  def call("members", %{"of" => of}, _call), do: raise("#{of} isn't a group or the network.")
+  def call("members", %{"of" => of}, _call), do: raise(OneCore.Call.Refused, "#{of} isn't a group or the network.")
 
   # Someone out of the network is in nothing, so their name is free for someone new to join by and inherits none
   # of it. Who's in the network is the app that signs people in's to say, so it's asked: it took them out first.
   def call("forget", %{"who" => who}, call) do
     if Enum.any?(OneCore.Call.tool(call, "sign-in", "everyone", %{})["people"], &(&1["who"] == who)),
-      do: raise("#{who} is in the network. Taking them out with sign-in_remove_person forgets them here too.")
+      do: raise(OneCore.Call.Refused, "#{who} is in the network. Taking them out with sign-in_remove_person forgets them here too.")
 
     transaction(call, fn db ->
       forgotten = query(db, "delete from tuples where who = ? returning artifact", [who])
@@ -469,7 +469,7 @@ defmodule Permissions do
   # 王家) or starts with a digit gets a name of its own, groups/group-<random>, and keeps what it's called.
   def call("group", %{"name" => called}, call) do
     called = String.trim(called)
-    if called == "", do: raise("A group needs a name.")
+    if called == "", do: raise(OneCore.Call.Refused, "A group needs a name.")
     plain = called |> String.normalize(:nfd) |> String.replace(~r/\p{Mn}/u, "") |> String.downcase()
     name = plain |> String.replace(~r/[^a-z0-9]+/, "-") |> String.trim("-")
     name = if name =~ ~r/^[a-z]/, do: name, else: "group-" <> Base.encode32(:crypto.strong_rand_bytes(5), case: :lower, padding: false)
@@ -477,7 +477,7 @@ defmodule Permissions do
 
     transaction(call, fn db ->
       if query(db, "select 1 from tuples where artifact = ? limit 1", [group]) != [],
-        do: raise("There's a group called #{called} already.")
+        do: raise(OneCore.Call.Refused, "There's a group called #{called} already.")
 
       for relation <- ["owner", "member"],
           do: query(db, "insert into tuples (artifact, relation, who) values (?, ?, ?)", [group, relation, asking(call)])
@@ -565,10 +565,10 @@ defmodule Permissions do
       transaction(call, fn db ->
         begun = moving(db, artifact)
         %{"receiver" => to, "sender" => sender} = begun || waiting!(db, artifact)
-        if not mine?(db, by, to), do: raise("Only #{whom(to)}, or whoever owns it, accepts #{artifact}.")
+        if not mine?(db, by, to), do: raise(OneCore.Call.Refused, "Only #{whom(to)}, or whoever owns it, accepts #{artifact}.")
 
         if !begun do
-          if not may?(db, sender, "owner", artifact), do: raise("#{sender} doesn't own #{artifact} any more, so it isn't theirs to move.")
+          if not may?(db, sender, "owner", artifact), do: raise(OneCore.Call.Refused, "#{sender} doesn't own #{artifact} any more, so it isn't theirs to move.")
           movable!(db, artifact, renamed!(artifact, to))
           query(db, "insert into moving (artifact, receiver, sender) values (?, ?, ?)", [artifact, to, sender])
         end
@@ -590,7 +590,7 @@ defmodule Permissions do
         %{"receiver" => to, "sender" => sender} = waiting!(db, artifact)
 
         if by != sender and not mine?(db, by, to),
-          do: raise("Only #{named(sender)}, who asked for it, or #{whom(to)}, or whoever owns it, declines #{artifact}.")
+          do: raise(OneCore.Call.Refused, "Only #{named(sender)}, who asked for it, or #{whom(to)}, or whoever owns it, declines #{artifact}.")
 
         query(db, "delete from transfers where artifact = ?", [artifact])
         {to, sender}
@@ -604,7 +604,7 @@ defmodule Permissions do
   # shows it. So the tuples don't hold the link, and nothing but the link gives it.
   def call("link", %{"artifact" => artifact} = inputs, call) do
     relation = Map.get(inputs, "relation", "viewer")
-    owner = OneCore.User.owner(artifact) || raise "#{artifact} has no owner, so no link leads to it."
+    owner = OneCore.User.owner(artifact) || raise OneCore.Call.Refused, "#{artifact} has no owner, so no link leads to it."
     link = owner <> "/" <> Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false)
     who = OneCore.User.link(link)
 
@@ -643,7 +643,7 @@ defmodule Permissions do
         "network" -> true
       end
 
-    if not here, do: raise("#{to} isn't in this network.")
+    if not here, do: raise(OneCore.Call.Refused, "#{to} isn't in this network.")
   end
 
   # Raises unless the artifact can be moved to `now` as it is: it's there and not moved already, its app says it can be, nothing is at its new
@@ -656,21 +656,21 @@ defmodule Permissions do
 
     cond do
       moving = moving(db, artifact) ->
-        raise("#{artifact} is being moved to #{whom(moving["receiver"])}. #{named(moving["sender"])} finishes it by asking again.")
+        raise(OneCore.Call.Refused, "#{artifact} is being moved to #{whom(moving["receiver"])}. #{named(moving["sender"])} finishes it by asking again.")
 
       moved = gone(db, artifact) ->
-        raise("#{artifact} was moved to #{moved} already.")
+        raise(OneCore.Call.Refused, "#{artifact} was moved to #{moved} already.")
 
       # What an app made may be tied to what it keeps, as the Vault's items are to its database, so only an app that
       # hears of the move (`permissions.transferred`) says it's safe to move what it made.
       !(version && "permissions.transferred" in version.hooks) ->
-        raise("#{app} doesn't say that what it made can be moved to someone else, so #{artifact} stays #{whose(owner)}. An app says so by hooking permissions.transferred.")
+        raise(OneCore.Call.Refused, "#{app} doesn't say that what it made can be moved to someone else, so #{artifact} stays #{whose(owner)}. An app says so by hooking permissions.transferred.")
 
       blobs == [] ->
-        raise("There's nothing at #{artifact}.")
+        raise(OneCore.Call.Refused, "There's nothing at #{artifact}.")
 
       Bucket.list(now <> "/") != [] ->
-        raise("#{now} is something already. Whoever owns it renames or removes it first.")
+        raise(OneCore.Call.Refused, "#{now} is something already. Whoever owns it renames or removes it first.")
 
       Bucket.size("#{owner}/made/encryption/encrypted/#{artifact}") != :absent or
           Enum.any?(blobs, &String.starts_with?(&1, artifact <> "/keys/")) ->
@@ -724,7 +724,7 @@ defmodule Permissions do
   defp waiting!(db, artifact) do
     case query(db, "select receiver, sender from transfers where artifact = ?", [artifact]) do
       [waiting] -> waiting
-      [] -> raise("Nothing is waiting to move #{artifact}. `transfers` lists what is.")
+      [] -> raise(OneCore.Call.Refused, "Nothing is waiting to move #{artifact}. `transfers` lists what is.")
     end
   end
 
@@ -792,13 +792,13 @@ defmodule Permissions do
   # owner is its owner whatever they say: the `owner` hook writes the tuple again each time the network is set up.
   defp keeps_an_owner!(db, artifact, "owner", who) do
     if artifact == "network" and OneCore.User.first_owner?(who),
-      do: raise("#{who} is the network's first owner, and stays an owner: it's written again each time the network is set up.")
+      do: raise(OneCore.Call.Refused, "#{who} is the network's first owner, and stays an owner: it's written again each time the network is set up.")
 
     others = query(db, "select who from tuples where artifact = ? and relation = 'owner' and who != ?", [artifact, who])
 
     if (artifact == "network" or String.match?(artifact, ~r{^groups/[^/]+$})) and others == [] and
          query(db, "select 1 from tuples where artifact = ? and relation = 'owner' and who = ?", [artifact, who]) != [],
-       do: raise("#{who} is the last owner of #{artifact}. Make someone else its owner first.")
+       do: raise(OneCore.Call.Refused, "#{who} is the last owner of #{artifact}. Make someone else its owner first.")
   end
 
   defp keeps_an_owner!(_db, _artifact, _relation, _who), do: :ok
@@ -815,7 +815,7 @@ defmodule Permissions do
         end
 
       case OneCore.Edge.ask!([method: :post, url: address <> "/sign-in/ask", body: JSON.encode!(asked), retry: false], "/sign-in/ask") do
-        %{status: 200, body: %{"error" => why}} -> raise why
+        %{status: 200, body: %{"error" => why}} -> raise OneCore.Call.Refused, why
         %{status: 200} -> :ok
         %{status: status} -> raise "The network's edge answered #{status}"
       end
@@ -828,7 +828,7 @@ defmodule Permissions do
   defp asking(call), do: call.actor || call.subject
 
   defp reaches!(db, who, relation, artifact) do
-    if not may?(db, who, relation, artifact), do: raise("#{who} isn't #{a(relation)} of #{artifact}.")
+    if not may?(db, who, relation, artifact), do: raise(OneCore.Call.Refused, "#{who} isn't #{a(relation)} of #{artifact}.")
   end
 
   # Whether `who` has the relation to the artifact. `whos` is everyone `who` counts as: themselves, everyone if
