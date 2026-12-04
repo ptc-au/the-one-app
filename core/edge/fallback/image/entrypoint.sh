@@ -13,12 +13,14 @@ exec > >(tee -a /data/start.log) 2>&1
 # Cgroups beneath this one, for untrusted apps' programs each to have their own memory limit
 # (`OneCore.Container.Bubblewrap`): a cgroup gives its children controllers only while it holds no process itself, so
 # every process moves to one of its own first, as docker-in-docker's entrypoint does; a kernel thread that can't move
-# stays.
-{
-  mkdir -p /sys/fs/cgroup/init
+# stays. What its Durable Object runs in it (`container.exec`) starts in this cgroup whenever it's asked, so one may
+# arrive between the move and the write (4 Dec: the write said "Device or resource busy"), and both go again.
+mkdir -p /sys/fs/cgroup/init 2>/dev/null || :
+for try in 1 2 3 4 5 0; do
+  [ "$try" = 0 ] && echo "Untrusted apps can't run here: this machine's cgroups give none beneath its own" && break
   xargs -rn1 </sys/fs/cgroup/cgroup.procs >/sys/fs/cgroup/init/cgroup.procs 2>/dev/null || :
-  sed -e "s/ / +/g" -e "s/^/+/" </sys/fs/cgroup/cgroup.controllers >/sys/fs/cgroup/cgroup.subtree_control
-} || echo "Untrusted apps can't run here: this machine's cgroups give none beneath its own"
+  sed -e "s/ / +/g" -e "s/^/+/" </sys/fs/cgroup/cgroup.controllers 2>/dev/null >/sys/fs/cgroup/cgroup.subtree_control && break
+done
 : "${ONE_ADDRESS:?the network address, https://<host>}"
 if [ -n "${ONE_IDENTITY:-}" ]; then
   (umask 077 && base64 -d <<<"$ONE_IDENTITY" | tar xz -C "$ONE_HOME")
