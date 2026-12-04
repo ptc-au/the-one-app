@@ -310,7 +310,7 @@ defmodule Settings do
   defp device(call, device, tool, arguments) do
     if OneCore.Hooks.whose(device) != call.subject, do: raise(Call.Refused, "That device isn't yours.")
 
-    case OneCore.Devices.ask(device, "events", tool, arguments) do
+    case OneCore.Devices.ask(device, "events", tool, arguments, (Call.client(call) || %{})["signed"]) do
       {:ok, %{"error" => why}} -> raise Call.Refused, why
       {:ok, answer} -> answer
       {:error, why} -> raise Call.Refused, why

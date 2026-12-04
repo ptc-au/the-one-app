@@ -304,7 +304,7 @@ defmodule ComputerUse.Desktop do
     cond do
       permission in missing(call, device) ->
         where = "System Settings → Privacy & Security → #{@panes[permission]} (#{@links[permission]})"
-        opened = Devices.ask(device.key, "computer-use", "settings", %{link: @links[permission]})
+        opened = Devices.ask(device.key, "computer-use", "settings", %{link: @links[permission]}, (OneCore.Call.client(call) || %{})["signed"])
         for session <- ~w(shots display window), do: cua(call, device, session, "check_permissions", %{}, true)
 
         how =

@@ -791,7 +791,7 @@ defmodule Chrome do
     case function do
       # A computer that's off, or whose app is closed, has no browsers running, as a server that's off has none.
       read when read in [:alive?, :list] ->
-        case Devices.ask(key, "chrome", tool, given) do
+        case Devices.ask(key, "chrome", tool, given, (Call.client(call) || %{})["signed"]) do
           {:ok, answer} -> answer
           {:error, _} -> if read == :list, do: [], else: false
         end
