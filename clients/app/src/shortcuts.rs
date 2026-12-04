@@ -591,7 +591,7 @@ mod device {
         // of it, before anyone opens it.
         if new {
             let warmed = std::process::Command::new(bundle.join("Contents/MacOS/one")).env("ONE_WARM", "1").status();
-            if !warmed.is_ok_and(|warmed| warmed.success()) {
+            if !warmed.as_ref().is_ok_and(|warmed| warmed.success()) {
                 eprintln!("{} didn't compile what it draws with: {warmed:?}", bundle.display());
             }
         }
