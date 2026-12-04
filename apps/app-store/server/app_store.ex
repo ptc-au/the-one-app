@@ -1,7 +1,6 @@
 defmodule AppStore do
   @moduledoc """
-  App Store: the app a person finds apps with and adds to a Home Screen, in the category `app-store`, which a client opens
-  itself where there's no launcher yet. Its Marketplace is `marketplace`; deploying, updating and restoring
+  App Store: the app a person finds apps with and adds to a Home Screen, in the category `app-store`. Its Marketplace is `marketplace`; deploying, updating and restoring
   are One Core's own tools, which its app calls as they are.
   """
   @behaviour OneCore.App

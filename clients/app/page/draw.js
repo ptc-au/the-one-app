@@ -1,5 +1,4 @@
 // What the window shows of itself, in its middle, over the frames, from the state the window is in.
-import { appStore } from "./apps.js"
 import { placed } from "./chrome.js"
 import { NEWER, newer, notes, phone, shown, testflight } from "./client.js"
 import { rail } from "./rail.js"
@@ -45,7 +44,7 @@ let lastProblem
 export function draw() {
   const now = shown.getSnapshot()
   const { context } = now
-  byId("state").hidden = now.matches("launcher") || now.matches("app_store") || now.matches("sign_in")
+  byId("state").hidden = now.matches("launcher") || now.matches("sign_in")
   document.body.ariaBusy = now.matches("opening") || now.matches("updating") ? "true" : null
   const opening = now.matches("opening")
   byId("mark").hidden = byId("steps").hidden = !opening
@@ -72,9 +71,7 @@ export function draw() {
   byId("status-text").textContent = context.message ?? ""
   byId("status-text").hidden = !(updating && context.message)
   byId("empty").hidden = !now.matches("no_launcher")
-  byId("empty-text").textContent = context.only ?? (appStore ? "" : "Ask your AI to install a Home Screen")
-  byId("empty-text").hidden = !byId("empty-text").textContent
-  byId("open-app-store").hidden = Boolean(context.only) || !appStore
+  byId("empty-text").textContent = context.only ?? "Ask your AI to install a Home Screen"
   // Behind, a computer's launcher says so where it shows everything else, as one problem box with Update, as its app
   // updates itself (DESIGN.md). A phone's is an alert, as iOS's Update Required, which always has a way on: its app
   // is updated by its network's owner, so there it has Try Again, and Update too where it came from TestFlight, which

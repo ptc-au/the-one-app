@@ -1,8 +1,8 @@
 // What the window shows, one state at a time, as a state machine (`machine`), with each open app's page and its move as its children.
 import { invoke } from "./host.js"
-import { appStore, list } from "./apps.js"
+import { list } from "./apps.js"
 import { post } from "./bridge.js"
-import { baseKey, go, open, openAppStore, phone, start, testflight } from "./client.js"
+import { baseKey, go, open, phone, start, testflight } from "./client.js"
 import { moveMachine } from "./move-machine.js"
 import { pageMachine } from "./page-machine.js"
 /** @import { Context, Moved } from "./host.js" */
@@ -56,7 +56,6 @@ export const machine = setup({
     // A phone's app is its network's, which its owner builds and updates, unless it came from TestFlight, which
     // updates it.
     updates: () => !phone || testflight,
-    appStore: () => Boolean(appStore),
     launcher: ({ event }) => (event.type === "drawn" || event.type === "failed") && event.key === baseKey(),
   },
   actions: {
@@ -77,7 +76,6 @@ export const machine = setup({
     // The device hears its person's notifications once they see their home, and a phone looks again at whether it
     // may show them each time its home is back in front.
     listen: () => void invoke("listen"),
-    openAppStore: () => openAppStore(),
     link: assign({ link: ({ event, context }) => (event.type === "link" ? event.link : context.link) }),
     follow: assign({ link: ({ context }) => void (context.link && go(context.link)) }),
     // An app's page starts as its app is loaded, and is told what's said of it.
@@ -165,13 +163,7 @@ export const machine = setup({
     // A launcher installed meanwhile, as by an agent, is listed as its network says something changed.
     no_launcher: {
       entry: ["away", "freeze"],
-      on: { openAppStore: { guard: "appStore", target: "app_store" }, listed: "opening", tooOld: "needs_updating" },
-    },
-    // The App Store, shown with no launcher under it, until a launcher is installed: it's the page in front.
-    app_store: {
-      tags: "pages",
-      entry: ["openAppStore", "seen"],
-      on: { show: { actions: "move" }, ...fingers, listed: "opening", tooOld: "needs_updating" },
+      on: { listed: "opening", tooOld: "needs_updating" },
     },
     // A launcher that draws after all is shown, as an app's page that does is (`pageMachine`).
     launcher_failed: {

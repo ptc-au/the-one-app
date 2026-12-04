@@ -61,7 +61,6 @@ const scenes = {
   "Home Screen, offline": { start: { state: signedIn("online") }, tell: [["state", signedIn("offline")]] },
   "Home Screen, reconnecting": { start: { state: signedIn("online") }, tell: [["state", signedIn("offline")], ["state", signedIn("reconnecting")]] },
   "An app, offline": { start: { state: signedIn("online"), open: "notes" }, tell: [["state", signedIn("offline")]] },
-  "App Store with no Home Screen, offline": { start: { state: signedIn("online") }, listed: [appStore], press: ["open-app-store"], tell: [["state", signedIn("offline")]] },
   "No Home Screen": { start: { state: signedIn("online") }, listed: [appStore] },
   "Home Screen didn't open": { start: { state: signedIn("online"), taps: true, runtimeVersion: 1 }, open_launcher: () => Promise.reject("home-screen/client/index.html didn't draw in 15 s: no answer yet to home-screen_pages.") },
   "Home Screen stopped working": { start: { state: signedIn("online"), taps: true, runtimeVersion: 1 }, tell: [["launcher", { native: false, why: "its page's process ended", crashed: true }]] },

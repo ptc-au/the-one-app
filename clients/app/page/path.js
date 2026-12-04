@@ -65,7 +65,7 @@ export function pagesOf(resources) {
   const first = new Map(pages.toReversed().map(({ uri }) => [named(uri).split("/")[0], named(uri)]))
   const launcher = found("launcher")
   if (launcher) first.set(launcher.split("/")[0], launcher)
-  return { pages, first, files: new Set(resources.map(({ uri }) => named(uri))), launcher, settings: found("settings"), appStore: found("app-store") }
+  return { pages, first, files: new Set(resources.map(({ uri }) => named(uri))), launcher, settings: found("settings") }
 }
 
 /// A file's name, `<app>/<path>`, by its resource's `ui://<app>/<version>/<path>`.

@@ -175,7 +175,6 @@ export type Moved =
   | { type: "away" }
   | { type: "unused" }
   | { type: "seen" }
-  | { type: "openAppStore" }
   | { type: "retry" }
   | { type: "update" }
   | { type: "updateReady"; ready: boolean }

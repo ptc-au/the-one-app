@@ -25,7 +25,7 @@ const touching = new Map()
 let pull
 export function rail() {
   const now = shown.getSnapshot()
-  const homed = Boolean(launcher) && now.hasTag("pages") && !now.matches("app_store")
+  const homed = Boolean(launcher) && now.hasTag("pages")
   const lined = homed && here() !== null && !showing(here())?.layer
   line.toggleAttribute("data-away", !lined)
   // On a wider screen in a browser, its Home button too, at the top of the app's frame (chrome.js's `homes`), whose

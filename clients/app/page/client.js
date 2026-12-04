@@ -9,7 +9,7 @@
 // `launcher`, which a network has exactly one of. It's the one this page shows first, under every other, and it
 // opens the rest (`one/open`).
 import { address, asksToReload, invoke, listen, pathOf, sandbox } from "./host.js"
-import { appStore, bySubject, icons, launcher, list, listed, names, needs, settings } from "./apps.js"
+import { bySubject, icons, launcher, list, listed, names, needs, settings } from "./apps.js"
 import { post } from "./bridge.js"
 import { linkOf, opens } from "./path.js"
 import { chosen, dress, heardTheme } from "./chrome.js"
@@ -319,10 +319,9 @@ export function tellShowing() {
 }
 
 
-/// The app that's open as `at`, or with none there, the one under every other: the launcher, or while there's none,
-/// the App Store.
+/// The app that's open as `at`, or with none there, the one under every other: the launcher.
 /** @param {string | null} at */
-export const showing = (at) => open.get(at ?? "") ?? open.get(shown.getSnapshot().matches("app_store") ? key(appStore) : baseKey())
+export const showing = (at) => open.get(at ?? "") ?? open.get(baseKey())
 
 ///
 
@@ -501,7 +500,6 @@ byId("problem-button").addEventListener("click", () => {
 byId("update-button").addEventListener("click", () => on({ type: "update" }))
 // Nothing dismisses it: the window works again once it's updated, or its network talks with it again.
 byId("update-required").addEventListener("cancel", (event) => event.preventDefault())
-byId("open-app-store").addEventListener("click", () => on({ type: "openAppStore" }))
 
 /// The user returned to the window, so what's showing asks again, and its apps' files are listed again, for a new
 /// version of any. While the window is on screen, what's showing asks again when a server says something changed.
@@ -556,14 +554,6 @@ listen("launcher", ({ payload }) => {
 })
 // The native launcher opens an app, or starts it as a finger lands on its icon, as its frame's page asks (`go`).
 listen("go", ({ payload }) => nativeLauncher && go(payload.link, payload.subject ?? undefined, payload.behind, payload.from ?? undefined))
-
-/// Shows the App Store with no launcher under it, which its person installs one with. There's nothing to go back
-/// to from it.
-export function openAppStore() {
-  const view = load(appStore)
-  restart()
-  show(view.key, performance.now())
-}
 
 /// Follows where the device is with its network as the client says it (`State`), as it moves: each move of its
 /// session heard once and in order (the page may hear one as it opens before `start` has said where it was), whether

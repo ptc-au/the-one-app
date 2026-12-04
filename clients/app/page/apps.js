@@ -5,10 +5,8 @@ import { shortcuts } from "./shortcuts.js"
 import { exception } from "./util.js"
 import { named, pagesOf } from "./path.js"
 
-/// The launcher's page, as this user's apps list it, once they're listed: `<app>/<page>`. And the App Store's,
-/// which installs one where there's none: the app in the category `app-store`, if there is one.
+/// The launcher's page, as this user's apps list it, once they're listed: `<app>/<page>`.
 export let launcher = ""
-export let appStore = ""
 /// Where an app's settings are: the app in the category `settings`, if there is one, which a link to an app with no
 /// page of its own opens at that app.
 export let settings = ""
@@ -103,13 +101,12 @@ export async function list(subject) {
   }
 }
 
-/// The launcher's page among the files listed, and with them, which app each app opens first (`first`) and the
-/// App Store's page (`appStore`). An app is a page of an MCP App's kind, at ui://<app>/<version>/<page>.
+/// The launcher's page among the files listed, and with them, which app each app opens first (`first`). An app is a page of an MCP App's kind, at ui://<app>/<version>/<page>.
 /** @param {import("./host.js").Resource[]} resources */
 function launcherIn(resources) {
   const got = pagesOf(resources)
   bySubject.set("", { first: got.first, files: got.files })
-  ;({ settings, appStore } = got)
+  ;({ settings } = got)
   const { pages } = got
   names = new Map(pages.map(({ uri, name }) => [named(uri), name ?? ""]))
   icons = new Map(pages.flatMap(({ uri, icons }) => (icons?.[0] ? [[named(uri), icons[0].src]] : [])))
@@ -118,7 +115,7 @@ function launcherIn(resources) {
 }
 
 /// Who may arrange everyone's Home Screen, if not this person, who then can't install a Home Screen: "Only Andre can install a
-/// Home Screen for Everyone", by the names they go by, as the App Store says it. Nothing where they can, or where
+/// Home Screen for Everyone", by the names they go by. Nothing where they can, or where
 /// the network can't say.
 async function only() {
   try {
