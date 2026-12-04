@@ -833,7 +833,9 @@ defmodule Encryption do
     for name <- names, do: hand_over(call, name)
     access = standings(owner, names)
     stranded? = Enum.any?(access, fn artifact -> artifact.missing != [] and artifact.servers -- artifact.extra == [] end)
-    missing = Enum.uniq(for artifact <- access, server <- artifact.missing, do: server.key)
+    # Whoever's key is waited for is told of the servers that wait: the edge waits with them, and is handed it as they are.
+    should = should()
+    missing = Enum.uniq(for artifact <- access, server <- artifact.missing, server.key in should, do: server.key)
     if owner == "network" or (stranded? and missing != []), do: tell(call, owner, missing)
     access
   end
