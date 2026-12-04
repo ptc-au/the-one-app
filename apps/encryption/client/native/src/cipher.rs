@@ -187,8 +187,13 @@ fn sealed(to: &XWingKey, about: &str, data: &[u8]) -> Result<Vec<u8>> {
 /// Encrypts `data` to the X25519 form of the machine key `to`, for what `about` says: only a notification, which a
 /// phone's notification extension opens with CryptoKit, whose X-Wing needs iOS 26.
 pub fn seal_x25519(to: &PublicKey, about: &str, data: &[u8]) -> Result<Vec<u8>> {
-    let to = <X25519HkdfSha256 as Kem>::PublicKey::from_bytes(to.as_verifying_key().to_montgomery().as_bytes())
-        .map_err(|_| anyhow!("that isn't a key to encrypt to"))?;
+    seal_x25519_to(to.as_verifying_key().to_montgomery().as_bytes(), about, data)
+}
+
+/// Encrypts `data` to the X25519 key `to` with HPKE as before X-Wing, for what `about` says: a passkey's whose PRF
+/// output last derived one, which the sign-in page opens and encrypts again with X-Wing as it's next used.
+pub fn seal_x25519_to(to: &[u8], about: &str, data: &[u8]) -> Result<Vec<u8>> {
+    let to = <X25519HkdfSha256 as Kem>::PublicKey::from_bytes(to).map_err(|_| anyhow!("that isn't a key to encrypt to"))?;
     let (key, sealed) = hpke::single_shot_seal::<ChaCha20Poly1305, HkdfSha256, X25519HkdfSha256>(
         &OpModeS::Base,
         &to,

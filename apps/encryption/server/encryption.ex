@@ -780,7 +780,7 @@ defmodule Encryption do
         do: Logger.info(name, record?: true, attributes: Map.put(attributes, "event.name", name))
 
     # How many of what's handed over for them is encrypted with X-Wing and how many with X25519, as before it: once
-    # no network has any X25519 left, the code that opens it goes.
+    # no network has any X25519 left, which each network's alert rule `x25519 gone` says, the code that opens it goes.
     wraps = wraps(call.subject)
     Logger.info("one.encryption.wraps", record?: true, attributes: %{"event.name" => "one.encryption.wraps", "one.encryption.x_wing" => wraps.x_wing, "one.encryption.x25519" => wraps.x25519})
     if call.subject == "network", do: tell(call, "network", Enum.uniq(for artifact <- access, server <- artifact.missing, do: server.key))

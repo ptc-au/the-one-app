@@ -261,12 +261,11 @@ async fn passkey_keys(
         bail!("That isn't the code of the passkey your person checked, so your key wasn't encrypted to it. Set it up again, and check its code.")
     }
     let to = data_encoding::HEXLOWER.decode(prf_key.as_bytes()).context("That passkey can't unlock your key on a new device.")?;
-    // A passkey whose PRF output last derived an X25519 key, as before X-Wing, derives an X-Wing one the next time it's used.
-    if to.len() == 32 {
-        bail!("That passkey was last used before your key was kept with X-Wing. Use it once to sign in, then try again.")
-    }
     let (key, owner) = owner_key_of(client, subject).await?;
-    let sealed = cipher::seal_to(&to, &format!("one/encryption/1/passkey\n{owner}\n{credential}"), key.as_slice())?;
+    let about = format!("one/encryption/1/passkey\n{owner}\n{credential}");
+    // A passkey whose PRF output last derived an X25519 key, as before X-Wing, is encrypted to with that, and the
+    // sign-in page encrypts it again with X-Wing the next time it's used (`rewrapped` in apps/sign-in/edge/page/page.tsx).
+    let sealed = if to.len() == 32 { cipher::seal_x25519_to(&to, &about, key.as_slice())? } else { cipher::seal_to(&to, &about, key.as_slice())? };
     Ok(json!({credential: {"prf_key": prf_key, "key": BASE64.encode(&sealed)}}).to_string())
 }
 
