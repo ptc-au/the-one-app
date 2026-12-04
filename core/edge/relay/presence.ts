@@ -120,11 +120,19 @@ export class Presence extends DurableObject<Env> {
   /**
    * The server that runs the network's relay, as `key` says what it is (`holder.ts`), kept: a relay that's gone is run
    * again by the next of the network's servers to say what it is, within 15 s, and whoever was connected to it before
-   * connects again.
+   * connects again. One stopping for good runs it no more, as its relay stops with it: where the edge waited for it to
+   * fall silent (`SILENT`), a call over the relay found no server for over a minute (PTC, 4 Dec). One stopping to
+   * restart onto an update keeps it, as `one serve run` keeps the relay running through the restart.
    */
   async relay(key: string): Promise<string | null> {
     const was = (await this.ctx.storage.get<string>("relay")) ?? null;
-    const now = holder(was, key, (server) => this.on(server), await listed(reader(this.env)));
+    const servers = await listed(reader(this.env));
+    const said = await this.ctx.storage.get<ServerStatus>(servers.map((server) => `presence ${server}`));
+    const own = servers.filter((server) => {
+      const status = said.get(`presence ${server}`);
+      return !(status?.server_daemon_status === "stopping" && status.server_update_status === "up_to_date");
+    });
+    const now = holder(was, key, (server) => this.on(server), own);
     if (now === null || now === was) return now;
     await this.ctx.storage.put("relay", now);
     told("relay moved", { "one.server": now, ...(was && { "one.was": was }) });
