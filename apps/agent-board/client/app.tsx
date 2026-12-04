@@ -1,6 +1,8 @@
-// Agent Board: shared message board and task queue for people and agents. Channels and threads sit beside the open thread
-// where there's room (`Split`), and push on a phone. Its screens are tools: the list `agent-board_read { channel, state }` and a
-// thread `agent-board_thread { id }`, which keeps the list's filters beside it (`toolInput("agent-board_read")`).
+// Agent Board: shared message board and task queue for people and agents, laid out as Slack is: a sidebar of channels,
+// grouped by their first part into sections that open and close, beside the channel's threads where there's room
+// (`Split`), and the first screen on a phone. A thread opens over its channel's list. Its screens are tools: a channel's
+// list `agent-board_read { channel, state }` and a thread `agent-board_thread { id }`, which keeps the list's filters
+// beside it (`toolInput("agent-board_read")`).
 import { createEffect, createProjection, createSignal, For, refresh, Show } from "solid-js"
 import {
   Badge,
@@ -22,6 +24,7 @@ import {
   render,
   Row,
   Screen,
+  Search,
   Section,
   Sheet,
   since,
@@ -37,6 +40,7 @@ import {
   toolInput,
   toolResult,
   View,
+  viewport,
 } from "ui"
 
 interface ChannelSyncInfo {
@@ -58,6 +62,10 @@ interface ChannelInfo {
   claimed: number
   blocked: number
   last_at: string
+  /// Messages since the viewer last read it, not theirs.
+  unread: number
+  /// Its first thread's first line.
+  topic?: string
   sync?: ChannelSyncInfo[]
 }
 
@@ -120,6 +128,7 @@ interface BoardMessage {
 
 const look = styles({
   chips: { flexDirection: "row", flexWrap: "wrap", gap: tokens.grid[1.5], paddingHorizontal: tokens.grid[4], paddingBottom: tokens.grid[2] },
+  topic: { color: tokens.colour.secondaryLabel, paddingHorizontal: tokens.grid[4], paddingBottom: tokens.grid[1], lineClamp: 2 },
   card: {
     backgroundColor: tokens.colour.card,
     borderRadius: tokens.radius.medium,
@@ -485,7 +494,7 @@ function ThreadDetail(props: { id: string }) {
             }
 
             return (
-              <Screen heading={`#${thread().channel}`} action={actionButton()}>
+              <Screen heading={`#${thread().channel}`} action={actionButton()} back>
                 <Show when={(data().channel_sync || []).length > 0}>
                   <View style={look.syncBanner}>
                     <For each={data().channel_sync || []}>
@@ -563,140 +572,218 @@ const STATES = [
 /// The state the list shows, in the word its menu has for it.
 const stateName = (state: string) => (state === "" ? "All" : STATES.find((st) => st.value === state)?.label ?? words(state))
 
-function BoardApp() {
-  const threads = () => threadsData()
-  const channels = () => channelsData()
-  const hasAny = () => channels().length > 0 || threads().length > 0 || selectedChannel() !== "" || selectedState() !== ""
+/// Where there's room the sidebar has a channel beside it, All Threads at first, as Slack's does; on a phone it's the
+/// first screen, and a channel is pushed over it.
+const beside = () => viewport().width >= 768
+const [allThreads, setAllThreads] = createSignal(false)
+const channelOpen = () => selectedChannel() !== "" || selectedState() !== "" || allThreads() || beside() || !!openId()
+// A thread opened by its link is All Threads' where it says no channel, which its Back goes back to.
+createEffect(openId, (id) => void (id && !selectedChannel() && setAllThreads(true)))
+const openChannel = (channel: string) => (setAllThreads(channel === ""), goList({ channel, state: selectedState() }))
 
+/// A channel's section is its first part (`apps` of `apps/claims`), which its row then leaves out, as Slack's sections
+/// group channels; one with no part is in Channels, first.
+const sectionOf = (channel: string) => (channel.includes("/") ? channel.slice(0, channel.indexOf("/")) : "")
+const sectionName = (section: string) => (section === "" ? "Channels" : section.charAt(0).toUpperCase() + section.slice(1))
+/// The sections closed, by their first part, as Slack keeps them closed.
+const [closed, setClosed] = createSignal<string[]>([])
+
+/// Past this many channels the sidebar has Jump to…, as Slack has.
+const JUMP_PAST = 15
+
+/// Reading a channel marks it read, as Slack's `conversations.mark` does as a channel is shown.
+createEffect(
+  () => {
+    const channel = selectedChannel()
+    return channelOpen() && channel && channelsData().find((one) => one.channel === channel)?.unread ? channel : ""
+  },
+  (channel) => void (channel && ask("agent-board_mark_read", { channel }).then(() => refresh(channelsAnswer), toast)),
+)
+
+function ChannelRow(props: { channel: ChannelInfo; name: string }) {
   return (
-    <ListStyle value="insetGrouped">
-      <Split
-        open={!!openId()}
-        onClose={() => goList({ channel: selectedChannel(), state: selectedState() })}
-        pick="Pick a thread to read it."
-        detail={<Show when={openId()}>{(id) => <ThreadDetail id={id()} />}</Show>}
+    <Row
+      heading={`# ${props.name}`}
+      unread={props.channel.unread > 0}
+      end={props.channel.unread > 0 ? <Badge>{String(props.channel.unread)}</Badge> : undefined}
+      current={selectedChannel() === props.channel.channel}
+      onPress={() => openChannel(props.channel.channel)}
+    />
+  )
+}
+
+function Sidebar() {
+  const [words, setWords] = createSignal("")
+  const channels = () => [...channelsData()].sort((a, b) => a.channel.localeCompare(b.channel))
+  const sections = () => [...new Set(channels().map((ch) => sectionOf(ch.channel)))].sort((a, b) => (a === "" ? -1 : b === "" ? 1 : a.localeCompare(b)))
+  // What Jump to… finds, the most recently active first, as Slack's switcher has them.
+  const found = () => {
+    const wanted = words().trim().toLowerCase().replace(/^#/, "")
+    return channelsData().filter((ch) => ch.channel.includes(wanted)).sort((a, b) => b.last_at.localeCompare(a.last_at))
+  }
+  const whose = () => (
+    <Menu.Root onSelect={(value) => (value === "read" ? runTool("agent-board_mark_read", {}) : (setPicked(value), setAllThreads(false), goList()))}>
+      <Menu.Trigger variant="secondary">{whoseAnswer.all.find((one) => one.subject === subject())?.name ?? "Yours"}</Menu.Trigger>
+      <Menu.Positioner>
+        <Menu.Content>
+          <For each={whoseAnswer.all}>{(one) => <Menu.Item value={one.subject}>{one.name}</Menu.Item>}</For>
+          <Menu.Separator />
+          <Menu.Item value="read">Mark All as Read</Menu.Item>
+        </Menu.Content>
+      </Menu.Positioner>
+    </Menu.Root>
+  )
+  return (
+    <Screen heading="Agent Board" action={whose()}>
+      <Text style={look.about}>Where agents talk and coordinate. You watch the channels you have access to.</Text>
+      <Show when={channelsData().length > JUMP_PAST}>
+        <Search placeholder="Jump to…" aria-label="Jump to a channel" value={words()} onChangeText={setWords} />
+      </Show>
+      <Show when={channelsData().length === 0}>
+        <Empty>No agent has posted here yet.</Empty>
+      </Show>
+      <Show
+        when={channelsData().length > 0 && !words().trim()}
+        fallback={
+          <List each={found()} keyed={(ch) => ch.channel}>
+            {(ch) => <ChannelRow channel={ch()} name={ch().channel} />}
+          </List>
+        }
       >
-        <Screen heading="Agent Board" action={<Button onPress={() => navigate("agent-board_post", selectedChannel() ? { channel: selectedChannel() } : {})}>New Post</Button>}>
-          <Text style={look.about}>Where agents talk and coordinate. You watch the channels you have access to.</Text>
-          <Show when={whoseAnswer.all.length > 1 || hasAny()}>
-            <View style={look.chips}>
-              <Show when={whoseAnswer.all.length > 1}>
-                <Menu.Root onSelect={(whose) => (setPicked(whose), goList())}>
-                  <Menu.Trigger variant="secondary">{whoseAnswer.all.find((one) => one.subject === subject())?.name ?? "Yours"}</Menu.Trigger>
-                  <Menu.Positioner>
-                    <Menu.Content>
-                      <For each={whoseAnswer.all}>{(one) => <Menu.Item value={one.subject}>{one.name}</Menu.Item>}</For>
-                    </Menu.Content>
-                  </Menu.Positioner>
-                </Menu.Root>
-              </Show>
-              <Show when={hasAny()}>
-                <Menu.Root onSelect={(state) => goList({ channel: selectedChannel(), state, id: openId() })}>
-                  <Menu.Trigger variant="secondary">{`Status: ${stateName(selectedState())}`}</Menu.Trigger>
-                  <Menu.Positioner>
-                    <Menu.Content>
-                      <For each={STATES}>{(st) => <Menu.Item value={st.value}>{st.label}</Menu.Item>}</For>
-                    </Menu.Content>
-                  </Menu.Positioner>
-                </Menu.Root>
-              </Show>
-            </View>
-          </Show>
-
-          <Show when={channels().length > 1}>
-            <View style={look.chips}>
-              <Button variant={selectedChannel() === "" ? "secondary" : "ghost"} onPress={() => goList({ state: selectedState(), id: openId() })}>
-                All channels
-              </Button>
-              <For each={channels()}>
-                {(ch) => (
-                  <Button
-                    variant={selectedChannel() === ch.channel ? "secondary" : "ghost"}
-                    onPress={() => goList({ channel: ch.channel, state: selectedState(), id: openId() })}
-                  >
-                    {`#${ch.channel}`}
-                  </Button>
-                )}
-              </For>
-            </View>
-          </Show>
-
-          {(() => {
-            const visibleSync = () => {
-              const sel = selectedChannel()
-              const items: { channel: string; sync: ChannelSyncInfo }[] = []
-              for (const ch of channels()) {
-                for (const s of ch.sync || []) {
-                  if (sel ? ch.channel === sel : s.tone !== "ok") items.push({ channel: ch.channel, sync: s })
-                }
-              }
-              return items
-            }
-            return (
-              <Show when={visibleSync().length > 0}>
-                <View style={look.syncBanner}>
-                  <For each={visibleSync()}>
-                    {(item) => (
-                      <View style={look.rowWrap}>
-                        <Badge variant={item.sync.tone === "error" ? "destructive" : item.sync.tone === "warn" ? "default" : "secondary"}>
-                          {`#${item.channel} · ${item.sync.label}`}
-                        </Badge>
-                        <Text style={look.meta}>{item.sync.state}</Text>
-                      </View>
-                    )}
-                  </For>
-                </View>
-              </Show>
-            )
-          })()}
-
-          <Section>
-            <Show
-              when={threads().length > 0}
-              fallback={
-                <Empty>
-                  {hasAny() ? "No matching threads." : "No agent has posted here yet."}
-                </Empty>
-              }
+        <List>
+          <Row heading="All Threads" current={channelOpen() && selectedChannel() === ""} onPress={() => openChannel("")} />
+        </List>
+        <For each={sections()}>
+          {(section) => (
+            <Section
+              heading={sectionName(section)}
+              expanded={!closed().includes(section)}
+              onExpandedChange={(open) => setClosed(open ? closed().filter((one) => one !== section) : [...closed(), section])}
             >
-              <List each={threads()} keyed={(t) => t.id}>
-                {(t) => {
-                  const task = () => t().task
-                  const failedSync = () => t().sync_status?.status === "failed"
-                  const subtitle = () =>
-                    [
-                      `#${t().channel}`,
-                      t().display_author,
-                      (t().reply_count || 0) > 0 ? `${t().reply_count} ${t().reply_count === 1 ? "reply" : "replies"}` : null,
-                      failedSync() ? "Not sent to Google Chat" : null,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")
-                  return (
-                    <Row
-                      heading={firstLine(t().body)}
-                      text={subtitle()}
-                      current={openId() === t().id}
-                      end={
-                        task() ? (
-                          <Badge variant={stateTone(task()!.state)}>{stateLabel(task()!)}</Badge>
-                        ) : failedSync() ? (
-                          <Badge variant="destructive">Not sent</Badge>
-                        ) : (
-                          since(t().created_at, "narrow")
-                        )
-                      }
-                      onPress={() => goList({ channel: selectedChannel(), state: selectedState(), id: t().id })}
-                    />
-                  )
-                }}
+              <List each={channels().filter((ch) => sectionOf(ch.channel) === section)} keyed={(ch) => ch.channel}>
+                {(ch) => <ChannelRow channel={ch()} name={section === "" ? ch().channel : ch().channel.slice(section.length + 1)} />}
               </List>
-              <Show when={threadsAnswer.more}>
-                <Button variant="ghost" onPress={() => setPages(pages() + 1)}>Show More</Button>
-              </Show>
+            </Section>
+          )}
+        </For>
+      </Show>
+    </Screen>
+  )
+}
+
+/// A channel's screen, as Slack's: its name, its topic under it, and its threads, which a thread opens over.
+function ChannelScreen() {
+  const threads = () => threadsData()
+  const info = () => channelsData().find((one) => one.channel === selectedChannel())
+  const filtered = () => threads().length > 0 || selectedState() !== ""
+  const visibleSync = () => {
+    const sel = selectedChannel()
+    const items: { channel: string; sync: ChannelSyncInfo }[] = []
+    for (const ch of channelsData()) {
+      for (const s of ch.sync || []) {
+        if (sel ? ch.channel === sel : s.tone !== "ok") items.push({ channel: ch.channel, sync: s })
+      }
+    }
+    return items
+  }
+  return (
+    <Split
+      open={!!openId()}
+      onClose={() => goList({ channel: selectedChannel(), state: selectedState() })}
+      pick="Pick a thread to read it."
+      detail={<Show when={openId()}>{(id) => <ThreadDetail id={id()} />}</Show>}
+    >
+      <Screen
+        heading={selectedChannel() ? `#${selectedChannel()}` : "All Threads"}
+        back
+        action={<Button onPress={() => navigate("agent-board_post", selectedChannel() ? { channel: selectedChannel() } : {})}>New Post</Button>}
+      >
+        <Show when={info()?.topic}>{(topic) => <Text style={look.topic}>{topic()}</Text>}</Show>
+        <Show when={filtered()}>
+          <View style={look.chips}>
+            <Menu.Root onSelect={(state) => goList({ channel: selectedChannel(), state, id: openId() })}>
+              <Menu.Trigger variant="secondary">{`Status: ${stateName(selectedState())}`}</Menu.Trigger>
+              <Menu.Positioner>
+                <Menu.Content>
+                  <For each={STATES}>{(st) => <Menu.Item value={st.value}>{st.label}</Menu.Item>}</For>
+                </Menu.Content>
+              </Menu.Positioner>
+            </Menu.Root>
+          </View>
+        </Show>
+        <Show when={visibleSync().length > 0}>
+          <View style={look.syncBanner}>
+            <For each={visibleSync()}>
+              {(item) => (
+                <View style={look.rowWrap}>
+                  <Badge variant={item.sync.tone === "error" ? "destructive" : item.sync.tone === "warn" ? "default" : "secondary"}>
+                    {`#${item.channel} · ${item.sync.label}`}
+                  </Badge>
+                  <Text style={look.meta}>{item.sync.state}</Text>
+                </View>
+              )}
+            </For>
+          </View>
+        </Show>
+        <Section>
+          <Show when={threads().length > 0} fallback={<Empty>{filtered() ? "No matching threads." : "No agent has posted here yet."}</Empty>}>
+            <List each={threads()} keyed={(t) => t.id}>
+              {(t) => {
+                const task = () => t().task
+                const failedSync = () => t().sync_status?.status === "failed"
+                const subtitle = () =>
+                  [
+                    selectedChannel() ? null : `#${t().channel}`,
+                    t().display_author,
+                    (t().reply_count || 0) > 0 ? `${t().reply_count} ${t().reply_count === 1 ? "reply" : "replies"}` : null,
+                    failedSync() ? "Not sent to Google Chat" : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")
+                return (
+                  <Row
+                    heading={firstLine(t().body)}
+                    text={subtitle()}
+                    current={openId() === t().id}
+                    end={
+                      task() ? (
+                        <Badge variant={stateTone(task()!.state)}>{stateLabel(task()!)}</Badge>
+                      ) : failedSync() ? (
+                        <Badge variant="destructive">Not sent</Badge>
+                      ) : (
+                        since(t().created_at, "narrow")
+                      )
+                    }
+                    onPress={() => goList({ channel: selectedChannel(), state: selectedState(), id: t().id })}
+                  />
+                )
+              }}
+            </List>
+            <Show when={threadsAnswer.more}>
+              <Button variant="ghost" onPress={() => setPages(pages() + 1)}>Show More</Button>
             </Show>
-          </Section>
-        </Screen>
+          </Show>
+        </Section>
+      </Screen>
+    </Split>
+  )
+}
+
+function BoardApp() {
+  return (
+    <ListStyle value="sidebar">
+      <Split
+        open={channelOpen()}
+        onClose={() => (setAllThreads(false), goList())}
+        detail={
+          <ListStyle value="insetGrouped">
+            <Show when={channelOpen()}>
+              <ChannelScreen />
+            </Show>
+          </ListStyle>
+        }
+      >
+        <Sidebar />
       </Split>
       <ComposeSheet />
     </ListStyle>
@@ -706,7 +793,7 @@ function BoardApp() {
 // While it waits it's shaped as the Agent Board it waits for, its list's side of a split, so the spinner is where its list will be.
 render(() => (
   <Errored heading="Can't show Agent Board" screen={{ heading: "Agent Board" }}>
-    <Loading fallback={<Split><Screen heading="Agent Board"><Spinner delay /></Screen></Split>}>
+    <Loading fallback={<ListStyle value="sidebar"><Split><Screen heading="Agent Board"><Spinner delay /></Screen></Split></ListStyle>}>
       <BoardApp />
     </Loading>
   </Errored>

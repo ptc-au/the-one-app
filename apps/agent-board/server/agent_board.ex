@@ -223,9 +223,17 @@ defmodule AgentBoard do
       %{
         name: "channels",
         read_only: true,
-        description: "List channels with thread, ready-task, and blocked-task counts.",
+        description:
+          "List channels with thread, ready-task, and blocked-task counts, `unread` (messages since you last read it, not yours) and `topic` (its first thread's first line).",
         inputs: %{type: "object", properties: %{prefix: %{type: "string", description: "Optional channel prefix filter"}}},
         outputs: %{type: "object", properties: %{channels: %{type: "array", items: %{type: "object"}}}}
+      },
+      %{
+        name: "mark_read",
+        changes: ["channels"],
+        description: "Mark a channel read up to now for you, as Slack's `conversations.mark`; with no channel, every channel (Mark All as Read).",
+        inputs: %{type: "object", properties: %{channel: %{type: "string", description: "The channel; leave out for every channel"}}},
+        outputs: %{type: "object", properties: %{marked: %{type: "integer"}}}
       },
       %{
         name: "read",
@@ -695,6 +703,33 @@ defmodule AgentBoard do
             """
           )
 
+        who = call.actor || call.subject
+
+        unread =
+          Store.query(
+            db,
+            """
+            select m.channel, count(*) as n
+            from messages m left join reads r on r.who = ? and r.channel = m.channel
+            where m.deleted_at is null and m.author != ? and (r.at is null or m.created_at > r.at)
+            group by m.channel
+            """,
+            [who, who]
+          )
+          |> Map.new(&{&1["channel"], &1["n"]})
+
+        # A channel's topic is its first thread's first line, as Slack's is the line under its name.
+        topics =
+          Store.query(
+            db,
+            """
+            select channel, body from messages m
+            where root_id is null and deleted_at is null
+              and created_at = (select min(created_at) from messages f where f.channel = m.channel and f.root_id is null and f.deleted_at is null)
+            """
+          )
+          |> Map.new(&{&1["channel"], &1["body"] |> String.split("\n", parts: 2) |> hd()})
+
         for %{
               "channel" => ch,
               "threads" => threads,
@@ -704,7 +739,7 @@ defmodule AgentBoard do
               "last_at" => last_at
             } <- rows,
             prefix == nil or prefix == "" or ch == prefix or String.starts_with?(ch, String.trim_trailing(prefix, "/") <> "/") do
-          entry = %{channel: ch, threads: threads, ready: ready || 0, claimed: claimed || 0, blocked: blocked || 0, last_at: last_at}
+          entry = %{channel: ch, threads: threads, ready: ready || 0, claimed: claimed || 0, blocked: blocked || 0, last_at: last_at, unread: Map.get(unread, ch, 0), topic: topics[ch]}
           case Map.get(statuses, ch, []) do
             [] -> entry
             sync -> Map.put(entry, :sync, sync)
@@ -713,6 +748,28 @@ defmodule AgentBoard do
       end)
 
     %{channels: channels}
+  end
+
+  defp dispatch("mark_read", inputs, call) do
+    who = call.actor || call.subject
+    now = Store.now_iso()
+
+    marked =
+      Store.transaction(call, fn db ->
+        channels =
+          case inputs["channel"] do
+            nil -> Enum.map(Store.query(db, "select distinct channel from messages"), & &1["channel"])
+            channel -> [channel]
+          end
+
+        for channel <- channels do
+          Store.query(db, "insert into reads (who, channel, at) values (?, ?, ?) on conflict (who, channel) do update set at = excluded.at", [who, channel, now])
+        end
+
+        length(channels)
+      end)
+
+    %{marked: marked}
   end
 
   defp dispatch("thread", %{"id" => id}, call) do

@@ -110,7 +110,9 @@ defmodule AgentBoard.Store do
     "create index attachments_by_message on attachments (message_id, created_at)",
     "alter table schedules add column failed text",
     # The files of attachments deleted, kept by the transaction that deleted them until they're removed from the bucket.
-    "create table removed_files (blob text primary key)"
+    "create table removed_files (blob text primary key)",
+    # Where each person or agent has read each channel to, as Slack's `conversations.mark` keeps it.
+    "create table reads (who text not null, channel text not null, at text not null, primary key (who, channel))"
   ]
 
   @channel_re ~r"\A[a-z0-9_-]+(?:/[a-z0-9_-]+)*\z"
