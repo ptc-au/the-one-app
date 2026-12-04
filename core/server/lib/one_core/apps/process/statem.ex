@@ -91,9 +91,12 @@ defmodule OneCore.Apps.Process.Statem do
 
   # A module with no `code_change/4`, which OTP doesn't ask of one either, carries on with what it holds as it is.
   defp code_changed(module, vsn, state, data) do
-    if function_exported?(module, :code_change, 4),
-      do: Process.returned(fn -> module.code_change(vsn, state, data, nil) end),
-      else: {:ok, state, data}
+    returned =
+      if function_exported?(module, :code_change, 4),
+        do: Process.returned(fn -> module.code_change(vsn, state, data, nil) end),
+        else: {:ok, state, data}
+
+    with {:ok, state, data} <- returned, {:ok, data} <- Process.kept(module, data), do: {:ok, state, data}
   end
 
   # What the app's module returned, with its data where this process keeps it.

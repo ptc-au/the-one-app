@@ -708,9 +708,9 @@ defmodule OneCore.App do
   - When the app is updated, the service's process carries on in the new code with what it holds, and
     whatever it has open stays open. `code_change/3` is given the state, or a `:gen_statem`'s `code_change/4`
     its state and data, if the new code keeps them in another shape. Keep them in a struct with a default for
-    each field, the safe one: `struct(__MODULE__, Map.from_struct(data))` in `code_change` gives the new code's
-    struct, with a field the old code didn't have at its default, which a running process otherwise lacks and
-    crashes on. A service that can't carry on starts afresh in the new code: one whose `code_change` refuses,
+    each field, which is what a service carries on with, as the new code's struct with a field the old code
+    didn't have at its default, which a running process otherwise lacks and crashes on. A state that's a map and
+    not a struct, which has no defaults, doesn't carry on. A service that can't carry on starts afresh in the new code: one whose `code_change` refuses,
     one that takes over 5 seconds to get to it, one that has become a `:gen_statem` or stopped being one, and
     one whose state holds a function, so keep only data there. Nor is it started again for what it kept outside
     itself (a file in its folder, a blob, a row): the version before wrote that, and one on a server not updated yet

@@ -171,7 +171,7 @@ defmodule OneCore.Apps.Process do
         else
           # The old version is let go of last, with nothing of it left here: unloading it ends any process that
           # still holds one of its functions.
-          case returned(fn -> module.code_change(vsn(was), process.state, nil) end) do
+          case with({:ok, state} <- returned(fn -> module.code_change(vsn(was), process.state, nil) end), do: kept(module, state)) do
             {:ok, state} ->
               process = %{process | held: held, module: module, state: state}
               LoadedVersion.release([was_held])
@@ -234,6 +234,19 @@ defmodule OneCore.Apps.Process do
   catch
     :throw, returned -> returned
   end
+
+  @doc false
+  # What a process carries on with in new code: its state, a `:gen_statem`'s data too, as the new module's struct, so a
+  # field the new code adds is at its default, which the old code's state lacks and the new code crashes on
+  # (`GreptimeDB.Server`, 4 Dec). A map that isn't a struct has no defaults to take, so its process starts afresh, as one
+  # that can't carry on does.
+  def kept(module, state) when is_map(state) do
+    if Code.ensure_loaded?(module) and function_exported?(module, :__struct__, 0),
+      do: {:ok, struct(module, Map.delete(state, :__struct__))},
+      else: {:error, "its state is a map and not a struct, which has no default for a field the new code adds"}
+  end
+
+  def kept(_module, state), do: {:ok, state}
 
   @doc false
   # A process whose app's `init/1` didn't start it lets go of its version and ends, as OTP has one end.
