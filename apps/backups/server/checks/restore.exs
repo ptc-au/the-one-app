@@ -2,7 +2,7 @@
 # It runs the real `Backups.Run` backing up to a destination, a folder here, while the real `SoftDelete` purges an item, in every interleaving
 # the bucket could take their calls (`tooling/explore`), then restores what the backup holds of it, and
 # checks each artifact of the item came back whole or not at all. And a backup cut short at any step is carried on by
-# its server, started again, from the last page of the bucket's listing it got through, and finishes whole.
+# its server from the last page of the bucket's listing it got through, and finishes whole.
 root = Path.expand("../../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}])
 
@@ -162,11 +162,11 @@ Explore.main([
     end
   },
   %{
-    # The server a backup began on stops at any step and starts again (a backup cut short in a server's process is gone
-    # with it), and backs up again. It takes the backup over at once, lists the bucket on from the last page the one cut
+    # The server a backup began on cuts it short at any step, as a call cancelled or the server starting again does
+    # (either way its process is gone), and backs up again. It takes the backup over at once, lists the bucket on from the last page the one cut
     # short got through in each pass, and finishes with every blob. Cut short again and again, each one carries on from
     # the last, so a backup finishes in about the time it takes uncut plus each start again, however often that is.
-    name: "a backup cut short at any step is carried on by its server, started again, and finishes whole",
+    name: "a backup cut short at any step is carried on by its server, and finishes whole",
     world: fn ->
       world.()
       # More pages, a database's log and snapshot among them, for its second pass.
@@ -183,7 +183,7 @@ Explore.main([
       Listings.start()
       # Starting again takes a while.
       Explore.jump(60_000)
-      carried = if run.results.backup == :cut, do: Backups.Run.back_up(backups, disk, "started again"), else: elem(run.results.backup, 1)
+      carried = if run.results.backup == :cut, do: Backups.Run.back_up(backups, disk), else: elem(run.results.backup, 1)
       kept = with %{name: name} <- carried, do: for(blob <- JSON.decode!(File.read!(Path.join([folder, "backups", name])))["blobs"], do: blob["key"])
       # What an app is changing is left out of a backup (`Backups.Run`).
       {:ok, changing, _} = OneCore.Hooks.collect("backups.changing", %{}, {nil, "network"})

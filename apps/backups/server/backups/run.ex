@@ -144,7 +144,7 @@ defmodule Backups.Run do
   Backs up to `destination` now, and says what was sent and how long it took, or `:running` when a backup there is
   under way already. A failure is kept as its problem.
   """
-  def back_up(call, destination, boot \\ boot()) do
+  def back_up(call, destination, here \\ here()) do
     began = System.os_time(:millisecond)
 
     # Its keys are read, and its timer set, before it's claimed: either may have the server that can do it make the
@@ -154,48 +154,64 @@ defmodule Backups.Run do
     OneCore.Call.app(call, "database").timer(call, "due", %{}, div(began + @stale, 1000) + 60, div(@stale, 1000))
 
     seen = System.monotonic_time(:millisecond)
-    started = transaction(call, &claim(&1, destination["id"], call.server, boot, began, seen))
+    started = transaction(call, &claim(&1, destination["id"], call.server, here, began, seen))
     if started, do: run(%{call | forwarded: true}, opened, began), else: :running
   end
 
   @doc """
-  This run of this server, from when it started: a backup that began in another run of it was cut short when that one
-  ended, since a backup is made in its server's process.
+  Where a backup begun now runs: this run of this server (`boot`), from when it started, and the process making the
+  call, which is the backup's; and `gone?`, whether a backup that began on this server, as a row of `runs` says where,
+  is gone: one that began in another run of it was cut short when that one ended, and one whose process ended, as a
+  call cancelled, was cut short too.
   """
-  def boot, do: "#{System.pid()}-#{:erlang.system_info(:start_time) + :erlang.time_offset()}"
+  def here do
+    boot = "#{System.pid()}-#{:erlang.system_info(:start_time) + :erlang.time_offset()}"
+    process = self()
+
+    %{
+      boot: boot,
+      process: List.to_string(:erlang.pid_to_list(process)),
+      gone?: fn run -> run["boot"] != boot or not (is_binary(run["process"]) and Process.alive?(:erlang.list_to_pid(String.to_charlist(run["process"])))) end
+    }
+  end
 
   @doc """
-  In a transaction, claims the destination `id` for the backup that began `at` on `server`, in its run `boot`, where
-  none is under way, or the one that is began on this server in another of its runs, or was seen by this server not to
-  count a beat (`beaten/3`) for `@stale`, by this server's own monotonic clock, which says `seen`, since this server
-  started: otherwise it notes how many it has counted when, and says no.
+  In a transaction, claims the destination `id` for the backup that began `at` on `server`, where `here` says
+  (`here/0`), where none is under way, or the one that is began on this server and is gone, or was seen by this server
+  not to count a beat (`beaten/3`) for `@stale`, by this server's own monotonic clock, which says `seen`, since this
+  server started: otherwise it notes how many it has counted when, and says no.
   """
-  def claim(db, id, server, boot, at, seen) do
-    case query(db, "select beats, server, boot from runs where destination = ?", [id]) do
+  def claim(db, id, server, here, at, seen) do
+    %{boot: boot} = here
+
+    case query(db, "select beats, server, boot, process from runs where destination = ?", [id]) do
       [] ->
-        query(db, "insert into runs (destination, server, boot, at, beat, beats) values (?, ?, ?, ?, ?, 0)", [id, server, boot, at, at])
+        query(db, "insert into runs (destination, server, boot, process, at, beat, beats) values (?, ?, ?, ?, ?, ?, 0)", [id, server, boot, here.process, at, at])
         true
 
-      [%{"server" => ^server, "boot" => began_in}] when began_in != boot ->
-        took(db, id, server, boot, at)
-
-      [%{"beats" => beats}] ->
-        case query(db, "select beats, at from watched where destination = ? and server = ? and boot = ?", [id, server, boot]) do
-          [%{"beats" => ^beats, "at" => since}] when seen - since >= @stale ->
-            took(db, id, server, boot, at)
-
-          [%{"beats" => ^beats}] ->
-            false
-
-          _ ->
-            query(db, "insert or replace into watched (destination, server, boot, beats, at) values (?, ?, ?, ?, ?)", [id, server, boot, beats, seen])
-            false
-        end
+      [run] ->
+        if run["server"] == server and here.gone?.(run), do: took(db, id, server, here, at), else: watch(db, id, server, here, at, seen, run["beats"])
     end
   end
 
-  defp took(db, id, server, boot, at) do
-    query(db, "update runs set server = ?, boot = ?, at = ?, beat = ?, beats = 0 where destination = ?", [server, boot, at, at, id])
+  # Takes over the backup under way, whose beats are `beats`, if this server has seen that count stay the same for
+  # `@stale` by its own clock, or notes how many it has seen when.
+  defp watch(db, id, server, here, at, seen, beats) do
+    case query(db, "select beats, at from watched where destination = ? and server = ? and boot = ?", [id, server, here.boot]) do
+      [%{"beats" => ^beats, "at" => since}] when seen - since >= @stale ->
+        took(db, id, server, here, at)
+
+      [%{"beats" => ^beats}] ->
+        false
+
+      _ ->
+        query(db, "insert or replace into watched (destination, server, boot, beats, at) values (?, ?, ?, ?, ?)", [id, server, here.boot, beats, seen])
+        false
+    end
+  end
+
+  defp took(db, id, server, here, at) do
+    query(db, "update runs set server = ?, boot = ?, process = ?, at = ?, beat = ?, beats = 0 where destination = ?", [server, here.boot, here.process, at, at, id])
     query(db, "delete from watched where destination = ?", [id])
     true
   end

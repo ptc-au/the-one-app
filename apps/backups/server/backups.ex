@@ -67,6 +67,8 @@ defmodule Backups do
     "alter table objects drop column digest",
     # Which run of its server the backup under way began in (`Backups.Run.boot/0`).
     "alter table runs add column boot text",
+    # The process the backup under way runs in, on its server (`Backups.Run.here/0`).
+    "alter table runs add column process text",
     # How far the backup under way has listed the bucket in each pass, a page a row, by the page's last key, with the
     # part of its list the page made (kept in the bucket, `Bucket.cache/1`), and how many blobs it had listed and sent
     # then, so one cut short is carried on from there.

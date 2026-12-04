@@ -3,8 +3,9 @@
 #
 # A backup under way on one server says so (`Backups.Run.beaten/3`) as another server, whose clock runs at any rate,
 # tries twice to claim the destination (`claim/6`), the second time a minute on by its own clock: the minute stands
-# for any time, since no doc bounds how one server's clock runs from another's. And s1, started again, claims it once
-# more: the backup it began in its run before is cut short for sure, so it takes it over at once. It runs the real `Backups.Run` over
+# for any time, since no doc bounds how one server's clock runs from another's. And s1 claims it once more, where the
+# backup's process is gone (s1 started again, or the call was cancelled), and takes it over at once; or where it still
+# runs, and doesn't. It runs the real `Backups.Run` over
 # the model checker's SQLite fake for its database (`tooling/explore`). After each interleaving, the second took
 # over only from a backup that said nothing between its two looks, and a backup taken over says it's under way no more.
 root = Path.expand("../../../..", __DIR__)
@@ -35,8 +36,11 @@ end
 # s1's backup says it's under way twice, as it does every 15 s.
 live = fn _world -> for _ <- 1..2, do: Backups.transaction(call, &Backups.Run.beaten(&1, "d1", 1)) end
 
+# Where a backup is claimed: the server's run, the process, and which backups that began on it are gone.
+here = fn boot, gone -> %{boot: boot, process: "p2", gone?: fn run -> run["boot"] != boot or gone end} end
+
 # s2 looks at the destination, then again a minute on by its own clock.
-second = fn _world -> for seen <- [0, 60_000], do: Backups.transaction(call, &Backups.Run.claim(&1, "d1", "s2", "b2", 2, seen)) end
+second = fn _world -> for seen <- [0, 60_000], do: Backups.transaction(call, &Backups.Run.claim(&1, "d1", "s2", here.("b2", false), 2, seen)) end
 
 Explore.main([
   %{
@@ -65,11 +69,27 @@ Explore.main([
     end
   },
   %{
-    name: "the server a backup began on started again, and claims it once",
+    name: "s1, started again, claims the backup it began in its run before",
     world: world,
-    requests: %{s1: fn _world -> Backups.transaction(call, &Backups.Run.claim(&1, "d1", "s1", "b3", 3, 0)) end},
+    requests: %{s1: fn _world -> Backups.transaction(call, &Backups.Run.claim(&1, "d1", "s1", here.("b3", false), 3, 0)) end},
     always: fn run ->
       if run.results[:s1] != {:ok, true}, do: "s1, started again, didn't take over the backup it began before: #{inspect(run.results[:s1])}"
+    end
+  },
+  %{
+    name: "s1 claims the backup it began, whose call was cancelled",
+    world: world,
+    requests: %{s1: fn _world -> Backups.transaction(call, &Backups.Run.claim(&1, "d1", "s1", here.("b1", true), 3, 0)) end},
+    always: fn run ->
+      if run.results[:s1] != {:ok, true}, do: "s1 didn't take over the backup whose process is gone: #{inspect(run.results[:s1])}"
+    end
+  },
+  %{
+    name: "s1 claims the backup it began, which still runs there",
+    world: world,
+    requests: %{s1: fn _world -> Backups.transaction(call, &Backups.Run.claim(&1, "d1", "s1", here.("b1", false), 3, 0)) end},
+    always: fn run ->
+      if run.results[:s1] != {:ok, false}, do: "s1 took over the backup it's still making: #{inspect(run.results[:s1])}"
     end
   }
 ])
