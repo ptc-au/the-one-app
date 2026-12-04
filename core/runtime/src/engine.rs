@@ -48,6 +48,15 @@ pub struct StepLog {
     pub failed: Option<String>,
 }
 
+/// A process on its way to another thread: all of it but its code, which that thread has by hash.
+pub struct Moved {
+    pub pid: Pid,
+    pub app: String,
+    pub state: Vec<u8>,
+    pub mailbox: std::collections::VecDeque<Vec<u8>>,
+    pub monitors: std::collections::BTreeSet<Pid>,
+}
+
 /// A step in flight.
 pub struct Running {
     pub pid: Pid,
@@ -145,16 +154,49 @@ pub struct Engine {
     pub log: Vec<StepLog>,
     /// What steps sent to pid 0: the world outside the runtime, as a caller of a tool.
     pub outside: Vec<Vec<u8>>,
+    /// What steps sent to processes on other threads.
+    pub remote: Vec<(Pid, Vec<u8>)>,
+    /// Processes that left for another thread.
+    pub left: Vec<Moved>,
     fns: Fns,
     watchdog: Watchdog,
     started: std::time::Instant,
 }
 
+mod sources {
+    include!(concat!(env!("OUT_DIR"), "/sources.rs"));
+}
+
+/// An extension with its JavaScript from the binary, where deno_core would read it from the folder it was built in.
+fn embedded(mut ext: deno_core::Extension) -> deno_core::Extension {
+    let embed = |files: &mut std::borrow::Cow<'static, [deno_core::ExtensionFileSource]>| {
+        let fixed: Vec<_> = files
+            .iter()
+            .map(|f| match &f.code {
+                #[allow(deprecated)]
+                deno_core::ExtensionFileSourceCode::LoadedFromFsDuringSnapshot(path) => {
+                    match sources::SOURCES.iter().find(|(p, _)| p == path) {
+                        Some((_, code)) => deno_core::ExtensionFileSource::new_computed(f.specifier, Arc::from(*code)),
+                        None => panic!("{path} isn't in the binary (build.rs)"),
+                    }
+                }
+                _ => f.clone(),
+            })
+            .collect();
+        *files = fixed.into();
+    };
+    embed(&mut ext.js_files);
+    embed(&mut ext.esm_files);
+    embed(&mut ext.lazy_loaded_js_files);
+    embed(&mut ext.lazy_loaded_esm_files);
+    ext
+}
+
 pub fn extensions() -> Vec<deno_core::Extension> {
     vec![
-        deno_webidl::deno_webidl::init(),
-        deno_web::deno_web::init(Arc::new(deno_web::BlobStore::default()), None, Default::default(), Default::default()),
-        one_runtime::init(),
+        embedded(deno_webidl::deno_webidl::init()),
+        embedded(deno_web::deno_web::init(Arc::new(deno_web::BlobStore::default()), None, Default::default(), Default::default())),
+        embedded(one_runtime::init()),
     ]
 }
 
@@ -231,6 +273,8 @@ impl Engine {
             record: options.record,
             log: vec![],
             outside: vec![],
+            remote: vec![],
+            left: vec![],
             fns,
             watchdog,
             started: std::time::Instant::now(),
@@ -292,6 +336,28 @@ impl Engine {
     pub fn deliver(&mut self, to: Pid, msg: Vec<u8>) {
         let actions = self.sched.step(Event::Deliver { to, msg });
         debug_assert!(actions.is_empty());
+    }
+
+    /// Hands a process to another thread, unless it's mid-step.
+    pub fn leave(&mut self, pid: Pid) -> anyhow::Result<Option<Moved>> {
+        let actions = self.sched.step(Event::Leave { pid });
+        self.apply(actions)?;
+        Ok(self.left.pop())
+    }
+
+    /// Takes a process from another thread.
+    pub fn adopt(&mut self, moved: Moved) -> anyhow::Result<()> {
+        let app = self.app(&moved.app);
+        let load = self.fns.load.clone();
+        let (pid, state) = (moved.pid, moved.state);
+        self.call(|scope, _| {
+            let len = state.len();
+            let store = v8::ArrayBuffer::new_backing_store_from_vec(state).make_shared();
+            let buffer = v8::ArrayBuffer::with_backing_store(scope, &store);
+            (load, vec![v8::Number::new(scope, pid as f64).into(), v8::Uint8Array::new(scope, buffer, 0, len).unwrap().into()])
+        })?;
+        let actions = self.sched.step(Event::Adopt { pid, app, mailbox: moved.mailbox, monitors: moved.monitors });
+        self.apply(actions)
     }
 
     pub fn monitor(&mut self, watcher: Pid, pid: Pid) -> anyhow::Result<()> {
@@ -423,7 +489,14 @@ impl Engine {
                         Why::Killed => "killed",
                     };
                     let msg = self.message(&serde_json::json!({ "down": pid, "why": why }))?;
-                    self.deliver(to, msg);
+                    self.host.borrow_mut().sent.push((to, msg));
+                }
+                Action::Left { pid, app, mailbox, monitors } => {
+                    let state = self.state(pid)?;
+                    let forget = self.fns.forget.clone();
+                    self.call(|scope, _| (forget, vec![v8::Number::new(scope, pid as f64).into()]))?;
+                    let app = self.host.borrow().apps.iter().find(|(_, a)| **a == app).map(|(n, _)| n.clone()).unwrap_or_default();
+                    self.left.push(Moved { pid, app, state, mailbox, monitors });
                 }
                 Action::Drop { code } => {
                     let drop = self.fns.drop.clone();
@@ -568,8 +641,10 @@ impl Engine {
         for (to, msg) in sent {
             if to == 0 {
                 self.outside.push(msg);
-            } else {
+            } else if self.sched.procs.contains_key(&to) {
                 self.deliver(to, msg);
+            } else {
+                self.remote.push((to, msg));
             }
         }
         let spawned: Vec<_> = std::mem::take(&mut self.host.borrow_mut().spawned);

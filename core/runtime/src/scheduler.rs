@@ -63,6 +63,10 @@ pub enum Event<M> {
     Monitor { watcher: Pid, pid: Pid },
     /// A new version of `app`'s code, loaded beside the old.
     Load { app: App, code: Code },
+    /// Hand a process to another thread, if it isn't mid-step.
+    Leave { pid: Pid },
+    /// Take a process from another thread, its state already loaded.
+    Adopt { pid: Pid, app: App, mailbox: VecDeque<M>, monitors: BTreeSet<Pid> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -87,6 +91,8 @@ pub enum Action<M> {
     Down { to: Pid, pid: Pid, why: Why },
     /// No process holds this code any more.
     Drop { code: Code },
+    /// A process left for another thread, with its mail; its state is to be sent with it, then forgotten.
+    Left { pid: Pid, app: App, mailbox: VecDeque<M>, monitors: BTreeSet<Pid> },
 }
 
 impl<M: Clone> Scheduler<M> {
@@ -162,6 +168,25 @@ impl<M: Clone> Scheduler<M> {
                     out.extend(self.unless_held(old));
                 }
                 out
+            }
+            Event::Leave { pid } => {
+                let Some(p) = self.procs.get(&pid) else { return vec![] };
+                if p.running.is_some() {
+                    return vec![];
+                }
+                let p = self.procs.remove(&pid).expect("it's here");
+                self.ready.retain(|&r| r != pid);
+                let mut out = vec![Action::Left { pid, app: p.app, mailbox: p.mailbox, monitors: p.monitors }];
+                out.extend(self.unless_held(p.code));
+                out
+            }
+            Event::Adopt { pid, app, mailbox, monitors } => {
+                let Some(&code) = self.current.get(&app) else { return vec![] };
+                if !mailbox.is_empty() {
+                    self.ready.push_back(pid);
+                }
+                self.procs.insert(pid, Process { app, code, mailbox, running: None, restarts: vec![], monitors });
+                vec![]
             }
             Event::Kill { pid } => {
                 let Some(p) = self.procs.get(&pid) else { return vec![] };

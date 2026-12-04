@@ -5,5 +5,6 @@ pub mod code;
 pub mod engine;
 pub mod modules;
 pub mod needs;
+pub mod node;
 pub mod scheduler;
 pub mod watchdog;
