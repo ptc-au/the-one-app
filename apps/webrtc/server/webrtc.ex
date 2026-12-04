@@ -226,7 +226,7 @@ defmodule WebRTC do
       "body" => JSON.encode!(%{ttl: @ttl})
     }
 
-    case fetch(request, @turn, "Live video") do
+    case fetch(request, @turn) do
       %{"status" => 201, "body" => body} -> %{"iceServers" => turn(JSON.decode!(body)["iceServers"])}
       %{"status" => status, "body" => body} -> raise "Cloudflare refused the network's TURN key (#{status}), so live video can't connect.\n\n#{body}"
     end
@@ -269,7 +269,7 @@ defmodule WebRTC do
 
     request = if body == %{}, do: request, else: Map.put(request, "body", JSON.encode!(body))
 
-    case fetch(request, @sfu, "Live voice") do
+    case fetch(request, @sfu) do
       %{"status" => status, "body" => body} when status in 200..299 ->
         answered(body)
 
@@ -294,13 +294,8 @@ defmodule WebRTC do
   defp answered(body), do: JSON.decode!(body)
 
   # A request to Cloudflare with a key's fields, `{{field}}` in its URL and headers, from the server's environment.
-  # Without them there's nothing to ask Cloudflare, and what a person reads says who can add them.
-  defp fetch(request, key, what) do
-    given = Map.new(key, fn {field, name} -> {field, System.get_env(name)} end)
-
-    if missing = Enum.find_value(key, fn {field, name} -> if(!given[field], do: name) end) do
-      raise "#{what} needs a Cloudflare key, and this server has no #{missing} in its environment, which the network's owners add to its servers' env file."
-    end
+  defp fetch(request, key) do
+    given = Map.new(key, fn {field, name} -> {field, System.fetch_env!(name)} end)
 
     fill = fn text -> Regex.replace(~r/\{\{(\w+)\}\}/, text, fn _all, field -> given[field] end) end
     headers = for {name, value} <- request["headers"], do: {name, fill.(value)}

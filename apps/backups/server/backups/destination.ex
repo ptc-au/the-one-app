@@ -11,11 +11,15 @@ defmodule Backups.Destination do
   """
   def network do
     names = %{bucket: "BACKUPS_BUCKET", access_key_id: "BACKUPS_ACCESS_KEY_ID", secret_access_key: "BACKUPS_SECRET_ACCESS_KEY"}
-    values = Map.new(names, fn {field, name} -> {field, System.get_env(name)} end)
-    missing = for {field, nil} <- values, do: names[field]
-    if missing != [], do: raise("this server has no #{Enum.join(missing, ", ")} in its environment")
+    values = Map.new(names, fn {field, name} -> {field, System.fetch_env!(name)} end)
     %URI{scheme: scheme, host: host, path: path} = URI.parse(values.bucket)
     %{values | bucket: String.trim(path || "", "/")} |> Map.put(:endpoint, "#{scheme}://#{host}")
+  end
+
+  @doc "Its storage and bucket, as `host/bucket`."
+  def where do
+    %{endpoint: endpoint, bucket: bucket} = network()
+    URI.parse(endpoint).host <> "/" <> bucket
   end
 
   @doc "The network's bucket ready to reach, its keys read from the server's environment once."

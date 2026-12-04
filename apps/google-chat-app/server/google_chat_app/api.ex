@@ -295,12 +295,7 @@ defmodule GoogleChatApp.Api do
   # The Chat app's service account, as its JSON key file has it (its `client_email` and `private_key`), in the server's
   # environment, `GOOGLE_CHAT_APP_CREDENTIALS`, which its secrets manager gives it.
   defp key do
-    json =
-      System.get_env("GOOGLE_CHAT_APP_CREDENTIALS") ||
-        raise Call.Refused,
-              "Google Chat App can't use its Chat app's service account key yet: this server has no GOOGLE_CHAT_APP_CREDENTIALS in its environment, which the network's owners add to its servers' env file."
-
-    case JSON.decode(json) do
+    case JSON.decode(System.fetch_env!("GOOGLE_CHAT_APP_CREDENTIALS")) do
       {:ok, %{"client_email" => email, "private_key" => pem} = key} when is_binary(email) and is_binary(pem) -> key
       _ -> raise Call.Refused, "GOOGLE_CHAT_APP_CREDENTIALS isn't a service account's JSON key file."
     end

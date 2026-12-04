@@ -519,7 +519,7 @@ defmodule Backups do
     %{
       every: every,
       retention: @retention,
-      where: where(),
+      where: Backups.Destination.where(),
       size: hd(size)["size"],
       last: List.first(backups),
       backups: backups,
@@ -562,14 +562,6 @@ defmodule Backups do
       [%{"blobs" => blobs}] = query(db, "select coalesce(max(listed), 0) as blobs from walked")
       %{at: at, machine: Service.name(server), blobs: blobs}
     end)
-  end
-
-  @doc false
-  def where do
-    case System.get_env("BACKUPS_BUCKET") do
-      nil -> "the network's storage"
-      bucket -> with %URI{host: host, path: path} <- URI.parse(bucket), do: host <> path
-    end
   end
 
   @doc """

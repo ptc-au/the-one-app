@@ -379,13 +379,7 @@ defmodule GoogleAccount do
 
   # The network's Google client, from this server's environment, which the network's owners add to its servers' env file.
   defp client do
-    given = Map.new(@client, &{&1, System.get_env(&1)})
-
-    if missing = Enum.find(@client, &(given[&1] in [nil, ""])) do
-      raise "This network has no Google client: this server has no #{missing} in its environment, which the network's owners add to its servers' env file, and you have no item \"Google client\" in your Vault."
-    end
-
-    given
+    Map.new(@client, &{&1, System.fetch_env!(&1)})
   end
 
   defp decoded(nil), do: nil

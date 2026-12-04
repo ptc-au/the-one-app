@@ -333,10 +333,7 @@ defmodule GreptimeDB do
       "secret_access_key" => "GREPTIMEDB_SECRET_ACCESS_KEY"
     }
 
-    values = Map.new(keys, fn {field, name} -> {field, System.get_env(name)} end)
-    missing = for {field, nil} <- values, do: keys[field]
-    if missing != [], do: raise("this server has no #{Enum.join(missing, ", ")} in its environment")
-    values
+    Map.new(keys, fn {field, name} -> {field, System.fetch_env!(name)} end)
   end
 
   @doc """
