@@ -392,15 +392,18 @@ defmodule GreptimeDB do
   def released(was, _me), do: was
 
   # Each of `names` sent, and removed once GreptimeDB took it: those sent.
+  # Read and removed 16 at a time, as each is a request to the bucket.
   defp sent(call, names) do
-    read = for name <- names, {:ok, data, _tag} <- [Artifact.read(call.own, name)], do: {name, data}
+    read =
+      names
+      |> Task.async_stream(&{&1, Artifact.read(call.own, &1)}, max_concurrency: 16, timeout: 60_000)
+      |> Enum.flat_map(fn {:ok, {name, read}} -> with({:ok, data, _tag} <- read, do: [{name, data}], else: (_ -> [])) end)
+
     exports = for {name, data} <- read, do: %{"signal" => signal(name), "otlp" => Base.encode64(data)}
     answers = Service.call(call, Server, :write, [exports], server(call))
-
-    for {{name, _data}, "ok"} <- Enum.zip(read, answers) do
-      Artifact.remove(call.own, name)
-      name
-    end
+    taken = for {{name, _data}, "ok"} <- Enum.zip(read, answers), do: name
+    taken |> Task.async_stream(&Artifact.remove(call.own, &1), max_concurrency: 16, timeout: 60_000) |> Stream.run()
+    taken
   end
 
   # The snapshot of GreptimeDB's metadata a server before kept in the blob `metadata`, put in GreptimeDB's bucket as
