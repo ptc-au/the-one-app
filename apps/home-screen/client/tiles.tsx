@@ -35,7 +35,7 @@ export function Card(props: { item: WidgetItem; owner: Owner; still?: boolean })
   }
   return (
     <View style={looks.widgetCell}>
-      <Errored fallback={(error) => <Widget name={props.item.name} size={props.item.size} problem={String((error() as Error).message ?? error())} />}>
+      <Errored again fallback={(error) => <Widget name={props.item.name} size={props.item.size} problem={String((error() as Error).message ?? error())} />}>
         <Loading fallback={<Widget name={props.item.name} size={props.item.size} />}>
           <Widget name={props.item.name} size={props.item.size} layout={layout} problem={problem()} onCall={props.still ? undefined : act} onOpen={problem() ? retry : props.item.opens ? opens : undefined} />
           <Refresh every={layout.refresh} then={again} />

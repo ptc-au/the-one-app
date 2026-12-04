@@ -7,6 +7,7 @@ import { call, client, copy, open as opening } from "#bridge"
 import { Button, Icon, InProblem, Spinner, SpinnerShown } from "./button.tsx"
 import { Alone, Blank, Middle, Screen, Waiting } from "./screen.tsx"
 import { kind, messages, readable, whole } from "../words.ts"
+import { POLICY } from "../request.ts"
 import { styles } from "../styles.ts"
 import { tokens } from "../tokens.ts"
 
@@ -163,12 +164,25 @@ const setUp = async () => opening(JSON.parse(await call("sign-in_unlock_with_pas
 /// where the person's own key isn't on any server yet, and where it's refused what it reached, none: it says who can
 /// give it. `screen` is the `Screen` it's drawn in where it takes
 /// a whole screen, as its `Loading`'s fallback is. A `fallback` of its own draws something else, as Solid's does: a
-/// widget's problem in the widget.
-export function Errored(props: { heading?: JSX.Element; screen?: { heading?: JSX.Element; back?: boolean; action?: JSX.Element }; fallback?: (error: () => unknown, reset: () => void) => JSX.Element; children?: JSX.Element }) {
+/// widget's problem in the widget, which with `again` is tried again by itself, as a widget has no button, after what
+/// may be tried again (`kind`), backing off as a call does (`request.ts`).
+export function Errored(props: { heading?: JSX.Element; screen?: { heading?: JSX.Element; back?: boolean; action?: JSX.Element }; again?: boolean; fallback?: (error: () => unknown, reset: () => void) => JSX.Element; children?: JSX.Element }) {
+  let tries = 0
+  let failedAt = 0
   return (
     <Failing
       fallback={(error, reset) => {
-        if (props.fallback) return props.fallback(error, reset)
+        if (props.fallback) {
+          // It starts over as it was once it hadn't failed for as long as a call keeps asking.
+          if (Date.now() - failedAt > POLICY.deadline) tries = 0
+          failedAt = Date.now()
+          return (
+            <>
+              {props.fallback(error, reset)}
+              {props.again && <Again error={error} reset={reset} attempt={tries++} />}
+            </>
+          )
+        }
         // Made where it's drawn, in the screen, whose middle it's in as all there is of it.
         const what = () => kind(error())
         const text = () => {
@@ -204,6 +218,20 @@ export function Errored(props: { heading?: JSX.Element; screen?: { heading?: JSX
       {props.children}
     </Failing>
   )
+}
+
+/// Asks again, once, after a delay with full jitter that doubles with each `attempt` (`request.ts`'s `POLICY`), if what
+/// failed may be tried again; draws nothing.
+function Again(props: { error: () => unknown; reset: () => void; attempt: number }) {
+  createEffect(
+    () => kind(props.error()) === "again",
+    (again) => {
+      if (!again) return
+      const timer = setTimeout(props.reset, Math.random() * Math.min(POLICY.deadline, POLICY.base * 2 ** props.attempt))
+      return () => clearTimeout(timer)
+    },
+  )
+  return null
 }
 
 /// How long a spinner stays once it's in sight, at least: spin-delay's `minDuration` (github.com/smeijer/spin-delay), whose
