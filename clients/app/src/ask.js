@@ -1,6 +1,6 @@
 import { keydown } from "/ui/client/native/ui.js"
 
-// What the client's own pages ask their host (`respond` in native.rs), apart from the UI library's own asks, by ids of
+// What the client's own pages ask their host (`respond` in native/channel.rs), apart from the UI library's own asks, by ids of
 // their own, each answered as it's heard.
 const waiting = new Map()
 let asked = 0

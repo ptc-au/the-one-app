@@ -93,7 +93,7 @@ impl Windows {
         let parts = vec![Part { native, bounds: whole, radius: options.panel.unwrap_or(0.0) }];
         let renderer = self.renderer(&parts)?;
         let native = &parts[0].native;
-        // Where a window's opening went, which a page's own (`Opening` in clients/app/src/native.rs) has as one step.
+        // Where a window's opening went, which a page's own (`Opening` in clients/app/src/native/opening.rs) has as one step.
         eprintln!("{} opened in {} ms: the system's window {} ms, its renderer {} ms{}", options.title, asked.elapsed().as_millis(), windowed.as_millis(), rendering.elapsed().as_millis(), if renderer.is_some() { "" } else { ", none yet" });
         let opened = now();
         let device = native.device_size();

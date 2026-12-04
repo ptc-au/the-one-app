@@ -113,7 +113,7 @@ function ask<T>(method: string, params: object): Promise<T> {
 }
 
 /// Tells the client the page has drawn: once it has rendered and everything it asked for
-/// has been answered, which the host times its opening to (`Opening` in clients/app/src/native.rs).
+/// has been answered, which the host times its opening to (`Opening` in clients/app/src/native/opening.rs).
 export async function tellDrawn() {
   await greeted
   do await Promise.allSettled(asked)

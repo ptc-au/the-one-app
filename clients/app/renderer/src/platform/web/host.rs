@@ -164,7 +164,7 @@ pub fn runtime_version() -> u32 {
     crate::RUNTIME_VERSION
 }
 
-/// Loads the design tokens and styles, as a native host does (`clients/app/src/native.rs`): → the number of its page's
+/// Loads the design tokens and styles, as a native host does (`clients/app/src/native/`): → the number of its page's
 /// own tokens.
 fn load(tables: &[String]) -> anyhow::Result<u32> {
     if let [tokens, styles @ ..] = tables {

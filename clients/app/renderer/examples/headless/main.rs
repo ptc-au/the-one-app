@@ -406,7 +406,7 @@ fn run(args: &[String], context: &Context, bytecode: Option<&std::path::Path>, o
     }
     windows.wait();
     // The app `--open` names, opened over the Home Screen as its page asks, from its icon, as a phone's app opens an
-    // app's window (`clients/app/src/native.rs`): the size it asks for is a computer's, which a phone's window isn't,
+    // app's window (`clients/app/src/native/`): the size it asks for is a computer's, which a phone's window isn't,
     // and its tools answer `--latency` ms after they're asked, as the first page's do.
     if let Some((app, built_in)) = opening {
         let (page, files, tokens_page) = built(&built_in, ui.clone())?;
