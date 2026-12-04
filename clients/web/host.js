@@ -56,8 +56,6 @@ const kept = (() => {
   try {
     const stored = JSON.parse(localStorage.getItem(KEPT) ?? "null")
     if (shaped(stored) && shaped(stored.lists) && shaped(stored.tools) && shaped(stored.reads)) {
-      // A read kept with its idempotency key, as a build before `unkeyed` kept each, is never read again.
-      for (const reads of Object.values(stored.reads)) for (const request of Object.keys(reads)) if (request.includes('"idempotencyKey"')) delete reads[request]
       return stored
     }
   } catch {

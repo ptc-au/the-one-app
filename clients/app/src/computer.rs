@@ -446,9 +446,6 @@ fn handed(home: &std::path::Path) -> anyhow::Result<()> {
     let before = starter().map(|before| before.0 as usize);
     let home = home.to_owned();
     std::thread::spawn(move || {
-        // A build before this one holds no lock, and holds this one's standard input until it ends; this one's
-        // gives it none, so it's read to its end at once.
-        let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut Vec::new());
         #[cfg(windows)]
         if let Some(before) = before.map(|before| windows::Win32::Foundation::HANDLE(before as *mut std::ffi::c_void)) {
             unsafe {
