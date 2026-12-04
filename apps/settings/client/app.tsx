@@ -53,9 +53,15 @@ interface Builds {
 
 const json = <T,>(tool: string, inputs?: object, subject?: string): Promise<T> => call(tool, inputs, { subject }).then(JSON.parse)
 
+/// The sidebar's groups, in order: whoever's looking, then the three the apps' sections are in.
+const groups = ["you", "network", "general", "system"] as const
+
+/// `sections` is what apps add, and `sidebar` the ones in the sidebar in its order, sorted once as they're asked, not as each row reads them.
 const added = createProjection(async () => {
-  const [{ sections }, here] = await Promise.all([json<{ sections: Added[] }>("settings_sections"), client()])
-  return { sections: sections.filter((one) => !one.needs || (here as Record<string, unknown>)[one.needs] != null) }
+  const [{ sections: all }, here] = await Promise.all([json<{ sections: Added[] }>("settings_sections"), client()])
+  const sections = all.filter((one) => !one.needs || (here as Record<string, unknown>)[one.needs] != null)
+  const sidebar = sections.filter((one) => one.in === "settings").toSorted((a, b) => groups.indexOf(a.group!) - groups.indexOf(b.group!) || a.order - b.order)
+  return { sections, sidebar }
 })
 const [apps, setApps] = createOptimisticStore(async () => {
   const [{ apps: listed }, { apps: installed }] = await Promise.all([json<{ apps: App[] }>("settings_apps"), json<{ apps: App[] }>("apps")])
@@ -91,7 +97,7 @@ const open = () => {
   }
   if (name !== "settings_section") return undefined
   if (inputs.section) return `${inputs.app}/${inputs.section}`
-  const theirs = sidebar(added.sections).filter((one) => one.app === inputs.app)
+  const theirs = added.sidebar.filter((one) => one.app === inputs.app)
   return (theirs.find((one) => one.group !== "you") ?? theirs[0])?.id
 }
 /// What a section's own screen says beyond which it is: `settings_section`'s other arguments (`device` in
@@ -118,11 +124,6 @@ function setOpen(id?: string) {
 /// Whether what's open sits beside the sidebar, where the first section shows until another is chosen.
 const beside = () => viewport().width >= 768
 
-/// The sidebar's groups, in order: whoever's looking, then the three the apps' sections are in.
-const groups = ["you", "network", "general", "system"] as const
-const sidebar = (all: Added[]) =>
-  all.filter((one) => one.in === "settings").toSorted((a, b) => groups.indexOf(a.group!) - groups.indexOf(b.group!) || a.order - b.order)
-
 function Tile(props: { icon: string | null; small?: boolean }) {
   return <Show when={props.icon}>{(icon) => <Image src={src(icon())} alt="" style={props.small ? look.small : look.icon} />}</Show>
 }
@@ -138,8 +139,8 @@ const tips = [
 function Sidebar(props: { shown?: string }) {
   const [words, setWords] = createSignal("")
   const wanted = (name: string) => name.toLowerCase().includes(words().trim().toLowerCase())
-  const of = (group: Added["group"]) => sidebar(added.sections).filter((one) => one.group === group && wanted(one.name!))
-  const person = () => sidebar(added.sections).find((one) => one.group === "you")
+  const of = (group: Added["group"]) => added.sidebar.filter((one) => one.group === group && wanted(one.name!))
+  const person = () => added.sidebar.find((one) => one.group === "you")
   // Where a section drops out of a refresh, its row's effects run a tick before `<For>` or `<Show>` disposes it: keep what it was until it does.
   let lastPerson: Added | undefined
   const shownPerson = () => (lastPerson = person() ?? lastPerson)!
@@ -424,10 +425,8 @@ function AppPage(props: { identity: string }) {
 
 function Settings() {
   // Beside the sidebar, the first section shows until another is chosen, as Raycast's Settings opens on General.
-  const shown = () => {
-    const id = open()
-    return id ? id : beside() ? (sidebar(added.sections).find((one) => one.group !== "you")?.id ?? "updates") : undefined
-  }
+  const opened = createMemo(open)
+  const shown = createMemo(() => opened() ?? (beside() ? (added.sidebar.find((one) => one.group !== "you")?.id ?? "updates") : undefined))
   // Back and Forward go through what was open beside the sidebar, as macOS's System Settings' do.
   const [past, setPast] = createSignal<string[]>([])
   const [future, setFuture] = createSignal<string[]>([])
@@ -445,7 +444,7 @@ function Settings() {
   return (
     <ListStyle value="sidebar">
     <Split
-      open={!!open()}
+      open={!!opened()}
       onClose={() => setOpen()}
       pick="Choose a section."
       detail={
