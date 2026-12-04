@@ -58,9 +58,9 @@ defmodule OneCore.Apps.Open do
     # 1.7 s for an app that requires six (4 Dec), which a first open waits for.
     bucket =
       at_once(
-        [fn -> Bucket.size(prefix <> "opened") != :absent end, fn -> Enum.map(Bucket.list(prefix <> "denied/"), &Path.basename/1) end] ++
+        [fn -> Bucket.read(prefix <> "opened") != :absent end, fn -> Enum.map(Bucket.list(prefix <> "denied/"), &Path.basename/1) end] ++
           Enum.map(deny(denied), &fn -> Bucket.write(prefix <> &1, "") end) ++
-          Enum.map(made, &fn -> if Bucket.size(&1 <> "opened") == :absent, do: Bucket.write(&1 <> "opened", opened()) end)
+          Enum.map(made, &fn -> if Bucket.read(&1 <> "opened") == :absent, do: Bucket.write(&1 <> "opened", opened()) end)
       )
 
     permissions = permissions(name, requires, principal, running)

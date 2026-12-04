@@ -149,7 +149,10 @@ defmodule OneCore.Bucket do
   @doc "Removes a blob. Nothing brings it back, so only what nothing reads any more is removed."
   def remove(key), do: fused(fn -> sent(fn _tried -> backend(:remove, [key]) end) end)
 
-  @doc "How many bytes a blob is, or `:absent`."
+  @doc """
+  How many bytes a blob is, or `:absent`. The bucket gives a size only in a list, its dearest kind of request: to know
+  a blob is there, read it (`read/1`), as what's small is.
+  """
   def size(key), do: bucket(:size, [key])
 
   @doc """
