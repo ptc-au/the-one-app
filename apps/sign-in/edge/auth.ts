@@ -21,7 +21,7 @@ import Bowser from "bowser";
 import * as z from "zod";
 import { keepGoogle, keepNetwork, MOST, removeAll, setOwn } from "./pictures.ts";
 import { bound, traced } from "./traced.ts";
-import { proves } from "./signed.ts";
+import { addServer, proves, servers } from "./signed.ts";
 import type { AuthContext, BetterAuthOptions, BetterAuthPlugin, DBAdapter, GenericEndpointContext, User as AuthUser } from "better-auth";
 
 declare global {
@@ -666,11 +666,11 @@ const devices = () => ({
       // Their key is sealed to their passkeys by the username it was made under, which a rename doesn't change.
       return ctx.json({ owner: `users/${(user as User).keyed ?? user.name}`, who: who(user), key: passkey.encryptedKey || null, prf_key: passkey.prfKey || null });
     }),
-    // The network's servers, as this edge lists them, which no server changes (`addServer`): the only ones a passkey
+    // The network's servers, as this edge lists them, which no server changes (`servers`): the only ones a passkey
     // hands its person's keys to (`hand-over.ts`), whatever a server says is waiting for them.
     passkeyServers: createAuthEndpoint("/passkey/servers", { method: "POST" }, async (ctx) => {
       if (!(await getAuthoritativeSessionFromCtx(ctx))) throw new APIError("FORBIDDEN", { message: "Sign in again with your passkey." });
-      return ctx.json({ servers: await env.NETWORK.servers() });
+      return ctx.json({ servers: await servers() });
     }),
   },
   async onRequest(request: Request) {
@@ -1452,6 +1452,7 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
   // An owner puts a server on the network's list, which only this edge changes, for what their device signed.
   if (ask === "add_server") {
     await env.NETWORK.addServer(String(about.server ?? ""));
+    await addServer(String(about.server));
     return { server: about.server };
   }
   if (ask === "invite") return named ? reinvite(adapter, origin, named, user, about.again === true) : invite(adapter, origin, about.email);

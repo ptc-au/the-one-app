@@ -5,6 +5,7 @@
 // assistant holds no key of its own, so this edge, which knows whose each is, signs their calls for them (`attest`),
 // saying whose and which it is, with a key no server holds.
 import { bytesToHex, hexToBytes, randomBytes } from "@noble/hashes/utils.js";
+import { env } from "cloudflare:workers";
 import { DB, secret } from "./auth.ts";
 
 /** How long a signed call proves anything for, either side of now: as long as the edge takes an ask's clock to be off by (`core/edge/ask.ts`). */
@@ -108,8 +109,30 @@ export async function proves(signed: unknown, user: { id: string; name: string }
 }
 
 /**
+ * The network's servers that a person's keys are handed to: those its owners put on its list here (`add_server`), which
+ * only this edge changes, as many as are still on the network's list (`remove_server` takes one off there). A server
+ * may hold the bucket's keys, so what the bucket's list says it alone could change. Where none was kept yet, as before
+ * there was this list, the network's servers as they are then are kept, once.
+ */
+export async function servers(): Promise<string[]> {
+  const [listed, { results }] = await Promise.all([env.NETWORK.servers(), DB.prepare("select key from server").all<{ key: string }>()]);
+  if (!results.length) {
+    await DB.batch(listed.map((key) => DB.prepare(`insert into server (key, "createdAt") values (?, ?) on conflict do nothing`).bind(key, new Date().toISOString())));
+    return listed;
+  }
+  const kept = new Set(results.map(({ key }) => key));
+  return listed.filter((key) => kept.has(key));
+}
+
+/** Puts the server whose key is `key` on the list of those a person's keys are handed to (`servers`). */
+export async function addServer(key: string) {
+  await DB.prepare(`insert into server (key, "createdAt") values (?, ?) on conflict do nothing`).bind(key, new Date().toISOString()).run();
+}
+
+/**
  * The apps of whoever the app whose key is `device` is, by their keys, who may ask their devices for something, the
- * key this edge signs their browsers' and assistants' calls with, and the grants they made.
+ * key this edge signs their browsers' and assistants' calls with, the grants they made, and the network's servers their
+ * keys are handed to.
  */
 export async function mine(device: string) {
   const { results } = await DB.prepare(
@@ -127,5 +150,7 @@ export async function mine(device: string) {
     devices: results.map(({ id }) => id),
     edge: (await edgeKey()).public,
     grants: grants.results.map(({ arguments: given, ...grant }) => ({ ...grant, arguments: JSON.parse(given) })),
+    // The servers its person's keys are handed to.
+    servers: await servers(),
   };
 }
