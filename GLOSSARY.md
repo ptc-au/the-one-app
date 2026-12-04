@@ -48,8 +48,7 @@ An app's own words are defined in that app's `SKILL.md`.
   process draws natively, the app in a sandbox of its own: while one is open, the One App has one icon in the Dock
   or taskbar and one entry in Cmd-Tab or Alt-Tab, with every app's window under it, and on a Mac the menu bar is the
   front window's app's. It asks the network through the One App, which keeps the Home Screen, and each app's shortcut
-  (`shortcuts`) opens it. Its title bar names its app, by its icon and name. In code, it's a native
-  window (`native/`), and the host (`host.rs`) is what an app's shortcut starts, which asks the One App to open it.
+  (`shortcuts`) opens it. Its title bar names its app, by its icon and name. In code, a native window.
 - **App Store**: the app that shows the apps a person sees, in two sections: those of repos in the network and those an
   owner added from outside it. It's in the category `app-store`, which a client opens itself where there's no launcher
   yet to open it from.
@@ -90,11 +89,8 @@ An app's own words are defined in that app's `SKILL.md`.
 - **Gateway**: sends each request at the network's address where its path says.
 - **Relay**: passes traffic between a network's servers and clients when they can't reach each other directly. It
   can't read it.
-- **Network update**: how a network takes each build published to it, by itself, which its edge's updater runs, one
-  per network (`core/edge/updater/updater.ts`): every awake server prepares the build and restarts on it once it
-  has, one at a time, never the last ready one. A newer build takes the place of one under way, a server that goes back holds it, and one asleep or gone is
-  caught up once it's back. Its state is `network_update_status`, beside each server's `server_update_status`.
-  People see it as Software Update. Avoid: rollout, release (for what servers do; a release is what's published).
+- **Network update**: how a network takes each build published to it, by itself. People see it as Software Update.
+  Avoid: rollout, release (for what servers do; a release is what's published).
 - **Scheduled job**: a tool call made by the clock.
 - **Skill**: text for agents on when and how to use an app's tools, which an agent reads when it needs it. An app
   provides one as a file, and One Core has some of its own: building apps,
