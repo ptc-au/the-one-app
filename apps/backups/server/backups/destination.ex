@@ -161,9 +161,11 @@ defmodule Backups.Destination do
 
     # A big object sent while the machine's upload is busy takes longer than Req's 15 s to be answered. Storage
     # answers a request it's too busy for with a 503 or drops the connection, which is asked again as S3's SDKs do,
-    # where one is all it takes to end an hour's backup.
+    # where one is all it takes to end an hour's backup. Req's connections are shared with the rest of the server, which
+    # takes them all for a while as it starts, so a request waits for one rather than fail after Req's 5 s: on PTC on
+    # 4 Dec that failed a backup.
     Req.request!(
-      [method: method, url: "#{destination["endpoint"]}/#{bucket}#{path}", aws_sigv4: sign, decode_body: false, receive_timeout: 120_000, retry: :transient] ++
+      [method: method, url: "#{destination["endpoint"]}/#{bucket}#{path}", aws_sigv4: sign, decode_body: false, receive_timeout: 120_000, pool_timeout: :infinity, retry: :transient] ++
         options
     )
   end
