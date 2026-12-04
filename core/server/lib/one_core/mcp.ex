@@ -739,10 +739,9 @@ defmodule OneCore.Mcp do
 
   defp resources("resources/read", %{"uri" => uri}, who) do
     with ["ui:", "", app, code, path] <- String.split(uri, "/", parts: 5),
-         true <- Version.client?(path),
-         {_owner, version} <- Enum.find(Apps.copies(who)[app] || [], &(elem(&1, 1).code == code)),
-         {:ok, data} <- Store.file(version.artifact, code, path) do
-      data = if Path.extname(path) == ".html", do: mapped(data, path, [app | Map.keys(version.requires)]), else: data
+         true <- Version.client?(path) and code =~ ~r/\A[0-9a-f]+((\.dirty\.[0-9a-f]+)?\.\d+)?\z/,
+         {requires, data} <- built(Apps.copies(who)[app] || [], code, path) do
+      data = if Path.extname(path) == ".html", do: mapped(data, path, [app | requires]), else: data
       {:ok, %{contents: [Map.merge(%{uri: uri, mimeType: Version.kind(path)}, content(data))]}}
     else
       _ -> {:error, -32002, "There's nothing at #{uri}"}
@@ -750,6 +749,18 @@ defmodule OneCore.Mcp do
   end
 
   defp resources(method, _params, _who), do: {:error, -32601, "This server has no method #{method}"}
+
+  # The file `path` of the build `code` of an app whoever asks reaches (`copies`), and the apps that build loads: the
+  # build running, or one an update replaced, as `Store.file/3` reads it, which the bucket keeps while it's the one
+  # before (`Store.prune/1`), as a CDN keeps the last build's hashed assets for a page that began on it and loads
+  # another file of it later. `{apps, file}`.
+  defp built(copies, code, path) do
+    Enum.find_value(copies, fn {_owner, %{artifact: artifact} = running} ->
+      with {:ok, data} <- Store.file(artifact, code, path),
+           {:ok, version} <- if(running.code == code, do: {:ok, running}, else: Store.described(artifact, code)),
+           do: {Map.keys(version.requires), data}
+    end)
+  end
 
   # The pages of the versions `running`, each `{app, version}`, and the UI library's.
   defp pages(running) do
