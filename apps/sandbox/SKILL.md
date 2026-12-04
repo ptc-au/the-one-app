@@ -8,9 +8,10 @@ metadata:
   category: Admin
 ---
 
-An untrusted app runs behind its server's own sandbox, bubblewrap: it reaches only what One Core hands it, and the tools and hosts its `permissions/0` names. When one
-can't reach something, it's that its permissions don't name it; an app runs trusted, with its server's full
-access, where it comes from a repo of this network, or an owner added it for the network or a group from a git URL.
+An untrusted app runs behind its server's own sandbox, a container of its own (Podman): it reaches only what One Core hands
+it, and the tools and hosts its `permissions/0` names, with no network, none of the server's files and 1 GB of memory at
+most. When one can't reach something, it's that its permissions don't name it; an app runs trusted, with its server's
+full access, where it comes from a repo of this network, or an owner added it for the network or a group from a git URL.
 
-A server whose machine can't make that sandbox (no bubblewrap or user systemd on Linux, or one that doesn't allow it)
-says what it lacks, in `services` and in Device Activity, and runs untrusted apps once it has it.
+A server whose machine can't make that sandbox (no Podman) says what it lacks, in `services` and in Device Activity, and
+runs untrusted apps once it has it.

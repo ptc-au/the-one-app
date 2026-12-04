@@ -295,8 +295,8 @@ defmodule OneCore.App do
     process that keeps one into a new version opens it again in `code_change/3`, as `Database.Lease` does.
     The app `database` brings `Sqlite`.
   - An app brings a program the same way, from its source in a folder of `server/bin/`, built for each kind of
-    machine as `<kind>` beside it, which its code reads with `file/2` and writes out to run: the app `sandbox`
-    brings its relay, `server/bin/relay/linux-x86_64`.
+    machine as `<kind>` beside it, which its code reads with `file/2` and writes out to run: the app `webrtc`
+    brings its sender, `server/bin/stream/linux-x86_64`.
   - What an app does on its person's own computer runs there as an MCP server over stdio, a build it publishes,
     which the One App on that computer fetches, checks, starts as it's first asked and stops once it's unused: the
     app asks it with `OneCore.Devices.ask!(call, device, "mcp", "call", %{server: build, tool: tool, arguments:

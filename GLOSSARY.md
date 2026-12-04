@@ -57,7 +57,7 @@ An app's own words are defined in that app's `SKILL.md`.
   added from outside it, is trusted; any other is untrusted. A trusted app runs in its server's VM, on the narrowest
   server that's up and acts for whoever it runs for: their own, else one of their group's, else the network's. An untrusted app runs in a sandbox:
   a VM of its own, for each user, group or network whose data it keeps, by any of the network's servers. The sandbox is only where an
-  untrusted app runs (bubblewrap, Seatbelt, AppContainer), never what an app is. Avoid: sandboxed, sandbox mode.
+  untrusted app runs (a container of its own), never what an app is. Avoid: sandboxed, sandbox mode.
 - **Widget**: what an app shows on a Home Screen page at a glance. The app returns a layout from a fixed list of parts, in
   a phone's own sizes, and each client draws it. So one widget shows in the client, on a phone's own home screen, and to
   an agent as text. A control in one calls a tool.
