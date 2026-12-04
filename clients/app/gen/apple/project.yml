@@ -219,10 +219,14 @@ targets:
       - script: |
           target=aarch64-apple-ios && [ "$PLATFORM_NAME" = iphonesimulator ] && target=aarch64-apple-ios-sim
           profile=debug && [ "$CONFIGURATION" = release ] && profile=release
+          # In a target folder of its own: Tauri builds the app's part with other C flags and deployment target, and
+          # aws-lc's C is built again when they change, so in one folder each part rebuilt it, and all that's above it
+          # up to the app, on every build.
+          export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${SRCROOT:?}/../../../../target}/widgets"
           cd "${SRCROOT:?}/../../widgets"
           cargo build --lib --target "$target" $([ $profile = release ] && echo --release)
           mkdir -p "${DERIVED_FILE_DIR:?}"
-          cp "${CARGO_TARGET_DIR:-${SRCROOT:?}/../../../../target}/$target/$profile/libwidgets.a" "$DERIVED_FILE_DIR/"
+          cp "$CARGO_TARGET_DIR/$target/$profile/libwidgets.a" "$DERIVED_FILE_DIR/"
         name: Build Rust Code
         basedOnDependencyAnalysis: false
         outputFiles:

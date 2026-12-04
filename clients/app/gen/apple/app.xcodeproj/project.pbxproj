@@ -496,7 +496,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "target=aarch64-apple-ios && [ \"$PLATFORM_NAME\" = iphonesimulator ] && target=aarch64-apple-ios-sim\nprofile=debug && [ \"$CONFIGURATION\" = release ] && profile=release\ncd \"${SRCROOT:?}/../../widgets\"\ncargo build --lib --target \"$target\" $([ $profile = release ] && echo --release)\nmkdir -p \"${DERIVED_FILE_DIR:?}\"\ncp \"${CARGO_TARGET_DIR:-${SRCROOT:?}/../../../../target}/$target/$profile/libwidgets.a\" \"$DERIVED_FILE_DIR/\"\n";
+			shellScript = "target=aarch64-apple-ios && [ \"$PLATFORM_NAME\" = iphonesimulator ] && target=aarch64-apple-ios-sim\nprofile=debug && [ \"$CONFIGURATION\" = release ] && profile=release\n# In a target folder of its own: Tauri builds the app's part with other C flags and deployment target, and\n# aws-lc's C is built again when they change, so in one folder each part rebuilt it, and all that's above it\n# up to the app, on every build.\nexport CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:-${SRCROOT:?}/../../../../target}/widgets\"\ncd \"${SRCROOT:?}/../../widgets\"\ncargo build --lib --target \"$target\" $([ $profile = release ] && echo --release)\nmkdir -p \"${DERIVED_FILE_DIR:?}\"\ncp \"$CARGO_TARGET_DIR/$target/$profile/libwidgets.a\" \"$DERIVED_FILE_DIR/\"\n";
 		};
 		6B33090A8B54B1793F91AA92 /* Name the Build */ = {
 			isa = PBXShellScriptBuildPhase;
