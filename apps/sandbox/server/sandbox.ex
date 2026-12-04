@@ -18,7 +18,7 @@ defmodule Sandbox do
   def icon, do: "icon.svg"
 
   @impl true
-  def requires, do: %{"core" => ">= 0.49.12"}
+  def requires, do: %{"core" => ">= 0.51.13"}
 
   @doc """
   Starts `program` with `arguments` behind the wall, and gives its standard input and output as a port the calling

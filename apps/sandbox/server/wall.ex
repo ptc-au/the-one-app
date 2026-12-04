@@ -12,17 +12,13 @@ defmodule Sandbox.Wall do
 
   @impl OneCore.Service
   def needs do
-    "Podman, which runs each untrusted app in a container of its own, with no network, none of the machine's files " <>
+    "Podman (bubblewrap on the Cloudflare fallback), which runs each untrusted app in a container of its own, with no network, none of the machine's files " <>
       "but what One Core hands it, and 1 GB of memory at most. The first on a server loads the app's image (about " <>
       "80 MB) from the network's bucket."
   end
 
   @impl OneCore.Service
-  def lacks do
-    if OneCore.Server.fallback?(),
-      do: "The Cloudflare fallback runs no container as a program's session yet, so untrusted apps can't run here",
-      else: OneCore.Container.lacks()
-  end
+  def lacks, do: OneCore.Container.lacks(:program)
 
   @impl OneCore.Service
   def os, do: ["linux"]
