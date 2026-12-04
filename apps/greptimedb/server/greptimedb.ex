@@ -337,6 +337,18 @@ defmodule GreptimeDB do
     Map.new(keys, fn {field, name} -> {field, System.fetch_env!(name)} end)
   end
 
+  # Whether this server took the lease to send. A write the bucket couldn't say landed, as another server took it at
+  # once, is read back: it's this server's only where the lease now says so.
+  defp lease(call, me) do
+    elem(Artifact.get_and_update(call.own, @sending, &sending(&1, me)), 0)
+  rescue
+    OneCore.Bucket.Ambiguous ->
+      case Artifact.read(call.own, @sending) do
+        {:ok, data, _tag} -> match?(%{"by" => ^me, "until" => until} when until > 0, JSON.decode!(data))
+        _ -> false
+      end
+  end
+
   @doc """
   Sends the exports kept in the app's artifact on to GreptimeDB, oldest first, for up to `@sends`, and removes each
   once it's there; then has the alert rules evaluated. One server at a time sends (`take/3`), so none is sent twice; one
@@ -345,9 +357,8 @@ defmodule GreptimeDB do
   """
   def ingest(call) do
     me = Service.server()
-    {taken, _now} = Artifact.get_and_update(call.own, @sending, &sending(&1, me))
 
-    if taken do
+    if lease(call, me) do
       try do
         migrate(call)
         {old, names} = call.own |> Artifact.list("otlp/") |> Enum.sort() |> then(&Enum.split(&1, -@kept))
