@@ -789,36 +789,23 @@ defmodule Vault do
   end
 
   @doc """
-  The field `field` of the item `item`, for the app that calls this, which has access to it. A secret one is opened by
-  the edge for the app's own code (`Vault.Secrets.open/4`), which says it did: a raw value no server should need,
-  kept only while an app still asks for one, as `vault_fetch` and `jwt/4` use a secret where it goes instead.
+  The field `field` of the item `item`, for the app that calls this, which has access to it, where it isn't secret, as
+  an AI provider's `url` isn't. A secret one is the edge's alone: an app has it used where it goes (`vault_fetch`,
+  `jwt/4`, `encrypt/5`).
   """
   def value(%Call{} = call, item, field) do
     db = Store.reached(call)
 
     Store.quietly("Reading #{field}", fn ->
       found = Access.may!(Items.find!(call, db, item), {:app, call.app_artifact})
-      opened(call, db, found, Items.field(found, field) || raise(Call.Refused, "#{found["name"]} has no field named #{field}."))
+
+      case Items.field(found, field) do
+        nil -> raise Call.Refused, "#{found["name"]} has no field named #{field}."
+        %{"secret" => false} = kept -> kept["value"]
+        _secret -> raise Call.Refused, "#{field} of #{found["name"]} is secret, so no app's code reads it: the edge uses it where it goes."
+      end
     end)
   end
-
-  @doc "The fields of the item `item`, by their names, for the app that calls this, which has access to it: as `value/3` gives each."
-  def values(%Call{} = call, item) do
-    db = Store.reached(call)
-
-    Store.quietly("Reading #{item}", fn ->
-      found = Access.may!(Items.find!(call, db, item), {:app, call.app_artifact})
-      Map.new(found["fields"], &{&1["name"], opened(call, db, found, &1)})
-    end)
-  end
-
-  defp opened(call, db, found, %{"sealed" => _} = kept) do
-    {value, unproven} = Items.away(call, db, found, fn -> Secrets.open(call, Store.artifact(db, found["id"]), kept, nil) end)
-    Items.away(call, db, found, unproven)
-    value
-  end
-
-  defp opened(_call, _db, _found, kept), do: kept["value"]
 
   @doc """
   `data` encrypted with AES-256-GCM, bound to `aad`, by the key that's the item `item`'s field `field`, for the app that
