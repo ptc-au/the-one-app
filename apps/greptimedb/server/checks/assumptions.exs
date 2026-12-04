@@ -1,6 +1,6 @@
 # What GreptimeDB's container (`image/entrypoint.sh`) and the servers that send it the network's telemetry rely on from
 # outside their own code, each with the doc that states it, beside the bucket's and the blob's conditional writes
-# (`core/server/checks/assumptions.exs`) and the network's one container (`core/edge/fallback/apps.ts`). Anything not
+# (`core/server/checks/assumptions.exs`) and the hand-over between servers (`checks/hold.exs`). Anything not
 # here is the environment's nondeterministic choice, as how long GreptimeDB takes to open its tables, and the code has
 # to be right without it.
 [
@@ -13,12 +13,22 @@
     rules_out: "GreptimeDB's container stopped for being idle without saving its metadata to its bucket first"
   },
   %{
-    id: "durable-object-one",
+    id: "systemd-restart",
     says:
-      "Each Durable Object has a globally-unique name, which allows you to send requests to a specific object from " <>
-        "anywhere in the world.",
-    doc: "https://developers.cloudflare.com/durable-objects/",
-    rules_out: "two GreptimeDB containers writing to the same bucket, as each is the one Durable Object of its name's"
+      "Restart=always: the service will be restarted regardless of whether it exited cleanly or not, got terminated " <>
+        "abnormally by a signal, or hit a timeout.",
+    doc: "https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html#Restart=",
+    rules_out:
+      "a server whose program stopped leaving its GreptimeDB container running past the hold's lease, as its Podman " <>
+        "keeper, started again, stops it once it isn't started for its idle time (`checks/hold.exs`)"
+  },
+  %{
+    id: "podman-stop-time",
+    says:
+      "--time: Seconds to wait before forcibly stopping the container. The stop command sends SIGTERM, and after the " <>
+        "timeout, SIGKILL.",
+    doc: "https://docs.podman.io/en/latest/markdown/podman-stop.1.html",
+    rules_out: "a GreptimeDB container still writing its bucket more than 10 s after it was stopped (`checks/hold.exs`)"
   },
   %{
     id: "s3-put-whole",

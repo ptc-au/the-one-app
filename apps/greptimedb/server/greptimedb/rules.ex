@@ -144,7 +144,7 @@ defmodule GreptimeDB.Rules do
   @doc """
   Tells the network's edge who's subscribed to its alerts (`greptimedb.alert_firing`), each webhook and its secret,
   which the edge sends its own alert to where no server answers (`core/edge/relay/outage.ts`): what a network with no
-  server can't send itself. Where the edge can't be told, it's told at the next evaluation.
+  server can't send itself, once they change. Where the edge can't be told, it's told at the next evaluation.
   """
   def subscribed(call) do
     if address = Application.get_env(:one_core, :address) do
@@ -162,14 +162,18 @@ defmodule GreptimeDB.Rules do
       body = JSON.encode!(%{subscriptions: subscriptions, network: address})
       path = "/relay/subscriptions"
 
-      response =
-        OneCore.Edge.ask!(
-          [method: :post, url: address <> path, body: body, headers: [{"content-type", "application/json"}]],
-          path
-        )
+      # Told again only once they change, or this server starts, as rules are evaluated each minute.
+      if :persistent_term.get({__MODULE__, :told}, nil) != body do
+        response =
+          OneCore.Edge.ask!(
+            [method: :post, url: address <> path, body: body, headers: [{"content-type", "application/json"}]],
+            path
+          )
 
-      if response.status != 204,
-        do: Logger.warning("The edge wasn't told who's subscribed to alerts: it answered #{response.status}")
+        if response.status == 204,
+          do: :persistent_term.put({__MODULE__, :told}, body),
+          else: Logger.warning("The edge wasn't told who's subscribed to alerts: it answered #{response.status}")
+      end
     end
   rescue
     error -> Logger.warning("The edge wasn't told who's subscribed to alerts: #{Exception.message(error)}")

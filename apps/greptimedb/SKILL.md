@@ -8,11 +8,13 @@ metadata:
   category: Developer tools
 ---
 
-The network's telemetry is in GreptimeDB, which runs in the one container the network has of it, on Cloudflare,
-whichever server starts it, and only while it's used: there's one, so nothing decides which server runs it. Every
-export is kept in the app's artifact first, and sent to GreptimeDB in a batch every 10 minutes while servers run, and
-as a query (`sql`) starts, so a query sees what was sent until then, and the next one what was kept since; a query
-waits a minute or so where GreptimeDB's container is starting. It keeps its metadata in its bucket beside its data, saved each minute and as it stops.
+The network's telemetry is in GreptimeDB, which runs in a container beside the network's active server (`one builds`
+says which): with Podman on a server of the network's own, and on Cloudflare only where the Cloudflare fallback is the
+active one, sleeping with it. When the edge names another server, the one before stops its GreptimeDB before the next
+starts its own, so a query may say it's starting for a minute or two. The server running it writes what it and the
+devices that ask it export each minute; what other servers and the edge export is kept in the app's artifact and sent
+on by it each minute, so a query sees the last minute or two. While no server is up, it waits there. It keeps its
+metadata in its bucket beside its data, saved each minute and as it stops.
 Its data is in a bucket of its own, named in each server's environment (its env file, which its secrets manager
 writes): the bucket's S3 address, `GREPTIMEDB_BUCKET` (`https://<account>.r2.cloudflarestorage.com/<name>`), and
 `GREPTIMEDB_ACCESS_KEY_ID` and `GREPTIMEDB_SECRET_ACCESS_KEY`, keys for that bucket alone. Every server sends what its OpenTelemetry SDK gathered once a minute, each device what it gathered
@@ -190,8 +192,8 @@ What AI used and cost, per model per day:
 
 Alert rules work as Prometheus's do: a rule (`set_alert_rule`) is one SELECT whose rows are what's wrong now, the
 threshold in the query, each row an alert by its columns but `value` and `detail` (keep those to names, never a time or a
-count; `detail` is text the judge and the event carry, as what the last error said). Each batch
-of telemetry sent to GreptimeDB runs every rule (`evaluate`). A row that has shown for `for` seconds is a candidate, which is judged once per
+count; `detail` is text the judge and the event carry, as what the last error said). The server running GreptimeDB
+runs every rule each minute (`evaluate` runs them once). A row that has shown for `for` seconds is a candidate, which is judged once per
 incident: dropped if it reads like an alert already firing, else a decision model (Jev, through AI Gateway's `decisions`)
 answers narrow yes/no questions about it (a crash loop? backups? a build or release? one user's own?) and code combines
 the probabilities (`alert_candidates` keeps each answer; `alert_judge` says the model, `set_alert_judge`
