@@ -54,6 +54,12 @@ pub const ASSUMPTIONS: &[Assumption] = &[
         doc: "https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/tunnel-availability/",
         rules_out: "nothing: a connector left running for a relay that's gone is sent devices' connections as any other is, each answered 502, so only one runs at a time (`Relays`)",
     },
+    Assumption {
+        id: "network-change-reconnects",
+        says: "Endpoint::network_change() tells the endpoint its network may have changed, which has it look for its home relay again at once, where it had waited to try again.",
+        doc: "https://docs.rs/iroh/1.4.1/iroh/struct.Endpoint.html#method.network_change",
+        rules_out: "nothing: a server told its relay's tunnel registered (`Told::RelayRegistered`) that doesn't connect then connects on iroh's own retry, only later, and a device doesn't wait on it (`Client::first` asks through the edge where no server is ready)",
+    },
 ];
 
 // Not assumed, so the code is right without it:
