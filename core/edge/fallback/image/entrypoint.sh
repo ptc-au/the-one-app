@@ -1,6 +1,6 @@
 #!/bin/bash
-# The fallback server's one process: the network's server, as `one serve run` runs it, which its Durable Object starts
-# again where it ends (`../worker.ts`). Its disk is the image's again at each start, and the image holds the core's
+# The fallback server's one process: the network's server, as `one serve run` runs it, kept running as a server
+# machine's systemd unit keeps it (`Restart=always`), until its Durable Object stops it (`../worker.ts`). Its disk is the image's again at each start, and the image holds the core's
 # server build, its `one` and cloudflared, which its deploy put in it (`deploy.js`), so it starts with nothing to
 # download. It's handed what makes it the same server as before, once it has joined (`ONE_IDENTITY`, its keys and
 # record, a gzipped tar in base64), which nothing it runs is given; `serve run` then starts the build that's here, and
@@ -30,4 +30,20 @@ if [ ! -e "$ONE_HOME/server/state.json" ]; then
   printf '{"address":"%s"}' "$ONE_ADDRESS" >"$ONE_HOME/network"
   "$ONE_PROGRAM" serve on 2>&1 | tee /data/joining
 fi
-exec "$ONE_PROGRAM" serve run
+# `serve run` ends to start again on the `one` an update put in place, and where it fails, and the system starts it
+# again (`clients/cli/src/serving.rs`): here, that's this. Where it ended, the container did, and was started again only
+# once a call found no server, 23 s later and 75 s without one (PTC, 4 Dec). It starts again at once where it ended to
+# start again (0), and after 10 s where it failed, as the unit's `RestartSec` has it, so one that can't start doesn't
+# spin. The Durable Object's SIGTERM is passed on, and ends this once the server has stopped.
+stopping= run=
+trap 'stopping=1; [ -z "$run" ] || kill -TERM "$run" 2>/dev/null || :' TERM
+while :; do
+  "$ONE_PROGRAM" serve run &
+  run=$!
+  # A trapped signal ends `wait` early, so it waits again while the program runs.
+  while kill -0 "$run" 2>/dev/null; do
+    if wait "$run"; then ended=0; else ended=$?; fi
+  done
+  [ -n "$stopping" ] && exit "$ended"
+  [ "$ended" = 0 ] || sleep 10
+done
