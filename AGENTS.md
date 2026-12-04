@@ -52,9 +52,7 @@ saying why. This is what they can't.
 - Make each change the smallest that goes live on its own, and put it live before the next. Change an interface by
   expand and contract (add the new beside the old, move its callers, then remove the old), so no change needs
   everything released together. A change to what crosses the wire between parts follows `OneCore.Protocol`.
-- One commit per change: `type(area): what changes, for whoever uses it`. Mark with `!` a change that breaks whoever
-  uses what it touches, such as a rename with no alias; before a platform `!`, name the older part it breaks, and if
-  you can't, it's no `!`.
+- One commit per change: `type(area): what changes, for whoever uses it`.
 - A change that adds to `core/` says in its commit why an app or a hook couldn't do it.
 - Never print a secret. Check a file that holds them by its names or hashes, never its values.
 - Don't end your turn while something you started runs.

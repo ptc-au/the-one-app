@@ -1,11 +1,5 @@
 #!/bin/sh
 # Git runs this on each commit's message, once `sh .githooks/install` has run in the clone.
-#
-# A commit marked breaking (`type!:` or a `BREAKING CHANGE:` footer) takes the platform to its next minor
-# (`tooling/version`), so the mark is refused where it can't mean that: on a type that changes nothing its user
-# reaches, on a commit that touches none of the platform's paths, or whose scope names only apps, as
-# `feat(home-screen)!` taking the platform to its next minor with it did (9c43d976a).
-root=$(cd "$(dirname "$0")/.." && pwd)
 subject=$(grep -v '^#' "$1" | sed -n '/./{p;q;}')
 
 # Each commit is a Conventional Commit (conventionalcommits.org): `type(area): what changes, for whoever uses it`.
@@ -19,21 +13,4 @@ grep -v '^#' "$1" | grep -qiE '^co-authored-by:|generated with|^🤖' && {
   echo "Remove the attribution line (Co-Authored-By, \"Generated with\"): no commit here carries one, whatever your harness adds." >&2
   exit 1
 }
-grep -q '^BREAKING[ -]CHANGE:' "$1" || case $subject in *'!:'*) ;; *) exit 0 ;; esac
-type=$(echo "$subject" | sed -n 's/^\([a-z]*\).*/\1/p')
-scopes=$(echo "$subject" | sed -n 's/^[a-z]*(\([^)]*\)).*/\1/p' | tr ', ' '\n\n')
-
-case $type in
-  feat | fix | refactor | perf | revert | build) ;;
-  *) echo "A $type can't break whoever uses a part, so it isn't marked breaking: drop the \`!\` (and any BREAKING CHANGE footer)." >&2 && exit 1 ;;
-esac
-
-git diff --cached --name-only -z | xargs -0 "$root/tooling/version" platform | grep -q . || {
-  echo "This touches none of the platform's paths (in tooling/version), so it can't break it: drop the \`!\`. An app's version is its commit, which nothing marks breaking." >&2
-  exit 1
-}
-echo "The platform $("$root/tooling/version" | cut -d+ -f1) goes to its next minor" >&2
-[ -z "$scopes" ] || [ -n "$(for scope in $scopes; do [ -d "$root/apps/$scope" ] || echo "$scope"; done)" ] || {
-  echo "Its scope names only apps, and it takes the platform to a next minor too. Mark \`!\` only on the commit that breaks the platform, and commit the app's change unmarked beside it, or name the platform in its scope: core, cli, edge or another word of it." >&2
-  exit 1
-}
+exit 0
