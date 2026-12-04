@@ -11,6 +11,11 @@ impl ::client::DeviceTools for Inspector {
         "inspector"
     }
 
+    /// The Inspector's server asks each of its tools as the inspector protocol's op, so a call of the Inspector's is what's asked for.
+    fn allows(&self, _tool: &str, _arguments: &serde_json::Value, call: &client::signed::Call) -> bool {
+        client::signed::of(&["inspector"], call)
+    }
+
     fn call<'a>(&'a self, tool: &'a str, arguments: Value) -> std::pin::Pin<Box<dyn Future<Output = anyhow::Result<Value>> + Send + 'a>> {
         Box::pin(async move {
             let native = match Native::get() {

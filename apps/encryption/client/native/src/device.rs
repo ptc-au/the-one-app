@@ -137,6 +137,11 @@ impl DeviceTools for Servers {
         "encryption"
     }
 
+    /// A device hands its person's keys to the servers on its network's list that wait for them, sealed to each, as any call of its person's that reads what they encrypted asks.
+    fn allows(&self, _tool: &str, _arguments: &serde_json::Value, _call: &client::signed::Call) -> bool {
+        true
+    }
+
     fn call<'a>(&'a self, tool: &'a str, _arguments: Value) -> BoxFuture<'a, Result<Value>> {
         Box::pin(async move {
             if tool != "servers" {

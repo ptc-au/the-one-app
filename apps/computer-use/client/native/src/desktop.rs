@@ -56,6 +56,11 @@ impl DeviceTools for Desktop {
         "computer-use"
     }
 
+    /// Computer Use's server makes each action Cua Driver's tools, a stream or a settings page out of a call of its own, which the device can't check against it, so a call of Computer Use's is what's asked for.
+    fn allows(&self, _tool: &str, _arguments: &serde_json::Value, call: &client::signed::Call) -> bool {
+        client::signed::of(&["computer-use"], call)
+    }
+
     fn call<'a>(&'a self, tool: &'a str, arguments: Value) -> BoxFuture<'a, Result<Value>> {
         Box::pin(async move {
             let answer = match tool {

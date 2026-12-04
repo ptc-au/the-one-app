@@ -49,6 +49,11 @@ mod android {
             "computer-use"
         }
 
+        /// Computer Use's server asks a phone's screen for each action of a call of its own, so a call of Computer Use's is what's asked for.
+        fn allows(&self, _tool: &str, _arguments: &serde_json::Value, call: &client::signed::Call) -> bool {
+            client::signed::of(&["computer-use"], call)
+        }
+
         fn call<'a>(&'a self, tool: &'a str, arguments: Value) -> BoxFuture<'a, Result<Value>> {
             let tool = tool.to_owned();
             Box::pin(async move { tokio::task::spawn_blocking(move || act(&tool, &arguments)).await? })

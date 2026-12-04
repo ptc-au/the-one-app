@@ -86,6 +86,11 @@ impl DeviceTools for Browsers {
         "chrome"
     }
 
+    /// Chrome's server drives a browser with scripts it makes of a call of its own, Chrome Profiles' or Messenger's, which open a browser through it, so a call of one of those is what's asked for.
+    fn allows(&self, _tool: &str, _arguments: &serde_json::Value, call: &client::signed::Call) -> bool {
+        client::signed::of(&["chrome", "chrome-profiles", "messenger"], call)
+    }
+
     fn call<'a>(&'a self, tool: &'a str, arguments: Value) -> BoxFuture<'a, Result<Value>> {
         Box::pin(async move {
             self.stop_idle().await;
