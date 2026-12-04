@@ -121,8 +121,15 @@ defmodule Backups.Run do
     opened = failing(call, began, &Destination.open/0)
 
     seen = System.monotonic_time(:millisecond)
-    started = transaction(call, &claim(&1, call.server, here, began, seen))
-    if started, do: run(%{call | forwarded: true}, opened, began), else: :running
+
+    # A backup taken over that had made its list already, as one cut short in pruning, is only pruned.
+    {started, pruning} =
+      transaction(call, fn db ->
+        pruning = query(db, "select 1 from run where made = 1", []) != []
+        {claim(db, call.server, here, began, seen), pruning}
+      end)
+
+    if started, do: run(%{call | forwarded: true}, opened, began, pruning), else: :running
   end
 
   @doc """
@@ -199,7 +206,7 @@ defmodule Backups.Run do
   end
 
   # `call` is passed on to no other server (`@moduledoc`).
-  defp run(call, opened, began) do
+  defp run(call, opened, began, pruning) do
     OneCore.Call.changed(call)
     beat = spawn_link(fn -> beat(call, began) end)
 
@@ -207,40 +214,8 @@ defmodule Backups.Run do
 
     try do
       File.mkdir_p!(folder)
-      recover(call, opened, began, Path.join(folder, "recovered"))
-      previous = previous(call, opened, Path.join(folder, "previous"))
-      changing = changing(call)
 
-      # The logs and snapshots are read last, once everything else is (`@moduledoc`): they're listed again, for their own pass.
-      log? = &(&1 =~ ~r{/(log|snapshot)/\d+$})
-      other = walk(call, opened, began, previous, "other", &(not log?.(&1)), %{listed: 0, sent: 0, sent_bytes: 0, began: began})
-      log = walk(call, opened, began, previous, "log", log?, other)
-
-      # What an app was changing as it began, or is as it ends, may be held in part, so it's left out.
-      changing = changing ++ changing(call)
-      list = Path.join(folder, "list")
-      {blobs, bytes} = write_list(call, list, began, other.parts ++ log.parts, changing)
-
-      name = String.pad_leading(Integer.to_string(began), 16, "0")
-      Destination.put_file(opened, "backups/" <> name, list)
-      # From when the first of the backups that carried on from each other began.
-      took = System.os_time(:millisecond) - log.began
-      {sent, sent_bytes} = {log.sent, log.sent_bytes}
-
-      transaction(call, fn db ->
-        claimed!(db, began)
-
-        query(
-          db,
-          "insert into backups (name, at, took, blobs, bytes, sent, sent_bytes, stored, digest) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-          [name, began, took, blobs, bytes, sent, sent_bytes, File.stat!(list).size, digest_file(list)]
-        )
-
-        for table <- ~w(problem listed walked), do: query(db, "delete from #{table}", [])
-      end)
-
-      # What the walks kept of the list, the cut-short ones' too.
-      for key <- Bucket.list(parts()), do: Bucket.remove(key)
+      made = if pruning, do: latest(call), else: make(call, opened, began, folder)
 
       # The run holds `run` until it has pruned, as restic holds its lock: a backup started meanwhile would send
       # objects that no backup in `backups` holds yet, which pruning removes.
@@ -248,27 +223,17 @@ defmodule Backups.Run do
       transaction(call, &query(&1, "delete from run", []))
       OneCore.Call.changed(call)
 
-      %{
-        name: name,
-        at: began,
-        took: took,
-        blobs: blobs,
-        bytes: bytes,
-        sent: sent,
-        sent_bytes: sent_bytes,
-        gone: gone,
-        orphans: orphans
-      }
+      Map.merge(made, %{gone: gone, orphans: orphans})
     rescue
       failed ->
         text = Exception.message(failed)
 
         # Kept where it can be: where the lease has moved meanwhile, the next backup takes this one's place as for
-        # one cut short.
+        # one cut short. A backup that made its list stays under way until it has pruned, which the next only does.
         moved(fn ->
           transaction(call, fn db ->
             query(db, "insert or replace into problem (id, at, kind, text) values (1, ?, 'backup', ?)", [began, text])
-            query(db, "delete from run where at = ?", [began])
+            query(db, "delete from run where at = ? and made = 0", [began])
           end)
         end)
 
@@ -286,6 +251,61 @@ defmodule Backups.Run do
       Process.exit(beat, :kill)
       File.rm_rf(folder)
     end
+  end
+
+  # Makes a backup of the bucket as it is: its list, sent to the storage, and kept here. Gives what `status` says of it.
+  defp make(call, opened, began, folder) do
+    recover(call, opened, began, Path.join(folder, "recovered"))
+    previous = previous(call, opened, Path.join(folder, "previous"))
+    changing = changing(call)
+
+    # The logs and snapshots are read last, once everything else is (`@moduledoc`): they're listed again, for their own pass.
+    log? = &(&1 =~ ~r{/(log|snapshot)/\d+$})
+    other = walk(call, opened, began, previous, "other", &(not log?.(&1)), %{listed: 0, sent: 0, sent_bytes: 0, began: began})
+    log = walk(call, opened, began, previous, "log", log?, other)
+
+    # What an app was changing as it began, or is as it ends, may be held in part, so it's left out.
+    changing = changing ++ changing(call)
+    list = Path.join(folder, "list")
+    {blobs, bytes} = write_list(call, list, began, other.parts ++ log.parts, changing)
+
+    name = String.pad_leading(Integer.to_string(began), 16, "0")
+    Destination.put_file(opened, "backups/" <> name, list)
+    # From when the first of the backups that carried on from each other began.
+    took = System.os_time(:millisecond) - log.began
+    {sent, sent_bytes} = {log.sent, log.sent_bytes}
+
+    transaction(call, fn db ->
+      claimed!(db, began)
+
+      query(
+        db,
+        "insert into backups (name, at, took, blobs, bytes, sent, sent_bytes, stored, digest) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [name, began, took, blobs, bytes, sent, sent_bytes, File.stat!(list).size, digest_file(list)]
+      )
+
+      for table <- ~w(problem listed walked), do: query(db, "delete from #{table}", [])
+      query(db, "update run set made = 1", [])
+    end)
+
+    # What the walks kept of the list, the cut-short ones' too.
+    for key <- Bucket.list(parts()), do: Bucket.remove(key)
+
+    %{
+      name: name,
+      at: began,
+      took: took,
+      blobs: blobs,
+      bytes: bytes,
+      sent: sent,
+      sent_bytes: sent_bytes
+    }
+  end
+
+  # The newest backup, as `make/4` gives it.
+  defp latest(call) do
+    [row] = transaction(call, &query(&1, "select name, at, took, blobs, bytes, sent, sent_bytes from backups order by at desc limit 1", []))
+    Map.new(row, fn {key, value} -> {String.to_existing_atom(key), value} end)
   end
 
   # What the apps that hook `changing` may be changing now (`Backups.offers/0`). One that can't say fails the backup,

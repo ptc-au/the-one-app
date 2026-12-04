@@ -132,7 +132,9 @@ defmodule Backups do
     "alter table checked_ rename to checked",
     # When the network's storage was first there, which the row of its place had as `added`.
     "insert or ignore into settings (name, value) select 'added', cast(added as text) from destinations",
-    "drop table destinations"
+    "drop table destinations",
+    # Whether the backup under way has made its list, so one cut short after it is only pruned (`Backups.Run`).
+    "alter table run add column made integer not null default 0"
   ]
 
   # How often each schedule backs up, in seconds.
