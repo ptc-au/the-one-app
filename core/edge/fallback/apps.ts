@@ -20,14 +20,14 @@ import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 export const APPS = "10.0.0.9:80";
 /** How long a container has to answer on its port once it's started, as a pod's readiness probe allows. */
 const UP = 120_000;
-/** Cloudflare's instance types, smallest first, by their memory: a container runs on the first with as much as it needs. */
-const INSTANCES = [
-  { type: "basic", memory: 1 },
-  { type: "standard-1", memory: 4 },
-  { type: "standard-2", memory: 6 },
-  { type: "standard-3", memory: 8 },
-  { type: "standard-4", memory: 12 },
-] as const;
+/**
+ * A container's size: the memory it asks for, which is billed by the second it's on, and a whole vCPU, which is billed
+ * only as it's used (Cloudflare's custom instance types). One of Cloudflare's named types rounds memory up: GreptimeDB's
+ * 2 GiB ran on 4 (4 Dec).
+ */
+const instance = (memory: number) => ({ vcpu: 1, memoryMib: Math.ceil(memory / 1024 ** 2), diskMb: 8000 });
+/** The most memory a container on Cloudflare has. */
+const MOST = 12 * 1024 ** 3;
 
 declare global {
   interface FallbackEnv {
@@ -69,12 +69,11 @@ export class AppContainer extends DurableObject<FallbackEnv> {
   async start({ image, port, env = {}, memory = 1024 ** 3, idle = 5 * 60_000 }: Start) {
     const container = this.ctx.container;
     if (!container?.images[image]) return `The image ${image} isn't on Cloudflare yet: the edge's next deploy adds it`;
-    const instance = INSTANCES.find((i) => i.memory * 1024 ** 3 >= memory);
-    if (!instance) return `No Cloudflare container has ${memory} bytes of memory`;
+    if (memory > MOST) return `No Cloudflare container has ${memory} bytes of memory`;
     await this.ctx.storage.put({ port, idle });
     let ended: Promise<string> | undefined;
     if (!container.running) {
-      container.start({ image: container.images[image], instance: instance.type, enableInternet: true, env: { ...env, PORT: String(port) } });
+      container.start({ image: container.images[image], instance: instance(memory), enableInternet: true, env: { ...env, PORT: String(port) } });
       // How it ended, where it does: Cloudflare rejects its monitor with its exit code.
       ended = container.monitor().then(() => "it exited with 0", (error) => String(error));
     }
