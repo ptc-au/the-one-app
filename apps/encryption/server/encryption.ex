@@ -18,6 +18,7 @@ defmodule Encryption do
   alias Encryption.Keys
   alias OneCore.{Artifact, Call, Server, Servers, User}
   require Logger
+  alias OpenTelemetry.Tracer
 
   # Every device's key is kept with it, and the Vault and notifications use it.
   @impl true
@@ -118,6 +119,9 @@ defmodule Encryption do
 
     case GenServer.call(keys, :keys) do
       {:ok, codec} ->
+        # Which artifacts a server opens for nobody's call, by the call's span, as the edge would refuse once servers
+        # hold no keys of their own: what a grant should cover first.
+        if (Call.client(call) || %{})["signed"] == nil, do: Tracer.set_attribute("one.encryption.unsigned", name)
         %{artifact | codec: codec}
 
       :none ->
