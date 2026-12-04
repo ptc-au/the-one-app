@@ -4,8 +4,6 @@ defmodule Gmail.Message do
   it: its headers, when it came, its labels, its attachments and its body, plain text first, else its HTML made plain.
   """
 
-  # Text it would be cut at, in characters.
-  @longest 20_000
   # The invisible padding marketing emails use.
   @filler ~r/[\x{200b}-\x{200d}\x{2060}\x{feff}\x{034f}\x{00ad}]/u
   @entities %{"amp" => "&", "lt" => "<", "gt" => ">", "quot" => "\"", "apos" => "'", "nbsp" => " "}
@@ -13,8 +11,6 @@ defmodule Gmail.Message do
   @doc "A message in full: what `message/0` says."
   def message(message, names) do
     payload = message["payload"]
-    text = body(payload)
-    cut = String.length(text) > @longest
 
     files =
       for {file, number} <- Enum.with_index(attachments(payload), 1),
@@ -31,8 +27,7 @@ defmodule Gmail.Message do
       replyTo: header(payload, "Reply-To"),
       labels: labels(message, names),
       attachments: files,
-      text: if(cut, do: String.slice(text, 0, @longest), else: text),
-      cut: cut
+      text: body(payload)
     }
   end
 
@@ -81,10 +76,9 @@ defmodule Gmail.Message do
               required: ["number", "name", "type", "size"]
             }
           },
-          text: %{type: "string", description: "Its text: its plain text, or its HTML made plain"},
-          cut: %{type: "boolean", description: "Whether text was cut short, at 20,000 characters"}
+          text: %{type: "string", description: "Its text: its plain text, or its HTML made plain"}
         }),
-      required: ~w(id threadId date subject from to cc replyTo labels attachments text cut)
+      required: ~w(id threadId date subject from to cc replyTo labels attachments text)
     }
   end
 

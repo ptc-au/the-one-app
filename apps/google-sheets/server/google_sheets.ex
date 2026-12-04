@@ -74,7 +74,7 @@ defmodule GoogleSheets do
         name: "read",
         read_only: true,
         description:
-          "The values in a range (Sheets' values.get): {range, values, more}, values a row per array, with the range they came from, and more how many rows past limit were left out.",
+          "The values in a range (Sheets' values.get): {range, values}, values a row per array, with the range they came from. Read a smaller range for less.",
         inputs:
           with_account.(
             %{
@@ -84,8 +84,7 @@ defmodule GoogleSheets do
                 type: "string",
                 enum: ["FORMATTED_VALUE", "UNFORMATTED_VALUE", "FORMULA"],
                 description: "FORMATTED_VALUE: as shown, the default. UNFORMATTED_VALUE: numbers unformatted. FORMULA: formulas, like =SUM(B2:B9)"
-              },
-              limit: %{type: "integer", description: "At most this many rows. 500 if left out, and more says how many were left out"}
+              }
             },
             ["spreadsheetId"]
           ),
@@ -93,10 +92,9 @@ defmodule GoogleSheets do
           type: "object",
           properties: %{
             range: string.("The range they came from, in A1 notation"),
-            values: %{type: "array", items: %{type: "array"}, description: "A row per array, as valueRenderOption asked"},
-            more: %{type: "integer", description: "How many rows were left out past limit: read a smaller range for them"}
+            values: %{type: "array", items: %{type: "array"}, description: "A row per array, as valueRenderOption asked"}
           },
-          required: ["range", "values", "more"]
+          required: ["range", "values"]
         }
       },
       %{
@@ -194,9 +192,7 @@ defmodule GoogleSheets do
         hint: @range_hint
       )
 
-    rows = read["values"] || []
-    most = inputs["limit"] || 500
-    %{range: read["range"], values: Enum.take(rows, most), more: max(length(rows) - most, 0)}
+    %{range: read["range"], values: read["values"] || []}
   end
 
   defp run("append", %{"spreadsheetId" => given, "values" => rows} = inputs, at) do
