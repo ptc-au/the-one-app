@@ -9,6 +9,7 @@ defmodule GreptimeDB.Rules do
   """
   alias GreptimeDB.{Alerts, Judge}
   alias OneCore.{Call, Events}
+  require Logger
 
   @schema [
     "create table if not exists alert_rules (name text primary key, sql text not null, for_seconds integer not null, keep_firing_for integer not null, description text not null, updated_at integer not null, last_error text)",
@@ -122,6 +123,40 @@ defmodule GreptimeDB.Rules do
     %{rules: length(rules), judged: length(judging)}
   end
 
+  @doc """
+  Tells the network's edge who's subscribed to its alerts (`greptimedb.alert_firing`), each webhook and its secret,
+  which the edge sends its own alert to where no server answers (`core/edge/relay/outage.ts`): what a network with no
+  server can't send itself. Where the edge can't be told, it's told at the next evaluation.
+  """
+  def subscribed(call) do
+    if address = Application.get_env(:one_core, :address) do
+      subscriptions =
+        transaction(call, fn db ->
+          if query(db, "select 1 from sqlite_master where name = 'events_subscriptions'") != [],
+            do:
+              query(
+                db,
+                "select id, url, secret from events_subscriptions where name = 'greptimedb.alert_firing' and active = 1"
+              ),
+            else: []
+        end)
+
+      body = JSON.encode!(%{subscriptions: subscriptions, network: address})
+      path = "/relay/subscriptions"
+
+      response =
+        OneCore.Edge.ask!(
+          [method: :post, url: address <> path, body: body, headers: [{"content-type", "application/json"}]],
+          path
+        )
+
+      if response.status != 204,
+        do: Logger.warning("The edge wasn't told who's subscribed to alerts: it answered #{response.status}")
+    end
+  rescue
+    error -> Logger.warning("The edge wasn't told who's subscribed to alerts: #{Exception.message(error)}")
+  end
+
   # One rule's evaluation: its alerts moved on, and those that resolved said, in one transaction. Gives each candidate to
   # judge.
   defp evaluated(call, sql, rule, now) do
@@ -233,6 +268,7 @@ defmodule GreptimeDB.Rules do
     labels = Enum.map_join(alert["labels"], ", ", fn {k, v} -> "#{k} #{v}" end)
 
     %{
+      "network" => Application.get_env(:one_core, :address),
       "rule" => rule["name"],
       "labels" => alert["labels"],
       "value" => alert["value"],

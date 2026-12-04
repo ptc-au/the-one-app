@@ -66,6 +66,7 @@ defmodule GreptimeDB do
   @alert %{
     type: "object",
     properties: %{
+      network: %{type: ["string", "null"], description: "The network's address"},
       rule: %{type: "string"},
       labels: %{
         type: "object",
@@ -311,8 +312,11 @@ defmodule GreptimeDB do
     %{candidates: Rules.candidates(call, since, inputs["limit"] || 200)}
   end
 
-  # Nothing to evaluate against while GreptimeDB runs nowhere: the alerts stay as they were.
+  # Nothing to evaluate against while GreptimeDB runs nowhere: the alerts stay as they were. The edge is told who's
+  # subscribed to them either way, for its own alert where no server answers.
   def call("evaluate", _inputs, call) do
+    Rules.subscribed(call)
+
     case leader(call) do
       nil -> %{rules: 0, judged: 0}
       server -> Rules.evaluate(call, &Service.call(call, Server, :query, [&1, nil], server))
