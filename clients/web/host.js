@@ -529,7 +529,7 @@ async function refresh(view, changed = {}, which = (entry) => covers(changed, en
 /// What a server says changed (`notifications/one/changed`): the answers of the tools it names (`tools`), as what an
 /// app's tool says it changes, or only some of One Core's own, as a server's build or status; one app's call's, its
 /// tools' answers (`app`); or with neither, anything, as an install or a deploy changes. As `Changed` in `core/client/src/cache.rs`.
-/** @typedef {{ app?: unknown, tools?: unknown }} Changed */
+/** @typedef {{ app?: unknown, tools?: unknown, deployed?: unknown }} Changed */
 /** @param {Changed} changed @param {CachedQuery} entry */
 function covers({ app, tools }, { method, params }) {
   const tool = method === "tools/call" ? String(params.name) : undefined
@@ -616,7 +616,9 @@ function heard(changed) {
     if (lastHeard?.[0] === said && performance.now() - lastHeard[1] < AGAIN) return
     lastHeard = [said, performance.now()]
   }
-  if (typeof changed.app !== "string" && !Array.isArray(changed.tools)) return anything()
+  // A deploy's notice is acted on at once, whatever came just before it, as the app's client does: what's left to
+  // settle is a server start's, which says no deploy.
+  if (typeof changed.app !== "string" && !Array.isArray(changed.tools)) return changed.deployed ? act() : anything()
   for (const view of views.keys()) {
     if (shows(view)) refresh(view, changed)
     else missed.add(view)

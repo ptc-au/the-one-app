@@ -212,10 +212,15 @@ pub(crate) async fn opens() {
                     views.deploys.lock().expect("no view panics").insert(app.clone(), began);
                 }
             }
-            // Anything asked about now takes what was held with it.
+            // Anything asked about now takes what was held with it. A deploy's notice is asked about at once, whatever
+            // came just before it, so its app's window shows the new version as soon as it can: what's left to settle
+            // is a server start's, which says no deploy. Held behind another notice, it waited a second (PTC, 4 Dec).
             let mut ask = false;
             for changed in new {
                 if Changed::of(&changed) != Changed::Anything {
+                    changes.push(changed);
+                } else if changed["deployed"].is_object() {
+                    ask = true;
                     changes.push(changed);
                 } else if settle.heard(since.elapsed()) {
                     ask = true;
