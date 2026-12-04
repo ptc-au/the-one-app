@@ -339,12 +339,20 @@ defmodule Backups.Run do
   end
 
   # What this app keeps, which backups the storage holds and which of its objects holds what, the storage holds
-  # itself, in each backup's list. So none of it is backed up (`walk/7`): each page of a backup wrote to it, and its
-  # log was two thirds of what the next backup sent (the personal network's, 4 Dec). Where none of it is here, as after
-  # a restore, it's read back from the storage before a backup begins, so the backup sends again nothing the storage
-  # has, and prunes none of what its backups hold as orphans.
+  # itself, in each backup's list, and how often backups are made, in `settings/every` (`Backups`' `schedule`). So none
+  # of it is backed up (`walk/7`): each page of a backup wrote to it, and its log was two thirds of what the next backup
+  # sent (the personal network's, 4 Dec). Where none of it is here, as after a restore, it's read back from the storage
+  # before a backup begins, so the backup sends again nothing the storage has, and prunes none of what its backups hold
+  # as orphans.
   defp recover(call, opened, began, path) do
     if transaction(call, &query(&1, "select 1 from backups limit 1", [])) == [] do
+      with every when is_binary(every) <- Destination.get(opened, "settings/every") do
+        transaction(call, fn db ->
+          claimed!(db, began)
+          query(db, "insert or replace into settings (name, value) values ('every', ?)", [every])
+        end)
+      end
+
       for {"backups/" <> name, _modified} <- Destination.list(opened, "backups/") do
         Destination.get_file(opened, "backups/" <> name, path) || raise "#{@storage} doesn't have backup #{name}'s list of blobs"
 

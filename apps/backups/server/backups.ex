@@ -547,7 +547,11 @@ defmodule Backups do
     end
   end
 
+  # How often is kept in the storage too, beside its backups' lists, where a restore, which brings back none of this
+  # app's own database, has it read back (`Run`).
   defp owned("schedule", %{"every" => every}, call) do
+    Backups.Destination.put(Backups.Destination.open(), "settings/every", every)
+
     transaction(call, fn db ->
       query(db, "insert or replace into settings (name, value) values ('every', ?)", [every])
     end)

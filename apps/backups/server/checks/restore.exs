@@ -29,7 +29,7 @@ defmodule Backups.Destination do
   def open, do: %{folder: System.fetch_env!("RESTORE_CHECK_FOLDER")}
   def put(%{folder: folder}, name, data), do: write(folder, name, data)
   def put_file(%{folder: folder}, name, path), do: write(folder, name, File.read!(path))
-  def get(%{folder: folder}, name), do: with({:ok, data} <- File.read(Path.join(folder, name)), do: data)
+  def get(%{folder: folder}, name), do: with({:ok, data} <- File.read(Path.join(folder, name)), do: data, else: (_ -> nil))
   def get_file(%{folder: folder}, name, path), do: if(File.cp(Path.join(folder, name), path) == :ok, do: :ok)
   def remove(%{folder: folder}, name), do: File.rm(Path.join(folder, name)) && :ok
 
@@ -209,6 +209,8 @@ Explore.main([
     world: fn ->
       world.()
       %{} = Backups.Run.back_up(backups)
+      # The schedule `schedule` kept in the storage, which the database it was set in doesn't have after a restore.
+      Backups.Destination.put(Backups.Destination.open(), "settings/every", "week")
       Explore.Database.start()
       Explore.jump(2 * 3_600_000)
     end,
@@ -220,11 +222,13 @@ Explore.main([
       Explore.jump(60_000)
       carried = if run.results.backup == :cut, do: Backups.Run.back_up(backups), else: elem(run.results.backup, 1)
       lists = Path.wildcard(Path.join(folder, "backups/*"))
+      every = Backups.transaction(backups, &Backups.query(&1, "select value from settings where name = 'every'", []))
       held = for list <- lists, blob <- JSON.decode!(File.read!(list))["blobs"], into: MapSet.new(), do: blob["object"]
 
       cond do
         not is_map(carried) -> "the backup failed: #{inspect(carried)}"
         length(lists) < 2 -> "the storage holds #{length(lists)} backups, not both"
+        every != [%{"value" => "week"}] -> "the schedule wasn't read back from the storage: #{inspect(every)}"
         not MapSet.subset?(objects.(), before) -> "it sent again what the storage had: #{inspect(MapSet.difference(objects.(), before))}"
         not MapSet.subset?(held, objects.()) -> "it removed objects its backups hold: #{inspect(MapSet.difference(held, objects.()))}"
         true -> nil
