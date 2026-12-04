@@ -828,10 +828,10 @@ defmodule SignIn do
   # admin removes another in Google Workspace.
   def call("remove_person", %{"who" => who}, call) do
     Call.reach(call, Artifact.name(call.own), "editor")
-    if who == call.actor, do: raise("You can't take yourself out of the network.")
+    if who == call.actor, do: raise(Call.Refused, "You can't take yourself out of the network.")
 
     if owns_network?(call, who) and not owns_network?(call, call.actor),
-      do: raise("Only the network's owners take out one of its owners.")
+      do: raise(Call.Refused, "Only the network's owners take out one of its owners.")
     ask(proven(%{ask: "remove_person", who: who}, call))
     Call.tool(call, "permissions", "forget", %{"who" => who})
     %{who: who}
@@ -887,15 +887,15 @@ defmodule SignIn do
         %{passkeys: ask(proven(%{ask: "encrypt_for_passkeys", who: person(call), passkey: passkey, keys: keys}, call))["passkeys"]}
 
       _ ->
-        raise "That isn't your key encrypted to your passkey. A device that holds it fills it in."
+        raise Call.Refused, "That isn't your key encrypted to your passkey. A device that holds it fills it in."
     end
   end
 
   def call("encrypt_for_passkeys", _inputs, _call),
-    do: raise("A device that holds your key encrypts it to a passkey your person allowed: in Sign In & Security there, or with `one` on it.")
+    do: raise(Call.Refused, "A device that holds your key encrypts it to a passkey your person allowed: in Sign In & Security there, or with `one` on it.")
 
   def call("passkey_request", inputs, call) do
-    if not screen?(call), do: raise("A passkey is used on its person's own screen, by their app's passkey sheet.")
+    if not screen?(call), do: raise(Call.Refused, "A passkey is used on its person's own screen, by their app's passkey sheet.")
     case inputs do
       %{"request" => request} -> ask(%{ask: "passkey_request", who: person(call), request: request})
       _ -> ask(%{ask: "passkey_request", who: person(call), path: inputs["path"], body: inputs["body"] || %{}, cookie: inputs["cookie"] || ""})
@@ -904,7 +904,7 @@ defmodule SignIn do
 
   def call("unlock_with_passkey", inputs, _call) do
     device = inputs["device"] || ""
-    if not (device =~ ~r/^([0-9a-f]{64})?$/), do: raise("A device is named by its key.")
+    if not (device =~ ~r/^([0-9a-f]{64})?$/), do: raise(Call.Refused, "A device is named by its key.")
     scope = if inputs["scope"], do: "&scope=" <> inputs["scope"], else: ""
     %{link: address() <> "/sign-in/#unlock=" <> device <> scope}
   end
@@ -947,7 +947,7 @@ defmodule SignIn do
       with upload when is_binary(upload) <- inputs["upload"] do
         case Artifact.read(call.own, upload) do
           {:ok, bytes, _tag} -> Base.encode64(bytes)
-          :absent -> raise "Nothing was uploaded as #{upload}: send the picture to the link the upload tool gives (the command's --upload-from does it) and give the name it answers."
+          :absent -> raise Call.Refused, "Nothing was uploaded as #{upload}: send the picture to the link the upload tool gives (the command's --upload-from does it) and give the name it answers."
         end
       end
 
@@ -971,7 +971,7 @@ defmodule SignIn do
     old = inputs["who"] || me
     new = "users/" <> username
 
-    if old != me and not owns_network?(call, call.actor), do: raise("Only the network's owners change someone else's username.")
+    if old != me and not owns_network?(call, call.actor), do: raise(Call.Refused, "Only the network's owners change someone else's username.")
     with {:error, why} <- OneCore.User.named(username), do: raise(why)
 
     unheard =
@@ -981,7 +981,7 @@ defmodule SignIn do
         Call.stage(call, "Checking that #{username} is free")
 
         if OneCore.Bucket.folders("groups/#{username}/") != [] or "network/apps/#{username}/" in OneCore.Bucket.folders("network/apps/"),
-           do: raise("#{username} is a group's or an app's name, so it isn't anyone's username.")
+           do: raise(Call.Refused, "#{username} is a group's or an app's name, so it isn't anyone's username.")
 
         ask(%{ask: "rename", who: old, to: username, check: true})
         {:ok, _heard, unheard} = OneCore.Renames.rename(old, new, &Call.stage(call, &1))
@@ -1001,7 +1001,7 @@ defmodule SignIn do
   def call("scanned", %{"code" => code}, call) do
     case device(call) do
       %{"id" => device} -> Map.take(ask(proven(%{ask: "scanned", who: person(call), code: code, device: device}, call)), ~w(code name kind key x_wing where asked))
-      _ -> raise "A code is scanned by a device of yours: an app, or a browser you signed in with a passkey or Google."
+      _ -> raise Call.Refused, "A code is scanned by a device of yours: an app, or a browser you signed in with a passkey or Google."
     end
   end
 
@@ -1015,7 +1015,7 @@ defmodule SignIn do
   def call("phone_code", _inputs, call) do
     case device(call) do
       %{"kind" => kind, "id" => device} when kind in ["app", "browser"] -> Map.take(ask(proven(%{ask: "phone_code", who: person(call), device: device}, call)), ["link", "expires_in"])
-      _ -> raise "A code that signs another device in is shown by a device of yours: an app, or a browser you're signed in on."
+      _ -> raise Call.Refused, "A code that signs another device in is shown by a device of yours: an app, or a browser you're signed in on."
     end
   end
 
@@ -1240,7 +1240,7 @@ defmodule SignIn do
   defp network(given), do: Map.take(ask(Map.put(given, :ask, "network")), ["name", "icon", "logo", "mark", "android_package", "apple_app"])
 
   defp person(%Call{actor: "users/" <> _ = by}), do: by
-  defp person(_call), do: raise("This is a person's to ask, and nobody is asking.")
+  defp person(_call), do: raise(Call.Refused, "This is a person's to ask, and nobody is asking.")
 
   # `what`, with the call its person's device signed for it and who that person is (`OneCore.Call.client/1`): what
   # lets someone act as a person is done at the edge only for what one of their devices signed (`edge/signed.ts`), so
@@ -1268,7 +1268,7 @@ defmodule SignIn do
 
     # Signed as every ask of the edge is, so one refused for this server's clock is signed again by the edge's.
     case Edge.ask!([method: :post, url: address() <> "/sign-in/ask", body: body, retry: false, resend: what.ask not in @once], "/sign-in/ask") do
-      %{status: 200, body: %{"error" => why}} -> raise why
+      %{status: 200, body: %{"error" => why}} -> raise Call.Refused, why
       %{status: 200, body: response} -> response
       %{status: status} -> raise "The network's edge answered #{status}"
     end
