@@ -246,14 +246,20 @@ defmodule SoftDelete do
 
   @impl true
   # What's in Recently Deleted may be moving aside, back or being erased at any moment, a blob at a time: all of it, at
-  # its names and aside, is what a backup leaves out.
+  # its names and aside, is what a backup leaves out. An item that's deleted and has moved aside whole is at rest, as
+  # Delete leaves nothing at its name: what's there is made since, as an app deployed again writes its data, so only what's
+  # aside is left out, and a Recently Deleted of 30 days left out an app's live data for those.
   def hook("backups.changing", _about, call) do
     for {id, record} <- records(call),
         {name, n} <- Enum.with_index(record["artifacts"]),
-        prefix <- [name <> "/", aside(record, id, n) | for(as <- Map.values(record["as"] || %{}), do: as <> "/")],
+        prefix <- [aside(record, id, n) | if(at_rest?(record), do: [], else: [name <> "/" | for(as <- Map.values(record["as"] || %{}), do: as <> "/")])],
         uniq: true,
         do: prefix
   end
+
+  # Whether nothing moves an item's blobs: it's deleted, all of it aside, and no purge failed part way. A restore or a
+  # purge changes its record before it moves a blob (`move/2`).
+  defp at_rest?(record), do: record["state"] == "deleted" and record["moved"] != false and record["partly"] != true
 
   # Someone renamed: what they deleted is kept by their new name, where its blobs went aside.
   def hook("renamed", %{"who" => old, "to" => new}, call) do
