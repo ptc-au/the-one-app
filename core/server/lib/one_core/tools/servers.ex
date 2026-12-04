@@ -3,13 +3,29 @@ defmodule OneCore.Tools.Servers do
   import OneCore.Tools.Helpers
   alias OneCore.{Hooks, Apps, Server, Servers, Services}
 
-  # A server given the network's keys puts itself on the network's list (`OneCore.Servers.joined?/2`), and an owner of
-  # the network takes one off, or puts one that left back.
+  # An owner of the network puts a server on its list, or takes one off.
   @doc "Runs its tool `name` with `inputs`, as `OneCore.Tools.call/5` hands it on."
-  def run("add_server", %{"key" => key}, principal, forward, _request) do
+  # Only the network's edge puts a server on its list, for an owner whose device signed this call (Sign-In's
+  # `add_server`): being on it is being handed its people's keys, which a hacked server alone mustn't choose.
+  def run("add_server", %{"key" => key}, {actor, _subject} = principal, forward, _request) do
     at("network", forward)
     reaches!(principal, "network", "owner")
-    with {:error, why} <- Servers.add(key), do: raise(why)
+    asked = %{ask: "add_server", who: actor, server: key, building: Application.get_env(:one_core, :development, false)}
+
+    asked =
+      case OneCore.Call.State.client() do
+        %{"signed" => %{} = signed} -> Map.merge(asked, %{signed: signed, asker: actor})
+        _ -> asked
+      end
+
+    address = Application.get_env(:one_core, :address) || raise "The network has no address, so no edge to add a server at."
+
+    case OneCore.Edge.ask!([method: :post, url: address <> "/sign-in/ask", body: JSON.encode!(asked), retry: false], "/sign-in/ask") do
+      %{status: 200, body: %{"error" => why}} -> raise why
+      %{status: 200} -> Servers.invalidate()
+      %{status: status} -> raise "The network's edge answered #{status}"
+    end
+
     Hooks.observe("joined", %{"server" => key, "for" => "network", "by" => Server.key()}, principal)
     Server.notify_servers(["network"])
     %{server: key, for: "network"}

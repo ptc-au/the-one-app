@@ -1,8 +1,10 @@
 defmodule OneCore.Servers do
   @moduledoc """
   Which servers there are. One Core keeps the network's list of them, the blob `network/servers`, of the servers'
-  keys. A server joins it by itself, as it first starts with the network's keys in its environment (`joined?/2`), and
-  an owner takes one off (`remove_server`). Being on it is being a server: every one runs the network's apps and holds
+  keys. An owner puts a server on it, which only the network's edge does, for what their device signed (`add_server`):
+  a server alone only takes one off, so a hacked one can't put one of its own there and be handed people's keys. A
+  network being built, whose servers hold the bucket's keys themselves, has each join by itself as it first starts
+  (`joined?/2`). An owner takes one off (`remove_server`). Being on it is being a server: every one runs the network's apps and holds
   its data.
 
   A server's own blobs sit under `servers/<its key>/`, and only it writes them. Its `address` is how to reach it,
@@ -700,16 +702,6 @@ defmodule OneCore.Servers do
     # apps, is as it was, and reading it all again held each step of its start after this (2 Dec: 1.2 s).
     for what <- [:all, {:members, key}, {:name, key}, {:build, key}], do: Cache.invalidate(__MODULE__, what)
     listed_again()
-  end
-
-  @doc """
-  Puts a server on the network's list, as one put back after leaving that was cut short is. One given the network's
-  keys does it itself as it first starts (`joined?/2`).
-  """
-  def add(key) do
-    added = Bucket.update("#{@network}/servers", &OneCore.Servers.List.add(&1, key))
-    invalidate()
-    added
   end
 
   @doc """
