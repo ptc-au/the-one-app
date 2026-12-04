@@ -115,7 +115,7 @@ defmodule Vault.Items do
   """
   def put_fields(item, db, fields) do
     secret = for {name, value, true} <- fields, into: %{}, do: {field!(name), value}
-    sealed = Secrets.sealed(Store.artifact(db, item["id"]), secret, item["hosts"])
+    sealed = Secrets.sealed(Store.artifact(db, item["id"]), secret, sites(item))
 
     Enum.reduce(fields, item, fn {name, value, secret?}, item ->
       name = field!(name)
@@ -146,10 +146,19 @@ defmodule Vault.Items do
     if hosts == item["hosts"] do
       item
     else
-      sealed = Secrets.resealed(call, Store.artifact(db, item["id"]), item["fields"], hosts)
-      fields = Enum.map(item["fields"], &if(kept = sealed[&1["name"]], do: Secrets.field(&1["name"], kept), else: &1))
-      %{item | "hosts" => hosts, "fields" => fields}
+      item = %{item | "hosts" => hosts}
+      sealed = Secrets.resealed(call, Store.artifact(db, item["id"]), item["fields"], sites(item))
+      %{item | "fields" => Enum.map(item["fields"], &if(kept = sealed[&1["name"]], do: Secrets.field(&1["name"], kept), else: &1))}
     end
+  end
+
+  @doc """
+  The websites an item's secrets are sealed for: its own, and its sign-in's token endpoint, where its refresh token
+  is sent for new tokens.
+  """
+  def sites(item) do
+    token = get_in(item, ["oauth", "token"])
+    Enum.uniq(item["hosts"] ++ if(token, do: [Vault.Fetch.site!(URI.parse(token))], else: []))
   end
 
   @doc """

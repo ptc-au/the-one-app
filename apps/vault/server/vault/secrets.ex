@@ -54,7 +54,7 @@ defmodule Vault.Secrets do
   def given(item) do
     Map.new(item["fields"], fn
       %{"name" => name, "sealed" => sealed} -> {name, %{sealed: sealed}}
-      %{"name" => name, "value" => value, "secret" => true} -> {name, %{value: value, secret: true, hosts: item["hosts"]}}
+      %{"name" => name, "value" => value, "secret" => true} -> {name, %{value: value, secret: true, hosts: Vault.Items.sites(item)}}
       %{"name" => name, "value" => value} -> {name, %{value: value}}
     end)
   end

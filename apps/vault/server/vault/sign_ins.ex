@@ -590,7 +590,7 @@ defmodule Vault.SignIns do
   defp renew(call, db, item) do
     refresh = %{"refresh_token" => Secrets.given(item)["refresh_token"]}
 
-    case tokens(call, db, item["oauth"], item["app"], Store.artifact(db, item["id"]), %{"grant_type" => "refresh_token"}, refresh, item["hosts"]) do
+    case tokens(call, db, item["oauth"], item["app"], Store.artifact(db, item["id"]), %{"grant_type" => "refresh_token"}, refresh, Items.sites(item)) do
       {:ok, tokens} -> {:ok, tokens}
       {:error, "invalid_grant", _message} -> :ended
       {:error, _why, message} -> raise message
@@ -600,7 +600,7 @@ defmodule Vault.SignIns do
   # Tokens moved from the item `from` they were sealed for to `to`, as the edge seals them again (`Vault.Secrets`).
   defp moved(db, tokens, from, to, hosts) do
     fields = for {field, kept} <- tokens["sealed"], into: %{}, do: {field, %{sealed: kept["sealed"], artifact: Store.artifact(db, from)}}
-    resealed = Secrets.ask!("seal", %{artifact: Store.artifact(db, to["id"]), fields: fields, hosts: Enum.uniq(to["hosts"] ++ hosts)})
+    resealed = Secrets.ask!("seal", %{artifact: Store.artifact(db, to["id"]), fields: fields, hosts: Enum.uniq(Items.sites(to) ++ hosts)})
     Map.put(tokens, "sealed", resealed["sealed"])
   end
 
