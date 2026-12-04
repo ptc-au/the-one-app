@@ -144,6 +144,11 @@ defmodule Backups do
   # Machine says it couldn't complete the backup after a missed day.
   @overdue 86_400_000
 
+  # How long backups must have kept failing, from the first failure, before it needs someone, in milliseconds. A
+  # failed backup is tried again every minute (`Backups.Run`), and a server's restart or a slow hook fails one for a
+  # minute or two, so one that the next try mends is told to no one.
+  @failing 600_000
+
   @retention "Every backup is kept for a day, then one a day for a week, one a week for a month and one a month for a year."
 
   @impl true
@@ -247,7 +252,7 @@ defmodule Backups do
             },
             problem: %{
               type: ["object", "null"],
-              description: "What's wrong, if anything",
+              description: "What's wrong, if anything: for a backup that failed, when it first failed, as each try fails the same way",
               properties: %{at: %{type: "integer"}, kind: %{type: "string", enum: ["backup", "check"]}, text: %{type: "string"}}
             }
           },
@@ -258,7 +263,7 @@ defmodule Backups do
         name: "badge",
         read_only: true,
         description:
-          "1 when backups need you, the red count on Backups in Settings: the last backup failed, or none finished within its schedule and a day",
+          "1 when backups need you, the red count on Backups in Settings: backups have kept failing for 10 minutes, or none finished within its schedule and a day",
         inputs: %{type: "object", properties: %{}},
         outputs: %{type: "object", properties: %{count: %{type: "integer"}}, required: ["count"]}
       },
@@ -437,14 +442,18 @@ defmodule Backups do
       state: state,
       problem: problem,
       run: run,
-      needs: needs?(state, overdue),
+      needs: needs?(state, overdue, problem, now),
       told: with(%{} = told <- List.first(query(db, "select at from told")), do: told["at"])
     }
   end
 
-  # Whether backups need someone, used by both `badge` and the page: failed, changed since it was sent, or overdue
-  # while not backing up now.
-  defp needs?(state, overdue), do: state in ["failed", "changed"] or (overdue and state != "backing_up")
+  # Whether backups need someone, used by both `badge` and the page: they've kept failing for `@failing` (the problem
+  # is kept while a try is under way, so the count doesn't go out for each try), changed since they were sent, or
+  # overdue while not backing up now.
+  defp needs?(state, overdue, problem, now) do
+    lasting = match?(%{"kind" => "backup", "at" => at} when now - at >= @failing, problem)
+    state == "changed" or lasting or (overdue and state != "backing_up")
+  end
 
   # Says how backups stand: in a record of its telemetry (`OneCore.Otlp`), and where a person hears of it, to the
   # network's owner, told once when it starts to need them, and again only after it's backed up.

@@ -190,6 +190,20 @@ defmodule Backups.Run do
     true
   end
 
+  # Keeps a failure as the problem. Its time stays that of the first of the tries that failed in a row, which is
+  # how long backups have been failing (`Backups.call/3` `badge`); a problem of a check is replaced.
+  defp record_failure(db, began, text) do
+    query(
+      db,
+      """
+      insert into problem (id, at, kind, text) values (1, ?, 'backup', ?)
+      on conflict (id) do update set kind = 'backup', text = excluded.text,
+        at = case when problem.kind = 'backup' then problem.at else excluded.at end
+      """,
+      [began, text]
+    )
+  end
+
   # Does `fun`, and keeps what it raised as the problem, raising it again.
   defp failing(call, began, fun) do
     fun.()
@@ -198,7 +212,7 @@ defmodule Backups.Run do
       text = Exception.message(failed)
 
       transaction(call, fn db ->
-        query(db, "insert or replace into problem (id, at, kind, text) values (1, ?, 'backup', ?)", [began, text])
+        record_failure(db, began, text)
       end)
 
       OneCore.Call.changed(call)
@@ -235,7 +249,7 @@ defmodule Backups.Run do
         # one cut short. A backup that made its list stays under way until it has pruned, which the next only does.
         moved(fn ->
           transaction(call, fn db ->
-            query(db, "insert or replace into problem (id, at, kind, text) values (1, ?, 'backup', ?)", [began, text])
+            record_failure(db, began, text)
             query(db, "delete from run where at = ? and made = 0", [began])
           end)
         end)

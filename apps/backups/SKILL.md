@@ -28,7 +28,8 @@ network's: an owner of it uses these tools for the network (`ONE_SUBJECT=network
   for a person, `users/alice/own/notes/` for what one app keeps for them (and `users/alice/made/notes/` for
   what it made them), or one blob's whole name. It changes nothing that's there, so it can't put a database back
   to an earlier moment over what's there now. Settings › Backups does the same, for a person, an app or a file.
-- When the last backup failed, or none finished within its schedule and a day, it needs the network's owners: it's
+- When backups have kept failing for 10 minutes (a retry a minute later that works tells no one), or none finished
+  within its schedule and a day, it needs the network's owners: it's
   the red count on Backups in Settings (`badge`), a `one.backup` record in the network's telemetry, and the network's owner is notified once, until
   it's backed up again.
 
