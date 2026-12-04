@@ -9,7 +9,8 @@ defmodule OneCore.Apps.Lifecycle do
   someone deploys it, or presses Update (`update/1`), which deploys the latest commit of its branch. A failed update
   leaves the version that ran running.
 
-  It's a GenServer only for the clock: once a day it prunes the apps this server takes (`OneCore.Apps.Store.prune/1`).
+  It's a GenServer only for the clock: once a day it prunes the apps this server takes (`OneCore.Apps.Store.prune/1`), and
+  the containers' images none of them names (`OneCore.Container.Image.prune/0`).
   """
   use GenServer
   require Logger
@@ -38,6 +39,9 @@ defmodule OneCore.Apps.Lifecycle do
     Task.start(fn ->
       for %{app: artifact, trusted: trusted} = app <- Deploy.deployed(), takes?(app), Servers.first?(Apps.servers(trusted)),
           do: Store.prune(artifact)
+
+      # And the containers' images none of what's kept names, which one of them removes.
+      if Servers.first?(Apps.servers(true)), do: OneCore.Container.Image.prune()
     end)
 
     {:noreply, state}

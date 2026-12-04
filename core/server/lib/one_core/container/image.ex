@@ -9,10 +9,17 @@ defmodule OneCore.Container.Image do
   An image is built once for the files it's built from: what they built is kept as `containers/built/<their hash>`,
   so a deploy of the app whose folder didn't change, from any server, builds nothing, and needs no Podman. One that
   did needs a server with Podman to deploy it.
+
+  An image goes once no app's live build or the build before names it (`prune/0`), as their builds do
+  (`OneCore.Apps.Store.prune/1`): from the bucket, and so from the fallback's Worker, which takes the bucket's
+  (`core/edge/deploy.js`, at most 100 a Worker), and the account's registry.
   """
   require Logger
   alias OneCore.Bucket
   alias OneCore.Call.State
+  alias OneCore.Apps.{Deploy, Store}
+
+  @unused "containers/unused"
 
   @doc "`files` with each of their images' `image.json`: `{:ok, files}`, or `{:error, why}`."
   def fill(files) do
@@ -93,6 +100,59 @@ defmodule OneCore.Container.Image do
     case OneCore.Command.run(["podman" | args], timeout) do
       %{exit: 0, stdout: out} -> out
       %{stdout: out, stderr: why} -> raise String.trim(OneCore.Command.clip(why <> "\n" <> out, 4000))
+    end
+  end
+
+  @doc """
+  Removes the bucket's images no app's live build or the build before names, as one of the network's servers does once
+  a day (`OneCore.Apps.Lifecycle`), with what they were built from (`containers/built/<hash>`), so a deploy of the same
+  files builds it again. Only one that was unused at the sweep before too (`containers/unused`): a deploy that's built
+  its image names it only once it's written the app's listing, a few minutes later (`sweep/1`). Gives how many went.
+  """
+  def prune do
+    listed = Bucket.list("containers/")
+    images = MapSet.new(for "containers/" <> name <- listed, [id] <- [Regex.run(~r/^([0-9a-f]{64})\.tar$/, name, capture: :all_but_first)], do: id)
+
+    built =
+      for "containers/built/" <> hash <- listed, {:ok, json, _tag} <- [Bucket.read("containers/built/#{hash}")], into: %{},
+        do: {hash, JSON.decode!(json)["id"]}
+
+    unused = with {:ok, json, _tag} <- Bucket.read(@unused), do: MapSet.new(JSON.decode!(json)), else: (_ -> MapSet.new())
+    swept = sweep(%{images: images, built: built, in_use: in_use(), unused: unused})
+    Stream.run(Task.async_stream(swept.remove, &Bucket.remove/1, max_concurrency: 16, timeout: :infinity))
+    Bucket.write(@unused, JSON.encode!(Enum.sort(swept.unused)))
+    if swept.remove != [], do: Logger.info("Removed #{length(swept.remove)} blobs of images no app uses")
+    length(swept.remove)
+  end
+
+  @doc """
+  What a sweep removes of the bucket's `images` (their IDs), with what `built` them (`%{hash => id}`), given those
+  `in_use` and those `unused` at the sweep before: `%{remove: keys, unused: ids}`, each image unused now and then, and
+  what's unused now, for the next. What built an image that's gone goes too, so it's built again.
+  """
+  def sweep(%{images: images, built: built, in_use: in_use, unused: unused}) do
+    idle = MapSet.difference(images, in_use)
+    gone = MapSet.intersection(idle, unused)
+
+    remove =
+      for(id <- Enum.sort(gone), suffix <- [".tar", ".json"], do: "containers/#{id}#{suffix}") ++
+        for {hash, id} <- Enum.sort(built), id in gone or not MapSet.member?(images, id), do: "containers/built/#{hash}"
+
+    %{remove: remove, unused: MapSet.difference(idle, gone)}
+  end
+
+  # The images each deployed app's live build and the build before name, by their `image.json`.
+  defp in_use do
+    for %{app: artifact} <- Deploy.deployed(),
+        about = Store.about(artifact),
+        code <- [about["code"], about["before"]],
+        code != nil,
+        path <- Store.paths(artifact, code),
+        String.starts_with?(path, "server/") and Path.basename(path) == "image.json",
+        into: MapSet.new() do
+      # One that can't be read stops the sweep, which would take its image for unused.
+      {:ok, json} = Store.file(artifact, code, path)
+      JSON.decode!(json)["id"]
     end
   end
 end
