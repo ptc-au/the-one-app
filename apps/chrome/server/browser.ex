@@ -13,8 +13,11 @@ defmodule Chrome.Browser do
   in its container, which the next call thaws.
 
   Its profile is its container's while it runs. It stops once it's gone unused for `@idle`, its profile packed as
-  `quit` packs it and kept in the bucket (`chrome/browsers/<session>.tar.gz`), and starts again from that, on whichever
-  server next opens it.
+  `quit` packs it and kept in the bucket, and starts again from that, on whichever server next opens it. What's kept is
+  sealed (`OneCore.Sealed`), so whoever holds the bucket can't read its person's sign-ins: each copy is
+  `chrome/browsers/<session>/<copy>`, under a key made from the browser's own key and the copy's name, which the app
+  keeps encrypted for its person and hands `open/6`. The service keeps that key on its own disk while the browser may
+  run, to seal what it keeps as it stops it.
   """
   use GenServer
   @behaviour OneCore.Service
@@ -76,17 +79,22 @@ defmodule Chrome.Browser do
   @doc """
   Starts the browser `session` (or gives the one running), with `user_data` if it's given: the link and key a
   profile's blob is fetched with, as a tarball of its user data dir. A browser stopped as unused starts from its kept
-  profile instead. A `headed` one is Chrome's own window on a screen of its own, for a person to use. Gives where it
-  listens.
+  profile instead. A `headed` one is Chrome's own window on a screen of its own, for a person to use. `key` is the
+  browser's own (base64), which its kept profile is sealed under. Gives where it listens.
   """
-  def open(service, session, _url, user_data, headed \\ false) do
+  def open(service, session, _url, user_data, headed, key) do
+    key = Base.decode64!(key)
+    file = key_file(service, session)
+    File.mkdir_p!(Path.dirname(file))
+    File.write!(file, key)
+    File.chmod!(file, 0o600)
     at = Container.start(service, @image, instance: session, memory: @memory, idle: @container_idle, env: %{"REFUSE" => own_host()})
     OneCore.Service.touch(service, session)
     %{"running" => running, "profile" => profile} = Req.get!(at <> "/", retry: false).body
 
     if not running do
       # A container that's just started has no profile: it's the one handed, else the one kept as it stopped.
-      if not profile, do: with_file(fn file -> if profile!(session, user_data, file), do: put!(at, "user-data.tar.gz", file) end)
+      if not profile, do: with_file(fn file -> if profile!(session, user_data, key, file), do: put!(at, "user-data.tar.gz", file) end)
       Req.post!(at <> "/start", json: %{headed: headed}, retry: false, receive_timeout: @request)
     end
 
@@ -94,8 +102,20 @@ defmodule Chrome.Browser do
   end
 
   # The profile the browser starts from, in `file`: `user_data`'s, else the one kept as it last stopped; false if neither.
-  defp profile!(_session, %{"link" => link, "key" => key}, file), do: Sealed.get(link, Base.decode64!(key), file) && true
-  defp profile!(session, nil, file), do: Bucket.download_file(kept(session), file) != :absent
+  # One kept before kept profiles were sealed is sealed as it's read, and its plain copy goes.
+  defp profile!(_session, %{"link" => link, "key" => sealing}, _key, file), do: Sealed.get(link, Base.decode64!(sealing), file) && true
+
+  defp profile!(session, nil, key, file) do
+    case List.last(Bucket.list(copies(session))) do
+      nil ->
+        plain = Bucket.download_file(plain(session), file) != :absent
+        if plain, do: seal!(session, key, file)
+        plain
+
+      copy ->
+        Sealed.get(link(copy, :read), copy_key(key, copy), file) && true
+    end
+  end
 
   @doc "Whether the browser is running, its Chrome and the MCP server."
   def alive?(service, session) do
@@ -169,15 +189,16 @@ defmodule Chrome.Browser do
   @doc "Stops the browser and removes everything of it, its kept profile too."
   def close(service, session) do
     Container.stop(service, @image, instance: session)
-    Bucket.remove(kept(session))
+    for copy <- [plain(session) | Bucket.list(copies(session))], do: Bucket.remove(copy)
     File.rm(Path.join([OneCore.Service.folder(service), "used", session]))
+    File.rm(key_file(service, session))
     :ok
   end
 
   @doc "The browsers: each one kept or running here, whether it's running now, and when it was last used."
   def list(service) do
     used = OneCore.Service.used(service)
-    kept = for key <- Bucket.list("chrome/browsers/"), do: key |> Path.basename() |> String.replace_suffix(".tar.gz", "")
+    kept = for key <- Bucket.list("chrome/browsers/"), do: key |> String.split("/") |> Enum.at(2) |> String.replace_suffix(".tar.gz", "")
 
     for session <- Enum.uniq(kept ++ Map.keys(used)) do
       %{"session" => session, "running" => alive?(service, session), "last_used" => used[session]}
@@ -194,13 +215,16 @@ defmodule Chrome.Browser do
     end
   end
 
-  # Keeps a browser's profile as it stops, packed as `quit` packs it, in the bucket, then stops its container. One whose
-  # profile couldn't be packed is stopped all the same, its kept profile as it last was.
+  # Keeps a browser's profile as it stops, packed as `quit` packs it, sealed in the bucket, then stops its container. One
+  # whose profile couldn't be packed, or that was opened by a build that handed no key, is stopped all the same, its
+  # kept profile as it last was.
   defp keep(service, session, at) do
+    key = File.read!(key_file(service, session))
+
     with_file(fn file ->
       Req.post!(at <> "/quit", json: %{}, retry: false, receive_timeout: @request)
       Req.get!(at <> "/files/user-data.tar.gz", into: File.stream!(file), retry: false, receive_timeout: @request)
-      Bucket.upload_file(kept(session), file)
+      seal!(session, key, file)
     end)
   rescue
     e -> Logger.warning("#{session}'s profile wasn't kept as it stopped: #{Exception.message(e)}")
@@ -208,7 +232,20 @@ defmodule Chrome.Browser do
     Container.stop(service, @image, instance: session)
   end
 
-  defp kept(session), do: "chrome/browsers/#{session}.tar.gz"
+  # Keeps the profile in `file` as the browser's newest sealed copy, then removes the copies before it. A copy is named
+  # by when it was kept, so the newest is last, and something random, so no two are one name, which with the browser's
+  # key makes the copy's own key: no key seals two copies.
+  defp seal!(session, key, file) do
+    copy = copies(session) <> "#{System.system_time(:millisecond)}-#{Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)}"
+    Sealed.put(file, copy_key(key, copy), link(copy, :write))
+    for older <- [plain(session) | Bucket.list(copies(session))], older != copy, do: Bucket.remove(older)
+  end
+
+  defp copies(session), do: "chrome/browsers/#{session}/"
+  defp plain(session), do: "chrome/browsers/#{session}.tar.gz"
+  defp copy_key(key, copy), do: :crypto.mac(:hmac, :sha256, key, copy)
+  defp link(blob, mode), do: blob |> Bucket.link(mode) |> Map.new(fn {name, value} -> {to_string(name), value} end)
+  defp key_file(service, session), do: Path.join([OneCore.Service.folder(service), "keys", session])
 
   # The address of the browser's container, which must be running.
   defp at!(service, session) do
@@ -309,7 +346,7 @@ defmodule Chrome.Browser do
       with_file(fn file ->
         case OneCore.Command.run(["tar", "-czf", file, "-C", profile, "--anchored", "--warning=no-file-changed", "--exclude=./Default/Cookies", "--exclude=./Default/Cache", "--exclude=./Default/Code Cache"] ++ files, 300) do
           %{exit: code} when code in [0, 1] ->
-            Bucket.upload_file(kept(session), file)
+            Bucket.upload_file(plain(session), file)
             Logger.info("#{session}, a browser of this machine's disk, is kept in the bucket")
             true
 

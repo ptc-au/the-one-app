@@ -47,5 +47,6 @@ after that `open` takes a few seconds. A browser nobody has called or watched fo
 is frozen, keeping its pages, and the next call or live view thaws it. It draws Chinese, Japanese, Korean, Arabic and
 colour emoji with Noto's fonts. Each browser may hold up to 4 GB of the
 machine's memory while it runs, so close it when you're done. One left unused stops after two hours, and `open` with
-its session starts it again from its profile. A browser is whoever opened it's: nobody else sees or uses it but the
+its session starts it again from its profile, which is kept encrypted with its person's key (the skill
+`encryption`), so a server's browser opens only where a server holds that key, and `open` says so where none does. A browser is whoever opened it's: nobody else sees or uses it but the
 network's owner.

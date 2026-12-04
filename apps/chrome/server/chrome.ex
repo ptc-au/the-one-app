@@ -172,7 +172,8 @@ defmodule Chrome do
   def own, do: :network
 
   @impl true
-  def requires, do: %{"core" => ">= 0.48.73", "webrtc" => "to show a browser's screen live"}
+  def requires,
+    do: %{"core" => ">= 0.48.73", "webrtc" => "to show a browser's screen live", "encryption" => "to keep what a browser's signed in to unreadable in the bucket"}
 
   @impl true
   def offers do
@@ -520,7 +521,7 @@ defmodule Chrome do
   # Computer Use asks for the caller's screens: each browser of theirs behind the wall that's running is one, called
   # `chrome-<session>`, and acted on with `screen`.
   @impl true
-  def hooks, do: ["computer-use.screens"]
+  def hooks, do: ["computer-use.screens", "encryption.artifacts"]
 
   @impl true
   def hook("computer-use.screens", _about, call) do
@@ -544,6 +545,8 @@ defmodule Chrome do
     %{"screens" => screens, "failed" => %{}}
   end
 
+  def hook("encryption.artifacts", _about, call), do: [Artifact.name(profile_keys(call))]
+
   defp object(properties \\ %{}, required \\ []),
     do: %{type: "object", required: ["session" | required], properties: Map.put(properties, :session, @session)}
 
@@ -566,6 +569,7 @@ defmodule Chrome do
     if opened?(record) do
       run_hook(call, "closing", %{"session" => session, "description" => record["description"]})
       on_machine(call, record, :close, [wall_key(call, session)])
+      if record["server"], do: Artifact.remove(profile_keys(call), session)
     end
 
     Artifact.remove(call.own, key(call, session))
@@ -658,6 +662,8 @@ defmodule Chrome do
     placed = if opened?(record), do: record, else: place(call, inputs["machine"], headed)
     key = wall_key(call, session)
     machine = placed["machine"]
+    # A server's browser keeps its profile in the bucket sealed under a key of its own, kept encrypted for its person.
+    profile_key = if placed["server"], do: profile_key(call, session)
 
     if not opened?(record) do
       record(call, session, fn _ -> Map.merge(placed, %{"state" => "running", "description" => inputs["description"], "created" => System.system_time(:millisecond), "headed" => headed}) end)
@@ -676,7 +682,7 @@ defmodule Chrome do
           end
 
         Call.stage(call, "Starting Chrome on #{machine}")
-        on_machine(call, placed, :open, [key, nil, user_data, headed])
+        on_machine(call, placed, :open, [key, nil, user_data, headed, profile_key])
         record(call, session, &Map.delete(&1, "mcp"))
         if inputs["url"], do: Map.put(mcp(call, session, "browser_navigate", %{"url" => inputs["url"]}), :session, session), else: %{session: session}
       end
@@ -799,7 +805,7 @@ defmodule Chrome do
 
   defp on_device(:alive?, [session]), do: {"alive", %{session: session}}
   defp on_device(:list, []), do: {"list", %{}}
-  defp on_device(:open, [session, url, user_data, headed]), do: {"open", %{session: session, url: url, user_data: user_data, headed: headed}}
+  defp on_device(:open, [session, url, user_data, headed, nil]), do: {"open", %{session: session, url: url, user_data: user_data, headed: headed}}
   defp on_device(:close, [session]), do: {"close", %{session: session}}
   defp on_device(:quit, [session]), do: {"quit", %{session: session}}
   defp on_device(:send_profile, [session, link, key]), do: {"send_profile", %{session: session, link: link, key: key}}
@@ -965,4 +971,12 @@ defmodule Chrome do
   end
 
   defp key(call, session), do: "browsers/#{call.subject}/#{session}"
+
+  # The keys whoever the call is for's browsers on servers seal their kept profiles under, one per browser, encrypted.
+  defp profile_keys(call), do: Call.make(call, "profiles")
+
+  defp profile_key(call, session) do
+    profiles = Call.app(call, "encryption").encrypted(call, profile_keys(call))
+    profiles |> Artifact.update(session, &(&1 || :crypto.strong_rand_bytes(32))) |> Base.encode64()
+  end
 end
