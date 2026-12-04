@@ -44,8 +44,11 @@ defmodule Encryption.Keys do
 
   # Its blobs are encrypted by their names as its keys were made (`Encryption.keyed_name/1`): under a name its owner
   # had before a rename, they're opened as if they were still there (`Encryption.Keyed`).
-  defp codec(%{keyed: keyed, artifact: artifact, keys: keys}) do
-    owner = OneCore.User.owner(OneCore.Artifact.name(artifact))
+  defp codec(%{keyed: keyed, artifact: artifact, keys: keys}), do: codec(keys, OneCore.Artifact.name(artifact), keyed)
+
+  @doc "The codec of the artifact `name` with its `keys`, made under the name `keyed` (`Encryption.keyed_name/1`)."
+  def codec(keys, name, keyed) do
+    owner = OneCore.User.owner(name)
     was = OneCore.User.owner(keyed)
     if was == owner, do: keys, else: {Encryption.Keyed, {keys, owner <> "/", was <> "/"}}
   end

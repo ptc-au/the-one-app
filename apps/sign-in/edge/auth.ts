@@ -21,7 +21,7 @@ import Bowser from "bowser";
 import * as z from "zod";
 import { keepGoogle, keepNetwork, MOST, removeAll, setOwn } from "./pictures.ts";
 import { bound, traced } from "./traced.ts";
-import { addOwner, addServer, opened, owners, proves, sealedWith, servers } from "./signed.ts";
+import { addOwner, addServer, holders, opened, owners, proves, sealedWith } from "./signed.ts";
 import type { AuthContext, BetterAuthOptions, BetterAuthPlugin, DBAdapter, GenericEndpointContext, User as AuthUser } from "better-auth";
 
 declare global {
@@ -668,11 +668,11 @@ const devices = () => ({
       // Their key is sealed to their passkeys by the username it was made under, which a rename doesn't change.
       return ctx.json({ owner: `users/${(user as User).keyed ?? user.name}`, who: who(user), key: passkey.encryptedKey || null, prf_key: passkey.prfKey || null });
     }),
-    // The network's servers, as this edge lists them, which no server changes (`servers`): the only ones a passkey
-    // hands its person's keys to (`hand-over.ts`), whatever a server says is waiting for them.
+    // The network's servers and this edge, as it lists them, which no server changes (`holders`): the only ones a
+    // passkey hands its person's keys to (`hand-over.ts`), whatever a server says is waiting for them.
     passkeyServers: createAuthEndpoint("/passkey/servers", { method: "POST" }, async (ctx) => {
       if (!(await getAuthoritativeSessionFromCtx(ctx))) throw new APIError("FORBIDDEN", { message: "Sign in again with your passkey." });
-      return ctx.json({ servers: await servers() });
+      return ctx.json({ servers: await holders() });
     }),
   },
   async onRequest(request: Request) {

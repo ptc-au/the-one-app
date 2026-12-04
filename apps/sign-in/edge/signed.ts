@@ -165,6 +165,14 @@ export async function proves(signed: unknown, user: { id: string; name: string }
  * may hold the bucket's keys, so what the bucket's list says it alone could change. Where none was kept yet, as before
  * there was this list, the network's servers as they are then are kept, once.
  */
+/**
+ * The machines a person's keys are handed to: the network's servers, and this edge, which hands an artifact's to a
+ * server for a call of its owner's (`keysOpened`). No server changes it.
+ */
+export async function holders() {
+  return [...(await servers()), (await edgeKey()).public];
+}
+
 export async function servers(): Promise<string[]> {
   const [listed, { results }] = await Promise.all([env.NETWORK.servers(), DB.prepare("select key from server").all<{ key: string }>()]);
   if (!results.length) {
@@ -218,8 +226,8 @@ export async function mine(device: string) {
     // What a device encrypts to this edge with, by way of a server (`edgeXWing`).
     x_wing: (await edgeXWing()).published,
     grants: grants.results.map(({ arguments: given, ...grant }) => ({ ...grant, arguments: JSON.parse(given) })),
-    // The servers its person's keys are handed to.
-    servers: await servers(),
+    // The machines its person's keys are handed to (`holders`).
+    servers: await holders(),
   };
 }
 
@@ -349,13 +357,37 @@ export async function typedOpened(sealed: string, signed: unknown, owner: string
 }
 
 /** `data`, encrypted to the device `device` with the X-Wing key it published (`x_wing`), which it's checked to have signed, for what `about` says. */
-export async function sealedTo(device: string, published: string, about: string, data: string) {
+export async function sealedTo(device: string, published: string, about: string, data: string | Uint8Array) {
   const bytes = unbase64(published);
   const key = bytes.slice(0, X_WING_KEY);
   if (!(await verifiesXWing(device, key, bytes.slice(X_WING_KEY)))) throw new Error("That isn't an X-Wing key that device published.");
   const recipientPublicKey = await xWing.kem.deserializePublicKey(key.slice().buffer);
-  const sealed = await xWing.seal({ recipientPublicKey, info: text(about) }, text(data));
+  const sealed = await xWing.seal({ recipientPublicKey, info: text(about) }, typeof data === "string" ? text(data) : data);
   return base64(new Uint8Array([...X_WING, ...new Uint8Array(sealed.enc), ...new Uint8Array(sealed.ct)]));
+}
+
+/** This edge as a machine is encrypted to: its key and the X-Wing key it published (`edgeXWing`). */
+export async function machine() {
+  return { edge: (await edgeKey()).public, x_wing: (await edgeXWing()).published };
+}
+
+/** What an encrypted artifact's keys are encrypted to a machine for, as the encryption app's `cipher::for_server` says. */
+const keysAbout = (keyed: string, machine: string) => `one/encryption/1/keys\n${keyed}\n${machine}`;
+
+/**
+ * An encrypted artifact's keys, which a server that held them encrypted to this edge (`slot`), encrypted again to the
+ * server `server` with the X-Wing key it published, for it to hold for a call of the artifact's owner's (`asking`)
+ * alone. Whose it is is the name its keys were made under, `keyed`, which `slot` is bound to. Asked for nobody's call,
+ * it says why in `unproven`, which the encryption app's edge reports, until no server asks so (expand, by
+ * `OneCore.Protocol`).
+ */
+export async function keysOpened(keyed: string, slot: string, server: string, published: string, signed: unknown) {
+  const owner = keyed.match(/^((?:users|groups)\/[^/]+|network)\//)?.[1];
+  const keys = owner ? await opened(slot, keysAbout(keyed, (await edgeKey()).public)) : null;
+  if (!keys) return { error: "Those aren't an artifact's keys, encrypted to this edge for it." };
+  const why = signed === undefined || signed === null ? "nothing a device signed says it was asked" : await asking(signed, owner!);
+  const sealed = await sealedTo(server, published, keysAbout(keyed, server), keys);
+  return why ? { sealed, unproven: why } : { sealed };
 }
 
 /** Whether `signature` is the machine `device`'s over its X-Wing key `key`, as `client::sealed::x_wing` signs it. */

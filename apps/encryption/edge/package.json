@@ -1,0 +1,16 @@
+{
+  "name": "encryption",
+  "description": "The encryption app's edge function: where a server that holds none of an encrypted artifact's keys is handed them for a call of its owner's, by the edge, which holds them encrypted to its own key.",
+  "private": true,
+  "type": "module",
+  "paths": [
+    "encryption"
+  ],
+  "scripts": {
+    "typecheck": "tsc"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261116.1",
+    "typescript": "7.0.2"
+  }
+}

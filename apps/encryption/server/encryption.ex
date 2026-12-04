@@ -128,16 +128,19 @@ defmodule Encryption do
         others = Enum.filter(held, &(&1 in should)) -- [call.server]
         if others != [], do: :no_response = Call.forward(call, others)
 
-        # None that acts for its owner holds them: a device of theirs that holds their key hands them over, if one's up.
-        case if(from_device(call, User.owner(name)), do: GenServer.call(keys, :keys), else: :none) do
-          {:ok, codec} ->
-            %{artifact | codec: codec}
+        # None that acts for its owner holds them: the edge hands them for this call, from what a server left there,
+        # or else a device of theirs that holds their key hands them over, if one's up.
+        keyed = keyed_name(name)
 
-          :none ->
-            waiting(call, should, held)
-            # Nothing failed: it can't run until a passkey or a device hands the key over, so it isn't an error.
-            {said, own?} = unopened(call, name, should, held)
-            raise Call.Refused, message: said, code: :failed_precondition, reason: if(own?, do: "KEY_NOT_SET_UP", else: "NO_SERVER_OPENS_KEY")
+        with :none <- Encryption.Edge.keys(call, artifact, keyed),
+             :none <- if(from_device(call, User.owner(name)), do: GenServer.call(keys, :keys), else: :none) do
+          waiting(call, should, held)
+          # Nothing failed: it can't run until a passkey or a device hands the key over, so it isn't an error.
+          {said, own?} = unopened(call, name, should, held)
+          raise Call.Refused, message: said, code: :failed_precondition, reason: if(own?, do: "KEY_NOT_SET_UP", else: "NO_SERVER_OPENS_KEY")
+        else
+          {:edge, keys} -> %{artifact | codec: Keys.codec(keys, name, keyed)}
+          {:ok, codec} -> %{artifact | codec: codec}
         end
     end
   end
@@ -248,6 +251,12 @@ defmodule Encryption do
   def should, do: OneCore.Apps.servers()
 
   @doc """
+  Who should hold an encrypted artifact's keys: the servers that should (`should/0`), and the network's edge, which
+  hands them to a server for a call of its owner's (`Encryption.Edge`).
+  """
+  def holders, do: should() ++ Encryption.Edge.holders()
+
+  @doc """
   How each artifact encrypted for `owner` stands: its epoch, the servers that hold its keys, those that should and don't
   (`missing`, only those that published an X-Wing key: the others can't be handed any yet), and those that hold them and shouldn't (`extra`), each with what its machine is called, and each of
   those as a person reads it (`problems`). An artifact is known once a server that should hold its keys ran a call of it (`Encryption.Keys`),
@@ -266,7 +275,7 @@ defmodule Encryption do
   defp standing(owner, name) do
     artifact = %Artifact{prefix: name <> "/"}
     %{epoch: epoch, servers: held} = held(artifact)
-    should = should()
+    should = holders()
     x_wings = x_wings(Enum.uniq(should ++ held))
     # One that hasn't published its X-Wing key yet can't be handed any (`x_wings/1`), so it isn't waiting for one
     # anyone can give: it's when it publishes, as it starts.
@@ -286,7 +295,7 @@ defmodule Encryption do
   defp names(servers), do: names(servers, x_wings(servers))
 
   defp names(servers, x_wings) do
-    for server <- servers, do: %{key: server, name: Servers.name(server), x_wing: x_wings[server]}
+    for server <- servers, do: %{key: server, name: Servers.name(server) || if(server in Encryption.Edge.holders(), do: "The network's edge"), x_wing: x_wings[server]}
   end
 
   # Where each of the network's servers publishes its X-Wing key, signed by its own, by its key: what's encrypted to a
@@ -307,6 +316,12 @@ defmodule Encryption do
   def publish(server) when is_binary(server) do
     {:ok, own} = Cipher.key(Server.key_file())
     {:ok, x_wing} = Cipher.x_wing(own)
+    published(server, x_wing)
+  end
+
+  @doc false
+  # Publishes `x_wing` as the X-Wing key of the machine `server`, where it isn't yet: what a device checks it's signed by.
+  def published(server, x_wing) do
     with {:ok, ^x_wing, _tag} <- Artifact.read(published(), server), do: :ok, else: (_ -> Artifact.write(published(), server, x_wing))
   end
 
@@ -366,7 +381,7 @@ defmodule Encryption do
     %{epoch: epoch, servers: servers, signed: signed} = held(artifact)
     Task.await(known, :infinity)
 
-    Map.merge(%{artifact: keyed_name(Artifact.name(artifact)), epoch: epoch, servers: servers, may: names(should())}, signed)
+    Map.merge(%{artifact: keyed_name(Artifact.name(artifact)), epoch: epoch, servers: servers, may: names(holders())}, signed)
   end
 
   # Makes the servers that open an artifact the ones its owner's passkey handed keys on the sign-in page (`store`):
@@ -435,7 +450,7 @@ defmodule Encryption do
   """
   def hand_over(%Call{} = call, name) do
     artifact = %Artifact{prefix: name <> "/"}
-    should = should()
+    should = holders()
     %{servers: held, x25519: x25519} = held(artifact)
 
     cond do

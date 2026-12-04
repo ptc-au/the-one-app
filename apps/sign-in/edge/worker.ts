@@ -9,7 +9,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { problem } from "../../../core/edge/status.ts";
 import BROWSER from "./links/browser-paths.json";
 import { said } from "./traced.ts";
-import { attest, environmentOpened, environmentSealed, mine, sealedTo, typedOpened, vaultOpened, vaultSealed, type Signed as SignedCall } from "./signed.ts";
+import { attest, environmentOpened, environmentSealed, keysOpened, machine, mine, sealedTo, typedOpened, vaultOpened, vaultSealed, type Signed as SignedCall } from "./signed.ts";
 import { asked, assistant, at, BELIEVED, browserDevice, DB, expire, keep, network, ONE_APP, who, type Ask, type Auth } from "./auth.ts";
 
 export default {
@@ -239,6 +239,18 @@ export class Who extends WorkerEntrypoint {
 
   sealedTo(device: string, xWing: string, about: string, data: string) {
     return said(() => sealedTo(device, xWing, about, data), "Who/sealedTo");
+  }
+
+  /**
+   * Encrypted artifacts' keys, which servers encrypt to this edge as they hold them, so one that holds none is handed
+   * them for a call of the artifact's owner's (`keysOpened`), as the encryption app's edge asks.
+   */
+  machine() {
+    return said(() => machine(), "Who/machine");
+  }
+
+  keysOpened(keyed: string, slot: string, server: string, published: string, signed: unknown) {
+    return said(() => keysOpened(keyed, slot, server, published, signed), "Who/keysOpened");
   }
 
   // Not on the prototype that other Workers call.
