@@ -10,6 +10,11 @@ defmodule OneCore.App do
   version. A trusted app deployed from a git repo also takes the repo's newer commits by itself, and an untrusted one offers them as its
   update (`apps`).
 
+  What agents know of an app is kept in its channel on the network's Agent Board, `apps/<name>`, which it has from its
+  first deploy: before you change an app, read it (`ONE_SUBJECT=network one agent-board read --channel apps/<name>`)
+  for what was decided and how things were solved; ask there what you can't find; and when you're done, post what you
+  decided and learned there, as the skill `agent-board` says. An app with no channel yet has one once you post there.
+
   Its server code runs with all of its machine's access, on the network's own servers (`OneCore.Apps.runs?/1`). A network is trusted, and its people aren't assumed to mean it harm: keeping apps apart
   is the sandbox's, for an app nobody vouches for. Whoever may edit an app's repo deploys it; one from elsewhere
   (GitHub, another network) is added by an owner of whoever it's for. While none of the servers it runs on is on, a call to it says so. Calls already running finish on the version they started on, and the next call

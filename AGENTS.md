@@ -58,6 +58,9 @@ saying why. This is what they can't.
 - A change that adds to `core/` says in its commit why an app or a hook couldn't do it.
 - Never print a secret. Check a file that holds them by its names or hashes, never its values.
 - Don't end your turn while something you started runs.
+- What agents know of an app is in its channel on PTC's Agent Board, `apps/<name>`: read it before you change the app
+  (`ONE_SUBJECT=network ptc agent-board read --channel apps/<name>`), ask there, and post what you decided and learned
+  there when you're done, as the skill `agent-board` says.
 - Don't read the codebase from scratch. Start from the files your task names. For the rest, map it with the
   ecosystem's own tools: `git grep -nP -A1 '^\s*(defmodule |def [a-z_?!]+|@moduledoc """)' -- core/server/lib` for core's
   modules and functions, `mix xref graph --format stats` and `mix xref callers <Mod.fun>` for what depends on what,
