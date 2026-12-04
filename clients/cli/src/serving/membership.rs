@@ -221,6 +221,16 @@ pub async fn settle(client: &Client) -> Result<()> {
 /// Settles the move on this device that nothing is doing, if there's one, `start`ing the server where a leave goes
 /// back, unless this is the server's own start.
 pub(super) async fn settled(client: &Client, here: &Here, start: bool) -> Result<Record> {
+    // A network's servers run on Linux (`system`). A Mac or a PC that was one, before 0.42, is taken off its owner's
+    // list, and what it kept goes, so nothing here takes it for a server: James-X16's app waited on its server to
+    // take each build of its `one`, which it never did, as its server failed to start every minute (4 Dec).
+    if !cfg!(target_os = "linux") && here.folder.exists() {
+        if here.read()?.server_membership != ServerMembership::Inactive {
+            listed(client, here, "remove_server", &here.key()?).await?;
+        }
+        fs::remove_dir_all(&here.folder)?;
+        return Ok(Record::default());
+    }
     let record = here.read()?;
     if !matches!(record.server_membership, ServerMembership::Joining | ServerMembership::Leaving) {
         return Ok(record);

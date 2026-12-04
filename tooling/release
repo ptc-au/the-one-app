@@ -154,7 +154,10 @@ publish() {
         if (was && count(was.build) > count(build)) continue;
         published.add(name);
         list[what] = { build, sha256, size, signature, ...(inputs && { inputs }), ...(serves && { serves }), ...(bundle && { bundle }), link: { method: "GET", url: `${at}/${sha256}`, headers: {} } };
-        if (serves) list[what].serving = was?.serves === serves ? (was.serving ?? was.build) : build;
+        // Servers run on Linux only, so on any other kind of machine every `one` serves as well as the first: an app from
+        // before 0.42 still kept a server there, and waited on it to take each build of its `one` whose `serving` was
+        // newer than its own, which it never did, as that server couldn't start (James-X16, 4 Dec).
+        if (serves) list[what].serving = !target.startsWith("linux-") ? "0.0.0" : was?.serves === serves ? (was.serving ?? was.build) : build;
       }
     }
     const out = mkdtempSync(`${tmpdir()}/release-`);

@@ -7,6 +7,14 @@ use super::*;
 /// stops, or when the system stops it, after the server has, and non-zero for the system to start it again. What it
 /// reported is told before it ends, a failure most of all.
 pub async fn run(client: Arc<Client>) -> Result<()> {
+    // What runs this on a Mac or a PC is what an old build left, which made it a server there: its scheduled task, or
+    // launch agent, starts it again each time it fails. So it ends with nothing to run, having taken away what that
+    // build left (`settled`), and isn't started again until its person next logs in.
+    if !cfg!(target_os = "linux") {
+        settled(&client, &Here::of(&client::home()?), false).await?;
+        println!("A network's servers run on Linux: this device runs the One App, which its servers reach.");
+        return Ok(());
+    }
     // A server keeps a file open for each database it holds, each connection and each log, and systemd gives a program
     // it runs 1024, which a server taking an update runs out of ("Too many open files", 19 Nov). So this takes as many
     // as the system lets it, as Go's runtime does as it starts, and the server it runs inherits them.
