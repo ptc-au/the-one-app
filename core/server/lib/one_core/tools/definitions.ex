@@ -775,6 +775,7 @@ defmodule OneCore.Tools.Definitions do
     %{
       name: "download",
       read_only: true,
+      background: true,
       description: """
       Gives the latest builds for a kind of machine, each with its SHA-256, the platform's signature and a link that
       downloads it within a minute: `server` for a server installed there, and `one` for the program.

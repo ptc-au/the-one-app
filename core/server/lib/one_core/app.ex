@@ -220,6 +220,9 @@ defmodule OneCore.App do
     One that changes something, but asked again with the same inputs does what it did and changes nothing more, says
     `idempotent: true`, as MCP's `idempotentHint`: it's run again where asked again, with no idempotency key claimed
     first (`OneCore.Writes`), a write to the bucket before each call.
+    One that devices ask on their own, every so often or as they hear something changed, and nobody waits on (the
+    network's latest build, its skills), says `background: true`: a call of it doesn't keep the network's sleeping
+    server awake, as one a device says it asks in the background (`_meta.background`) doesn't.
     One whose answers hold what's kept encrypted (a Vault item's name and fields) says `no_store: true` too, as HTTP's
     `Cache-Control: no-store`: its answers say so (`_meta.noStore`), and no device keeps them, so it opens as fast
     as its server answers.

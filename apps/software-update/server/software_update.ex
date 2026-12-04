@@ -118,6 +118,7 @@ defmodule SoftwareUpdate do
       %{
         name: "installers",
         read_only: true,
+        background: true,
         description:
           "Lists the network's own installers, each the network's app for a kind of computer or phone as a person installs it the first time, and its public TestFlight link, an iPhone's: what its download page, <address>/download, offers, each installer at <address>/download/<its name>",
         inputs: %{type: "object", properties: %{}},
@@ -133,6 +134,7 @@ defmodule SoftwareUpdate do
       %{
         name: "installer",
         read_only: true,
+        background: true,
         description: "Gives one of the network's installers, by its file's name, with a link that downloads it within a minute",
         inputs: %{type: "object", properties: %{name: %{type: "string", description: "Its file's name, as `installers` lists it"}}, required: ["name"]},
         outputs: put_in(installer, [:properties, :link], %{type: "string", description: "Downloads it, within a minute"})

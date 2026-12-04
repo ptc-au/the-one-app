@@ -30,6 +30,10 @@ defmodule OneCore.Apps.Version.Shape do
         },
         "read_only" => %{"type" => "boolean", "description" => "true for a tool that only reads"},
         "idempotent" => %{"type" => "boolean", "description" => "true for a tool that does what it did when asked again, as MCP's idempotentHint"},
+        "background" => %{
+          "type" => "boolean",
+          "description" => "true for a tool devices ask on their own, every so often or as they hear of a change, which nobody waits on: a call of it doesn't keep a sleeping server awake"
+        },
         "no_store" => %{"type" => "boolean", "description" => "true for a tool whose answers a device mustn't keep: what an encrypted item holds"},
         "max_age" => %{
           "type" => "number",

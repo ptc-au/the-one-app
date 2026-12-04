@@ -481,9 +481,6 @@ defmodule OneCore.Mcp do
   end
 
   defp result("tools/call", %{"name" => name} = params, from, principal, forwarded) do
-    # One asked in the background, as a device's check every minute is, doesn't keep a sleeping fallback awake.
-    if meta(params)["background"] != true, do: OneCore.Servers.called()
-
     with {:ok, principal, params} <- whose(name, params, principal, forwarded),
          {:ok, caller} <- caller(name, meta(params), principal, from) do
       {_actor, subject} = principal
@@ -496,6 +493,12 @@ defmodule OneCore.Mcp do
       }
 
       found = tool(name, subject)
+
+      # Someone using the network keeps its sleeping fallback awake; a device's own check doesn't, whether it says so
+      # (`_meta.background`) or the tool is one only devices ask on their own (`background: true`), as a client from
+      # before `_meta.background` asks for the latest build and the network's skills (PTC, 4 Dec: one Mac on a client
+      # weeks old kept its server up whenever it was on).
+      if meta(params)["background"] != true and found[:background] != true, do: OneCore.Servers.called()
 
       run = fn ->
         {show, inputs} = Map.pop(Map.get(params, "arguments") || %{}, "show")

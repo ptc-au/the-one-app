@@ -22,6 +22,7 @@ defmodule AgentSkills do
       %{
         name: "files",
         read_only: true,
+        background: true,
         description:
           "The skills each device writes where its agent tools read them: each skill's folder, named for the network and the app, with its files. A device asks for them every minute, giving `have`, the `hash` of what it has, so it's answered only what's changed.",
         inputs: %{
