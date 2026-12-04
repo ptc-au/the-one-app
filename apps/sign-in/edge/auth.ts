@@ -42,7 +42,6 @@ declare global {
         unsigned(url: string, headers: Record<string, string>): Promise<Response>;
         servers(): Promise<string[]>;
         admits(key: string, token: string | null): Promise<{ until?: number } | null>;
-        owners(): Promise<string[]>;
         addServer(key: string): Promise<void>;
         notify(message: string): Promise<void>;
         forward(message: string): Promise<{ answer: string } | null>;

@@ -327,7 +327,6 @@ defmodule Permissions do
     if OneCore.User.first_owner?(who) do
       transaction(call, fn db ->
         query(db, "insert or ignore into tuples (artifact, relation, who) values ('network', 'owner', ?)", [who])
-        publish_owners(db)
       end)
 
       :ok
@@ -341,8 +340,6 @@ defmodule Permissions do
     transaction(call, fn db ->
       for {table, column} <- [tuples: "artifact", tuples: "who", moved: "old", moved: "new", transfers: "artifact", transfers: "receiver", transfers: "sender"],
           do: query(db, "update or replace #{table} set #{column} = ? || substr(#{column}, length(?) + 1) where #{under(column)}", [new, old, old, old, old])
-
-      publish_owners(db)
     end)
 
     nil
@@ -389,7 +386,6 @@ defmodule Permissions do
       shares!(db, call, artifact, relation)
       edge_owners!(call, "add_owner", artifact, relation, who)
       query(db, "insert or ignore into tuples (artifact, relation, who) values (?, ?, ?)", [artifact, relation, who])
-      publish_owners(db)
       %{artifact: artifact, relation: relation, who: who}
     end)
   end
@@ -400,7 +396,6 @@ defmodule Permissions do
       keeps_an_owner!(db, artifact, relation, who)
       edge_owners!(call, "remove_owner", artifact, relation, who)
       query(db, "delete from tuples where artifact = ? and relation = ? and who = ?", [artifact, relation, who])
-      publish_owners(db)
       %{artifact: artifact, relation: relation, who: who}
     end)
   end
@@ -465,7 +460,6 @@ defmodule Permissions do
 
     transaction(call, fn db ->
       forgotten = query(db, "delete from tuples where who = ? returning artifact", [who])
-      publish_owners(db)
       %{who: who, tuples: length(forgotten)}
     end)
   end
@@ -785,14 +779,6 @@ defmodule Permissions do
     Enum.sort(Enum.filter(followed(db, @members, named, []), &(user?(&1) or &1 == "everyone")))
   end
 
-  # The network's owners are kept where the edge reads them (`network/owners`, which `Network.owners` has), as the
-  # network's first owner is: the edge says who may add a server to a network none is on, where this database isn't.
-  # It's written as part of each change to who owns, so it fails with it and never says what isn't so.
-  defp publish_owners(db) do
-    owners = Enum.filter(users_with(db, "network", "owner"), &user?/1)
-    with {:error, why} <- Bucket.update("network/owners", fn _was -> JSON.encode!(owners) end), do: raise("The network's owners weren't kept for the edge: #{why}")
-  end
-
   # Raises unless whoever asks may write or remove a tuple with this relation to the artifact: an owner or an
   # editor shares up to their own relation, and only an owner adds or removes an owner, a member or a parent, or
   # says who deploys apps: a group's members see what's made for it.
@@ -819,11 +805,9 @@ defmodule Permissions do
 
   # Who owns the network is the edge's to keep too, as only its owners add a server, which is handed its people's
   # keys: the edge changes it only for this call as an owner's device signed it, so a server alone, which may hold the
-  # bucket's keys, can't make anyone an owner. A network being built has nobody signed in, so it isn't told.
+  # bucket's keys, can't make anyone an owner. A network with no address has no edge.
   defp edge_owners!(call, ask, "network", "owner", who) do
-    address = Application.get_env(:one_core, :address)
-
-    if address && !Application.get_env(:one_core, :development, false) do
+    if address = Application.get_env(:one_core, :address) do
       asked =
         case OneCore.Call.client(call) do
           %{"signed" => %{} = signed} -> %{ask: ask, who: call.actor, owner: who, signed: signed, asker: call.actor}

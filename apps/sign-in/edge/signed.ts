@@ -176,16 +176,11 @@ export async function servers(): Promise<string[]> {
 /**
  * The network's owners, `users/<name>`, as this edge keeps them, which only an owner's signed call changes (`add_owner`,
  * `remove_owner`), the first as the network is made (`inviteOwner`): who may add a server, which is handed their
- * people's keys, so no server may say who they are. Where none was kept yet, as before there was this list, the
- * owners the network's bucket names then are kept, once.
+ * people's keys, so no server may say who they are.
  */
 export async function owners(): Promise<string[]> {
-  const kept = async () => (await DB.prepare(`select "user".name from owner join "user" on "user".id = owner."userId"`).all<{ name: string }>()).results.map(({ name }) => `users/${name}`);
-  const now = await kept();
-  if (now.length) return now;
-  const named = (await env.NETWORK.owners()).map((owner) => owner.replace(/^users\//, ""));
-  await DB.batch(named.map((name) => DB.prepare(`insert into owner ("userId", "createdAt") select id, ? from "user" where name = ? on conflict do nothing`).bind(new Date().toISOString(), name)));
-  return kept();
+  const { results } = await DB.prepare(`select "user".name from owner join "user" on "user".id = owner."userId"`).all<{ name: string }>();
+  return results.map(({ name }) => `users/${name}`);
 }
 
 /** Makes the user whose ID is `id` one of the network's owners (`owners`). */

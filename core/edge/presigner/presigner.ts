@@ -125,18 +125,6 @@ export class Network extends WorkerEntrypoint<Env> {
   }
 
   /**
-   * The network's owners now, `users/<name>`, as its permissions app keeps them in `network/owners` as they change
-   * (`Permissions`), since no server need be on for the edge to say who they are. It throws what's wrong in words
-   * for a person to read, which the sign-in page shows.
-   */
-  async owners(): Promise<string[]> {
-    const got = await bucket(this.env).fetch(blob(this.env, `${NETWORK}owners`));
-    if (got.status === 404) return [];
-    if (!got.ok) throw new Error(`The network's bucket answered ${got.status} when asked who its owners are.`);
-    return got.json();
-  }
-
-  /**
    * Puts the server whose key is `key` on the network's list, which Sign-In asks for an owner of the network whose
    * device signed it (`add_server`). A server alone can't change the list: being on it is being given its people's
    * keys (`encryption`), so a hacked server that could would have them handed to one of its own.

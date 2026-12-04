@@ -755,13 +755,13 @@ defmodule SignIn do
     ]
   end
 
-  # Only a network that has an address and isn't being built has people sign in. One being built acts as whoever a
-  # client says, so its first owner joins nowhere. One who has joined is given no link to join by again.
+  # The edge keeps the network's first owner as its owner from then on, as it's asked for their link. Only a network
+  # that isn't being built has people sign in: one being built acts as whoever a client says, so its first owner joins
+  # nowhere, and its link isn't said. One who has joined is given no link to join by again.
   def hook("owner", %{"who" => "users/" <> name = who}, _call) do
-    signs_in = Application.get_env(:one_core, :address) && !Application.get_env(:one_core, :development, false)
-
-    with true <- signs_in and OneCore.User.first_owner?(who),
+    with true <- Application.get_env(:one_core, :address) != nil and OneCore.User.first_owner?(who),
          %{"link" => link} <- ask(%{ask: "owner", who: name}),
+         false <- Application.get_env(:one_core, :development, false),
          do: Logger.info(joins(name, link))
 
     :ok

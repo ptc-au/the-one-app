@@ -1,7 +1,7 @@
 // Who owns the network, against a hacked server that holds the bucket's keys, checked in every interleaving its D1
 // statements could run: `bun tooling/explore/explore.ts apps/sign-in/edge/checks/owners.ts`. The server writes the
-// bucket's lists as it likes (`network/owners`, `network/servers`) and asks the edge anything, as anyone, passing on
-// whatever a device signed that it saw. Mallory is in the network with a phone of her own, as anyone invited is, and
+// bucket's list of servers as it likes (`network/servers`), and anything else there, which the edge doesn't read for
+// who owns the network, and asks the edge anything, as anyone, passing on whatever a device signed that it saw. Mallory is in the network with a phone of her own, as anyone invited is, and
 // signs whatever the server wants. Alice owns it. Only what Alice's phone signed may make anyone an owner or put a
 // server where a person's keys are handed to.
 import { bytesToHex } from "@noble/hashes/utils.js";
@@ -35,16 +35,12 @@ const OLD = "0".repeat(64);
 /** The world's phones and what the hacked server saw Alice's sign. */
 type Owned = World & { alice: Phone; mallory: Phone; seen: unknown };
 
-/**
- * A network Alice owns, with one server, whose bucket the hacked server already wrote: Mallory is its owner there too,
- * and the server's own key is on its list.
- */
+/** A network Alice owns, with one server, whose bucket's list of servers the hacked server already put its own on. */
 function hacked(contended: string[]) {
   return network(contended, async (w) => {
     const world = w as Owned;
-    const bucket = { owners: ["users/alice", "users/mallory"], servers: [OLD, EVIL] };
-    Object.assign(env.NETWORK, { owners: async () => bucket.owners, servers: async () => bucket.servers, addServer: async (key: string) => void bucket.servers.push(key) });
-    await w.db.prepare(`insert into owner ("userId", "createdAt") values ('u-alice', ?)`).bind(new Date().toISOString()).run();
+    const bucket = { servers: [OLD, EVIL] };
+    Object.assign(env.NETWORK, { servers: async () => bucket.servers, addServer: async (key: string) => void bucket.servers.push(key) });
     await w.db.prepare(`insert into server (key, "createdAt") values (?, ?)`).bind(OLD, new Date().toISOString()).run();
     world.alice = await phone(w, "alice");
     world.mallory = await phone(w, "mallory");
@@ -57,10 +53,10 @@ const owners = (r: Run) => query(r, `select "userId" from owner order by "userId
 
 export const scenarios: Scenario<World>[] = [
   {
-    // The server names Mallory an owner in the bucket, and asks the edge, as her, for everything an owner may ask,
+    // The server asks the edge, as Mallory, for everything an owner may ask,
     // with what her phone signed: to add its own server, to make her an owner, to take Alice out, and to invite
     // the first owner as someone new. Alice adds a server of her own meanwhile, and the server sends her call again.
-    name: "a hacked server writes an owner into the bucket",
+    name: "a hacked server asks as a member for what only owners may",
     world: hacked(["owner", "server", "signedNonce"]),
     requests: {
       alice: async (w) => ask(w, { ask: "add_server", who: "alice", server: GOOD, signed: (w as Owned).seen }),

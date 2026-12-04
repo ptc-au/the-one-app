@@ -9,7 +9,7 @@ import { d1 } from "../../../../tooling/explore/d1.ts";
 import type { Run, Scenario } from "../../../../tooling/explore/explore.ts";
 
 /** The edge's `Network`, as a world starts with it: Alice owns the network, which has no servers. */
-const NETWORK = { owners: async () => ["users/alice"], verifiedKey: async (_url: string, _headers: unknown, body: string) => new URLSearchParams(body).get("client_id"), servers: async () => [] as string[], addServer: async (_key: string) => {}, notify: async () => {}, presence: async () => ({ [Symbol.dispose]: () => {} }) };
+const NETWORK = { verifiedKey: async (_url: string, _headers: unknown, body: string) => new URLSearchParams(body).get("client_id"), servers: async () => [] as string[], addServer: async (_key: string) => {}, notify: async () => {}, presence: async () => ({ [Symbol.dispose]: () => {} }) };
 /** The Worker's bindings, which each world sets its database and `Network` in. */
 export const env: Record<string, any> = { ANDROID_KEYS: [] };
 Bun.plugin({
@@ -85,6 +85,7 @@ export function network(contended: string[], seed: (w: World) => Promise<void> =
       await adapter.create({ model: "user", data: { id: `u-${name}`, name, email: `${name}@x`, emailVerified: true, createdAt: now, updatedAt: now }, forceAllowId: true });
       await adapter.create({ model: "device", data: { id: `d-${name}`, userId: `u-${name}`, kind: "app", name: `${name}'s phone`, createdAt: now }, forceAllowId: true });
     }
+    await db.prepare(`insert into owner ("userId", "createdAt") values ('u-alice', ?)`).bind(now.toISOString()).run();
     // The sign-in page asked each of these an hour ago, as Better Auth's rate limiter counts it (`post`).
     for (const path of POSTED) await adapter.create({ model: "rateLimit", data: { key: `${ADDRESS}|${path}`, count: 1, lastRequest: now.getTime() - 60 * 60_000 } });
     const world: World = { auth, db, own: blobs };
