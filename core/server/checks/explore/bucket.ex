@@ -112,9 +112,9 @@ defmodule Explore.Bucket do
 
   @impl true
   # A listing gives each blob's tag with its key, in the same step, as S3's ListObjectsV2 gives its ETag.
-  def list_tagged_page(_, prefix, after_key) do
+  def list_tagged_page(_, prefix, after_key, start_after) do
     step("list", prefix)
-    {page, rest} = list_all(prefix) |> Enum.filter(&(after_key == nil or &1 > after_key)) |> Enum.split(@page)
+    {page, rest} = list_all(prefix) |> Enum.filter(&((after_key || start_after) == nil or &1 > (after_key || start_after))) |> Enum.split(@page)
     {for(key <- page, [{_, _data, tag, _id}] <- [:ets.lookup(__MODULE__, {:blob, key})], do: {key, tag}), if(rest != [], do: List.last(page))}
   end
   @impl true

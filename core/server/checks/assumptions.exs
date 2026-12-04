@@ -31,6 +31,12 @@
     rules_out: "a write of the same bytes changing what a write conditional on its ETag compares"
   },
   %{
+    id: "r2-start-after",
+    says: "R2's ListObjectsV2 takes start-after: the keys it lists are those after that key, in order.",
+    doc: "https://developers.cloudflare.com/r2/api/s3/api/",
+    rules_out: "a listing carried on after a key giving keys again from the start"
+  },
+  %{
     id: "r2-conditional-put",
     says: "R2's PutObject takes If-Match and If-None-Match.",
     doc: "https://developers.cloudflare.com/r2/api/s3/api/",

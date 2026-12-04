@@ -144,7 +144,7 @@ defmodule OneCore.Bucket.S3 do
   def list(address, prefix), do: for({key, _tag} <- all_tagged(address, prefix), do: key)
 
   defp all_tagged(address, prefix, next \\ nil) do
-    {here, next} = list_tagged_page(address, prefix, next)
+    {here, next} = list_tagged_page(address, prefix, next, nil)
     if next, do: here ++ all_tagged(address, prefix, next), else: here
   end
 
@@ -169,8 +169,10 @@ defmodule OneCore.Bucket.S3 do
   # A bucket lists a thousand keys at a time, each with its ETag, as a read gives it, and says where the next ones
   # start.
   @impl true
-  def list_tagged_page(address, prefix, next) do
-    case send_request(address, %{list: prefix, after: next}) do
+  def list_tagged_page(address, prefix, next, start_after) do
+    ask = if start_after && !next, do: %{list: prefix, start_after: start_after}, else: %{list: prefix, after: next}
+
+    case send_request(address, ask) do
       %{status: 200, body: listed} ->
         listed = parse(listed)
         here = xpath(listed, ~x"/ListBucketResult/Contents"l, key: ~x"./Key/text()"s, tag: ~x"./ETag/text()"s)
@@ -417,7 +419,8 @@ defmodule OneCore.Bucket.S3 do
     url =
       case {operation, ask} do
         {:list, _} ->
-          listed = [{"list-type", "2"}, {"prefix", key}] ++ if(ask[:after], do: [{"continuation-token", ask[:after]}], else: []) ++ if(ask[:folders], do: [{"delimiter", "/"}], else: [])
+          listed = [{"list-type", "2"}, {"prefix", key}] ++ if(ask[:after], do: [{"continuation-token", ask[:after]}], else: []) ++
+              if(ask[:start_after], do: [{"start-after", ask[:start_after]}], else: []) ++ if(ask[:folders], do: [{"delimiter", "/"}], else: [])
           %{URI.parse(bucket) | query: URI.encode_query(listed, :rfc3986)}
 
         {:read, %{filename: filename}} when is_binary(filename) ->

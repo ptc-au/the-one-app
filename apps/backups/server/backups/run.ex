@@ -381,6 +381,7 @@ defmodule Backups.Run do
       File.open!(file, [:write, :binary], fn out ->
         {_cursor, state} =
           Bucket.stream_tagged("")
+          |> Stream.concat()
           |> Stream.filter(fn {key, _tag} -> phase.(key) and not String.starts_with?(key, Bucket.cache("")) end)
           |> Stream.chunk_every(@page)
           |> Enum.reduce({cursor, state}, fn page, {cursor, state} ->

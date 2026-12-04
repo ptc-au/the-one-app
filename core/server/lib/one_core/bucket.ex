@@ -31,8 +31,11 @@ defmodule OneCore.Bucket do
   @callback writer(where :: term, key) :: id | nil
   @callback list(where :: term, prefix :: String.t()) :: [key]
   @callback folders(where :: term, prefix :: String.t()) :: [String.t()]
-  @doc "A page of the keys starting with `prefix` and their tags, in order, and where the next page starts, or `nil` at the last."
-  @callback list_tagged_page(where :: term, prefix :: String.t(), next :: String.t() | nil) :: {[{key, tag}], String.t() | nil}
+  @doc """
+  A page of the keys starting with `prefix` and their tags, in order, and where the next page starts, or `nil` at the
+  last. The first page (`next` `nil`) starts after the key `start_after`, where it's given, as S3's `start-after` does.
+  """
+  @callback list_tagged_page(where :: term, prefix :: String.t(), next :: String.t() | nil, start_after :: key | nil) :: {[{key, tag}], String.t() | nil}
   @callback remove(where :: term, key) :: :ok
   @callback size(where :: term, key) :: {:ok, non_neg_integer} | :absent
   @callback link(where :: term, key, :read | :write, filename :: String.t() | nil) :: link
@@ -110,10 +113,13 @@ defmodule OneCore.Bucket do
   The keys starting with `prefix`, in order, each with its blob's tag, as `read/1` gives it: a blob whose tag is the
   same as when it was last read is the same blob, so what keeps a copy of blobs reads only those that changed.
   """
-  def list_tagged(prefix), do: prefix |> stream_tagged() |> Enum.to_list()
+  def list_tagged(prefix), do: prefix |> stream_tagged() |> Enum.concat()
 
-  @doc "What `list_tagged/1` lists, a page at a time as the bucket gives it, each page asked for as it's reached."
-  def stream_tagged(prefix) do
+  @doc """
+  What `list_tagged/1` lists, as the pages the bucket gives, each a list asked for as it's reached, from after the key
+  `start_after` where it's given: so what lists a page at a time can carry on after the last page it got through.
+  """
+  def stream_tagged(prefix, start_after \\ nil) do
     Stream.resource(
       fn -> :first end,
       fn
@@ -121,8 +127,8 @@ defmodule OneCore.Bucket do
           {:halt, nil}
 
         next ->
-          {page, next} = bucket(:list_tagged_page, [prefix, if(next == :first, do: nil, else: next)])
-          {page, next}
+          {page, next} = bucket(:list_tagged_page, [prefix, if(next == :first, do: nil, else: next), start_after])
+          {[page], next}
       end,
       fn _ -> :ok end
     )
