@@ -15,10 +15,12 @@ defmodule SoftwareUpdate do
   a server runs `one` too and gets every release, so it's nobody's to switch off, and it's no row.
 
   And it keeps the network's own installers, one for each kind of computer and phone (`@platforms`), the network's app
-  as a person installs it the first time, which `tooling/release client` publishes (`publish_installer`) and the
-  Downloads app offers. Each is the upload it was sent as, never copied, and the one it replaces is removed. Beside
-  them it keeps what a Windows app takes as it updates, the network's own program (`windows-program`), named, iconed
-  and signed as its installer's is, which the Downloads app doesn't offer: Windows' installer closes the app and its
+  as a person installs it the first time, which `tooling/release client` publishes (`publish_installer`) and its
+  download page, <address>/download, offers (`edge/`), with an iPhone's TestFlight: the network's public TestFlight
+  link where it has one (`set_testflight_link`), or else TestFlight itself, where its app is listed for whoever the
+  network has invited. Each installer is the upload it was sent as, never copied, and the one it replaces is removed.
+  Beside them it keeps what a Windows app takes as it updates, the network's own program (`windows-program`), named,
+  iconed and signed as its installer's is, which the page doesn't offer: Windows' installer closes the app and its
   server, the updater among them, so it can't be the update, as a Mac's disk image is.
   """
   @behaviour OneCore.App
@@ -89,6 +91,8 @@ defmodule SoftwareUpdate do
       required: ["platform", "name", "build", "size"]
     }
 
+    testflight = %{type: ["string", "null"], description: "The network's public TestFlight link, or null where its app is for its internal testers only"}
+
     [
       %{
         name: "dev_builds",
@@ -114,9 +118,17 @@ defmodule SoftwareUpdate do
       %{
         name: "installers",
         read_only: true,
-        description: "Lists the network's own installers, each the network's app for a kind of computer or phone as a person installs it the first time",
+        description:
+          "Lists the network's own installers, each the network's app for a kind of computer or phone as a person installs it the first time, and its public TestFlight link, an iPhone's: what its download page, <address>/download, offers, each installer at <address>/download/<its name>",
         inputs: %{type: "object", properties: %{}},
-        outputs: %{type: "object", properties: %{installers: %{type: "array", items: installer}}, required: ["installers"]}
+        outputs: %{type: "object", properties: %{installers: %{type: "array", items: installer}, testflight: testflight}, required: ["installers", "testflight"]}
+      },
+      %{
+        name: "set_testflight_link",
+        description:
+          "Sets the network's public TestFlight link (https://testflight.apple.com/join/...), which its download page offers an iPhone, or null for none: then it opens TestFlight, where the app is listed for its internal testers",
+        inputs: %{type: "object", properties: %{link: testflight}, required: ["link"]},
+        outputs: %{type: "object", properties: %{testflight: testflight}, required: ["testflight"]}
       },
       %{
         name: "installer",
@@ -128,7 +140,7 @@ defmodule SoftwareUpdate do
       %{
         name: "publish_installer",
         description:
-          "Publishes the network's installer for a kind of computer or phone, in place of the one before: the network's app as a person installs it the first time, which the Downloads app offers",
+          "Publishes the network's installer for a kind of computer or phone, in place of the one before: the network's app as a person installs it the first time, which its download page offers",
         inputs: %{
           type: "object",
           properties: %{
@@ -166,7 +178,15 @@ defmodule SoftwareUpdate do
     listed(call)
   end
 
-  def call("installers", _inputs, call), do: %{installers: installers(call)}
+  def call("installers", _inputs, call), do: %{installers: installers(call), testflight: testflight(call)}
+
+  def call("set_testflight_link", %{"link" => link}, call) do
+    if link != nil and not String.starts_with?(link, "https://testflight.apple.com/join/"),
+      do: raise("A public TestFlight link is https://testflight.apple.com/join/<code>, as App Store Connect gives it.")
+
+    if link, do: Artifact.update(call.own, "testflight", fn _was -> link end), else: Artifact.remove(call.own, "testflight")
+    %{testflight: link}
+  end
 
   def call("installer", %{"name" => name}, call) do
     case Enum.find(kept(call), fn {_platform, installer} -> installer["name"] == name end) do
@@ -413,5 +433,9 @@ defmodule SoftwareUpdate do
 
     for file <- ["", ".pid", ".said", ".ended"], do: File.rm(marker() <> file)
     result
+  end
+
+  defp testflight(call) do
+    with {:ok, link, _tag} <- Artifact.read(call.own, "testflight"), do: link, else: (:absent -> nil)
   end
 end

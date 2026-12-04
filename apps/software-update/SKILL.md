@@ -1,6 +1,6 @@
 ---
 name: software-update
-description: Read when the network's edge is behind its servers' build, when Software Update says the edge went back, before setting up a network's edge to update itself, to choose which devices get dev builds, or to publish the network's installers.
+description: Read when the network's edge is behind its servers' build, when Software Update says the edge went back, before setting up a network's edge to update itself, to choose which devices get dev builds, to publish the network's installers, when someone wants the network's app on a computer or phone, asks where to download it, or to set the network's public TestFlight link.
 metadata:
   title: "Software Update"
   subtitle: "Keeps your network's edge current"
@@ -39,7 +39,16 @@ server needs it, and it's no row to switch.
 The network's own installers, its app as a person installs it the first time on a Mac, Windows, Linux or Android, are
 kept here: `installers` lists them, and `tooling/release client` publishes each (`publish_installer`, the file sent as
 an upload: `one software-update publish_installer --platform mac --name "the PTC App.dmg" --build <build> --file-from
-<path>`), in place of the one before. The Downloads app offers them on the network's download page, <address>/download,
-and `installer` gives one with a link that downloads it. From then on the app updates itself: a Mac's from its disk
-image, and Windows' from its program, `windows-program`, published beside its installer with its SHA-256, which the
-page doesn't offer.
+<path>`), in place of the one before, and `installer` gives one with a link that downloads it. From then on the app
+updates itself: a Mac's from its disk image, and Windows' from its program, `windows-program`, published beside its
+installer with its SHA-256, which the download page doesn't offer.
+
+## The download page
+
+The network's download page is <address>/download, for whoever's signed in to the network: someone who isn't signs in
+first and comes back to it. Send people there to get the network's app on a Mac, Windows, Linux or Android, or on an
+iPhone through TestFlight. It offers what `installers` says, and serves each at <address>/download/<its name>.
+
+An iPhone gets the app from TestFlight. With a public TestFlight link (`set_testflight_link`, as App Store Connect
+gives it for an external group), the page offers that; without one, it opens TestFlight, where the app is listed for
+whoever the network has invited as a tester.

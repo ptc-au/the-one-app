@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "downloads",
+      "name": "software-update",
       "dependencies": {
         "bowser": "2.14.1",
         "uqr": "0.1.3",

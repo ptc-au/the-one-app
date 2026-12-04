@@ -57,12 +57,12 @@ const look = styles({
   stretch: { alignSelf: "stretch" },
 })
 
-/** What `downloads_list` says (`apps/downloads`): the network's installers, each by its system, and its TestFlight link. */
+/** What `software-update_installers` says: the network's installers, each by its system, and its TestFlight link. */
 type Listed = { installers: { platform: string; name: string }[]; testflight: string | null; failed?: boolean }
 
-/** What this step offers, from the Downloads app, or that it can't be asked, so the step isn't in their way. */
+/** What this step offers, from Software Update, or that it can't be asked, so the step isn't in their way. */
 export const offered = createProjection(() =>
-  json<Listed>("downloads_list").catch((): Listed => ({ installers: [], testflight: null, failed: true })),
+  json<Listed>("software-update_installers").catch((): Listed => ({ installers: [], testflight: null, failed: true })),
 )
 
 /** The computers there are an installer for, and what each is called; a browser's own system is its first. */

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Makes a network's installers, its app as a person installs it the first time on each kind of computer and phone, from
 # the core's latest builds, and publishes them in the network's Software Update (`publish_installer`), which the
-# network's download page, <address>/download, offers (the Downloads app): for the network a repo (`tooling/networks`)
+# network's download page, <address>/download, offers: for the network a repo (`tooling/networks`)
 # says, from the repo, which says its name, icon and address, as this machine's client of that network (its `network`
 # file, in the default folder or a `client` folder in the home folder) publishes them:
 #
