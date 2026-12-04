@@ -59,6 +59,8 @@ export const edgeKey = () =>
     return { key, public: bytesToHex(Uint8Array.from(atob(x!.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0))) };
   })());
 
+/** An X-Wing public key's size, in bytes: ML-KEM-768's and X25519's. */
+const X_WING_KEY = 1216;
 /** HPKE as the encryption app's `cipher` has it: X-Wing, HKDF-SHA256 and AES-256-GCM. */
 const kem = new XWing();
 const xWing = new CipherSuite({ kem, kdf: new HkdfSha256(), aead: new Aes256Gcm() });
@@ -219,4 +221,107 @@ export async function mine(device: string) {
     // The servers its person's keys are handed to.
     servers: await servers(),
   };
+}
+
+/**
+ * Whether `signed` shows whoever `owner` is (`users/<name>`, `network` or `groups/<name>`) asking just now: a call one
+ * of their own apps signed, or this edge for a browser or assistant of theirs, within `FRESH` of now. The network's is
+ * its owners' to ask, and a group's any person's, as this edge doesn't know who is in a group. It isn't spent as
+ * `proves` spends it, since one call may use a secret as often as it needs. `null` where it does, and why not where
+ * it doesn't.
+ */
+async function asking(signed: unknown, owner: string): Promise<string | null> {
+  const { by, payload, signature } = (signed ?? {}) as Partial<Signed>;
+  if (typeof payload !== "string" || !(await signedBy(by, signature, SIGNED + payload))) return "nothing a device signed says it was asked";
+  let call: Call;
+  try {
+    call = JSON.parse(payload);
+  } catch {
+    return "what was signed isn't a call";
+  }
+  if (!(Math.abs(Date.now() - Number(call.at)) <= FRESH)) return "it was signed too long ago";
+  const people = owner.startsWith("users/") ? [owner] : owner === "network" ? await owners() : null;
+  if (by === (await edgeKey()).public) return people === null || people.includes(String(call.who)) ? null : "it was signed for someone else";
+  const { results } = await DB.prepare(`select "user".name from device join "user" on "user".id = device."userId" where device.id = ? and device.kind = 'app'`)
+    .bind(by)
+    .all<{ name: string }>();
+  if (!results.length) return "it isn't signed by a person's device";
+  return people === null || people.includes(`users/${results[0].name}`) ? null : "it was signed by someone else's device";
+}
+
+/** Whether one of `owner`'s people granted the network's servers the use of the Vault item `artifact` while nobody asks (`grant`). */
+async function granted(owner: string, artifact: string) {
+  const people = owner.startsWith("users/") ? [owner] : owner === "network" ? await owners() : [];
+  if (!people.length) return false;
+  const names = people.map((person) => person.replace(/^users\//, ""));
+  const found = await DB.prepare(
+    `select 1 from "grant" join "user" on "user".id = "grant"."userId" where "grant".tool = 'vault_use' and json_extract("grant".arguments, '$.item') = ? and "user".name in (${names.map(() => "?").join(", ")})`,
+  )
+    .bind(artifact, ...names)
+    .first();
+  return found !== null;
+}
+
+/** What a Vault item's field is sealed for, to this edge (`vaultSealed`): the item's artifact, and the field. */
+const vaultAbout = (artifact: string, field: string) => `one/vault/1/field\n${artifact}\n${field}`;
+/** Whose a Vault item is, by its artifact (`<owner>/made/vault/<id>`). */
+export const vaultOwner = (artifact: string) => artifact.match(/^((?:users|groups)\/[^/]+|network)\/made\/vault\/[^/]+$/)?.[1] ?? null;
+
+/** A Vault item's field's value, for the websites `hosts` alone, encrypted to this edge, which alone opens it (`vaultOpened`). */
+export async function vaultSealed(artifact: string, field: string, value: string, hosts: string[]) {
+  const { published } = await edgeXWing();
+  const recipientPublicKey = await xWing.kem.deserializePublicKey(unbase64(published).slice(0, X_WING_KEY).buffer);
+  const sealed = await xWing.seal({ recipientPublicKey, info: text(vaultAbout(artifact, field)) }, text(JSON.stringify({ value, hosts })));
+  return base64(new Uint8Array([...X_WING, ...new Uint8Array(sealed.enc), ...new Uint8Array(sealed.ct)]));
+}
+
+/**
+ * A Vault item's field as `vaultSealed` sealed it, opened for a call of its owner's (`signed`, `asking`) or what one of
+ * them granted (`granted`): its value and the websites it's for. Opened for neither, it says why in `unproven`, which
+ * the Vault's edge reports, until no server asks so (expand, by `OneCore.Protocol`).
+ */
+export async function vaultOpened(artifact: string, field: string, sealed: string, signed: unknown): Promise<{ value: string; hosts: string[]; unproven?: string } | { error: string }> {
+  const owner = vaultOwner(artifact);
+  if (!owner) return { error: "That isn't a Vault item." };
+  const opened_ = await opened(sealed, vaultAbout(artifact, field));
+  if (!opened_) return { error: `That isn't ${field} of that item, sealed to this edge.` };
+  const { value, hosts } = JSON.parse(new TextDecoder().decode(opened_)) as { value: string; hosts: string[] };
+  const why = signed === undefined || signed === null ? "nothing a device signed says it was asked" : await asking(signed, owner);
+  if (why && !(await granted(owner, artifact))) return { value, hosts, unproven: why };
+  return { value, hosts };
+}
+
+/**
+ * What a device encrypted to this edge as its person typed it (`client::resolve`'s `edge`), opened only where the call
+ * that carried it is theirs: what they signed has it among its arguments. `null` where it isn't.
+ */
+export async function typedOpened(sealed: string, signed: unknown, owner: string): Promise<{ value: string; unproven?: string } | null> {
+  const opened_ = await opened(sealed, "one/edge/1");
+  if (!opened_) return null;
+  const value = new TextDecoder().decode(opened_);
+  const { payload } = (signed ?? {}) as Partial<Signed>;
+  const carried = typeof payload === "string" && payload.includes(JSON.stringify(sealed));
+  const why = !carried ? "what was signed doesn't carry it" : await asking(signed, owner);
+  return why ? { value, unproven: why } : { value };
+}
+
+/** `data`, encrypted to the device `device` with the X-Wing key it published (`x_wing`), which it's checked to have signed, for what `about` says. */
+export async function sealedTo(device: string, published: string, about: string, data: string) {
+  const bytes = unbase64(published);
+  const key = bytes.slice(0, X_WING_KEY);
+  if (!(await verifiesXWing(device, key, bytes.slice(X_WING_KEY)))) throw new Error("That isn't an X-Wing key that device published.");
+  const recipientPublicKey = await xWing.kem.deserializePublicKey(key.slice().buffer);
+  const sealed = await xWing.seal({ recipientPublicKey, info: text(about) }, text(data));
+  return base64(new Uint8Array([...X_WING, ...new Uint8Array(sealed.enc), ...new Uint8Array(sealed.ct)]));
+}
+
+/** Whether `signature` is the machine `device`'s over its X-Wing key `key`, as `client::sealed::x_wing` signs it. */
+async function verifiesXWing(device: string, key: Uint8Array, signature: Uint8Array) {
+  if (!/^[0-9a-f]{64}$/.test(device) || signature.length !== 64) return false;
+  try {
+    const verifying = await crypto.subtle.importKey("raw", hexToBytes(device), "Ed25519", false, ["verify"]);
+    return await crypto.subtle.verify("Ed25519", verifying, signature, new Uint8Array([...text("one/encryption/2/x-wing\n"), ...key]));
+  } catch {
+    return false;
+  }
 }

@@ -9,7 +9,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { problem } from "../../../core/edge/status.ts";
 import BROWSER from "./links/browser-paths.json";
 import { said } from "./traced.ts";
-import { attest, mine, type Signed as SignedCall } from "./signed.ts";
+import { attest, mine, sealedTo, typedOpened, vaultOpened, vaultSealed, type Signed as SignedCall } from "./signed.ts";
 import { asked, assistant, at, BELIEVED, browserDevice, DB, expire, keep, network, ONE_APP, who, type Ask, type Auth } from "./auth.ts";
 
 export default {
@@ -187,7 +187,10 @@ interface Signed {
   cookies?: string[];
 }
 
-/** Says who a request at the network's address is from, for the network's MCP endpoint, which `edge.js` binds it to. */
+/**
+ * Says who a request at the network's address is from, for the network's MCP endpoint, which `edge.js` binds it to, and
+ * opens what's sealed to this edge for the Vault's.
+ */
 export class Who extends WorkerEntrypoint {
   /**
    * Who `request` is from, by what it carries, its body left out: a browser by its session, either its cookie or,
@@ -204,6 +207,26 @@ export class Who extends WorkerEntrypoint {
    */
   attest(who: string, device: string, name: string, args: Record<string, unknown>): Promise<SignedCall> {
     return said(() => attest(who, device, name, args), "Who/attest");
+  }
+
+  /**
+   * The Vault's secrets, which are sealed to this edge's key, which no server holds (`signed.ts`), so the Vault's edge
+   * opens one only for a call of its owner's or what they granted (`vaultOpened`), and servers never see it.
+   */
+  vaultOpened(artifact: string, field: string, sealed: string, signed: unknown) {
+    return said(() => vaultOpened(artifact, field, sealed, signed), "Who/vaultOpened");
+  }
+
+  vaultSealed(artifact: string, field: string, value: string, hosts: string[]) {
+    return said(() => vaultSealed(artifact, field, value, hosts), "Who/vaultSealed");
+  }
+
+  typedOpened(sealed: string, signed: unknown, owner: string) {
+    return said(() => typedOpened(sealed, signed, owner), "Who/typedOpened");
+  }
+
+  sealedTo(device: string, xWing: string, about: string, data: string) {
+    return said(() => sealedTo(device, xWing, about, data), "Who/sealedTo");
   }
 
   // Not on the prototype that other Workers call.

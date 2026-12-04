@@ -1,0 +1,303 @@
+// What the Vault does with a secret, here at the edge, so no server ever holds one. Each field of an item that's
+// secret is kept sealed to the edge's key, with the websites it's for (`Who.vaultSealed`), and only the edge opens it:
+// for a call its owner's device signed, or what one of them granted (`Who.vaultOpened`). A server asks for what it
+// needs done with one, signed with its own key (`OneCore.Edge.ask!/2`): a web request with it filled in (`fetch`), an
+// OAuth token request (`token`), a GitHub App's JSON Web Token (`jwt`), it sealed to a device (`open`), or a value
+// sealed (`seal`, `typed`). What it's given back has no secret in it but where a trusted app's code asks for the value
+// itself (`open`), which is said in the network's telemetry.
+import { env } from "cloudflare:workers";
+
+type Opened = { value: string; hosts: string[]; unproven?: string } | { error: string };
+
+declare global {
+  namespace Cloudflare {
+    interface Env {
+      /** Set only where the network is being built, on this machine (`core/edge/edge.js`). */
+      BUILDING?: boolean;
+      WHO: {
+        vaultOpened(artifact: string, field: string, sealed: string, signed: unknown): Promise<Opened>;
+        vaultSealed(artifact: string, field: string, value: string, hosts: string[]): Promise<string>;
+        typedOpened(sealed: string, signed: unknown, owner: string): Promise<{ value: string; unproven?: string } | null>;
+        sealedTo(device: string, xWing: string, about: string, data: string): Promise<string>;
+      };
+    }
+  }
+}
+
+/** Something a server asked that can't be done, said as it's answered. */
+class Refused extends Error {}
+
+/** Says in the network's telemetry what was done with a secret: which item and field, by which server, never its value. */
+function said(what: string, attributes: Record<string, string>) {
+  console.log(JSON.stringify({ telemetry: { name: what, attributes } }));
+}
+
+/** Whose a Vault item is, by its artifact (`<owner>/made/vault/<id>`). */
+const owner = (artifact: string) => artifact.match(/^((?:users|groups)\/[^/]+|network)\/made\/vault\/[^/]+$/)?.[1] ?? null;
+
+/**
+ * Each of `fields`, opened: a secret one, `{sealed}`, by the edge, for what `signed` shows its owner asked; one that
+ * isn't, `{value}`, as it is. With the websites each secret is for. A secret that wasn't asked for by its owner is
+ * still opened while servers come to send what they're asked with (expand), and said (`one.vault.unproven`).
+ */
+async function opened(server: string, artifact: string, fields: Record<string, Given>, signed: unknown) {
+  const values: Record<string, string> = {};
+  const secret: Record<string, string[]> = {};
+  for (const [field, given] of Object.entries(fields ?? {})) {
+    if (typeof given?.value === "string") {
+      values[field] = given.value;
+      // A secret kept from before it was sealed here goes only where its item's websites are, as the server says.
+      if (given.secret) secret[field] = given.hosts ?? [];
+    } else if (typeof given?.sealed === "string") {
+      // Another item of the same owner's may give one, as a client's secret does a sign-in's token request.
+      const from = given.artifact ?? artifact;
+      if (owner(from) !== owner(artifact)) throw new Refused(`${field} is another's.`);
+      const found = await env.WHO.vaultOpened(from, given.field ?? field, given.sealed, signed);
+      if ("error" in found) throw new Refused(found.error);
+      if (found.unproven) said("one.vault.unproven", { "one.artifact": from, "one.field": given.field ?? field, "one.server": server, "one.problem": found.unproven });
+      values[field] = found.value;
+      secret[field] = found.hosts;
+    } else throw new Refused(`${field} is given as {value} or {sealed}.`);
+  }
+  return { values, secret };
+}
+
+/** A field as a server gives it: its value, where it isn't secret, or as it's sealed, of `artifact` and `field` where it's another item's or field's. */
+type Given = { value?: string; sealed?: string; artifact?: string; field?: string; secret?: boolean; hosts?: string[] };
+
+/** A value sealed for an item's field, as the Vault keeps it: with its length and the first 8 hex of its SHA-256, which tell it from another. */
+async function kept(artifact: string, field: string, value: string, hosts: string[]) {
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)));
+  const sha256 = [...hash.slice(0, 4)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return { sealed: await env.WHO.vaultSealed(artifact, field, value, hosts), length: [...value].length, sha256 };
+}
+
+/** A site as it's named: its host, with its port if that isn't https's own. A secret goes only over https. */
+function site(url: URL) {
+  if (url.protocol !== "https:") throw new Refused("A request goes to an https address.");
+  if (url.username || url.password) throw new Refused("A request names nobody before its site, as user@ would.");
+  return url.port && url.port !== "443" ? `${url.hostname}:${url.port}` : url.hostname;
+}
+
+/** That `url` goes only where each secret it's sent with may go. */
+function allowed(url: URL, secret: Record<string, string[]>, used: string[]) {
+  const to = site(url);
+  for (const field of used) if (secret[field] && !secret[field].includes(to)) throw new Refused(`${field} is used only with ${secret[field].join(", ") || "no site"}, and that's ${to}.`);
+}
+
+const PLACEHOLDER = /\{\{([A-Za-z0-9_]+)\}\}/g;
+const named = (text: string) => [...text.matchAll(PLACEHOLDER)].map(([, field]) => field);
+const fill = (text: string, values: Record<string, string>, as: (value: string) => string) =>
+  text.replace(PLACEHOLDER, (_all, field: string) => {
+    if (!(field in values)) throw new Refused(`It has no field named ${field}.`);
+    return as(values[field]);
+  });
+
+/** A secret as a site may say it back: as it is, escaped in a JSON string, URL-encoded, or in base64, padded or not, standard or URL-safe. */
+function forms(value: string) {
+  if (!value) return [];
+  const bytes = new TextEncoder().encode(value);
+  const b64 = btoa(String.fromCharCode(...bytes));
+  const url = b64.replace(/\+/g, "-").replace(/\//g, "_");
+  return [value, JSON.stringify(value).slice(1, -1), new URLSearchParams({ v: value }).toString().slice(2), encodeURIComponent(value), b64, b64.replace(/=+$/, ""), url, url.replace(/=+$/, "")];
+}
+
+/** `text` with every form of each of `secrets` blotted out. */
+function blotted(text: string, secrets: string[]) {
+  const all = [...new Set(secrets.flatMap(forms))].sort((a, b) => b.length - a.length);
+  return all.reduce((text, form) => text.split(form).join("[secret]"), text);
+}
+
+const base64 = (bytes: Uint8Array) => {
+  let text = "";
+  for (let at = 0; at < bytes.length; at += 0x8000) text += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+  return btoa(text);
+};
+const unbase64 = (text: string) => Uint8Array.from(atob(text), (char) => char.charCodeAt(0));
+
+/**
+ * Where a request to `url` goes: there, or in a network being built, which its edge alone knows (`BUILDING`), to the
+ * emulator of the outside service it's for, as its server says (`outside`, from `tooling/emulate`), the longest
+ * address that starts it. Only once where it may go is checked.
+ */
+function outgoing(url: URL, outside: unknown) {
+  if (!env.BUILDING || typeof outside !== "object" || outside === null) return url;
+  const from = Object.keys(outside).filter((address) => url.href.startsWith(address)).sort((a, b) => b.length - a.length)[0];
+  return from ? new URL((outside as Record<string, string>)[from] + url.href.slice(from.length)) : url;
+}
+
+const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"];
+
+/**
+ * A web request with `{{<field>}}` filled in from an item's fields wherever it's written: in the URL (percent-encoded),
+ * a header, or the body (escaped as a JSON string's text in a JSON one), only to a website each secret it uses is for,
+ * checked once it's filled in. What the site answers has every secret blotted out. A redirect is answered as it is,
+ * not followed: it may lead to another site.
+ */
+async function fetched(server: string, asked: { artifact: string; fields: Record<string, Given>; request: Request_; signed?: unknown; outside?: unknown }) {
+  const { artifact, request } = asked;
+  const { values, secret } = await opened(server, artifact, asked.fields, asked.signed);
+  const headers = Object.entries(request.headers ?? {});
+  const used = [...new Set([request.url, request.body ?? "", ...headers.flat()].flatMap(named))];
+  const url = new URL(fill(request.url, values, (value) => encodeURIComponent(value).replace(/[!'()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`)));
+  allowed(url, secret, used);
+  const plain = (text: string) => fill(text, values, (value) => value);
+  const sent = new Headers();
+  for (const [name, value] of headers) if (name.toLowerCase() !== "accept-encoding") sent.set(plain(name), plain(value));
+  sent.set("accept-encoding", "identity");
+  const method = (request.method ?? "GET").toUpperCase();
+  if (!METHODS.includes(method)) throw new Refused("A request's method is GET, POST, PUT, PATCH, DELETE or HEAD.");
+  const json = /json/i.test(sent.get("content-type") ?? "");
+  const body = request.body_base64 ? unbase64(request.body_base64) : request.body != null ? fill(request.body, values, (value) => (json ? JSON.stringify(value).slice(1, -1) : value)) : undefined;
+  let response: Response;
+  try {
+    response = await fetch(outgoing(url, asked.outside), { method, headers: sent, body: method === "GET" || method === "HEAD" ? undefined : body, redirect: "manual", signal: AbortSignal.timeout((request.timeout ?? 15) * 1000) });
+  } catch {
+    throw new Refused(`${url.host} couldn't be reached.`);
+  }
+  const secrets = Object.keys(secret).map((field) => values[field]);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
+  let answer: { body?: string; body_base64?: string };
+  try {
+    answer = { body: blotted(text.decode(bytes), secrets) };
+  } catch {
+    answer = { body_base64: base64(bytes) };
+  }
+  const answered: Record<string, string> = {};
+  response.headers.forEach((value, name) => (answered[name] = blotted(value, secrets)));
+  return { status: response.status, headers: answered, ...answer };
+}
+
+interface Request_ {
+  url: string;
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string;
+  body_base64?: string;
+  timeout?: number;
+}
+
+/** The claims an OpenID Connect ID token says, unchecked, as the Vault took them before: who signed in. */
+function claims(token: unknown) {
+  if (typeof token !== "string") return {};
+  try {
+    return JSON.parse(new TextDecoder().decode(unbase64(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(token.split(".")[1].length / 4) * 4, "="))));
+  } catch {
+    throw new Refused("The ID token isn't one.");
+  }
+}
+
+/**
+ * An OAuth token request (RFC 6749 4.1.3, 6) to `url` with `form`, and the secrets among it, `secret` (a refresh token,
+ * a client secret), opened here: the tokens it gives are sealed here for the item's websites, `hosts`, or where it's a
+ * refresh, for the websites its refresh token was. Gives what isn't secret of what the service said, and the tokens sealed.
+ */
+async function token(server: string, asked: { artifact: string; url: string; form: Record<string, string>; secret?: Record<string, Given>; hosts: string[]; signed?: unknown; outside?: unknown }) {
+  const { artifact } = asked;
+  const { values, secret } = await opened(server, artifact, asked.secret ?? {}, asked.signed);
+  const url = new URL(asked.url);
+  allowed(url, secret, Object.keys(secret));
+  const form = new URLSearchParams({ ...asked.form, ...values });
+  let response: Response;
+  try {
+    response = await fetch(outgoing(url, asked.outside), { method: "POST", body: form, redirect: "manual", headers: { accept: "application/json" }, signal: AbortSignal.timeout(15_000) });
+  } catch {
+    throw new Refused(`${url.host} couldn't be reached for tokens.`);
+  }
+  const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+  if (response.status !== 200 || typeof body?.access_token !== "string") {
+    const error = typeof body?.error === "string" && /^[a-z_]{1,40}$/.test(body.error) ? body.error : null;
+    return { status: response.status, error };
+  }
+  const hosts = secret.refresh_token ?? asked.hosts;
+  const sealed: Record<string, Awaited<ReturnType<typeof kept>>> = {};
+  for (const field of ["access_token", "refresh_token"]) if (typeof body[field] === "string") sealed[field] = await kept(artifact, field, body[field] as string, hosts);
+  return { status: 200, sealed, expires_in: body.expires_in ?? null, scope: body.scope ?? null, token_type: body.token_type ?? null, claims: claims(body.id_token) };
+}
+
+/** A DER length. */
+const length = (n: number) => (n < 0x80 ? [n] : n < 0x100 ? [0x81, n] : [0x82, n >> 8, n & 0xff]);
+
+/** An RSA private key from its PEM, PKCS #8 or PKCS #1 (`BEGIN RSA PRIVATE KEY`, as GitHub gives an app's), for signing with RS256. */
+async function rsa(pem: string) {
+  const der = unbase64(pem.replace(/-----[^-]+-----/g, "").replace(/\s+/g, ""));
+  // PKCS #1 is wrapped in PKCS #8 (RFC 5208): its version, the rsaEncryption algorithm, then it as an octet string.
+  const pkcs8 = pem.includes("BEGIN RSA PRIVATE KEY")
+    ? (() => {
+        const inner = [0x02, 0x01, 0x00, 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00, 0x04, ...length(der.length), ...der];
+        return new Uint8Array([0x30, ...length(inner.length), ...inner]);
+      })()
+    : der;
+  return crypto.subtle.importKey("pkcs8", pkcs8, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
+}
+
+const base64url = (bytes: Uint8Array) => base64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+/** A JSON Web Token (RFC 7519) with `claims`, signed with RS256 by the item's private key, as a GitHub App's are. */
+async function jwt(server: string, asked: { artifact: string; field: string; sealed: string; claims: Record<string, unknown>; signed?: unknown }) {
+  const { values } = await opened(server, asked.artifact, { [asked.field]: { sealed: asked.sealed } }, asked.signed);
+  const body = `${base64url(new TextEncoder().encode(JSON.stringify({ alg: "RS256", typ: "JWT" })))}.${base64url(new TextEncoder().encode(JSON.stringify(asked.claims)))}`;
+  const key = await rsa(values[asked.field]).catch(() => {
+    throw new Refused(`${asked.field} isn't an RSA private key.`);
+  });
+  return { jwt: `${body}.${base64url(new Uint8Array(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(body))))}` };
+}
+
+/**
+ * A field's value, sealed to a device of its owner's with the X-Wing key it published, for what `about` says, which only
+ * it opens; or, for a trusted app's own code that runs a command with it, the value, which is said.
+ */
+async function open(server: string, asked: { artifact: string; field: string; sealed: string; to?: { device: string; x_wing: string; about: string }; signed?: unknown }) {
+  const { values } = await opened(server, asked.artifact, { [asked.field]: { sealed: asked.sealed } }, asked.signed);
+  const value = values[asked.field];
+  if (asked.to) return { sealed: await env.WHO.sealedTo(asked.to.device, asked.to.x_wing, asked.to.about, value) };
+  said("one.vault.opened", { "one.artifact": asked.artifact, "one.field": asked.field, "one.server": server });
+  return { value };
+}
+
+/**
+ * Values sealed to the edge for an item's fields, for the websites `hosts`, as the Vault keeps them (`kept`): each
+ * given as it is (`value`, as a server had it before, or a browser sent it), as a device sealed it to the edge as its
+ * person typed it (`typed`, opened only for the call that carried it), or as it was sealed already (`sealed`), for
+ * other websites now, or from another item of the same owner's, as a sign-in's tokens are for the item they're kept in.
+ */
+async function seal(server: string, asked: { artifact: string; fields: Record<string, Given & { typed?: string }>; hosts: string[]; signed?: unknown }) {
+  const artifact = asked.artifact;
+  const whose = owner(artifact);
+  if (!whose) throw new Refused("That isn't a Vault item.");
+  const sealed: Record<string, Awaited<ReturnType<typeof kept>>> = {};
+  for (const [field, given] of Object.entries(asked.fields ?? {})) {
+    let value: string;
+    if (typeof given?.value === "string") value = given.value;
+    else if (typeof given?.typed === "string") {
+      const typed = await env.WHO.typedOpened(given.typed, asked.signed, whose);
+      if (!typed) throw new Refused(`${field} wasn't sealed to this edge on a device.`);
+      if (typed.unproven) said("one.vault.unproven", { "one.artifact": artifact, "one.field": field, "one.server": server, "one.problem": typed.unproven });
+      value = typed.value;
+    } else if (typeof given?.sealed === "string") value = (await opened(server, artifact, { [field]: given }, asked.signed)).values[field];
+    else throw new Refused(`${field} is given as {value}, {typed} or {sealed}.`);
+    sealed[field] = await kept(artifact, field, value, asked.hosts ?? []);
+  }
+  return { sealed };
+}
+
+const ASKS: Record<string, (server: string, asked: never) => Promise<unknown>> = { fetch: fetched, token, jwt, open, seal };
+
+/** What a server of the network asks of the Vault's edge (`/vault/secrets/<what>`), signed with its key. */
+export async function secrets(request: Request, what: string) {
+  const body = await request.text();
+  const server = await env.NETWORK.verifiedKey(request.url, Object.fromEntries(request.headers), body);
+  if (!server) return env.NETWORK.unsigned(request.url, Object.fromEntries(request.headers));
+  if (!(await env.NETWORK.servers()).includes(server)) return Response.json({ error: "Only a server of the network asks this" }, { status: 403 });
+  const ask = ASKS[what];
+  if (!ask) return Response.json({ error: `The Vault's edge does fetch, token, jwt, open or seal, not ${what}.` }, { status: 404 });
+  try {
+    const asked = JSON.parse(body);
+    if (!owner(String(asked.artifact))) throw new Refused("That isn't a Vault item.");
+    return Response.json(await ask(server, asked as never));
+  } catch (error) {
+    if (error instanceof Refused) return Response.json({ error: error.message }, { status: 422 });
+    throw error;
+  }
+}
