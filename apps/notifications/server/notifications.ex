@@ -124,7 +124,7 @@ defmodule Notifications do
   @impl true
   def entrypoints do
     [
-      %{page: "client/index.html", subject: "user", runtime_version: 4}
+      %{page: "client/index.html", runtime_version: 4}
     ]
   end
 

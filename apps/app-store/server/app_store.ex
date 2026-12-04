@@ -16,7 +16,7 @@ defmodule AppStore do
   def requires, do: %{"core" => ">= 0.34.604"}
 
   @impl true
-  def entrypoints, do: [%{page: "client/index.html", category: "app-store", subject: "user", runtime_version: 4}]
+  def entrypoints, do: [%{page: "client/index.html", category: "app-store", runtime_version: 4}]
 
   @impl true
   def tools do

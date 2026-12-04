@@ -58,7 +58,6 @@ defmodule IphoneSimulator do
     do: [
       %{
         page: "client/index.html",
-        subject: "user",
         runtime_version: 4
       }
     ]

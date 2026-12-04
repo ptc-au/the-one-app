@@ -457,9 +457,9 @@ defmodule OneCore.App do
     Store, where a person finds apps, which it
     opens itself where there's no launcher yet; and `settings`, where apps' settings are, which a link to an app with
     no page of its own opens at that app.
-  - An entrypoint may say its `subject`, who it's opened for, which One Core passes to the launcher as it is too:
-    `subject: "user"` is an entrypoint about whoever opens it, as Settings and Notifications are, which is opened for them wherever
-    it runs. Without one, it's opened for whoever the app's screens choose (`_meta.subject`), else whose it is.
+  - An entrypoint opens for whoever opens it, wherever its icon sits, as a phone's app does on a shared Home Screen,
+    but a group's own install, which runs for the group, so opens for it. A screen about a group or the network gets
+    there by its own navigation and permissions (`_meta.subject`), not by which page its icon is on.
   - An entrypoint may say its `badge`, one of the app's tools that only reads, whose answer's `count` is the red count
     on its icon while it's more than 0, as an iPhone's app sets its own: what's waiting for whoever's looking, as
     Settings counts what waits in its sections, such as requests waiting for their answer in Vault (`badge: "badge"`). A Home Screen asks it again whenever
