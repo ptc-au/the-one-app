@@ -46,5 +46,5 @@ A repo's owner, or the network's owner, moves it to another owner with `permissi
 menu): `--artifact users/alice/made/git-repos/notes --to users/bob`. It keeps its history, its shares and its links, and
 its old address says where it went. Moved to someone by anyone but the network's owner, it waits for them to accept it.
 
-`remove` puts a repo you own in Recently Deleted, gone for everyone until `restore` brings it back as it was, beside
-a repo made at its name since as `notes-2`, which it answers with. After 30 days it's purged for good. The tool `git` is what `git-remote-one` calls; don't call it yourself.
+`remove` puts a repo you own in Recently Deleted, gone for everyone until `soft-delete_restore`
+brings it back as it was, beside a repo made at its name since as `notes-2`. After 30 days it's purged for good. The tool `git` is what `git-remote-one` calls; don't call it yourself.

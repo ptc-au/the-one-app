@@ -336,13 +336,7 @@ defmodule GitRepos do
       %{
         name: "remove",
         description:
-          "Removes a repo you own: nobody reads, clones or pushes to it, until `restore` brings it back as it was",
-        inputs: only.(%{repo: repo}, ["repo"]),
-        outputs: only.(%{repo: repo}, ["repo"])
-      },
-      %{
-        name: "restore",
-        description: "Brings back a repo you own that was removed in the last 30 days, as it was",
+          "Removes a repo you own: nobody reads, clones or pushes to it, until `soft-delete_restore` brings it back as it was",
         inputs: only.(%{repo: repo}, ["repo"]),
         outputs: only.(%{repo: repo}, ["repo"])
       },
@@ -685,22 +679,7 @@ defmodule GitRepos do
   defp run("remove", %{"repo" => name}, call) do
     repo!(name)
     Call.tool(call, "soft-delete", "delete", %{"artifact" => name})
-    indexed(name, "deleted", name)
     %{repo: name}
-  end
-
-  # Restored beside a repo made at its name since, it's at another name, notes-2, which it answers with.
-  defp run("restore", %{"repo" => name}, call) do
-    repo!(name)
-
-    item =
-      Enum.find_value(Call.tool(call, "soft-delete", "list", %{})["deleted"], fn item ->
-        if item["artifacts"] == [name], do: item["item"]
-      end) || raise "#{name} isn't in Recently Deleted."
-
-    [%{"as" => as}] = Call.tool(call, "soft-delete", "restore", %{"item" => item})["restored"]
-    indexed(name, "active", as)
-    %{repo: as}
   end
 
   defp run("git", %{"repo" => name, "path" => path} = inputs, call) do

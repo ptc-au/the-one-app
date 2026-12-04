@@ -158,7 +158,7 @@ defmodule GitRepos.Mirror do
       {:ok, json, tag} -> {JSON.decode!(json), tag}
       :absent ->
         raise "There's no repo #{Artifact.name(repo)}.\n\n`repos list` lists the ones you may read, and its owner " <>
-                "brings back one removed in the last 30 days with `repos restore`."
+                "brings back one removed in the last 30 days from Recently Deleted."
     end
   end
 
