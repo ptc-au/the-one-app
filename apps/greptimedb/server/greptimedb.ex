@@ -356,8 +356,8 @@ defmodule GreptimeDB do
 
         sent =
           names
-          |> Enum.chunk_every(50)
-          |> Enum.take_while(fn _chunk -> System.os_time(:millisecond) < until end)
+          |> Stream.chunk_every(50)
+          |> Stream.take_while(fn _chunk -> System.os_time(:millisecond) < until end)
           |> Enum.flat_map(&sent(call, &1))
         if sent != [], do: call("evaluate", %{}, call)
       after
