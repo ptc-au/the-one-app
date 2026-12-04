@@ -9,7 +9,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { problem } from "../../../core/edge/status.ts";
 import BROWSER from "./links/browser-paths.json";
 import { said } from "./traced.ts";
-import { mine } from "./signed.ts";
+import { attest, mine, type Signed as SignedCall } from "./signed.ts";
 import { asked, assistant, at, BELIEVED, browserDevice, DB, expire, keep, network, ONE_APP, who, type Ask, type Auth } from "./auth.ts";
 
 export default {
@@ -196,6 +196,14 @@ export class Who extends WorkerEntrypoint {
    */
   who(request: Request): Promise<Signed | { refused: Response }> {
     return said(() => this.#who(request), "Who/who");
+  }
+
+  /**
+   * The tool call `name` with `args` that the browser or assistant `device`, which is `who`'s, makes, signed by this
+   * edge for it, which it holds no key to sign itself (`signed.ts`). It's asked only once `who` said who that is.
+   */
+  attest(who: string, device: string, name: string, args: Record<string, unknown>): Promise<SignedCall> {
+    return said(() => attest(who, device, name, args), "Who/attest");
   }
 
   // Not on the prototype that other Workers call.

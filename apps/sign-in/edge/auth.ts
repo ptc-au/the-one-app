@@ -21,7 +21,7 @@ import Bowser from "bowser";
 import * as z from "zod";
 import { keepGoogle, keepNetwork, MOST, removeAll, setOwn } from "./pictures.ts";
 import { bound, traced } from "./traced.ts";
-import { proves, type Signed } from "./signed.ts";
+import { proves } from "./signed.ts";
 import type { AuthContext, BetterAuthOptions, BetterAuthPlugin, DBAdapter, GenericEndpointContext, User as AuthUser } from "better-auth";
 
 declare global {
@@ -226,7 +226,7 @@ export const browserDevice = (session: string) => sha256(`browser\n${session}`);
  * are, by its migrations at deploy (`migrations/`): a request only reads it, which D1 retries itself where it fails
  * for a moment.
  */
-async function secret() {
+export async function secret() {
   const kept = await DB.prepare("select secret from secret").first<{ secret: string }>();
   if (!kept) throw new Error("The sign-in database has no secret: its migrations haven't been applied (`bun edge.js deploy`)");
   return kept.secret;
@@ -1403,9 +1403,8 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
     if (about.signed === undefined && ALWAYS_PROVEN.includes(ask!)) return { error: "That isn't what you asked from a device of yours: nothing signed it." };
     if (about.signed === undefined) console.log(JSON.stringify({ telemetry: { name: "one.sign_in.unproven", attributes: { "one.ask": ask } } }));
     else {
-      const why = asker ? await proves(about.signed, asker, call, says) : "Nobody asked it.";
+      const why = asker ? await proves(about.signed, asker, call, says, typeof about.device === "string" ? about.device : undefined) : "Nobody asked it.";
       if (why) return { error: `That isn't what you asked from a device of yours: ${why}` };
-      if (about.device && about.device !== (about.signed as Signed).by) return { error: "That isn't what you asked from a device of yours: it names another device." };
       if (ask === "invite" && !(await env.NETWORK.owners()).includes(who(asker!))) return { error: "Only the network's owners invite someone who's in again." };
     }
   }

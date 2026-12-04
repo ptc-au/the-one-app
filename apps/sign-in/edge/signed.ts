@@ -1,9 +1,11 @@
 // A person's proof of what they asked, which a server only passes on: their device signs each tool call it makes
 // (`client::signed`), and whatever acts as them because of it, a server asking this edge or one of their devices, checks
 // that it's one of their own devices that signed it, recently, and that it wasn't seen before. A server holds no key of
-// theirs, so a hacked one can pass on, hold up or drop what they asked, and forge or replay nothing.
-import { hexToBytes } from "@noble/hashes/utils.js";
-import { DB } from "./auth.ts";
+// theirs, so a hacked one can pass on, hold up or drop what they asked, and forge or replay nothing. A browser or an
+// assistant holds no key of its own, so this edge, which knows whose each is, signs their calls for them (`attest`),
+// saying whose and which it is, with a key no server holds.
+import { bytesToHex, hexToBytes, randomBytes } from "@noble/hashes/utils.js";
+import { DB, secret } from "./auth.ts";
 
 /** How long a signed call proves anything for, either side of now: as long as the edge takes an ask's clock to be off by (`core/edge/ask.ts`). */
 const FRESH = 15 * 60_000;
@@ -29,12 +31,37 @@ export interface Signed {
   signature: string;
 }
 
-/** The call a payload is. */
+/** The call a payload is, and whose and which browser or assistant's, where this edge signed it for one (`attest`). */
 interface Call {
   name: string;
   arguments: Record<string, unknown>;
   at: number;
   nonce: string;
+  who?: string;
+  device?: string;
+}
+
+/** An Ed25519 private key's PKCS #8, before its 32 bytes (RFC 8410). */
+const PKCS8 = hexToBytes("302e020100300506032b657004220420");
+
+/** The key this edge signs the calls of browsers and assistants with: from its database's secret, which no server holds. */
+let signing: Promise<{ key: CryptoKey; public: string }> | undefined;
+export const edgeKey = () =>
+  (signing ??= (async () => {
+    const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(await secret()), "HKDF", false, ["deriveBits"]);
+    const info = new TextEncoder().encode("one/edge-signs/1");
+    const seed = new Uint8Array(await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(), info }, base, 256));
+    const key = (await crypto.subtle.importKey("pkcs8", new Uint8Array([...PKCS8, ...seed]), "Ed25519", true, ["sign"])) as CryptoKey;
+    const { x } = (await crypto.subtle.exportKey("jwk", key)) as JsonWebKey;
+    return { key, public: bytesToHex(Uint8Array.from(atob(x!.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0))) };
+  })());
+
+/** A tool call that the browser or assistant `device`, which is `who`'s (`users/<name>`), makes, signed by this edge for it. */
+export async function attest(who: string, device: string, name: string, args: Record<string, unknown>): Promise<Signed> {
+  const { key, public: by } = await edgeKey();
+  const payload = JSON.stringify({ name, arguments: args, at: Date.now(), nonce: bytesToHex(randomBytes(16)), who, device });
+  const signature = bytesToHex(new Uint8Array(await crypto.subtle.sign("Ed25519", key, new TextEncoder().encode(SIGNED + payload))));
+  return { by, payload, signature };
 }
 
 /** Whether `a` and `b` are the same JSON. */
@@ -48,9 +75,10 @@ const same = (a: unknown, b: unknown): boolean => {
 /**
  * Whether `signed` proves that `user` asked for `name` with `asked` (each of which its arguments say the same of): one of
  * their own apps signed it, within `FRESH` of now, and it's the first time it's shown. `null` where it does, and why
- * not where it doesn't. Its nonce is kept until it's stale, so it proves nothing again.
+ * not where it doesn't. Its nonce is kept until it's stale, so it proves nothing again. Where it's for `device`, it's
+ * that device that signed it, or the browser or assistant this edge signed it for.
  */
-export async function proves(signed: unknown, user: { id: string }, name: string, asked: Record<string, unknown>): Promise<string | null> {
+export async function proves(signed: unknown, user: { id: string; name: string }, name: string, asked: Record<string, unknown>, device?: string): Promise<string | null> {
   const { by, payload, signature } = (signed ?? {}) as Partial<Signed>;
   if (typeof payload !== "string" || !(await signedBy(by, signature, SIGNED + payload))) return "It isn't signed by the device it names.";
   let call: Call;
@@ -63,8 +91,14 @@ export async function proves(signed: unknown, user: { id: string }, name: string
   for (const [key, value] of Object.entries(asked)) if (!same(call.arguments[key], value)) return `What was signed doesn't say this ${key}.`;
   const now = Date.now();
   if (!(Math.abs(now - Number(call.at)) <= FRESH) || typeof call.nonce !== "string" || call.nonce.length < 16) return "It was signed too long ago.";
-  const theirs = await DB.prepare(`select 1 from device where id = ? and "userId" = ? and kind = 'app'`).bind(by, user.id).first();
-  if (!theirs) return "It isn't signed by a device of theirs.";
+  if (by === (await edgeKey()).public) {
+    if (call.who !== `users/${user.name}`) return "It isn't signed for a browser or assistant of theirs.";
+    if (device !== undefined && call.device !== device) return "It was signed for another device.";
+  } else {
+    const theirs = await DB.prepare(`select 1 from device where id = ? and "userId" = ? and kind = 'app'`).bind(by, user.id).first();
+    if (!theirs) return "It isn't signed by a device of theirs.";
+    if (device !== undefined && by !== device) return "It names another device.";
+  }
   // Seen once, in one statement, so two at once can't both be the first.
   const [, seen] = await DB.batch([
     DB.prepare(`delete from "signedNonce" where at < ?`).bind(now - 2 * FRESH),
@@ -73,7 +107,10 @@ export async function proves(signed: unknown, user: { id: string }, name: string
   return seen.meta.changes === 1 ? null : "It was shown before.";
 }
 
-/** The apps of whoever the app whose key is `device` is, by their keys, who may ask their devices for something, and the grants they made. */
+/**
+ * The apps of whoever the app whose key is `device` is, by their keys, who may ask their devices for something, the
+ * key this edge signs their browsers' and assistants' calls with, and the grants they made.
+ */
 export async function mine(device: string) {
   const { results } = await DB.prepare(
     `select mine.id, user.name from device asking join device mine on mine."userId" = asking."userId" join user on user.id = asking."userId"
@@ -88,6 +125,7 @@ export async function mine(device: string) {
   return {
     who: `users/${results[0].name}`,
     devices: results.map(({ id }) => id),
+    edge: (await edgeKey()).public,
     grants: grants.results.map(({ arguments: given, ...grant }) => ({ ...grant, arguments: JSON.parse(given) })),
   };
 }
