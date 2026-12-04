@@ -99,6 +99,8 @@ struct Fns {
     drop: v8::Global<v8::Function>,
     save: v8::Global<v8::Function>,
     load: v8::Global<v8::Function>,
+    encode: v8::Global<v8::Function>,
+    decode: v8::Global<v8::Function>,
 }
 
 pub struct Options {
@@ -134,6 +136,8 @@ pub struct Engine {
     pub modules: Modules,
     pub record: bool,
     pub log: Vec<StepLog>,
+    /// What steps sent to pid 0: the world outside the runtime, as a caller of a tool.
+    pub outside: Vec<Vec<u8>>,
     fns: Fns,
     watchdog: Watchdog,
     started: std::time::Instant,
@@ -206,6 +210,8 @@ impl Engine {
                 drop: get("drop")?,
                 save: get("save")?,
                 load: get("load")?,
+                encode: get("encode")?,
+                decode: get("decode")?,
             }
         };
         let watchdog = Watchdog::start(js.v8_isolate().thread_safe_handle(), options.cut_off);
@@ -216,6 +222,7 @@ impl Engine {
             modules: Modules::default(),
             record: options.record,
             log: vec![],
+            outside: vec![],
             fns,
             watchdog,
             started: std::time::Instant::now(),
@@ -285,8 +292,9 @@ impl Engine {
 
     /// Structured-clone bytes of a JSON value, as a message.
     pub fn message(&mut self, json: &serde_json::Value) -> anyhow::Result<Vec<u8>> {
-        let text = format!("Deno.core.serialize({json})");
-        let value = self.js.execute_script("<message>", text)?;
+        let encode = self.fns.encode.clone();
+        let text = json.to_string();
+        let value = self.call(|scope, _| (encode, vec![v8::String::new(scope, &text).unwrap().into()]))?;
         deno_core::scope!(scope, &mut self.js);
         let v = v8::Local::new(scope, value);
         bytes(v)
@@ -308,8 +316,14 @@ impl Engine {
     }
 
     pub fn decode(&mut self, bytes: &[u8]) -> anyhow::Result<serde_json::Value> {
-        let text = format!("JSON.stringify(Deno.core.deserialize(new Uint8Array({:?})), (k, v) => typeof v === 'bigint' ? String(v) : v)", bytes);
-        let v = self.js.execute_script("<decode>", text)?;
+        let decode = self.fns.decode.clone();
+        let bytes = bytes.to_vec();
+        let v = self.call(|scope, _| {
+            let len = bytes.len();
+            let store = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();
+            let buffer = v8::ArrayBuffer::with_backing_store(scope, &store);
+            (decode, vec![v8::Uint8Array::new(scope, buffer, 0, len).unwrap().into()])
+        })?;
         deno_core::scope!(scope, &mut self.js);
         let s = v8::Local::new(scope, v).to_rust_string_lossy(scope);
         Ok(serde_json::from_str(&s)?)
@@ -538,7 +552,11 @@ impl Engine {
     fn route(&mut self) {
         let sent: Vec<_> = std::mem::take(&mut self.host.borrow_mut().sent);
         for (to, msg) in sent {
-            self.deliver(to, msg);
+            if to == 0 {
+                self.outside.push(msg);
+            } else {
+                self.deliver(to, msg);
+            }
         }
         let spawned: Vec<_> = std::mem::take(&mut self.host.borrow_mut().spawned);
         for (pid, app) in spawned {

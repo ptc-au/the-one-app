@@ -286,4 +286,11 @@ globalThis[Symbol.for("one.runtime")] = {
   save: (pid) => core.serialize(states.get(pid)),
   load: (pid, bytes) => states.set(pid, core.deserialize(bytes)),
   size: () => states.size,
+  /** A JSON message, as structured-clone bytes. */
+  encode: (json) => core.serialize(JSON.parse(json)),
+  /** Structured-clone bytes, as JSON (a BigInt as its digits). */
+  decode: (bytes) => JSON.stringify(core.deserialize(bytes), (_, v) => (typeof v === "bigint" ? String(v) : v)),
 };
+
+// An app reaches the host only through its needs.
+delete globalThis.Deno;
