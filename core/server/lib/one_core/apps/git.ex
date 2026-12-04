@@ -15,6 +15,7 @@ defmodule OneCore.Apps.Git do
   which git clones as any remote. No server has a remote helper signed in, and none is needed to read what the
   network holds.
   """
+  require OpenTelemetry.Tracer, as: Tracer
   alias OneCore.{Command, Programs, Server}
 
   # How git is run for an untrusted app: over https alone, signed in as nobody.
@@ -116,7 +117,15 @@ defmodule OneCore.Apps.Git do
     end
   end
 
+  # Each run of git is a span of the call's trace, named for its command, so a deploy's trace says where its fetch's
+  # time goes.
   defp git(folder, args, trim \\ true) do
+    Tracer.with_span "git #{hd(args -- @untrusted)}" do
+      run(folder, args, trim)
+    end
+  end
+
+  defp run(folder, args, trim) do
     with {:ok, git} <- Programs.path(:git) do
       # An archive is its output alone; anything else is said with what git says.
       case Command.run([git | @bytes] ++ ["-C", folder | args], @timeout, env: [{"GIT_TERMINAL_PROMPT", "0"}]) do

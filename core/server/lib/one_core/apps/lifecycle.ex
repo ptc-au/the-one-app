@@ -14,6 +14,7 @@ defmodule OneCore.Apps.Lifecycle do
   """
   use GenServer
   require Logger
+  require OpenTelemetry.Tracer, as: Tracer
   alias OneCore.{Bucket, Hooks, Server, Servers}
   alias OneCore.Call.State
   alias OneCore.Apps
@@ -194,7 +195,9 @@ defmodule OneCore.Apps.Lifecycle do
   of the network's. `{:ok, files, from}`, with `from` naming the commit and the folder, or `{:error, why}`.
   """
   def fetch(name, %{"source" => source} = from, trusted, whose) do
-    Git.fetch(source, trusted, &bundle(&1, whose), &files(&1, name, from))
+    Tracer.with_span "deploy fetch" do
+      Git.fetch(source, trusted, &bundle(&1, whose), &files(&1, name, from))
+    end
   end
 
   defp files(copy, name, %{"source" => source} = from) do
