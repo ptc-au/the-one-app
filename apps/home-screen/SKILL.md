@@ -26,13 +26,11 @@ Its words:
   owner they're within. A user's, the one a person sees, shows theirs, their groups' and everyone's; asked for a group
   (`pages`), its own and everyone's; for everyone, only everyone's. Each app is there once, as the narrowest
   install's, and a group's opens for the group. An app installed lands there, not on a page. An app goes on an
-  owner's pages only where it opens for them, installed for them or for everyone (`pages`' `apps`).
+  owner's pages only where it runs for them, installed for them or for everyone (`pages`' `apps`).
 - A background app, with no entrypoint, is only in the App Library, under Background Apps, and opens its section in
   Settings (its own page there, or a section of its sidebar); one with no section isn't listed on a computer's or a
   phone's screens, which ask Settings for them (`settings_sections`). `add` refuses it and `arrange` skips it, each
   saying why.
-- One about whoever opens it (`subject: "user"`) is only in a user's App Library, wherever it's installed, and opens
-  for them.
 - Installing an app puts its code on a server, so for the network only its owners and those they let (`deployer`,
   see `permissions`) do it, and for a group, its owners. Whoever can't asks one of them themselves.
 
@@ -45,6 +43,7 @@ building-apps), in that order. An entrypoint that's for something else than its 
 
 ## Who an app is for
 
-An app opens for whoever's Home Screen it's on, or whose App Library it's in. One about whoever opens it, as Settings
-and Notifications are, says `subject: "user"`: it's in the user's own App Library and opens for them,
-wherever its app is installed.
+Where an app sits decides only who sees it. An app opens for whoever opens it, wherever its icon is, as a phone's does
+on a shared Home Screen: Claims on everyone's page opens with your own claims. The one exception is a group's own
+install, which runs for the group, so it opens for the group (`pages` gives it its `subject`). An app that shows a
+group's or the network's data gets there by its own screens and permissions, not by which page its icon is on.

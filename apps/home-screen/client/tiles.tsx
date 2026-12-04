@@ -31,7 +31,7 @@ export function Card(props: { item: WidgetItem; owner: Owner; still?: boolean })
   const opens = (card: { getBoundingClientRect(): Rect }) => {
     if (props.still || !state().matches("nothing") || !props.item.opens || !tapping()) return
     const { x, y, width, height } = card.getBoundingClientRect()
-    launch(props.item.opens, props.owner, false, { x, y, width, height, radius: 22 * (width / (props.item.size === "2x2" ? 170 : 352)) })
+    launch(props.item.opens, false, { x, y, width, height, radius: 22 * (width / (props.item.size === "2x2" ? 170 : 352)) })
   }
   return (
     <View style={looks.widgetCell}>

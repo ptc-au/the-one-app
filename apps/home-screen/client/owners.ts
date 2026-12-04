@@ -129,17 +129,14 @@ export const reorder = mutation<[order: string[]]>({
 /// never invents 0 when none was known yet).
 const [badges, setBadges] = createSignal<Record<string, number>>({})
 
-/// Who an app is opened for, as `launch` opens it, and so who its badge is asked for.
-const opensFor = (entrypoint: Entrypoint, owner: Owner) => (entrypoint.subject === "user" ? undefined : (entrypoint.subject ?? owner.subject))
-
-export const badgeOf = (entrypoint: Entrypoint, owner: Owner) => (entrypoint.badge ? badges()[`${opensFor(entrypoint, owner) ?? ""} ${entrypoint.badge}`] : undefined)
+export const badgeOf = (entrypoint: Entrypoint) => (entrypoint.badge ? badges()[`${entrypoint.subject ?? ""} ${entrypoint.badge}`] : undefined)
 createEffect(owners, (all) => {
   const asked = new Map<string, Promise<number | undefined>>()
   for (const owner of all)
     for (const item of [...owner.pages.flatMap((page) => page.items), ...owner.library.flatMap((category) => category.entrypoints)]) {
       const entrypoint = item as Entrypoint
       if (!entrypoint.badge) continue
-      const subject = opensFor(entrypoint, owner)
+      const subject = entrypoint.subject
       const key = `${subject ?? ""} ${entrypoint.badge}`
       if (!asked.has(key)) asked.set(key, json<{ count?: number }>(entrypoint.badge, {}, subject).then(({ count }) => count ?? 0, () => undefined))
     }
@@ -173,11 +170,10 @@ export const findAll = (library: Category[], words: string) => [...findIn(librar
 /** Where an icon or a widget is drawn, with how round its corners are there, which an app grows out of. */
 export type From = Rect & { radius: number }
 
-/// Opens an app for whoever its owner is, for the group whose install it is, or for its person where it's about
-/// whoever opens it. `behind` only starts it, as a finger lands on it. It grows out of its icon or widget, `from`, as
+/// Opens an app for you, wherever its icon sits, as a phone opens one on a shared Home Screen, or for the group whose
+/// install it is, which runs for the group. `behind` only starts it, as a finger lands on it. It grows out of its icon or widget, `from`, as
 /// an iPhone's does.
-export const launch = (entrypoint: Entrypoint, owner: Owner, behind?: boolean, from?: From) =>
-  open(entrypoint.entrypoint, { subject: entrypoint.subject === "user" ? undefined : (entrypoint.subject ?? owner.subject), behind, from })
+export const launch = (entrypoint: Entrypoint, behind?: boolean, from?: From) => open(entrypoint.entrypoint, { subject: entrypoint.subject, behind, from })
 
 /// An owner's pages as they're kept: each with what's on it and whether it's hidden, to edit.
 export const draft = (owner: Owner, index: number): Editing => ({ owner: index, pages: fitted(owner.pages.map((page) => ({ items: [...page.items], hidden: page.hidden }))) })
@@ -198,8 +194,8 @@ export const opens = (listed: Listed): Entrypoint | undefined => (listed.entrypo
 
 /// Opens an app of an App Library: its entrypoint, or for an app with none, its page in Settings, by a link
 /// (`one:settings#app&name=<app>&for=<whose>`), growing out of its icon as any app does.
-export const press = (listed: Listed, owner: Owner, behind?: boolean, from?: From) => {
-  if (opens(listed)) return launch(opens(listed)!, owner, behind, from)
+export const press = (listed: Listed, behind?: boolean, from?: From) => {
+  if (opens(listed)) return launch(opens(listed)!, behind, from)
   if (!behind) open(`settings#app&name=${encodeURIComponent(listed.settings.name)}&for=${encodeURIComponent(listed.settings.for)}`, { from })
 }
 

@@ -190,8 +190,8 @@ function HomeCell(props: {
               icon={(item() as Entrypoint).icon}
               size={props.laid.tile}
               scale={props.scale}
-              badge={badgeOf(item() as Entrypoint, props.owner)}
-              onPress={(behind, from) => state().matches("nothing") && launch(item() as Entrypoint, props.owner, behind, from)}
+              badge={badgeOf(item() as Entrypoint)}
+              onPress={(behind, from) => state().matches("nothing") && launch(item() as Entrypoint, behind, from)}
             />
           </View>
         }

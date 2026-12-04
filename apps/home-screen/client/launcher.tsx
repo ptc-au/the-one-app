@@ -135,7 +135,7 @@ export function Results(props: { owner: Owner; found: Listed[]; words: string })
           <Show when={chosenResult() === inner.from + at()}>
             <View aria-hidden="true" style={looks.chosen} />
           </Show>
-          <Tile name={listed().name} icon={listed().icon} size={tile} scale={1} badge={opens(listed()) ? badgeOf(opens(listed())!, props.owner) : undefined} onPress={(behind, from) => press(listed(), props.owner, behind, from)} />
+          <Tile name={listed().name} icon={listed().icon} size={tile} scale={1} badge={opens(listed()) ? badgeOf(opens(listed())!) : undefined} onPress={(behind, from) => press(listed(), behind, from)} />
         </View>
       )}
     </For>
@@ -197,7 +197,7 @@ const HEADING = 20
 type Target = { item?: Item; listed?: Listed; place?: { page: number; index: number } }
 
 export function createLauncher(props: { owners: Owner[] }, layout: Screens, paging: Paging) {
-  const { owned, pages, screens, library } = layout
+  const { pages, screens, library } = layout
   const { card, cardLeft, pageAt } = paging
   /// The launcher's card: what it shows, Home, the App Library or what was found, all in one card of one size, under
   /// the search, in the middle of the room.
@@ -284,10 +284,10 @@ export function createLauncher(props: { owners: Owner[] }, layout: Screens, pagi
   /// Opens what the launcher's Return opens, growing out of its icon or widget.
   const openTarget = () => {
     const now = untrack(target)
-    if (now?.listed) return press(now.listed, owned()[0], false)
+    if (now?.listed) return press(now.listed, false)
     const opened = now?.item && opener(now.item)
     const chosen = untrack(selected)
-    if (opened) launch(opened, owned()[home.getSnapshot().context.at.owner], false, chosen && fromChosen(chosen))
+    if (opened) launch(opened, false, chosen && fromChosen(chosen))
   }
   /// The launcher's arrow keys, with nothing typed: left and right move the highlight along what's on the pages shown,
   /// and at either end turn the page, on to the App Library past the last; up and down move it up and down a page,

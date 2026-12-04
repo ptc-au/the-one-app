@@ -7,8 +7,9 @@ defmodule HomeScreen do
   shown or hidden: an artifact made for them.
   The App Library holds every app that runs for whoever it's for, by category: what runs for them and for each broader
   owner they're within (a user's has their groups' and the network's too, a group's the network's), each app once. An
-  app that runs for them since goes there, not on a page. An app about whoever opens it (`subject: "user"`, as Vault
-  and Devices say) is only in a user's, and is opened for them. A background app, one with no entrypoint of its own
+  app that runs for them since goes there, not on a page. Where an app sits decides only who sees it: an app opens for
+  whoever opens it, as a phone's does on a shared Home Screen, but a group's own install, which runs for the group, and
+  so opens for it. A background app, one with no entrypoint of its own
   (Gmail, Database), is only ever in the App Library, where it opens its section in Settings: there's nothing of it
   to put on a page. The App Store is an app like any other, in its app's category.
 
@@ -70,7 +71,7 @@ defmodule HomeScreen do
         name: %{type: "string"},
         icon: %{type: "string", description: "Where a client reads it, named for what's in it: ui://icons/<sha256>/icon.svg"},
         category: %{type: "string", description: "Its category in the App Library: its own, or else its app's"},
-        subject: %{type: "string", description: "`user` for an app opened for whoever opens it"},
+        subject: %{type: "string", description: "The group it's opened for, where it's that group's install; else it opens for whoever opens it"},
         badge: %{type: "string", description: "The tool whose answer's `count` is the red count on its icon"}
       },
       required: ["entrypoint", "app", "name", "icon", "category"]
@@ -481,11 +482,11 @@ defmodule HomeScreen do
     end
   end
 
-  # An app as `pages` gives it, on a page or in the App Library: what it's opened as, its category, and who it's opened
-  # for, if not whoever's Home Screen it's on. It's in its own category where it says one of an app's, and else in its
-  # app's.
+  # An app as `pages` gives it, on a page or in the App Library: what it's opened as, its category, and the group it's
+  # opened for, where it's that group's install, which runs for the group. Every other opens for whoever opens it,
+  # wherever it sits. It's in its own category where it says one of an app's, and else in its app's.
   defp entry(app, entrypoint) do
-    about = if entrypoint[:subject], do: %{subject: entrypoint[:subject]}, else: %{}
+    about = if match?("groups/" <> _, app.for), do: %{subject: app.for}, else: %{}
     about = if entrypoint[:badge], do: Map.put(about, :badge, "#{app.name}_#{entrypoint[:badge]}"), else: about
     category = if entrypoint.category in OneCore.Apps.Deploy.categories(), do: entrypoint.category, else: app.category
 
@@ -504,9 +505,9 @@ defmodule HomeScreen do
   # The App Library: every app that runs for whoever it's for, by category, in the order an app's categories are
   # listed (`OneCore.Apps.Deploy.categories/0`), Admin only for the network's owners. That's what's installed for them
   # and for each broader owner they're within: a user's has theirs, their groups' and the network's, a group's its own
-  # and the network's. An app installed for more than one of them is there once, as the narrowest's. An app about
-  # whoever opens it is only in a user's. Each is there as its entrypoints, but the launcher, or with none, as itself,
-  # which opens its section in Settings. Each says where that is: whose its app is, and by what name.
+  # and the network's. An app installed for more than one of them is there once, as the narrowest's. Each is there
+  # as its entrypoints, but the launcher, or with none, as itself, which opens its section in Settings. Each says where
+  # that is: whose its app is, and by what name.
   defp library(call) do
     admins = Call.owns?(%{call | subject: "network"})
 
@@ -514,10 +515,9 @@ defmodule HomeScreen do
       for scope <- scopes(call),
           app <- Call.apps(%{call | subject: scope}),
           app.for == scope,
-          entry <- shown(app, admins),
-          match?("users/" <> _, call.subject) or entry[:subject] != "user" do
+          entry <- shown(app, admins) do
         settings = %{for: scope, name: app.name}
-        {{app.app, entry.entrypoint}, opened(Map.merge(entry, %{title: app.title, settings: settings}), call.subject, scope)}
+        {{app.app, entry.entrypoint}, Map.merge(entry, %{title: app.title, settings: settings})}
       end
       |> Enum.uniq_by(&elem(&1, 0))
       |> Enum.map(&elem(&1, 1))
@@ -556,12 +556,6 @@ defmodule HomeScreen do
   rescue
     _ -> []
   end
-
-  # A group's app in a user's App Library opens for the group, whose install it is.
-  defp opened(entry, "users/" <> _, "groups/" <> _ = group) when not is_map_key(entry, :subject),
-    do: Map.put(entry, :subject, group)
-
-  defp opened(entry, _subject, _scope), do: entry
 
   # An app's entrypoint by what `add` and `remove` take: the app as `pages` gives it, or the app by its name or its
   # artifact, for its first.

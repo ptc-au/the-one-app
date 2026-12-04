@@ -104,7 +104,7 @@ export function OpenCategory(props: { owner: Owner; made: string; open: boolean;
                   {(entrypoint) => {
                     // What's held here is an app of the App Library, as there: its menu, or carried onto Home's pages.
                     const held = holds(() => ({ item: opens(entrypoint()), listed: entrypoint(), page: 0, index: -1, from: "library" }), () => true)
-                    return <Tile name={entrypoint().name} icon={entrypoint().icon} size={ICON} scale={1} badge={badgeOf(entrypoint() as Entrypoint, props.owner)} holds={held} onPress={(behind, from) => press(entrypoint(), props.owner, behind, from)} />
+                    return <Tile name={entrypoint().name} icon={entrypoint().icon} size={ICON} scale={1} badge={badgeOf(entrypoint() as Entrypoint)} holds={held} onPress={(behind, from) => press(entrypoint(), behind, from)} />
                   }}
                 </For>
               </View>

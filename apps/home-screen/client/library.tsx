@@ -228,7 +228,7 @@ export function Library(props: { owner: Owner; size?: { width: number; height: n
 /// at its page, and a finger that holds it opens its menu; moving it carries it onto whichever owner's pages it's
 /// dropped on. In a category's square (`small`) its name is smaller.
 function LibraryEntrypoint(props: { entrypoint: Listed; owner: Owner; icon: number; small?: boolean }) {
-  const badge = () => (opens(props.entrypoint) ? badgeOf(opens(props.entrypoint)!, props.owner) : undefined)
+  const badge = () => (opens(props.entrypoint) ? badgeOf(opens(props.entrypoint)!) : undefined)
   const from = (event: Located): From => {
     const at = event.currentTarget.getBoundingClientRect()
     return { x: at.x + (at.width - props.icon) / 2, y: at.y, width: props.icon, height: props.icon, radius: props.icon * 0.225 }
@@ -241,11 +241,11 @@ function LibraryEntrypoint(props: { entrypoint: Listed; owner: Owner; icon: numb
       aria-description={badge() ? `${badge()} waiting` : undefined}
       {...held}
       onPointerDown={(event) => {
-        if (state().matches("nothing") && opens(props.entrypoint)) launch(opens(props.entrypoint)!, props.owner, true)
+        if (state().matches("nothing") && opens(props.entrypoint)) launch(opens(props.entrypoint)!, true)
         held.onPointerDown?.(event)
       }}
       onPress={(event) => {
-        if (tapping() && state().matches("nothing")) press(props.entrypoint, props.owner, false, from(event))
+        if (tapping() && state().matches("nothing")) press(props.entrypoint, false, from(event))
       }}
       style={[looks.entry, props.small && looks.entrySmall]}
     >

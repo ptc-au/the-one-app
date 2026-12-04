@@ -44,7 +44,7 @@ export function Holding(props: { owner: Owner; index: number; held: Held }) {
   const adds = library && item ? untrack(owners).filter((owner) => addable(item, owner)) : []
   // An app the device's own home screen opens by its link alone: one that opens for whoever opens it, not a group.
   const app = item && !item.widget ? (item as Entrypoint) : undefined
-  const pinnable = pins() && !!app && (app.subject === "user" || (!app.subject && !props.owner.subject))
+  const pinnable = pins() && !!app && !app.subject
   const pinning = () => {
     dismiss()
     pinShortcut(app!.entrypoint).catch((error) => toast(error as Error))
