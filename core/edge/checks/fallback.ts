@@ -3,13 +3,13 @@
 // It runs the real step (`fallback/decide.ts`) as its Durable Object does (`fallback/worker.ts`), each time it looks,
 // against the network's one other server, which may crash, restart onto an update and be back, or come back, or go
 // without a word (its power or its network), whose tunnel replica Cloudflare drops only later, if at all before
-// `Presence` notices it said nothing (`NOTICED`), or whose network comes back; clients making any request the edge
+// `Presence` notices it said nothing (`NOTICED`), answering 502 or nothing meanwhile, or whose network comes back; clients making any request the edge
 // passes to the servers (`REQUESTS`), each telling `Presence` as it finds none (`origin.ts`), and the edge's own
 // notifications; the relay's tunnel, run by one server, having none while the relay moves to another; a person's
 // alarm set for later; and time, which passes a look at a time, or the longer spans the fallback waits for at once
 // (`IDLE`, `WAKE`), with a look at the end of each. Each look asks the tunnel first (`Presence.probe`): a server that's
-// ready answers, one restarting has no replica for a moment, and one gone answers nothing until Cloudflare drops its
-// replica and then has none, which is when `Presence` takes it as gone. The fallback steps aside while the server is
+// ready answers, one restarting has no replica for a moment, and one gone answers 502 or nothing, which `Presence`
+// takes as none once it has lasted `DEAD`, or none once Cloudflare drops its replica, and then takes it as gone. The fallback steps aside while the server is
 // ready as `Presence` has it, and back once it isn't (`OneCore.Servers.Aside`), as it looks, by `ASIDE`; aside, it takes
 // no call and is no replica, so the tunnel is the server's alone.
 //
@@ -84,8 +84,16 @@ const said = (state: State) => state.server === "ready" || state.server === "gon
 const serving = (state: State) => state.server === "ready" || (state.running && !state.aside);
 /** Whether the tunnel has a replica of the server's: Cloudflare keeps one that went without a word for a while. */
 const replica = (state: State) => state.server === "ready" || (state.server === "gone" && state.replica);
-/** What asking the tunnel finds: the fallback's own replica where it takes calls, nothing in time from a replica whose server is gone. */
-const probed = (state: State): Tunnel | null => (state.server === "ready" || (state.running && !state.aside) ? "answered" : replica(state) ? null : "empty");
+/** How long the tunnel answers 502 or nothing before `Presence` takes it as having no replica (`DEAD` in `presence.ts`). */
+const DEAD = 5_000;
+/**
+ * What asking the tunnel finds: the fallback's own replica where it takes calls; 502 or nothing from a replica whose
+ * server is gone, which is none once that's lasted `DEAD`; none where there's no replica.
+ */
+const probed = (state: State): Tunnel | null =>
+  state.server === "ready" || (state.running && !state.aside) ? "answered" : replica(state) && state.now - state.went! < DEAD ? null : "empty";
+/** Whether the tunnel takes no call for the server: it's off, or gone and its replica dropped or silent for `DEAD`. */
+const unserving = (state: State) => state.server === "off" || (state.server === "gone" && (!state.replica || state.now - state.went! >= DEAD));
 /** Whether `request` finds no server: the relay's have none while it moves, too. */
 const none = (state: State, request: (typeof REQUESTS)[number]) => !serving(state) || ((request === "relay" || request === "ping") && !state.relay);
 /** Whether `Presence` has a server as ready: the other one, or the fallback, which says so once it runs. */
@@ -130,12 +138,11 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
     // `Presence` notices a server that went without a word by `NOTICED`, as it said nothing.
     const noticed = state.went !== null && now - state.went >= NOTICED;
     const server = noticed ? "off" : state.server;
-    const lost = noticed && state.replica ? now : state.lost;
     // The fallback looks whether to step aside within `ASIDE`.
     const aside = by >= ASIDE ? state.running && said({ ...state, server }) : state.aside;
     // The app's reconnects meanwhile, the last of which `Presence` has as it looks.
     const tried = state.reconnecting && none(state, "relay") ? { unserved: unserved(state.unserved, now - (by % AGAIN), "relay"), asked: now - (by % AGAIN) } : {};
-    return look({ ...state, ...tried, now, server, aside, lost, went: noticed ? null : state.went, replica: noticed ? false : state.replica });
+    return look({ ...state, ...tried, now, server, aside, went: noticed ? null : state.went, replica: noticed ? false : state.replica });
   };
   return {
     name,
@@ -171,12 +178,12 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
       if (!state.relay) env("the relay's server runs it", { relay: true });
       if (state.server === "ready") {
         env("the server crashes", { server: "off", lost: state.now });
-        env("the server goes without a word", { server: "gone", replica: true, went: state.now });
+        env("the server goes without a word", { server: "gone", replica: true, went: state.now, lost: state.now });
         env("the server restarts onto an update", { server: "restarting" });
       }
       if (state.server === "gone") {
         env("its network comes back", { server: "ready", went: null, replica: false });
-        if (state.replica) env("Cloudflare drops its replica", { replica: false, lost: state.now });
+        if (state.replica) env("Cloudflare drops its replica", { replica: false });
       }
       if (state.server === "restarting") {
         env("the server is back on its update", { server: "ready" });
@@ -206,13 +213,13 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
       if (!before.running && after.running) {
         // As its look saw the server, once it had asked the tunnel.
         if (said(after) || after.server === "restarting") return `${label}: it started while the other server was ${after.server}, as Presence had it`;
-        const lost = after.lost !== null && after.answered !== null && after.answered > slept && !replica(after);
+        const lost = after.lost !== null && after.answered !== null && after.answered > slept && unserving(after);
         const asked = after.asked !== null && after.asked > slept && after.now - after.asked < HOLD;
         const alarmed = after.alarm !== null && after.alarm > slept && after.alarm <= after.now;
         if (!lost && !asked && !alarmed && after.now - slept < WAKE) return `${label}: it started with no lost server, request, alarm or timed jobs to start for`;
       }
       // The tunnel lost the server it had, which a look since it last stopped saw answer, whatever `Presence` had.
-      const lost = after.lost !== null && after.answered !== null && after.answered > slept && after.lost >= after.answered && after.server !== "ready" && after.server !== "restarting" && !replica(after);
+      const lost = after.lost !== null && after.answered !== null && after.answered > slept && after.lost >= after.answered && unserving(after);
       if (looked && !after.broken && !before.running && !after.running && lost) return `${label}: the tunnel lost the server at ${after.lost}, and it isn't running at ${after.now}`;
       if (looked && !after.broken && !before.running && !after.running && !said(after) && after.server !== "restarting") {
         if (after.asked !== null && after.now - after.asked < HOLD && after.asked > slept) return `${label}: a request at ${after.asked} found no server, and it isn't running at ${after.now}`;
@@ -242,6 +249,7 @@ export const machines: Machine<State>[] = [
   machine("mutant: alarms don't wake it", (seen, kept) => decide({ ...seen, alarms: [] }, kept), probed, missed, true),
   machine("mutant: an alarm the server that's ready runs keeps it running", (seen, kept) => decide(seen.running ? { ...seen, ready: false } : seen, kept), probed, missed, true),
   machine("mutant: the tunnel isn't asked, as before 4 Dec: only a request wakes it", decide, () => null, missed, true),
+  machine("mutant: only Cloudflare's 530 is no replica, as before 4 Dec's test: a frozen server's 502s aren't", decide, (state) => (replica(state) && state.server === "gone" ? null : probed(state)), missed, true),
   machine("mutant: Presence doesn't take a server the tunnel lost as gone, but waits for it to say nothing for 45 s", decide, probed, missed, true, false),
   machine("mutant: the tunnel losing its server starts it even after it stopped with none there", (seen, kept) => decide(seen, { ...kept, served: kept.served === null ? null : Infinity }), probed, missed, true),
   machine("mutant: only calls wake it, as before 3 Dec, not the app's relay or its probe, nor listening", decide, probed, (was, now, request) => (request === "call" ? missed(was, now, request) : was), true),

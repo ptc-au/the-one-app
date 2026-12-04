@@ -60,6 +60,8 @@ const STARTING = 60_000;
 const STOPPING = 60_000;
 /** How long `probe` waits for the network's tunnel to answer: under a look of the fallback's (`fallback/decide.ts`). */
 const PROBE = 1_500;
+/** How long the network's tunnel answers 502 or nothing before it's taken as having no replica (`probe`). */
+const DEAD = 5_000;
 /**
  * How long a server isn't heard from before it's forgotten, as Consul reaps a node gone longer than its
  * `reconnect_timeout`: a server whose machine was reinstalled with a new key never says it's leaving. One that comes
@@ -293,19 +295,29 @@ export class Presence extends DurableObject<Env> {
   }
 
   /**
-   * Asks the network's tunnel whether a replica answers, as the fallback's Durable Object does at each look while it
-   * isn't running (`fallback/worker.ts`), and gives what it found, or `null` where nothing answered within `PROBE`. It
-   * asks with no origin secret, so a server refuses it at once (403) and runs nothing for it. Where Cloudflare says
-   * there's none (530, `tunnel-530`), every server not heard from since it asked is gone, as one whose machine is off
-   * or whose network dropped is, or one stopping for good, but for one starting or restarting onto an update: with no
-   * replica, it takes no call through the edge, and the relay it ran is gone with its tunnel's.
+   * Asks the network's tunnel whether a replica answers, as the fallback's Durable Object does at each look
+   * (`fallback/worker.ts`), and gives what it found, or `null` where it can't tell yet. It asks with no origin secret,
+   * so a server refuses it at once (403) and runs nothing for it. Where Cloudflare says there's none (530,
+   * `tunnel-530`), or the tunnel has answered 502 or nothing within `PROBE` for `DEAD`, every server not heard from
+   * since is gone, as one whose machine is off or whose network dropped is, or one stopping for good, but for one
+   * starting or restarting onto an update: with no replica that answers, it takes no call through the edge, and the
+   * relay it ran is gone with its tunnel's.
    */
   async probe(): Promise<Tunnel | null> {
-    const asked = Date.now();
+    const now = Date.now();
     const answer = await fetch(this.env.ORIGIN, { signal: AbortSignal.timeout(PROBE), redirect: "manual" }).catch(() => null);
-    if (answer === null) return null;
-    await answer.body?.cancel();
-    if (answer.status !== 530) return "answered";
+    await answer?.body?.cancel();
+    if (answer !== null && answer.status !== 530 && answer.status !== 502) {
+      await this.ctx.storage.delete("tunnel unanswered");
+      return "answered";
+    }
+    // A replica whose server froze or lost its network is still Cloudflare's for a minute or more, and answers 502 or
+    // nothing (4 Dec: a frozen server's, for over 77 s), where one that closed has none at once (530). So 502 or no
+    // answer, for `DEAD` from the first, is none too, as of when it began.
+    const since = answer?.status === 530 ? now : ((await this.ctx.storage.get<number>("tunnel unanswered")) ?? now);
+    if (answer?.status !== 530) await this.ctx.storage.put("tunnel unanswered", since);
+    if (now - since < DEAD) return null;
+    const asked = since;
     const said = await this.ctx.storage.get<ServerStatus>([...this.heard.keys()].map((key) => `presence ${key}`));
     for (const [key, heard] of this.heard) {
       // One starting isn't in the tunnel yet, and one stopping to restart onto an update is back in seconds; one

@@ -39,6 +39,12 @@ export const assumptions = [
     rulesOut: "requests finding no server without the fallback hearing of it (`checks/fallback.ts`: any a client makes that finds none sets `unserved`), and the tunnel losing its last server unseen (`Presence.probe`, which a server refuses with 403, never 530)",
   },
   {
+    id: "tunnel-silent",
+    says: "Cloudflare keeps a replica whose cloudflared stopped answering, as one whose machine froze or lost its network, for a minute or more, answering requests sent to it 502 or not at all, until it drops it and answers 530 (4 Dec: a frozen server's for over 77 s). No doc bounds how long.",
+    doc: "https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/troubleshoot-tunnels/common-errors/#502-bad-gateway",
+    rulesOut: "the fallback waiting for a 530 that may come late: `Presence.probe` takes 502 or no answer for `DEAD` as none (`checks/fallback.ts`, mutant: only Cloudflare's 530 is no replica)",
+  },
+  {
     id: "tunnel-502",
     says: "A tunnel's replica that can't reach its origin service, as one whose server closed its port, answers 502 Bad Gateway, and Cloudflare goes on sending it requests until its cloudflared disconnects, which a stopping one does only after its grace period.",
     doc: "https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/troubleshoot-tunnels/common-errors/#502-bad-gateway",
