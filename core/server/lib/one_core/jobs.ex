@@ -80,7 +80,7 @@ defmodule OneCore.Jobs do
   def handle_continue(:reload, clock), do: {:noreply, schedule_next(%{clock | at: 0})}
 
   @impl true
-  def handle_cast(:reload, clock), do: {:noreply, schedule_next(%{clock | at: 0})}
+  def handle_cast(:reload, clock), do: {:noreply, schedule_next(%{clock | at: 0, known: nil})}
 
   def handle_cast({:armed, at}, %{known: {epoch, soonest, future}} = clock) do
     future = if at > System.os_time(:second), do: min(future, at), else: future
@@ -158,7 +158,14 @@ defmodule OneCore.Jobs do
   end
 
   defp look(clock, now, epoch) do
-    alarms = for whose <- looked_at(), key <- Bucket.list(whose <> "/alarms/"), do: {whose, alarm(whose, key)}
+    # An alarm of an app that isn't deployed for whoever it says, as one deleted, has nobody to make what's due: it's
+    # looked for again when the apps running change (`reload/0`).
+    alarms =
+      for whose <- looked_at(),
+          key <- Bucket.list(whose <> "/alarms/"),
+          {at, name, _due} = alarm = alarm(whose, key),
+          Apps.app(at, name) != nil,
+          do: {whose, alarm}
     due = for {whose, {at, name, due}} <- alarms, due <= now, uniq: true, do: {at, name, whose}
     # When the next is due, which it says at the edge, where the network's fallback server is woken for it.
     future = Enum.min(for({_whose, {_at, _name, due}} <- alarms, due > now, do: due), fn -> :none end)
