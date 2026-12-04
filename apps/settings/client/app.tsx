@@ -1,10 +1,9 @@
 // Settings: one place where every app brings its settings, laid out as Raycast's Settings: a sidebar with its search,
 // whoever's looking (Sign In & Security under their name), the apps' sections in their groups, then every app they
 // have, A to Z. What's chosen opens beside it on a computer and is pushed over it on a phone. A section is its app's
-// component (`settings/0`), drawn here if the app is trusted and by its page in a frame if it isn't, as the
-// Vault draws an item type's. An app's page is Settings' own.
+// component (`settings/0`), drawn here: only a trusted app adds one. An app's page is Settings' own.
 import { createMemo, createOptimisticStore, createProjection, createSignal, For, refresh, Show } from "solid-js"
-import { Avatar, Badge, Button, call, changed, client, component, Empty, Errored, Frame, History, Image, List, ListStyle, Loading, mutation, navigate, render, Row, Screen, Search, Section, Spinner, Split, styles, Switch, Text, toast, tokens, toolInput, View, viewport } from "ui"
+import { Avatar, Badge, Button, call, changed, client, component, Empty, Errored, History, Image, List, ListStyle, Loading, mutation, navigate, render, Row, Screen, Search, Section, Spinner, Split, styles, Switch, Text, toast, tokens, toolInput, View, viewport } from "ui"
 
 /** What an app adds to Settings, as `settings_sections` answers it. */
 interface Added {
@@ -13,7 +12,6 @@ interface Added {
   title: string
   icon: string | null
   app_icon: string | null
-  trusted: boolean
   component: string
   in: "settings" | "device" | "app"
   name: string | null
@@ -234,9 +232,7 @@ function Drawn(props: { section: Added }) {
 }
 
 /// What other apps add to a place a section offers (`in`): each a group headed by its app's icon and name, drawn by
-/// its app's component, given what the place is about (`device`), or where its app is untrusted, by its page for it
-/// in a frame (`client/<component>.html`, the device after `#`), as tall as the page says it is. An app's own page has
-/// only that app's.
+/// its app's component, given what the place is about (`device`). An app's own page has only that app's.
 /// On an app's page, its groups are told its screen (`inputs`) and go to another (`show`), as a section is.
 function Groups(props: { in: Added["in"]; device?: string; kind?: string; server?: string; services?: string[]; app?: string; inputs?: object; show?: (inputs?: object) => void }) {
   const fits = (one: Added) =>
@@ -253,12 +249,7 @@ function Groups(props: { in: Added["in"]; device?: string; kind?: string; server
             </View>
           }
         >
-          <Show
-            when={one().trusted}
-            fallback={<Frame src={`${one().app}/client/${one().component}.html${props.device ? `#${props.device}` : ""}`} title={one().title} />}
-          >
-            <Group added={one()} device={props.device} server={props.server} inputs={props.inputs} show={props.show} />
-          </Show>
+          <Group added={one()} device={props.device} server={props.server} inputs={props.inputs} show={props.show} />
         </Section>
       )}
     </For>

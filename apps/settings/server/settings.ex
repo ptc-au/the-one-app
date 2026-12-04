@@ -53,7 +53,7 @@ defmodule Settings do
         runtime_version: 9,
         description:
           "What the apps you have add to Settings (`settings/0`): each with the app that adds it and its " <>
-            "title, icon and whether it's trusted, which decides where its component is drawn, and a section's " <>
+            "title and icon, and a section's " <>
             "red count where it says one. It's Settings' first screen, its sidebar.",
         inputs: %{type: "object", properties: %{}},
         outputs: %{
@@ -69,7 +69,6 @@ defmodule Settings do
                   title: %{type: "string", description: "What a person calls the app"},
                   icon: %{type: ["string", "null"], description: "Where a client reads it: ui://<app>/<code>/<path>"},
                   app_icon: %{type: ["string", "null"], description: "The app's own icon, as Home Screen gives it"},
-                  trusted: %{type: "boolean"},
                   component: %{type: "string"},
                   in: %{type: "string"},
                   name: %{type: ["string", "null"]},
@@ -80,7 +79,7 @@ defmodule Settings do
                   needs: %{type: ["string", "null"], description: "What a client must say of itself (a `one/client` field that isn't null) for a section to be listed there"},
                   count: %{type: ["integer", "null"], description: "Its red count, where it has a badge"}
                 },
-                required: ["id", "app", "title", "trusted", "component", "in", "order"]
+                required: ["id", "app", "title", "component", "in", "order"]
               }
             }
           },
@@ -267,24 +266,23 @@ defmodule Settings do
     owns_network = needs_owner and Call.owns?(%{call | subject: "network"})
 
     for {app, version} <- Enum.sort(running),
-        trusted <- [Map.get(version, :trusted, true)],
+        Map.get(version, :trusted, true),
         section <- Map.get(version, :settings, []),
         section[:owner] != true or owns_network,
         section = Map.new(section, fn {k, v} -> {to_string(k), v} end),
-        section?(section, trusted) do
-      entry(app, version, trusted, section)
+        section?(section) do
+      entry(app, version, section)
     end
     |> Enum.sort_by(&{&1.app, &1.order, &1.component})
   end
 
-  defp entry(app, version, trusted, section) do
+  defp entry(app, version, section) do
     %{
       id: "#{app}/#{section["component"]}",
       app: app,
       title: version.title || app,
       icon: if(section["icon"], do: "ui://#{app}/#{version.code}/#{section["icon"]}"),
       app_icon: Apps.Icons.address(version.icon),
-      trusted: trusted,
       component: section["component"],
       in: section["in"],
       name: section["name"],
@@ -297,16 +295,16 @@ defmodule Settings do
     }
   end
 
-  # A section of the sidebar is the network's own apps', which are trusted; any app adds a group to a page, an untrusted
-  # one's drawn by its page in a frame.
-  defp section?(%{"component" => component, "in" => "settings", "name" => name, "group" => group}, true)
+  # What a trusted app adds: a section of the sidebar, or a group in a page. An untrusted app adds nothing, as its
+  # component would be drawn in Settings' page and act with what Settings may do, which its sandbox mustn't give it.
+  defp section?(%{"component" => component, "in" => "settings", "name" => name, "group" => group})
        when is_binary(component) and is_binary(name) and group in ~w(you network general system),
        do: true
 
-  defp section?(%{"component" => component, "in" => place}, _trusted) when is_binary(component) and place in ~w(device app),
+  defp section?(%{"component" => component, "in" => place}) when is_binary(component) and place in ~w(device app),
     do: true
 
-  defp section?(_section, _trusted), do: false
+  defp section?(_section), do: false
 
   # Asks a device of whoever's calling its tool of wake-ups (`events_<tool>`): another's isn't theirs to see or switch.
   defp device(call, device, tool, arguments) do

@@ -10,7 +10,6 @@
       "app_icon": {
         "$ref": "#/$defs/d2"
       },
-      "trusted": true,
       "component": "passkeys",
       "in": "settings",
       "name": "Sign In & Security",
@@ -31,7 +30,6 @@
       "app_icon": {
         "$ref": "#/$defs/d4"
       },
-      "trusted": true,
       "component": "devices",
       "in": "settings",
       "name": "Devices",
@@ -52,7 +50,6 @@
       "app_icon": {
         "$ref": "#/$defs/d2"
       },
-      "trusted": true,
       "component": "people",
       "in": "settings",
       "name": "People & Groups",
@@ -73,7 +70,6 @@
       "app_icon": {
         "$ref": "#/$defs/d8"
       },
-      "trusted": true,
       "component": "accounts",
       "in": "settings",
       "name": "Vault",
@@ -94,7 +90,6 @@
       "app_icon": {
         "$ref": "#/$defs/d10"
       },
-      "trusted": true,
       "component": "settings",
       "in": "settings",
       "name": "Notifications",
@@ -115,7 +110,6 @@
       "app_icon": {
         "$ref": "#/$defs/d12"
       },
-      "trusted": true,
       "component": "appearance",
       "in": "settings",
       "name": "Appearance",
@@ -136,7 +130,6 @@
       "app_icon": {
         "$ref": "#/$defs/d14"
       },
-      "trusted": true,
       "component": "ai",
       "in": "settings",
       "name": "AI",
@@ -157,7 +150,6 @@
       "app_icon": {
         "$ref": "#/$defs/d16"
       },
-      "trusted": true,
       "component": "backups",
       "in": "settings",
       "name": "Backups",
@@ -178,7 +170,6 @@
       "app_icon": {
         "$ref": "#/$defs/d18"
       },
-      "trusted": true,
       "component": "deleted",
       "in": "settings",
       "name": "Recently Deleted",
@@ -623,7 +614,6 @@
       "app_icon": {
         "$ref": "#/$defs/d72"
       },
-      "trusted": true,
       "component": "updates",
       "in": "settings",
       "name": "Updates",
