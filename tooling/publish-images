@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Publishes the container images of this repo's apps (each `server/<folder>/Dockerfile`), as `tooling/publish-nifs`
+# publishes their NIFs, so a network's server takes an app's image as it deploys it rather than building it
+# (`OneCore.Container.Image`), and a network with no server that has Podman, as one whose only server is its Cloudflare
+# fallback, deploys it too: each folder whose files changed since its image was published is built with Podman, from
+# those files alone, as a server builds it, saved as an OCI archive and uploaded as a file of the GitHub Release
+# `images-<commit>`, named `image-<input hash>.tar`, and the folder's `published.json` names it, with its URL and
+# SHA-256 and the hash of the files it was built from. This commits those and pushes them to main, so main pins exactly
+# which images are trusted. Run it on Linux, from a commit on main, once an app's Dockerfile or what it copies changed
+# there:
+#
+#     tooling/publish-images
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+
+[[ -z $(git status --porcelain) ]] || { echo "Commit what's changed first: what's published is a commit's." >&2 && exit 1; }
+git fetch -q origin main
+commit=$(git rev-parse HEAD)
+git merge-base --is-ancestor "$commit" origin/main || { echo "Push $commit to main first." >&2 && exit 1; }
+repo=$(gh repo view --json nameWithOwner -q .nameWithOwner)
+release=images-${commit:0:12}
+
+# The files an image is built from, relative to its folder: the folder's, but what says which image it is.
+inputs() { git ls-files -- "$1" | sed "s|^$1/||" | grep -vxE 'image\.json|published\.json' | LC_ALL=C sort; }
+
+# What they are, by their paths and contents, as `OneCore.Container.Image` hashes them: the SHA-256 of each path, a
+# zero byte and the SHA-256 of its content, in order.
+hash() {
+  local folder=$1 path
+  inputs "$folder" | while IFS= read -r path; do
+    printf '%s\0' "$path"
+    sha256sum "$folder/$path" | cut -c1-64 | xxd -r -p
+  done | sha256sum | cut -c1-64
+}
+
+unpublished=()
+for dockerfile in $(git ls-files -- 'apps/*/server/**/Dockerfile' 'apps/*/server/*/Dockerfile' | sort -u); do
+  folder=$(dirname "$dockerfile")
+  [[ $(jq -r '.hash // empty' "$folder/published.json" 2>/dev/null) == "$(hash "$folder")" ]] || unpublished+=("$folder")
+done
+((${#unpublished[@]})) || { echo "Every image is published already." && exit 0; }
+echo "Publishing the images of ${unpublished[*]} to $release" >&2
+
+gh release view "$release" >/dev/null 2>&1 ||
+  gh release create "$release" --target "$commit" --prerelease --title "Images at ${commit:0:12}" \
+    --notes "Container images of apps at $commit, which each image's folder's published.json names."
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+for folder in "${unpublished[@]}"; do
+  hash=$(hash "$folder")
+  name=image-$hash.tar
+  # Its files alone, as a server builds it.
+  rm -rf "$work/context" && mkdir "$work/context"
+  inputs "$folder" | while IFS= read -r path; do mkdir -p "$work/context/$(dirname "$path")" && cp "$folder/$path" "$work/context/$path"; done
+  tag=localhost/one-image:${hash:0:16}
+  podman build --quiet --pull=newer --tag "$tag" "$work/context" >/dev/null
+  podman save --format oci-archive --output "$work/$name" "$tag"
+  gh release upload "$release" --clobber "$work/$name"
+  jq -n --arg hash "$hash" --arg url "https://github.com/$repo/releases/download/$release/$name" \
+    --arg sha256 "$(sha256sum "$work/$name" | cut -c1-64)" '{hash: $hash, url: $url, sha256: $sha256}' >"$folder/published.json"
+  rm "$work/$name"
+  echo "$folder: $name"
+done
+
+git add -- "${unpublished[@]/%//published.json}"
+git commit -qm "chore: publish the container images of apps at ${commit:0:12}, in the Release $release"
+git fetch -q && git rebase -q origin/main && git push -q origin HEAD:main
+echo "Published to https://github.com/$repo/releases/tag/$release, and pushed $(git rev-parse --short HEAD)."

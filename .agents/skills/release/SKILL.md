@@ -32,6 +32,7 @@ drop an old protocol only once none of them speaks only it.
 | One of this repo's apps (`apps/<name>/`) | `tooling/release server`: every network's servers take the core's apps from the build they start on |
 | An app of a network's own repo | `ONE_SUBJECT=network one deploy --name <name> --files-from apps/<name>`, from that repo. If someone else's newer change is live, rebase and deploy again, never `--force` |
 | An app's native code (`server/nif/`, `server/bin/`) | `tooling/nifs`, then `tooling/publish-nifs` once it's on `main` |
+| An app's container image (`server/<folder>/Dockerfile` or what it copies) | `tooling/publish-images` once it's on `main`, so a network with no server that has Podman (PTC, on its Cloudflare fallback) deploys it; then the app's release as above |
 | The server, the UI library, the edge (`core/server/`, `core/ui/`, `core/edge/`, `clients/web/`, `clients/app/page/`) | `tooling/release server` |
 | The desktop app or CLI (`core/client/`, `clients/`) | `tooling/release client` |
 | A phone's app | `tooling/release client`; the iPhone's goes to TestFlight (the skill `iphone`), and a network's people get one at a milestone only, which Andre calls |

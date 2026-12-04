@@ -7,8 +7,11 @@ defmodule OneCore.Container.Image do
   `EXPOSE`, or none for one whose program talks over its standard input and output), which is how every server, and a restore, runs the same image (`OneCore.Container`).
 
   An image is built once for the files it's built from: what they built is kept as `containers/built/<their hash>`,
-  so a deploy of the app whose folder didn't change, from any server, builds nothing, and needs no Podman. One that
-  did needs a server with Podman to deploy it.
+  so a deploy of the app whose folder didn't change, from any server, builds nothing, and needs no Podman. Where the
+  folder says an image was published for those same files (`published.json`, which `tooling/publish-images` writes for
+  this repo's apps, as `tooling/publish-nifs` does their NIFs), that one is downloaded and checked by its SHA-256 rather
+  than built, so a network whose servers have no Podman, as one with only its Cloudflare fallback, deploys it too.
+  Otherwise a deploy needs a server with Podman.
 
   An image goes once no app's live build or the build before names it (`prune/0`), as their builds do
   (`OneCore.Apps.Store.prune/1`): from the bucket, and so from the fallback's Worker, which takes the bucket's
@@ -26,24 +29,78 @@ defmodule OneCore.Container.Image do
     folders = for {path, _} <- files, Path.basename(path) == "Dockerfile", String.starts_with?(path, "server/"), do: Path.dirname(path)
 
     Enum.reduce_while(folders, {:ok, files}, fn folder, {:ok, files} ->
-      inputs = for {path, content} <- files, String.starts_with?(path, folder <> "/"), path != folder <> "/image.json", do: {Path.relative_to(path, folder), content}
+      inputs =
+        for {path, content} <- files, String.starts_with?(path, folder <> "/"), Path.relative_to(path, folder) not in ["image.json", "published.json"],
+            do: {Path.relative_to(path, folder), content}
+
+      published = with json when is_binary(json) <- files[folder <> "/published.json"], do: JSON.decode!(json)
 
       try do
-        {:cont, {:ok, Map.put(files, folder <> "/image.json", JSON.encode!(built(folder, inputs)))}}
+        {:cont, {:ok, Map.put(files, folder <> "/image.json", JSON.encode!(built(folder, inputs, published)))}}
       rescue
         e -> {:halt, {:error, "#{folder}/Dockerfile didn't build: #{Exception.message(e)}"}}
       end
     end)
   end
 
-  # The image built from `inputs`, as `%{"id" => id, "port" => port}`: the one kept for them, or one built now.
-  defp built(folder, inputs) do
+  # The image built from `inputs`, as `%{"id" => id, "port" => port}`: the one kept for them, the one published for
+  # them, or one built now.
+  defp built(folder, inputs, published) do
     hash = hash(inputs)
 
-    case Bucket.read("containers/built/#{hash}") do
-      {:ok, json, _tag} -> JSON.decode!(json)
-      :absent -> build(folder, hash, inputs)
+    case {Bucket.read("containers/built/#{hash}"), published} do
+      {{:ok, json, _tag}, _} -> JSON.decode!(json)
+      {:absent, %{"hash" => ^hash} = published} -> download(folder, hash, published)
+      {:absent, _} -> build(folder, hash, inputs)
     end
+  end
+
+  # The image published for these files, downloaded and checked by its SHA-256, and kept as one built here is.
+  defp download(folder, hash, %{"url" => url, "sha256" => sha256}) do
+    State.stage(State.id(), "Downloading its image for #{folder}")
+    work = Path.join(System.tmp_dir!(), "one-image-build-#{hash}")
+    File.rm_rf!(work)
+    File.mkdir_p!(work)
+    archive = Path.join(work, "image.tar")
+
+    try do
+      Req.get!(url, into: File.stream!(archive), retry: :transient, receive_timeout: 300_000)
+      found = archive |> File.stream!(1024 * 1024) |> Enum.reduce(:crypto.hash_init(:sha256), &:crypto.hash_update(&2, &1)) |> :crypto.hash_final() |> Base.encode16(case: :lower)
+      if found != sha256, do: raise("the image published for #{folder} isn't the one its published.json names: its SHA-256 is #{found}")
+      {id, port} = described(archive)
+      kept(folder, hash, archive, id, port)
+    after
+      File.rm_rf(work)
+    end
+  end
+
+  # An OCI archive's image ID, its config's digest, as Podman's, and the port its config EXPOSEs, or nil for none.
+  defp described(archive) do
+    read = fn name ->
+      {:ok, [{_, data}]} = :erl_tar.extract(String.to_charlist(archive), [:memory, files: [String.to_charlist(name)]])
+      JSON.decode!(data)
+    end
+
+    blob = fn "sha256:" <> digest -> read.("blobs/sha256/" <> digest) end
+    %{"manifests" => [%{"digest" => manifest} | _]} = read.("index.json")
+    %{"config" => %{"digest" => "sha256:" <> id = config}} = blob.(manifest)
+    {id, port(Map.keys(blob.(config)["config"]["ExposedPorts"] || %{}))}
+  end
+
+  defp port([exposed]), do: exposed |> String.split("/") |> hd() |> String.to_integer()
+  # Its program talks over its standard input and output alone (`OneCore.Container.open/4`).
+  defp port([]), do: nil
+  defp port(ports), do: raise("its Dockerfile EXPOSEs #{inspect(ports)}: it needs one port, which its program listens on, or none")
+
+  # An image's archive kept in the bucket by its ID, which is what it is (one that's there already is the same image),
+  # and as what the files with `hash` built.
+  defp kept(folder, hash, archive, id, port) do
+    Bucket.upload_file("containers/#{id}.tar", archive)
+    Bucket.write("containers/#{id}.json", JSON.encode!(%{port: port}))
+    image = %{"id" => id, "port" => port}
+    Bucket.write("containers/built/#{hash}", JSON.encode!(image))
+    Logger.info("Kept the image #{String.slice(id, 0, 12)} of #{folder}/Dockerfile")
+    image
   end
 
   # What the files are, by their paths and contents, as a build cache keys what it was built from.
@@ -57,7 +114,7 @@ defmodule OneCore.Container.Image do
 
   defp build(folder, hash, inputs) do
     if !System.find_executable("podman"),
-      do: raise("this server has no Podman to build its image with, which every network server needs: deploy it on one that has")
+      do: raise("this server has no Podman to build its image with, and no image was published for these files (`tooling/publish-images`): deploy it on a server that has Podman")
 
     State.stage(State.id(), "Building its image from #{folder}/Dockerfile")
     # One folder for what's built from these files: a server stopped while it builds or uploads (as it is for each
@@ -75,24 +132,10 @@ defmodule OneCore.Container.Image do
       tag = "localhost/one-image:#{String.slice(hash, 0, 16)}"
       podman!(["build", "--quiet", "--pull=newer", "--tag", tag, work], 900)
       [id, ports] = String.split(String.trim(podman!(["image", "inspect", "--format", "{{.Id}} {{json .Config.ExposedPorts}}", tag], 30)), " ", parts: 2)
-
-      port =
-        case Map.keys(JSON.decode!(ports) || %{}) do
-          [exposed] -> exposed |> String.split("/") |> hd() |> String.to_integer()
-          # Its program talks over its standard input and output alone (`OneCore.Container.open/4`).
-          [] -> nil
-          _ -> raise "its Dockerfile EXPOSEs #{ports}: it needs one port, which its program listens on, or none"
-        end
-
+      port = port(Map.keys(JSON.decode!(ports) || %{}))
       archive = Path.join(work, "image.tar")
       podman!(["save", "--format", "oci-archive", "--output", archive, tag], 300)
-      # Kept by its ID, which is what it is: one that's there already is the same image.
-      Bucket.upload_file("containers/#{id}.tar", archive)
-      Bucket.write("containers/#{id}.json", JSON.encode!(%{port: port}))
-      image = %{"id" => id, "port" => port}
-      Bucket.write("containers/built/#{hash}", JSON.encode!(image))
-      Logger.info("Built the image #{String.slice(id, 0, 12)} from #{folder}/Dockerfile")
-      image
+      kept(folder, hash, archive, id, port)
     after
       File.rm_rf(work)
     end
