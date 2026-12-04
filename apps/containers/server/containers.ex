@@ -449,7 +449,7 @@ defmodule Containers do
 
   @impl true
   def call(tool, _inputs, %Call{caller: nil}) when tool in ~w(upload download),
-    do: raise("containers_#{tool} is for an app's code, which says where the file goes and what it's sealed with.")
+    do: raise(Call.Refused, "containers_#{tool} is for an app's code, which says where the file goes and what it's sealed with.")
 
   def call("list", _inputs, call) do
     {containers, failed} = listed(call)
@@ -719,7 +719,7 @@ defmodule Containers do
 
   defp xdotool("type", %{"text" => text}), do: ["type", "--delay", "8", "--", text]
   defp xdotool("key", %{"keys" => keys}), do: ["key", "--delay", "50", "--" | String.split(keys)]
-  defp xdotool(action, _inputs), do: raise("#{action} needs more: Computer Use's tools say what each action takes")
+  defp xdotool(action, _inputs), do: raise(Call.Refused, "#{action} needs more: Computer Use's tools say what each action takes")
 
   defp did("click", %{"x" => x, "y" => y} = inputs), do: "Clicked #{inputs["button"] || "left"} at #{x}, #{y}"
   defp did("double_click", %{"x" => x, "y" => y}), do: "Double-clicked at #{x}, #{y}"

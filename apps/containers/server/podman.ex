@@ -11,6 +11,10 @@ defmodule Containers.Podman do
   stops and creates from only its own.
   """
   use GenServer
+
+  # What its build is doing, each field at its default: a process an update carries on in new code has the fields its code
+  # before lacked at these (`OneCore.Apps.Process.kept/2`).
+  defstruct building: nil, waiting: [], progress: nil
   @behaviour OneCore.Service
   alias OneCore.Sealed
 
@@ -54,7 +58,7 @@ defmodule Containers.Podman do
   def init(_) do
     System.find_executable("podman") || raise "This machine has no podman to run containers with"
     send(self(), :build)
-    {:ok, %{building: nil, waiting: [], progress: nil}}
+    {:ok, %__MODULE__{}}
   end
 
   # Builds this week's desktop image as the service starts, as its app is updated, and then each hour, unless it's
@@ -89,7 +93,7 @@ defmodule Containers.Podman do
   @impl GenServer
   def code_change(_old, state, _extra) do
     send(self(), :updated)
-    {:ok, if(is_map(state), do: state, else: %{building: nil, waiting: [], progress: nil})}
+    {:ok, if(is_map(state), do: state, else: %__MODULE__{})}
   end
 
   # The build that's running, or one started.
@@ -448,7 +452,7 @@ defmodule Containers.Podman do
     within(service, fn folder ->
       podman!(service, ["cp", "#{id}:#{path}", folder], 600)
       file = Path.join(folder, Path.basename(path))
-      if File.dir?(file), do: raise("#{path} is a folder.\n\n`exec` with tar packs one into a file.")
+      if File.dir?(file), do: raise(OneCore.Call.Refused, "#{path} is a folder.\n\n`exec` with tar packs one into a file.")
       Sealed.put(file, Base.decode64!(key), link)
     end)
   end
@@ -577,7 +581,7 @@ defmodule Containers.Podman do
     host_port =
       case run(service, ["port", id, "#{port}/tcp"], 10) do
         %{exit: 0, stdout: "127.0.0.1:" <> port} -> String.trim(port)
-        _ -> raise "The container has no port #{port} published."
+        _ -> raise OneCore.Call.Refused, "The container has no port #{port} published."
       end
 
     url = "http://127.0.0.1:#{host_port}" <> if(String.starts_with?(path, "/"), do: path, else: "/" <> path)
