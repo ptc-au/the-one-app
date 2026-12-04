@@ -71,6 +71,10 @@ pub struct Theirs {
     /// (`add_server`). None from an edge from before it listed them.
     #[serde(default)]
     pub servers: Option<Vec<String>>,
+    /// The edge's X-Wing key, signed by its own (`edge`), which a device encrypts what's for the edge to by way of a
+    /// server (`client::resolve`'s `edge`). None from an edge from before it had one.
+    #[serde(default)]
+    pub x_wing: Option<String>,
 }
 
 /// The app a call is of, as the network names its tools (`<app>_<tool>`): `imessage` for `imessage_search`.

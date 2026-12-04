@@ -2,7 +2,8 @@
 //! `format` in the tool's schema, and whatever calls the tool through this client (an app, the CLI, an agent over
 //! MCP) gets them filled in the same way. One Core fills in `device` and `device-name`, this device's key and its
 //! name, where none is given. Every other format is filled in by the native code of an app the program ships
-//! with, an `InputResolver` it hands `Client::open`.
+//! with, an `InputResolver` it hands `Client::open`. It also fills in `edge`: what was given, encrypted to the
+//! network's edge, which the server the call goes to passes on and can neither read nor change.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -34,7 +35,7 @@ pub struct Input<'a> {
 }
 
 /// What One Core fills in itself, first: an input that's for a device, as a key for one is, is filled in after it.
-const OWN: [&str; 2] = ["device", "device-name"];
+const OWN: [&str; 3] = ["device", "device-name", "edge"];
 
 /// What a client knows of the tools a server listed: the inputs a device fills in, by their tool's name, each with
 /// its name and what its schema says of it, and the tools that only read.
@@ -168,6 +169,7 @@ impl Client {
             let filled = match (format, typed) {
                 ("device", None) => Some(self.key.public().to_string()),
                 ("device-name", None) => Some(crate::name()),
+                ("edge", Some(typed)) => Some(self.sealed_for_edge("one/edge/1", typed.as_bytes()).await?),
                 _ => match self.resolvers.iter().find(|resolver| resolver.formats().contains(&format)) {
                     Some(resolver) => {
                         let input = Input { app, format, says, typed, inputs, subject };

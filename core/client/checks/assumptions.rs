@@ -62,6 +62,12 @@ pub const ASSUMPTIONS: &[Assumption] = &[
         rules_out: "a hacked server putting a server of its own on the list a device hands its person's keys to (`encryption_client::should`)",
     },
     Assumption {
+        id: "edge-x-wing",
+        says: "What a device fills in of the format `edge` is encrypted (HPKE, RFC 9180) to the X-Wing key the edge lists to it over TLS (`edge-tls`), signed by the edge's own key, from a secret only the edge holds; a phone's passkey request carries the AES-256-GCM key its answer comes back encrypted with, so neither the request nor the answer can be read or made by the server that passes them on.",
+        doc: "https://www.rfc-editor.org/rfc/rfc9180.html#section-9.1",
+        rules_out: "a hacked server reading the session a phone's passkey makes, changing the key its PRF output derives, or answering it with servers of its own",
+    },
+    Assumption {
         id: "device-clock-timer",
         says: "A tokio interval fires on the device's own clock for as long as its runtime runs, whatever any server says.",
         doc: "https://docs.rs/tokio/latest/tokio/time/fn.interval.html",

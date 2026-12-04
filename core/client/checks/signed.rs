@@ -47,6 +47,7 @@ fn theirs() -> Theirs {
         edge: Some(EDGE.into()),
         grants: vec![Grant { id: "load".into(), device: ME.into(), tool: "load_now".into(), arguments: Default::default() }],
         servers: None,
+        x_wing: None,
     }
 }
 

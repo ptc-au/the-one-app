@@ -876,6 +876,16 @@ impl Client {
         theirs.servers.map(Some).context("the network's edge doesn't list its servers yet")
     }
 
+    /// `data` encrypted to the network's edge, as its edge says its key is now (`/sign-in/mine`, over TLS to it), for
+    /// what `about` says: a server passes it on and reads or changes nothing of it.
+    pub(crate) async fn sealed_for_edge(&self, about: &str, data: &[u8]) -> Result<String> {
+        let network = self.link().network.context("a network being built has no edge to encrypt to")?;
+        let theirs = network.mine(&self.key).await?.context("the network's edge doesn't know this device")?;
+        let (Some(edge), Some(x_wing)) = (theirs.edge, theirs.x_wing) else { bail!("the network's edge has no key to encrypt to yet") };
+        let edge: iroh::PublicKey = edge.parse().context("the edge's key isn't one")?;
+        Ok(data_encoding::BASE64.encode(&crate::sealed::seal(&edge, Some(&x_wing), about, data)?))
+    }
+
     /// The servers acting for this client's user: the ones it kept, or with `now` the ones it's told when it asks.
     /// Nothing if it kept none, or has nobody to ask.
     async fn servers(&self, now: bool) -> Result<Option<Vec<EndpointAddr>>> {
