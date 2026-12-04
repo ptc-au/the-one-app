@@ -203,17 +203,12 @@ mod system {
 
     /// Has systemd start it now, or again where it's running, with what it's run with now. That returns once the
     /// server answers by its key (`ready`), or failed to start.
-    pub async fn start(_here: &Here, server: &client::system::Program) -> Result<()> {
+    pub async fn start(server: &client::system::Program) -> Result<()> {
         client::system::restart(server)
     }
 
-    /// What the server says is in systemd's journal, which keeps it within its own bounds.
-    pub fn bound(_log: &Path) -> Result<()> {
-        Ok(())
-    }
-
     /// Where to read what the server says: its unit's journal.
-    pub fn log(_here: &Here, key: &str) -> String {
+    pub fn log(key: &str) -> String {
         if !client::system::supervised() {
             return "the machine's own log".to_owned();
         }
@@ -245,7 +240,7 @@ mod system {
     }
 
     /// Tells systemd the server is running, as `Type=notify` has it wait for.
-    pub fn ready(_key: &str) -> Result<()> {
+    pub fn ready() -> Result<()> {
         notify("READY=1")
     }
 
@@ -271,9 +266,8 @@ mod system {
     use super::*;
 
     const NONE: &str = "A network's servers run on Linux: this device runs the One App, which its servers reach.";
-    pub async fn start(_: &Here, _: &client::system::Program) -> Result<()> { bail!(NONE) }
-    pub fn ready(_: &str) -> Result<()> { bail!(NONE) }
+    pub async fn start(_: &client::system::Program) -> Result<()> { bail!(NONE) }
+    pub fn ready() -> Result<()> { bail!(NONE) }
     pub async fn synchronised() {}
-    pub fn bound(_: &Path) -> Result<()> { bail!(NONE) }
-    pub fn log(_: &Here, _: &str) -> String { NONE.to_owned() }
+    pub fn log(_: &str) -> String { NONE.to_owned() }
 }

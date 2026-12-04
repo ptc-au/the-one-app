@@ -16,7 +16,7 @@ pub async fn on(client: &Client) -> Result<String> {
         let key = here.key()?;
         let device = kept(&here, &key, &program()?, unit_env(who(client)?, None).await?);
         client::system::install(&device)?;
-        system::start(&here, &device).await?;
+        system::start(&device).await?;
         return Ok(format!(
             "This device answers its tools to {address} now, and starts whenever it does. It isn't a server: that machine is given the network's keys, in {}.",
             here.folder.join("env").display()
@@ -89,7 +89,7 @@ pub(super) async fn join(client: &Client, here: &Here, key: &str, who: &str) -> 
     here.change(joining(ServerMembershipStage::Starting))?;
     // The system starts `one serve run`, which makes it active once it answers by its key. Where it didn't, its log's
     // last lines say why, as undoing the join removes its folder.
-    if let Err(error) = system::start(here, &server).await {
+    if let Err(error) = system::start(&server).await {
         let log = fs::read_to_string(here.folder.join("server.log")).unwrap_or_default();
         let last: Vec<&str> = log.lines().rev().take(LAST).collect();
         ensure!(last.is_empty(), "{error:#}. Its last lines: {}", last.into_iter().rev().collect::<Vec<_>>().join(" | "));
@@ -189,7 +189,7 @@ pub async fn first(address: &str, owner: &str) -> Result<String> {
         let server = kept(&here, &key, &program()?, env);
         client::system::install(&server)?;
         here.change(joining(ServerMembershipStage::Starting))?;
-        system::start(&here, &server).await?;
+        system::start(&server).await?;
         // Where nothing starts it (`client::system::supervised`), the machine's init runs `one serve run`, which makes it active.
         ensure!(!client::system::supervised() || here.read()?.server_membership == ServerMembership::Active, "It started, and didn't answer by its key");
         anyhow::Ok(())
@@ -205,7 +205,7 @@ pub async fn first(address: &str, owner: &str) -> Result<String> {
         "This device is the first server of {address} now, and starts whenever it does. Its key: {key}\n\
          It deploys the core's apps for the network and makes users/{owner} its first owner, which takes a few \
          minutes, and then says in its log, {}, the link they join at (`grep 'joins at'`), shown once.",
-        system::log(&here, &key)
+        system::log(&key)
     ))
 }
 
@@ -395,7 +395,7 @@ pub(super) async fn undo_leaving(client: &Client, here: &Here, key: &str, start:
     if start {
         let server = kept(here, key, &program()?, unit_env(whose(client, here)?, None).await?);
         client::system::install(&server)?;
-        system::start(here, &server).await?;
+        system::start(&server).await?;
     }
     Ok(())
 }

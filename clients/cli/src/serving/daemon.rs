@@ -48,10 +48,10 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
     // keeps answering its tools as one (`run`), as a machine that served a person or a group did, and does, after.
     // It starts again on a newer `one` once that's put in place, so what it answers is the latest.
     if !keyed(here) {
-        system::ready(&key)?;
+        system::ready()?;
         tokio::select! {
             () = stopped() => return Ok(()),
-            _ = keep_taking(client) => return Err(again(here, &program)),
+            _ = keep_taking(client) => return Err(again(&program)),
         }
     }
     let address = client.address().context("A server is for a network with an address, and this one has none.")?;
@@ -60,8 +60,6 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
         println!("This device isn't a server: `{} serve on` makes it one.", client::command());
         return Ok(());
     }
-    let log = here.folder.join("server.log");
-    system::bound(&log)?;
     // The system runs it as this build says to, from its next start. Where it can't be rewritten, as one changed by
     // hand or an administrator's may not be, it runs as it was set up rather than not at all, and its log says why.
     // Only where the system started it: one started otherwise, as `tooling/network` starts its servers on a
@@ -100,7 +98,7 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
     // the one there runs it.
     if pair.program != client::build() {
         match here.put_program(&pair.program, &program) {
-            Ok(()) => return Err(again(here, &program)),
+            Ok(()) => return Err(again(&program)),
             Err(error) => println!("{error:#}, so {} runs {}.", client::build(), pair.build),
         }
         pair.program = client::build().to_owned();
@@ -118,7 +116,6 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
         address,
         who,
         program: program.clone(),
-        log,
         device: client.key().to_owned(),
         #[cfg(target_os = "linux")]
         relays,
@@ -135,7 +132,7 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
     let ended;
     (record, ended) = taken(here, reports, &mut server, &pair, verifying).await?;
     reports.started(&pair.build, ended, spawned);
-    system::ready(&key)?;
+    system::ready()?;
 
     let stopping = stopped();
     tokio::pin!(stopping);
@@ -182,12 +179,11 @@ fn started_by_system() -> bool {
 }
 
 /// What every start of a build of this server is started with: the network's address, who it's for, the `one` running
-/// it, where its log is, and this device's key.
+/// it, and this device's key.
 pub(super) struct Launch {
     address: String,
     who: String,
     pub program: PathBuf,
-    log: PathBuf,
     device: String,
     #[cfg(target_os = "linux")]
     relays: relay::Relays,
@@ -206,7 +202,7 @@ impl Launch {
     /// Starts the build of `pair`, told what it is as `record` says, and on `standby` beside the build it takes over
     /// from (`OneCore.Release.take_over/0`).
     pub(super) fn start(&self, here: &Here, pair: &Pair, record: &Record, standby: bool) -> Result<Server> {
-        let mut server = Command::from(command(release(&here.started(&pair.build)?)));
+        let mut server = Command::from(command(release(&here.build(&pair.build))));
         server
             .args(["eval", "OneCore.Release.serve()"])
             .env("ONE_SERVER_HOME", here.folder.join("home"))
@@ -247,7 +243,6 @@ impl Launch {
         }
         let said = listen(
             &mut child,
-            self.log.clone(),
             #[cfg(target_os = "linux")]
             self.relays.clone(),
         )?;
@@ -343,7 +338,7 @@ pub(super) async fn didnt_start(
     }
     ensure!(verifying, failed);
     reports.client.close().await;
-    Err(again(here, program))
+    Err(again(program))
 }
 
 /// Reads what the server says, on its output and its errors, as it comes, whatever this is doing meanwhile: a
@@ -352,7 +347,6 @@ pub(super) async fn didnt_start(
 /// update) and to say why a build didn't start.
 pub(super) fn listen(
     server: &mut Child,
-    log: PathBuf,
     #[cfg(target_os = "linux")] relays: relay::Relays,
 ) -> Result<UnboundedReceiver<Heard>> {
     let (heard, said) = tokio::sync::mpsc::unbounded_channel();
@@ -368,9 +362,6 @@ pub(super) fn listen(
     tokio::spawn(async move {
         while let Ok(Some(line)) = lines.next_line().await {
             println!("{line}");
-            if let Err(error) = system::bound(&log) {
-                eprintln!("Couldn't keep {} small: {error:#}", log.display());
-            }
             let said = Said::read(&line);
             // What it says of the relay is done as it's said, whichever build says it and whatever waits on it.
             #[cfg(target_os = "linux")]
@@ -421,7 +412,7 @@ pub(super) async fn stop(server: &mut Child, told: &Told) -> Result<()> {
 }
 
 /// This program started again in its place, as the system started it, to run the pair the record says.
-pub(super) fn again(_here: &Here, program: &Path) -> anyhow::Error {
+pub(super) fn again(program: &Path) -> anyhow::Error {
     #[cfg(unix)]
     return std::os::unix::process::CommandExt::exec(std::process::Command::new(program).args(["serve", "run"])).into();
     #[cfg(not(unix))]

@@ -99,11 +99,6 @@ impl Here {
             .max_by_key(|name| count(name))
     }
 
-    /// Where the server is started from: its build's folder.
-    pub(super) fn started(&self, build: &str) -> Result<PathBuf> {
-        Ok(self.build(build))
-    }
-
     /// Whether the builds `a` and `b` put together here run the same code, so a server running `a` takes `b` in place
     /// (`Told::Switch`): the same runtime, and One Core's compiled code and its release's files the same but for the
     /// build's name, which `mix release` writes in them (its `.rel`, boot scripts and `sys.config`). Their UI library
