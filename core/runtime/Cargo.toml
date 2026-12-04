@@ -1,0 +1,31 @@
+[package]
+name = "runtime"
+description = "Apps' code run as processes, Erlang's way, in V8: each a step function by hash with plain-data state and a mailbox, its time, randomness and every effect through needs it's handed, each result recorded so any step can be replayed."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+deno_core = "0.413"
+deno_error = "=0.7.1"
+deno_web = "0.291"
+deno_webidl = "0.260"
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+tokio.workspace = true
+getrandom = "0.3"
+rusqlite = { version = "0.41", features = ["bundled"] }
+sha2 = "0.10"
+swc_common = "28"
+swc_ts_fast_strip = "61"
+ureq = "3"
+
+[dev-dependencies]
+stateright = "0.31"
+
+# What a thread's processes do, checked in every interleaving the engine allows (`checks/scheduler.rs`):
+# `cargo test -p runtime --test scheduler`.
+[[test]]
+name = "scheduler"
+path = "checks/scheduler.rs"
