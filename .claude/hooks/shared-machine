@@ -49,7 +49,7 @@ grep -qE '(\.local/share|\.config|Application Support|AppData)[^[:space:]]*/app\
 
 # The live network's Vault is written by `tooling/vault-sync`, from the network repo's `.env.schema`; switching an item
 # on for an app is the owner's.
-grep -qE '(^|[^[:alnum:]_/.-])one[[:space:]]+vault[[:space:]]+(set|use|grant|remove|remove_field|forget_version|restore_version)([[:space:]]|$)' <<<"$command" &&
+grep -qE '(^|[^[:alnum:]_/.-])one[[:space:]]+vault[[:space:]]+(set|use|grant|remove|remove_field)([[:space:]]|$)' <<<"$command" &&
   [[ $command != *ONE_HOME=* && -z ${ONE_HOME:-} ]] &&
   refuse "Don't change the live Vault by hand: declare the item in the network repo's .env.schema and run tooling/vault-sync. Switching an item on for an app is the owner's. On a network of your own, set ONE_HOME first."
 

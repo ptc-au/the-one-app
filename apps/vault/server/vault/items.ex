@@ -242,7 +242,7 @@ defmodule Vault.Items do
   defp screen(status, _running), do: status
 
   @doc "An item as `list` gives it: never a secret field's value."
-  def listed(item, db, names, types, running, versions) do
+  def listed(item, db, names, types, running) do
     fields =
       for field <- item["fields"] do
         if field["secret"],
@@ -264,8 +264,7 @@ defmodule Vault.Items do
       access: Enum.filter(Vault.Access.own(), &(&1 in item["access"])) ++ Enum.sort(apps),
       sign_in: item["oauth"] != nil,
       added: item["added"],
-      changed: item["changed"],
-      versions: Map.get(versions, item["id"], [])
+      changed: item["changed"]
     }
   end
 end

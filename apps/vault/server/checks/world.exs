@@ -365,7 +365,7 @@ end
 Code.with_diagnostics([log: false], fn ->
   for file <- ~w(apps/vault/server/vault/public_suffix.ex apps/vault/server/vault/store.ex apps/vault/server/vault/items.ex
                  apps/vault/server/vault/access.ex apps/vault/server/vault/fetch.ex apps/vault/server/vault/requests.ex
-                 apps/vault/server/vault/handles.ex apps/vault/server/vault/versions.ex apps/vault/server/vault/sign_ins.ex),
+                 apps/vault/server/vault/handles.ex apps/vault/server/vault/sign_ins.ex),
       do: Code.require_file(file, root)
 end)
 

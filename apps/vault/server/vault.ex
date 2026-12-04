@@ -23,7 +23,7 @@ defmodule Vault do
   def sensitive, do: true
 
   alias OneCore.{Artifact, Call}
-  alias Vault.{Access, Fetch, Handles, Items, Requests, SignIns, Store, Versions}
+  alias Vault.{Access, Fetch, Handles, Items, Requests, SignIns, Store}
 
   # How ready someone's Vault is, which `security` says and its screen shows, worked out each time from their key and
   # the servers they chose, never kept. Each state is the first thing missing, in the order they're done:
@@ -87,7 +87,7 @@ defmodule Vault do
   # What it keeps encrypted for whoever it's asked for: their Vault (`Encryption`'s `key`).
   def hook("encryption.artifacts", _about, call), do: [Artifact.name(Store.items_artifact(call))]
 
-  # An item an agent deleted, which its person is told of, as of an agent's other changes (`replaced!/5`): soft delete
+  # An item an agent deleted, which its person is told of, as of an agent's other changes (`replaced!/4`): soft delete
   # says whether it was an agent (`agent`), and its id in Recently Deleted (`item`), which the notification opens.
   @impl true
   def hook("soft-delete.moved", %{"artifact" => artifact, "to" => "deleted", "agent" => true} = about, call) do
@@ -98,20 +98,6 @@ defmodule Vault do
       if name,
         do: Store.notify(call, "An agent deleted #{name}", "It's in Recently Deleted for 30 days. Restore it there if you want it back.", section, %{"app" => "soft-delete"})
     end)
-
-    nil
-  rescue
-    _ -> nil
-  end
-
-  # An item deleted for good (purged from Recently Deleted) forgets its kept earlier versions too.
-  def hook("soft-delete.moved", %{"artifact" => artifact, "to" => "purged"}, call) do
-    with id when id != "items" <- item_id(call, artifact) do
-      Store.quietly("Forgetting versions of a purged item", fn ->
-        db = Store.own(call)
-        Versions.forget_item(call, db, id)
-      end)
-    end
 
     nil
   rescue
@@ -192,12 +178,7 @@ defmodule Vault do
                     type: ["object", "null"],
                     description: "If a save from a browser made it: `by`, the device of the agent that saved it, `from`, the site, and `at`, when"
                   },
-                  changed: %{type: ["integer", "null"], description: "When it last changed, in seconds since 1970"},
-                  versions: %{
-                    type: "array",
-                    description: "What it held before a field was replaced or removed, kept 30 days, newest first, never a value: `id` (for `restore_version` and `forget_version`), `field`, `secret`, `kind` (replaced or removed), `at` and `by` (agent or person)",
-                    items: %{type: "object"}
-                  }
+                  changed: %{type: ["integer", "null"], description: "When it last changed, in seconds since 1970"}
                 },
                 required: ["name", "artifact", "kind", "type", "status", "fields", "hosts", "access", "sign_in"]
               }
@@ -695,33 +676,13 @@ defmodule Vault do
       %{
         name: "remove_field",
         description:
-          "Removes a field from an item, which its person is told, and keeps it 30 days to bring back (`restore_version`). Deleting a whole item is soft delete's, as for anything an app made: `soft-delete_delete` with the item's artifact, as `list` gives it, so it can be restored for 30 days.",
+          "Removes a field from an item, which its person is told. Deleting a whole item is soft delete's, as for anything an app made: `soft-delete_delete` with the item's artifact, as `list` gives it, so it can be restored for 30 days.",
         inputs: %{
           type: "object",
           properties: %{item: item, field: %{type: "string", description: "The field to remove"}},
           required: ["item", "field"]
         },
         outputs: %{type: "object", properties: %{item: item, field: %{type: "string"}}, required: ["item", "field"]}
-      },
-      %{
-        name: "restore_version",
-        description:
-          "Brings back a field an agent or its person replaced or removed, by the `id` in an item's `versions` (`list`), without showing it. What it replaces is kept in its place. It's its person's, on their own device: an agent can't, and tells them to open the item",
-        inputs: %{type: "object", properties: %{id: %{type: "integer", description: "The version's id"}}, required: ["id"]},
-        outputs: %{type: "object", properties: %{item: item, field: %{type: "string"}}, required: ["item", "field"]}
-      },
-      %{
-        name: "forget_version",
-        description:
-          "Erases one earlier version (`id`) or all of an item's earlier versions (`item`) from storage now, rather than waiting 30 days, as after rotating a leaked secret. It's its person's, on their own device: an agent can't",
-        inputs: %{
-          type: "object",
-          properties: %{
-            id: %{type: "integer", description: "One version to forget, by the `id` in the item's `versions`"},
-            item: Map.put(item, :description, "Or an item's name, to forget all of its earlier versions")
-          }
-        },
-        outputs: %{type: "object", properties: %{forgotten: %{type: "integer", description: "How many versions were forgotten"}}, required: ["forgotten"]}
       },
       %{
         name: "expire",
@@ -983,19 +944,16 @@ defmodule Vault do
     end
   end
 
-  # An item's field is about to be replaced or removed: keeps it as it was for 30 days, and where an agent does it (not
-  # its person on their own screen or their own device's CLI), tells its person once, in words that never say the value.
-  defp replaced!(call, db, item, field, kind) do
-    agent = not Access.screen?(call) and not Access.cli?(call)
-    Versions.keep(call, db, item, field, kind, if(agent, do: "agent", else: "person"))
-
-    if agent do
+  # An item's field is about to be replaced or removed: where an agent does it (not its person on their own screen or
+  # their own device's CLI), its person is told once, in words that never say the value.
+  defp replaced!(call, item, field, kind) do
+    if not Access.screen?(call) and not Access.cli?(call) do
       what = if kind == "removed", do: "removed", else: "replaced"
 
       Store.notify(
         call,
         "An agent changed #{item["name"]}",
-        "It #{what} #{field["name"]}. The earlier one is kept for 30 days: open the item to bring it back.",
+        "It #{what} #{field["name"]}.",
         "accounts#item=#{URI.encode_www_form(item["name"])}&owner=#{URI.encode_www_form(call.subject)}"
       )
     end
@@ -1076,8 +1034,7 @@ defmodule Vault do
       for({name, version} <- running, is_map_key(version.requires, "vault"), do: %{name: name, title: version.title || name, icon: OneCore.Apps.Icons.address(version.icon)})
       |> Enum.sort_by(&String.downcase(&1.title))
 
-    versions = Versions.all(call, db)
-    items = for item <- Enum.sort_by(Items.all(call, db), &String.downcase(&1["name"])), do: Items.listed(item, db, names, types, running, versions)
+    items = for item <- Enum.sort_by(Items.all(call, db), &String.downcase(&1["name"])), do: Items.listed(item, db, names, types, running)
     %{items: items, requests: Requests.all(call, db, names), handles: Handles.all(call, db), apps: use_it, types: Enum.map(types, &Map.delete(&1, :artifact))}
   end
 
@@ -1104,7 +1061,7 @@ defmodule Vault do
 
         true ->
           old = found && Items.field(found, field)
-          if old && (old["value"] != value or old["secret"] != (secret == true)), do: replaced!(call, db, found, old, "replaced")
+          if old && (old["value"] != value or old["secret"] != (secret == true)), do: replaced!(call, found, old, "replaced")
 
           Items.write!(call, db, name, Items.password(hosts), :person, fn record ->
             record |> Items.add_hosts(hosts) |> Items.put_field(field, value, secret)
@@ -1214,47 +1171,9 @@ defmodule Vault do
     db = Store.own(call)
     found = Items.find!(call, db, name)
     old = Items.field(found, field) || raise("#{name} has no field named #{field}.")
-    replaced!(call, db, found, old, "removed")
+    replaced!(call, found, old, "removed")
     Store.change!(db, found, &Map.update!(&1, "fields", fn fields -> Enum.reject(fields, fn kept -> kept["name"] == field end) end))
     %{item: name, field: field}
-  end
-
-  # Brings back what an item held: a field replaced or removed, by its `id` in the item's `versions`, without showing it.
-  # It's its person's, on their own screen, where they see what they're restoring.
-  def call("restore_version", %{"id" => id}, call) do
-    Access.person!(call, "Restoring an earlier version")
-    db = Store.own(call)
-    restored = Store.quietly("Restoring the version", fn -> Versions.restore!(call, db, id, "person") end)
-    Call.changed(call)
-    restored
-  end
-
-  # Erases one earlier version (`id`) or all of an item's (`item`) from storage now. Only its person on their own screen
-  # may, so an agent can't cover its tracks.
-  def call("forget_version", inputs, call) do
-    Access.person!(call, "Forgetting an earlier version")
-    db = Store.own(call)
-
-    forgotten =
-      Store.quietly("Forgetting the version", fn ->
-        case inputs do
-          %{"id" => _, "item" => _} ->
-            raise "Give either a version's `id` or an item's name (`item`), not both."
-
-          %{"id" => id} when is_integer(id) ->
-            Versions.forget!(call, db, id)
-
-          %{"item" => name} when is_binary(name) ->
-            found = Items.find!(call, db, name)
-            Versions.forget_item(call, db, found["id"])
-
-          _ ->
-            raise "Say which version to forget (`id`), or which item's versions (`item`)."
-        end
-      end)
-
-    Call.changed(call)
-    %{forgotten: forgotten}
   end
 
   # An app's own code may only take its own access away.
@@ -1315,7 +1234,6 @@ defmodule Vault do
   def call("expire", _inputs, call) do
     db = Store.own(call)
     Handles.expire(call, db)
-    Versions.expire(call, db)
     expired = Requests.expire(call, db)
     if expired != [], do: Call.changed(call)
 
@@ -1428,14 +1346,4 @@ defmodule Vault do
   end
 
   defp opened(_sealed, _key), do: raise("What the browser sent isn't whole.")
-
-  # The item id of a Vault item's artifact (`<owner>/made/vault/<id>`), or nil for anything else.
-  defp item_id(call, artifact) do
-    prefix = "#{call.subject}/made/vault/"
-
-    case String.replace_prefix(artifact, prefix, "") do
-      ^artifact -> nil
-      id -> if not String.contains?(id, "/"), do: id
-    end
-  end
 end

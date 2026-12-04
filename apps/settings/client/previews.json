@@ -2676,8 +2676,7 @@
             "status": null,
             "fields": [],
             "hosts": [],
-            "access": [],
-            "versions": []
+            "access": []
           }
         ],
         "requests": [],

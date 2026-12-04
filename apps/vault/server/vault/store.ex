@@ -43,17 +43,12 @@ defmodule Vault.Store do
     """,
     # The item a request was answered with, which its asker finds it by.
     "alter table requests add column item text",
-    # What an item held before a field was replaced or removed, for a month (`Vault.Versions`).
-    """
-    create table versions (
-      id integer primary key, item text not null, field text not null, value text not null, secret integer not null,
-      kind text not null, at integer not null, by text not null
-    )
-    """,
+    "select 1",
     # When a sign-in's browser came back and its code began to be swapped for tokens, which happens once.
     "alter table sign_ins add column finishing integer",
     # How a sign-in ends once its item keeps its tokens, written before it does (`Vault.SignIns`).
-    "alter table sign_ins add column kept text"
+    "alter table sign_ins add column kept text",
+    "drop table if exists versions"
   ]
 
   # Someone's Vault is theirs alone: no relation tuple has anyone else ask for a user, the network's owner included.
@@ -119,10 +114,10 @@ defmodule Vault.Store do
 
   defp changes(d), do: d |> query("select total_changes() as n") |> hd() |> Map.fetch!("n")
 
-  # Has the Vault's timer go off when a request next waits a week or ended a month ago, a handle's time is over or
-  # it's a month old, or a version of an item is (`Database.timer/5`), where One Core's clock finds it.
+  # Has the Vault's timer go off when a request next waits a week or ended a month ago, or a handle's time is over or
+  # it's a month old (`Database.timer/5`), where One Core's clock finds it.
   defp armed({database, db} = d) do
-    next = Enum.reject([Vault.Requests.next(d), Vault.Handles.next(d), Vault.Versions.next(d)], &is_nil/1)
+    next = Enum.reject([Vault.Requests.next(d), Vault.Handles.next(d)], &is_nil/1)
     database.timer(db, "expire", %{}, Enum.min(next, fn -> nil end))
   end
 
