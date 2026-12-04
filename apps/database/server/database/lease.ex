@@ -561,14 +561,14 @@ defmodule Database.Lease do
 
   # What a transaction gave, once that's safe to say, and what follows from it: a call that asked is answered, and the
   # jobs a schedule found due, marked as run by then, are called, each in a process of its own, which a server stopping
-  # waits for (`OneCore.Asks.drain/1`). A database is kept as a snapshot once its log is long enough.
+  # waits for (`OneCore.Jobs.drain/1`). A database is kept as a snapshot once its log is long enough.
   # A transaction's answer says the log's entry the copy was at, which it's as of (`OneCore.Call.seen/3`).
   defp done({{:call, from}, {_codec, {:transaction, _schema, _fun, _at_least}}}, ran, data) do
     {snapshot(data, ran), [{:reply, from, with({:ok, result} <- ran, do: {:ok, result, data.number})}]}
   end
 
   defp done({{:call, from}, {_codec, {:schedule, _jobs, fire, _now}}}, {:ok, due} = ran, data) do
-    for {_job, _at, called} <- due, do: Task.Supervisor.start_child(OneCore.Asks, fn -> fire.(called) end)
+    for {_job, _at, called} <- due, do: OneCore.Jobs.run(fn -> fire.(called) end)
     {snapshot(data, ran), [{:reply, from, :ok}]}
   end
 

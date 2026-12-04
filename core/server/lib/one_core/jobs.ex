@@ -21,6 +21,37 @@ defmodule OneCore.Jobs do
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
+  @doc """
+  Makes a call of a job or timer that's due, `call`, in a process of its own under `OneCore.Jobs.Running`
+  (`OneCore.Application`), which a server stopping waits for (`drain/1`).
+  """
+  def run(call), do: Task.Supervisor.start_child(OneCore.Jobs.Running, call)
+
+  @doc """
+  Waits for the calls of jobs and timers this server is making (`run/1`) to end, those started meanwhile too, until
+  `until` by the monotonic clock, in milliseconds, as a server stopping does once it has answered what it took
+  (`OneCore.Application.prep_stop/1`): one cut as its server stopped was made again only at the job's next time. Gives
+  how many hadn't ended by then.
+  """
+  def drain(until), do: Task.async(fn -> drained(until) end) |> Task.await(:infinity)
+
+  # In a process of its own, so the monitors' messages are its alone.
+  defp drained(until) do
+    case Task.Supervisor.children(OneCore.Jobs.Running) do
+      [] ->
+        0
+
+      running ->
+        Enum.each(running, &Process.monitor/1)
+
+        receive do
+          {:DOWN, _ref, :process, _pid, _why} -> drained(until)
+        after
+          max(until - System.monotonic_time(:millisecond), 0) -> length(Task.Supervisor.children(OneCore.Jobs.Running))
+        end
+    end
+  end
+
   @doc "The apps running changed: every app's jobs are looked at now. With no clock running, nothing is."
   def reload, do: GenServer.cast(__MODULE__, :reload)
 
@@ -48,8 +79,8 @@ defmodule OneCore.Jobs do
   @alarms 60
 
   # Asks for each app that has a job due since `at` and runs here, apart from the others, and waits for the next time
-  # any app has one. A server that isn't up asks for none, as one stopping waits for what it runs by itself
-  # (`OneCore.Asks.drain/1`) and starts nothing more: whichever is up asks for what was due meanwhile.
+  # any app has one. A server that isn't up asks for none, as one stopping waits for the calls it's making (`drain/1`)
+  # and starts nothing more: whichever is up asks for what was due meanwhile.
   defp schedule_next(%{at: at, timer: timer} = clock) do
     if timer, do: Process.cancel_timer(timer)
     now = System.os_time(:second)
@@ -72,7 +103,7 @@ defmodule OneCore.Jobs do
     for {owner, name, jobs, trusted, _own} <- scheduled,
         Enum.any?(jobs, &(div(now, &1.every) > div(at, &1.every))),
         Apps.runs?(trusted) and Servers.first?(Apps.servers(trusted)) do
-      Task.Supervisor.start_child(OneCore.Asks, fn -> Calls.schedule(owner, name, owner) end)
+      run(fn -> Calls.schedule(owner, name, owner) end)
     end
 
     # Once a minute, not again as the apps running change: each looks at everyone's alarms, a list for each person and
@@ -100,7 +131,7 @@ defmodule OneCore.Jobs do
     Servers.alarm(Enum.min(for({_whose, {_at, _name, due}} <- alarms, due > now, do: due), fn -> 0 end))
 
     for {at, name, whose} <- due do
-      Task.Supervisor.start_child(OneCore.Asks, fn -> Calls.schedule(at, name, whose) end)
+      run(fn -> Calls.schedule(at, name, whose) end)
     end
   rescue
     refused in Bucket.Refused -> Logger.info("Alarms are looked for again in a minute: #{Exception.message(refused)}")

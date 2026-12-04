@@ -73,6 +73,7 @@ defmodule OneCore.Application do
         [
           {Registry, keys: :duplicate, name: OneCore.Waiting},
           {Task.Supervisor, name: OneCore.Asks},
+          {Task.Supervisor, name: OneCore.Jobs.Running},
           # Apps' containers on this machine (`OneCore.Container`).
           OneCore.Container.Podman,
           # What tells an app's events once the call that kept them has answered (`OneCore.Events.Sender`).
@@ -171,7 +172,7 @@ defmodule OneCore.Application do
   # and the network sends it nothing new, then takes nothing new, so whoever asks it asks another, and the leases it
   # holds go to another server that's ready, or stay with it as it answers what it took already (`Database.Lease`),
   # then with its next build, where that's taking over from it. What it runs by itself is answered too: the calls of
-  # its scheduled jobs and timers and its hooks' asks (`OneCore.Asks.drain/1`), and what its apps' observing was given
+  # its scheduled jobs and timers (`OneCore.Jobs.drain/1`), with the hooks they ask, and what its apps' observing was given
   # (`OneCore.Hooks.Observer.drain/1`), which were cut as it stopped before. All of it within 15 s, inside the time the
   # program keeping it running gives it to stop (`STOP`).
   @impl true
@@ -180,7 +181,7 @@ defmodule OneCore.Application do
     told = :timer.tc(fn -> Release.told(%{"server_daemon_status" => "stopping"}) end, :millisecond) |> elem(0)
     left = :timer.tc(&OneCore.Tunnel.leave/0, :millisecond) |> elem(0)
     {answered, closed, unanswered} = Server.close(max(until - System.monotonic_time(:millisecond), 0))
-    {drained, running} = :timer.tc(fn -> OneCore.Asks.drain(until) + OneCore.Hooks.Observer.drain(until) end, :millisecond)
+    {drained, running} = :timer.tc(fn -> OneCore.Jobs.drain(until) + OneCore.Hooks.Observer.drain(until) end, :millisecond)
     :persistent_term.put({__MODULE__, :stopping}, {System.monotonic_time(:millisecond), told, left, answered, closed, unanswered, drained, running})
     state
   end
@@ -196,7 +197,7 @@ defmodule OneCore.Application do
           "#{answered} ms, closed its endpoint in #{closed} ms, finished what it ran by itself in #{drained} ms, and its " <>
           "processes stopped in #{System.monotonic_time(:millisecond) - at} ms" <>
           if(unanswered == "", do: "", else: "; it hadn't answered #{unanswered}") <>
-          if(running == 0, do: "", else: "; #{running} of its jobs' calls, hooks' asks and observers hadn't finished")
+          if(running == 0, do: "", else: "; #{running} of its jobs' calls and observers hadn't finished")
       )
     end
   end
