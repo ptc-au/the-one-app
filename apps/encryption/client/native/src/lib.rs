@@ -11,7 +11,6 @@
 //! - `passkey-keys`: the owner's key, encrypted to each of their passkeys that the app's tool named by `passkeys` lists
 //!   with a key from its PRF output and that can't unlock it yet.
 //! - `device-key`: the owner's key, encrypted to the device the input `device` names, whose QR code its person scanned.
-//! - `x-wing`: this device's X-Wing key, signed by its own, which what's encrypted to it is encrypted to (`cipher`).
 //!
 //! A person's passkey hands the keys of what's encrypted for them to their servers, on the network's sign-in page
 //! (`apps/sign-in/edge/page/passkey.ts`), and so does a device that holds their key, by itself, when a server acting

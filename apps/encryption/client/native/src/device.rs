@@ -19,7 +19,7 @@ pub struct Encrypts;
 
 impl InputResolver for Encrypts {
     fn formats(&self) -> &'static [&'static str] {
-        &["secret", "passkey-keys", "device-key", "x-wing"]
+        &["secret", "passkey-keys", "device-key"]
     }
 
     fn resolve<'a>(&'a self, client: &'a Client, input: Input<'a>) -> BoxFuture<'a, Result<Option<String>>> {
@@ -29,7 +29,6 @@ impl InputResolver for Encrypts {
                 ("secret", Some(text)) => secret(client, app, says, text, subject).await?,
                 ("passkey-keys", None) => passkey_keys(client, app, says, inputs, subject).await?,
                 ("device-key", None) => device_key(client, inputs, subject).await?,
-                ("x-wing", None) => cipher::x_wing(client.device_key()),
                 _ => return Ok(None),
             };
             Ok(Some(filled))
