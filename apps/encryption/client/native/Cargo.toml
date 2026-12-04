@@ -8,7 +8,7 @@ license.workspace = true
 [features]
 default = ["client"]
 # What a device does with a client (`device.rs`). A server's NIF leaves it out.
-client = ["dep:client", "dep:futures-util", "dep:serde_json"]
+client = ["dep:client", "dep:futures-util", "dep:serde_json", "dep:tokio"]
 
 [dependencies]
 anyhow.workspace = true
@@ -25,5 +25,6 @@ hpke = { version = "0.15", default-features = false, features = ["alloc", "getra
 iroh-base = { version = "1.4", default-features = false, features = ["key"] }
 serde_json = { workspace = true, optional = true }
 sha2 = "0.11"
+tokio = { workspace = true, optional = true }
 # Keys are wiped from memory when they're let go of.
 zeroize = "1"

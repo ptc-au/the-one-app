@@ -43,6 +43,12 @@ pub const ASSUMPTIONS: &[Assumption] = &[
         doc: "https://developers.cloudflare.com/d1/reference/data-security/",
         rules_out: "a hacked server signing a call as a person's browser",
     },
+    Assumption {
+        id: "device-clock-timer",
+        says: "A tokio interval fires on the device's own clock for as long as its runtime runs, whatever any server says.",
+        doc: "https://docs.rs/tokio/latest/tokio/time/fn.interval.html",
+        rules_out: "a server choosing when a device hands its person's key to servers (`encryption_client::Servers`)",
+    },
 ];
 
 // Not assumed, so the code is right without it:

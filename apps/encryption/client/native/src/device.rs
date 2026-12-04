@@ -118,17 +118,34 @@ async fn opened(client: &Client, holds: &Value, subject: Option<&str>) -> Result
     Ok((key, owner))
 }
 
-/// What a server acting for this device's person asks it (`encryption_servers`, `Encryption.from_device/2`): to hand
-/// the keys of what's encrypted for its person to the servers that act for them and are waiting for them, as their
-/// passkey does on the sign-in page, so a new encrypted artifact reaches its servers with no step of theirs. It's
-/// answered only while its app runs, with the client it opened (`set`).
+/// What a server acting for this device's person asks it (`encryption_servers`, `Encryption.from_device/2`) for a call
+/// of theirs that reads what they encrypted, which no server it acts for holds the keys of: to hand the keys of what's
+/// encrypted for its person to the servers that act for them and are waiting for them, as their passkey does on the
+/// sign-in page. It also does that every `HAND_OVER` by itself while its app runs, so a new encrypted artifact, or a
+/// server new to their list, reaches its servers with no step of theirs (`set`).
 #[derive(Default)]
 pub struct Servers(OnceLock<Weak<Client>>);
 
+/// How often a device hands its person's keys over by itself. It's the device's own clock, not a server's ask: a
+/// server that could ask for it whenever it liked, as a grant would let it, could have it handed to any server a
+/// hacked one listed.
+const HAND_OVER: std::time::Duration = std::time::Duration::from_secs(600);
+
 impl Servers {
-    /// Answers with `client` from now on.
+    /// Answers with `client` from now on, and hands over every `HAND_OVER` for as long as it's open.
     pub fn set(&self, client: &Arc<Client>) {
         let _ = self.0.set(Arc::downgrade(client));
+        let client = Arc::downgrade(client);
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(HAND_OVER);
+            loop {
+                every.tick().await;
+                let Some(client) = client.upgrade() else { return };
+                if let Err(why) = to_servers(&client).await {
+                    client.report(json!({"name": "one.encryption.hand_over", "error": format!("{why:#}")}));
+                }
+            }
+        });
     }
 }
 
@@ -137,7 +154,8 @@ impl DeviceTools for Servers {
         "encryption"
     }
 
-    /// A device hands its person's keys to the servers on its network's list that wait for them, sealed to each, as any call of its person's that reads what they encrypted asks.
+    /// A device hands its person's keys to the servers on its network's list that wait for them, sealed to each, as any
+    /// call of its person's that reads what they encrypted asks.
     fn allows(&self, _tool: &str, _arguments: &serde_json::Value, _call: &client::signed::Call) -> bool {
         true
     }
