@@ -282,6 +282,10 @@ defmodule Containers.Podman do
 
     labels = [["--label", made_here()] | labels]
 
+    # Each variable is passed on from Podman's own environment (`--env NAME`), so no value is in a command line, as
+    # `systemd-run` and process lists show.
+    env = spec["env"] || %{}
+
     # Desktop's Chrome needs time to flush its profile on SIGTERM; a shell image ignores SIGTERM so a short timeout stops it promptly.
     stop_timeout = if String.starts_with?(spec["image"], "localhost/containers-desktop:"), do: "30", else: "3"
 
@@ -290,11 +294,14 @@ defmodule Containers.Podman do
         ["--pids-limit", "4096", "--shm-size", "1g", "--stop-timeout", stop_timeout, "--restart", spec["restart"]] ++
         List.flatten(labels) ++
         Enum.flat_map(spec["ports"] || [], &["--publish", "127.0.0.1::#{&1}"]) ++
-        Enum.flat_map(spec["env"] || %{}, fn {key, value} -> ["--env", "#{key}=#{value}"] end) ++
+        Enum.flat_map(Map.keys(env), &["--env", &1]) ++
         Enum.flat_map(spec["mounts"] || [], &["--volume", mount(&1)]) ++
         [spec["image"] | spec["command"] || []]
 
-    podman!(service, args)
+    case OneCore.Command.run(["podman" | args], 60, env: Enum.to_list(env)) do
+      %{exit: 0} -> :ok
+      %{stderr: stderr} -> raise why(stderr)
+    end
 
     # A container that couldn't start is left to nobody: it's removed, as `create` made none.
     try do
