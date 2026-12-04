@@ -1,8 +1,8 @@
 //! An app's window drawn natively, where its entrypoint's page needs a runtime version this
 //! program has (`runtimeVersion`, core/ui/src/drawing-primitives/renderer.ts's `RUNTIME_VERSION`, `renderer::RUNTIME_VERSION`):
 //! this process, the One App's, draws it on its native thread (`renderer::platform`) beside every other app's window, so another open
-//! app costs a few MB, and its JS runs in a QuickJS sandbox of its own, on a thread of its own. Any other app's window is a web view in a
-//! process of its own, as before (`host`), and so is one that needs a later runtime version.
+//! app costs a few MB, and its JS runs in a QuickJS sandbox of its own, on a thread of its own. One that needs a later
+//! runtime version says so in its window.
 //!
 //! It asks what a page would, over the same channel a web view's window does (`hosts`), here an in-memory one: its
 //! files, and what the page asks of its client, which an MCP App asks its host (JSON-RPC). What a web view's window
@@ -669,36 +669,6 @@ fn events(kind: &Kind, to: &UnboundedSender<Value>, entrypoint: &str, subject: O
                 }
                 if menu_bar {
                     close(&shown);
-                }
-            }
-            // A computer's window says why it didn't open, as one that didn't start does, and Telemetry hears; a
-            // phone opens it in its page.
-            Event::Mismatched(why) => {
-                reported(&entrypoint, started, &why);
-                #[cfg(not(mobile))]
-                if launcher_page {
-                    replace_launcher(entrypoint.clone(), why, false, shown.get().copied());
-                    return;
-                }
-                #[cfg(not(mobile))]
-                if app_window {
-                    close(&shown);
-                    crate::hosts::forget(&entrypoint, subject.as_deref());
-                    self::unopened(entrypoint.clone(), subject.clone(), link.clone(), why, false);
-                }
-                #[cfg(not(mobile))]
-                if menu_bar {
-                    close(&shown);
-                }
-                #[cfg(mobile)]
-                if launcher {
-                    computer::unopened(why, false);
-                } else {
-                    close(&shown);
-                    let (entrypoint, subject, link) = (entrypoint.clone(), subject.clone(), link.clone());
-                    if let Err(error) = crate::hosts::open_web_view(entrypoint.clone(), subject, link) {
-                        eprintln!("{entrypoint}: {error}");
-                    }
                 }
             }
     }

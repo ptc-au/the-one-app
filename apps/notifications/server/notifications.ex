@@ -124,7 +124,7 @@ defmodule Notifications do
   @impl true
   def entrypoints do
     [
-      %{page: "client/index.html", runtime_version: 4}
+      %{page: "client/index.html", runtime_version: 9}
     ]
   end
 
@@ -203,7 +203,7 @@ defmodule Notifications do
         name: "inbox",
         read_only: true,
         ui: "client/index.html",
-        runtime_version: 4,
+        runtime_version: 9,
         description: "Lists your notifications, newest first, with how many are unread: the Notifications app's only screen",
         inputs: %{
           type: "object",

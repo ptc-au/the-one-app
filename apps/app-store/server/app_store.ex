@@ -16,7 +16,7 @@ defmodule AppStore do
   def requires, do: %{"core" => ">= 0.34.604"}
 
   @impl true
-  def entrypoints, do: [%{page: "client/index.html", category: "app-store", runtime_version: 4}]
+  def entrypoints, do: [%{page: "client/index.html", category: "app-store", runtime_version: 9}]
 
   @impl true
   def tools do
@@ -83,7 +83,7 @@ defmodule AppStore do
         name: "marketplace",
         read_only: true,
         ui: "client/index.html",
-        runtime_version: 4,
+        runtime_version: 9,
         description: """
         Lists every app the person sees, as its Marketplace shows them in two sections: the apps of repos in the
         network that they may see, and those an owner added from a git URL outside it (`added`). Each is by its
@@ -109,7 +109,7 @@ defmodule AppStore do
         read_only: true,
         ui: "client/index.html",
         path: "{app}",
-        runtime_version: 4,
+        runtime_version: 9,
         description:
           "An app's page in the Marketplace, by its artifact, as `marketplace` lists it: what it is, who it runs for and what it requires. It's the App Store's screen of it, at /app-store/network%2Fapps%2Fnotes.",
         inputs: only_app,
@@ -120,7 +120,7 @@ defmodule AppStore do
         read_only: true,
         ui: "client/index.html",
         path: "{app}/details",
-        runtime_version: 4,
+        runtime_version: 9,
         description:
           "Everything else an app is made of, as `app` gives it, which its tools and whether it's trusted say: the App Store's See All, at /app-store/network%2Fapps%2Fnotes/details.",
         inputs: only_app,

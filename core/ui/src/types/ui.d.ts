@@ -119,7 +119,7 @@ export type ViewProps = Listens & {
   /** Files dropped on it from the system (a Finder's, an Explorer's). */
   onDrop?: (files: File[]) => void
   /** Files from the system came over it, as they're dragged, where it takes them (`onDrop`), as the DOM's `dragenter`;
-   * and left it, as its `dragleave`, unless they were dropped on it. A host before this one doesn't say. */
+   * and left it, as its `dragleave`, unless they were dropped on it. */
   onDragEnter?: () => void
   onDragLeave?: () => void
   /** Follows a pointer or a finger dragging it, as Motion's `drag`: along (`"x"`), down (`"y"`) or both (`true`),
@@ -137,21 +137,19 @@ export type ViewProps = Listens & {
    * growing into its window). */
   layoutId?: string
   onDragStart?: () => void
-  /** Dragged on, as Motion's `onDrag`: how far it's held from where its style puts it, as it moves. A host before
-   * this one doesn't say it. */
+  /** Dragged on, as Motion's `onDrag`: how far it's held from where its style puts it, as it moves. */
   onDrag?: (event: Pick<Dragged, "offset">) => void
   /** Let go: how far it went and how fast it was going, in pixels a second. It springs from where it is, at that
    * speed, to where its style puts it, which this may move. */
   onDragEnd?: (event: Dragged) => void
   /** Let go, it has sprung to rest where its style puts it, as Motion's `onDragTransitionEnd`: what waits for it to
-   * settle (a pager's arrows) shows then. A host before this one doesn't say it. */
+   * settle (a pager's arrows) shows then. */
   onDragTransitionEnd?: () => void
   /** What its style moved (`transition`) has all but arrived, within a twenty-fifth of its way and 8 points, as SwiftUI's
    * `.logicallyComplete` (`rest: false`): what waits for it to land (captions beside an icon) shows then; and again as
    * it comes to rest, drawn where its style puts it, as SwiftUI's `.removed` and CSS's `transitionend` (`rest: true`):
    * what takes its place there (an icon handed back to its folder) shows then, unseen. Each once for the node, not each
-   * property. A host before this one doesn't say it, and one before rest's tells once, with no `rest`, as it all but
-   * arrives. */
+   * property. */
   onTransitionEnd?: (event: { rest?: boolean }) => void
 }
 export declare function View(props: ViewProps): Element

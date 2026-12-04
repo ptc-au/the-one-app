@@ -140,7 +140,7 @@ defmodule ChromeProfiles do
         name: "rename",
         ui: "client/update.html",
         path: "{profile}/rename",
-        runtime_version: 4,
+        runtime_version: 9,
         description: "Rename a profile.",
         inputs: %{type: "object", required: ["profile", "name"], properties: %{profile: @profile, name: %{type: "string", minLength: 1, maxLength: 40}}},
         outputs: %{type: "object", properties: %{profile: @profile, was: %{type: "string"}}, required: ["profile", "was"]}
@@ -181,7 +181,7 @@ defmodule ChromeProfiles do
         name: "update",
         ui: "client/update.html",
         path: "{profile}",
-        runtime_version: 4,
+        runtime_version: 9,
         description:
           "Open a profile's browser for your person, under this call and in Vault on any device of theirs, to sign in to sites themselves, or anything else they'd do in their browser. Never sign in for them. It's saved when they tap Save there, or after #{@update_minutes} minutes.",
         inputs: %{

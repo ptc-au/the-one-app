@@ -74,7 +74,7 @@ pub async fn open(canvas: web_sys::HtmlCanvasElement, scale: f32, page: String, 
     // Its first frame is told, for how long it took, and a page this can't draw is drawn as its own page instead.
     let on_event = |event| match event {
         Event::Drawn => drop(call("drawn", &JsValue::UNDEFINED)),
-        Event::Mismatched(why) | Event::Failed(why) => drop(call("unopened", &why.into())),
+        Event::Failed(why) => drop(call("unopened", &why.into())),
         Event::Lost(why) => drop(call("lost", &why.into())),
         _ => {}
     };

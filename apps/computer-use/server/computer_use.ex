@@ -96,7 +96,7 @@ defmodule ComputerUse do
     do: [
       %{
         page: "client/index.html",
-        runtime_version: 4
+        runtime_version: 9
       }
     ]
 
@@ -107,7 +107,7 @@ defmodule ComputerUse do
         name: "screens",
         read_only: true,
         ui: "client/index.html",
-        runtime_version: 4,
+        runtime_version: 9,
         description:
           "The screens you can use, as `screens`: each one's name, what it is, its width and height in pixels, the app it's from, and what it was last used for, by whom, when (ms since 1970). An app that couldn't list its screens is in `failed`, with why, as is a computer whose own screen didn't answer.",
         inputs: %{type: "object", properties: %{}},
@@ -151,7 +151,7 @@ defmodule ComputerUse do
         read_only: true,
         ui: "client/index.html",
         path: "{app}/{name}",
-        runtime_version: 4,
+        runtime_version: 9,
         description:
           "One screen you can use, as `screens` lists it, by the app it's from and its name: what it is, its size and its last use. It's Computer Use's screen of it, live, at /computer-use/containers/desktop.",
         inputs: %{

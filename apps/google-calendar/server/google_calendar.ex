@@ -206,7 +206,7 @@ defmodule GoogleCalendar do
         name: "create_event",
         ui: "client/new-event.html",
         path: "events/new",
-        runtime_version: 5,
+        runtime_version: 9,
         description:
           "Adds an event to a calendar (Calendar's events.insert). This changes the person's calendar: do it only when they asked. Guests are told only with sendUpdates. Gives the event, with its id and link.",
         inputs: with_account.(fields, ["summary", "start"]),

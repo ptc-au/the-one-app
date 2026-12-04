@@ -58,7 +58,7 @@ defmodule IphoneSimulator do
     do: [
       %{
         page: "client/index.html",
-        runtime_version: 4
+        runtime_version: 9
       }
     ]
 
@@ -69,7 +69,7 @@ defmodule IphoneSimulator do
         name: "list",
         read_only: true,
         ui: "client/index.html",
-        runtime_version: 4,
+        runtime_version: 9,
         description:
           "The simulators you can use, on every Mac: each one's name, model, iOS version, state (stopped, starting, running, stopping, removing, gone), machine, what it's for, who created it, and when it was created and last used (ms since 1970). A Mac that didn't answer is in `failed`, with why.",
         inputs: %{type: "object", properties: %{}},
@@ -80,7 +80,7 @@ defmodule IphoneSimulator do
         read_only: true,
         ui: "client/index.html",
         path: "{simulator}",
-        runtime_version: 4,
+        runtime_version: 9,
         description: "One simulator, as `list` gives it: its state, what it's doing and why it didn't start. It is the screen of it beside the list, live where it runs: /iphone-simulator/iphone-1.",
         inputs: one(),
         outputs: @listed

@@ -302,7 +302,7 @@ defmodule Backups do
         name: "restore",
         changes: [],
         ui: "client/forms.html",
-        runtime_version: 4,
+        runtime_version: 9,
         task_support: :optional,
         description:
           "Brings back what a backup holds under `blobs` that's gone from the network, such as one person's or one app's data, or a file. It changes nothing that's there",

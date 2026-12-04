@@ -216,16 +216,13 @@ pub fn forget(entrypoint: &str, subject: Option<&str>) {
     HOSTS.open.lock().expect("no host panics").remove(&format!("{}|{entrypoint}", subject.unwrap_or_default()));
 }
 
-/// A phone opens an app in its page, as a frame, unless its page is of a version this program speaks: then
-/// its window is drawn natively over the page (`renderer`), or brought forward if it's open. → whether it was.
+/// A phone draws an app's window natively over its page (`renderer`), or brings it forward if it's open. → whether it
+/// was.
 #[cfg(mobile)]
 pub async fn open_window(entrypoint: String, subject: Option<String>, link: String, icon: Option<renderer::geometry::Bounds<f32>>) -> Result<bool, String> {
     let key = format!("{}|{entrypoint}", subject.as_deref().unwrap_or_default());
     {
         let mut open = HOSTS.open.lock().expect("no host panics");
-        if WEB_VIEWS.lock().expect("no host panics").contains(&key) {
-            return Ok(false);
-        }
         if let Some(Host { to: Some(to), .. }) = open.get(&key) {
             let _ = to.send(json!({"event": "open", "payload": link}));
             return Ok(true);
@@ -237,21 +234,6 @@ pub async fn open_window(entrypoint: String, subject: Option<String>, link: Stri
         HOSTS.open.lock().expect("no host panics").remove(&key);
     }
     opened
-}
-
-/// The apps whose native window closed as it sent a version of the protocol this program doesn't speak, which open
-/// in the page from then on.
-#[cfg(mobile)]
-static WEB_VIEWS: LazyLock<Mutex<std::collections::HashSet<String>>> = LazyLock::new(Default::default);
-
-/// Opens an app in the page, as a frame, in place of its native window, as `open_window` does one that isn't drawn natively.
-#[cfg(mobile)]
-pub fn open_web_view(entrypoint: String, subject: Option<String>, link: String) -> Result<(), String> {
-    let key = format!("{}|{entrypoint}", subject.as_deref().unwrap_or_default());
-    HOSTS.open.lock().expect("no host panics").remove(&key);
-    WEB_VIEWS.lock().expect("no host panics").insert(key);
-    crate::app().shell.emit("open", json!(link));
-    Ok(())
 }
 
 #[cfg(not(mobile))]
@@ -420,7 +402,7 @@ pub(crate) async fn talk(stream: impl AsyncRead + AsyncWrite + Send + 'static) {
     HOSTS.frames.lock().expect("no host panics").remove(&label);
     // What it was asked and won't answer is answered so.
     ASKED_SHIMS.lock().expect("no host panics").retain(|_, (asked, _)| !asked.same_channel(&to));
-    // It's forgotten, unless another window has taken its place (`open_web_view`).
+    // It's forgotten, unless another window has taken its place.
     if let Some(key) = key {
         let mut open = HOSTS.open.lock().expect("no host panics");
         if open.get(&key).is_some_and(|host| host.to.as_ref().is_some_and(|ours| ours.same_channel(&to))) {

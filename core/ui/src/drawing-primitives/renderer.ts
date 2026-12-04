@@ -10,8 +10,7 @@
 // has run, as one commit. Each event is a direct call the other way (`Events`).
 //
 // A host has one runtime version (`RUNTIME_VERSION`), as Expo's native runtime has, which an app's entrypoint names
-// (`runtime_version`); a computer whose version is older, or a page that names none, doesn't open it, saying why, and
-// a phone's opens it in its web view. A change a host of this
+// (`runtime_version`); a host whose version is older doesn't open it, saying it needs a newer One App. A change a host of this
 // version couldn't draw (a new type, prop, mutation, token kind, style property or condition, or a change to how they
 // cross) is a new version. A host draws every version up to its own.
 //
@@ -22,15 +21,8 @@
 // style's name or value.
 
 /** The runtime version the tables say they need: a host's own (`RUNTIME_VERSION` in `clients/app/renderer/src/lib.rs`) is
- * this one or later, and is what an entrypoint names (`runtime_version`). 3 made each mutation and event a direct call, 4 added
- * `intersection`, 5 an app's own tokens (`Styles.tokens`) and the values of a dynamic style (`Dynamic`). A host of 6 draws CSS's own
- * values where a token isn't the point (`fontSize`, `boxShadow`'s text, `backgroundImage`) and keyframes that start
- * once drawn and end (`animationDelay` and the rest), which a host of 5 leaves out; a host of 7 says which press of
- * the keyboard each `keydown` is (`Event.press`), which a host of 6 leaves out, so a page on one hears every key as
- * it did; the tables say 6 once every host has it. 8 added `voice`, a call's audio over WebRTC, which a host says it
- * draws (`Mutations.voice`), as `video` did at 5: the tables need no more, and a page that draws one names 8. 9 added `filter` (`blur()`)
- * and `conic-gradient()` in `backgroundImage`, which a host of 8 leaves undrawn: the tables need no more, and a page that uses one names 9. */
-export const RUNTIME_VERSION = 5
+ * this one or later, and is what an entrypoint names (`runtime_version`). */
+export const RUNTIME_VERSION = 9
 
 /** A node, as the host knows it. `0` is the root, which the host makes: an app's window, or its frame. */
 export type Id = number
@@ -136,7 +128,7 @@ export interface Event {
   altKey?: boolean
   ctrlKey?: boolean
   metaKey?: boolean
-  /** With `keydown`, from a host of runtime version 7: which press of the keyboard it is, counted from the window's
+  /** With `keydown`: which press of the keyboard it is, counted from the window's
    * own, the same for each node it's told to and then the page (`keydown()`), so a page tells one press from the next,
    * and a key a handler used (`preventDefault`) stops there. */
   press?: number
@@ -386,8 +378,8 @@ export interface Props {
    * input arrives: past `dragConstraints` (pixels from where its style puts it) it gives as a rubber band, as loose as
    * `dragElastic`; let go, it's told `dragend` (`offset`, `velocity` in pixels a second) and springs from there, at
    * that speed, to where its style puts it. While it's dragged, it's told `drag` as it moves (`offset`, as far as it's
-   * held from where its style puts it), which a host before this one doesn't say, and `dragtransitionend` once it has
-   * sprung to rest, as Motion's `onDragTransitionEnd`, which a host before that one doesn't say. */
+   * held from where its style puts it), and `dragtransitionend` once it has sprung to rest, as Motion's
+   * `onDragTransitionEnd`. */
   drag?: "x" | "y" | boolean
   dragConstraints?: { top?: number; left?: number; right?: number; bottom?: number }
   dragElastic?: number
@@ -398,8 +390,7 @@ export interface Props {
   /** Told `transitionend` once everything its style moved (`transition`) has all but arrived, within a twenty-fifth of its
    * way and 8 points, as SwiftUI's `.logicallyComplete` (`rest: false`), a little before it's drawn at rest, and again as
    * it comes to rest (`rest: true`), as CSS's and SwiftUI's `.removed`: what waits for it to land or to rest waits for
-   * these, never a timer. Once each for the node and not each property it moved; a host before this one doesn't say it,
-   * and one before `rest` tells once, as it all but arrives. */
+   * these, never a timer. Once each for the node and not each property it moved. */
   onTransitionEnd?: true
   /** `box`, `scroll`: moves from where it was laid out to where it is as that changes, by a spring the host draws
    * (Motion's `layout`), and from where what has the same `layoutId` was a moment ago, where it's new. */

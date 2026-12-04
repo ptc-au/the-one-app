@@ -60,7 +60,7 @@ defmodule GitRepos do
     ]
 
   @impl true
-  def entrypoints, do: [%{page: "client/index.html", runtime_version: 4}]
+  def entrypoints, do: [%{page: "client/index.html", runtime_version: 9}]
 
   @impl true
   def tools do
@@ -106,7 +106,7 @@ defmodule GitRepos do
         name: "list",
         read_only: true,
         ui: "client/index.html",
-        runtime_version: 4,
+        runtime_version: 9,
         description:
           "Every repo you may read, the latest pushed first: its name, whose it is, who can see it, its description, when it was last pushed, and whether you push to it",
         inputs: only.(%{}, []),
@@ -170,7 +170,7 @@ defmodule GitRepos do
         read_only: true,
         ui: "client/index.html",
         path: "{owner}/{name}",
-        runtime_version: 4,
+        runtime_version: 9,
         description:
           "A repo's page, by its owner as it's shown and its name, as GitHub's are: its top folder at its default branch, as `tree` gives it, with its README. It's Git Repos' screen of it, at /git-repos/alice/notes.",
         inputs: only.(%{owner: owner, name: %{type: "string", description: "Its name without its owner: notes"}}, ["owner", "name"]),

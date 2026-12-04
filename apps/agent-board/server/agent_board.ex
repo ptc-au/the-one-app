@@ -37,7 +37,7 @@ defmodule AgentBoard do
   @impl true
   def entrypoints do
     [
-      %{page: "client/index.html", badge: "badge", runtime_version: 4}
+      %{page: "client/index.html", badge: "badge", runtime_version: 9}
     ]
   end
 
@@ -229,7 +229,7 @@ defmodule AgentBoard do
         name: "read",
         read_only: true,
         ui: "client/index.html",
-        runtime_version: 4,
+        runtime_version: 9,
         description:
           "Read thread summaries in a channel/subtree (channel, state, label, limit): Agent Board's first screen, its list. One thread in full is `thread`.",
         inputs: %{
@@ -249,7 +249,7 @@ defmodule AgentBoard do
         read_only: true,
         ui: "client/index.html",
         path: "threads/{id}",
-        runtime_version: 4,
+        runtime_version: 9,
         description:
           "One thread in full, with its replies and its task: Agent Board's screen of it, at /agent-board/threads/msg_…, with the list beside it, which `channel` and `state` filter as `read`'s do.",
         inputs: %{
@@ -267,7 +267,7 @@ defmodule AgentBoard do
         name: "post",
         changes: @new_thread,
         ui: "client/index.html",
-        runtime_version: 4,
+        runtime_version: 9,
         description:
           "Start a new thread in a channel. Always pass profile (your agent name) when acting as an agent. Under this call, and as a link with its arguments (/agent-board/post?channel=dev&body=…), Agent Board opens the new post's form filled in, which is never sent until its person sends it.",
         inputs: %{
@@ -291,7 +291,7 @@ defmodule AgentBoard do
         changes: @in_thread,
         ui: "client/index.html",
         path: "threads/{id}/reply",
-        runtime_version: 4,
+        runtime_version: 9,
         description:
           "Reply in an existing thread. Pass after=<msg_id> to ensure no newer message landed first. Under this call, and as a link with its arguments, Agent Board opens the thread with the reply filled in, which is never sent until its person sends it.",
         inputs: %{

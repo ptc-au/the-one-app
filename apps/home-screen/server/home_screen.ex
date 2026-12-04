@@ -33,7 +33,7 @@ defmodule HomeScreen do
   alias OneCore.Apps.Icons
 
   @impl true
-  def entrypoints, do: [%{page: "client/index.html", category: "launcher", runtime_version: 4}]
+  def entrypoints, do: [%{page: "client/index.html", category: "launcher", runtime_version: 9}]
 
   # Colour Mode is in Settings' Appearance, and whether a computer's app opens at login in its General, which a phone has
   # no login to open at and so doesn't list, each drawn by this app's component.
@@ -132,7 +132,7 @@ defmodule HomeScreen do
         name: "pages",
         read_only: true,
         ui: "client/index.html",
-        runtime_version: 4,
+        runtime_version: 9,
         description: """
         Gives your Home Screen: its pages, in order, each what's on it and whether it's hidden (`pages`), its App
         Library, every app that runs for you by category, yours, your groups' and everyone's (`library`), the widgets
@@ -196,7 +196,7 @@ defmodule HomeScreen do
         read_only: true,
         ui: "client/index.html",
         path: "library",
-        runtime_version: 4,
+        runtime_version: 9,
         description:
           "Your App Library: every app that runs for you, yours, your groups' and everyone's, by category, as `pages` gives it: the Home Screen's App Library, at /home-screen/library.",
         inputs: none,
@@ -205,7 +205,7 @@ defmodule HomeScreen do
       %{
         name: "reorder",
         ui: "client/index.html",
-        runtime_version: 4,
+        runtime_version: 9,
         description: """
         Puts your groups' Home Screens in an order, by the groups (`permissions_groups`), as you move between them:
         yours is always first and everyone's last. A group left out, or one you join later, comes after those given.

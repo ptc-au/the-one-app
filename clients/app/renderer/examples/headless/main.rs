@@ -351,8 +351,6 @@ fn run(args: &[String], context: &Context, bytecode: Option<&std::path::Path>, o
     let blank = std::rc::Rc::new(std::cell::RefCell::new(None));
     let blanking = blank.clone();
     let on_event = move |event| match event {
-        // A window would open it in a web view instead.
-        Event::Mismatched(why) => saying.borrow_mut().push(format!("it opens in a web view: {why}")),
         Event::Failed(why) => saying.borrow_mut().push(format!("its page didn't start: {why}")),
         Event::Crashed(why) => *crashing.borrow_mut() = Some(why),
         Event::Blank(why) => *blanking.borrow_mut() = Some(why),

@@ -441,7 +441,7 @@ defmodule OneCore.App do
       def icon, do: "icon.png"
 
       @impl true
-      def entrypoints, do: [%{page: "client/index.html", runtime_version: 5}]
+      def entrypoints, do: [%{page: "client/index.html", runtime_version: 9}]
 
   - An entrypoint may say its `category`, one of the app's categories above, where it's for something else than its
     app (`category: "Devices"`); One Core passes it to the launcher as it is, which otherwise places it by its app's. One

@@ -65,7 +65,7 @@ defmodule SignIn do
       %{
         name: "invite",
         ui: "client/forms.html",
-        runtime_version: 4,
+        runtime_version: 9,
         description: """
         Makes a link someone new joins the network by, which you send them however you like: nothing is sent for you.
         Their username comes from how they sign in, so you name none. With `email` only the Google account with that
@@ -460,7 +460,7 @@ defmodule SignIn do
       %{
         name: "name",
         ui: "client/forms.html",
-        runtime_version: 4,
+        runtime_version: 9,
         description: "Changes the name you go by in the network",
         inputs: %{
           type: "object",
@@ -472,7 +472,7 @@ defmodule SignIn do
       %{
         name: "username",
         ui: "client/forms.html",
-        runtime_version: 4,
+        runtime_version: 9,
         task_support: :optional,
         description: """
         Changes your username, which your addresses are under (`users/<username>`, `/git-repos/<username>/notes`), or

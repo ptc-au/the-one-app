@@ -189,7 +189,7 @@ defmodule Permissions do
         name: "group",
         changes: ["groups", "members", "shared", "check", "users"],
         ui: "client/forms.html",
-        runtime_version: 4,
+        runtime_version: 9,
         description: "Makes a group, with you as its owner and its first member",
         inputs: %{
           type: "object",

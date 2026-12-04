@@ -14,7 +14,7 @@ defmodule Settings do
 
   # It's about whoever opens it, wherever it's installed, as Vault and Devices are.
   @impl true
-  def entrypoints, do: [%{page: "client/index.html", category: "settings", badge: "badge", runtime_version: 4}]
+  def entrypoints, do: [%{page: "client/index.html", category: "settings", badge: "badge", runtime_version: 9}]
 
   @impl true
   def requires, do: %{"core" => ">= 0.37.341"}
@@ -50,7 +50,7 @@ defmodule Settings do
         name: "sections",
         read_only: true,
         ui: "client/index.html",
-        runtime_version: 4,
+        runtime_version: 9,
         description:
           "What the apps you have add to Settings (`settings/0`): each with the app that adds it and its " <>
             "title, icon and whether it's trusted, which decides where its component is drawn, and a section's " <>
@@ -92,7 +92,7 @@ defmodule Settings do
         read_only: true,
         ui: "client/index.html",
         path: "{app}/{section}",
-        runtime_version: 4,
+        runtime_version: 9,
         description:
           "One section of Settings' sidebar, as `sections` lists it, by the app that adds it and its component: " <>
             "Settings' screen of it, /settings/vault/accounts. Without `section`, the app's first. Its other inputs are the section's own, " <>
@@ -112,7 +112,7 @@ defmodule Settings do
         read_only: true,
         ui: "client/index.html",
         path: "updates",
-        runtime_version: 4,
+        runtime_version: 9,
         description: "Settings' Updates: this device's update. An app's is its page's Update (`apps_update`).",
         inputs: %{type: "object", properties: %{}},
         outputs: %{type: "object", properties: %{}}
@@ -122,7 +122,7 @@ defmodule Settings do
         read_only: true,
         ui: "client/index.html",
         path: "apps/{name}",
-        runtime_version: 4,
+        runtime_version: 9,
         description:
           "One app you have, as `apps` lists it: Settings' page of it, whose it is and Update, at /settings/apps/notes.",
         inputs: %{

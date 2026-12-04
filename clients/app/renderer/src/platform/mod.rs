@@ -133,9 +133,8 @@ pub enum Event {
     Live,
     /// It was closed: by the person, or by `close`.
     Closed,
-    /// Its page uses what this host can't draw, which it says in its place: why.
-    Mismatched(String),
-    /// Its page's module didn't run, so it says only that its app didn't open: why.
+    /// Its page's module didn't run, or it uses what this host can't draw, so it says only that its app didn't open:
+    /// why.
     Failed(String),
     /// Its person pulled it home past the rail's tip, or tapped the tip's Got it, so it shows on no window from now on
     /// (`Windows::set_tip`).

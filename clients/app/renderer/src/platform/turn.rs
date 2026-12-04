@@ -322,7 +322,7 @@ impl Windows {
             if let Some(why) = window.screen.as_ref().ok().and_then(|screen| screen.mismatched.clone()) {
                 window.screen = Err(format!("{} didn't open: {why}", window.title));
                 window.dirty = true;
-                (window.on_event)(Event::Mismatched(why));
+                (window.on_event)(Event::Failed(why));
             }
         }
         // A window hands the display at most one frame a refresh: what changes after it has drawn is drawn once the
