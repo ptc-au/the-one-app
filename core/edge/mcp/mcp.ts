@@ -31,7 +31,12 @@ interface Who {
 declare global {
   interface Env {
     /** The app that signs people in: who a request is from, or the answer for one from nobody signed in. */
-    WHO?: { who(request: Request): Promise<Who | { refused: Response }>; device(origin: string, device: string): Promise<Who | null> };
+    WHO?: {
+      who(request: Request): Promise<Who | { refused: Response }>;
+      device(origin: string, device: string): Promise<Who | null>;
+      /** A tool call the browser or assistant `device`, which is `who`'s, makes, signed for it (`client::signed`). */
+      attest?(who: string, device: string, name: string, args: Record<string, unknown>): Promise<unknown>;
+    };
     /** What each assistant let in over HTTP has seen of each app's data (`mcp/seen.ts`). */
     SEEN: DurableObjectNamespace<import("./seen.ts").Seen>;
   }
@@ -171,7 +176,7 @@ async function mcp(request: Request, env: Env, ctx: ExecutionContext) {
   if (asked && !who.session && who.apps) return withCookies(await router(env, asked, new URL(request.url).origin, who), who.cookies);
   // What an assistant has seen is kept here, as it says none itself; a browser's page keeps its own.
   const seen = who.session ? undefined : env.SEEN.getByName(who.device);
-  const said = seen ? withSeen(body, await seen.seen()) : body;
+  const said = await attested(env, who, seen ? withSeen(body, await seen.seen()) : body);
   const answer = await forward(env, said, { device: who.device }, request.headers, mode(new URL(request.url)), { signal: request.signal, ctx });
   if (seen) await sawIn(seen, answer);
   if (!(await nobodys(answer))) return withCookies(answer, who.cookies);
@@ -181,6 +186,25 @@ async function mcp(request: Request, env: Env, ctx: ExecutionContext) {
   const name = who.who.replace(/^users\//, "");
   const why = `This browser signed in as ${name}, but the network's servers didn't know it as theirs. Sign in again, and if this happens again, tell whoever runs the network.`;
   return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32000, message: why, data: status(Code.UNAUTHENTICATED, "DEVICE_NOT_SIGNED_IN", why) } }, { status: 401 });
+}
+
+/**
+ * The request `body`, where it's a tool call, signed by the app that signs people in for the browser or assistant
+ * `who` (`one/signed`), which holds no key to sign it itself, so a device a server asks something of for it knows its
+ * person asked it (`client::signed`). Anything it said was signed is dropped, as only a device's own signature is
+ * believed.
+ */
+async function attested(env: Env, who: Who, body: string) {
+  try {
+    const call = JSON.parse(body);
+    if (call?.method !== "tools/call" || typeof call.params?.name !== "string") return body;
+    const { "one/signed": _, ...meta } = call.params._meta ?? {};
+    const args = typeof call.params.arguments === "object" && call.params.arguments !== null ? call.params.arguments : {};
+    const signed = await env.WHO?.attest?.(who.who, who.device, call.params.name, args);
+    return JSON.stringify({ ...call, params: { ...call.params, _meta: { ...meta, ...(signed !== undefined && { "one/signed": signed }) } } });
+  } catch {
+    return body;
+  }
 }
 
 /** The request `body` saying it has seen `seen` too, besides what it says it has, or as it is where it isn't one. */
@@ -436,7 +460,10 @@ async function forward(
   // How long the client says it waits (`_meta.timeout`, in milliseconds, as gRPC's `grpc-timeout`), which a server that
   // stops waits for it for no longer than (`OneCore.Mcp`). One that says none is waited for as a server's default has it.
   const timeout = typeof meta.timeout === "number" && Number.isInteger(meta.timeout) && meta.timeout >= 0 ? meta.timeout : undefined
-  const forwardedMeta = { ...mcp, ...from, traceparent, ...(timeout !== undefined && { timeout }), ...(typeof subject === "string" && { subject }), ...(typeof app === "string" && { app }), ...(mode && { mode }), ...(session && { session }) };
+  // A tool call's signature by the device or the edge that made it, which a server passes on to whatever it asks for
+  // it (`client::signed`).
+  const signed = "device" in from && typeof meta["one/signed"] === "object" && meta["one/signed"] !== null ? { "one/signed": meta["one/signed"] } : {};
+  const forwardedMeta = { ...mcp, ...from, ...signed, traceparent, ...(timeout !== undefined && { timeout }), ...(typeof subject === "string" && { subject }), ...(typeof app === "string" && { app }), ...(mode && { mode }), ...(session && { session }) };
   message = JSON.stringify({ ...call, params: { ...call.params, _meta: forwardedMeta } });
   // A notification, which has no answer (no `id`), as a device telling what it measured, is tried once and not held: it
   // wakes no sleeping server (`fallback/decide.ts`), and a device keeps what it couldn't tell for next time
