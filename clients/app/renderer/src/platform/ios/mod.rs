@@ -632,7 +632,7 @@ impl NativeWindow {
     /// What its safe area leaves out (the status bar, the Dynamic Island, the home indicator), as tao says it: the
     /// room between its inner rectangle and its outer one, in points; and at its bottom what the keyboard covers, as
     /// its view's keyboard guide says it, where that's more.
-    fn insets(&self) -> Edges<f32> {
+    pub fn insets(&self) -> Edges<f32> {
         let scale = self.window.scale_factor();
         let (Ok(inner), Ok(outer)) = (self.window.inner_position(), self.window.outer_position()) else { return Edges::default() };
         let (inner_size, outer_size) = (self.window.inner_size(), self.window.outer_size());
