@@ -155,7 +155,8 @@ defmodule OneCore.Apps.Calls do
               if refused.code != :failed_precondition and nested?(versions, about["app"], __STACKTRACE__),
                 do: reraise(why, __STACKTRACE__)
 
-              if refused.reason, do: Status.put(why, Status.new(refused.code, why, reason: refused.reason))
+              if refused.reason || refused.code != :unknown,
+                do: Status.put(why, Status.new(refused.code, why, reason: refused.reason))
               {:refused, why}
           end
         end)
@@ -501,13 +502,23 @@ defmodule OneCore.Apps.Calls do
   @doc """
   Makes a scheduled job's call, the `tool` of the app that `name` is for `at` with its `inputs`, as the clock: for
   `subject`, asked by nobody, and never passed on. What went wrong is logged as an error where it did
-  (`OneCore.Apps.held/2`), and here as a warning, that a job failed, which the alert "scheduled jobs failing" counts
-  (a refused one is logged only here). Nobody is told it ran: a job that changes what a screen shows says so itself
-  (`OneCore.Call.changed/1`).
+  (`OneCore.Apps.held/2`), and here as a warning, that a job failed, which the alert "scheduled jobs failing" counts.
+  Nobody outside asked it, so a job refused is the app refusing its own inputs: logged here as an error, unless it's
+  a state whoever it's for must change (`code: :failed_precondition`, a key not handed over yet), which is quiet.
+  Nobody is told it ran: a job that changes what a screen shows says so itself (`OneCore.Call.changed/1`).
   """
   def fire(at, name, subject, job) do
-    with {:error, why} <- call(name, job.tool, job.inputs, {nil, subject}, true),
-         do: Logger.warning("#{name}'s scheduled #{job.tool} for #{subject} (deployed for #{at}) failed: #{why}")
+    case call(name, job.tool, job.inputs, {nil, subject}, true) do
+      {:error, why} ->
+        Logger.warning("#{name}'s scheduled #{job.tool} for #{subject} (deployed for #{at}) failed: #{why}")
+
+      {:refused, why} ->
+        if not Status.precondition?(Status.taken(why)),
+          do: Logger.error("#{name}'s scheduled #{job.tool} for #{subject} (deployed for #{at}) was refused: #{why}")
+
+      _ ->
+        :ok
+    end
   end
 
   @doc """

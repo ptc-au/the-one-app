@@ -82,7 +82,10 @@ defmodule OneCore.Apps do
 
     kind, reason ->
       said = why(kind, reason, __STACKTRACE__)
-      OneCore.Status.logged(kind, reason, __STACKTRACE__, said)
+      # A state what it was asked of isn't in (`OneCore.Call.Refused`) is no error of the app, as a tool's refusal isn't.
+      unless match?({:error, %{__struct__: Call.Refused, code: :failed_precondition}}, {kind, reason}),
+        do: OneCore.Status.logged(kind, reason, __STACKTRACE__, said)
+
       why = Enum.reduce(versions, said, &Version.own_names(&2, &1))
       why = if said?(kind, reason), do: why, else: fault(why)
       # What kind of error it is, where what was raised says, goes with it to the answer (`OneCore.Status`).

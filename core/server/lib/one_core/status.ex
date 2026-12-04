@@ -116,6 +116,10 @@ defmodule OneCore.Status do
     raise Error, message: message, code: code, reason: info["reason"], domain: info["domain"] || "core", metadata: info["metadata"] || %{}
   end
 
+  @doc "Whether `status`, one `put/2` remembered or `nil`, says a state what's asked of isn't in (`FAILED_PRECONDITION`)."
+  def precondition?(%{"code" => number}), do: name(number) == :failed_precondition
+  def precondition?(_status), do: false
+
   @doc "The status of what was raised, `Error`'s own; and of a call that took too long, `DEADLINE_EXCEEDED`. Else `nil`."
   def of(:error, %Error{} = error, message),
     do: new(error.code, message, reason: error.reason, domain: error.domain, metadata: error.metadata, retry_delay: error.retry_delay)
