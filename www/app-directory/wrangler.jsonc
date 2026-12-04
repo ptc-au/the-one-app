@@ -3,9 +3,6 @@
   "main": "worker.ts",
   "compatibility_date": "2026-11-01",
   "workers_dev": false,
-  // /apps and everything under it; the rest of one.ptcau.dev is marketing's, which has the custom domain (Cloudflare
-  // runs a route before a Worker on the same hostname's custom domain).
-  "routes": [{ "pattern": "one.ptcau.dev/apps", "zone_name": "ptcau.dev" }, { "pattern": "one.ptcau.dev/apps/*", "zone_name": "ptcau.dev" }],
   // Its stylesheet, at /apps/style.css.
   "assets": { "directory": "public" },
   "d1_databases": [
