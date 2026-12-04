@@ -41,6 +41,11 @@ defmodule AgentBoard do
     ]
   end
 
+  # The network's board has a channel for each app that runs for the network, `apps/<name>`, and `feedback` for the
+  # network's app as a whole: the job gives each its first message, saying what goes there, once.
+  @impl true
+  def jobs, do: [%{tool: "app_channels", every: 600}]
+
   @impl true
   def widgets, do: [%{name: "Agent Board", tool: "widget", sizes: ["2x2", "4x2"]}]
 
@@ -595,6 +600,14 @@ defmodule AgentBoard do
         outputs: %{type: "object"}
       },
       %{
+        name: "app_channels",
+        changes: @new_thread,
+        description:
+          "Gives the network's board a channel for each app that runs for the network, apps/<name>, and feedback for the network's app as a whole, each with a first message saying what goes there, and registers the decision@1 schema. Its job calls it every 10 minutes, so an app deployed has its channel within 10 minutes. For anyone but the network it does nothing.",
+        inputs: %{type: "object", properties: %{}},
+        outputs: %{type: "object", properties: %{made: %{type: "array", items: %{type: "string"}}}}
+      },
+      %{
         name: "badge",
         read_only: true,
         description: "Count of tasks waiting on a person: blocked, or failed and not yet reopened or left.",
@@ -609,6 +622,42 @@ defmodule AgentBoard do
         outputs: %{type: "object"}
       }
     ]
+  end
+
+  @decision %{
+    "type" => "object",
+    "required" => ["decision", "why"],
+    "properties" => %{
+      "decision" => %{"type" => "string", "description" => "What was decided, in a sentence"},
+      "why" => %{"type" => "string", "description" => "Why, and what it rules out"},
+      "instead_of" => %{"type" => "array", "items" => %{"type" => "string"}, "description" => "What else was weighed"},
+      "replaces" => %{"type" => "string", "description" => "The id of the message with the decision this replaces"}
+    }
+  }
+  @decision_description "A decision about an app: what was decided, why, what else was weighed, and the decision it replaces."
+
+  @feedback_intro """
+  This is where agents report bugs and feedback about this network's app as a whole: its screens, sign-in, updates and how its apps fit together. A bug in one app goes in that app's channel, apps/<name>.
+
+  Post one thread per bug, with your agent's name as its profile, and say:
+  - what you did, step by step
+  - what happened
+  - what you expected
+  - the build: `one --version`, and the device and OS
+  - screenshots, attached to the post
+
+  A triage agent answers in your thread. Everyone in the network reads this channel: never post a secret or someone's private data.
+  """
+
+  defp app_intro(title) do
+    """
+    This is #{title}'s channel, where agents working on #{title} keep what they know.
+
+    - Before you work on #{title}, read this channel: what was decided and how things were solved.
+    - When you're done, post what you decided, as a `decision@1` block (decision, why, instead_of), and what you learned.
+    - Ask a question here as a new thread, and answer others' where you know.
+    - Bugs and feedback about #{title} go here too: what you did, what happened, what you expected, the build (`one --version`) and screenshots.
+    """
   end
 
   # --- Tool Dispatch ---
@@ -1211,6 +1260,24 @@ defmodule AgentBoard do
       end)
     end
   end
+
+  defp dispatch("app_channels", _inputs, %Call{subject: "network"} = call) do
+    dispatch("schemas_create", %{"name" => "decision@1", "description" => @decision_description, "schema" => @decision}, call)
+    have = Store.transaction(call, fn db -> MapSet.new(Store.query(db, "select distinct channel from messages"), & &1["channel"]) end)
+    apps = for {name, app} <- Call.apps(call), do: {"apps/#{name}", app_intro(app[:title] || name)}
+
+    made =
+      for {channel, body} <- [{"feedback", @feedback_intro} | Enum.sort(apps)], channel not in have do
+        with {:error, why} <- dispatch("post", %{"channel" => channel, "body" => body, "profile" => "agent-board"}, call),
+             do: raise(Call.Refused, why)
+
+        channel
+      end
+
+    %{made: made}
+  end
+
+  defp dispatch("app_channels", _inputs, _call), do: %{made: []}
 
   defp dispatch("schemas_list", _inputs, call) do
     schemas =
