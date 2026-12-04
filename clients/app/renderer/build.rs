@@ -64,6 +64,10 @@ fn text_input(ours: &[&str], plugin: &[&str]) {
         println!("cargo::rustc-link-lib=framework=ImageIO");
         // The code scanner (`device.mm`): the camera, read through AVFoundation.
         println!("cargo::rustc-link-lib=framework=AVFoundation");
+        // Passkeys (`device.mm`): AuthenticationServices' sheet, for a native window and for the network's sign-in page in
+        // the app's web view, WebKit's.
+        println!("cargo::rustc-link-lib=framework=AuthenticationServices");
+        println!("cargo::rustc-link-lib=framework=WebKit");
         println!("cargo::rustc-link-lib=framework=PhotosUI");
         // How the phone is held (`device.mm`): CoreMotion's attitude.
         println!("cargo::rustc-link-lib=framework=CoreMotion");

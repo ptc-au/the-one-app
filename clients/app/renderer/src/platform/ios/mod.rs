@@ -796,6 +796,14 @@ unsafe extern "C" {
     fn device_orientation(on: bool, tilted: extern "C" fn(f64, f64, f64)) -> bool;
     fn device_text_size() -> f64;
     fn device_status_bar(view: *mut c_void, context: *mut c_void, tapped: extern "C" fn(*mut c_void));
+    fn device_passkey(view: *mut c_void, request: *const c_char, create: bool, context: *mut c_void, done: extern "C" fn(*mut c_void, *const c_char, *const c_char)) -> bool;
+    fn device_passkeys_in(web: *mut c_void);
+}
+
+/// Lets the network's sign-in page in the app's web view, the WKWebView `web`, ask for passkeys from AuthenticationServices'
+/// sheet, as a native window's page does (`Device::passkey`), on the main thread.
+pub fn passkeys_in(web: *mut c_void) {
+    unsafe { device_passkeys_in(web) }
 }
 
 impl crate::view::Device for Device {
@@ -857,6 +865,18 @@ impl crate::view::Device for Device {
         shown
     }
 
+    // AuthenticationServices' passkey sheet (`device_passkey`).
+    fn passkey(&mut self, create: bool, request: &str, done: Box<dyn FnOnce(Result<Option<serde_json::Value>, String>) + Send>) -> bool {
+        // The sheet tells it once, and one that doesn't show tells nothing.
+        let context = Box::into_raw(Box::new(done)) as *mut c_void;
+        let request = cstring(request);
+        let shown = unsafe { device_passkey(self.view as *mut c_void, request.as_ptr(), create, context, passkey_answered) };
+        if !shown {
+            drop(unsafe { Box::from_raw(context as *mut PasskeyAnswered) });
+        }
+        shown
+    }
+
     fn open_files(&mut self, accept: &[String], multiple: bool, chosen: Box<dyn FnOnce(Vec<std::path::PathBuf>) + Send>) -> bool {
         // The picker tells it once, as it closes, and one that doesn't show tells nothing.
         let context = Box::into_raw(Box::new(chosen)) as *mut c_void;
@@ -887,6 +907,20 @@ extern "C" fn tilted(alpha: f64, beta: f64, gamma: f64) {
 extern "C" fn code_read(context: *mut c_void, error: i64, text: *const c_char) {
     let read = unsafe { Box::from_raw(context as *mut CodeRead) };
     read(if error != 0 { Err(error) } else if text.is_null() { Ok(None) } else { Ok(Some(unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned())) });
+}
+
+type PasskeyAnswered = Box<dyn FnOnce(Result<Option<serde_json::Value>, String>) + Send>;
+
+/// The passkey sheet answered (`device_passkey`): `credential` is WebAuthn's JSON of the passkey used or made, or
+/// `error` why it couldn't, and neither where its person cancelled.
+extern "C" fn passkey_answered(context: *mut c_void, error: *const c_char, credential: *const c_char) {
+    let done = unsafe { Box::from_raw(context as *mut PasskeyAnswered) };
+    let text = |text: *const c_char| (!text.is_null()).then(|| unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned());
+    done(match (text(error), text(credential)) {
+        (Some(error), _) => Err(error),
+        (None, Some(credential)) => serde_json::from_str(&credential).map(Some).map_err(|error| error.to_string()),
+        (None, None) => Ok(None),
+    });
 }
 
 /// The document scanner or the picker of files closed (`device_scan`, `device_open_files`), `files` the JSON array of the

@@ -5,11 +5,13 @@
 #include <string>
 
 #import <AVFoundation/AVFoundation.h>
+#import <AuthenticationServices/AuthenticationServices.h>
 #import <CoreMotion/CoreMotion.h>
 #import <PhotosUI/PhotosUI.h>
 #import <UIKit/UIKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <VisionKit/VisionKit.h>
+#import <WebKit/WebKit.h>
 
 typedef void (*DevicePicked)(void* context, int64_t node, const char* value);
 
@@ -547,4 +549,173 @@ extern "C" void device_status_bar(UIView* view, void* context, DeviceTapped tapp
   bar.tapped = tapped;
   bar.delegate = bar;
   [view addSubview:bar];
+}
+
+// What hears a passkey's answer: WebAuthn's JSON of the passkey used or made, or why there's none, and neither where its
+// person cancelled.
+typedef void (*DevicePasskey)(void* context, const char* error, const char* credential);
+
+static NSData* unbase64url(id text) {
+  if (![text isKindOfClass:[NSString class]]) return nil;
+  NSMutableString* plain = [[[text stringByReplacingOccurrencesOfString:@"-" withString:@"+"] stringByReplacingOccurrencesOfString:@"_" withString:@"/"] mutableCopy];
+  while (plain.length % 4) [plain appendString:@"="];
+  return [[NSData alloc] initWithBase64EncodedString:plain options:0];
+}
+
+static NSString* base64url(NSData* data) {
+  if (!data) return nil;
+  NSString* text = [data base64EncodedStringWithOptions:0];
+  text = [[text stringByReplacingOccurrencesOfString:@"+" withString:@"-"] stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
+  return [text stringByReplacingOccurrencesOfString:@"=" withString:@""];
+}
+
+// The PRF input WebAuthn's JSON asks for (`extensions.prf.eval.first`), if it asks for one.
+static NSData* prfInput(NSDictionary* request) {
+  id prf = [request[@"extensions"] isKindOfClass:[NSDictionary class]] ? request[@"extensions"][@"prf"] : nil;
+  id eval = [prf isKindOfClass:[NSDictionary class]] ? prf[@"eval"] : nil;
+  return [eval isKindOfClass:[NSDictionary class]] ? unbase64url(eval[@"first"]) : nil;
+}
+
+// One ask of AuthenticationServices' passkey sheet, which keeps itself until it's answered.
+@interface OnePasskey : NSObject <ASAuthorizationControllerDelegate, ASAuthorizationControllerPresentationContextProviding>
+@property(nonatomic, strong) UIWindow* window;
+@property(nonatomic, copy) void (^answer)(NSString* error, NSDictionary* credential);
+@property(nonatomic, strong) ASAuthorizationController* controller;
+@property(nonatomic, strong) OnePasskey* kept;
+@end
+
+@implementation OnePasskey
+// Asks for a passkey of WebAuthn's options `request` (as JSON, its binary in base64url) to be used, or with `create`
+// made, over `window`, and tells `answer`. → whether it asked.
++ (BOOL)ask:(NSDictionary*)request create:(BOOL)create window:(UIWindow*)window answer:(void (^)(NSString*, NSDictionary*))answer {
+  if (!window || ![request isKindOfClass:[NSDictionary class]]) return NO;
+  NSData* challenge = unbase64url(request[@"challenge"]);
+  if (!challenge) return NO;
+  ASAuthorizationRequest* ask;
+  if (create) {
+    NSDictionary* rp = request[@"rp"];
+    NSDictionary* user = request[@"user"];
+    if (![rp isKindOfClass:[NSDictionary class]] || ![user isKindOfClass:[NSDictionary class]]) return NO;
+    ASAuthorizationPlatformPublicKeyCredentialProvider* provider = [[ASAuthorizationPlatformPublicKeyCredentialProvider alloc] initWithRelyingPartyIdentifier:rp[@"id"]];
+    ASAuthorizationPlatformPublicKeyCredentialRegistrationRequest* made = [provider createCredentialRegistrationRequestWithChallenge:challenge name:user[@"name"] userID:unbase64url(user[@"id"])];
+    id selection = request[@"authenticatorSelection"];
+    if ([selection isKindOfClass:[NSDictionary class]] && [selection[@"userVerification"] isKindOfClass:[NSString class]]) made.userVerificationPreference = selection[@"userVerification"];
+    if (@available(iOS 18.0, *)) {
+      NSData* input = prfInput(request);
+      made.prf = input ? [[ASAuthorizationPublicKeyCredentialPRFRegistrationInput alloc] initWithInputValues:[[ASAuthorizationPublicKeyCredentialPRFAssertionInputValues alloc] initWithSaltInput1:input saltInput2:nil]]
+                       : [ASAuthorizationPublicKeyCredentialPRFRegistrationInput checkForSupport];
+    }
+    ask = made;
+  } else {
+    ASAuthorizationPlatformPublicKeyCredentialProvider* provider = [[ASAuthorizationPlatformPublicKeyCredentialProvider alloc] initWithRelyingPartyIdentifier:request[@"rpId"]];
+    ASAuthorizationPlatformPublicKeyCredentialAssertionRequest* used = [provider createCredentialAssertionRequestWithChallenge:challenge];
+    NSMutableArray* allowed = [NSMutableArray array];
+    for (id credential in [request[@"allowCredentials"] isKindOfClass:[NSArray class]] ? request[@"allowCredentials"] : @[]) {
+      NSData* identifier = [credential isKindOfClass:[NSDictionary class]] ? unbase64url(credential[@"id"]) : nil;
+      if (identifier) [allowed addObject:[[ASAuthorizationPlatformPublicKeyCredentialDescriptor alloc] initWithCredentialID:identifier]];
+    }
+    used.allowedCredentials = allowed;
+    if ([request[@"userVerification"] isKindOfClass:[NSString class]]) used.userVerificationPreference = request[@"userVerification"];
+    if (@available(iOS 18.0, *)) {
+      NSData* input = prfInput(request);
+      if (input) used.prf = [[ASAuthorizationPublicKeyCredentialPRFAssertionInput alloc] initWithInputValues:[[ASAuthorizationPublicKeyCredentialPRFAssertionInputValues alloc] initWithSaltInput1:input saltInput2:nil] perCredentialInputValues:nil];
+    }
+    ask = used;
+  }
+  OnePasskey* passkey = [[OnePasskey alloc] init];
+  passkey.window = window;
+  passkey.answer = answer;
+  passkey.kept = passkey;
+  passkey.controller = [[ASAuthorizationController alloc] initWithAuthorizationRequests:@[ ask ]];
+  passkey.controller.delegate = passkey;
+  passkey.controller.presentationContextProvider = passkey;
+  [passkey.controller performRequests];
+  return YES;
+}
+
+- (ASPresentationAnchor)presentationAnchorForAuthorizationController:(ASAuthorizationController*)controller {
+  return self.window;
+}
+
+- (void)finish:(NSString*)error credential:(NSDictionary*)credential {
+  if (self.answer) self.answer(error, credential);
+  self.answer = nil;
+  self.kept = nil;
+}
+
+- (void)authorizationController:(ASAuthorizationController*)controller didCompleteWithAuthorization:(ASAuthorization*)authorization {
+  id given = authorization.credential;
+  NSMutableDictionary* extensions = [NSMutableDictionary dictionary];
+  if ([given isKindOfClass:[ASAuthorizationPlatformPublicKeyCredentialAssertion class]]) {
+    ASAuthorizationPlatformPublicKeyCredentialAssertion* used = given;
+    if (@available(iOS 18.0, *)) {
+      if (used.prf) extensions[@"prf"] = @{@"results" : @{@"first" : base64url(used.prf.first)}};
+    }
+    NSString* identifier = base64url(used.credentialID);
+    NSMutableDictionary* response = [@{@"clientDataJSON" : base64url(used.rawClientDataJSON), @"authenticatorData" : base64url(used.rawAuthenticatorData), @"signature" : base64url(used.signature)} mutableCopy];
+    if (used.userID.length) response[@"userHandle"] = base64url(used.userID);
+    return [self finish:nil credential:@{@"id" : identifier, @"rawId" : identifier, @"type" : @"public-key", @"authenticatorAttachment" : @"platform", @"response" : response, @"clientExtensionResults" : extensions}];
+  }
+  if ([given isKindOfClass:[ASAuthorizationPlatformPublicKeyCredentialRegistration class]]) {
+    ASAuthorizationPlatformPublicKeyCredentialRegistration* made = given;
+    if (@available(iOS 18.0, *)) {
+      if (made.prf) {
+        NSMutableDictionary* prf = [@{@"enabled" : @(made.prf.isSupported)} mutableCopy];
+        if (made.prf.first) prf[@"results"] = @{@"first" : base64url(made.prf.first)};
+        extensions[@"prf"] = prf;
+      }
+    }
+    NSString* identifier = base64url(made.credentialID);
+    NSDictionary* response = @{@"clientDataJSON" : base64url(made.rawClientDataJSON), @"attestationObject" : base64url(made.rawAttestationObject), @"transports" : @[ @"internal", @"hybrid" ]};
+    return [self finish:nil credential:@{@"id" : identifier, @"rawId" : identifier, @"type" : @"public-key", @"authenticatorAttachment" : @"platform", @"response" : response, @"clientExtensionResults" : extensions}];
+  }
+  [self finish:@"That wasn't a passkey" credential:nil];
+}
+
+- (void)authorizationController:(ASAuthorizationController*)controller didCompleteWithError:(NSError*)error {
+  if ([error.domain isEqualToString:ASAuthorizationErrorDomain] && error.code == ASAuthorizationErrorCanceled) return [self finish:nil credential:nil];
+  [self finish:error.localizedDescription ?: @"The passkey didn't work" credential:nil];
+}
+@end
+
+static const char* json(NSDictionary* credential) {
+  return credential ? [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:credential options:0 error:nil] encoding:NSUTF8StringEncoding].UTF8String : NULL;
+}
+
+// The passkey sheet over `view`'s window, for WebAuthn's options `request` (JSON), to use a passkey or with `create`
+// make one: its answer goes to `done`, once. → whether it showed.
+extern "C" bool device_passkey(UIView* view, const char* request, bool create, void* context, DevicePasskey done) {
+  NSDictionary* asked = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:request length:strlen(request)] options:0 error:nil];
+  return [OnePasskey ask:asked create:create window:view.window answer:^(NSString* error, NSDictionary* credential) {
+    done(context, error.UTF8String, json(credential));
+  }];
+}
+
+// What answers the network's sign-in page in the app's web view as it asks for a passkey (`native` in
+// apps/sign-in/edge/page/passkey.ts), with the passkey sheet, which gives its PRF output where the web view's WebAuthn
+// doesn't. Only a page of the network whose passkey it is asks, at its own address: an app's page is never at an
+// https one, and WebAuthn takes http only at localhost.
+@interface OnePasskeys : NSObject <WKScriptMessageHandlerWithReply>
+@end
+
+@implementation OnePasskeys
+- (void)userContentController:(WKUserContentController*)controller didReceiveScriptMessage:(WKScriptMessage*)message replyHandler:(void (^)(id, NSString*))reply {
+  NSDictionary* asked = [message.body isKindOfClass:[NSDictionary class]] ? message.body : nil;
+  BOOL create = [asked[@"create"] boolValue];
+  NSDictionary* request = [asked[@"request"] isKindOfClass:[NSDictionary class]] ? asked[@"request"] : nil;
+  WKSecurityOrigin* origin = message.frameInfo.securityOrigin;
+  NSString* rp = create ? ([request[@"rp"] isKindOfClass:[NSDictionary class]] ? request[@"rp"][@"id"] : nil) : request[@"rpId"];
+  BOOL secure = [origin.protocol isEqualToString:@"https"] || ([origin.protocol isEqualToString:@"http"] && [origin.host isEqualToString:@"localhost"]);
+  BOOL theirs = [rp isKindOfClass:[NSString class]] && rp.length && ([origin.host isEqualToString:rp] || [origin.host hasSuffix:[@"." stringByAppendingString:rp]]);
+  if (!message.frameInfo.isMainFrame || !secure || !theirs) return reply(@{@"error" : @"Only the network's own page asks for its passkeys"}, nil);
+  BOOL asking = [OnePasskey ask:request create:create window:message.webView.window answer:^(NSString* error, NSDictionary* credential) {
+    reply(@{@"error" : error ?: [NSNull null], @"credential" : credential ?: [NSNull null]}, nil);
+  }];
+  if (!asking) reply(@{@"error" : @"The passkey sheet didn't open"}, nil);
+}
+@end
+
+// Lets the network's sign-in page in `web` ask for passkeys (`OnePasskeys`), as `window.webkit.messageHandlers.onePasskey`.
+extern "C" void device_passkeys_in(WKWebView* web) {
+  [web.configuration.userContentController addScriptMessageHandlerWithReply:[[OnePasskeys alloc] init] contentWorld:WKContentWorld.pageWorld name:@"onePasskey"];
 }

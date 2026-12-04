@@ -214,6 +214,10 @@ pub(crate) fn window(app: &AppHandle) -> Result<tauri::WebviewWindow, Box<dyn st
     let window = window.build()?;
     #[cfg(target_os = "ios")]
     cover(&window)?;
+    // The network's sign-in page asks for its passkeys from the app's own sheet (`passkeys_in`), as Android's does
+    // (`MainActivity`).
+    #[cfg(target_os = "ios")]
+    window.with_webview(|webview| renderer::platform::ios::passkeys_in(webview.inner()))?;
     #[cfg(target_os = "ios")]
     status_bar::watch(&window)?;
     #[cfg(target_os = "ios")]
