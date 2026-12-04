@@ -506,7 +506,7 @@ defmodule Notifications do
   def call("register", %{"via" => via, "token" => token, "name" => name, "key" => key, "device" => device} = inputs, call) do
     user = person(call)
     at = DateTime.to_iso8601(DateTime.utc_now(:second))
-    x_wing = inputs["x_wing"] && (OneCore.User.x_wing(key, inputs) || raise("That X-Wing key isn't one its notification key signed."))
+    x_wing = inputs["x_wing"] && (OneCore.User.x_wing(key, inputs) || raise(Call.Refused, "That X-Wing key isn't one its notification key signed."))
 
     transaction(call, fn db ->
       registered = "insert or replace into devices (token, user, via, name, at, key, device, x_wing) values (?, ?, ?, ?, ?, ?, ?, ?)"
@@ -523,7 +523,7 @@ defmodule Notifications do
 
     case transaction(call, &query(&1, removed, [token, user])) do
       [%{"name" => name}] -> %{device: name}
-      [] -> raise "No device of yours has that token.\n\n`devices` lists them."
+      [] -> raise Call.Refused, "No device of yours has that token.\n\n`devices` lists them."
     end
   end
 
@@ -540,7 +540,7 @@ defmodule Notifications do
       case inputs do
         %{"id" => id} ->
           if query(db, sql <> " where user = ? and id = ? returning id", [user, id]) == [],
-            do: raise("#{none}: you have none with id #{id}.\n\n`inbox` lists them.")
+            do: raise(Call.Refused, "#{none}: you have none with id #{id}.\n\n`inbox` lists them.")
 
           1
 
@@ -559,7 +559,7 @@ defmodule Notifications do
   defp users(call, "groups/" <> _ = to), do: Call.tool(call, "permissions", "members", %{"of" => to})["members"]
   defp users(call, "network"), do: Call.tool(call, "permissions", "members", %{"of" => "network"})["members"]
 
-  defp users(_call, to), do: raise("#{to} isn't a user, a group or the network.")
+  defp users(_call, to), do: raise(Call.Refused, "#{to} isn't a user, a group or the network.")
 
   # The app that called, by the name it goes by, or where a trusted network app notifies about another app's
   # thing (such as Permissions for a transfer), the app it names. Whoever called from outside sends it as nobody's.
@@ -628,7 +628,7 @@ defmodule Notifications do
 
   # A person's inbox is theirs whoever the call runs for: a group or the network they asked for.
   defp person(%Call{actor: "users/" <> _ = by}), do: by
-  defp person(_call), do: raise("An inbox is a person's, and nobody is asking.")
+  defp person(_call), do: raise(Call.Refused, "An inbox is a person's, and nobody is asking.")
 
   # Has this app's edge function wake the phones and browsers it went to, each sent the notification encrypted to
   # it, and forgets the ones whose push service says they're gone. Gives the ones that weren't woken, and why: with no
