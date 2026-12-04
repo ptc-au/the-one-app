@@ -36,6 +36,11 @@ impl crate::DeviceTools for Load {
             Ok(json!({"content": [{"type": "text", "text": answer.to_string()}], "structuredContent": answer}))
         })
     }
+
+    /// Device Activity's server reads each device's meter for any call of its own, which only reads.
+    fn allows(&self, _tool: &str, _arguments: &Value, call: &crate::signed::Call) -> bool {
+        crate::signed::of(&["server-load"], call)
+    }
 }
 
 /// Bytes in use, of how many there are. A container with no limit of its own has a total of 0.

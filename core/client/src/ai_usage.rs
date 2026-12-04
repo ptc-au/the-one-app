@@ -40,6 +40,11 @@ impl crate::DeviceTools for Reader {
         "ai-usage"
     }
 
+    /// AI Usage's server reads each device's plans for any call of its own, which only reads.
+    fn allows(&self, _tool: &str, _arguments: &Value, call: &crate::signed::Call) -> bool {
+        crate::signed::of(&["ai-usage"], call)
+    }
+
     fn call<'a>(&'a self, tool: &'a str, _arguments: Value) -> BoxFuture<'a, Result<Value>> {
         Box::pin(async move {
             let answer = match tool {

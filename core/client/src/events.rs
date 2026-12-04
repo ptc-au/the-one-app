@@ -295,6 +295,12 @@ impl crate::DeviceTools for Device {
         "events"
     }
 
+    /// Settings lists and switches a device's wake-ups for a call of its own (`settings_wake_ups`,
+    /// `settings_switch_wake_ups`).
+    fn allows(&self, _tool: &str, _arguments: &Value, call: &crate::signed::Call) -> bool {
+        crate::signed::of(&["settings"], call)
+    }
+
     fn call<'a>(&'a self, tool: &'a str, arguments: Value) -> BoxFuture<'a, Result<Value>> {
         Box::pin(async move {
             let mut subscribed = subscriptions(&self.home)?;
