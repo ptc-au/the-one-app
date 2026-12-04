@@ -400,7 +400,7 @@ impl Windows {
         let started = fake::time();
         let mut late = 0;
         loop {
-            if std::env::var("MAINLOOP").is_ok() | self.wait() | self.due().is_some_and(|due| due.is_zero()) {
+            if self.wait() | self.due().is_some_and(|due| due.is_zero()) {
                 self.display.wake();
             }
             if self.display.woke() && self.display.busy().is_none() {
@@ -468,7 +468,7 @@ impl Windows {
                 }
             }
         }
-        if self.wait() | std::env::var("MAINLOOP").is_ok() {
+        if self.wait() {
             self.display.wake();
         }
         if self.display.woke() && self.display.busy().is_none() {

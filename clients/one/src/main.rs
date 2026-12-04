@@ -13,8 +13,7 @@ fn main() -> ExitCode {
     // An app's own window, as the app's window or the system starts it (`app::host`).
     #[cfg(feature = "window")]
     if let (Some(entrypoint), 1) = (std::env::var("ONE_APP").ok(), std::env::args().len()) {
-        let link = std::env::var("ONE_OPEN").unwrap_or_else(|_| entrypoint.clone());
-        return app::host::run(entrypoint, std::env::var("ONE_SUBJECT").ok(), link);
+        return app::host::run(entrypoint.clone(), std::env::var("ONE_SUBJECT").ok(), entrypoint);
     }
     #[cfg(feature = "window")]
     if std::env::args().len() == 1 || std::env::args().len() == 2 && std::env::args().nth(1).is_some_and(|arg| arg.starts_with("one:")) {

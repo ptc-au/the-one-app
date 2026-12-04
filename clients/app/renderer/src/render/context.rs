@@ -4,7 +4,6 @@
 // Copyright 2022 - 2025 Zed Industries, Inc. Licensed under the Apache License, Version 2.0
 // (clients/app/renderer/LICENSE-APACHE); this file is changed from the original.
 
-use anyhow::Context as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -210,19 +209,9 @@ impl Context {
     }
 }
 
-/// The GPU to draw with: the one `ONE_GPU_DEVICE_ID` names by its PCI id, where there's more than one (as Zed's
-/// `ZED_DEVICE_ID`), or the one wgpu prefers, or a software one where there's none (Windows' WARP, Mesa's lavapipe);
+/// The GPU to draw with: the one wgpu prefers, or a software one where there's none (Windows' WARP, Mesa's lavapipe);
 /// one that draws on `canvas` where it's given.
 async fn adapter(instance: &wgpu::Instance, canvas: Option<&wgpu::Surface<'_>>) -> anyhow::Result<wgpu::Adapter> {
-    if let Ok(value) = std::env::var("ONE_GPU_DEVICE_ID") {
-        let device = parse_pci_id(&value).context("ONE_GPU_DEVICE_ID isn't a PCI id")?;
-        return instance
-            .enumerate_adapters(BACKENDS)
-            .await
-            .into_iter()
-            .find(|adapter| adapter.get_info().device == device)
-            .with_context(|| format!("no GPU {value}"));
-    }
     let options = |force_fallback_adapter| wgpu::RequestAdapterOptions { force_fallback_adapter, compatible_surface: canvas, ..Default::default() };
     match instance.request_adapter(&options(false)).await {
         Ok(adapter) => Ok(adapter),
@@ -248,11 +237,4 @@ fn weak(info: &wgpu::AdapterInfo) -> bool {
         0x1010 => true,
         _ => false,
     }
-}
-
-fn parse_pci_id(id: &str) -> anyhow::Result<u32> {
-    let id = id.trim();
-    let id = id.strip_prefix("0x").or_else(|| id.strip_prefix("0X")).unwrap_or(id);
-    anyhow::ensure!(id.len() == 4 && id.chars().all(|c| c.is_ascii_hexdigit()), "Expected a 4 digit PCI ID in hexadecimal format");
-    u32::from_str_radix(id, 16).context("parsing PCI ID as hex")
 }

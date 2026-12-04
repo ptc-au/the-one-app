@@ -70,7 +70,6 @@ pub(crate) async fn connect(address: &str) -> anyhow::Result<impl AsyncRead + As
     std::process::Command::new(cli::serving::program()?)
         .env_remove("ONE_APP")
         .env_remove("ONE_SUBJECT")
-        .env_remove("ONE_OPEN")
         .env("ONE_HIDDEN", "1")
         .stdin(std::process::Stdio::null())
         .spawn()?;
