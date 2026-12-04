@@ -24,20 +24,37 @@ defmodule GreptimeDB.Rules do
   # How long candidates are kept, in seconds.
   @kept 30 * 86_400
 
+  # The rule no query can be: GreptimeDB not taking the network's telemetry, which no rule on GreptimeDB can see,
+  # decided from the batches the network's servers send it (`GreptimeDB.ingest/1`), judged and said as every other is.
+  @arriving %{
+    "name" => "telemetry not arriving",
+    "sql" => nil,
+    "for" => 0,
+    "keep_firing_for" => 1200,
+    "description" =>
+      "GreptimeDB, the network's telemetry, hasn't taken a batch for 20 minutes or more (value: minutes since the oldest telemetry it hasn't taken; detail: why the last batch failed). While it doesn't, no other rule runs, so nothing else can fire. A release moves it, and it's back within 2-4 minutes."
+  }
+
+  # How long telemetry waits to be taken before it's an alert, in minutes.
+  @behind 20
+
   @doc "Every rule, with its alerts as they are now."
   def list(call) do
     transaction(call, fn db ->
       instances =
         Enum.group_by(query(db, "select rule, alert from alert_instances"), & &1["rule"], &JSON.decode!(&1["alert"]))
 
-      for rule <- query(db, "select * from alert_rules order by name") do
-        rule |> shown() |> Map.put("alerts", instances[rule["name"]] || [])
+      for rule <- [@arriving | Enum.map(query(db, "select * from alert_rules order by name"), &shown/1)] do
+        Map.put(rule, "alerts", instances[rule["name"]] || [])
       end
     end)
   end
 
   @doc "Adds the rule `name`, or changes it: the alerts it has stay, and are decided on by the rule as it is now."
   def set(call, %{"name" => name, "sql" => sql} = rule) do
+    if name == @arriving["name"],
+      do: raise(Call.Refused, "\"#{name}\" is GreptimeDB's own rule, which no query can be: give yours another name")
+
     now = System.system_time(:second)
 
     transaction(call, fn db ->
@@ -85,15 +102,21 @@ defmodule GreptimeDB.Rules do
   end
 
   @doc """
-  Evaluates every rule once, with `sql`, which runs a query on GreptimeDB: each rule's alerts move on, and each
-  candidate is judged. A rule whose query fails keeps its alerts as they were, and says why in `alert_rules`.
+  Evaluates every rule once, with `sql`, which runs a query on GreptimeDB, or none of those where it's `nil`: each
+  rule's alerts move on, and each candidate is judged. A rule whose query fails keeps its alerts as they were, and says
+  why in `alert_rules`. `arriving` is how the last batch sent to GreptimeDB went (`GreptimeDB.ingest/1`), which
+  `telemetry not arriving` is of: `{minutes, why}`, how long the oldest telemetry it hasn't taken has waited and why
+  the batch failed, or `nil` where a batch hasn't just been sent, which leaves its alerts as they were.
   """
-  def evaluate(%Call{} = call, sql) do
+  def evaluate(%Call{} = call, sql, arriving \\ nil) do
     now = System.system_time(:second)
-    rules = transaction(call, &query(&1, "select * from alert_rules"))
+    rules = if sql, do: Enum.map(transaction(call, &query(&1, "select * from alert_rules")), &shown/1), else: []
+
+    queried = for rule <- rules, do: {rule, fn -> rows(sql, rule["sql"]) end}
+    built_in = if arriving, do: [{@arriving, fn -> {:ok, arriving(arriving)} end}], else: []
 
     judging =
-      for rule <- rules, judge <- evaluated(call, sql, shown(rule), now), do: judge
+      for {rule, rows} <- queried ++ built_in, judge <- evaluated(call, rows, rule, now), do: judge
 
     for {rule, key, alert} <- judging, do: judged(call, rule, key, alert)
     Events.deliver(call)
@@ -134,10 +157,16 @@ defmodule GreptimeDB.Rules do
     error -> Logger.warning("The edge wasn't told who's subscribed to alerts: #{Exception.message(error)}")
   end
 
-  # One rule's evaluation: its alerts moved on, and those that resolved said, in one transaction. Gives each candidate to
-  # judge.
-  defp evaluated(call, sql, rule, now) do
-    case rows(sql, rule["sql"]) do
+  # `telemetry not arriving`'s rows, from how the last batch went.
+  defp arriving({minutes, why}) when minutes >= @behind,
+    do: [%{"labels" => %{"app" => "greptimedb"}, "value" => minutes, "detail" => why}]
+
+  defp arriving(_), do: []
+
+  # One rule's evaluation, of what `rows` gives: its alerts moved on, and those that resolved said, in one transaction.
+  # Gives each candidate to judge.
+  defp evaluated(call, rows, rule, now) do
+    case rows.() do
       {:ok, rows} ->
         transaction(call, fn db ->
           query(db, "update alert_rules set last_error = null where name = ? and last_error is not null", [rule["name"]])

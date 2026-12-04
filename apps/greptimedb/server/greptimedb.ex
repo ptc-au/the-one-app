@@ -311,11 +311,7 @@ defmodule GreptimeDB do
   end
 
   # The edge is told who's subscribed to the alerts too, for its own alert where no server answers.
-  def call("evaluate", _inputs, call) do
-    Rules.subscribed(call)
-    server = server(call)
-    Rules.evaluate(call, &Service.call(call, Server, :query, [&1, nil], server))
-  end
+  def call("evaluate", _inputs, call), do: evaluate(call, nil)
 
   def call("record", %{"records" => records}, _call) do
     Record.record(Enum.map(records, &Map.drop(&1, ["time", "traceId", "spanId"])))
@@ -351,9 +347,10 @@ defmodule GreptimeDB do
 
   @doc """
   Sends the exports kept in the app's artifact on to GreptimeDB, oldest first, for up to `@sends`, and removes each
-  once it's there; then has the alert rules evaluated. One server at a time sends (`take/3`), so none is sent twice; one
-  that finds another sending sends nothing. The newest `@kept` are kept, so a GreptimeDB that never comes back doesn't
-  fill the bucket. Called as a query starts, and by `due/1`.
+  once it's there; then has the alert rules evaluated. Where GreptimeDB took none, only `telemetry not arriving` is,
+  which no query can be (`GreptimeDB.Rules`): by how long the oldest export it hasn't taken has waited. One server at a
+  time sends (`take/3`), so none is sent twice; one that finds another sending sends nothing. The newest `@kept` are
+  kept, so a GreptimeDB that never comes back doesn't fill the bucket. Called as a query starts, and by `due/1`.
   """
   def ingest(call) do
     me = Service.server()
@@ -365,12 +362,22 @@ defmodule GreptimeDB do
         for name <- old, do: Artifact.remove(call.own, name)
         until = System.os_time(:millisecond) + @sends
 
-        sent =
+        {sent, why} =
           names
           |> Stream.chunk_every(50)
           |> Stream.take_while(fn _chunk -> System.os_time(:millisecond) < until end)
-          |> Enum.flat_map(&sent(call, &1))
-        if sent != [], do: call("evaluate", %{}, call)
+          |> Enum.reduce_while({[], nil}, fn chunk, {sent, _why} ->
+            case sent(call, chunk) do
+              {:ok, taken} -> {:cont, {sent ++ taken, nil}}
+              {:error, why} -> {:halt, {sent, why}}
+            end
+          end)
+
+        cond do
+          sent != [] -> evaluate(call, {0, nil})
+          names != [] -> Rules.evaluate(call, nil, {waited(hd(names)), why || "GreptimeDB took none of it"})
+          true -> :ok
+        end
       after
         Artifact.update(call.own, @sending, fn data ->
           was = data && JSON.decode!(data)
@@ -402,9 +409,30 @@ defmodule GreptimeDB do
   def released(%{"by" => me} = was, me), do: Map.put(was, "until", 0)
   def released(was, _me), do: was
 
-  # Each of `names` sent, and removed once GreptimeDB took it: those sent.
-  # Read and removed 16 at a time, as each is a request to the bucket.
+  # The alert rules evaluated, after a batch GreptimeDB took some of: every rule, as `evaluate` has it.
+  defp evaluate(call, arriving) do
+    Rules.subscribed(call)
+    server = server(call)
+    Rules.evaluate(call, &Service.call(call, Server, :query, [&1, nil], server), arriving)
+  end
+
+  # How long the export kept as `name` (`keep/3`) has waited, in whole minutes.
+  defp waited(name) do
+    [time | _] = name |> Path.basename() |> String.split("-")
+    div(System.os_time(:nanosecond) - String.to_integer(time), 60_000_000_000)
+  end
+
+  # Each of `names` sent, and removed once GreptimeDB took it: `{:ok, those sent}`, or `{:error, why}` where GreptimeDB
+  # couldn't be asked. Read and removed 16 at a time, as each is a request to the bucket.
   defp sent(call, names) do
+    {:ok, sent!(call, names)}
+  rescue
+    error -> {:error, String.slice(Exception.message(error), 0, 300)}
+  catch
+    :exit, why -> {:error, String.slice(inspect(why), 0, 300)}
+  end
+
+  defp sent!(call, names) do
     read =
       names
       |> Task.async_stream(&{&1, Artifact.read(call.own, &1)}, max_concurrency: 16, timeout: 60_000)
