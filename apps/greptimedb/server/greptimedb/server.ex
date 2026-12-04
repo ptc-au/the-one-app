@@ -46,7 +46,7 @@ defmodule GreptimeDB.Server do
   @every 60_000
 
   # What it holds, each field with the default of a process that has just started: a process an update carries on
-  # in this code (`code_change/3`) has the fields its code before lacked at these, as `:address` was lacking when the
+  # in this code (`OneCore.Apps.Process.kept/2`) has the fields its code before lacked at these, as `:address` was lacking when the
   # container came to run beside the active server, and crashed every call for it.
   defstruct env: nil, held: %{}, address: nil, until: 0, minute: nil, ingest: nil, first: true
 
@@ -57,9 +57,6 @@ defmodule GreptimeDB.Server do
     send(self(), :minute)
     {:ok, %__MODULE__{}}
   end
-
-  @impl GenServer
-  def code_change(_old, state, _extra), do: {:ok, struct(__MODULE__, Map.delete(state, :__struct__))}
 
   @doc """
   Holds an OTLP export request of `signal`, `otlp` in base64, to be written within `@every`: export requests of one kind
