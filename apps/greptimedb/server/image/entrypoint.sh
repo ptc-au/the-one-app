@@ -20,10 +20,19 @@ snapshots=/snapshots
 mkdir -p "$data" "$snapshots"
 (umask 077 && printf 'one=%s\nreader:ro=%s\n' "$ONE_PASSWORD" "$READER_PASSWORD" >/users)
 
-# A request to the bucket, signed with its keys (S3's Signature Version 4, as R2 takes it), saying its HTTP status.
+# A request to the bucket with no body, signed with its keys (S3's Signature Version 4, as R2 takes it), saying its
+# HTTP status. The image's curl (7.81) signs the empty body's hash but doesn't send it, which R2 requires
+# (`x-amz-content-sha256`), so it's sent here; and it signs that hash for a file it streams (`-T`) too, so a file goes
+# as a body read whole (`put`), with its own.
+empty=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 s3() {
   curl -s -o "${OUT:-/dev/null}" -w '%{http_code}' --aws-sigv4 "aws:amz:${GREPTIMEDB_REGION:-auto}:s3" \
-    --user "$GREPTIMEDB_ACCESS_KEY_ID:$GREPTIMEDB_SECRET_ACCESS_KEY" "$@"
+    --user "$GREPTIMEDB_ACCESS_KEY_ID:$GREPTIMEDB_SECRET_ACCESS_KEY" -H "x-amz-content-sha256: ${HASH:-$empty}" "$@"
+}
+
+# The file `$1` put in the bucket as `$2`, whole.
+put() {
+  HASH=$(sha256sum "$1" | cut -d' ' -f1) s3 -X PUT -H "content-type: application/octet-stream" --data-binary "@$1" "$2"
 }
 
 # GreptimeDB's own snapshot tool on metadata at `$2` (raft-engine, as standalone keeps it): `save` writes
@@ -53,7 +62,7 @@ save() {
   rm -rf "$data/metadata_copy" "$snapshots/metadata.metadata.fb"
   cp -r "$data/metadata" "$data/metadata_copy" && rm -f "$data/metadata_copy/LOCK"
   if snapshot save "$data/metadata_copy" >/dev/null 2>&1; then
-    status=$(s3 -T "$snapshots/metadata.metadata.fb" "$GREPTIMEDB_BUCKET/snapshot/metadata.fb")
+    status=$(put "$snapshots/metadata.metadata.fb" "$GREPTIMEDB_BUCKET/snapshot/metadata.fb")
     if [ "$status" != 200 ]; then echo "The bucket didn't keep GreptimeDB's snapshot: $status" >&2; fi
   else
     echo "GreptimeDB's snapshot wasn't made" >&2
