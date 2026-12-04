@@ -3,6 +3,8 @@
 //! runs, as it does for an agent over the web. Each says which client asked, as the client said in `initialize`, where
 //! MCP's 2026-07-28 has every request say it.
 
+use std::env;
+use std::future::Future;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -13,12 +15,26 @@ use tokio::task::JoinSet;
 
 use client::Client;
 
+use crate::serving;
+
+/// What an agent's MCP client said of itself as it began, given to the program that takes this one's place
+/// (`serve`), which isn't there for it.
+const SAID: &str = "ONE_MCP_CLIENT";
+
 /// Serves MCP until stdin closes, in code mode with `code`. Closing it is how a client goes, as MCP's stdio has it,
 /// so what it asked that's still running is dropped then, which tells the server its caller is gone and stops a
 /// script that isn't a task. What the server notifies
 /// about a request while it runs is passed on ahead of its answer, as MCP's progress is, where the request asked for
 /// it with a `progressToken`.
-pub async fn serve(client: Arc<Client>, code: bool) -> Result<()> {
+///
+/// Once `newer` is done, a newer build of this program is in place, and between calls, with nothing asked running and
+/// nothing read ahead, this program is that one: the agent's client holds this process for as long as it runs, as
+/// hours, and it'd go on as the build it began as, with whatever that did that newer ones don't, as an old build's
+/// foreground `encryption_key` every 10 min kept the network's fallback server up all night (5 Dec). It keeps its
+/// stdin and stdout, so its client doesn't see it go.
+pub async fn serve(client: Arc<Client>, code: bool, newer: impl Future<Output = String>) -> Result<()> {
+    tokio::pin!(newer);
+    let mut replaced = false;
     let mut messages = BufReader::new(tokio::io::stdin()).lines();
     let (lines, mut written) = mpsc::unbounded_channel::<Vec<u8>>();
     let writing = tokio::spawn(async move {
@@ -31,8 +47,27 @@ pub async fn serve(client: Arc<Client>, code: bool) -> Result<()> {
         anyhow::Ok(())
     });
     let mut asks = JoinSet::new();
-    let mut said = Value::Null;
-    while let Some(message) = messages.next_line().await? {
+    // What the program this took the place of was told, which isn't told again.
+    let mut said = env::var(SAID).ok().and_then(|said| serde_json::from_str(&said).ok()).unwrap_or(Value::Null);
+    loop {
+        while asks.try_join_next().is_some() {}
+        if replaced && asks.is_empty() && messages.get_ref().buffer().is_empty() {
+            break;
+        }
+        let message = tokio::select! {
+            message = messages.next_line() => match message? {
+                Some(message) => message,
+                None => {
+                    replaced = false;
+                    break;
+                }
+            },
+            _ = &mut newer, if !replaced => {
+                replaced = true;
+                continue;
+            }
+            _ = asks.join_next(), if !asks.is_empty() => continue,
+        };
         let (client, lines) = (client.clone(), lines.clone());
         let mut request: Value = serde_json::from_str(&message).unwrap_or_default();
         if request["method"] == "initialize" {
@@ -71,7 +106,12 @@ pub async fn serve(client: Arc<Client>, code: bool) -> Result<()> {
     }
     asks.shutdown().await;
     drop(lines);
-    writing.await?
+    writing.await??;
+    if replaced {
+        // Told what the client said as it began, which only this program was.
+        return Err(serving::replace(if code { &["mcp", "--code"] } else { &["mcp"] }, &[(SAID, said.to_string())]));
+    }
+    Ok(())
 }
 
 /// What a request that reached no server is answered with. A notification is answered with nothing.

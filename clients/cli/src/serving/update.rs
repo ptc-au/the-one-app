@@ -145,6 +145,26 @@ pub fn program() -> std::io::Result<PathBuf> {
     })
 }
 
+/// This program started again in its own place with `args` and `envs`, as the newest build of it that's in place (`program`),
+/// keeping what it has open, its stdin and stdout, so whatever holds them doesn't see it go. Only where this fails does
+/// it come back, as the error.
+pub fn replace(args: &[&str], envs: &[(&str, String)]) -> anyhow::Error {
+    let program = match program() {
+        Ok(program) => program,
+        Err(error) => return error.into(),
+    };
+    let mut command = std::process::Command::new(program);
+    command.args(args).envs(envs.iter().map(|(name, value)| (name, value)));
+    #[cfg(unix)]
+    return std::os::unix::process::CommandExt::exec(&mut command).into();
+    // Windows has no `exec`, so the new one runs in this one's place as its child, which ends with it.
+    #[cfg(not(unix))]
+    match command.status() {
+        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+        Err(error) => error.into(),
+    }
+}
+
 /// This program's name among the network's builds: `one/macos-aarch64`, `one-cli/linux-x86_64`.
 pub fn name() -> String {
     format!("{PROGRAM}/{}", target())
