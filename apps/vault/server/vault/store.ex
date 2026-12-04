@@ -138,25 +138,21 @@ defmodule Vault.Store do
   end
 
   @doc """
-  A record whose secrets were kept as their values, from before they were sealed to the edge (`Vault.Secrets`), with
-  them sealed there, as it's first read since: in one step, and changed for nothing else.
+  A record with its secrets sealed for the websites they go to (`Vault.Items.sites/1`), as `sealed_for` says they
+  were: one kept as its value, from before they were sealed to the edge (`Vault.Secrets`), or sealed for other sites,
+  is sealed again as it's first read since, in one step, and changed for nothing else.
   """
   def sealed(db, record) do
-    if Enum.any?(record["fields"], &match?(%{"secret" => true, "value" => _}, &1)) do
+    if Vault.Items.sealed_for?(record) do
+      record
+    else
       changed =
         Artifact.update(root(db), "#{record["id"]}/item", fn
-          nil ->
-            nil
-
-          data ->
-            record = JSON.decode!(data)
-            values = for %{"secret" => true, "value" => value, "name" => name} <- record["fields"], do: {name, value, true}
-            record |> Vault.Items.put_fields(db, values) |> JSON.encode!()
+          nil -> nil
+          data -> data |> JSON.decode!() |> Vault.Items.reseal(db) |> JSON.encode!()
         end)
 
       changed && JSON.decode!(changed)
-    else
-      record
     end
   end
 

@@ -116,6 +116,7 @@ defmodule Vault.Items do
   def put_fields(item, db, fields) do
     secret = for {name, value, true} <- fields, into: %{}, do: {field!(name), value}
     sealed = Secrets.sealed(Store.artifact(db, item["id"]), secret, sites(item))
+    item = if sealed_for?(item), do: Map.put(item, "sealed_for", sites(item)), else: item
 
     Enum.reduce(fields, item, fn {name, value, secret?}, item ->
       name = field!(name)
@@ -146,10 +147,26 @@ defmodule Vault.Items do
     if hosts == item["hosts"] do
       item
     else
+      was = sealed_for?(item)
       item = %{item | "hosts" => hosts}
       sealed = Secrets.resealed(call, Store.artifact(db, item["id"]), item["fields"], sites(item))
-      %{item | "fields" => Enum.map(item["fields"], &if(kept = sealed[&1["name"]], do: Secrets.field(&1["name"], kept), else: &1))}
+      item = %{item | "fields" => Enum.map(item["fields"], &if(kept = sealed[&1["name"]], do: Secrets.field(&1["name"], kept), else: &1))}
+      if was, do: Map.put(item, "sealed_for", sites(item)), else: item
     end
+  end
+
+  @doc "Whether each of an item's secrets is sealed to the edge for the websites it goes to, as `reseal/2` leaves them."
+  def sealed_for?(item),
+    do: item["sealed_for"] == sites(item) or not Enum.any?(item["fields"], &(&1["secret"] == true))
+
+  @doc """
+  An item with each of its secrets sealed to the edge for the websites it goes to (`sites/1`): one kept as its value,
+  from before, or sealed already, for other sites.
+  """
+  def reseal(item, db) do
+    fields = for %{"secret" => true, "name" => name} = field <- item["fields"], into: %{}, do: {name, Map.take(field, ["sealed", "value"])}
+    sealed = if fields == %{}, do: %{}, else: Secrets.ask!("seal", %{artifact: Store.artifact(db, item["id"]), fields: fields, hosts: sites(item)})["sealed"]
+    Enum.reduce(sealed, Map.put(item, "sealed_for", sites(item)), fn {name, kept}, item -> put_kept(item, name, kept) end)
   end
 
   @doc """
