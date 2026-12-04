@@ -5,7 +5,7 @@ defmodule OneCore.Apps.Icons do
   good, rather than in every answer that shows it. Its bytes are kept in the bucket by that hash the first time this
   server gives its address, so any server reads it: written behind its answer, which this server meanwhile reads
   from what it holds. Each server writes it again where it's missing, so it's among what the servers make again
-  (`Bucket.cache/1`); servers of a build before that kept it at `icons/<sha256>`, where it's read from after. An icon is what the version said it is (`OneCore.Apps.Version`),
+  (`Bucket.cache/1`). An icon is what the version said it is (`OneCore.Apps.Version`),
   so its address gives whoever has it nothing they weren't given already.
   """
   alias OneCore.Bucket
@@ -37,7 +37,7 @@ defmodule OneCore.Apps.Icons do
   def read("ui://icons/" <> named) do
     with [hash, file] <- String.split(named, "/", parts: 2),
          true <- hash =~ ~r/^[0-9a-f]{64}\z/,
-         {:ok, data, _tag} <- held(hash) || with(:absent <- Bucket.read(key(hash)), do: Bucket.read("icons/#{hash}")) do
+         {:ok, data, _tag} <- held(hash) || Bucket.read(key(hash)) do
       {:ok, Version.kind(file), data}
     else
       _ -> :absent

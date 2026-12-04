@@ -93,6 +93,7 @@ defmodule OneCore.Application do
           end
 
           Deploy.rebuild()
+          OneCore.Apps.Lifecycle.remove_old_blobs()
         end
 
         # It's running once its apps have started, so it answers calls: one a program keeps running says so to it
