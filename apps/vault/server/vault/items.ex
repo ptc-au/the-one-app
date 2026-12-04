@@ -228,9 +228,17 @@ defmodule Vault.Items do
     name = "#{item["name"]} used while you're away"
     action = %{"label" => "Allow", "tool" => "grant", "inputs" => %{"tool" => "vault_use", "arguments" => %{"item" => artifact}, "name" => name}}
     status = %{"state" => "needs_action", "message" => "Your apps use it while you're away", "action" => action, "by" => "sign-in"}
-    changed = Store.change!(db, item, &if(get_in(&1, ["status", "state"]) == "needs_action", do: &1, else: Map.put(&1, "status", status)))
+    # The notification is once for the item (`asked_away`), which a cleared ask keeps: an ask a use the edge opened for
+    # a while cleared (a sign-in's new tokens moved to it), and the next job's use set again, sent it every 10 minutes
+    # to two people at PTC (5 Dec).
+    asked = Store.random(9)
 
-    if changed["status"] == status do
+    changed =
+      Store.change!(db, item, fn kept ->
+        if get_in(kept, ["status", "state"]) == "needs_action", do: kept, else: Map.merge(kept, %{"status" => status, "asked_away" => kept["asked_away"] || asked})
+      end)
+
+    if changed["asked_away"] == asked do
       Store.notify(
         call,
         "Allow #{item["name"]} while you're away",
