@@ -9,12 +9,20 @@ import { answered, listed, unlock, type Asks, type Used } from "./hand-over.ts"
 import { base64, prf, unbase64 } from "./passkey.ts"
 
 /// What the passkey's requests and the network's tools are asked as: the sign-in edge's session the passkey makes,
-/// whose cookies each request gives back for the next, as a browser keeps them.
+/// whose cookies each request gives back for the next, as a browser keeps them. Each request goes by way of a server,
+/// encrypted to the network's edge by the device (`request`), with a key of its own the edge answers with, so the
+/// server reads and changes nothing of them: not the session's cookies, nor what the passkey hands over.
 function asking(): Asks {
   let cookie = ""
   return {
     async ask<T>(path: string, body: object) {
-      const answer: { status: number; body: { message?: string } | null; cookie: string } = JSON.parse(await call("sign-in_passkey_request", { path, body, cookie }))
+      const reply = crypto.getRandomValues(new Uint8Array(32))
+      const request = JSON.stringify({ path, body, cookie, reply: base64(reply) })
+      const { sealed } = JSON.parse(await call("sign-in_passkey_request", { request })) as { sealed: string }
+      const bytes = unbase64(sealed)
+      const key = await crypto.subtle.importKey("raw", reply, "AES-GCM", false, ["decrypt"])
+      const opened = await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.slice(0, 12), additionalData: new TextEncoder().encode("one/sign-in/1/passkey-answer") }, key, bytes.slice(12))
+      const answer: { status: number; body: { message?: string } | null; cookie: string } = JSON.parse(new TextDecoder().decode(opened))
       cookie = answer.cookie
       if (answer.status >= 400) throw new Error(answer.body?.message ?? "That didn't work. Try again.")
       return answer.body as T

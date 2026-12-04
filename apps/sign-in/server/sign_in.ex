@@ -308,25 +308,32 @@ defmodule SignIn do
         Makes one of the sign-in page's requests of a passkey, for this device's own passkey sheet, which a phone's app
         has where it has no browser: the WebAuthn options to use or make one with, what the sheet answered, and what the
         passkey then lets happen (`path`, under the network's `/sign-in/auth`). The app's own Unlock with Passkey and
-        Add Passkey make them, with the cookies the last one gave back, as a browser would
+        Add Passkey make them, with the cookies the last one gave back, as a browser would. They give it as `request`,
+        which the device encrypts to the network's edge, and the edge answers encrypted with the key it gives, so the
+        server that passes them on can't read or change them; as an app did before, as `path`, `body` and `cookie`
         """,
         inputs: %{
           type: "object",
           properties: %{
+            request: %{
+              type: "string",
+              format: "edge",
+              description:
+                "`{path, body, cookie, reply}` as JSON, which the device encrypts to the network's edge: these three, and `reply`, the AES-256 key, in base64, the answer is encrypted with"
+            },
             path: %{type: "string", description: "The request's path under `/sign-in/auth`, as `/passkey/verify-authentication`"},
             body: %{type: "object", description: "What it sends: a GET's query, or a POST's JSON"},
             cookie: %{type: "string", description: "The cookies the last request gave back, as a `Cookie` header has them"}
-          },
-          required: ["path"]
+          }
         },
         outputs: %{
           type: "object",
           properties: %{
+            sealed: %{type: "string", description: "For `request`: `{status, body, cookie}` as JSON, encrypted with its `reply`: a 12-byte nonce, then AES-256-GCM's"},
             status: %{type: "integer", description: "The HTTP status it answered"},
             body: %{type: ["object", "null"], description: "What it answered, as JSON"},
             cookie: %{type: "string", description: "The cookies to send with the next one"}
           },
-          required: ["status", "cookie"]
         }
       },
       %{
@@ -889,7 +896,10 @@ defmodule SignIn do
 
   def call("passkey_request", inputs, call) do
     if not screen?(call), do: raise("A passkey is used on its person's own screen, by their app's passkey sheet.")
-    ask(%{ask: "passkey_request", who: person(call), path: inputs["path"], body: inputs["body"] || %{}, cookie: inputs["cookie"] || ""})
+    case inputs do
+      %{"request" => request} -> ask(%{ask: "passkey_request", who: person(call), request: request})
+      _ -> ask(%{ask: "passkey_request", who: person(call), path: inputs["path"], body: inputs["body"] || %{}, cookie: inputs["cookie"] || ""})
+    end
   end
 
   def call("unlock_with_passkey", inputs, _call) do
