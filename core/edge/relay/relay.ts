@@ -113,11 +113,11 @@ async function handleSeen(env: Env, request: Request, url: URL) {
     const attributes = Object.fromEntries(Object.entries({ server: key.slice(0, 8), ...now.presence }).map(([name, value]) => [`one.${name}`, value]));
     console.log(JSON.stringify({ telemetry: { start: Date.now(), end: Date.now(), attributes, error } }));
     if (!status) return refuse(400, `A server says what it is with {"server_membership": ${MEMBERSHIPS.join("|")}, "server_daemon_status": ${SAID.join("|")}}`);
-    return Response.json({ update: now.update, moved: now.moved, relay: now.relay, devices: now.devices }, { headers: { "one-version": env.VERSION } });
+    return Response.json({ update: now.update, moved: now.moved, relay: now.relay, active: now.active, devices: now.devices }, { headers: { "one-version": env.VERSION } });
   }
   const keys = (url.searchParams.get("keys") ?? "").split(",").filter((key) => /^[0-9a-f]{64}$/.test(key));
-  const here = await presence(env, keys.slice(0, 1000));
-  return Response.json({ presence: here, protocol: SPEAKS }, { headers: { "one-version": env.VERSION } });
+  const [here, active] = await Promise.all([presence(env, keys.slice(0, 1000)), relay(env, (relay) => relay.current())]);
+  return Response.json({ presence: here, protocol: SPEAKS, active }, { headers: { "one-version": env.VERSION } });
 }
 
 /**

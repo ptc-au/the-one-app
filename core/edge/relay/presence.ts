@@ -20,7 +20,7 @@ import { hex } from "../ask.ts";
 import { notify } from "../origin.ts";
 import { servers as listed, reader } from "../presigner/presigner.ts";
 import type { Input, Reported } from "../updater/rules.ts";
-import { holder } from "./holder.ts";
+import { active, holder, type Active } from "./holder.ts";
 import type { Presence as Here, Protocol, ServerReadyReason, ServerStatus } from "./common.ts";
 import { unserved, type Request, type Tunnel } from "../fallback/decide.ts";
 import { outage, type Outage } from "./outage.ts";
@@ -113,8 +113,9 @@ export class Presence extends DurableObject<Env> {
     if (await this.ctx.storage.get<Outage>("outage")) await this.look();
     const relay = await this.relay(key);
     if (relay === key && devices) await this.connected(devices);
+    const now_active = await this.active(key);
     const [presence, said, moved] = await Promise.all([this.presence([key]), this.ctx.storage.get<string>("update"), this.ctx.storage.get<number>("moved")]);
-    return { presence: presence[key], update: said ?? null, moved: moved ?? 0, relay, devices: Object.fromEntries(this.devices) };
+    return { presence: presence[key], update: said ?? null, moved: moved ?? 0, relay, active: now_active, devices: Object.fromEntries(this.devices) };
   }
 
   /**
@@ -137,6 +138,31 @@ export class Presence extends DurableObject<Env> {
     await this.ctx.storage.put("relay", now);
     told("relay moved", { "one.server": now, ...(was && { "one.was": was }) });
     if (was) await this.connected({});
+    return now;
+  }
+
+  /**
+   * The network's active server (`holder.ts`'s `active`), looked at again as `key` says what it is (that one first
+   * among those ready) and at each alarm, kept. Every server is told where it moved, as of one that came or went.
+   */
+  /** The network's active server, as last looked at (`active`). */
+  async current(): Promise<Active> {
+    return (await this.ctx.storage.get<Active>("active")) ?? { key: null, epoch: 0 };
+  }
+
+  async active(key?: string): Promise<Active> {
+    const was = await this.current();
+    const servers = await listed(reader(this.env));
+    const here = await this.presence(servers);
+    const ready = servers.filter((server) => here[server]?.server_ready).sort((a, b) => Number(b === key) - Number(a === key));
+    const at = was.key !== null ? here[was.key] : null;
+    // Restarting onto an update by the same key, for as long as `presence` takes it for starting or stopping.
+    const restarting = at?.server_update_status === "verifying" && (at.server_daemon_status === "stopping" || at.server_daemon_status === "starting");
+    const now = active(was, was.key !== null && servers.includes(was.key) && (!!at?.server_ready || restarting), ready);
+    if (now === was) return was;
+    await this.ctx.storage.put("active", now);
+    told("active server moved", { "one.epoch": now.epoch, ...(now.key && { "one.server": now.key }), ...(was.key && { "one.was": was.key }) });
+    await this.seen(true);
     return now;
   }
 
@@ -395,6 +421,7 @@ export class Presence extends DurableObject<Env> {
   async alarm() {
     for (const [key, heard] of this.heard) if (Date.now() - heard >= SILENT) await this.moved(key, true, heard);
     await this.look();
+    await this.active();
     // With the server running the relay gone, nobody is connected to it.
     const relay = await this.ctx.storage.get<string>("relay");
     if (relay && !this.on(relay)) await this.connected({});

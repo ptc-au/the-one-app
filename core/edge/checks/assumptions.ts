@@ -69,6 +69,12 @@ export const assumptions = [
     rulesOut: "a fallback that was started never answering because its start waited on a stalled connection for good (`checks/fallback.ts`: a container that's started answers by its next look, or its start fails and `look` starts it again)",
   },
   {
+    id: "do-one-instance",
+    says: "Each Durable Object id has one instance alive in the world at a time, so its storage is read and written by one place, in the order its requests run, with storage writes made before a response is sent durable by then (output gates).",
+    doc: "https://developers.cloudflare.com/durable-objects/concepts/what-are-durable-objects/, https://blog.cloudflare.com/durable-objects-easy-fast-correct-choose-three/",
+    rulesOut: "two network servers each told they're the network's active server in the same epoch (`checks/active.ts` takes each look as one step on one `Presence`)",
+  },
+  {
     id: "server-clock",
     says: "A network's server waits for its clock to be synchronised before it starts (`synchronised` in `clients/cli/src/serving.rs`, systemd's `time-sync.target`), and NTP keeps it within a second or so of true time, as Cloudflare keeps its own; so a server's clock and the edge's are apart by far less than the minute `deploy.js` stops before the `until` the network's update gives it (`MARGIN`).",
     doc: "https://www.freedesktop.org/software/systemd/man/latest/systemd.special.html#time-sync.target, https://developers.cloudflare.com/workers/reference/security-model/#step-1-disallow-timers-and-multi-threading",
