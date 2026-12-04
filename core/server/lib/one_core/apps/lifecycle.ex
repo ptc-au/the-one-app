@@ -103,9 +103,11 @@ defmodule OneCore.Apps.Lifecycle do
   def update_core_apps do
     [_version, metadata] = String.split(OneCore.Builds.build(), "+", parts: 2)
     [_count, short | _] = String.split(metadata, ".")
+    # By the count of commits, as the list read may be one from up to a minute before, which a server that took its
+    # build in that minute found older than its own, and so took none of its apps (4 Dec, git-repos at 0.49.51+6981).
     latest = OneCore.Builds.latest()["server-code"]["build"]
 
-    with true <- Servers.here?("network") and latest in [nil, OneCore.Builds.build()],
+    with true <- Servers.here?("network") and (latest == nil or OneCore.Builds.count(latest) <= OneCore.Builds.count(OneCore.Builds.build())),
          :ok <- Git.fetch(@core, true, &update_core_apps(&1, short)) do
       :ok
     else
