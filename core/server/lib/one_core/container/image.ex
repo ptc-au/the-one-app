@@ -13,6 +13,9 @@ defmodule OneCore.Container.Image do
   than built, so a network whose servers have no Podman, as one with only its Cloudflare fallback, deploys it too.
   Otherwise a deploy needs a server with Podman.
 
+  An image is among what the network's servers make again when it's missing (`Bucket.remade/0`), so backups leave it out,
+  and after a restore a published one is kept again from the release (`ensure/3`) as the deploy kept it.
+
   An image goes once no app's live build or the build before names it (`prune/0`), as their builds do
   (`OneCore.Apps.Store.prune/1`): from the bucket, and so from the fallback's Worker, which takes the bucket's
   (`core/edge/deploy.js`, at most 100 a Worker), and the account's registry.
@@ -22,33 +25,53 @@ defmodule OneCore.Container.Image do
   alias OneCore.Call.State
   alias OneCore.Apps.{Deploy, Store}
 
-  @unused "containers/unused"
+  # Where the bucket keeps what's `name` of the images, which is among what its servers make again (`Bucket.remade/0`).
+  defp key(name), do: "containers/" <> name
+
+  @doc "Where the bucket keeps the image `id`'s OCI archive."
+  def archive(id), do: key("#{id}.tar")
 
   @doc "`files` with each of their images' `image.json`: `{:ok, files}`, or `{:error, why}`."
   def fill(files) do
     folders = for {path, _} <- files, Path.basename(path) == "Dockerfile", String.starts_with?(path, "server/"), do: Path.dirname(path)
 
     Enum.reduce_while(folders, {:ok, files}, fn folder, {:ok, files} ->
-      inputs =
-        for {path, content} <- files, String.starts_with?(path, folder <> "/"), Path.relative_to(path, folder) not in ["image.json", "published.json"],
-            do: {Path.relative_to(path, folder), content}
-
-      published = with json when is_binary(json) <- files[folder <> "/published.json"], do: JSON.decode!(json)
+      own = for {path, content} <- files, String.starts_with?(path, folder <> "/"), into: %{}, do: {Path.relative_to(path, folder), content}
 
       try do
-        {:cont, {:ok, Map.put(files, folder <> "/image.json", JSON.encode!(built(folder, inputs, published)))}}
+        {:cont, {:ok, Map.put(files, folder <> "/image.json", JSON.encode!(built(folder, inputs(own), published(own))))}}
       rescue
         e -> {:halt, {:error, "#{folder}/Dockerfile didn't build: #{Exception.message(e)}"}}
       end
     end)
   end
 
+  @doc """
+  Keeps the image `id` of the app's `folder` in the bucket if it isn't there, as after a restore, which brings back none
+  of what the servers make again (`Bucket.remade/0`), where one was published for the folder's files: it's downloaded
+  as a deploy does. `files` gives those, by their paths in the folder, once it's known the image is missing. An image
+  built on a server isn't made again the same, so a deploy builds it.
+  """
+  def ensure(folder, id, files) do
+    if Bucket.size(archive(id)) == :absent do
+      files = files.()
+      published = published(files)
+      if published && published["hash"] == hash(inputs(files)), do: download(folder, published["hash"], published)
+    end
+
+    :ok
+  end
+
+  # What an image is built from, the files of its folder by their paths in it, and what was published for them.
+  defp inputs(files), do: for({path, content} <- files, path not in ["image.json", "published.json"], do: {path, content})
+  defp published(files), do: with(json when is_binary(json) <- files["published.json"], do: JSON.decode!(json))
+
   # The image built from `inputs`, as `%{"id" => id, "port" => port}`: the one kept for them, the one published for
   # them, or one built now.
   defp built(folder, inputs, published) do
     hash = hash(inputs)
 
-    case {Bucket.read("containers/built/#{hash}"), published} do
+    case {Bucket.read(key("built/#{hash}")), published} do
       {{:ok, json, _tag}, _} -> JSON.decode!(json)
       {:absent, %{"hash" => ^hash} = published} -> download(folder, hash, published)
       {:absent, _} -> build(folder, hash, inputs)
@@ -95,10 +118,10 @@ defmodule OneCore.Container.Image do
   # An image's archive kept in the bucket by its ID, which is what it is (one that's there already is the same image),
   # and as what the files with `hash` built.
   defp kept(folder, hash, archive, id, port) do
-    Bucket.upload_file("containers/#{id}.tar", archive)
-    Bucket.write("containers/#{id}.json", JSON.encode!(%{port: port}))
+    Bucket.upload_file(archive(id), archive)
+    Bucket.write(key("#{id}.json"), JSON.encode!(%{port: port}))
     image = %{"id" => id, "port" => port}
-    Bucket.write("containers/built/#{hash}", JSON.encode!(image))
+    Bucket.write(key("built/#{hash}"), JSON.encode!(image))
     Logger.info("Kept the image #{String.slice(id, 0, 12)} of #{folder}/Dockerfile")
     image
   end
@@ -150,22 +173,22 @@ defmodule OneCore.Container.Image do
 
   @doc """
   Removes the bucket's images no app's live build or the build before names, as one of the network's servers does once
-  a day (`OneCore.Apps.Lifecycle`), with what they were built from (`containers/built/<hash>`), so a deploy of the same
-  files builds it again. Only one that was unused at the sweep before too (`containers/unused`): a deploy that's built
+  a day (`OneCore.Apps.Lifecycle`), with what they were built from (`built/<hash>`), so a deploy of the same
+  files builds it again. Only one that was unused at the sweep before too (`unused`): a deploy that's built
   its image names it only once it's written the app's listing, a few minutes later (`sweep/1`). Gives how many went.
   """
   def prune do
-    listed = Bucket.list("containers/")
-    images = MapSet.new(for "containers/" <> name <- listed, [id] <- [Regex.run(~r/^([0-9a-f]{64})\.tar$/, name, capture: :all_but_first)], do: id)
+    listed = for blob <- Bucket.list(key("")), do: String.replace_prefix(blob, key(""), "")
+    images = MapSet.new(for name <- listed, [id] <- [Regex.run(~r/^([0-9a-f]{64})\.tar$/, name, capture: :all_but_first)], do: id)
 
     built =
-      for "containers/built/" <> hash <- listed, {:ok, json, _tag} <- [Bucket.read("containers/built/#{hash}")], into: %{},
+      for "built/" <> hash <- listed, {:ok, json, _tag} <- [Bucket.read(key("built/#{hash}"))], into: %{},
         do: {hash, JSON.decode!(json)["id"]}
 
-    unused = with {:ok, json, _tag} <- Bucket.read(@unused), do: MapSet.new(JSON.decode!(json)), else: (_ -> MapSet.new())
+    unused = with {:ok, json, _tag} <- Bucket.read(key("unused")), do: MapSet.new(JSON.decode!(json)), else: (_ -> MapSet.new())
     swept = sweep(%{images: images, built: built, in_use: in_use(), unused: unused})
     Stream.run(Task.async_stream(swept.remove, &Bucket.remove/1, max_concurrency: 16, timeout: :infinity))
-    Bucket.write(@unused, JSON.encode!(Enum.sort(swept.unused)))
+    Bucket.write(key("unused"), JSON.encode!(Enum.sort(swept.unused)))
     if swept.remove != [], do: Logger.info("Removed #{length(swept.remove)} blobs of images no app uses")
     length(swept.remove)
   end
@@ -180,8 +203,8 @@ defmodule OneCore.Container.Image do
     gone = MapSet.intersection(idle, unused)
 
     remove =
-      for(id <- Enum.sort(gone), suffix <- [".tar", ".json"], do: "containers/#{id}#{suffix}") ++
-        for {hash, id} <- Enum.sort(built), id in gone or not MapSet.member?(images, id), do: "containers/built/#{hash}"
+      for(id <- Enum.sort(gone), suffix <- [".tar", ".json"], do: key("#{id}#{suffix}")) ++
+        for {hash, id} <- Enum.sort(built), id in gone or not MapSet.member?(images, id), do: key("built/#{hash}")
 
     %{remove: remove, unused: MapSet.difference(idle, gone)}
   end

@@ -91,7 +91,7 @@ defmodule OneCore.Container.Bubblewrap do
       File.mkdir_p!(work <> "/root")
 
       try do
-        if OneCore.Bucket.download_file("containers/#{id}.tar", archive) == :absent,
+        if OneCore.Bucket.download_file(OneCore.Container.Image.archive(id), archive) == :absent,
           do: raise("The app's image #{String.slice(id, 0, 12)} isn't in the bucket: deploying the app again builds it")
 
         untar!(archive, work <> "/oci")

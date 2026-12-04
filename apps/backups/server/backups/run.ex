@@ -3,7 +3,7 @@ defmodule Backups.Run do
   Backing up to the network's storage, checking what's there, and restoring from it into the running network.
 
   A backup leaves out what the network's servers make again when it's missing, as backups leave out a build cache:
-  what's under `OneCore.Bucket.cache/1`. And it leaves out this app's own data, its record of the storage, which the
+  what's under `OneCore.Bucket.remade/0`. And it leaves out this app's own data, its record of the storage, which the
   storage holds itself (`recover/4`), as restic makes its cache of a repository's index again from the repository.
 
   A backup lists the bucket with each blob's tag (`OneCore.Bucket.stream_tagged/1`), a page at a time, and reads only
@@ -428,7 +428,7 @@ defmodule Backups.Run do
         Bucket.stream_tagged("", start)
         |> Stream.reject(&(&1 == []))
         |> Enum.reduce({cursor, state, for(%{"part" => part} <- Enum.reverse(walked), part, do: part)}, fn listed, {cursor, state, parts} ->
-          page = for {key, _tag} = blob <- listed, phase.(key) and not String.starts_with?(key, [Bucket.cache(""), call.own.prefix]), do: blob
+          page = for {key, _tag} = blob <- listed, phase.(key) and not String.starts_with?(key, [call.own.prefix | Bucket.remade()]), do: blob
           {entries, sent, cursor} = if page == [], do: {[], [], cursor}, else: back_up_page(call, opened, began, page, cursor, phase, state)
           state = %{state | listed: state.listed + length(entries), sent: state.sent + length(sent), sent_bytes: state.sent_bytes + Enum.sum_by(sent, & &1.stored)}
 

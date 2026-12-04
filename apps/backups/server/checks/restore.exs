@@ -171,8 +171,8 @@ Explore.main([
     world: fn ->
       world.()
       # More pages, a database's log and snapshot among them, for its second pass.
-      # Backups' own database's too, which a backup leaves out (`Backups.Run`).
-      for key <- ~w(users/alice/made/notes/1/text users/alice/made/notes/2/text users/alice/own/notes/log/1 users/alice/own/notes/snapshot/1 network/own/backups/log/1),
+      # Backups' own database's too, and an image of a container, which a backup leaves out (`Backups.Run`).
+      for key <- ~w(users/alice/made/notes/1/text users/alice/made/notes/2/text users/alice/own/notes/log/1 users/alice/own/notes/snapshot/1 network/own/backups/log/1 containers/image.tar),
           do: Explore.Bucket.put(key, key)
 
       Listings.start()
@@ -190,7 +190,7 @@ Explore.main([
       # What an app is changing is left out of a backup (`Backups.Run`).
       {:ok, changing, _} = OneCore.Hooks.collect("backups.changing", %{}, {nil, "network"})
       changing = changing |> Map.values() |> List.flatten()
-      blobs = for blob <- Explore.Bucket.list_all(""), not String.starts_with?(blob, ["cache/", "network/own/backups/" | changing]), do: blob
+      blobs = for blob <- Explore.Bucket.list_all(""), not String.starts_with?(blob, ["cache/", "containers/", "network/own/backups/" | changing]), do: blob
 
       cond do
         not is_map(carried) -> "the backup wasn't carried on: #{inspect(carried)}"

@@ -45,6 +45,7 @@ defmodule OneCore.Container do
   """
   def start(service, path, options \\ []) when is_pid(service) do
     {app, image} = image(service, path)
+    ensure(service, path, image["id"])
     options = Keyword.merge([env: %{}, memory: 1024 * 1024 * 1024, idle: :timer.minutes(5)], options)
     name = name(app, path, options[:instance])
     start = %{name: name, image: image(image["id"]), port: image["port"], env: options[:env], memory: options[:memory], idle: options[:idle]}
@@ -97,12 +98,13 @@ defmodule OneCore.Container do
   def open(app, path, command, options \\ []) do
     options = Keyword.merge([mounts: [], env: %{}, memory: nil], options)
 
-    json = OneCore.Apps.Version.own(app, path <> "/image.json")
+    id = with json when is_binary(json) <- OneCore.Apps.Version.own(app, path <> "/image.json"), do: JSON.decode!(json)["id"]
+    if id, do: OneCore.Container.Image.ensure(path, id, fn -> OneCore.Apps.Version.own_folder(app, path) end)
 
     cond do
-      json == nil -> {:error, "The app has no image built from #{path}/Dockerfile: deploying it again builds it"}
-      OneCore.Server.fallback?() -> OneCore.Container.Bubblewrap.open(JSON.decode!(json)["id"], command, options)
-      true -> OneCore.Container.Podman.open(JSON.decode!(json)["id"], command, options)
+      id == nil -> {:error, "The app has no image built from #{path}/Dockerfile: deploying it again builds it"}
+      OneCore.Server.fallback?() -> OneCore.Container.Bubblewrap.open(id, command, options)
+      true -> OneCore.Container.Podman.open(id, command, options)
     end
   end
 
@@ -129,6 +131,17 @@ defmodule OneCore.Container do
       {:ok, json} -> {app, JSON.decode!(json)}
       _ -> raise "#{app} has no image built from #{path}/Dockerfile: deploying it again builds it"
     end
+  end
+
+  # The service's image in the bucket, where it's gone from, as after a restore (`OneCore.Container.Image.ensure/3`).
+  defp ensure(service, path, id) do
+    {app, _name, version} = OneCore.Apps.Process.which(service)
+
+    OneCore.Container.Image.ensure(path, id, fn ->
+      paths = for file <- OneCore.Apps.Store.paths(app, version.code), String.starts_with?(file, path <> "/"), do: file
+      texts = OneCore.Apps.Store.read_all(for file <- paths, do: {app, version.code, file})
+      for {file, {:ok, text}} <- Enum.zip(paths, texts), into: %{}, do: {Path.relative_to(file, path), text}
+    end)
   end
 
   # The container's name, the same for the app's folder (and instance) on every server, as the network has one of each.

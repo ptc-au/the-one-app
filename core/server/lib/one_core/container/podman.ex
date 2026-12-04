@@ -212,7 +212,7 @@ defmodule OneCore.Container.Podman do
     file = Path.join(System.tmp_dir!(), "one-image-#{id}-#{System.unique_integer([:positive])}.tar")
 
     try do
-      if OneCore.Bucket.download_file("containers/#{id}.tar", file) == :absent,
+      if OneCore.Bucket.download_file(OneCore.Container.Image.archive(id), file) == :absent,
         do: raise("The app's image #{String.slice(id, 0, 12)} isn't in the bucket: deploying the app again builds it")
 
       with %{exit: code, stderr: why} when code != 0 <- podman(["load", "--quiet", "--input", file], 300),

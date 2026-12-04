@@ -85,6 +85,11 @@ defmodule OneCore.Apps.Version do
   """
   def own(module, path), do: LoadedVersion.kept(under(module)).own[path]
 
+  @doc "The files `own/2` has under the folder `path` of the version `module` is a module of, by their paths in it."
+  def own_folder(module, path) do
+    for {file, text} <- LoadedVersion.kept(under(module)).own, String.starts_with?(file, path <> "/"), into: %{}, do: {Path.relative_to(file, path), text}
+  end
+
   @doc "A version's skills, as `OneCore.Skills.found/2` gives them."
   def skills(%__MODULE__{under: under}), do: LoadedVersion.kept(under).skills
 
