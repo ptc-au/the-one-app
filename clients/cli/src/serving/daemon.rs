@@ -224,11 +224,9 @@ impl Launch {
         if standby {
             server.env("ONE_SERVER_STANDBY", "1");
         }
-        // A build that has this program run the network's relay is told so; one from before runs it itself.
+        // The build has this program run the network's relay.
         #[cfg(target_os = "linux")]
-        if self.relays.starting(&pair.build) {
-            server.env("ONE_RELAYS", "1");
-        }
+        server.env("ONE_RELAYS", "1");
         // What its network's admin sets for it, as their secrets manager writes it (Infisical's Agent, `op inject`):
         // `env` in its folder, owner-only, read each time a build starts, so one changed since reaches the next.
         if let Ok(given) = dotenvy::from_path_iter(here.folder.join("env")) {

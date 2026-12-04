@@ -233,10 +233,6 @@ pub(super) async fn prepared(
     Ok(())
 }
 
-/// The first build of the server that starts on standby (`OneCore.Release.take_over/0`): an older one, started beside
-/// the one running, would answer by the server's key and take its leases at once.
-const TAKES_OVER: u64 = 6404;
-
 /// Takes the pair it has prepared and checked, kept once the server says it's on it at the network's edge. Only what
 /// it's told to do is done here, so it's quick: a server with nothing checked does nothing.
 ///
@@ -247,8 +243,8 @@ const TAKES_OVER: u64 = 6404;
 /// get as far as standby has changed nothing: the server stays on its build, saying why. One that doesn't take over is
 /// gone back from, as any start that fails is.
 ///
-/// Where the `one` changes with it, or the build is older than `TAKES_OVER`, the system starts both in the server's
-/// place: a program that ends to run a newer one ends what it started.
+/// Where the `one` changes with it, the system starts both in the server's place: a program that ends to run a newer
+/// one ends what it started.
 ///
 /// Where neither the `one` nor the code changes, as in a release of the UI library, the edge or the core's apps alone,
 /// the server running takes it in place, and nothing starts (`switch`).
@@ -260,12 +256,10 @@ pub(super) async fn go(here: &Here, record: &mut Record, server: &mut Server, la
     if next.program == current.program && server.switches && here.same_code(&server.booted, &next.build)? {
         return switch(here, record, server, launch, reports, &next).await;
     }
-    if next.program != current.program || count(&next.build) < TAKES_OVER {
+    if next.program != current.program {
         println!("Taking {} with one {} by restarting", next.build, next.program);
         stop(&mut server.child, &record.told(ServerDaemonStatus::Stopping)).await?;
-        if next.program != current.program {
-            here.put_program(&next.program, &launch.program)?;
-        }
+        here.put_program(&next.program, &launch.program)?;
         return Err(again(here, &launch.program));
     }
     println!("Taking {} beside {}", next.build, current.build);

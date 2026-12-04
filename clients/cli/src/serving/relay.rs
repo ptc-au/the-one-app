@@ -12,10 +12,6 @@ use iroh::SecretKey;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::task::JoinHandle;
 
-/// The first build of the server that has this program run the network's relay where it's started with `ONE_RELAYS`
-/// (`Said::Relay`): an older one runs it in its own runtime, so this program's is stopped before one starts.
-pub(super) const RELAYS: u64 = 6907;
-
 /// How long it waits before starting the connector again where it ended, as the server did (`OneCore.Tunnel`).
 const AGAIN: Duration = Duration::from_secs(5);
 
@@ -50,29 +46,18 @@ impl Relays {
         Ok((Self { running: Arc::default(), told, address: address.to_owned(), key, token }, telling))
     }
 
-    /// Whether a build of `build` is started with `ONE_RELAYS`, to have this program run the relay: one from before
-    /// `RELAYS` runs it itself, and this program's is stopped first, as the network has one relay.
-    pub(super) fn starting(&self, build: &str) -> bool {
-        let relays = count(build) >= RELAYS;
-        let runs = self.running.lock().expect("no relay panics").is_some();
-        if !record::relay(runs, RelayHeard::Starting { runs_it_itself: !relays }) {
-            self.stop();
-        }
-        relays
-    }
-
     /// A build of the server said to run the relay, or to stop it (`Said::Relay`).
     pub(super) async fn said(&self, run: Option<RelayRun>) {
         let runs = self.running.lock().expect("no relay panics").as_ref().map(|running| running.run.clone());
-        match (record::relay(runs.is_some(), RelayHeard::Said(run.is_some())), run) {
-            (true, Some(run)) if runs.as_ref() != Some(&run) => {
+        match run {
+            Some(run) if runs.as_ref() != Some(&run) => {
                 self.stop();
                 if let Err(error) = self.start(run).await {
                     eprintln!("Couldn't run the network's relay: {error:#}");
                 }
             }
-            (true, _) => {}
-            (false, _) => self.stop(),
+            Some(_) => {}
+            None => self.stop(),
         }
     }
 
