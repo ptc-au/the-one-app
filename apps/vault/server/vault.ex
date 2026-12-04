@@ -100,8 +100,6 @@ defmodule Vault do
     end)
 
     nil
-  rescue
-    _ -> nil
   end
 
   def hook("soft-delete.moved", _about, _call), do: nil
