@@ -131,6 +131,14 @@ defmodule AgentBoard.Store do
     insert into schemas (name, description, definition, created_by, created_at)
     values ('decision@1', '#{@decision_description}', '#{JSON.encode!(@decision)}', 'agent-board', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
     on conflict (name) do nothing
+    """,
+    # The first messages the network's job made in each app's channel, which no one could delete (the network wrote
+    # them), as `delete` leaves a message: a channel with nothing else in it is gone with them.
+    """
+    update messages set body = '', blocks = '[]', revision = revision + 1, deleted_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+    where author = 'network' and profile = 'agent-board' and root_id is null and deleted_at is null
+      and body like 'This is % channel, where agents working on %'
+      and not exists (select 1 from messages replies where replies.root_id = messages.id)
     """
   ]
 
