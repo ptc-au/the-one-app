@@ -21,7 +21,7 @@ defmodule OneCore.Tools.Servers do
     address = Application.get_env(:one_core, :address) || raise "The network has no address, so no edge to add a server at."
 
     case OneCore.Edge.ask!([method: :post, url: address <> "/sign-in/ask", body: JSON.encode!(asked), retry: false], "/sign-in/ask") do
-      %{status: 200, body: %{"error" => why}} -> raise why
+      %{status: 200, body: %{"error" => why}} -> raise OneCore.Call.Refused, why
       %{status: 200} -> Servers.invalidate()
       %{status: status} -> raise "The network's edge answered #{status}"
     end
@@ -36,7 +36,7 @@ defmodule OneCore.Tools.Servers do
     at("network", forward)
     reaches!(principal, "network", "owner")
     acting = OneCore.Apps.servers()
-    with {:error, why} <- Servers.remove(key), do: raise(why)
+    with {:error, why} <- Servers.remove(key), do: raise(OneCore.Call.Refused, why)
     Server.notify(acting, ["network"])
     %{server: key, for: "network"}
   end
@@ -58,7 +58,7 @@ defmodule OneCore.Tools.Servers do
       reaches!(principal, owner(), "owner")
       artifact = app(subject, name)
       by_itself!(artifact, service)
-      with {:error, why} <- Services.install(artifact, service), do: raise(why)
+      with {:error, why} <- Services.install(artifact, service), do: raise(OneCore.Call.Refused, why)
       %{app: name, service: service, server: Server.key()}
     end)
   end
@@ -74,7 +74,7 @@ defmodule OneCore.Tools.Servers do
       reaches!(principal, owner(), "owner")
       artifact = app(subject, name)
       by_itself!(artifact, service)
-      with {:error, why} <- Services.remove(artifact, service), do: raise(why)
+      with {:error, why} <- Services.remove(artifact, service), do: raise(OneCore.Call.Refused, why)
       %{app: name, service: service, server: Server.key()}
     end)
   end
@@ -84,7 +84,7 @@ defmodule OneCore.Tools.Servers do
   defp by_itself!(artifact, service) do
     with %{services: services} <- Apps.version(artifact),
          true <- Enum.any?(services, &(&1.name == service and &1.auto)) do
-      raise "#{service} runs by itself on each of your servers that can: `services` says which, and what the others lack"
+      raise OneCore.Call.Refused, "#{service} runs by itself on each of your servers that can: `services` says which, and what the others lack"
     end
 
     :ok
@@ -94,7 +94,7 @@ defmodule OneCore.Tools.Servers do
   defp app(who, name) do
     case Apps.running(who) do
       %{^name => version} -> version.artifact
-      _ -> raise "There's no app named #{name}"
+      _ -> raise OneCore.Call.Refused, "There's no app named #{name}"
     end
   end
 end

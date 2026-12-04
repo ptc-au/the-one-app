@@ -4,7 +4,7 @@ defmodule OneCore.Tools.Agents do
 
   @doc "Runs its tool `name` with `inputs`, as `OneCore.Tools.call/5` hands it on."
   def run("skills", inputs, {_actor, subject}, _forward, _request) do
-    with {:error, why} <- Skills.run(inputs, subject), do: raise(why), else: ({:ok, read} -> read)
+    with {:error, why} <- Skills.run(inputs, subject), do: raise(OneCore.Call.Refused, why), else: ({:ok, read} -> read)
   end
 
   def run("search", %{"query" => query} = inputs, {_actor, subject}, _forward, request) do
@@ -39,7 +39,7 @@ defmodule OneCore.Tools.Agents do
 
     case CodeMode.run(code, tools, namespaces, request.call) do
       {:ok, text} -> %{text: text}
-      {:error, text} -> raise text
+      {:error, text} -> raise OneCore.Call.Refused, text
     end
   end
 

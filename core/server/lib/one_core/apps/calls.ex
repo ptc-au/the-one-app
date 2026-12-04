@@ -585,7 +585,7 @@ defmodule OneCore.Apps.Calls do
 
     case Enum.find(servers, &(&1 == pin or named.(&1) == String.downcase(pin))) do
       nil ->
-        raise "No server called #{pin} runs #{call.app} for #{call.for}. " <>
+        raise Call.Refused, "No server called #{pin} runs #{call.app} for #{call.for}. " <>
                 if(servers == [], do: "None does.", else: "They're #{Enum.map_join(servers, ", ", &(OneCore.Servers.name(&1) || &1))}.")
 
       server ->

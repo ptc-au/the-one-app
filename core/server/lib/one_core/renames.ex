@@ -23,7 +23,7 @@ defmodule OneCore.Renames do
         do: raise("A rename moves what's everyone's, so only a server acting for the network does it")
 
       if Bucket.list(new <> "/") != [],
-        do: raise("#{new} has things in the bucket already, so #{old} isn't renamed to it")
+        do: raise(OneCore.Call.Refused, "#{new} has things in the bucket already, so #{old} isn't renamed to it")
 
       stage.("Moving everything of #{old}'s to #{new}")
       Bucket.move(old <> "/", new <> "/")

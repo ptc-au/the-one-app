@@ -53,7 +53,7 @@ defmodule OneCore.Service do
     servers = if server, do: [server], else: Services.servers(app, service)
 
     if servers == [] do
-      raise "None of your network's computers can do this yet. Ask your network's admin to set one up.\n\nNo server runs #{service}: `services` says what it needs, and `install_service` runs it on one."
+      raise Call.Refused, "None of your network's computers can do this yet. Ask your network's admin to set one up.\n\nNo server runs #{service}: `services` says what it needs, and `install_service` runs it on one."
     end
 
     meta = %{actor: call.actor, subject: call.subject, forwarded: true}
@@ -154,7 +154,7 @@ defmodule OneCore.Service do
     servers = servers(call, service)
 
     Enum.find(servers, &(String.downcase(name(&1) || "") == String.downcase(name))) ||
-      raise "No machine called #{name} runs #{service.called()}. They're on #{Enum.map_join(servers, ", ", &name/1)}."
+      raise Call.Refused, "No machine called #{name} runs #{service.called()}. They're on #{Enum.map_join(servers, ", ", &name/1)}."
   end
 
   @doc """
@@ -212,7 +212,7 @@ defmodule OneCore.Service do
     {app, _name, _version} = which(service)
 
     {installed, name} =
-      Apps.found(who, app) || raise "#{app} doesn't run for #{who}, or for the network"
+      Apps.found(who, app) || raise Call.Refused, "#{app} doesn't run for #{who}, or for the network"
 
     response =
       case Calls.function(installed, name, "#{function}", OneCore.JSON.normalize(arguments), {nil, who}) do

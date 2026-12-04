@@ -21,10 +21,10 @@ defmodule OneCore.Tools.Apps do
     development = Application.get_env(:one_core, :development, false)
 
     if match?(%{"dirty" => true}, inputs["from"]) and not development,
-      do: raise("#{name} wasn't deployed: its files have changes not committed. Commit them, push, then deploy.")
+      do: raise(Call.Refused, "#{name} wasn't deployed: its files have changes not committed. Commit them, push, then deploy.")
 
     if is_map_key(inputs, "files") and not is_map_key(inputs, "from") and not development,
-      do: raise("#{name} wasn't deployed: what's live is a commit. Commit its files, push, then deploy from the repo (`one deploy --files-from <folder>`).")
+      do: raise(Call.Refused, "#{name} wasn't deployed: what's live is a commit. Commit its files, push, then deploy from the repo (`one deploy --files-from <folder>`).")
 
     # The app it's a version of: the one `name` is for them, or another owner's deployed from the same repo and
     # folder, which it's the next version of (`Deploy.target/3`), where whoever asked may edit it.
@@ -61,7 +61,7 @@ defmodule OneCore.Tools.Apps do
       case inputs do
         %{"files" => files} -> {Store.received(files), inputs["from"]}
         %{"from" => %{"source" => _} = from} -> fetched!(name, from, trusted, subject)
-        _ -> raise "#{name} wasn't deployed: give its files, or the git repo and commit they're at (from)."
+        _ -> raise Call.Refused, "#{name} wasn't deployed: give its files, or the git repo and commit they're at (from)."
       end
 
     case Deploy.deploy(subject, name, files, from, trusted) do
@@ -79,7 +79,7 @@ defmodule OneCore.Tools.Apps do
         throw({Call, {:refused, why, details}})
 
       {:error, why} ->
-        raise why
+        raise Call.Refused, why
     end
   end
 
@@ -102,7 +102,7 @@ defmodule OneCore.Tools.Apps do
 
     case Lifecycle.update(app) do
       {:ok, _commit} -> about(subject, name, app)
-      {:error, why} -> raise why
+      {:error, why} -> raise Call.Refused, why
     end
   end
 
@@ -119,7 +119,7 @@ defmodule OneCore.Tools.Apps do
       own = %Artifact{prefix: "#{Calls.whose(visible, version, subject)}/own/#{app}/"}
       Map.put(Artifact.link(own, name, :write), :upload, name)
     else
-      _ -> raise "There's no app named #{app}"
+      _ -> raise Call.Refused, "There's no app named #{app}"
     end
   end
 
@@ -130,7 +130,7 @@ defmodule OneCore.Tools.Apps do
       at(visible, forward)
       OneCore.Apps.Open.open(visible, name, version, principal, inputs["denied"] || [])
     else
-      _ -> raise "There's no app named #{name}"
+      _ -> raise Call.Refused, "There's no app named #{name}"
     end
   end
 
@@ -190,7 +190,7 @@ defmodule OneCore.Tools.Apps do
     if is_map_key(running, name), do: %{state: :runs, why: nil}, else: Store.platform(name, app, about)
   end
 
-  defp app!(owner, name), do: Apps.app(owner, name) || raise("There's no app named #{name} for #{owner}.")
+  defp app!(owner, name), do: Apps.app(owner, name) || raise(Call.Refused, "There's no app named #{name} for #{owner}.")
 
   # The app `name` is for `owner`, whose update whoever asked may take: an owner of whoever the app is, or an editor
   # of it, since its update is for everyone it runs for. Its update is deployed where it is: on a server of whoever
@@ -221,7 +221,7 @@ defmodule OneCore.Tools.Apps do
       [owner | _] ->
         to = if owner == actor, do: "for yourself (no ONE_SUBJECT)", else: "for #{owner} (ONE_SUBJECT=#{owner})"
 
-        raise "#{name} is #{owner}'s, so this would make a second, empty #{name} for #{subject} that answers " <>
+        raise Call.Refused, "#{name} is #{owner}'s, so this would make a second, empty #{name} for #{subject} that answers " <>
                 "first. To update the one there is, deploy it #{to}; to make a second one, say `new: true` (`--new`)."
     end
   end
@@ -229,7 +229,7 @@ defmodule OneCore.Tools.Apps do
   defp fetched!(name, from, trusted, subject) do
     case Lifecycle.fetch(name, from, trusted, Store.whose(Apps.app(subject, name) || "#{subject}/apps/#{name}")) do
       {:ok, files, from} -> {files, from}
-      {:error, why} -> raise "#{name} wasn't deployed: #{why}"
+      {:error, why} -> raise Call.Refused, "#{name} wasn't deployed: #{why}"
     end
   end
 end

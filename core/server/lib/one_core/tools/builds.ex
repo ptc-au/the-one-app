@@ -35,7 +35,7 @@ defmodule OneCore.Tools.Builds do
   # (`OneCore.Apps.sync/2`).
   defp list(by, owner) do
     # `by`'s devices are theirs, which only a server acting for them reads.
-    Servers.here?(by) || raise "This server doesn't act for #{by}, so it can't say which of their devices it has seen"
+    Servers.here?(by) || raise OneCore.Call.Refused, "This server doesn't act for #{by}, so it can't say which of their devices it has seen"
     keys = OneCore.Apps.servers()
     # What doesn't need the servers and devices read below is read alongside them, each a trip of its own.
     latest = Task.async(&Builds.latest/0)

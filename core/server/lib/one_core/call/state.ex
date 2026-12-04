@@ -351,8 +351,8 @@ defmodule OneCore.Call.State do
 
     case key do
       {:refused, :cancelled} -> stopped(id)
-      {:refused, :plain} -> raise "It asks a person something, which a call asks only when it's made as an MCP task"
-      {:refused, state} -> raise "It can't ask anything once it's #{state}"
+      {:refused, :plain} -> raise OneCore.Call.Refused, "It asks a person something, which a call asks only when it's made as an MCP task"
+      {:refused, state} -> raise OneCore.Call.Refused, "It can't ask anything once it's #{state}"
       key -> answer_of(id, key)
     end
   end

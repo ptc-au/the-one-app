@@ -214,7 +214,7 @@ defmodule OneCore.Call do
       #=> "users/alice/made/notes/7"
   """
   def make(%__MODULE__{subject: subject, actor: actor, app: app} = call, id) do
-    if User.link?(subject), do: raise("A sharing link's holder makes nothing: nothing in a network is theirs")
+    if User.link?(subject), do: raise(OneCore.Call.Refused, "A sharing link's holder makes nothing: nothing in a network is theirs")
 
     if not (is_binary(id) and id =~ ~r/^[A-Za-z0-9_-]+\z/),
       do: raise(ArgumentError, "an id is letters, digits, _ and -")

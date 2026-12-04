@@ -11,7 +11,7 @@ defmodule OneCore.Tools.Helpers do
   # Raises unless whoever asked may reach the artifact as `relation`, which the apps that validate `reach` say.
   # Nothing is asked about what's their own: themselves, and what their name starts.
   def reaches!(principal, artifact, relation) do
-    with {:refuse, why} <- reaches(principal, artifact, relation), do: raise(why)
+    with {:refuse, why} <- reaches(principal, artifact, relation), do: raise(Call.Refused, why)
   end
 
   def reaches({actor, _subject} = principal, artifact, relation) do
