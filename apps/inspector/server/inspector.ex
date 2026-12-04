@@ -213,7 +213,9 @@ defmodule Inspector do
       end
 
     case ask(device, tool, Map.delete(inputs, "device")) do
-      {:ok, %{"isError" => true, "content" => content}} -> raise Enum.map_join(content, "\n", & &1["text"])
+      # What the device's app says it couldn't do of what it was asked (nothing matches, what to tap isn't said), which
+      # it answers as an error: the caller's to change, not a fault, as a refusal is.
+      {:ok, %{"isError" => true, "content" => content}} -> raise Call.Refused, Enum.map_join(content, "\n", & &1["text"])
       {:ok, %{"content" => [%{"type" => "image", "data" => data}]}} -> {:blob, "image/png", Base.decode64!(data)}
       # What it says, with each frame's picture after it, as an agent sees pictures.
       {:ok, %{"structuredContent" => result, "content" => [_ | pictures]}} when pictures != [] -> {:content, result, pictures}
@@ -254,7 +256,7 @@ defmodule Inspector do
   defp device(call, named) do
     cond do
       named in mine(call) -> named
-      true -> Enum.find_value(call("windows", %{}, call)["windows"], &(&1["name"] == named && &1["device"])) || raise("None of your devices called #{named} has a native window open.")
+      true -> Enum.find_value(call("windows", %{}, call)["windows"], &(&1["name"] == named && &1["device"])) || raise(Call.Refused, "None of your devices called #{named} has a native window open.")
     end
   end
 
@@ -264,9 +266,9 @@ defmodule Inspector do
 
     case Enum.uniq(for w <- windows, do: w["device"]) do
       [device] -> device
-      [] when failed == %{} -> raise "None of your devices has a native window open."
-      [] -> raise "None of your devices that answered has a native window open. #{said(failed)}"
-      _ -> raise "More than one of your devices has a native window open: say which, as `windows` lists them."
+      [] when failed == %{} -> raise Call.Refused, "None of your devices has a native window open."
+      [] -> raise Call.Refused, "None of your devices that answered has a native window open. #{said(failed)}"
+      _ -> raise Call.Refused, "More than one of your devices has a native window open: say which, as `windows` lists them."
     end
   end
 

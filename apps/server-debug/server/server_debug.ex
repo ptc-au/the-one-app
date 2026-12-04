@@ -247,22 +247,22 @@ defmodule ServerDebug do
 
   # The app `app` as whoever `subject` is finds it, if whoever asked may look into it.
   defp target!(%Call{actor: actor} = call, %{"app" => name} = inputs) do
-    if actor == nil or User.link?(actor), do: raise("Only a person looks into an app")
+    if actor == nil or User.link?(actor), do: raise(Call.Refused, "Only a person looks into an app")
     whose = inputs["subject"] || actor
 
     # Another person's calls are never looked at, whoever owns the network: what they were given is theirs.
     group = whose == "network" or String.starts_with?(whose, "groups/")
 
     if not (whose == actor or (group and Call.owns?(%{call | subject: whose}))),
-      do: raise("You look only at your own calls, or a group's or the network's you own, and #{whose} isn't one")
+      do: raise(Call.Refused, "You look only at your own calls, or a group's or the network's you own, and #{whose} isn't one")
 
     {at, version} =
       Enum.find_value(Apps.chain(whose), fn at ->
         with %Version{} = version <- Apps.versions([at])[name], do: {at, version}
-      end) || raise "#{whose} has no app named #{name}"
+      end) || raise Call.Refused, "#{whose} has no app named #{name}"
 
     if not editor?(actor, version.artifact),
-      do: raise("You aren't an editor of #{name} (#{version.artifact}): only whoever may deploy it looks into it")
+      do: raise(Call.Refused, "You aren't an editor of #{name} (#{version.artifact}): only whoever may deploy it looks into it")
 
     %{name: name, at: at, version: version, whose: whose}
   end
@@ -294,7 +294,7 @@ defmodule ServerDebug do
   defp pin!(call, wanted, servers, name) do
     server =
       Enum.find(servers, &(&1 == wanted or Servers.name(&1) == wanted)) ||
-        raise "#{wanted} isn't a server that runs #{name}. These are: " <>
+        raise Call.Refused, "#{wanted} isn't a server that runs #{name}. These are: " <>
                 Enum.map_join(servers, ", ", &(Servers.name(&1) || &1))
 
     if server != Server.key() do
@@ -326,7 +326,7 @@ defmodule ServerDebug do
 
     if function_exported?(app, :sensitive, 0) and app.sensitive(),
       do:
-        raise("#{target.name} is sensitive: what it's given and keeps are secrets, so nothing looks into it as it runs")
+        raise(Call.Refused, "#{target.name} is sensitive: what it's given and keeps are secrets, so nothing looks into it as it runs")
 
     artifact = version.artifact
     # The app's own processes are shown where everyone it's deployed for here is whoever `subject` is.
@@ -344,7 +344,7 @@ defmodule ServerDebug do
       app_artifact: artifact,
       own: if(own?, do: &(label.(&1) != nil)),
       label: label,
-      module: &(Version.module(version, &1) || raise("#{target.name} has no module #{&1}: a trace names one as the app wrote it, such as `Backups.Run`, and One Core's own modules (`OneCore.…`) can't be traced")),
+      module: &(Version.module(version, &1) || raise(Call.Refused, "#{target.name} has no module #{&1}: a trace names one as the app wrote it, such as `Backups.Run`, and One Core's own modules (`OneCore.…`) can't be traced")),
       calls: {OneCore.Apps.Calls, :running, [%{app_artifact: artifact, subject: target.whose}, :_]},
       name: &Version.own_names(&1, version)
     })
@@ -356,10 +356,10 @@ defmodule ServerDebug do
 
   # One Core's code is the network's, not an app's: whoever owns the network loads it, and nobody else.
   defp owner!(%Call{actor: actor} = call) do
-    if actor == nil or User.link?(actor), do: raise("Only a person loads One Core's code")
+    if actor == nil or User.link?(actor), do: raise(Call.Refused, "Only a person loads One Core's code")
 
     if not Call.owns?(%{call | subject: "network"}),
-      do: raise("Only the network's owners load One Core's code on a server")
+      do: raise(Call.Refused, "Only the network's owners load One Core's code on a server")
   end
 
   # Compiles `files` and loads what they define in this VM, in place of the release's modules. It refuses, before
@@ -379,6 +379,7 @@ defmodule ServerDebug do
     if OneCore.Protocol.of(protocol) != range,
       do:
         raise(
+          Call.Refused,
           "That source is for protocol #{OneCore.Protocol.name(OneCore.Protocol.of(protocol))} and #{on} speaks " <>
             "#{OneCore.Protocol.name(range)}, so what it sends and answers wouldn't be what the others expect"
         )
@@ -386,14 +387,14 @@ defmodule ServerDebug do
     for {path, source} <- files, form <- forms!(path, source) do
       case form do
         {:defmodule, _, [{:__aliases__, _, [:OneCore, :Protocol]}, _]} ->
-          raise "#{path} defines OneCore.Protocol, which holds the protocol this server speaks to the others: it stays as released"
+          raise Call.Refused, "#{path} defines OneCore.Protocol, which holds the protocol this server speaks to the others: it stays as released"
 
         {:defmodule, _, [{:__aliases__, _, [:OneCore | _] = parts}, _]} ->
           if inspect(Module.concat(parts)) =~ @an_app,
-            do: raise("#{path} defines an app's module (#{Enum.join(parts, ".")}), which isn't One Core's")
+            do: raise(Call.Refused, "#{path} defines an app's module (#{Enum.join(parts, ".")}), which isn't One Core's")
 
         _ ->
-          raise "#{path} holds more than `defmodule OneCore…`: only One Core's own modules are loaded"
+          raise Call.Refused, "#{path} holds more than `defmodule OneCore…`: only One Core's own modules are loaded"
       end
     end
 
@@ -413,7 +414,8 @@ defmodule ServerDebug do
 
     case compiled do
       {:error, error} ->
-        raise "#{Exception.message(error)}. " <>
+        raise Call.Refused,
+              "#{Exception.message(error)}. " <>
                 if(modules == [], do: "Nothing was loaded.", else: "Loaded before it: #{Enum.join(modules, ", ")}")
 
       _ ->

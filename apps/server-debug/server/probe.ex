@@ -143,7 +143,7 @@ defmodule ServerDebug.Probe do
     lock = {:recon_trace, self()}
 
     if not :global.set_lock(lock, [node()], 0),
-      do: raise("Another trace is running on this server; each lasts a minute at most")
+      do: raise(OneCore.Call.Refused, "Another trace is running on this server; each lasts a minute at most")
 
     head = if is_integer(request["arity"]), do: List.duplicate(:_, request["arity"]), else: :_
     {in_module, in_function, in_head} = scope.calls
@@ -162,7 +162,7 @@ defmodule ServerDebug.Probe do
     try do
       case :recon_trace.calls(specs, most, scope: :local, formatter: formatter) do
         0 ->
-          raise "That matches no function of #{scope.name.(inspect(module))}"
+          raise OneCore.Call.Refused, "That matches no function of #{scope.name.(inspect(module))}"
 
         _ ->
           # The formatter passes on each message in turn, and ends after the last once recon's limit is reached.
@@ -185,7 +185,7 @@ defmodule ServerDebug.Probe do
 
     Enum.find_value(functions, fn {function, takes} ->
       (Atom.to_string(function) == name and (arity == nil or arity == takes)) && function
-    end) || raise "#{module |> inspect() |> String.split(".") |> List.last()} has no function #{name}"
+    end) || raise OneCore.Call.Refused, "#{module |> inspect() |> String.split(".") |> List.last()} has no function #{name}"
   end
 
   defp traced(%{calls: calls, open: open} = state, calls, _most, _in, _scope) when map_size(open) == 0,
