@@ -199,13 +199,12 @@ count; `detail` is text the judge and the event carry, as what the last error sa
 the job `evaluate` runs every rule. A row that has shown for `for` seconds is a candidate, which is judged once per
 incident: dropped if it reads like an alert already firing, else a decision model (Jev, through AI Gateway's `decisions`)
 answers narrow yes/no questions about it (a crash loop? backups? a build or release? one user's own?) and code combines
-the probabilities (`alert_candidates` keeps each answer; `alert_judge` says the model and notes, `set_alert_judge`
-changes them).
+the probabilities (`alert_candidates` keeps each answer; `alert_judge` says the model, `set_alert_judge`
+changes it).
 One worth sending is the event `greptimedb.alert_firing`, with the judge's `kind` and one-line `reason`, and once its row
 has been gone `keep_firing_for` seconds, `greptimedb.alert_resolved`; one that isn't stays quiet until it's over. A
 network with no AI key the judge can use sends every candidate, saying so in its reason. So write rules that find
-candidates broadly and cheaply, and leave the judging to the judge: put what's normal in the rule's description, and
-what's known or being fixed in the judge's notes.
+candidates broadly and cheaply, and leave the judging to the judge: put what's normal in the rule's description.
 
     one greptimedb alert_rules                      every rule, its alerts now, and why its query last failed
     one greptimedb alert_candidates --hours 24      every candidate and its verdict, kept 30 days, to tune rules by

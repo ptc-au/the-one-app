@@ -17,7 +17,8 @@ defmodule GreptimeDB.Rules do
     "create table if not exists alert_candidates (id integer primary key autoincrement, at integer not null, rule text not null, labels text not null, value real, sent integer, kind text, reason text, model text)",
     "create table if not exists alert_settings (id integer primary key, model text, prompt text, notes text)",
     "alter table alert_candidates add column answers text",
-    "alter table alert_settings drop column prompt"
+    "alter table alert_settings drop column prompt",
+    "alter table alert_settings drop column notes"
   ]
 
   # How long candidates are kept, in seconds.
@@ -71,33 +72,17 @@ defmodule GreptimeDB.Rules do
     for row <- rows, do: candidate(row)
   end
 
-  @doc "Which model the judge is and what it's told: the network's own, or nil for the default, beside the default."
-  def judge(call) do
-    settings = settings(call)
-    %{model: settings["model"], notes: settings["notes"], default_model: Judge.model()}
-  end
+  @doc "Which model the judge is: the network's own, or nil for the default, beside the default."
+  def judge(call), do: %{model: settings(call)["model"], default_model: Judge.model()}
 
-  @doc "Sets which model the judge is and what it's told, each given one, and an empty one back to the default."
-  def set_judge(call, inputs) do
+  @doc "Sets which model the judge is, and an empty one back to the default."
+  def set_judge(call, %{"model" => model}) do
     transaction(call, fn db ->
-      was = settings(db)
-
-      now =
-        for field <- ["model", "notes"],
-            into: %{},
-            do: {field, if(Map.has_key?(inputs, field), do: blank(inputs[field]), else: was[field])}
-
-      query(db, "insert or replace into alert_settings (id, model, notes) values (1, ?, ?)", [
-        now["model"],
-        now["notes"]
-      ])
+      query(db, "insert or replace into alert_settings (id, model) values (1, ?)", [if(model != "", do: model)])
     end)
 
     judge(call)
   end
-
-  defp blank(""), do: nil
-  defp blank(value), do: value
 
   @doc """
   Evaluates every rule once, with `sql`, which runs a query on GreptimeDB: each rule's alerts move on, and each
@@ -343,7 +328,7 @@ defmodule GreptimeDB.Rules do
   defp settings(%Call{} = call), do: transaction(call, &settings/1)
 
   defp settings(db) do
-    case query(db, "select model, notes from alert_settings where id = 1") do
+    case query(db, "select model from alert_settings where id = 1") do
       [settings] -> settings
       [] -> %{}
     end

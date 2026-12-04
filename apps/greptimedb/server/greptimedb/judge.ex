@@ -49,10 +49,7 @@ defmodule GreptimeDB.Judge do
        "One person's own setup", "Not one person's setup"},
     one_user:
       {"one user, device or call", "Is this limited to one named user, one device, or a single stray call?",
-       "Limited to one user, device or call", "Not limited to one"},
-    known:
-      {"known and being fixed", "Do the notes say this problem is already known or being fixed?",
-       "The notes say it is known or being fixed", "The notes don't"}
+       "Limited to one user, device or call", "Not limited to one"}
   ]
 
   # How much two texts share, as the share of all their words, from which one reads like the other.
@@ -62,8 +59,7 @@ defmodule GreptimeDB.Judge do
   def model, do: @model
 
   @doc """
-  The verdict on `candidate` given `context` (what's `firing`) and `settings` (`model`, `notes`, each nil for the
-  default): `%{"send", "kind", "reason", "answers", "model"}`, where `answers` is each question's probability.
+  The verdict on `candidate` given `context` (what's `firing`) and `settings` (`model`, nil for the default): `%{"send", "kind", "reason", "answers", "model"}`, where `answers` is each question's probability.
   """
   def ask(%Call{} = call, candidate, context, settings) do
     model = settings["model"] || @model
@@ -79,8 +75,8 @@ defmodule GreptimeDB.Judge do
     else
       request = %{
         "model" => model,
-        "input" => text(candidate, settings["notes"]),
-        "questions" => questions(settings["notes"])
+        "input" => text(candidate),
+        "questions" => questions()
       }
 
       answers =
@@ -126,21 +122,18 @@ defmodule GreptimeDB.Judge do
     end
   end
 
-  defp questions(notes) do
-    for {name, {_, instructions, true_, false_}} <- @trouble ++ @noise,
-        name != :known or notes not in [nil, ""],
-        into: %{} do
+  defp questions do
+    for {name, {_, instructions, true_, false_}} <- @trouble ++ @noise, into: %{} do
       {"#{name}",
        %{"type" => "noul", "instructions" => instructions, "criteria" => %{"true" => true_, "false" => false_}}}
     end
   end
 
-  defp text(candidate, notes) do
+  defp text(candidate) do
     String.trim("""
     A candidate alert from a One App network's telemetry, found by a rule.
     Rule: #{candidate["rule"]}. #{candidate["description"]}
     This candidate: #{labels(candidate)}; value #{candidate["value"]}#{if candidate["detail"] not in [nil, ""], do: "; detail: #{candidate["detail"]}"}
-    #{if notes not in [nil, ""], do: "Notes: #{notes}"}
     """)
   end
 

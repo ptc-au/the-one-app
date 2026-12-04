@@ -234,7 +234,7 @@ defmodule GreptimeDB do
       %{
         name: "alert_judge",
         description:
-          "Which model judges alert candidates and what it's told: the network's own (model, notes), nil where it's the default, and the default model",
+          "Which model judges alert candidates: the network's own, nil where it's the default, and the default model",
         read_only: true,
         inputs: %{type: "object", properties: %{}},
         outputs: %{type: "object"}
@@ -242,10 +242,11 @@ defmodule GreptimeDB do
       %{
         name: "set_alert_judge",
         description:
-          "Sets the judge of alert candidates: its model (a decision model, <provider>/<model> through AI Gateway), and notes it reads with every candidate, of what's known or being fixed. Only what's given changes, and an empty one goes back to the default",
+          "Sets the judge of alert candidates: its model (a decision model, <provider>/<model> through AI Gateway). An empty one goes back to the default",
         inputs: %{
           type: "object",
-          properties: %{model: %{type: "string"}, notes: %{type: "string"}}
+          properties: %{model: %{type: "string"}},
+          required: ["model"]
         },
         outputs: %{type: "object"}
       },
