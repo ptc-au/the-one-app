@@ -748,17 +748,20 @@ defmodule Containers do
 
     due =
       for c <- all,
-          at =
-            cond do
-              c.state == "running" -> c.last_used + @idle_hours * 3_600_000
-              c.state == "exited" and not c.keep -> max(c.last_used, c.finished || c.created) + @remove_after_days * 86_400_000
-              true -> nil
-            end,
+          at = due_at(c),
+          at != nil,
           do: at
 
     next = if due != [], do: div(Enum.min(due), 1000) + 1
     Call.app(call, "database").timer(call, "stop_idle", %{}, next)
   end
+
+  defp due_at(%{state: "running"} = c), do: c.last_used + @idle_hours * 3_600_000
+
+  defp due_at(%{state: "exited", keep: keep} = c) when keep != true,
+    do: max(c.last_used, c.finished || c.created) + @remove_after_days * 86_400_000
+
+  defp due_at(_), do: nil
 
   # Takes the name for a container of whoever the call is for, on `server`: refused while one of theirs on a machine
   # that's off has it. A name whose machine is on, where `create` found no container of theirs called that, was left
