@@ -76,6 +76,11 @@ pub fn artifact(owner: &Key, artifact: &str, epochs: u32) -> Vec<Key> {
     (1..=epochs).map(|epoch| derived(owner, &format!("one/encryption/1/artifact\n{artifact}\n{epoch}"))).collect()
 }
 
+/// The key an owner signs which servers open an artifact with, as each handover chooses them (`keys/chosen`).
+pub fn signer(owner: &Key) -> SecretKey {
+    SecretKey::from_bytes(&derived(owner, "one/encryption/1/signer"))
+}
+
 /// The key a device's notifications are encrypted to, from the device's own key. Its public half is what the device
 /// registers with its push token.
 pub fn notifications(device: &SecretKey) -> SecretKey {

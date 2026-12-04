@@ -22,8 +22,11 @@ Its words:
   key the person's key is encrypted to; one without PRF says so in Sign In & Security, and Unlock with Passkey
   offers to make one that has it. Another passkey of theirs unlocks it once a device that holds the key encrypts it
   to that passkey, when its person allows it there (`sign-in`'s `encrypt_for_passkeys`).
-- An artifact's keys are made from its owner's key, so they first reach servers by a person's passkey, on the sign-in
-  page: Unlock with Passkey (`sign-in`'s `unlock_with_passkey`). After that, a server that holds them hands them to
+- An artifact's keys are made from its owner's key, so they first reach servers from something that holds that key:
+  a device of the person's whose app is open, by itself, when a server that acts for them is waiting for the keys
+  (`check`, every 10 minutes, and as a call finds no server that opens them), as a password manager shares a new vault
+  to your other devices; or their passkey, on the sign-in page: Unlock with Passkey (`sign-in`'s
+  `unlock_with_passkey`). A group's or the network's keys come only from an owner's passkey. After that, a server that holds them hands them to
   each server newly on the network's list, encrypted to its key, and takes them from one taken off it (`check`, every
   10 minutes), since being on that list is being one of the network's servers. A device gets its person's key that way too, or from a device of theirs that
   holds it, as they scan its QR code to let it in or to unlock their Vault there (`hand_over`): the code carries the
@@ -33,14 +36,14 @@ Its words:
   network's key that's encrypted to theirs (`wrapped`, one for each of its owners); lets in the device that asked
   (`ask`); and hands the keys of what's encrypted for them to every server that acts for them and is waiting, and
   takes them from one that no longer does, as a new epoch, signed by its owner. The page keeps what it encrypted with
-  `store`, which nothing but a holder of the key can fill in. No agent hands a key over, a server only to another of the network's, and a device only to one its person named by scanning its code.
+  `store`, which nothing but a holder of the key can fill in. No agent hands a key over, a server only to another of the network's, and a device only to one its person named by scanning its code, or an artifact's keys to the network's servers that act for its person, as their passkey does.
 - Every server that acts for whose it is should hold their key for it, since any of them may run its calls, and no
   other should. `key`'s `access` says, for each artifact encrypted for someone, its `epoch`, which servers hold it,
   which are waiting for it (`missing`) and which hold it and no longer act for them (`extra`), and it keeps a
   `one.encryption.access` record in the network's telemetry, `incomplete` while that's so (`check`, every 10 minutes). Sign In & Security shows a row for each key servers are
   waiting for, with Use Passkey, and the network's owners are notified once when a server starts waiting
   (`sign-in`'s `check`, which `check` calls). A job of someone's own that no server can open the key for is refused, not
-  failed, and they are notified the same way, once; it runs again once their passkey hands the key over. A call that no
+  failed, and they are notified the same way, once; it runs again once a device of theirs or their passkey hands the key over. A call that no
   server can open says which are waiting.
 - A server given the network's keys adds itself (an owner takes one off with `remove_server`):
   one that should hold someone's keys is handed them by another that holds them. Taking it off takes its slot out of
@@ -60,7 +63,9 @@ Its words:
   so a passkey gives each network a different key. The page comes from the network's edge, so whoever can change
   the edge's code could take what a passkey opens there, as they could change the page you sign in on. And a device
   that holds a key unencrypted, as `one` on a computer does, can always hand it on, whatever servers check: making
-  servers verify a passkey's assertion before they take a key wouldn't stop that, so they don't. Trust the devices
+  servers verify a passkey's assertion before they take a key wouldn't stop that, so they don't. A device of yours hands
+  what's waiting to the servers the network lists as acting for you without asking you, as a server hands keys to one
+  newly listed and as your passkey would: that list is what all three trust. Trust the devices
   you let hold your key as you trust yourself; `tooling/keys.ts` does from one what a passkey does, for a network
   being built.
 - When every passkey and device that held the key is gone, its person lets a new device in with their recovery

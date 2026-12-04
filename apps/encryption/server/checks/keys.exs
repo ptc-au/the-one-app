@@ -92,7 +92,41 @@ upgrade = fn server, should -> fn _world -> Encryption.handed(notes, server, sho
 # A request that raised, but for the bucket not saying what it did, which is the network's to do.
 raised = fn run -> Enum.find_value(run.results, fn {who, {:raised, why}} -> if(not (why =~ ~r/[Tt]he bucket/), do: "#{who} raised: #{why}"); _ -> nil end) end
 
+# Nothing is chosen yet of Alice's new notes: no server holds their keys.
+first_world = fn ->
+  :fuse.install(:bucket_fuse, {{:standard, 5, 10_000}, {:reset, 60_000}})
+  Explore.Bucket.start()
+end
+
+# Two of her devices that hold her key are asked at once, by two servers waiting for the keys, to hand them over
+# (`Encryption.from_device/2`), and each does from what it was told: the laptop to x and y, the phone, which heard of
+# z, to x, y and z. Every epoch's keys come from her key, so both hand over the same keys.
+first_choices = %{laptop: choice.("laptop", 0, [x, y]), phone: choice.("phone", 0, [x, y, z])}
+
 Explore.main([
+  %{
+    name: "two devices hand a new artifact's keys over for the first time at once",
+    world: first_world,
+    requests: Map.new(first_choices, fn {who, given} -> {who, choose.(given)} end),
+    crashes: 1,
+    loses: 1,
+    always: fn run ->
+      now = with(json when is_binary(json) <- Explore.Bucket.get(notes.prefix <> "keys/chosen"), do: as_chosen.(JSON.decode!(json)))
+      told = for {who, {:ok, _}} <- run.results, do: who
+
+      # The one that comes second is told the other chose first, and the keys are there: what the server asks of the
+      # next device, or of none, once it's told that.
+      changed? = fn {_who, {:raised, why}} -> why =~ "was changed from another device"; _ -> false end
+
+      cond do
+        raised.(run) && not Enum.all?(Enum.filter(run.results, &match?({_, {:raised, _}}, &1)), changed?) -> raised.(run)
+        Enum.any?(run.results, changed?) and now == nil -> "a device was told another chose first, and nothing is chosen"
+        now not in [nil | Enum.map(Map.values(first_choices), as_chosen)] -> "the keys are #{inspect(now)}, which is no device's whole choice"
+        told != [] and now == nil -> "#{Enum.join(told, " and ")} was told the keys were handed over, and none were"
+        true -> nil
+      end
+    end
+  },
   %{
     # Server z joined, and x and y, whose slots are from before X-Wing, each encrypt the keys again with X-Wing to
     # every server, z too, at once.

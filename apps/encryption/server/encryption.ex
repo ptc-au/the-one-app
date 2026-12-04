@@ -6,8 +6,9 @@ defmodule Encryption do
   An encrypted artifact's key is its owner's to give. Their key is made on the network's sign-in page, the first
   time their passkey unlocks it, and kept only encrypted to their passkeys and the devices they let in, in an
   artifact this app makes for them, so no server ever holds it. A server opens an artifact once its owner's passkey
-  handed it the artifact's keys there, encrypted to the server's own key, in the artifact's blob `keys/chosen`
-  (`store`), or another of the network's servers that holds them handed them on (`hand_over/2`). A server that holds
+  handed it the artifact's keys there, or a device of theirs that holds their key did by itself when a server asked it
+  (`from_device/2`), encrypted to the server's own key, in the artifact's blob `keys/chosen` (`store`), or another of
+  the network's servers that holds them handed them on (`hand_over/2`). A server that holds
   none passes a call on to one that does, and reads nothing.
 
   What a device does is the client's (`apps/encryption/client/native/src/lib.rs`), and what each thing is encrypted with is
@@ -119,12 +120,40 @@ defmodule Encryption do
         # isn't passed on: one passed here already would come back as a loop, and say no server answered.
         others = Enum.filter(held, &(&1 in should)) -- [call.server]
         if others != [], do: :no_response = Call.forward(call, others)
-        waiting(call, should, held)
-        # Nothing failed: it can't run until a passkey hands the key over, so it isn't an error.
-        {said, own?} = unopened(call, name, should, held)
-        raise Call.Refused, message: said, code: :failed_precondition, reason: if(own?, do: "KEY_NOT_SET_UP", else: "NO_SERVER_OPENS_KEY")
+
+        # None that acts for its owner holds them: a device of theirs that holds their key hands them over, if one's up.
+        case if(from_device(call, User.owner(name)), do: GenServer.call(keys, :keys), else: :none) do
+          {:ok, codec} ->
+            %{artifact | codec: codec}
+
+          :none ->
+            waiting(call, should, held)
+            # Nothing failed: it can't run until a passkey or a device hands the key over, so it isn't an error.
+            {said, own?} = unopened(call, name, should, held)
+            raise Call.Refused, message: said, code: :failed_precondition, reason: if(own?, do: "KEY_NOT_SET_UP", else: "NO_SERVER_OPENS_KEY")
+        end
     end
   end
+
+  @doc false
+  # Has a device of `owner`'s that holds their key and whose app is up hand the keys of what's encrypted for them to
+  # the servers that act for them and are waiting (`encryption_servers` on the device, `client/native/src/device.rs`),
+  # as their passkey does on the sign-in page: one device at a time, until one has. Whether one did. This server
+  # publishes its X-Wing key first if it hasn't, as one is handed nothing otherwise. Only a person's devices hold a
+  # key, so a group's or the network's waits for an owner's passkey.
+  def from_device(%Call{} = call, "users/" <> _ = owner) do
+    up = Server.devices()
+    holders = for "devices/" <> device <- Artifact.list(key_of(owner)), device in up, do: device
+
+    if holders != [] do
+      publish(call.server)
+      Enum.any?(holders, &match?({:ok, %{"artifacts" => [_ | _]}}, OneCore.Devices.ask(&1, "encryption", "servers", %{})))
+    else
+      false
+    end
+  end
+
+  def from_device(_call, _owner), do: false
 
   # A job of someone's own that no server that acts for them can open the key for waits until their passkey hands it
   # over, and they're told to use it, once while it waits (`Sign-In`'s `check`). Whoever is there to read a call's
@@ -155,7 +184,7 @@ defmodule Encryption do
     said = Enum.join([said | gaps(owner, should -- held, held -- should)], " ")
 
     if owner == call.actor and open == [],
-      do: {"Your key isn't set up on a server yet.\n\n#{said} Your passkey hands it to the servers, on the network's sign-in page: sign-in_unlock_with_passkey gives the link to open.", true},
+      do: {"Your key isn't set up on a server yet.\n\n#{said} A device of yours that holds your key hands it to the servers by itself while its app is open, and so does your passkey, on the network's sign-in page: sign-in_unlock_with_passkey gives the link to open.", true},
       else: {said, false}
   end
 
@@ -709,6 +738,9 @@ defmodule Encryption do
     unpublished(call)
     for name <- Artifact.list(index(call.subject)), do: hand_over(call, name)
     access = access(call.subject)
+    # What no server that acts for them holds the keys of, a device of theirs that holds their key hands over.
+    stranded? = Enum.any?(access, fn artifact -> artifact.missing != [] and artifact.servers -- artifact.extra == [] end)
+    access = if stranded? and from_device(call, call.subject), do: access(call.subject), else: access
 
     records =
       for artifact <- access do

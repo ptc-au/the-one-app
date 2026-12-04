@@ -13,9 +13,10 @@
 //! - `device-key`: the owner's key, encrypted to the device the input `device` names, whose QR code its person scanned.
 //! - `x-wing`: this device's X-Wing key, signed by its own, which what's encrypted to it is encrypted to (`cipher`).
 //!
-//! Nothing here hands a key to a server: a person's passkey does that, on the network's sign-in page
-//! (`apps/sign-in/edge/page/passkey.ts`). A device hands its person's key to another device only as they let it in by
-//! its QR code (`device-key`), and takes its own copy with the recovery key (`recover`).
+//! A person's passkey hands the keys of what's encrypted for them to their servers, on the network's sign-in page
+//! (`apps/sign-in/edge/page/passkey.ts`), and so does a device that holds their key, by itself, when a server acting
+//! for them that's waiting for keys asks it (`Servers`). A device hands its person's key to another device only as they
+//! let it in by its QR code (`device-key`), and takes its own copy with the recovery key (`recover`).
 //!
 //! What encryption is made of (`cipher`) is a server's too: the encryption app's NIF
 //! (`apps/encryption/server/nif/encryption`) builds this crate without its feature `client`, which is all of the

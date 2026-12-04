@@ -1,8 +1,10 @@
 //! What only a device does, which the crate's doc says. A server's NIF is built without it.
 
+use std::sync::{Arc, OnceLock, Weak};
+
 use anyhow::{Context, Result, bail};
-use client::{Client, Input, InputResolver};
-use data_encoding::BASE64;
+use client::{Client, DeviceTools, Input, InputResolver};
+use data_encoding::{BASE64, HEXLOWER};
 use futures_util::future::BoxFuture;
 use iroh_base::PublicKey;
 use serde_json::{Map, Value, json};
@@ -97,7 +99,11 @@ async fn secret(client: &Client, app: &str, says: &Value, text: &str, subject: O
 /// network. It's kept encrypted to this device, and opened here each time it's needed. One kept encrypted with X25519,
 /// as before X-Wing, is encrypted to this device again with X-Wing, in its place.
 async fn owner_key_of(client: &Client, subject: Option<&str>) -> Result<(Key, String)> {
-    let holds = tool_for(client, HOLDS, json!({}), subject).await?;
+    opened(client, &tool_for(client, HOLDS, json!({}), subject).await?, subject).await
+}
+
+/// The key `holds` (what `encryption_key` answered) is of, opened from this device's copy of it, with whose it is.
+async fn opened(client: &Client, holds: &Value, subject: Option<&str>) -> Result<(Key, String)> {
     let (owner, me) =
         (holds["owner"].as_str().unwrap_or_default().to_owned(), client.device_key().public().to_string());
     let Some(slot) = holds["slot"].as_str() else {
@@ -111,6 +117,102 @@ async fn owner_key_of(client: &Client, subject: Option<&str>) -> Result<(Key, St
         held(client, &key, &owner, &name, holds["check"].as_str().unwrap_or_default(), subject).await?;
     }
     Ok((key, owner))
+}
+
+/// What a server acting for this device's person asks it (`encryption_servers`, `Encryption.from_device/2`): to hand
+/// the keys of what's encrypted for its person to the servers that act for them and are waiting for them, as their
+/// passkey does on the sign-in page, so a new encrypted artifact reaches its servers with no step of theirs. It's
+/// answered only while its app runs, with the client it opened (`set`).
+#[derive(Default)]
+pub struct Servers(OnceLock<Weak<Client>>);
+
+impl Servers {
+    /// Answers with `client` from now on.
+    pub fn set(&self, client: &Arc<Client>) {
+        let _ = self.0.set(Arc::downgrade(client));
+    }
+}
+
+impl DeviceTools for Servers {
+    fn app(&self) -> &'static str {
+        "encryption"
+    }
+
+    fn call<'a>(&'a self, tool: &'a str, _arguments: Value) -> BoxFuture<'a, Result<Value>> {
+        Box::pin(async move {
+            if tool != "servers" {
+                bail!("Encryption has no tool {tool} on a device")
+            }
+            let client = self.0.get().and_then(Weak::upgrade).context("this device's app hasn't opened its client yet")?;
+            let answer = to_servers(&client).await?;
+            Ok(json!({"content": [{"type": "text", "text": answer.to_string()}], "structuredContent": answer}))
+        })
+    }
+}
+
+/// Hands the keys of what's encrypted for this device's person to the servers that act for them and are waiting for
+/// them, and takes them from any that hold them and no longer do, in one `encryption_store`, as the sign-in page's
+/// `handOver` does with a passkey (`apps/sign-in/edge/page/page.tsx`). Only servers that published an X-Wing key are
+/// handed any. Gives the artifacts it handed over. A device that doesn't hold its person's key hands nothing.
+pub async fn to_servers(client: &Client) -> Result<Value> {
+    let holds = tool_for(client, HOLDS, json!({}), None).await?;
+    if holds["slot"].is_null() {
+        return Ok(json!({"artifacts": []}));
+    }
+    let (key, _owner) = opened(client, &holds, None).await?;
+    let x_wing = |server: &&Value| server["x_wing"].is_string();
+    let mut artifacts = Vec::new();
+    for standing in holds["access"].as_array().into_iter().flatten() {
+        let listed = |what: &str| standing[what].as_array().cloned().unwrap_or_default();
+        let (servers, missing, extra) = (listed("servers"), listed("missing"), listed("extra"));
+        if !missing.iter().any(|server| x_wing(&server)) && extra.is_empty() {
+            continue;
+        }
+        let should: Vec<&Value> = servers
+            .iter()
+            .chain(&missing)
+            .filter(x_wing)
+            .filter(|server| !extra.iter().any(|other| other["key"] == server["key"]))
+            .collect();
+        if should.is_empty() {
+            continue;
+        }
+        let artifact = standing["artifact"].as_str().context("the network didn't name the artifact")?;
+        let was = standing["epoch"].as_u64().and_then(|epoch| u32::try_from(epoch).ok()).context("the network didn't say the artifact's epoch")?;
+        artifacts.push(for_servers(&key, artifact, was, &should)?);
+    }
+    let handed: Vec<Value> = artifacts.iter().map(|artifact| artifact["artifact"].clone()).collect();
+    if !artifacts.is_empty() {
+        tool_for(client, "encryption_store", json!({"artifacts": artifacts}), None).await?;
+    }
+    Ok(json!({"artifacts": handed}))
+}
+
+/// An artifact's keys for every epoch up to the one after `was`, each encrypted to one of `servers`, by the X-Wing key
+/// it published, with its owner's signature of which servers they are, as the encryption app's `store` takes them:
+/// the sign-in page's `forServers` (`apps/sign-in/edge/page/passkey.ts`).
+fn for_servers(owner: &Key, artifact: &str, was: u32, servers: &[&Value]) -> Result<Value> {
+    let epoch = was + 1;
+    let keys = cipher::joined(&cipher::artifact(owner, artifact, epoch));
+    let mut slots = Map::new();
+    let mut keys_of = Vec::new();
+    for server in servers {
+        let (Some(to), Some(x_wing)) = (server["key"].as_str(), server["x_wing"].as_str()) else { continue };
+        let public: PublicKey = to.parse().context("that isn't a server's key")?;
+        slots.insert(to.to_owned(), BASE64.encode(&cipher::seal(&public, x_wing, &cipher::for_server(artifact, to), &keys)?).into());
+        keys_of.push(to);
+    }
+    keys_of.sort_unstable();
+    let signer = cipher::signer(owner);
+    let list = format!("one/encryption/1/servers\n{artifact}\n{epoch}\n{}", keys_of.join("\n"));
+    Ok(json!({
+        "artifact": artifact,
+        "epoch": epoch,
+        "was": was,
+        "slots": slots,
+        "signature": HEXLOWER.encode(&signer.sign(list.as_bytes()).to_bytes()),
+        "signer": HEXLOWER.encode(signer.public().as_bytes()),
+    }))
 }
 
 /// Encrypts this device's own copy of its person's key again with X-Wing, where it's kept encrypted with X25519, as

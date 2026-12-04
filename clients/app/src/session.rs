@@ -286,7 +286,11 @@ async fn open(home: std::path::PathBuf) -> anyhow::Result<Arc<Client>> {
         tools.push(Arc::new(::client::ai_usage::Reader));
         // A native window's inspector, which is this program's own.
         tools.push(Arc::new(native::Inspector));
+        // Handing its person's keys to the servers waiting for them, with the client it opens.
+        let servers = Arc::new(encryption_client::Servers::default());
+        tools.push(servers.clone());
         let client = Client::open(home, "app", cli::resolvers(), tools).await?;
+        servers.set(&client);
         // The files its person's agent tools read, kept as their network says.
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         ::client::agent_files::keep(client.clone());
