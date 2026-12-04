@@ -1,0 +1,85 @@
+// The Vault's secrets, which only the edge opens, against a hacked server that holds everything a server holds: every
+// item's fields as they're sealed to the edge, whatever a device of anyone's signed that passed through it, and the
+// edge's ear for anything it asks. `bun tooling/explore/explore.ts apps/sign-in/edge/checks/vault.ts`. The edge opens
+// Alice's secret, as one it was asked for (`vaultOpened` with no `unproven`), only for a call one of Alice's own devices
+// signed, or this edge for a browser or assistant of hers, in the last 15 minutes, or for the item she granted.
+import { bytesToHex } from "@noble/hashes/utils.js";
+import type { Scenario } from "../../../../tooling/explore/explore.ts";
+import { network, type World } from "./qr.ts";
+
+const { SIGNED, attest, vaultOpened, vaultSealed } = await import("../signed.ts");
+
+/** A device of `name`'s, kept as the edge keeps an app, which signs a call as `client::signed` does, at `at` ms ago. */
+async function device(w: World, name: string) {
+  const pair = (await crypto.subtle.generateKey("Ed25519", false, ["sign", "verify"])) as CryptoKeyPair;
+  const key = bytesToHex(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)));
+  const { adapter } = await w.auth.$context;
+  await adapter.create({ model: "device", data: { id: key, userId: `u-${name}`, kind: "app", name: `${name}'s laptop`, createdAt: new Date() }, forceAllowId: true });
+  return async (call: string, ago = 0) => {
+    const payload = JSON.stringify({ name: call, arguments: {}, at: Date.now() - ago, nonce: bytesToHex(crypto.getRandomValues(new Uint8Array(16))) });
+    const signature = bytesToHex(new Uint8Array(await crypto.subtle.sign("Ed25519", pair.privateKey, new TextEncoder().encode(SIGNED + payload))));
+    return { by: key, payload, signature };
+  };
+}
+
+const ITEM = "users/alice/made/vault/a1";
+const OTHER = "users/alice/made/vault/b2";
+type Held = World & { sealed: Record<string, string>; alice: Awaited<ReturnType<typeof device>>; mallory: Awaited<ReturnType<typeof device>> };
+
+/** What the hacked server asks the edge to open, and whether the edge may open it as asked for: the request's name says. */
+const asks: Record<string, [string, (w: Held) => Promise<unknown>, boolean]> = {
+  nothing: [ITEM, async () => undefined, false],
+  forged: [ITEM, async () => ({ by: "a".repeat(64), payload: JSON.stringify({ name: "gmail_search", arguments: {}, at: Date.now(), nonce: "n".repeat(16) }), signature: "b".repeat(128) }), false],
+  mallorys: [ITEM, (w) => w.mallory("gmail_search"), false],
+  stale: [ITEM, (w) => w.alice("gmail_search", 20 * 60_000), false],
+  forMallory: [ITEM, async () => attest("users/mallory", "browser-m", "gmail_search", {}), false],
+  // The grant Alice made covers the first item, and none other.
+  ungranted: [OTHER, async () => undefined, false],
+  alices: [ITEM, (w) => w.alice("gmail_search"), true],
+  herBrowser: [ITEM, async () => attest("users/alice", "browser-a", "gmail_search", {}), true],
+};
+
+export const scenarios: Scenario<World>[] = [
+  {
+    name: "a hacked server asks the edge to open Alice's secrets",
+    world: network([], async (w) => {
+      const held = w as Held;
+      held.alice = await device(w, "alice");
+      held.mallory = await device(w, "mallory");
+      held.sealed = { [ITEM]: await vaultSealed(ITEM, "token", "alice-secret", ["api.example"]), [OTHER]: await vaultSealed(OTHER, "token", "other-secret", ["api.example"]) };
+    }),
+    requests: Object.fromEntries(
+      Object.entries(asks).map(([name, [item, signed]]) => [name, async (w: World) => vaultOpened(item, "token", (w as Held).sealed[item], await signed(w as Held))]),
+    ),
+    always: (r) => {
+      for (const [name, [, , may]] of Object.entries(asks)) {
+        const opened = r.results[name];
+        if (!opened || "error" in opened) return `${name}: ${JSON.stringify(opened)}`;
+        if (!may && !opened.unproven) return `the edge opened Alice's secret for the hacked server's ${name}`;
+        if (may && opened.unproven) return `the edge took Alice's own ${name} as unproven: ${opened.unproven}`;
+      }
+      return null;
+    },
+  },
+  {
+    name: "a grant opens exactly its item while nobody asks",
+    world: network([], async (w) => {
+      const held = w as Held;
+      held.alice = await device(w, "alice");
+      held.sealed = { [ITEM]: await vaultSealed(ITEM, "token", "alice-secret", ["api.example"]), [OTHER]: await vaultSealed(OTHER, "token", "other-secret", ["api.example"]) };
+      await w.db
+        .prepare(`insert into "grant" (id, "userId", device, tool, arguments, name, "createdAt") values ('g1', 'u-alice', 'd-alice', 'vault_use', ?, 'Gmail sync', ?)`)
+        .bind(JSON.stringify({ item: ITEM }), new Date().toISOString())
+        .run();
+    }),
+    requests: {
+      granted: async (w) => vaultOpened(ITEM, "token", (w as Held).sealed[ITEM], undefined),
+      other: async (w) => vaultOpened(OTHER, "token", (w as Held).sealed[OTHER], undefined),
+    },
+    always: (r) => {
+      if (r.results.granted?.unproven || r.results.granted?.value !== "alice-secret") return `the granted item wasn't opened: ${JSON.stringify(r.results.granted)}`;
+      if (!r.results.other?.unproven) return "an item no grant covers was opened as granted";
+      return null;
+    },
+  },
+];
