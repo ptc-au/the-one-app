@@ -160,33 +160,17 @@ export async function proves(signed: unknown, user: { id: string; name: string }
 }
 
 /**
- * The network's servers that a person's keys are handed to: those its owners put on its list here (`add_server`), which
- * only this edge changes, as many as are still on the network's list (`remove_server` takes one off there). A server
- * may hold the bucket's keys, so what the bucket's list says it alone could change. Where none was kept yet, as before
- * there was this list, the network's servers as they are then are kept, once.
- */
-/**
- * The machines a person's keys are handed to: the network's servers, and this edge, which hands an artifact's to a
- * server for a call of its owner's (`keysOpened`). No server changes it.
+ * The machines a person's keys are handed to: this edge alone, which hands an artifact's to a server for a call of its
+ * owner's (`keysOpened`). No server changes it, so a device hands none to a server, whatever a server says.
  */
 export async function holders() {
-  return [...(await servers()), (await edgeKey()).public];
-}
-
-export async function servers(): Promise<string[]> {
-  const [listed, { results }] = await Promise.all([env.NETWORK.servers(), DB.prepare("select key from server").all<{ key: string }>()]);
-  if (!results.length) {
-    await DB.batch(listed.map((key) => DB.prepare(`insert into server (key, "createdAt") values (?, ?) on conflict do nothing`).bind(key, new Date().toISOString())));
-    return listed;
-  }
-  const kept = new Set(results.map(({ key }) => key));
-  return listed.filter((key) => kept.has(key));
+  return [(await edgeKey()).public];
 }
 
 /**
  * The network's owners, `users/<name>`, as this edge keeps them, which only an owner's signed call changes (`add_owner`,
- * `remove_owner`), the first as the network is made (`inviteOwner`): who may add a server, which is handed their
- * people's keys, so no server may say who they are.
+ * `remove_owner`), the first as the network is made (`inviteOwner`): who may add a server, so no server may say who
+ * they are.
  */
 export async function owners(): Promise<string[]> {
   const { results } = await DB.prepare(`select "user".name from owner join "user" on "user".id = owner."userId"`).all<{ name: string }>();
@@ -196,11 +180,6 @@ export async function owners(): Promise<string[]> {
 /** Makes the user whose ID is `id` one of the network's owners (`owners`). */
 export async function addOwner(id: string) {
   await DB.prepare(`insert into owner ("userId", "createdAt") values (?, ?) on conflict do nothing`).bind(id, new Date().toISOString()).run();
-}
-
-/** Puts the server whose key is `key` on the list of those a person's keys are handed to (`servers`). */
-export async function addServer(key: string) {
-  await DB.prepare(`insert into server (key, "createdAt") values (?, ?) on conflict do nothing`).bind(key, new Date().toISOString()).run();
 }
 
 /**

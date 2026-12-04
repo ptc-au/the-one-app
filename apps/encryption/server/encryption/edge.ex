@@ -1,11 +1,10 @@
 defmodule Encryption.Edge do
   @moduledoc """
-  The network's edge, which holds each encrypted artifact's keys too, as a server does: in its slot of the artifact's
-  choice (`Encryption.chosen/1`), encrypted to the X-Wing key it published (`holders/0`), as a server or a device that
-  holds them hands them over. It hands them to a server for a call of the artifact's owner's, encrypted to that server,
-  which holds them for that call alone (`keys/3`, `apps/encryption/edge/worker.ts`). It hands them for nobody's call
-  too, and says so in the network's telemetry (`one.encryption.unproven`), until no server asks it that (expand, by
-  `OneCore.Protocol`).
+  The network's edge, which alone holds each encrypted artifact's keys: in its slot of the artifact's choice
+  (`Encryption.chosen/1`), encrypted to the X-Wing key it published (`holders/0`), as a device that holds them hands
+  them over. It hands them to a server for a call of the artifact's owner's, encrypted to that server, which holds them
+  for that call alone (`keys/3`, `apps/encryption/edge/worker.ts`). It hands them for nobody's call too, and says so in
+  the network's telemetry (`one.encryption.unproven`), until no server asks it that (expand, by `OneCore.Protocol`).
   """
   alias OneCore.{Artifact, Call, Edge, Server}
   require Logger
@@ -38,6 +37,21 @@ defmodule Encryption.Edge do
       {:edge, {Cipher, keys}, epoch}
     else
       _ -> :none
+    end
+  end
+
+  @doc """
+  A secret a person typed, which their device encrypted to the edge (`sealed`, in base64), as the edge encrypts it
+  again to this server for this call of theirs: `{:ok, sealed}`, in base64, or `:error`.
+  """
+  def secret(%Call{} = call, sealed) do
+    with {:ok, own} <- Cipher.key(Server.key_file()),
+         {:ok, x_wing} <- Cipher.x_wing(own),
+         signed = (Call.client(call) || %{})["signed"],
+         {:ok, %{"sealed" => sealed}} <- ask("secret", %{sealed: sealed, x_wing: x_wing, signed: signed, owner: call.subject}) do
+      {:ok, sealed}
+    else
+      _ -> :error
     end
   end
 

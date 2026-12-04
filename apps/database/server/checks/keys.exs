@@ -1,6 +1,6 @@
 # An encrypted database's lease under the keys each call brings: `elixir apps/database/server/checks/keys.exs`.
 #
-# Two servers hold the database's lease in turn: `a`, which holds the artifact's keys in its slot (`Encryption.Keys`)
+# Two servers hold the database's lease in turn: `a`, which holds the artifact's keys in its slot (as servers did until the edge alone held them)
 # while it has one, and `b`, which has none and is handed them by the edge for each call (`Encryption.Edge`), as is
 # `a` once its slot is gone. The outside world is the opponent: in any interleaving, a device rotates the artifact to
 # a new epoch, handing `a`'s slot again where it has one, so the keys it held before open nothing more

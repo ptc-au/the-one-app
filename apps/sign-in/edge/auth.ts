@@ -21,7 +21,7 @@ import Bowser from "bowser";
 import * as z from "zod";
 import { keepGoogle, keepNetwork, MOST, removeAll, setOwn } from "./pictures.ts";
 import { bound, traced } from "./traced.ts";
-import { addOwner, addServer, holders, opened, owners, proves, sealedWith } from "./signed.ts";
+import { addOwner, holders, opened, owners, proves, sealedWith } from "./signed.ts";
 import type { AuthContext, BetterAuthOptions, BetterAuthPlugin, DBAdapter, GenericEndpointContext, User as AuthUser } from "better-auth";
 
 declare global {
@@ -1485,7 +1485,6 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, ...abo
   // An owner puts a server on the network's list, which only this edge changes, for what their device signed.
   if (ask === "add_server") {
     await env.NETWORK.addServer(String(about.server ?? ""));
-    await addServer(String(about.server));
     return { server: about.server };
   }
   // An owner makes someone who's in one of the network's owners, or takes one off them, leaving at least one.

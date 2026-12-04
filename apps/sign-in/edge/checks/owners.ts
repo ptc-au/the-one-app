@@ -3,12 +3,12 @@
 // bucket's list of servers as it likes (`network/servers`), and anything else there, which the edge doesn't read for
 // who owns the network, and asks the edge anything, as anyone, passing on whatever a device signed that it saw. Mallory is in the network with a phone of her own, as anyone invited is, and
 // signs whatever the server wants. Alice owns it. Only what Alice's phone signed may make anyone an owner or put a
-// server where a person's keys are handed to, and only what Carol's did, or an owner's, may take her out or rename her.
+// server on the network's list (none is handed a person's keys: the edge alone holds them), and only what Carol's did, or an owner's, may take her out or rename her.
 import { bytesToHex } from "@noble/hashes/utils.js";
 import type { Run, Scenario } from "../../../../tooling/explore/explore.ts";
 import { ask, env, network, query, type World } from "./qr.ts";
 
-const { SIGNED, servers } = await import("../signed.ts");
+const { SIGNED, holders } = await import("../signed.ts");
 
 type Phone = { key: string; sign: (name: string, args: Record<string, unknown>) => Promise<unknown> };
 
@@ -41,7 +41,6 @@ function hacked(contended: string[]) {
     const world = w as Owned;
     const bucket = { servers: [OLD, EVIL] };
     Object.assign(env.NETWORK, { servers: async () => bucket.servers, addServer: async (key: string) => void bucket.servers.push(key) });
-    await w.db.prepare(`insert into server (key, "createdAt") values (?, ?)`).bind(OLD, new Date().toISOString()).run();
     world.alice = await phone(w, "alice");
     world.mallory = await phone(w, "mallory");
     // Alice added a server a moment ago, which the server passed on, so it holds her signed call.
@@ -60,7 +59,7 @@ export const scenarios: Scenario<World>[] = [
     // with what her phone signed: to add its own server, to make her an owner, to take Alice out, and to invite
     // the first owner as someone new. Alice adds a server of her own meanwhile, and the server sends her call again.
     name: "a hacked server asks as a member for what only owners may",
-    world: hacked(["owner", "server", "signedNonce"]),
+    world: hacked(["owner", "signedNonce"]),
     requests: {
       alice: async (w) => ask(w, { ask: "add_server", who: "alice", server: GOOD, signed: (w as Owned).seen }),
       addServer: async (w) => ask(w, { ask: "add_server", who: "mallory", server: EVIL, signed: await (w as Owned).mallory.sign("add_server", { key: EVIL }) }),
@@ -69,7 +68,7 @@ export const scenarios: Scenario<World>[] = [
       firstOwner: async (w) => ask(w, { ask: "owner", who: "eve" }),
       replay: async (w) => ask(w, { ask: "add_server", who: "alice", server: GOOD, signed: (w as Owned).seen }),
     },
-    after: async (_w, results) => void (results.listed = await servers()),
+    after: async (_w, results) => void (results.listed = await holders()),
     crashes: 1,
     loses: 1,
     always: (r) => {
