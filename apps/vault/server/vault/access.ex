@@ -100,6 +100,7 @@ defmodule Vault.Access do
       {:ok, _said} -> :ok
       {:forwarded, %{"isError" => true, "content" => [%{"text" => why} | _]}} -> raise(why)
       {:forwarded, _result} -> :ok
+      {:refused, why} -> raise(why)
       {:error, why} -> raise(why)
     end
   end

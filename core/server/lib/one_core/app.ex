@@ -83,7 +83,8 @@ defmodule OneCore.App do
     and the message is what the caller is told: its first paragraph in plain words, for the person whose screen shows
     it, then after a blank line what an agent needs, such as which tool to call next
     (`raise OneCore.Call.Refused, "You have no note called \#{name}.\\n\\nThe tool list lists them."`). A refusal isn't
-    an error in the network's telemetry. To fail saying why, as a service it asked failing, `raise "..."` in the same words.
+    an error in the network's telemetry, unless it comes from another app's code or tool this app called, as one its
+    own caller gave wrong didn't: that one's this app's, which asked wrongly. To fail saying why, as a service it asked failing, `raise "..."` in the same words.
     Anything else raised is a fault, which a person is told only went wrong. Where asking again can help, as a
     device it needs being asleep, raise `OneCore.Status.Error` with a canonical code and a reason of the app's
     (`raise OneCore.Status.Error, code: :unavailable, reason: "MAC_ASLEEP", message: "..."`), and a page's `call`

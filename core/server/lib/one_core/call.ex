@@ -64,7 +64,9 @@ defmodule OneCore.Call do
     its inputs' schema can't say (`raise OneCore.Call.Refused, "Too long: 619 bytes, limit 280"`), or the device it
     needs is off, as a Mac that's asleep. Whoever asked is told the message, as for `raise "..."`, and the call's
     outcome is `refused`, as one refused for its inputs before it ran: not an error, as OpenTelemetry has a
-    server's span for an RPC refused for its arguments. Where asking again can't help or what to do is known, it says so
+    server's span for an RPC refused for its arguments. It's the refusal of what the tool's own caller gave it: what
+    another app refuses of what this one asked of it is this one's fault, so it fails the call (`OneCore.Apps.Calls.tool/5`),
+    as an HTTP client's span is an error for a 4xx its server answered. Where asking again can't help or what to do is known, it says so
     as an error does (`OneCore.Status.Error`): `raise OneCore.Call.Refused, message: "...", code: :failed_precondition,
     reason: "KEY_NOT_SET_UP"`.
     """
@@ -117,7 +119,8 @@ defmodule OneCore.Call do
   Calls a tool of another app, deployed for whoever this call runs for or for the network, as they would call it
   themselves: the same inputs are checked, the same hooks asked, and it runs as that app, with its own artifact.
   Gives its answer as it would reach a client over JSON, a file it answers as the file (`{:blob, kind, data}`), or
-  raises with what that app said, which that app's call logged where it failed (`OneCore.Status.passed/1`).
+  raises with what that app said: a failure, which that app's call logged where it failed (`OneCore.Status.passed/1`), or
+  what it refused, which it didn't, so this call does.
 
   The tool is told this call's app called it, as its `caller`. A tool that another app called can call one in
   turn on behalf of that app, as OAuth's on-behalf-of flow does, with `on_behalf_of: call.caller`: then that
@@ -159,8 +162,27 @@ defmodule OneCore.Call do
       {:forwarded, %{"content" => [%{"text" => text} | _]}} ->
         decoded(text)
 
+      # What another app refused of what this one asked is this app's fault: logged here, as it wasn't where it
+      # refused. What failed there was logged there (`OneCore.Status.passed/1`). A state it isn't in, a precondition,
+      # is told as it is (`OneCore.Apps.Calls.tool/5`).
+      {:refused, why} ->
+        refused!(why)
+
+      {:refused, why, _details} ->
+        raise why
+
       {:error, why} ->
         raise OneCore.Status.passed(why)
+    end
+  end
+
+  defp refused!(why) do
+    with %{"code" => number, "details" => details} <- Status.taken(why),
+         :failed_precondition <- Status.name(number) do
+      info = Enum.find(details, %{}, &(&1["@type"] == "type.googleapis.com/google.rpc.ErrorInfo"))
+      raise Refused, message: why, code: :failed_precondition, reason: info["reason"]
+    else
+      _ -> raise why
     end
   end
 

@@ -72,7 +72,7 @@ defmodule OneCore.Tools do
         State.run(fn ->
           if tool[:task_support] != nil and not OneCore.Servers.here?(whose),
             do: OneCore.Apps.held([], fn -> forward.(whose) end),
-            else: Calls.tool(tool, about, principal, [], &run(name, &1, principal, forward, request, forwarded))
+            else: Calls.tool(tool, about, principal, %{}, &run(name, &1, principal, forward, request, forwarded))
         end)
     end
   end

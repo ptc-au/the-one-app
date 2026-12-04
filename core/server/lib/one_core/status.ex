@@ -73,6 +73,9 @@ defmodule OneCore.Status do
   @doc "The number of the canonical code `code`, an atom (`:unavailable` is 14)."
   def code(code) when is_atom(code), do: Map.fetch!(@codes, code)
 
+  @doc "The canonical code with the number `number`, an atom: `:unknown` for one that isn't."
+  def name(number), do: Enum.find_value(@codes, :unknown, fn {code, n} -> n == number && code end)
+
   @doc """
   The status `code` (an atom) with `message`, and in `opts`: `reason` and `domain` (`core` where it says none) and
   `metadata`, as `ErrorInfo`; `retry_delay` in milliseconds, as `RetryInfo`; and `request_id`, as `RequestInfo`: the
@@ -108,7 +111,7 @@ defmodule OneCore.Status do
   def raise!(nil, message), do: raise(Error, message: message)
 
   def raise!(%{"code" => number, "details" => details}, message) do
-    code = Enum.find_value(@codes, :unknown, fn {code, n} -> n == number && code end)
+    code = name(number)
     info = Enum.find(details, %{}, &(&1["@type"] == "type.googleapis.com/google.rpc.ErrorInfo"))
     raise Error, message: message, code: code, reason: info["reason"], domain: info["domain"] || "core", metadata: info["metadata"] || %{}
   end

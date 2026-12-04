@@ -1090,7 +1090,11 @@ defmodule OneCore.Mcp do
       {:error, why} ->
         {:ok, errored(why)}
 
-      {:error, why, details} ->
+      # What it refused is told as an error is: only telemetry tells them apart.
+      {:refused, why} ->
+        {:ok, errored(why)}
+
+      {:refused, why, details} ->
         {:ok, %{content: [%{type: "text", text: why}], structuredContent: details, isError: true}}
 
       # Another server ran it and told every client watching, as each watches every server. This one may not

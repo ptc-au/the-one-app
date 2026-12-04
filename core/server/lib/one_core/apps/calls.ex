@@ -17,8 +17,8 @@ defmodule OneCore.Apps.Calls do
 
   @doc """
   Calls an app's tool for `asked`: who asked and who it's for, `{by, for}`, or one who that is both. Gives
-  `{:ok, answer}`, or `{:error, why}` with what the caller is told. A call another server ran instead gives
-  `{:forwarded, result}`, that server's result. `forwarded` says another server passed this call on to this one,
+  `{:ok, answer}`, `{:error, why}` with what the caller is told, or `{:refused, why}` where the tool refused what it
+  was given (`OneCore.Call.Refused`). A call another server ran instead gives `{:forwarded, result}`, that server's result. `forwarded` says another server passed this call on to this one,
   and `:forwarding_loop` that this one would pass it on in turn. `caller` is the app that called it, if one did
   (`OneCore.Call.tool/5`). `server`, a machine's name or a server's key, is the one the person asked to run it, as
   `ONE_SERVER` has `one` ask (`_meta.server`): it's run there, if it's one of those that run the app (`pinned/5`).
@@ -71,7 +71,7 @@ defmodule OneCore.Apps.Calls do
               # What a tool asked of another's, an app calling an app, runs where it's asked, not where a person said.
               pin = if caller == nil and forwarded == false, do: server
               call = %{called(at, name, versions, ask, principal, forwarded, pin) | caller: caller, state: State.id()}
-              result = tool(found, about, principal, Map.values(versions), &invoked(versions, name, {:tool, tool, &1}, call))
+              result = tool(found, about, principal, versions, &invoked(versions, name, {:tool, tool, &1}, call))
               owners = Enum.uniq([at | Apps.chain(subject)])
 
               if cached != [], do: Server.notify_servers(owners, "invalidate", %{hooks: cached})
@@ -122,9 +122,14 @@ defmodule OneCore.Apps.Calls do
   Calls a tool as every tool is called, an app's and One Core's own alike. `tool` is what it says of itself,
   `about` is what the call is about, and `fun` is the tool: it's given the inputs, and raises to refuse. The
   inputs are what the tool takes, the apps that mutate a call's inputs are asked and the ones that validate it,
-  and the ones that observe are told how it went. Gives `{:ok, answer}`, or `{:error, why}` with what the caller is
-  told, or what `call/5` does where another server ran it. What it raises is told in the names `versions` wrote,
-  the versions of apps its code is of (`OneCore.Apps.held/2`): none for One Core's own.
+  and the ones that observe are told how it went. Gives `{:ok, answer}`, `{:refused, why}`, `{:error, why}` with what
+  the caller is told, or what `call/5` does where another server ran it. What it raises is told in the names
+  `versions` wrote, the versions of apps its code is of, by their names (`OneCore.Apps.held/2`): none for One Core's own.
+
+  A tool refuses only what its caller gave it, or that what it's asked of isn't in a state to be (a precondition:
+  `code: :failed_precondition`, as a key not handed over yet). `OneCore.Call.Refused` raised in the code of another
+  app, one that runs inside this one (`requires/0`), for anything else is that app refusing what this one asked of
+  it, so it fails this call as the error it is (`nested?/3`).
   """
   def tool(tool, about, principal, versions, fun) do
     about = Map.put(about, "task", tool[:task_support] != nil)
@@ -141,12 +146,15 @@ defmodule OneCore.Apps.Calls do
       State.accepted(State.id(), &Tasks.made/1)
 
       observed(about, principal, fn ->
-        Apps.held(versions, fn ->
+        Apps.held(Map.values(versions), fn ->
           try do
             answered(tool, about, fun.(about["inputs"]))
           rescue
             refused in Call.Refused ->
               why = Exception.message(refused)
+              if refused.code != :failed_precondition and nested?(versions, about["app"], __STACKTRACE__),
+                do: reraise(why, __STACKTRACE__)
+
               if refused.reason, do: Status.put(why, Status.new(refused.code, why, reason: refused.reason))
               {:refused, why}
           end
@@ -169,6 +177,17 @@ defmodule OneCore.Apps.Calls do
     State.refuse(State.id(), code, why)
     Status.put(why, Status.jsonrpc(code, why))
     observed(about, principal, fn -> {:refused, why} end)
+  end
+
+  # Whether a refusal was raised by the code of an app that runs inside the one called, `versions` by name, `app` being
+  # the one called: the first code of an app in the stack that raised it is that app's, which is the nearest it's
+  # known to have raised it. One Core's own code in between, a helper, doesn't say.
+  defp nested?(versions, app, stacktrace) do
+    named = for {name, %Version{under: under}} <- versions, is_atom(under), into: %{}, do: {under, name}
+
+    Enum.find_value(stacktrace, fn
+      {module, _function, _arity, _where} -> if String.starts_with?(inspect(module), "OneCore.Apps."), do: named[Version.under(module)]
+    end) not in [nil, app]
   end
 
   defp refused({:error, why}, code), do: {:error, why, code}
@@ -264,8 +283,6 @@ defmodule OneCore.Apps.Calls do
       end
 
       case ended do
-        {:refused, why} -> {:error, why}
-        {:refused, why, details} -> {:error, why, details}
         other -> other
       end
     end

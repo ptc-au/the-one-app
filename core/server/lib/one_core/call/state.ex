@@ -139,6 +139,7 @@ defmodule OneCore.Call.State do
       {nil, _outcome} -> :ok
       {%{state: :checking}, :forwarding_loop} -> refuse(id, :forwarding_loop, "It would be passed on again")
       {%{state: :checking}, {:error, why}} -> refuse(id, -32602, why)
+      {%{state: :checking}, {:refused, why}} -> refuse(id, -32602, why)
       {%{state: :checking}, _answered} -> with(:ok <- move(id, :running), do: move(id, :completed))
       {_working, :forwarding_loop} -> move(id, :failed, "It would be passed on again")
       {_working, _answered} -> move(id, :completed)
