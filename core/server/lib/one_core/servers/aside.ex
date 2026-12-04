@@ -76,7 +76,7 @@ defmodule OneCore.Servers.Aside do
 
   @doc "Whether this is the network's fallback, and another of its servers is ready on a build as new as its own."
   def covered? do
-    if Application.get_env(:one_core, :fallback, false) do
+    if Server.fallback?() do
       mine = Builds.count(Builds.build())
 
       (Servers.listed() -- [Server.key()])

@@ -392,22 +392,15 @@ impl NetworkConfig {
         Self { address: address.to_owned(), authorization_server: None, token: None, who: None, build: None }
     }
 
-    /// What's kept in `home`, where there's a `network` in it: `network`, and the token in `token` beside it. A
-    /// `network` from before the token had a file of its own still holds it: it's moved to `token` now, once, and
-    /// `network` is written again without it.
+    /// What's kept in `home`, where there's a `network` in it: `network`, and the token in `token` beside it.
     pub(crate) fn read(home: &Path) -> Result<Option<Self>> {
         let kept = match fs::read(home.join("network")) {
             Ok(kept) => kept,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error).with_context(|| format!("couldn't read {}", home.join("network").display())),
         };
-        let mut kept: Value = serde_json::from_slice(&kept).context("`network` isn't a network's address")?;
-        let mut config: Self = serde_json::from_value(kept.clone()).context("`network` isn't a network's address")?;
+        let mut config: Self = serde_json::from_slice(&kept).context("`network` isn't a network's address")?;
         config.token = token(home);
-        if let Some(held) = kept.as_object_mut().and_then(|kept| kept.remove("token")) {
-            config.token = config.token.or_else(|| held.as_str().map(str::to_owned));
-            config.write(home)?;
-        }
         Ok(Some(config))
     }
 

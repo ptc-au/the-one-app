@@ -18,6 +18,12 @@ defmodule OneCore.Server do
   alias OneCore.Call.State
 
   @doc """
+  Whether this server is the network's Cloudflare fallback (`core/edge/fallback`): one that runs only while every
+  other server is off, and steps aside as one is back, on a disk that's new each time it starts.
+  """
+  def fallback?, do: Application.get_env(:one_core, :fallback, false)
+
+  @doc """
   Starts this server's endpoint. What it can't do itself is handed it, as a web server is handed what answers its
   requests: `handle`, which answers a message (`OneCore.Mcp.handle/3`); `wake`, which has the apps that can wake a
   device wake it, and says whether one did (`OneCore.Hooks.wake/1`); and `started`, which tells the clients watching it

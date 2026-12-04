@@ -245,15 +245,8 @@ defmodule OneCore.Service do
     Enum.sort_by(whos, &(Enum.find_index(members, fn member -> member == &1 end) || length(members)))
   end
 
-
   @doc "The key of the server a service runs on, as `call/5` takes it."
   def server, do: Server.key()
-
-  @doc """
-  Whether the server a service runs on is the network's Cloudflare fallback (`core/edge/fallback`): one that runs
-  only while every other server is off, and steps aside as one is back, on a disk that's new each time it starts.
-  """
-  def fallback?, do: Application.get_env(:one_core, :fallback, false)
 
   @doc """
   A folder on this machine that is the service's own, for what it keeps there. It stays for as long as the service

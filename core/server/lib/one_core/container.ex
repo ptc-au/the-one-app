@@ -49,7 +49,7 @@ defmodule OneCore.Container do
 
     cond do
       options[:network] -> edge("/start", start) && edge(name)
-      Application.get_env(:one_core, :fallback, false) -> cloudflare("/start", start) && "#{@cloudflare}/c/#{name}"
+      OneCore.Server.fallback?() -> cloudflare("/start", start) && "#{@cloudflare}/c/#{name}"
       true -> OneCore.Container.Podman.start(podman(name), image["id"], image["port"], options)
     end
   end
@@ -61,7 +61,7 @@ defmodule OneCore.Container do
 
     cond do
       options[:network] -> edge("/stop", %{name: name}) && :ok
-      Application.get_env(:one_core, :fallback, false) -> cloudflare("/stop", %{name: name}) && :ok
+      OneCore.Server.fallback?() -> cloudflare("/stop", %{name: name}) && :ok
       true -> OneCore.Container.Podman.stop(podman(name))
     end
   end
@@ -76,7 +76,7 @@ defmodule OneCore.Container do
 
     cond do
       options[:network] -> if(edge("/running", %{name: name})["running"], do: edge(name))
-      Application.get_env(:one_core, :fallback, false) -> if(cloudflare("/running", %{name: name})["running"], do: "#{@cloudflare}/c/#{name}")
+      OneCore.Server.fallback?() -> if(cloudflare("/running", %{name: name})["running"], do: "#{@cloudflare}/c/#{name}")
       true -> OneCore.Container.Podman.address(podman(name))
     end
   end
@@ -99,7 +99,7 @@ defmodule OneCore.Container do
 
     cond do
       json == nil -> {:error, "The app has no image built from #{path}/Dockerfile: deploying it again builds it"}
-      Application.get_env(:one_core, :fallback, false) -> {:error, "The Cloudflare fallback runs no container as a program's session yet"}
+      OneCore.Server.fallback?() -> {:error, "The Cloudflare fallback runs no container as a program's session yet"}
       true -> OneCore.Container.Podman.open(JSON.decode!(json)["id"], command, options)
     end
   end
@@ -109,7 +109,7 @@ defmodule OneCore.Container do
 
   @doc "Why this server can't run apps' containers, or `nil` where it can: a service's `lacks/0` for a container's."
   def lacks do
-    if !Application.get_env(:one_core, :fallback, false) and !System.find_executable("podman"),
+    if !OneCore.Server.fallback?() and !System.find_executable("podman"),
       do: "Podman isn't installed, which runs the app's containers"
   end
 

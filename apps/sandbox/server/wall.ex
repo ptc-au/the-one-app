@@ -19,7 +19,7 @@ defmodule Sandbox.Wall do
 
   @impl OneCore.Service
   def lacks do
-    if Application.get_env(:one_core, :fallback, false),
+    if OneCore.Server.fallback?(),
       do: "The Cloudflare fallback runs no container as a program's session yet, so untrusted apps can't run here",
       else: OneCore.Container.lacks()
   end
