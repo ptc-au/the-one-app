@@ -347,10 +347,10 @@ defmodule GreptimeDB do
 
   @doc """
   Sends the exports kept in the app's artifact on to GreptimeDB, oldest first, for up to `@sends`, and removes each
-  once it's there; then has the alert rules evaluated. Where GreptimeDB took none, only `telemetry not arriving` is,
-  which no query can be (`GreptimeDB.Rules`): by how long the oldest export it hasn't taken has waited. One server at a
-  time sends (`take/3`), so none is sent twice; one that finds another sending sends nothing. The newest `@kept` are
-  kept, so a GreptimeDB that never comes back doesn't fill the bucket. Called as a query starts, and by `due/1`.
+  once it's there; then has the alert rules evaluated, and the edge told who's subscribed to them. Where GreptimeDB took
+  none, only `telemetry not arriving` is, which no query can be (`GreptimeDB.Rules`): by how long the oldest export it
+  hasn't taken has waited. One server at a time sends (`take/3`), so none is sent twice; one that finds another sending
+  sends nothing. The newest `@kept` are kept, so a GreptimeDB that never comes back doesn't fill the bucket. Called as a query starts, and by `due/1`.
   """
   def ingest(call) do
     me = Service.server()
@@ -374,9 +374,15 @@ defmodule GreptimeDB do
           end)
 
         cond do
-          sent != [] -> evaluate(call, {0, nil})
-          names != [] -> Rules.evaluate(call, nil, {waited(hd(names)), why || "GreptimeDB took none of it"})
-          true -> :ok
+          sent != [] ->
+            evaluate(call, {0, nil})
+
+          names != [] ->
+            Rules.subscribed(call)
+            Rules.evaluate(call, nil, {waited(hd(names)), why || "GreptimeDB took none of it"})
+
+          true ->
+            :ok
         end
       after
         Artifact.update(call.own, @sending, fn data ->
@@ -436,7 +442,9 @@ defmodule GreptimeDB do
     read =
       names
       |> Task.async_stream(&{&1, Artifact.read(call.own, &1)}, max_concurrency: 16, timeout: 60_000)
-      |> Enum.flat_map(fn {:ok, {name, read}} -> with({:ok, data, _tag} <- read, do: [{name, data}], else: (_ -> [])) end)
+      |> Enum.flat_map(fn {:ok, {name, read}} ->
+        with({:ok, data, _tag} <- read, do: [{name, data}], else: (_ -> []))
+      end)
 
     exports = for {name, data} <- read, do: %{"signal" => signal(name), "otlp" => Base.encode64(data)}
     answers = Service.call(call, Server, :write, [exports], server(call))
@@ -452,7 +460,14 @@ defmodule GreptimeDB do
          {:ok, data, _tag} <- Artifact.read(call.own, @metadata) do
       if snapshot = JSON.decode!(data)["snapshot"] do
         bucket = bucket(call)
-        sign = [access_key_id: bucket["access_key_id"], secret_access_key: bucket["secret_access_key"], service: :s3, region: "auto"]
+
+        sign = [
+          access_key_id: bucket["access_key_id"],
+          secret_access_key: bucket["secret_access_key"],
+          service: :s3,
+          region: "auto"
+        ]
+
         url = bucket["bucket"] <> "/snapshot/metadata.fb"
 
         if Req.head!(url, aws_sigv4: sign, retry: false).status == 404,
@@ -484,7 +499,10 @@ defmodule GreptimeDB do
   defp server(call) do
     here = Service.server()
     servers = Service.servers(call, Server)
-    if here in servers, do: here, else: List.first(servers) || raise(Call.Refused, "No server runs GreptimeDB's service just now")
+
+    if here in servers,
+      do: here,
+      else: List.first(servers) || raise(Call.Refused, "No server runs GreptimeDB's service just now")
   end
 
   defp dropped(signal, why) do
