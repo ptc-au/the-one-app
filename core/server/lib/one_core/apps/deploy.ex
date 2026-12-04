@@ -89,16 +89,12 @@ defmodule OneCore.Apps.Deploy do
   end
 
   @doc """
-  Whose an app deployed from `from` is: its repo's owner, where the repo is one of this network's Git Repos
-  (`repo/1`), whoever deploys it; or `subject`, who it's deployed for, where it's a repo elsewhere, as GitHub's, or
-  another network's.
+  Whose an app deployed from `repo` (`repo/1` of where it's from) is: the repo's owner, where it's one of this
+  network's Git Repos, whoever deploys it; or `subject`, who it's deployed for, where it's `nil`, a repo elsewhere, as
+  GitHub's, or another network's.
   """
-  def owner(subject, from) do
-    case repo(from) do
-      nil -> subject
-      repo -> OneCore.User.owner(repo)
-    end
-  end
+  def owner(subject, nil), do: subject
+  def owner(_subject, repo), do: OneCore.User.owner(repo)
 
   @doc """
   The artifact of the git repo `from` names, where it's one of this network's Git Repos
@@ -118,12 +114,12 @@ defmodule OneCore.Apps.Deploy do
   def repo(_from), do: nil
 
   @doc """
-  Whether an app of `whose` (a user, a group or the network) deployed from the git repo `from` runs trusted, on a server
+  Whether an app of `whose` (a user, a group or the network) deployed from `repo` (`repo/1` of the git repo it's from) runs trusted, on a server
   with its full access: trust is by source, as a person trusts what comes from their own network. An app of a repo of
   this network is trusted, and so is one an owner added from elsewhere (GitHub, another network) for the network or a
   group, which only an owner may do. Any other, someone's own from outside, runs walled (`OneCore.Sandbox`).
   """
-  def trusted?(whose, from), do: repo(from) != nil or whose == "network" or String.starts_with?(whose, "groups/")
+  def trusted?(whose, repo), do: repo != nil or whose == "network" or String.starts_with?(whose, "groups/")
 
 
   # The app a deploy for `owner` makes a version of: the one `name` is for them, or a new one of theirs. An app is its

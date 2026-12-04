@@ -12,8 +12,10 @@ defmodule OneCore.Tools.Apps do
   # What's live is a commit: changes not committed are deployed only to a network being built (`:development`), as a
   # local network is, where they're tried before they're committed (19 Nov).
   def run("deploy", %{"name" => name} = inputs, {actor, subject}, forward, _request) do
-    # An app from a repo of the network's is its repo's owner's, whoever deploys it.
-    subject = Deploy.owner(subject, inputs["from"])
+    # An app from a repo of the network's is its repo's owner's, whoever deploys it. Which repo is asked of the bucket
+    # once.
+    repo = Deploy.repo(inputs["from"])
+    subject = Deploy.owner(subject, repo)
     principal = {actor, subject}
 
     development = Application.get_env(:one_core, :development, false)
@@ -37,7 +39,7 @@ defmodule OneCore.Tools.Apps do
     # Trust is by where it comes from (`Deploy.trusted?/2`), never asked for: a new version's is what its source says.
     trusted =
       case inputs do
-        %{"from" => %{"source" => _} = from} -> Deploy.trusted?(if(app, do: Store.whose(app), else: subject), from)
+        %{"from" => %{"source" => _}} -> Deploy.trusted?(if(app, do: Store.whose(app), else: subject), repo)
         _ -> app == nil or Store.trusted?(app)
       end
 
@@ -45,8 +47,6 @@ defmodule OneCore.Tools.Apps do
 
     # Whoever may change its repo deploys it, as sharing the repo publishes it; an app from elsewhere (GitHub, another
     # network) is added by an owner of whoever it's for, and its next version deployed by an editor of it.
-    repo = Deploy.repo(inputs["from"])
-
     cond do
       repo != nil -> reaches!(principal, repo, "editor")
       app == nil -> reaches!(principal, subject, "owner")
