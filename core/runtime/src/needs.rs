@@ -85,47 +85,73 @@ fn killed() -> JsErrorBox {
     JsErrorBox::generic("killed")
 }
 
-pub fn kv_tables(db: &rusqlite::Connection) -> rusqlite::Result<()> {
-    db.execute_batch("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+/// The app's database: SQLite, a file of its own, opened as the database app opens one.
+fn database<'h>(h: &'h mut crate::engine::Host, app: crate::scheduler::App) -> Result<&'h rusqlite::Connection, String> {
+    if !h.dbs.contains_key(&app) {
+        let name = h.apps.iter().find(|(_, a)| **a == app).map(|(n, _)| n.clone()).ok_or("no app")?;
+        let db = match &h.db_dir {
+            Some(dir) => rusqlite::Connection::open(dir.join(format!("{name}.sqlite"))),
+            None => rusqlite::Connection::open_in_memory(),
+        }
+        .map_err(|e| e.to_string())?;
+        db.execute_batch("pragma journal_mode = wal; pragma synchronous = off; pragma busy_timeout = 5000; create table if not exists runtime_schema (n integer not null)")
+            .map_err(|e| e.to_string())?;
+        h.dbs.insert(app, db);
+    }
+    Ok(&h.dbs[&app])
 }
 
-fn kv(host: &Shared, name: &str, args: &Value) -> Result<Value, String> {
-    let host = host.borrow();
-    let db = &host.kv;
+/// Starts a transaction, first running each statement of `schema` the database hasn't run, as the database app does.
+fn db_begin(db: &rusqlite::Connection, schema: &Value) -> Result<Value, String> {
     let e = |e: rusqlite::Error| e.to_string();
-    match name {
-        "kv.get" => {
-            let key = args.as_str().ok_or("a key is a string")?;
-            let v: Option<String> = db
-                .query_row("SELECT value FROM kv WHERE key = ?1", [key], |r| r.get(0))
-                .map(Some)
-                .or_else(|err| if matches!(err, rusqlite::Error::QueryReturnedNoRows) { Ok(None) } else { Err(err) })
-                .map_err(e)?;
-            Ok(v.map(|v| serde_json::from_str(&v).unwrap_or(Value::Null)).unwrap_or(Value::Null))
-        }
-        "kv.put" => {
-            let key = args[0].as_str().ok_or("a key is a string")?;
-            db.execute("INSERT INTO kv (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2", [key, &args[1].to_string()]).map_err(e)?;
-            Ok(Value::Null)
-        }
-        "kv.delete" => {
-            let key = args.as_str().ok_or("a key is a string")?;
-            db.execute("DELETE FROM kv WHERE key = ?1", [key]).map_err(e)?;
-            Ok(Value::Null)
-        }
-        "kv.list" => {
-            let prefix = args.as_str().unwrap_or("");
-            let mut stmt = db.prepare_cached("SELECT key, value FROM kv WHERE key >= ?1 AND key < ?1 || x'ff' ORDER BY key").map_err(e)?;
-            let rows = stmt
-                .query_map([prefix], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-                .map_err(e)?
-                .map(|r| r.map(|(k, v)| json!([k, serde_json::from_str::<Value>(&v).unwrap_or(Value::Null)])))
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(e)?;
-            Ok(Value::Array(rows))
-        }
-        _ => Err(format!("no need {name}")),
+    db.execute_batch("begin immediate").map_err(e)?;
+    let ran: i64 = db.query_row("select count(*) from runtime_schema", [], |r| r.get(0)).map_err(e)?;
+    let ran = ran as usize;
+    for statement in schema.as_array().map(|a| &a[ran.min(a.len())..]).unwrap_or_default() {
+        db.execute_batch(statement.as_str().ok_or("a schema is SQL statements")?).map_err(e)?;
+        db.execute("insert into runtime_schema (n) values (1)", []).map_err(e)?;
     }
+    Ok(Value::Null)
+}
+
+/// One SQL statement with a `?` for each value: its rows, each an object from a column's name to its value.
+fn db_query(db: &rusqlite::Connection, args: &Value) -> Result<Value, String> {
+    use rusqlite::types::{Value as Sql, ValueRef};
+    let e = |e: rusqlite::Error| e.to_string();
+    let sql = args[0].as_str().ok_or("a query is SQL")?;
+    let values: Vec<Sql> = args[1]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|v| match v {
+                    Value::Null => Sql::Null,
+                    Value::Bool(b) => Sql::Integer(*b as i64),
+                    Value::Number(n) => n.as_i64().map(Sql::Integer).unwrap_or_else(|| Sql::Real(n.as_f64().unwrap_or_default())),
+                    Value::String(s) => Sql::Text(s.clone()),
+                    other => Sql::Text(other.to_string()),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut stmt = db.prepare_cached(sql).map_err(e)?;
+    let names: Vec<String> = stmt.column_names().map(|n| n.to_string()).collect();
+    let mut rows = stmt.query(rusqlite::params_from_iter(values)).map_err(e)?;
+    let mut out = vec![];
+    while let Some(row) = rows.next().map_err(e)? {
+        let mut obj = serde_json::Map::new();
+        for (i, name) in names.iter().enumerate() {
+            let v = match row.get_ref(i).map_err(e)? {
+                ValueRef::Null => Value::Null,
+                ValueRef::Integer(n) => json!(n),
+                ValueRef::Real(f) => json!(f),
+                ValueRef::Text(t) => Value::String(String::from_utf8_lossy(t).into_owned()),
+                ValueRef::Blob(b) => json!(b),
+            };
+            obj.insert(name.clone(), v);
+        }
+        out.push(Value::Object(obj));
+    }
+    Ok(Value::Array(out))
 }
 
 async fn fetch(args: &Value) -> Result<Value, String> {
@@ -176,7 +202,7 @@ pub async fn op_need(state: Rc<RefCell<OpState>>, #[smi] step: u32, #[string] na
                 Ok(Value::Null)
             }
             "fetch" => fetch(&args).await,
-            _ => kv(&host, &name, &args),
+            _ => Err(format!("no need {name}")),
         };
         match r {
             Ok(v) => Got::Value(v),
@@ -242,6 +268,16 @@ pub fn op_need_sync(state: &mut OpState, #[smi] step: u32, #[string] name: Strin
                 let key = (args[0].as_str().unwrap_or_default().to_string(), args[1].as_str().unwrap_or_default().to_string());
                 h.table.rows.write().unwrap().insert(key, args[2].clone());
                 Ok(Value::Null)
+            }
+            "db.begin" | "db.query" | "db.commit" | "db.rollback" => {
+                let mut h = host.borrow_mut();
+                let app = h.steps.get(&step).map(|r| r.app).unwrap_or_default();
+                database(&mut h, app).and_then(|db| match name.as_str() {
+                    "db.begin" => db_begin(db, &args),
+                    "db.query" => db_query(db, &args),
+                    "db.commit" => db.execute_batch("commit").map(|_| Value::Null).map_err(|e| e.to_string()),
+                    _ => db.execute_batch("rollback").map(|_| Value::Null).map_err(|e| e.to_string()),
+                })
             }
             _ => Err(format!("no need {name}")),
         };

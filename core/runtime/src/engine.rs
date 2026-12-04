@@ -60,6 +60,7 @@ pub struct Moved {
 /// A step in flight.
 pub struct Running {
     pub pid: Pid,
+    pub app: App,
     pub code: Code,
     pub log: StepLog,
     pub cancel: Rc<needs::Cancel>,
@@ -76,7 +77,9 @@ pub struct Host {
     pub sent: Vec<(Pid, Vec<u8>)>,
     pub spawned: Vec<(Pid, App)>,
     pub apps: HashMap<String, App>,
-    pub kv: rusqlite::Connection,
+    /// Each app's database, opened when it's first used, in `db_dir` (in memory without one).
+    pub dbs: HashMap<App, rusqlite::Connection>,
+    pub db_dir: Option<std::path::PathBuf>,
     pub table: Arc<needs::Table>,
     pub pids: Arc<std::sync::atomic::AtomicU64>,
     /// WebAssembly modules' bytes by hash, and each version's by path.
@@ -125,7 +128,8 @@ pub struct Options {
     pub restarts: Restarts,
     /// Whether each step's state before and after is kept with what it was handed, to replay it.
     pub record: bool,
-    pub kv: rusqlite::Connection,
+    /// The folder each app's database is kept in, as `<app>.sqlite`; in memory without one.
+    pub db: Option<std::path::PathBuf>,
     pub table: Arc<needs::Table>,
     pub pids: Arc<std::sync::atomic::AtomicU64>,
     pub snapshot: Option<&'static [u8]>,
@@ -137,7 +141,7 @@ impl Default for Options {
             cut_off: Duration::from_millis(50),
             restarts: Restarts { max: 3, window: 5_000 },
             record: false,
-            kv: rusqlite::Connection::open_in_memory().expect("SQLite opens in memory"),
+            db: None,
             table: Arc::default(),
             pids: Arc::new(1.into()),
             snapshot: None,
@@ -235,13 +239,13 @@ impl Engine {
             sent: vec![],
             spawned: vec![],
             apps: HashMap::new(),
-            kv: options.kv,
+            dbs: HashMap::new(),
+            db_dir: options.db,
             table: options.table,
             pids: options.pids,
             wasm: HashMap::new(),
             wasm_paths: HashMap::new(),
         }));
-        needs::kv_tables(&host.borrow().kv)?;
         js.op_state().borrow_mut().put::<Shared>(host.clone());
         let fns = {
             let global = js.execute_script("<runtime>", "globalThis[Symbol.for('one.runtime')]")?;
@@ -520,6 +524,7 @@ impl Engine {
 
     fn run_with(&mut self, pid: Pid, step: Step, code: Code, msg: Vec<u8>, replay: Option<Rc<needs::Replay>>) -> anyhow::Result<()> {
         let before = if self.record && replay.is_none() { self.state(pid)? } else { vec![] };
+        let app = self.sched.procs.get(&pid).map(|p| p.app).unwrap_or_default();
         let log = StepLog {
             pid,
             step,
@@ -533,7 +538,7 @@ impl Engine {
         };
         self.host.borrow_mut().steps.insert(
             step,
-            Running { pid, code, log, cancel: Rc::new(needs::Cancel::default()), replay, calls: 0, returned: 0 },
+            Running { pid, app, code, log, cancel: Rc::new(needs::Cancel::default()), replay, calls: 0, returned: 0 },
         );
         let run = self.fns.run.clone();
         let r = self.call_cut(|scope, _| {

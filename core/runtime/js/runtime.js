@@ -54,6 +54,27 @@ async function need(name, args) {
 
 const sync = (name, args) => op_need_sync(step(), name, args);
 
+const database = Object.freeze({ query: (sql, values = []) => sync("db.query", [sql, values]) });
+
+/**
+ * Runs `fun` with the database, in a transaction, first running each statement of `schema` the database hasn't. What
+ * `fun` writes is kept all together, or none of it if it throws. `fun` doesn't await: no other step's queries come
+ * between its own.
+ */
+async function transaction(schema, fun) {
+  sync("db.begin", schema);
+  let result;
+  try {
+    result = fun(database);
+    if (typeof result?.then === "function") throw new Error("a transaction's function doesn't await: another step's queries would come between its own");
+  } catch (e) {
+    sync("db.rollback", null);
+    throw e;
+  }
+  sync("db.commit", null);
+  return result;
+}
+
 /** Every effect a step has, handed to it. */
 const needs = Object.freeze({
   send: (to, msg) => op_send(step(), to, core.serialize(msg)),
@@ -63,12 +84,8 @@ const needs = Object.freeze({
   time: () => op_time(step()),
   now: () => Number(op_time(step()) / 1_000_000n),
   random: () => op_random(step()),
-  kv: Object.freeze({
-    get: (key) => need("kv.get", key),
-    put: (key, value) => need("kv.put", [key, value]),
-    delete: (key) => need("kv.delete", key),
-    list: (prefix) => need("kv.list", prefix),
-  }),
+  /** The app's database, as the database app gives it: SQLite, run in one transaction. */
+  db: Object.freeze({ transaction }),
   /** A table every process on every thread reads, held by the host (as ETS or persistent_term are). */
   table: Object.freeze({
     get: (table, key) => sync("table.get", [table, key]),

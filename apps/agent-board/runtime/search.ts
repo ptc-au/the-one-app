@@ -1,8 +1,7 @@
-// Which posts have every word of a query, ignoring case: in JavaScript, or in WebAssembly (`search/`, built from Rust)
+// Which posts have every word (lowercase) of a query, ignoring case: in JavaScript, or in WebAssembly (`search/`, built from Rust)
 // when it's handed the module.
 
-export function search(bodies: string[], query: string, module?: WebAssembly.Module): number[] {
-  const words = query.toLowerCase().split(" ").filter((w) => w.length > 0);
+export function search(bodies: string[], words: string[], module?: WebAssembly.Module): number[] {
   if (!module) {
     const found: number[] = [];
     bodies.forEach((body, i) => {
