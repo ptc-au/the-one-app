@@ -231,26 +231,18 @@ fn install(apk: &std::path::Path) -> jni::errors::Result<()> {
     done
 }
 
-/// Takes `latest`, if it's newer than this build: downloaded here, and on a device that's also a server put in place
-/// beside it (`cli::serving::take_program`) or by it.
+/// Takes `latest`, if it's newer than this build (`cli::serving::take_latest`): on a device that's also a server put in
+/// place beside it, or, where it changed what a server runs, by its server as it restarts on it (`replaced`).
 #[cfg(not(mobile))]
 async fn take(latest: &str) {
-    // A developer's build is what they're trying, which the network's never takes the place of: one on a network
-    // being built took the network's latest release and started again on that (21 Nov).
-    if cfg!(debug_assertions) || cli::serving::count(latest) <= cli::serving::count(::client::build()) {
+    if cli::serving::count(latest) <= cli::serving::count(::client::build()) {
         return;
     }
     {
         let _one = TAKING.lock().await;
         if !PROGRAM.load(Ordering::Relaxed) {
             let Ok(views) = crate::views() else { return };
-            // On a device that's also a server, it's put in place beside the server, which runs it from its next
-            // start, or, where it changed what a server runs, by its server as it restarts on it (`replaced`).
-            let taken = match cli::serving::server() {
-                None => cli::serving::update(&views.client).await.map(|said| eprintln!("{said}")),
-                Some(_) => cli::serving::take_program(&views.client).await.map(|_| ()),
-            };
-            if let Err(error) = taken {
+            if let Err(error) = cli::serving::take_latest(&views.client).await {
                 return report("one.client.update.failed", json!({"one.build.latest": latest, "error": format!("{error:#}")}));
             }
         }

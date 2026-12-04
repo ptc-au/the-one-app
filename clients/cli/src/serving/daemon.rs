@@ -17,6 +17,15 @@ pub async fn run(client: Arc<Client>) -> Result<()> {
     // It answers its servers what's asked of this machine as a device (`client::DeviceTools`) while it runs.
     let watching = client.clone();
     tokio::spawn(async move { watching.watch(true).await });
+    // The server goes on as it is when a newer `one` is put in place beside it, and runs it from its next start.
+    if keyed(&here) {
+        let taking = client.clone();
+        tokio::spawn(async move {
+            loop {
+                keep_taking(&taking).await;
+            }
+        });
+    }
     let reports = Reports { client: client.clone(), server: here.key()? };
     let ran = serve(&client, &here, &reports).await;
     client.close().await;
@@ -29,10 +38,13 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
     let key = here.key()?;
     // Only the network's own servers serve, those given its keys. Any other machine is a device, which this program
     // keeps answering its tools as one (`run`), as a machine that served a person or a group did, and does, after.
+    // It starts again on a newer `one` once that's put in place, so what it answers is the latest.
     if !keyed(here) {
         system::ready(&key)?;
-        stopped().await;
-        return Ok(());
+        tokio::select! {
+            () = stopped() => return Ok(()),
+            _ = keep_taking(client) => return Err(again(here, &program)),
+        }
     }
     let address = client.address().context("A server is for a network with an address, and this one has none.")?;
     let who = env::var("ONE_SUBJECT").context("ONE_SUBJECT says who the server is for")?;

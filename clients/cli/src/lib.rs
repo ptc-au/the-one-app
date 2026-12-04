@@ -145,6 +145,14 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
     }
     let code = match words.as_slice() {
         ["mcp"] | ["mcp", "--code"] => {
+            // It runs for as long as its agent does, so it keeps this device's `one` on the latest build, as the app
+            // does.
+            let taking = client.clone();
+            tokio::spawn(async move {
+                loop {
+                    serving::keep_taking(&taking).await;
+                }
+            });
             mcp::serve(client.clone(), words.len() == 2).await?;
             ExitCode::SUCCESS
         }

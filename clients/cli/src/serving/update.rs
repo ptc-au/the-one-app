@@ -14,15 +14,80 @@ pub async fn update(client: &Client) -> Result<String> {
             None => said,
         });
     }
+    Ok(match take_own(client).await? {
+        Some(build) => format!("This device is on the build {build} now."),
+        None => format!("This device is on the latest build already: {}", client::build()),
+    })
+}
+
+/// How long a program that runs on goes between asking for the network's latest build of itself (`keep_taking`): the
+/// network tells a program that watches as its update moves, and a notice can be missed, or not watched for.
+const EVERY: Duration = Duration::from_secs(300);
+
+/// Takes the network's latest `one` on this device, as every program that runs on does by itself (`keep_taking`, the
+/// app): on a device that's also a server beside its server (`take_program`), and otherwise in place of this program
+/// (`take_own`). One program at a time takes it, and the others find it there: every agent's `one mcp` on a machine
+/// asks, and each would download it at once. A developer's build is what they're trying, which the network's never
+/// takes the place of: one on a network being built took the network's latest release and started again on that (21
+/// Nov). Gives the build it put in place.
+pub async fn take_latest(client: &Client) -> Result<Option<String>> {
+    if cfg!(debug_assertions) {
+        return Ok(None);
+    }
+    let lock = fs::File::create(client::home()?.join("update.lock"))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => return Ok(None),
+        Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+    }
+    if server().is_some() { take_program(client).await } else { take_own(client).await }
+}
+
+/// Takes the network's latest `one` as soon as there's a newer one, for as long as this program runs (`one serve run`,
+/// `one mcp`): as it starts, as the network says its update moved (`notifications/one/update`), which a program that
+/// watches hears, and every `EVERY`. So no device waits for anyone to run `one update`: on 4 Dec a machine's `one`
+/// and `ptc`, run by its servers and by every agent there, were on 0.48.61 and 0.48.4, with 0.49.9 out, until one
+/// did. Gives the build it put in place, which runs from this program's next start.
+pub async fn keep_taking(client: &Client) -> String {
+    let mut told = client.notifications();
+    loop {
+        match take_latest(client).await {
+            Ok(Some(build)) => {
+                client.report(json!({"name": "one.client.update.taken", "attributes": {"one.build.next": build}}));
+                return build;
+            }
+            Ok(None) => {}
+            Err(error) => client.report(json!({"name": "one.client.update.failed", "error": format!("{error:#}")})),
+        }
+        let moved = async {
+            loop {
+                match told.recv().await {
+                    Ok((_, message)) if message["method"] == "notifications/one/update" => break,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => std::future::pending().await,
+                    Ok(_) => {}
+                }
+            }
+        };
+        let _ = timeout(EVERY, moved).await;
+    }
+}
+
+/// Puts the network's latest `one` in place of this program, on a device that's no server, where it's newer than the
+/// build running and the one there, which another program may have put in place since this one started. Gives the
+/// build it put in place.
+async fn take_own(client: &Client) -> Result<Option<String>> {
     let program = program()?;
     let builds = download(client, &program).await?;
     let one =
         builds.get(PROGRAM).with_context(|| format!("The network has no build of {PROGRAM} for {} yet.", target()))?;
-    if one["build"] == client::build() {
-        return Ok(format!("This device is on the latest build already: {}", client::build()));
+    let latest = one["build"].as_str().context("The network's latest build says no build")?.to_owned();
+    let there = build_of(&program).await?.unwrap_or_default();
+    if count(&latest) <= count(client::build()).max(count(&there)) {
+        return Ok(None);
     }
     put(&fetched_program(client, one, &program).await?, &program)?;
-    Ok(format!("This device is on the build {} now.", one["build"].as_str().unwrap_or_default()))
+    Ok(Some(latest))
 }
 
 /// Puts the network's latest `one` in place on a device that's also a server, where it runs a server as the `one` the
