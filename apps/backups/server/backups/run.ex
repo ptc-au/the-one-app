@@ -3,7 +3,8 @@ defmodule Backups.Run do
   Backing up to the network's storage, checking what's there, and restoring from it into the running network.
 
   A backup leaves out what the network's servers make again when it's missing, as backups leave out a build cache:
-  what's under `OneCore.Bucket.cache/1`.
+  what's under `OneCore.Bucket.cache/1`. And it leaves out this app's own data, its record of the storage, which the
+  storage holds itself (`recover/4`), as restic makes its cache of a repository's index again from the repository.
 
   A backup lists the bucket with each blob's tag (`OneCore.Bucket.stream_tagged/1`), a page at a time, and reads only
   the blobs whose tag isn't the one the last backup there had, as restic reads only files whose metadata changed: a
@@ -205,6 +206,7 @@ defmodule Backups.Run do
 
     try do
       File.mkdir_p!(folder)
+      recover(call, opened, began, Path.join(folder, "recovered"))
       previous = previous(call, opened, Path.join(folder, "previous"))
       changing = changing(call)
 
@@ -335,6 +337,42 @@ defmodule Backups.Run do
     end
   end
 
+  # What this app keeps, which backups the storage holds and which of its objects holds what, the storage holds
+  # itself, in each backup's list. So none of it is backed up (`walk/7`): each page of a backup wrote to it, and its
+  # log was two thirds of what the next backup sent (the personal network's, 4 Dec). Where none of it is here, as after
+  # a restore, it's read back from the storage before a backup begins, so the backup sends again nothing the storage
+  # has, and prunes none of what its backups hold as orphans.
+  defp recover(call, opened, began, path) do
+    if transaction(call, &query(&1, "select 1 from backups limit 1", [])) == [] do
+      for {"backups/" <> name, _modified} <- Destination.list(opened, "backups/") do
+        Destination.get_file(opened, "backups/" <> name, path) || raise "#{@storage} doesn't have backup #{name}'s list of blobs"
+
+        {blobs, bytes} =
+          path
+          |> Backups.List.stream()
+          |> Stream.chunk_every(@page)
+          |> Enum.reduce({0, 0}, fn held, {blobs, bytes} ->
+            transaction(call, fn db ->
+              claimed!(db, began)
+              keep(db, for(%{"object" => object, "sha256" => sha256, "size" => size} <- held, do: %{object: object, sha256: sha256, stored: size}))
+            end)
+
+            {blobs + length(held), bytes + Enum.sum_by(held, & &1["size"])}
+          end)
+
+        transaction(call, fn db ->
+          claimed!(db, began)
+
+          query(
+            db,
+            "insert or ignore into backups (name, at, took, blobs, bytes, sent, sent_bytes, stored, digest) values (?, ?, 0, ?, ?, 0, 0, ?, ?)",
+            [name, String.to_integer(name), blobs, bytes, File.stat!(path).size, digest_file(path)]
+          )
+        end)
+      end
+    end
+  end
+
   # The last backup's list of blobs read back into the file at `path`, or `nil` where there's been none: what it held of
   # each blob by its key and tag.
   defp previous(call, opened, path) do
@@ -381,7 +419,7 @@ defmodule Backups.Run do
         Bucket.stream_tagged("", start)
         |> Stream.reject(&(&1 == []))
         |> Enum.reduce({cursor, state, for(%{"part" => part} <- Enum.reverse(walked), part, do: part)}, fn listed, {cursor, state, parts} ->
-          page = for {key, _tag} = blob <- listed, phase.(key) and not String.starts_with?(key, Bucket.cache("")), do: blob
+          page = for {key, _tag} = blob <- listed, phase.(key) and not String.starts_with?(key, [Bucket.cache(""), call.own.prefix]), do: blob
           {entries, sent, cursor} = if page == [], do: {[], [], cursor}, else: back_up_page(call, opened, began, page, cursor, phase, state)
           state = %{state | listed: state.listed + length(entries), sent: state.sent + length(sent), sent_bytes: state.sent_bytes + Enum.sum_by(sent, & &1.stored)}
 

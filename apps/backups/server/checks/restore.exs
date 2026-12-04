@@ -99,7 +99,7 @@ note = "users/alice/made/notes/7"
 aside = "users/alice/made/soft-delete/i1/0"
 blobs = %{"text" => "Buy milk", "title" => "Shopping"}
 soft_delete = %{app: "soft-delete", own: struct(OneCore.Artifact, prefix: "network/own/soft-delete/"), actor: "users/alice", subject: "users/alice"}
-backups = %{app: "backups", actor: nil, subject: "network", server: "s1", forwarded: false}
+backups = %{app: "backups", own: struct(OneCore.Artifact, prefix: "network/own/backups/"), actor: nil, subject: "network", server: "s1", forwarded: false}
 folder = Path.join(System.tmp_dir!(), "restore-check-#{System.pid()}")
 System.put_env("RESTORE_CHECK_FOLDER", folder)
 
@@ -171,7 +171,8 @@ Explore.main([
     world: fn ->
       world.()
       # More pages, a database's log and snapshot among them, for its second pass.
-      for key <- ~w(users/alice/made/notes/1/text users/alice/made/notes/2/text users/alice/own/notes/log/1 users/alice/own/notes/snapshot/1),
+      # Backups' own database's too, which a backup leaves out (`Backups.Run`).
+      for key <- ~w(users/alice/made/notes/1/text users/alice/made/notes/2/text users/alice/own/notes/log/1 users/alice/own/notes/snapshot/1 network/own/backups/log/1),
           do: Explore.Bucket.put(key, key)
 
       Listings.start()
@@ -189,13 +190,43 @@ Explore.main([
       # What an app is changing is left out of a backup (`Backups.Run`).
       {:ok, changing, _} = OneCore.Hooks.collect("backups.changing", %{}, {nil, "network"})
       changing = changing |> Map.values() |> List.flatten()
-      blobs = for blob <- Explore.Bucket.list_all(""), not String.starts_with?(blob, ["cache/" | changing]), do: blob
+      blobs = for blob <- Explore.Bucket.list_all(""), not String.starts_with?(blob, ["cache/", "network/own/backups/" | changing]), do: blob
 
       cond do
         not is_map(carried) -> "the backup wasn't carried on: #{inspect(carried)}"
         run.results.backup == :cut and Listings.started() != [got_to["other"], got_to["log"]] -> "it listed from #{inspect(Listings.started())}, not from where the one cut short got to, #{inspect(got_to)}"
         kept != blobs -> "the backup holds #{inspect(kept)}, not every blob, #{inspect(blobs)}"
         Explore.Bucket.list_all("cache/") != [] -> "the parts of its list are still there: #{inspect(Explore.Bucket.list_all("cache/"))}"
+        true -> nil
+      end
+    end
+  },
+  %{
+    # Backups' own database isn't backed up, so after a restore it's empty while the storage holds every backup. A
+    # backup then, cut short at any step and carried on, reads the storage's record back first: it sends nothing the
+    # storage has, and prunes no object the backups before it hold, however long after them it is.
+    name: "a backup with no record of the storage, as after a restore, reads it back and sends and removes nothing",
+    world: fn ->
+      world.()
+      %{} = Backups.Run.back_up(backups)
+      Explore.Database.start()
+      Explore.jump(2 * 3_600_000)
+    end,
+    requests: Map.take(requests, [:backup]),
+    crashes: 1,
+    always: fn run ->
+      objects = fn -> for file <- Path.wildcard(Path.join(folder, "objects/*")), into: MapSet.new(), do: Path.basename(file) end
+      before = objects.()
+      Explore.jump(60_000)
+      carried = if run.results.backup == :cut, do: Backups.Run.back_up(backups), else: elem(run.results.backup, 1)
+      lists = Path.wildcard(Path.join(folder, "backups/*"))
+      held = for list <- lists, blob <- JSON.decode!(File.read!(list))["blobs"], into: MapSet.new(), do: blob["object"]
+
+      cond do
+        not is_map(carried) -> "the backup failed: #{inspect(carried)}"
+        length(lists) < 2 -> "the storage holds #{length(lists)} backups, not both"
+        not MapSet.subset?(objects.(), before) -> "it sent again what the storage had: #{inspect(MapSet.difference(objects.(), before))}"
+        not MapSet.subset?(held, objects.()) -> "it removed objects its backups hold: #{inspect(MapSet.difference(held, objects.()))}"
         true -> nil
       end
     end
