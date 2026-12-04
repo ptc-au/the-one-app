@@ -80,7 +80,7 @@ export function step(request: Request, budget: Budget, message: Message, now: nu
         const back = refilled(budget, now)
         return [{ state: "success", attempt: request.attempt }, { ...back, tokens: Math.min(BUDGET.tokens, back.tokens + BUDGET.ratio) }, {}]
       }
-      if (message.type === "due") return left <= 0 ? failed(request.last ?? { code: Code.DEADLINE_EXCEEDED, message: "It took too long" }) : [request, budget, { wait: left }]
+      if (message.type === "due") return left <= 0 ? failed(request.last ?? { code: Code.DEADLINE_EXCEEDED, message: `No answer in ${policy.deadline / 1000} s` }) : [request, budget, { wait: left }]
       if (message.type !== "errored") return [request, budget, {}]
       {
         const status = message.status ?? (message.offline ? OFFLINE : undefined)

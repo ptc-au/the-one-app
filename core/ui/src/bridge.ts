@@ -273,7 +273,7 @@ type Content = { type: string; text?: string; uri?: string; data?: string; mimeT
 export const call: typeof Page.call = async (tool, inputs = {}, { subject } = {}) => {
   await greeted
   const meta = { idempotencyKey: idempotencyKey(), ...(subject ? { subject } : {}) }
-  return requested(async () => {
+  return requested(tool, async () => {
     const { content, isError, _meta } = await ask<{ content: Content[]; isError?: boolean; _meta?: { error?: unknown } }>("tools/call", { name: tool, arguments: inputs, _meta: meta })
     const text = content.map(({ type, text, uri, data, mimeType, resource }) => text ?? (type === "resource_link" ? uri : `data:${mimeType ?? resource?.mimeType};base64,${data ?? resource?.blob}`)).join("\n")
     if (isError) throw Object.assign(new Error(readable(text), { cause: text }), { status: asStatus(_meta?.error) })
@@ -293,8 +293,9 @@ let budget = retryer.budgetAt(Date.now())
 const resumed = new Set<() => void>()
 
 // Runs `attempt` as `request.ts` says: again after an error that asking again can help, at its timer, and once the
-// device is back online. Gives what it answered, or throws the last error once it has failed.
-function requested<T>(attempt: () => Promise<T>): Promise<T> {
+// device is back online. Gives what it answered, or throws the last error once it has failed: for `tool`'s call, where
+// the deadline passed with no error to throw, it says whose call it was.
+function requested<T>(tool: string, attempt: () => Promise<T>): Promise<T> {
   return new Promise<T>((done, failed) => {
     let [request, effect] = retryer.begin(Date.now())
     let timer: number | undefined
@@ -316,7 +317,7 @@ function requested<T>(attempt: () => Promise<T>): Promise<T> {
       if (request.state === "paused") resumed.add(resume)
       else resumed.delete(resume)
       if (ended) clearTimeout(timer)
-      if (ended && request.state === "failed") failed(last ?? Object.assign(new Error(request.status.message), { status: request.status }))
+      if (ended && request.state === "failed") failed(last ?? Object.assign(new Error(`${tool}: ${request.status.message}`), { status: request.status }))
       did(effect)
     }
     did(effect)
@@ -644,7 +645,7 @@ export const useRecoveryKey: typeof Page.useRecoveryKey = async ({ subject } = {
 /// here with what they're given. Where its server can't be reached, it's asked again as `call` asks (`requested`).
 export const component: typeof Page.component = async (app, name) => {
   const url = `/${app}/client/${name}.js`
-  return import(/* @vite-ignore */ await requested(async () => (await host?.component?.(url)) ?? url))
+  return import(/* @vite-ignore */ await requested(url, async () => (await host?.component?.(url)) ?? url))
 }
 /// `createEffect(link, (to) => ...)`: the link the page was opened to last, `one:settings#section&app=vault&section=accounts&request=4`'s `section&app=vault&section=accounts&request=4`, as it
 /// changes: a link followed while the page is open is told too, the same one again as well. The page's address
