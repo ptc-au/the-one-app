@@ -1,7 +1,8 @@
 // The encryption app's edge function. A server that holds an encrypted artifact's keys encrypts them to the edge's key
 // too (`edge`), and keeps that beside the artifact's blobs, which only the edge opens. A server that holds none asks
 // here for them, for a call of the artifact's owner's (`open`): the edge encrypts them again to that server, which holds
-// them for that call alone. Each ask is signed with the server's key (`OneCore.Edge.ask!/2`).
+// them for that call alone. A secret a person typed, which their device encrypted to the edge, it encrypts again to the
+// server that keeps it, for their call (`secret`). Each ask is signed with the server's key (`OneCore.Edge.ask!/2`).
 import { env } from "cloudflare:workers";
 
 declare global {
@@ -16,6 +17,7 @@ declare global {
       WHO: {
         machine(): Promise<{ edge: string; x_wing: string }>;
         keysOpened(keyed: string, slot: string, server: string, published: string, signed: unknown): Promise<{ sealed: string; unproven?: string } | { error: string }>;
+        secretOpened(sealed: string, server: string, published: string, signed: unknown, owner: string): Promise<{ sealed: string; unproven?: string } | { error: string }>;
       };
     }
   }
@@ -33,7 +35,14 @@ async function keys(request: Request, what: string) {
   if (!server) return env.NETWORK.unsigned(request.url, Object.fromEntries(request.headers));
   if (!(await env.NETWORK.servers()).includes(server)) return Response.json({ error: "Only a server of the network asks this" }, { status: 403 });
   if (what === "edge") return Response.json(await env.WHO.machine());
-  if (what !== "open") return Response.json({ error: `The encryption app's edge does edge or open, not ${what}.` }, { status: 404 });
+  if (what === "secret") {
+    const { sealed, x_wing, signed, owner } = JSON.parse(body) as { sealed: string; x_wing: string; signed?: unknown; owner: string };
+    const opened = await env.WHO.secretOpened(String(sealed), server, String(x_wing), signed, String(owner));
+    if ("error" in opened) return Response.json(opened, { status: 422 });
+    if (opened.unproven) said("one.encryption.unproven", { "one.secret": String(owner), "one.server": server, "one.why": opened.unproven });
+    return Response.json(opened);
+  }
+  if (what !== "open") return Response.json({ error: `The encryption app's edge does edge, open or secret, not ${what}.` }, { status: 404 });
   const { keyed, slot, x_wing, signed } = JSON.parse(body) as { keyed: string; slot: string; x_wing: string; signed?: unknown };
   const opened = await env.WHO.keysOpened(String(keyed), String(slot), server, String(x_wing), signed);
   if ("error" in opened) return Response.json(opened, { status: 422 });

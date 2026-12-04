@@ -9,7 +9,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { problem } from "../../../core/edge/status.ts";
 import BROWSER from "./links/browser-paths.json";
 import { said } from "./traced.ts";
-import { attest, environmentOpened, environmentSealed, keysOpened, machine, mine, sealedTo, typedOpened, vaultOpened, vaultSealed, type Signed as SignedCall } from "./signed.ts";
+import { attest, environmentOpened, environmentSealed, keysOpened, machine, mine, sealedTo, secretOpened, typedOpened, vaultOpened, vaultSealed, type Signed as SignedCall } from "./signed.ts";
 import { asked, assistant, at, BELIEVED, browserDevice, DB, expire, keep, network, ONE_APP, who, type Ask, type Auth } from "./auth.ts";
 
 export default {
@@ -251,6 +251,10 @@ export class Who extends WorkerEntrypoint {
 
   keysOpened(keyed: string, slot: string, server: string, published: string, signed: unknown) {
     return said(() => keysOpened(keyed, slot, server, published, signed), "Who/keysOpened");
+  }
+
+  secretOpened(sealed: string, server: string, published: string, signed: unknown, owner: string) {
+    return said(() => secretOpened(sealed, server, published, signed, owner), "Who/secretOpened");
   }
 
   // Not on the prototype that other Workers call.

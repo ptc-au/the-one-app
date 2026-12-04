@@ -390,6 +390,24 @@ export async function keysOpened(keyed: string, slot: string, server: string, pu
   return why ? { sealed, unproven: why } : { sealed };
 }
 
+/** What a device encrypts a secret its person typed to a machine for, as the encryption app's `cipher::for_secret` says. */
+const secretAbout = (machine: string) => `one/encryption/1/secret\n${machine}`;
+
+/**
+ * A secret a device encrypted to this edge as its person typed it into an input of the format `secret` (`sealed`, as
+ * `device.rs`'s `secret` seals one to each machine that opens what it's kept in), encrypted again to the server
+ * `server`, for a call of `owner`'s (`asking`) alone, as servers no longer open what it's kept in and this edge does.
+ * Asked for nobody's call, it says why in `unproven`, which the encryption app's edge reports (expand, by
+ * `OneCore.Protocol`).
+ */
+export async function secretOpened(sealed: string, server: string, published: string, signed: unknown, owner: string) {
+  const secret = await opened(sealed, secretAbout((await edgeKey()).public));
+  if (!secret) return { error: "That isn't a secret a device encrypted to this edge." };
+  const why = signed === undefined || signed === null ? "nothing a device signed says it was asked" : await asking(signed, owner);
+  const resealed = await sealedTo(server, published, secretAbout(server), secret);
+  return why ? { sealed: resealed, unproven: why } : { sealed: resealed };
+}
+
 /** Whether `signature` is the machine `device`'s over its X-Wing key `key`, as `client::sealed::x_wing` signs it. */
 async function verifiesXWing(device: string, key: Uint8Array, signature: Uint8Array) {
   if (!/^[0-9a-f]{64}$/.test(device) || signature.length !== 64) return false;
