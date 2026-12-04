@@ -822,40 +822,24 @@ defmodule Vault do
 
   @doc """
   `data` encrypted with AES-256-GCM, bound to `aad`, by the key that's the item `item`'s field `field`, for the app that
-  calls this, which has access to it: by the edge, which alone holds the key, and makes it where the item has none
-  (making the item, where it isn't there). Gives its 12-byte IV, its 16-byte tag, then it, which `decrypt/5` opens.
+  calls this, which has access to it: by the edge, which alone holds the key, as `keep/4` made it with `:random_key`.
+  Gives its 12-byte IV, its 16-byte tag, then it, which `decrypt/5` opens.
   """
-  def encrypt(%Call{} = call, item, field, data, aad) do
-    Access.reach(call)
-    db = Store.reached(call)
-
-    Store.quietly("Encrypting with #{field}", fn ->
-      found = Store.find(call, db, item)
-
-      found =
-        if found && Items.field(found, field),
-          do: Access.may!(found, {:app, call.app_artifact}),
-          else: Items.write!(call, db, item, Items.kept_by(call, call.app_artifact, item), {:app, call.app_artifact}, &Items.put_fields(&1, db, [{field, :random_key, true}]))
-
-      crypted(call, db, found, "encrypt", field, data, aad)
-    end)
-  end
+  def encrypt(%Call{} = call, item, field, data, aad), do: crypted(call, item, "encrypt", field, data, aad)
 
   @doc "What `encrypt/5` gave, opened by the item `item`'s key `field` where it's bound to `aad`, for the app that calls this."
-  def decrypt(%Call{} = call, item, field, data, aad) do
+  def decrypt(%Call{} = call, item, field, data, aad), do: crypted(call, item, "decrypt", field, data, aad)
+
+  defp crypted(call, item, what, field, data, aad) do
     db = Store.reached(call)
 
-    Store.quietly("Decrypting with #{field}", fn ->
+    Store.quietly("#{String.capitalize(what)}ing with #{field}", fn ->
       found = Access.may!(Items.find!(call, db, item), {:app, call.app_artifact})
-      crypted(call, db, found, "decrypt", field, data, aad)
+      kept = Items.field(found, field) || raise(Call.Refused, "#{found["name"]} has no field named #{field}.")
+      {data, unproven} = Items.away(call, db, found, fn -> Secrets.crypted(call, Store.artifact(db, found["id"]), what, kept, data, aad) end)
+      Items.away(call, db, found, unproven)
+      data
     end)
-  end
-
-  defp crypted(call, db, found, what, field, data, aad) do
-    kept = Items.field(found, field) || raise Call.Refused, "#{found["name"]} has no field named #{field}."
-    {data, unproven} = Items.away(call, db, found, fn -> Secrets.crypted(call, Store.artifact(db, found["id"]), what, kept, data, aad) end)
-    Items.away(call, db, found, unproven)
-    data
   end
 
   @doc """
@@ -877,7 +861,8 @@ defmodule Vault do
 
   @doc """
   Keeps `fields`, by their names, in the item `item`, for the app that calls this: secrets it made itself or an
-  outside service handed it, such as the key a session it holds is encrypted with. Each is secret. An item there's
+  outside service handed it, or `:random_key` for an AES-256 key the edge makes and alone holds, which `encrypt/5` and
+  `decrypt/5` use, such as the key a session it holds is encrypted with. Each is secret. An item there's
   none of is made, of the app's type where its name is of one (`vault.types`), else an account of the app's, with
   access for it and `hosts` its websites; one that's there is changed only if the app has access to it.
   """
