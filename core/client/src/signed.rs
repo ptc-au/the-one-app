@@ -102,7 +102,7 @@ impl Refused {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
     /// Does it, as the device whose key is `by` asked, once it has claimed `claim`, which only one request may: the
-    /// device that signed it, its nonce and the tool, kept until it's stale (`FRESH`), in what every run of the device
+    /// device that signed it, its nonce, the tool and what it's asked with (one call may ask for several), kept until it's stale (`FRESH`), in what every run of the device
     /// shares. A claim that was made already is that request done before (`Refused::Replayed`). `<app>_about`, which
     /// only says what a device is, claims nothing.
     Asked { by: String, claim: Option<String> },
@@ -121,6 +121,22 @@ pub fn asks_for(tool: &str, arguments: &Value, call: &Call) -> bool {
         && arguments.as_object().is_none_or(|asked| {
             asked.iter().filter(|(key, _)| !matches!(key.as_str(), "by" | "_meta")).all(|(key, value)| call.arguments.get(key) == Some(value))
         })
+}
+
+/// Whether `call` is of one of `apps`' tools: the rule of an app whose server asks its tools of the device's own for
+/// what it makes of a call of its own, which the device can't check against it (Computer Use's, Chrome's), so a call of
+/// its own is all it holds a request to, done once as any is.
+pub fn of(apps: &[&str], call: &Call) -> bool {
+    call.name.split_once('_').is_some_and(|(app, _)| apps.contains(&app))
+}
+
+/// What a device is asked with, as a claim names it: but who a server says asked, which a device doesn't believe
+/// (`asks_for`), with its keys in order, as `serde_json` keeps them.
+fn claimed(arguments: &Value) -> String {
+    match arguments.as_object() {
+        Some(asked) => Value::Object(asked.iter().filter(|(key, _)| !matches!(key.as_str(), "by" | "_meta")).map(|(key, value)| (key.clone(), value.clone())).collect()).to_string(),
+        None => arguments.to_string(),
+    }
 }
 
 /// Whether `grant` covers this device (`me`) being asked `tool` with `arguments`.
@@ -142,7 +158,7 @@ pub fn decide(now: u64, me: &str, theirs: &Theirs, tool: &str, arguments: &Value
             } else if call.at.abs_diff(now) > FRESH {
                 Refused::Stale
             } else if about || allows {
-                let claim = (!about).then(|| format!("{by} {} {tool}", call.nonce));
+                let claim = (!about).then(|| format!("{by} {} {tool} {}", call.nonce, claimed(arguments)));
                 return Verdict::Asked { by: by.clone(), claim };
             } else {
                 Refused::NotAsked

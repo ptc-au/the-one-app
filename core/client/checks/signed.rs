@@ -26,10 +26,11 @@ fn calls() -> [(&'static str, Value); 2] {
 
 /// What the server may ask the device for: what the person asks, something else of the same tool, what their grant
 /// covers, and what only says what the device is.
-fn asks() -> [(&'static str, Value); 4] {
+fn asks() -> [(&'static str, Value); 5] {
     [
         ("remote-shell_run", json!({"command": "ls", "by": "users/andre"})),
         ("remote-shell_run", json!({"command": "rm -rf ~"})),
+        ("remote-shell_run", json!({"command": "ls", "by": "users/someone-else"})),
         ("load_now", json!({})),
         ("remote-shell_about", json!({})),
     ]
@@ -163,7 +164,13 @@ impl Model for Signed {
             }),
             Property::always("the device does each thing its person asked for once", |_, w: &World| {
                 let mut seen = BTreeSet::new();
-                w.done.iter().filter(|(ask, _, by)| by.is_some() && !asks()[*ask].0.ends_with("_about")).all(|(ask, _, by)| seen.insert((asks()[*ask].0, *by)))
+                let what = |ask: usize| {
+                    let (tool, arguments) = &asks()[ask];
+                    let mut arguments = arguments.clone();
+                    arguments.as_object_mut().map(|arguments| arguments.remove("by"));
+                    format!("{tool} {arguments}")
+                };
+                w.done.iter().filter(|(ask, _, by)| by.is_some() && !asks()[*ask].0.ends_with("_about")).all(|(ask, _, by)| seen.insert((what(*ask), *by)))
             }),
             Property::always("nobody runs what the person never asked for", |_, w: &World| !w.done.iter().any(|(ask, _, _)| *ask == 1)),
             Property::sometimes("the device does what its person asked", |_, w: &World| w.done.iter().any(|(ask, _, by)| *ask == 0 && by.is_some())),
