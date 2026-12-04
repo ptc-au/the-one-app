@@ -813,8 +813,11 @@ defmodule Backups.Run do
   end
 
   # How long a destination has to give back one object as a check reads it: the largest a blob is (64 MB, a message's
-  # most) over a slow link.
+  # most) over a slow link. And how many it reads at once: most objects are small, so a check waits on each one's round
+  # trip more than on bytes, and 8 at once took the personal network's 13 minutes and more, longer than its server ran
+  # between releases.
   @reads_within 300_000
+  @checks 32
 
   defp check(call, destination, opened, began, backup, objects) do
     %{"name" => name} = backup
@@ -832,7 +835,7 @@ defmodule Backups.Run do
     # saying so: what it couldn't read isn't known to be wrong.
     read =
       held
-      |> Task.async_stream(&read_back(opened, &1), max_concurrency: 8, timeout: @reads_within, on_timeout: :kill_task, zip_input_on_exit: true)
+      |> Task.async_stream(&read_back(opened, &1), max_concurrency: @checks, timeout: @reads_within, on_timeout: :kill_task, zip_input_on_exit: true)
       |> Enum.map(fn
         {:ok, read} -> read
         {:exit, {object, :timeout}} -> raise "#{destination["name"]} didn't give back #{object} within #{div(@reads_within, 60_000)} minutes"
