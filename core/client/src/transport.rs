@@ -682,24 +682,29 @@ impl Client {
     }
 
     /// This device's person's apps and grants, as the network's edge lists them: what it listed last, or asked again
-    /// once that's a minute old, or `by` isn't among them and it's ten seconds old. `None` where nobody lists them, as in
+    /// once that's a minute old, or `by` isn't among them, or it listed nothing, and it was asked ten seconds ago. `None` where nobody lists them, as in
     /// a network being built, or for a device that's nobody's.
     async fn theirs(&self, by: Option<&str>) -> Option<signed::Theirs> {
         let network = self.link().network?;
         let mut kept = self.theirs.lock().await;
-        let again = match &*kept {
-            None => true,
-            Some((theirs, at)) => at.elapsed() > THEIRS || (by.is_some_and(|by| !theirs.devices.contains(by)) && at.elapsed() > THEIRS_AGAIN),
-        };
+        let again = kept.as_ref().is_none_or(|(theirs, listed, asked)| {
+            asked.elapsed() > THEIRS_AGAIN && (listed.elapsed() > THEIRS || theirs.as_ref().is_none_or(|theirs| by.is_some_and(|by| !theirs.devices.contains(by))))
+        });
         if again {
             match network.mine(&self.key).await {
-                Ok(Some(theirs)) => *kept = Some((theirs, Instant::now())),
-                Ok(None) => *kept = None,
-                // What it listed last stands until the edge answers.
-                Err(why) => self.report(json!({"name": "one.client.theirs", "error": format!("{why:#}")})),
+                Ok(theirs) => *kept = Some((theirs, Instant::now(), Instant::now())),
+                // What it listed last stands until the edge answers, which it's asked again in ten seconds, not for
+                // every call meanwhile.
+                Err(why) => {
+                    self.report(json!({"name": "one.client.theirs", "error": format!("{why:#}")}));
+                    match &mut *kept {
+                        Some((_, _, asked)) => *asked = Instant::now(),
+                        None => *kept = Some((None, Instant::now(), Instant::now())),
+                    }
+                }
             }
         }
-        kept.as_ref().map(|(theirs, _)| theirs.clone())
+        kept.as_ref().and_then(|(theirs, _, _)| theirs.clone())
     }
 
     /// Claims `claim` for the request doing it now (`signed::Verdict::Asked`): whether none had, in this device's home,

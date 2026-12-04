@@ -489,8 +489,9 @@ pub struct Client {
     resolvers: Vec<Arc<dyn InputResolver>>,
     /// The tools of the device's own that the native code of the apps the program ships with answers a server.
     tools: Vec<Arc<dyn DeviceTools>>,
-    /// Its person's apps and grants, as the network's edge last listed them, and when (`signed`).
-    theirs: Mutex<Option<(signed::Theirs, Instant)>>,
+    /// Its person's apps and grants, as the network's edge last listed them (`signed`), when it listed them, and when it
+    /// was last asked.
+    theirs: Mutex<Option<(Option<signed::Theirs>, Instant, Instant)>>,
     /// What each call it did for its person answered, by its claim, for a while (`transport::answer`).
     done: std::sync::Mutex<std::collections::HashMap<String, (futures_util::future::Shared<BoxFuture<'static, Value>>, Instant)>>,
     /// What this client knows of each tool, as a server last listed them (`resolve`).
