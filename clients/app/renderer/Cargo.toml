@@ -11,6 +11,8 @@ bytemuck = { version = "1", features = ["derive"] }
 # How a colour moving to another is mixed: through Oklch, as CSS Color 4 does (Linebender's).
 color = "0.3.3"
 data-encoding = "2"
+# The hasher of what a frame looks up for each glyph it draws (the glyphs' bounds, the atlas's tiles): SipHash was 17% of a window's frame.
+rustc-hash = "2"
 # Where glyphs and images are packed into the atlas's textures.
 etagere = "0.2"
 # The inspector's `snap`, a PNG, and natively the images a page shows, which the browser decodes on the web.

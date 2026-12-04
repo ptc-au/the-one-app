@@ -14,7 +14,7 @@ use etagere::AtlasAllocator;
 use parking_lot::Mutex;
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     ops,
 };
 
@@ -49,7 +49,7 @@ struct AtlasState {
     device: wgpu::Device,
     max_texture_size: i32,
     storage: AtlasStorage,
-    tiles_by_key: HashMap<AtlasKey, Kept>,
+    tiles_by_key: rustc_hash::FxHashMap<AtlasKey, Kept>,
     uploads: Vec<PendingUpload>,
     /// How many times what's in a tile has been drawn over (a video's next frame), or its room given to another (a
     /// glyph or a picture let go of, `trim`): a frame whose sprites are the same bytes as another's, with this the same

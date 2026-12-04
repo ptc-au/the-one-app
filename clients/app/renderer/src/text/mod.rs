@@ -269,9 +269,9 @@ pub struct TextSystem {
     faces: Vec<Face>,
     scaler: ScaleContext,
     /// Where each glyph is drawn from its pen (`glyph_bounds`), while its atlas has it (`evicted`).
-    raster_bounds: HashMap<RenderGlyphParams, Bounds<DevicePixels>>,
+    raster_bounds: rustc_hash::FxHashMap<RenderGlyphParams, Bounds<DevicePixels>>,
     /// A glyph's image, made to measure it, until it's put in the atlas.
-    pending: HashMap<RenderGlyphParams, swash::scale::image::Image>,
+    pending: rustc_hash::FxHashMap<RenderGlyphParams, swash::scale::image::Image>,
 }
 
 impl TextSystem {
@@ -290,8 +290,8 @@ impl TextSystem {
             shaped: HashMap::new(),
             faces: Vec::new(),
             scaler: ScaleContext::new(),
-            raster_bounds: HashMap::new(),
-            pending: HashMap::new(),
+            raster_bounds: Default::default(),
+            pending: Default::default(),
         }
     }
 
