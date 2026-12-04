@@ -576,12 +576,11 @@ defmodule OneCore.Call do
 
   # Asks `server` from a process of its own, in this call's trace, within its deadline, and gives what it answered.
   defp hedge(server, {method, params}, opts) do
-    {trace, state} = {OpenTelemetry.Ctx.get_current(), State.id()}
+    trace = OpenTelemetry.Ctx.get_current()
     deadline = deadline(server, true, :infinity, opts)
 
     Task.Supervisor.async_nolink(OneCore.Asks, fn ->
       OpenTelemetry.Ctx.attach(trace)
-      State.follow(state)
 
       try do
         {server, within(server, method, params, deadline, nil, opts)}
@@ -707,12 +706,10 @@ defmodule OneCore.Call do
   # it isn't there: one that hasn't is `:late`, and its answer, if it ever comes, goes to nobody.
   defp request_within(server, method, params, within, gone, opts) do
     trace = OpenTelemetry.Ctx.get_current()
-    state = State.id()
 
     asking =
       Task.async(fn ->
         OpenTelemetry.Ctx.attach(trace)
-        State.follow(state)
 
         try do
           {:returned, request(server, method, params, opts)}

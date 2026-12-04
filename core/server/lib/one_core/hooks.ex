@@ -75,13 +75,11 @@ defmodule OneCore.Hooks do
   def within(%OneCore.Call{app: app} = call, hook, fun) do
     {parent, span} = {Tracer.current_span_ctx(), Tracer.start_span("hook #{hook}", %{attributes: %{"one.app" => to_string(app), "one.hook" => to_string(hook)}})}
     Tracer.set_current_span(span)
-    {trace, asked} = {OpenTelemetry.Ctx.get_current(), OneCore.Call.State.id()}
+    trace = OpenTelemetry.Ctx.get_current()
 
     task =
       Task.async(fn ->
         OpenTelemetry.Ctx.attach(trace)
-        # The hook does its part of the call it's run for, which is what passes on whoever asked for it.
-        OneCore.Call.State.follow(asked)
 
         try do
           {:returned, fun.(%{call | pid: self()})}

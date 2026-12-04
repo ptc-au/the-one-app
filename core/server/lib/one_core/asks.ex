@@ -36,12 +36,11 @@ defmodule OneCore.Asks do
   its own part, and none keeps the caller past its deadline.
   """
   def each(targets, ask, deadline \\ @deadline) do
-    {trace, call} = {OpenTelemetry.Ctx.get_current(), OneCore.Call.State.id()}
+    trace = OpenTelemetry.Ctx.get_current()
     began = System.monotonic_time(:millisecond)
 
     asked = fn target ->
       OpenTelemetry.Ctx.attach(trace)
-      OneCore.Call.State.follow(call)
 
       try do
         {:ok, ask.(target)}

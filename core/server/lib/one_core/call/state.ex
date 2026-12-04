@@ -92,13 +92,13 @@ defmodule OneCore.Call.State do
       )
 
     :ets.insert(@table, {id, 0, row})
-    Process.put(@stack, [id | Process.get(@stack, [])])
+    Process.put(@stack, [id | stack()])
     id
   end
 
   @doc "Ends this process's call `id`: its row goes, and its final state is given."
   def finish(id) do
-    Process.put(@stack, List.delete(Process.get(@stack, []), id))
+    Process.put(@stack, List.delete(stack(), id))
     row = get(id)
     :ets.delete(@table, id)
     row
@@ -147,18 +147,18 @@ defmodule OneCore.Call.State do
 
   @doc "This process's call: its id and its row, or `nil`."
   def current do
-    with [id | _] <- Process.get(@stack, []), %{} = row <- get(id), do: {id, row}, else: (_ -> nil)
+    with [id | _] <- stack(), %{} = row <- get(id), do: {id, row}, else: (_ -> nil)
   end
 
   @doc "Which client asked for this process's call, or for the call it's part of (`OneCore.Call.client/1`), or `nil`."
-  def client, do: Enum.find_value(Process.get(@stack, []), &get(&1)[:client])
+  def client, do: Enum.find_value(stack(), &get(&1)[:client])
 
   @doc """
   What the caller of this process's call has seen, as it said (`_meta.session`), with what the call saw since
   (`seen/2`): each key's newest number, as Cosmos DB's session token keeps a partition's. `%{}` for a call nobody
   asked for, as a scheduled job's.
   """
-  def session, do: Enum.find_value(Process.get(@stack, []), %{}, &get(&1)[:session])
+  def session, do: Enum.find_value(stack(), %{}, &get(&1)[:session])
 
   @doc """
   When the caller of this process's call, or of the request this process answers, stops waiting for it, on this
@@ -166,14 +166,14 @@ defmodule OneCore.Call.State do
   scheduled job.
   """
   def until,
-    do: Enum.find_value(Process.get(@stack, []), &get(&1)[:until]) || Process.get(:"$one_request", %{})[:until]
+    do: Enum.find_value(stack(), &get(&1)[:until]) || Process.get(:"$one_request", %{})[:until]
 
   @doc """
   Says this process's call saw `key` at `number`: the call's caller is answered with it (`session/0`), unless it had
   seen a newer one. A call nobody asked for has nobody to answer it.
   """
   def seen(key, number) do
-    with id when id != nil <- Enum.find(Process.get(@stack, []), &is_map(get(&1)[:session])) do
+    with id when id != nil <- Enum.find(stack(), &is_map(get(&1)[:session])) do
       changed(id, fn row -> {:ok, %{row | session: Map.update(row.session, key, number, &max(&1, number))}} end)
     end
 
@@ -183,12 +183,30 @@ defmodule OneCore.Call.State do
   @doc "This process's call's id, or `nil`."
   def id, do: with({id, _row} <- current(), do: id)
 
-  @doc """
-  Has this process act for the call `id`, as a process a call started to do part of it does: what it's passed on
-  and says is that call's.
-  """
-  def follow(nil), do: :ok
-  def follow(id), do: Process.put(@stack, [id | Process.get(@stack, [])])
+  # The calls this process acts for, innermost first: those it began, and before any, those of the process that started
+  # it, as a `Task` is (`$callers`), so what a call does in a task of its own, as `Task.async_stream/3` runs it, is
+  # still that call's, with its client and what its device signed. Read once from the caller's process dictionary, as
+  # OpenTelemetry's process propagator reads its context.
+  defp stack do
+    case Process.get(@stack) do
+      nil ->
+        stack = Enum.find_value(Process.get(:"$callers", []), [], &callers/1)
+        Process.put(@stack, stack)
+        stack
+
+      stack ->
+        stack
+    end
+  end
+
+  defp callers(pid) when node(pid) == node() do
+    case Process.info(pid, :dictionary) do
+      {:dictionary, dictionary} -> with({@stack, [_ | _] = stack} <- List.keyfind(dictionary, @stack, 0), do: stack, else: (_ -> nil))
+      nil -> nil
+    end
+  end
+
+  defp callers(_pid), do: nil
 
   @doc "The row of the call `id`, or `nil`."
   def get(id) do

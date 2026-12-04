@@ -89,12 +89,11 @@ defmodule Backups.Run do
   too busy to say so for a minute doesn't have the backup stopped, which lost the page it was on.
   """
   def now(call) do
-    {trace, state} = {OpenTelemetry.Ctx.get_current(), OneCore.Call.State.id()}
+    trace = OpenTelemetry.Ctx.get_current()
 
     task =
       Task.Supervisor.async_nolink(OneCore.Asks, fn ->
         OpenTelemetry.Ctx.attach(trace)
-        OneCore.Call.State.follow(state)
 
         try do
           back_up(call)
