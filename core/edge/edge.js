@@ -337,7 +337,7 @@ const out = what === "build" ? resolve(rest[0]) : `${built}/edge`;
 rmSync(out, { recursive: true, force: true });
 mkdirSync(`${out}/workers`, { recursive: true });
 cpSync(web, `${out}/web`, { recursive: true });
-for (const file of ["deploy.js", "package.json", "bun.lock"]) cpSync(`${here}/${file}`, `${out}/${file}`);
+for (const file of ["deploy.js", "registry.js", "package.json", "bun.lock"]) cpSync(`${here}/${file}`, `${out}/${file}`);
 const listed = [];
 const ship = async (/** @type {string} */ config, /** @type {any} */ worker, /** @type {string} */ kind, /** @type {string} */ from) => {
   const { at, shipped, d1 } = await bundle(out, config, worker, kind, from);

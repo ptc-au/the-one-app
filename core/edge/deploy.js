@@ -16,10 +16,12 @@
 // the next (`--until`, in ms since 1970, `updater/rules.ts`): this stops whatever it's doing a minute before, Wrangler
 // and all, rolled back or not, so no two deploys ever run at once, as a rollback to what was live as one began undid
 // the other's (3 Dec). Its server may restart meanwhile, which leaves it running, so it's this that stops it.
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { $, Glob } from "bun";
 import { create, extract } from "tar";
+import { Registry } from "./registry.js";
 
 const here = import.meta.dir;
 const [address, ...flags] = process.argv.slice(2);
@@ -28,7 +30,6 @@ const usage = "bun deploy.js https://<address> [--allow-downgrade] [--until <ms 
 if (at.protocol !== "https:" || at.pathname !== "/") throw new Error(`${usage}: a network's address, with no path`);
 /** What of a release the fallback server's image holds. */
 const PUT = ["server-code", "server-runtime", "one-cli"];
-const MANIFESTS = "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json";
 
 const allowDowngrade = flags.includes("--allow-downgrade");
 const untilAt = flags.indexOf("--until");
@@ -359,95 +360,34 @@ async function appImages(/** @type {Registry} */ registry) {
       const id = /^containers\/([0-9a-f]{64})\.tar$/.exec(key)?.[1];
       if (!id) continue;
       const tag = id.slice(0, 16);
-      const digest = (await registry.has(tag)) ?? (await registry.archived(tag, await (await asked(`/${bucket}/objects/${key}`)).bytes()));
-      images[`app-${tag}`] = { image: `${registry.at.replace("https://", "").replace("/v2/", "/")}@${digest}` };
+      const digest = await registry.has(tag);
+      if (digest) images[`app-${tag}`] = { image: `${registry.at.replace("https://", "").replace("/v2/", "/")}@${digest}` };
+      else console.log(push(registry, bucket, key, tag));
     }
     cursor = listed.result_info?.cursor ?? "";
   } while (cursor);
   return images;
 }
 
-/** A repository of the account's container registry, by the OCI Distribution API (https://github.com/opencontainers/distribution-spec). */
-class Registry {
-  constructor(/** @type {string} */ at, /** @type {string} */ authorization) {
-    this.at = at;
-    this.authorization = authorization;
-  }
-
-  /** Asks the registry, saying what went wrong where it refuses. */
-  async ask(/** @type {string} */ path, /** @type {RequestInit} */ init = {}) {
-    const url = path.startsWith("http") ? path : path.startsWith("/") ? new URL(path, this.at).href : `${this.at}/${path}`;
-    const answer = await fetch(url, { ...init, headers: { authorization: this.authorization, ...init.headers } });
-    if (!answer.ok && answer.status !== 404) throw new Error(`the registry refused ${init.method ?? "GET"} ${path}: ${answer.status} ${await answer.text()}`);
-    return answer;
-  }
-
-  /** The digest of the image tagged `tag`, or `null` where there's none. */
-  async has(/** @type {string} */ tag) {
-    const answer = await this.ask(`manifests/${tag}`, { method: "HEAD", headers: { accept: MANIFESTS } });
-    return answer.ok ? answer.headers.get("docker-content-digest") : null;
-  }
-
-  /** The manifest of `reference`, and of its linux/amd64 image where it's an index of several. */
-  async manifest(/** @type {string} */ reference) {
-    const manifest = await (await this.ask(`manifests/${reference}`, { headers: { accept: MANIFESTS } })).json();
-    if (!manifest.manifests) return manifest;
-    const { digest } = manifest.manifests.find((/** @type {any} */ one) => one.platform?.os === "linux" && one.platform?.architecture === "amd64");
-    return this.manifest(digest);
-  }
-
-  /** Uploads a blob, once. */
-  async put(/** @type {Uint8Array} */ blob) {
-    const digest = `sha256:${new Bun.CryptoHasher("sha256").update(blob).digest("hex")}`;
-    if ((await this.ask(`blobs/${digest}`, { method: "HEAD" })).ok) return digest;
-    const started = await this.ask("blobs/uploads/", { method: "POST" });
-    const location = new URL(started.headers.get("location") ?? "", this.at);
-    location.searchParams.set("digest", digest);
-    if (!(await this.ask(location.href, { method: "PUT", body: blob, headers: { "content-type": "application/octet-stream" } })).ok) throw new Error(`the registry lost the upload of ${digest}`);
-    return digest;
-  }
-
-  /**
-   * Tags as `tag` the image in `archive`, an OCI archive as `podman save --format oci-archive` writes one, its layers
-   * gzipped where they aren't. Gives its digest.
-   */
-  async archived(/** @type {string} */ tag, /** @type {Uint8Array} */ archive) {
-    const root = mkdtempSync(`${tmpdir()}/app-image-`);
-    try {
-      await Bun.write(`${root}/image.tar`, archive);
-      await extract({ file: `${root}/image.tar`, cwd: root });
-      const blob = (/** @type {string} */ digest) => Bun.file(`${root}/blobs/${digest.replace(":", "/")}`).bytes();
-      const [{ digest }] = (await Bun.file(`${root}/index.json`).json()).manifests;
-      const manifest = JSON.parse(new TextDecoder().decode(await blob(digest)));
-      const layers = [];
-      for (const layer of manifest.layers) {
-        const bytes = await blob(layer.digest);
-        const gzipped = layer.mediaType === "application/vnd.oci.image.layer.v1.tar" ? Bun.gzipSync(bytes) : bytes;
-        const mediaType = gzipped === bytes ? layer.mediaType : `${layer.mediaType}+gzip`;
-        layers.push({ ...layer, mediaType, digest: await this.put(gzipped), size: gzipped.length });
-      }
-      await this.put(await blob(manifest.config.digest));
-      const body = JSON.stringify({ ...manifest, layers });
-      const answer = await this.ask(`manifests/${tag}`, { method: "PUT", body, headers: { "content-type": manifest.mediaType ?? "application/vnd.oci.image.manifest.v1+json" } });
-      console.log(`Pushed the app's image ${tag} to the account's registry`);
-      return answer.headers.get("docker-content-digest") ?? `sha256:${new Bun.CryptoHasher("sha256").update(body).digest("hex")}`;
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  }
-
-  /** Tags as `tag` the image `base` with `layer` on top. Gives its digest. */
-  async layered(/** @type {string} */ base, /** @type {string} */ tag, /** @type {{gzipped: Uint8Array, diffId: string}} */ layer) {
-    const manifest = await this.manifest(base);
-    const config = await (await this.ask(`blobs/${manifest.config.digest}`)).json();
-    const docker = manifest.mediaType === "application/vnd.docker.distribution.manifest.v2+json";
-    const added = { mediaType: docker ? "application/vnd.docker.image.rootfs.diff.tar.gzip" : "application/vnd.oci.image.layer.v1.tar+gzip", digest: await this.put(layer.gzipped), size: layer.gzipped.length };
-    const configured = new TextEncoder().encode(JSON.stringify({ ...config, rootfs: { ...config.rootfs, diff_ids: [...config.rootfs.diff_ids, layer.diffId] }, history: [...(config.history ?? []), { created: new Date().toISOString(), created_by: "deploy.js: the core's release" }] }));
-    const body = JSON.stringify({ ...manifest, config: { ...manifest.config, digest: await this.put(configured), size: configured.length }, layers: [...manifest.layers, added] });
-    const answer = await this.ask(`manifests/${tag}`, { method: "PUT", body, headers: { "content-type": manifest.mediaType ?? "application/vnd.oci.image.manifest.v1+json" } });
-    return answer.headers.get("docker-content-digest") ?? `sha256:${new Bun.CryptoHasher("sha256").update(body).digest("hex")}`;
-  }
+/**
+ * Pushes the app's image `key` of `bucket` to `registry` as `tag`, in a process of its own that outlives the deploy:
+ * an image is hundreds of MB (Chrome's 537), which a server's uplink takes longer to send than a deploy may run (personal
+ * network, 4 Dec: 0.8 MB/s, so every deploy ran out of time and none put the fallback up). The fallback takes it from the
+ * deploy after it's there. Not where a push of it still runs. Says which.
+ */
+function push(/** @type {Registry} */ registry, /** @type {string} */ bucket, /** @type {string} */ key, /** @type {string} */ tag) {
+  const running = `${tmpdir()}/one-app-image-${tag}`;
+  const pid = existsSync(`${running}.pid`) && Number(readFileSync(`${running}.pid`, "utf8"));
+  try {
+    if (pid && process.kill(pid, 0)) return `The app's image ${tag} isn't on Cloudflare yet: it's being pushed to the account's registry (${pid})`;
+  } catch {}
+  const log = openSync(`${running}.log`, "w");
+  const env = { ...process.env, REGISTRY_AT: registry.at, REGISTRY_AUTHORIZATION: registry.authorization };
+  const pushing = spawn(process.execPath, [`${here}/registry.js`, zone.account.id, bucket, key, tag, `${running}.pid`], { detached: true, stdio: ["ignore", log, log], env });
+  pushing.unref();
+  return `The app's image ${tag} isn't on Cloudflare yet: it's pushed to the account's registry from now (${pushing.pid}, saying how in ${running}.log), and is there from a deploy after`;
 }
+
 
 // It's checked by what Cloudflare says: a Worker's deployment is all at once, taking all the traffic as it's made, so a
 // deployment that's the version just deployed at 100% is live (its API states it, as `wrangler deployments status`
