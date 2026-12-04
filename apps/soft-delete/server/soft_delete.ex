@@ -320,7 +320,7 @@ defmodule SoftDelete do
   @impl true
   def call("delete", %{"artifact" => name}, call) do
     owns!(call, name)
-    if Bucket.list(name <> "/") == [], do: raise("There's nothing at #{name}.\n\n`soft-delete list` lists what's deleted.")
+    if Bucket.list(name <> "/") == [], do: raise(Call.Refused, "There's nothing at #{name}.\n\n`soft-delete list` lists what's deleted.")
     %{item: deleted(call, name), artifact: name}
   end
 
@@ -596,7 +596,7 @@ defmodule SoftDelete do
     record = record(call, id)
 
     if record == nil or not owns_item?(call, record),
-      do: raise("That isn't in Recently Deleted.\n\n`soft-delete list` lists what is.")
+      do: raise(Call.Refused, "That isn't in Recently Deleted.\n\n`soft-delete list` lists what is.")
 
     record
   end
@@ -641,7 +641,7 @@ defmodule SoftDelete do
           "#{name} isn't something an app made, or an app someone deployed, as its name says.\n\nusers/alice/made/git-repos/notes, users/alice/apps/notes"
         )
 
-    with {:refuse, why} <- owner(call, name), do: raise(why)
+    with {:refuse, why} <- owner(call, name), do: raise(Call.Refused, why)
   end
 
   # Whoever owns an item's artifact owns it, and what an app kept for someone is whoever it was kept for.
