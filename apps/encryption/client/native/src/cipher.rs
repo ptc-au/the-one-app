@@ -16,9 +16,10 @@
 //! - **A blob** (`encrypt`, `decrypt`) is encrypted with XChaCha20-Poly1305 under its artifact's newest key, with a
 //!   random nonce, and says which epoch's. Its name in the bucket is authenticated with it, so a blob put in
 //!   another's place doesn't open.
-//! - **A notification** is encrypted to a key of its device's, derived from the device's own (`notifications`), with
-//!   HPKE's X25519 (`seal_x25519`), so the push service that carries it reads nothing, and what shows it on a phone
-//!   (its notification extension) holds only that key. An iPhone's CryptoKit has X-Wing only from iOS 26.
+//! - **A notification** is encrypted to a key of its device's, derived from the device's own (`notifications`), so
+//!   the push service that carries it reads nothing, and what shows it on a phone (its notification extension) holds
+//!   only that key: with X-Wing where the device registered that key's (`seal`), or HPKE's X25519 where it registered
+//!   none (`seal_x25519`), as an iPhone before iOS 26, whose CryptoKit has no X-Wing.
 //!
 //! What each is encrypted for (the `for_` functions) a server's app says too, in its Elixir, as what it hands the
 //! NIF (`about`): the same text in both.
