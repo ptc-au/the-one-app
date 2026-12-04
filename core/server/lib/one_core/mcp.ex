@@ -678,12 +678,11 @@ defmodule OneCore.Mcp do
     is_map_key(properties, :for) or is_map_key(properties, "for")
   end
 
-  # Who acts for a write asked here (`OneCore.Writes.asked/5`, `OneCore.Apps.servers/1`): whether this server does for whose it is, and so keeps its key, and, for one asked
-  # again, the servers that could have been asked it first, any of which may have run it.
-  defp acting(%{"idempotencyKey" => _} = meta, {_actor, subject}) do
+  # Who acts for a write asked here (`OneCore.Writes.asked/5`): whether this server does for whose it is, and so
+  # keeps its key.
+  defp acting(%{"idempotencyKey" => _}, {_actor, subject}) do
     owner = User.owner(subject)
-    asked = if meta["resent"] == true, do: Apps.servers(), else: []
-    %{here: owner != nil and Servers.here?(owner), asked: asked}
+    %{here: owner != nil and Servers.here?(owner)}
   end
 
   defp acting(_meta, _principal), do: nil

@@ -159,36 +159,17 @@ fn unreached(why: &anyhow::Error) -> bool {
 /// stuck says it's still running what it was asked however long, as a busy one does (`Client::elsewhere`).
 const HEDGE: Duration = Duration::from_secs(3);
 
-/// The protocol from which servers keep to idempotency keys (`OneCore.Writes`), which alone a write asked again says it
-/// speaks, so a server from before refuses it rather than run it again.
-const KEYS: u64 = 2;
-
-/// The protocol from which servers run a tool on the server a request names (`_meta.server`), which alone a request
-/// that names one says it speaks, so a server from before refuses it rather than run it wherever it likes.
-const PINS: u64 = 5;
-
 /// Has `request`, a write, say an idempotency key, as Stripe's API and the IETF's `Idempotency-Key` have one, unless it
-/// says one already: the time it's made, which says when it's past its day, and 128 random bits. Gives it, and the same
-/// request as it's asked again of another server, which says so and speaks only the protocol that keeps to keys.
-fn idempotent(request: &mut Value) -> (String, Value) {
+/// says one already: the time it's made, which says when it's past its day, and 128 random bits. Gives it, by which
+/// the same request is safe to ask again of another server.
+fn idempotent(request: &mut Value) -> String {
     let meta = &mut request["params"]["_meta"];
     if !meta["idempotencyKey"].is_string() {
         let made = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
         let random = data_encoding::BASE64URL_NOPAD.encode(&fastrand::u128(..).to_be_bytes());
         meta["idempotencyKey"] = json!(format!("{made:013}-{random}"));
     }
-    let key = meta["idempotencyKey"].as_str().expect("it was made one").to_owned();
-    let mut again = request.clone();
-    again["params"]["_meta"]["resent"] = json!(true);
-    // The one protocol that keeps to keys, or the one that keeps to the server it names where it names one.
-    let only = meta_oldest(&again).max(KEYS);
-    again["params"]["_meta"]["protocol"] = json!({"oldest": only, "newest": only});
-    (key, again)
-}
-
-/// The oldest protocol `request` says it speaks.
-fn meta_oldest(request: &Value) -> u64 {
-    request["params"]["_meta"]["protocol"]["oldest"].as_u64().unwrap_or(1)
+    meta["idempotencyKey"].as_str().expect("it was made one").to_owned()
 }
 
 /// What a server answered a write it found was done already, which it kept encrypted to this device: the answer it
@@ -270,7 +251,7 @@ impl Client {
         // A request is read once on its way out: for what this device fills in of it, what it says of itself, and
         // the span it is of a trace (`span`).
         #[allow(clippy::type_complexity)]
-        let (message, lists, reads, span, said, write): (std::borrow::Cow<[u8]>, bool, bool, Option<opentelemetry_sdk::trace::Span>, Option<Value>, Option<(String, Value)>) =
+        let (message, lists, reads, span, said, write): (std::borrow::Cow<[u8]>, bool, bool, Option<opentelemetry_sdk::trace::Span>, Option<Value>, Option<String>) =
             match serde_json::from_slice::<Value>(message) {
                 Ok(mut request) if request["method"].is_string() => {
                     if request.get("id").is_some() && request["params"]["_meta"]["progressToken"].is_null() {
@@ -322,8 +303,8 @@ impl Client {
                 *reached.lock().expect("no ask panics") = open.path();
                 connected.lock().expect("no ask panics").get_or_insert_with(std::time::SystemTime::now);
                 let asked = match (&said, reads, &write) {
-                    (Some(request), true, _) => self.hedged(&open, request, None, &notified).await,
-                    (Some(request), false, Some((_key, again))) => self.hedged(&open, request, Some(again), &notified).await,
+                    (Some(request), true, _) => self.hedged(&open, request, false, &notified).await,
+                    (Some(request), false, Some(_key)) => self.hedged(&open, request, true, &notified).await,
                     (Some(request), false, None) => open.ask(&open.said(request), &notified).await,
                     (None, ..) => open.ask(&message, &notified).await,
                 };
@@ -352,7 +333,7 @@ impl Client {
             None => request.await,
         };
         let response = match (asked, &write) {
-            (Ok(response), Some((key, _again))) => {
+            (Ok(response), Some(key)) => {
                 let response = opened(&self.key, key, response);
                 self.remember(key, &response);
                 Ok(response)
@@ -451,9 +432,9 @@ impl Client {
     /// What `open`'s server answers `request`, or if it hasn't within `HEDGE`, what another server answers it, if
     /// first, which what's asked from then on is asked of. Each is asked it as said over its own connection
     /// (`Reached::said`), which may be of a run made since. Either one's failing leaves the other's. A read is asked
-    /// the same of both. A write is asked of the other `again`, as it's asked again by its idempotency key, and an
-    /// error that one answers is it not running it there, so the first is waited for.
-    async fn hedged(&self, open: &Arc<Reached>, request: &Value, again: Option<&Value>, notified: &impl Fn(&[u8])) -> Result<Vec<u8>, RequestError> {
+    /// the same of both, and a `write` too, by its idempotency key, where an error the other answers is it not running
+    /// it there, so the first is waited for.
+    async fn hedged(&self, open: &Arc<Reached>, request: &Value, write: bool, notified: &impl Fn(&[u8])) -> Result<Vec<u8>, RequestError> {
         let said = open.said(request);
         let first = open.ask(&said, notified);
         tokio::pin!(first);
@@ -462,13 +443,13 @@ impl Client {
             other = async { tokio::time::sleep(HEDGE).await; self.elsewhere(open).await } => other,
         };
         let Some(other) = other else { return first.await };
-        let said_there = other.said(again.unwrap_or(request));
+        let said_there = other.said(request);
         let second = other.ask(&said_there, notified);
         tokio::pin!(second);
         tokio::select! {
             answered = &mut first => match answered { Ok(answer) => Ok(answer), Err(_) => second.await },
             answered = &mut second => match answered {
-                Ok(answer) if again.is_none() || !error(&answer) => {
+                Ok(answer) if !write || !error(&answer) => {
                     self.instead(open, other.clone()).await;
                     Ok(answer)
                 }
@@ -520,9 +501,6 @@ impl Client {
             if request["params"]["_meta"][says].is_null() {
                 request["params"]["_meta"][says] = json!(value);
             }
-        }
-        if request["method"] == "tools/call" && request["params"]["_meta"]["server"].is_string() {
-            request["params"]["_meta"]["protocol"] = json!({"oldest": PINS, "newest": PROTOCOL["newest"]});
         }
         let session = self.session.lock().expect("no ask panics");
         if !session.is_empty() && request["params"]["_meta"]["session"].is_null() {

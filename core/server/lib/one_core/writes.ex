@@ -28,17 +28,10 @@ defmodule OneCore.Writes do
   A key is `<milliseconds since 1970 when it was made>-<random>`, so what's past its day goes by its name alone.
   A server that claims a write and then gets stuck still holds it, as Stripe's does: a call waiting for it is told
   it's still being done there, once its wait is over, until that server comes back.
-
-  A client asks a write again (`resent`) only of a server that speaks the protocol from which servers keep to keys,
-  by saying it speaks only that one, and a server runs it only where every server that could have been asked it
-  first speaks it too: one from before would have run it without claiming it.
   """
   require Logger
-  alias OneCore.{Bucket, Cache, Iroh, Protocol, Server, Servers}
+  alias OneCore.{Bucket, Cache, Iroh, Server, Servers}
   alias OneCore.Call.State
-
-  # The protocols that keep to idempotency keys (`core/protocol.json`).
-  @keys %{"oldest" => 2, "newest" => 2}
 
   # How long what a write answered is kept, in milliseconds.
   @kept :timer.hours(24)
@@ -67,23 +60,18 @@ defmodule OneCore.Writes do
   def taking_longer,
     do: "This is taking longer than usual. It's done only once, so look again in a moment rather than doing it again."
 
-  @doc "Whether the server whose key is `server` keeps to idempotency keys, so a write is safe to ask of it again."
-  def keeps?(server), do: Protocol.overlap?(Servers.protocol(server), @keys)
-
   @doc """
   The write a `tools/call` for `subject` is, from what its request says (`meta`), the machine that asked (`from`,
   `nil` for the edge) and the device it was for (`client`, `OneCore.Call.client/1`): `nil` where it says no key.
   `claim` names this request's claim, which is the one it answers. `acting` says who acts for it, as the apps that
   decide who's in a group say, which are above this (`OneCore.Mcp`): whether this server acts for whose it is (`here`),
-  and so keeps its key, and, for one asked again, the servers that could have been asked it first (`asked`).
+  and so keeps its key.
   """
-  def asked(%{"idempotencyKey" => key} = meta, from, client, subject, acting) do
+  def asked(%{"idempotencyKey" => key}, from, client, subject, acting) do
     %{
       key: key,
       subject: subject,
       here: acting.here,
-      asked: acting.asked,
-      resent: meta["resent"] == true,
       from: from,
       to: if(client["web"] != true, do: client["device"]),
       x_wing: client["x_wing"],
@@ -117,12 +105,9 @@ defmodule OneCore.Writes do
 
     swept(subject)
 
-    with :ok <- resendable(write),
-         :exists <- written(path, record) do
-      existing(path, write, asked, actor)
-    else
+    case written(path, record) do
+      :exists -> existing(path, write, asked, actor)
       :ok -> :run
-      {:error, why} -> {:not_run, why}
     end
   end
 
@@ -195,17 +180,6 @@ defmodule OneCore.Writes do
     do: {:done, %{content: [%{type: "text", text: "This was done when it was first asked."}], _meta: %{sealed: sealed}}}
 
   defp done(nil), do: {:not_run, "This was done when it was first asked. Read again what it changed to see it."}
-
-  # A write asked again is run only where every server that could have been asked it first keeps to keys.
-  defp resendable(%{resent: false}), do: :ok
-
-  defp resendable(%{resent: true, asked: asked}) do
-    older = Enum.reject(asked, &keeps?/1)
-
-    if older == [],
-      do: :ok,
-      else: {:error, "#{Enum.map_join(older, ", ", &(Servers.name(&1) || &1))} would run a write asked again without " <> "knowing it was asked before, until it's updated, so this isn't asked again here"}
-  end
 
   @doc """
   Names `server` as the one this process's write is passed to, where this request holds its claim, so that one takes

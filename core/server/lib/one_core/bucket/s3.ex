@@ -8,8 +8,8 @@ defmodule OneCore.Bucket.S3 do
   on the list of whoever the blob belongs to, and the server sends what was signed. A read or a list the presigner
   sends itself, and answers with what the bucket answered, so it's one trip across the internet rather than two.
 
-  A write or a replace the presigner sends itself too where the edge speaks protocol 7 (`OneCore.Protocol`), unless the
-  blob is too large for a Worker's request, so it's one trip as well. Otherwise it signs one, and the server sends it.
+  A write or a replace the presigner sends itself too, unless the blob is too large for a Worker's request, so it's one
+  trip as well. Otherwise it signs one, and the server sends it.
 
   Either way a write goes only with its condition, so the bucket itself refuses one that would overwrite. A blob's
   tag is its ETag. What the presigner won't sign for this server raises `OneCore.Bucket.Refused`, and a presigner or
@@ -17,7 +17,7 @@ defmodule OneCore.Bucket.S3 do
   """
   @behaviour OneCore.Bucket
   import SweetXml, only: [sigil_x: 2, parse: 1, xpath: 2, xpath: 3]
-  alias OneCore.{Cache, Edge}
+  alias OneCore.Edge
   alias OneCore.Bucket.Prefetch
 
   @impl true
@@ -315,14 +315,10 @@ defmodule OneCore.Bucket.S3 do
   # larger than this is sent to the bucket by what's signed, as before.
   @through_edge 50_000_000
 
-  # How long the protocol the edge speaks is believed, in milliseconds: it changes when the edge is deployed.
-  @edge_speaks 60_000
-
   # Has the presigner send a write or a replace, `ask`, with `data` as its body, and gives what the bucket answered, as
-  # `request/3` does. The ask is signed in a header (`one-ask`), as the body isn't text. An edge from before protocol 7
-  # answers a write as a 404, so it's asked only where it said it speaks 7.
+  # `request/3` does. The ask is signed in a header (`one-ask`), as the body isn't text.
   defp put(address, ask, data) do
-    if keys() == nil and is_binary(data) and byte_size(data) <= @through_edge and edge_speaks?(7) do
+    if keys() == nil and is_binary(data) and byte_size(data) <= @through_edge do
       ask = Base.url_encode64(JSON.encode!(ask), padding: false)
 
       response =
@@ -347,25 +343,6 @@ defmodule OneCore.Bucket.S3 do
     else
       request(address, ask, data)
     end
-  end
-
-  # Whether the network's edge speaks protocol `newest` or later (`OneCore.Servers.edge/1`), as last asked, which a server
-  # does before it has a `Cache` that waits for one asking (`OneCore.Application`): so two asking at once both ask. One
-  # that can't be reached isn't believed to, and that isn't kept.
-  defp edge_speaks?(newest) do
-    speaks =
-      with nil <- Cache.get(__MODULE__, :edge_speaks) do
-        case OneCore.Servers.edge() do
-          %{"protocol" => %{"newest" => speaks}} ->
-            Cache.put(__MODULE__, :edge_speaks, speaks, @edge_speaks)
-            speaks
-
-          _ ->
-            0
-        end
-      end
-
-    speaks >= newest
   end
 
   # A sign changes nothing, so one the internet lost or held up is asked for again where `retry` says so, as Req asks a

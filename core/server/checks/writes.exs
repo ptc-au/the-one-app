@@ -65,7 +65,7 @@ path = "users/andre/writes/#{key}"
 tool = %{name: "request"}
 inputs = %{"title" => "GreptimeDB bucket"}
 asked = {"users/andre", "users/andre"}
-write = fn server, claim -> %{key: key, subject: "users/andre", here: true, asked: [], resent: false, from: server, to: "phone", x_wing: nil, claim: claim} end
+write = fn server, claim -> %{key: key, subject: "users/andre", here: true, from: server, to: "phone", x_wing: nil, claim: claim} end
 
 # The code of `OneCore.Writes`: as it is, the code before, and mutants.
 rules = [

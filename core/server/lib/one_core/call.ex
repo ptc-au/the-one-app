@@ -540,7 +540,7 @@ defmodule OneCore.Call do
     now = System.monotonic_time(:millisecond)
     skipped = if opts[:breaker] == false, do: [], else: Enum.filter(servers, &Asks.skipped?(&1, now))
 
-    if again?(method, params, subject, servers),
+    if again?(method, params, subject),
       do: hedged([], servers, passing, opts),
       else: Enum.each(servers, &answered(within(&1, method, params, deadline(&1, false, :infinity, opts), nil, opts), &1, false))
 
@@ -604,7 +604,7 @@ defmodule OneCore.Call do
   # unasked, though it was ready (2-3 Dec, digs D and F2).
   defp asks(ask, {_actor, subject} = principal, server, forwarded, within, opts, gone) do
     {method, params} = passed(ask, principal, forwarded)
-    again = again?(method, params, subject, [server])
+    again = again?(method, params, subject)
     # A write may be begun by the server by then, which what says it isn't there doesn't say it hasn't: one that is
     # kept to its idempotency key is answered from there, though this server took over meanwhile.
     gone = if reads?(method, params, subject), do: gone
@@ -754,13 +754,13 @@ defmodule OneCore.Call do
 
   # What a server went away from after it was asked is asked of the next one only where asking twice does no harm:
   # a hook, which may be asked more than once for one moment, a tool that only reads, and a write by its idempotency
-  # key, of servers that keep to it (`OneCore.Writes`).
-  defp again?("hooks/call", _params, _who, _servers), do: true
+  # key (`OneCore.Writes`).
+  defp again?("hooks/call", _params, _who), do: true
 
-  defp again?("tools/call", %{name: name} = params, who, servers),
-    do: Calls.reads?(name, who) or (is_map_key(params[:_meta], :idempotencyKey) and Enum.all?(servers, &Writes.keeps?/1))
+  defp again?("tools/call", %{name: name} = params, who),
+    do: Calls.reads?(name, who) or is_map_key(params[:_meta], :idempotencyKey)
 
-  defp again?(_method, _params, _who, _servers), do: false
+  defp again?(_method, _params, _who), do: false
 
   defp reads?("hooks/call", _params, _who), do: true
   defp reads?("tools/call", %{name: name}, who), do: Calls.reads?(name, who)

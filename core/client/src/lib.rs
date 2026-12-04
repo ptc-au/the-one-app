@@ -470,7 +470,7 @@ pub struct Client {
     /// What every request says of who it's from and for, where the environment says: `ONE_LINK` is a sharing link,
     /// whose holder asks, `ONE_AS` names a user to act as, which only a server of a network being built allows,
     /// `ONE_SUBJECT` names the group it's for (`groups/family`), or `network`, and `ONE_SERVER` the server, by its
-    /// machine's name or its key, that runs each app's tool it calls, which only that server runs (`rpc::PINS`).
+    /// machine's name or its key, that runs each app's tool it calls, which only that server runs.
     says: Vec<(&'static str, String)>,
     /// Whether this client is to hear what changes, so its servers are to tell it.
     watching: AtomicBool,
