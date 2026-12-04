@@ -128,6 +128,12 @@ defmodule OneCore.Bucket do
     )
   end
 
+  @doc """
+  The key of `name` among what the network's servers make again when it's missing, as a build cache is: what an app
+  was compiled to, an app's icon. It's all under one prefix, `cache/`, which backups leave out (`cache("")`).
+  """
+  def cache(name), do: "cache/" <> name
+
   @doc "Removes a blob. Nothing brings it back, so only what nothing reads any more is removed."
   def remove(key), do: fused(fn -> sent(fn _tried -> backend(:remove, [key]) end) end)
 

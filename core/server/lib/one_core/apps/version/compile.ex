@@ -124,18 +124,24 @@ defmodule OneCore.Apps.Version.Compile do
   defp compiled_code(under), do: Version.code({under, System.version(), :erlang.system_info(:otp_release)})
 
   # The network's servers keep what they compiled in its bucket too, under the same name as on a machine, where only
-  # they write (`network/`, the presigner's `allowed`), so a server whose disk is new, as the fallback's is at each
-  # start (`core/edge/fallback`), loads each app as one that compiled it does, rather than compiling every app
-  # again: 8 s on 4 CPUs, 95 s on 1 (27 Nov, 2 Dec). It's a remote cache, as Gradle's and Bazel's are, checked as
-  # what's kept on a machine is (`kept/1`).
-  defp shared(code), do: "network/compiled/#{code}"
+  # they write (the presigner's `allowed`), so a server whose disk is new, as the fallback's is at each start
+  # (`core/edge/fallback`), loads each app as one that compiled it does, rather than compiling every app again: 8 s on
+  # 4 CPUs, 95 s on 1 (27 Nov, 2 Dec). It's a remote cache, as Gradle's and Bazel's are, checked as what's kept on a
+  # machine is (`kept/1`), so it's among what the servers make again when it's missing (`Bucket.cache/1`). Servers of
+  # a build before that kept it at `network/compiled/`, where it's read from after, and then kept here.
+  defp shared(code), do: Bucket.cache("compiled/#{code}")
+  defp shared_before(code), do: "network/compiled/#{code}"
+
+  # Says it's in the bucket where `shared/1` keeps it: a machine that kept it only where `shared_before/1` does has
+  # `shared` beside it instead, so it keeps it here again.
+  @marker "cached"
 
   defp fetched(cache, code) do
     with true <- network?(),
-         {:ok, blob, _tag} <- Bucket.read(shared(code)),
+         {:ok, blob, here} <- read_shared(code),
          %{binaries: binaries, kept: kept} <- :erlang.binary_to_term(blob) do
       keep(cache, binaries, kept)
-      File.write!(Path.join(cache, "shared"), "")
+      if here, do: File.write!(Path.join(cache, @marker), "")
       kept(cache)
     else
       _ -> :error
@@ -146,10 +152,19 @@ defmodule OneCore.Apps.Version.Compile do
       :error
   end
 
-  # Each machine keeps it in the bucket once, which a file beside what it kept says (`shared`), whether it compiled it
+  # What's kept under `code`, and whether it's where `shared/1` keeps it, or `:absent`. One read from where a build
+  # before kept it is kept where `shared/1` does too (`share/2`), as no marker says it's there.
+  defp read_shared(code) do
+    case Bucket.read(shared(code)) do
+      {:ok, blob, _tag} -> {:ok, blob, true}
+      :absent -> with {:ok, blob, _tag} <- Bucket.read(shared_before(code)), do: {:ok, blob, false}
+    end
+  end
+
+  # Each machine keeps it in the bucket once, which a file beside what it kept says (`@marker`), whether it compiled it
   # or kept it before the bucket did.
   defp share(cache, code) do
-    marker = Path.join(cache, "shared")
+    marker = Path.join(cache, @marker)
 
     if not File.exists?(marker) and network?() do
       Task.start(fn ->
