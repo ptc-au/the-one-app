@@ -60,6 +60,12 @@ const INACTIVE = 6 * 60 * 60_000;
  * more of it costs only what's used, and memory by the second it's on, which is 3 GiB a vCPU at least.
  */
 const INSTANCE = { vcpu: 4, memoryMib: 12288, diskMb: 8000 };
+/**
+ * How many objects start each new image at once, each on a machine Cloudflare picks: a machine none started it on takes
+ * 2 s to start it from the place's cache, where one warm left 1 start in 10 after it on such a machine, and four none
+ * in 10, over six machines (PTC, 4 Dec).
+ */
+const WARMS = 4;
 /** The server's `ONE_HOME` in its image (`image/Dockerfile`), named here as what's run in it is given none of its environment. */
 const HOME = "/data/home";
 /** What's kept of a joined server, from its `ONE_HOME`, as a gzipped tar in base64, once its record says it's active. */
@@ -71,11 +77,11 @@ const PKCS8 = hex.decode("302e020100300506032b657004220420");
 const PLACES = ["wnam", "enam", "sam", "weur", "eeur", "apac", "oc", "afr", "me"] as const;
 
 /**
- * The Durable Object `name` (the server's, or the one that warms its image), made where the network's bucket is, as the
+ * The Durable Object `name` (the server's, or one that warms its image), made where the network's bucket is, as the
  * edge says (`Network.location`): only its first call is placed by the hint, and none is given where the bucket's place
  * is none of those, as where it's up to Cloudflare.
  */
-async function object(env: FallbackEnv, name: "server" | "warm" = "server") {
+async function object(env: FallbackEnv, name = "server") {
   const place = (await env.NETWORK.location())?.toLowerCase();
   return env.FALLBACK.getByName(name, { locationHint: PLACES.find((one) => one === place) });
 }
@@ -140,14 +146,14 @@ export class Fallback extends DurableObject<FallbackEnv> {
       // that fails before the server is up is read here (`image/entrypoint.sh`).
       if (mine && !here[mine]?.server_ready) console.log(JSON.stringify({ fallback: "starting", said: await this.said(`tail -n 10 ${HOME}/../start.log`) }));
     }
-    // An image's first start in a place takes Cloudflare 5 to 10 s, and every start after it, on any of the place's
-    // machines, 0.1 s (PTC, 4 Dec: 4.9 s for a 2 MB image, 7.4 s for this one's 141 MB, then 64 to 87 ms), and a deploy
-    // gives the server a new image with each release. So each one it's given is started once at once, by an object of
-    // its own, where the server's first start after a release took 6 to 10 s while calls waited.
+    // An image's first start in a place takes Cloudflare 5 to 10 s, and a start after it on a machine that has it 0.1 s
+    // (PTC, 4 Dec: 4.9 s for a 2 MB image, 7.4 s for this one's 141 MB, then 64 to 87 ms), and a deploy
+    // gives the server a new image with each release. So each one it's given is started at once by `WARMS` objects of
+    // their own, where the server's first start after a release took 6 to 10 s while calls waited.
     const image = container.images.server;
     if (image !== (await storage.get<string>("warmed"))) {
       await storage.put("warmed", image);
-      this.ctx.waitUntil((await object(this.env, "warm")).warm(image));
+      for (let at = 0; at < WARMS; at++) this.ctx.waitUntil((await object(this.env, `warm ${at}`)).warm(image));
     }
   }
 
