@@ -15,6 +15,11 @@ use crate::*;
 /// apps with a screen are where the device lists its own apps too (`shortcuts`).
 #[cfg_attr(mobile, tauri::command)]
 pub(crate) async fn apps(subject: Option<String>) -> Result<Value, String> {
+    // An app shim's window asks through the One App, which lists them.
+    #[cfg(target_os = "macos")]
+    if let Some(upstream) = crate::app_shim::upstream() {
+        return upstream.command("apps", json!({"subject": subject})).await.map_err(|error| error.as_str().map_or_else(|| error.to_string(), str::to_owned));
+    }
     let views = views()?;
     // A person is told what went wrong, and not what was behind it.
     let mut listed = views.listed(subject.as_deref()).await.map_err(|error| error.to_string())?;

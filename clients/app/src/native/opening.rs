@@ -133,7 +133,7 @@ pub(super) fn blank(view: &str, app: &str, why: &str) {
     eprintln!("{app}'s window is blank: {why}, its opening's last step {step}");
     let (view, app, why) = (view.to_owned(), app.to_owned(), why.to_owned());
     crate::spawn(async move {
-        let ping = crate::hosts::command("native", "request", json!({"view": view, "method": "ping", "params": {}}));
+        let ping = crate::request(view, "ping".to_owned(), json!({}));
         let pinged = tokio::time::timeout(std::time::Duration::from_secs(5), ping).await;
         let server = pinged.ok().and_then(Result::ok).and_then(|pong| pong["_meta"]["io.modelcontextprotocol/serverInfo"]["version"].as_str().map(str::to_owned));
         let server = server.as_deref().unwrap_or("unknown");

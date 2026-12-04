@@ -167,7 +167,7 @@ async fn probe(entrypoint: &str, subject: Option<&str>) -> anyhow::Result<Option
 
 /// `entrypoint`'s page as its app lists it for `subject`, where it needs a runtime version this program has.
 async fn listing(entrypoint: &str, subject: Option<&str>) -> anyhow::Result<Option<Value>> {
-    let listed = crate::hosts::command("native", "apps", json!({"subject": subject})).await.map_err(|error| anyhow::anyhow!(error))?;
+    let listed = crate::apps(subject.map(str::to_owned)).await.map_err(|error| anyhow::anyhow!(error))?;
     Opening::step(&format!("{}|{entrypoint}", subject.unwrap_or_default()), "listed");
     let Some(resource) = listed_page(&listed, entrypoint) else { return Ok(None) };
     // A page that names no runtime version (a component's or a sign-in page's, which no entrypoint names) is tried, as
@@ -974,7 +974,7 @@ pub(crate) async fn go(link: String, subject: Option<String>) {
 /// or the launcher's, for its own app.
 #[cfg(not(mobile))]
 pub(crate) async fn first(app: &str, subject: Option<&str>) -> Option<String> {
-    let listed = crate::hosts::command("native", "apps", json!({"subject": subject})).await.ok()?;
+    let listed = crate::apps(subject.map(str::to_owned)).await.ok()?;
     let pages: Vec<(String, &Value)> = pages(&listed).collect();
     pages
         .iter()

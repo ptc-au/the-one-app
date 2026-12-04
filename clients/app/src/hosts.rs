@@ -534,11 +534,6 @@ async fn change(args: &Value) -> Result<Value, String> {
 
 /// What the launcher's page (`main`) or an app's window (`label`) asks, by the page's commands (`invoke`).
 pub(crate) async fn command(label: &str, command: &str, args: Value) -> Result<Value, Value> {
-    // An app shim asks the One App's client, but for the recovery key's window, which is a sheet on its own window.
-    #[cfg(target_os = "macos")]
-    if let Some(upstream) = crate::app_shim::upstream().filter(|_| command != "recovery") {
-        return upstream.command(command, args).await;
-    }
     match command {
         // What a page asks the network, answered with the JSON-RPC error its server, or the client, said
         // (`commands::request`), where every other command's error is a message.

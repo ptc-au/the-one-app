@@ -43,7 +43,7 @@ pub(crate) fn unopened(entrypoint: String, subject: Option<String>, link: String
 
 /// `entrypoint`'s name, as its app lists it for `subject`, or its app's where it isn't listed.
 pub(super) async fn named(entrypoint: &str, subject: Option<&str>) -> String {
-    let listed = crate::hosts::command("native", "apps", json!({"subject": subject})).await.unwrap_or_default();
+    let listed = crate::apps(subject.map(str::to_owned)).await.unwrap_or_default();
     let name = listed_page(&listed, entrypoint).and_then(|page| page["name"].as_str()).filter(|name| !name.contains('/'));
     name.unwrap_or_else(|| entrypoint.split('/').next().unwrap_or_default()).to_owned()
 }

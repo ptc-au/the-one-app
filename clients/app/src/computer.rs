@@ -209,7 +209,7 @@ async fn prepare() {
     if started["state"]["connection"] == "behind" {
         return opened(instead(Instead::Behind).await, Shows::Behind);
     }
-    let listed = match hosts::command("main", "apps", json!({})).await {
+    let listed = match crate::apps(None).await {
         Ok(listed) => listed,
         Err(why) => return opened(instead(unopened(format!("its apps weren't listed: {why}"))).await, Shows::Unopened),
     };
@@ -574,7 +574,7 @@ fn launcher(home: std::path::PathBuf, restarted: bool, link: Option<String>, sta
             let signed_in = matches!(session.borrow_and_update().as_ref(), Some((_, ::client::State::SignedIn { .. })));
             match signed_in {
                 true => {
-                    if let Ok(apps) = hosts::command("main", "apps", json!({})).await {
+                    if let Ok(apps) = crate::apps(None).await {
                         listed(&apps);
                     }
                 }
@@ -620,7 +620,7 @@ fn launcher(home: std::path::PathBuf, restarted: bool, link: Option<String>, sta
     if let Some(reopen) = std::env::var("ONE_REOPEN").ok().and_then(|reopen| serde_json::from_str::<Vec<(String, Option<String>)>>(&reopen).ok()) {
         crate::spawn(async move {
             crate::signed_in().await;
-            let listed = hosts::command("main", "apps", json!({})).await.unwrap_or_default();
+            let listed = crate::apps(None).await.unwrap_or_default();
             let launcher = crate::native::pages(&listed).find(|(_, meta)| meta["category"] == "launcher").map(|(page, _)| page);
             for (entrypoint, subject) in reopen.into_iter().filter(|(entrypoint, _)| Some(entrypoint) != launcher.as_ref()) {
                 if let Err(error) = hosts::open_window_in_turn(entrypoint.clone(), subject, entrypoint).await {
