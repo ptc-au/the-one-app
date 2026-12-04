@@ -189,7 +189,7 @@ defmodule OneCore.Apps.Version.Checks do
       if(not (is_map(environment) and Enum.all?(environment, fn {name, why} -> is_binary(name) and is_binary(why) end)),
         do:
           "#{prefix}environment(): got #{Shape.given(environment)}, expected a map of the names the server's environment has " <>
-            "for it, each with what it's for: %{\"CLOUDFLARE_API_TOKEN\" => \"to deploy the network's edge\"}"
+            "for it, each with what it's for: %{\"CLOUDFLARE_TURN_KEY_ID\" => \"to stream live video\"}"
       ),
       if(description[:events] not in [nil, []] and not (is_map(requires) and is_map_key(requires, "database")),
         do: "#{prefix}events(): what happens in an app is kept in its database (`OneCore.Events`), so it requires \"database\""

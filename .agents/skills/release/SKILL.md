@@ -20,9 +20,9 @@ publishes was redone from the start, 24 Nov), never `tail -f` it into a `grep`, 
 Run it again if it was cut off: it picks up where it stopped and says what was done already. How it works is in
 `tooling/release`'s header and, for how a network takes a build, `core/edge/updater/updater.ts`.
 
-Run no `one update` for a release: each network's servers take the build by themselves, and the network's servers
-deploy its edge and fallback once every one of them is on it (`deploys_edge`), one deploy at a time. `bun edge.js
-deploy` by hand is refused where they do; it's for a network's first deploy. A version names a release and refuses
+Run no `one update` for a release: each network's servers take the build by themselves, and the network's edge
+deploys itself and its fallback once every one of them is on it (`core/edge/deployer/`), one deploy at a time. `bun
+edge.js deploy` by hand is for a network's first deploy, and refused while the edge's own is under way. A version names a release and refuses
 nothing: parts talk where their protocols overlap (`OneCore.Protocol`), so any release mixes with what's live.
 `tooling/release` refuses a build that speaks no protocol a server, the edge or a device that talks with them does:
 drop an old protocol only once none of them speaks only it.
@@ -44,7 +44,8 @@ server still on an older build has it `waiting_for_server` until its update.
 ## Secrets
 
 Secrets are resolved through `varlock` from a repo's `.env.schema`: this repo's for build, signing and release, and each
-network repo's for its `CLOUDFLARE_API_TOKEN` and its Vault items (the skill `live-network`).
+network repo's for its `CLOUDFLARE_API_TOKEN`, which only a deploy by hand and the network's deployer hold, never a
+server, and its Vault items (the skill `live-network`).
 
 ## What is live
 

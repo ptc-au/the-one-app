@@ -68,8 +68,8 @@ export const assumptions: Assumption[] = [
     says:
       "A D1 database is reached only through the binding of a Worker it's bound to, or through Cloudflare's API with a token " +
       "of the account's. So the edge's tables (who owns the network, its servers, people's devices and passkeys) change only " +
-      "by what the edge's own code does, where no server holds a token that edits D1 or deploys the edge: a server that " +
-      "deploys it (`deploys_edge`, `CLOUDFLARE_API_TOKEN`) can change them, so `owners.ts` holds only of the others.",
+      "by what the edge's own code does: no server holds a token that edits D1 or deploys the edge, which only the " +
+      "network's deployer (`core/edge/deployer/`) and a deploy by hand where releases are made do.",
     doc: "https://developers.cloudflare.com/d1/worker-api/",
     rulesOut: "a server, even one holding the bucket's keys, writing the edge's `owner` or `server` table, as `owners.ts` lets it write the bucket",
   },

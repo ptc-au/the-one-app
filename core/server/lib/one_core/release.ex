@@ -153,8 +153,8 @@ defmodule OneCore.Release do
   Takes `build`, put together in the folder `root`, in place of the build it runs, as the program keeping it running
   tells it to where `build`'s code is this one's, so nothing is loaded and nothing stops: only the UI library, the
   network's edge and the core's apps may differ between them, as in a release of those alone. From then on it's
-  `build`: it says so at the network's edge, which the program waits for (`reported/1`), serves `build`'s UI library
-  and deploys its edge, and takes the network's core apps to it and builds again what was built against another UI
+  `build`: it says so at the network's edge, which the program waits for (`reported/1`), serves `build`'s UI library,
+  and takes the network's core apps to it and builds again what was built against another UI
   library, as a server does as it starts on a build (`OneCore.Apps.Lifecycle.take_builds/0`). What else it read of
   its build as it started, which `build` has the same, it goes on reading from the folder it started from, which the
   program keeps while it runs.
@@ -225,10 +225,7 @@ defmodule OneCore.Release do
     "program_name" => nil,
     "program" => nil,
     "next_program" => nil,
-    "went_back" => nil,
-    "deploys_edge" => false,
-    "edge_went_back" => nil,
-    "edge_deployed" => nil
+    "went_back" => nil
   }
 
   # What a line the program keeping it running said is, a `Told`.
@@ -307,13 +304,9 @@ defmodule OneCore.Release do
   What the network's updater says, `update`, as the relay tells every server: kept for whoever asks (`network/0`), told
   to the clients watching this server (`notifications/one/update`), and what this server is to do of it said to the
   program keeping it running: to prepare the latest pair, its build and
-  `one`, where it isn't on it or preparing it, and to go where it has checked the pair the network takes. `deploys_edge` says whether an app here deploys the network's edge (the hook `edge`), which is said at
-  the edge with the rest; `:deploy_edge` is given where this server is to deploy its build's edge, once for each time
-  the edge asks, and `:ok` otherwise.
+  `one`, where it isn't on it or preparing it, and to go where it has checked the pair the network takes.
   """
-  def instructed(update, deploys_edge) do
-    told(%{"deploys_edge" => deploys_edge})
-
+  def instructed(update) do
     if update != network() do
       :persistent_term.put({__MODULE__, :network}, update)
       # The apps watching this server hear it too, as each takes a newer build of itself, or of its page, by itself.
@@ -325,22 +318,6 @@ defmodule OneCore.Release do
     end
 
     act(update)
-
-    # Once for each time the edge asks, which it does until it hears how that went or gives up at its deadline: so
-    # what it says again meanwhile isn't asked twice, and an ask whose deploy never started or never ended still
-    # leaves the next ask to deploy (PTC, 2 Dec: one that never said held off every ask after it until a restart).
-    # Checked and kept as one step, as several are told at once: those held while it starts (`answer/3` in
-    # `OneCore.Application`) are let go together, and two deploys in one folder each failed (PTC, 25 Nov).
-    asked = update["servers"][Server.key()] == "deploy_edge"
-
-    first =
-      :global.trans({{__MODULE__, :edge}, self()}, fn ->
-        was = :persistent_term.get({__MODULE__, :edge}, false)
-        if was != asked, do: :persistent_term.put({__MODULE__, :edge}, asked)
-        asked and not was
-      end, [node()])
-
-    if first, do: :deploy_edge, else: :ok
   end
 
   # What of what this server is `decide/5` reads.
@@ -448,36 +425,6 @@ defmodule OneCore.Release do
       :persistent_term.put({__MODULE__, :looking}, false)
       if update = network(), do: act(update)
     end)
-  end
-
-  @doc """
-  The network's edge as this server's build has it, which `bun core/edge/edge.js build` made and `server-code`
-  carries: the folder `deploy.js` deploys it from, or `nil` for a server with none, as one run from source.
-  """
-  def edge do
-    with root when is_binary(root) <- Application.get_env(:one_core, :root),
-         folder = Path.join(root, "edge"),
-         true <- File.exists?(Path.join(folder, "deploy.js")),
-         do: folder,
-         else: (_ -> nil)
-  end
-
-  @doc """
-  Says how deploying the edge of `build` went (the hook `edge`), once it has ended: `:ok`; `{:setup, why}`, where it
-  can't as the network isn't set up for it, as with no token; or `{:error, why}`, where the deploy went back. The
-  network's update says which once, never holds its servers for it, and starts no other deploy until it's said
-  (`edge_deployed`) or its time is up (`core/edge/updater/rules.ts`).
-  """
-  def edge_deployed(build, result) do
-    went =
-      case result do
-        :ok -> nil
-        {:setup, why} -> %{"build" => build, "why" => why, "setup" => true}
-        {:error, why} -> %{"build" => build, "why" => why}
-      end
-
-    told(%{"edge_went_back" => went, "edge_deployed" => build})
-    :ok
   end
 
   @doc """

@@ -27,7 +27,7 @@ alias OneCore.Release
 
 builds = [nil, "0.1.0+100.a", "0.1.0+101.b", "0.1.0+102.c"]
 programs = [nil, "0.1.0+49.p", "0.1.0+50.q", "0.1.0+51.r"]
-told = [false, nil, "prepare", "go", "deploy_edge"]
+told = [false, nil, "prepare", "go"]
 statuses = ~w(up_to_date downloading checked verifying)
 targets = for program <- [nil, "0.1.0+50.q"], do: {"0.1.0+101.b", program}
 
@@ -39,7 +39,7 @@ targets = for program <- [nil, "0.1.0+50.q"], do: {"0.1.0+101.b", program}
 assumed? = fn {told, target, status, running, _asked} ->
   {at, program, next, next_program} = {status["server_update_status"], status["program"], status["next_build"], status["next_program"]}
 
-  told in [false, nil, "prepare", "go", "deploy_edge"] and at in ~w(up_to_date downloading checked verifying) and
+  told in [false, nil, "prepare", "go"] and at in ~w(up_to_date downloading checked verifying) and
     (at == "downloading" or (at == "up_to_date") == (next == nil)) and
     (next == nil or OneCore.Builds.count(next) > OneCore.Builds.count(running) or
        (next == running and (at == "verifying" or (program != nil and OneCore.Builds.count(next_program) > OneCore.Builds.count(program))))) and

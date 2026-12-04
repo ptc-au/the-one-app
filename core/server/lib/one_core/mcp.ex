@@ -211,12 +211,7 @@ defmodule OneCore.Mcp do
       # The network's updater, through the network's edge, saying where the network's update is and what each server
       # is to do: only the edge says it, through its tunnel or as this server says what it is (`OneCore.Servers.say/0`).
       {:ok, %{"method" => "notifications/one/update", "params" => %{} = update}} when from == nil ->
-        # Where this server is to deploy its build's edge, the apps that deploy it do (`OneCore.Release.edge/0`): only
-        # on one of the network's own servers, which runs them, as a person's own server passing it on is refused.
-        deploys = Servers.here?("network") and Hooks.hooking("edge", "network") != []
-
-        if OneCore.Release.instructed(update, deploys) == :deploy_edge, do: deploy_edge(update["edge_update"]["until"])
-
+        OneCore.Release.instructed(update)
         ""
 
       # What the network's own say of what servers keep: its edge (through its tunnel, or an app's edge function), this
@@ -1343,26 +1338,4 @@ defmodule OneCore.Mcp do
 
   # What Claude Code counts a length in: UTF-16's units.
   defp length16(text), do: div(byte_size(:unicode.characters_to_binary(text, :utf8, :utf16)), 2)
-
-  # Deploys this server's build of the network's edge with the apps here that deploy it (the hook `edge`), saying
-  # where none could start it (`OneCore.Release.edge_deployed/2`), as one that starts says how it went. `until` is when
-  # the network's update may start the next deploy, in ms since 1970, which this one stops before.
-  defp deploy_edge(until) do
-    build = OneCore.Builds.build()
-
-    Task.start(fn ->
-      case Hooks.hooking("edge", "network") do
-        [] ->
-          OneCore.Release.edge_deployed(
-            build,
-            {:setup, "No app on #{Servers.name(OneCore.Server.key()) || "this server"} deploys the edge"}
-          )
-
-        apps ->
-          for app <- apps,
-              {:error, why} <- [Hooks.observe(app, "edge", %{"build" => build, "until" => until}, {nil, "network"})],
-              do: OneCore.Release.edge_deployed(build, {:error, "The edge's deploy didn't start: #{why}"})
-      end
-    end)
-  end
 end

@@ -272,15 +272,6 @@ defmodule OneCore.App.Manifest do
      whose person may read it, answers `%{"bundle" => <base64>}`, a git bundle of all its refs (`git bundle create
      --all`), which the server fetches as it would a URL. `nil` is no part.
      """},
-    {"edge", :observe,
-     """
-     The network's edge is on an older build than its servers, and this server, on theirs, is to deploy its build's
-     edge (`core/edge/updater/updater.ts`). It's observed by the apps that run for the network, and it's about the
-     `build`, and `until`, when the network's update may start another deploy (ms since 1970), which this one stops
-     before. An app that deploys the edge deploys `OneCore.Release.edge/0`, this server's build of it, with
-     `deploy.js` beside it, given `--until`, and says how that went with `OneCore.Release.edge_deployed/2`. A server says
-     it deploys the edge (`deploys_edge`) while an app hooks into this.
-     """},
     {"renamed", :collect,
      """
      A user was renamed, as a GitHub account is: they're `to` from now on, and were `who`, each `users/<name>`.

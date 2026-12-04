@@ -756,7 +756,7 @@ if ((${#servers[@]})); then
     nifs_of[$kind]=$!
     kind_of[$!]=$kind
   done
-  # The network's edge as this build has it, which one of a network's servers deploys once they're all on it
+  # The network's edge as this build has it, which each network's edge deploys of itself once its servers are all on it
   # (`core/edge/updater/updater.ts`), and with it the UI library, which a server ships with and builds apps against.
   (cd core/edge && bun install --frozen-lockfile >/dev/null && bun edge.js build "$out/edge" >/dev/null) &
   edge=$!

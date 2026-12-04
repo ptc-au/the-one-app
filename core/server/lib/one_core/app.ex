@@ -257,7 +257,7 @@ defmodule OneCore.App do
     version after: deploying it to older servers is refused, saying so, and is done again once they're updated
     (`waiting_for_server`), which `one apps` and `one builds` say.
   - `environment/0`, if the app reads its server's environment, names each variable it reads, with what it's for:
-    `def environment, do: %{"CLOUDFLARE_API_TOKEN" => "to deploy the network's edge"}`. They're in the env file
+    `def environment, do: %{"CLOUDFLARE_TURN_KEY_ID" => "to stream live video"}`. They're in the env file
     the network's secrets manager gives each of its servers (`$ONE_HOME/server/env`), which `one serve run` reads as the
     server starts. A server that starts without one says so in its log as an error, once its apps have started.
   - A requirement whose module provides functions (below) runs inside the app that requires it:

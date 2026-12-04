@@ -8,18 +8,21 @@ metadata:
   category: Admin
 ---
 
-The network's update takes its servers to each build. Once they're all up to date on one, it has one of them deploy
-that build's edge, the part of the network at its address (`core/edge/updater/updater.ts`): the edge's own update,
-`edge_update` in `one builds`, which never holds the servers'. This app is what deploys it there: with it deployed for
-the network, a server says it deploys the edge (`deploys_edge`), and one ready server on the build is told to. The
-deploy checks Cloudflare says the edge is live as that build and rolls every Worker back if not. It's tried once a build, and Update
-Now tries again: `edge_update` says `needs_setup` where this app can't use the token, and `failed`, with why, where
-the deploy went back. One deploys at a time, whoever's build it is: a newer build's waits until the one under way says
-it ended, or its time is up, which that deploy stops itself a minute before, rolled back or not. A deploy by hand
-(`bun edge.js deploy`) refuses a network whose servers deploy its edge.
+The network's update takes its servers to each build. Once they're all up to date on one, the edge, the part of the
+network at its address, deploys that build of itself (`core/edge/deployer/`): the edge's own update, `edge_update` in
+`one builds`, which never holds the servers'. Its deployer takes the edge from the core's release of that build only
+as the platform signed it, and deploys it in a Cloudflare Container of its own, with the network's Cloudflare token, a
+secret of the deployer's Worker alone: no server of the network holds a token that can change the edge. The deploy
+checks Cloudflare says the edge is live as that build and rolls every Worker back if not. It's tried once a build, and
+Update Now tries again: `edge_update` says `needs_setup` where the deployer has no token, or isn't deployed yet, and
+`failed`, with why, where the deploy went back. One deploys at a time, whatever build it is: a newer build's waits
+until the one under way ends, or its time is up, by which it's stopped, rolled back or not.
 
-It deploys with the network's Cloudflare API token, `CLOUDFLARE_API_TOKEN` in each server's environment (its env
-file, which its secrets manager writes), a token that can edit Workers and read the zone of the network's address.
+A network's first deploy, or one the deployer can't make (a new image for the fallback server, which needs Docker),
+is by hand, where the network's releases are made: `bun core/edge/edge.js deploy https://<address>`, with the token
+from the network repo's `.env.schema`. It's refused while the edge's own deploy is under way, and gives the deployer
+the token it deploys with. A new token reaches the deployer with `wrangler secret put CLOUDFLARE_API_TOKEN --name
+network-deployer`.
 
 Its section of Settings, Updates, shows whether this device's app has a newer build ready, with Update, which updates
 it as the app's own Check for Updates does. An app's update is on its page in Settings.
