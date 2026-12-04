@@ -18,7 +18,7 @@ warning and error. Reach for these when that isn't enough.
   timeout holds.
 - `processes` lists its processes as observer_cli does: memory, reductions, message queue and current function,
   the top `top` by `sort`, and the ETS tables they own. A queue that grows or memory that climbs is where to look.
-- `trace` runs `:recon_trace.calls` on one `function` of a `module` (as the app wrote it), or all of the
+- `trace` runs `:recon_trace.calls` on one `function` of a `module` (as the app wrote it: not One Core's own, `OneCore.…`), or all of the
   module's, for `calls` calls or `seconds`, showing each call's arguments and what it returned or raised. Call the
   app while it runs, from another shell or agent. Recon's limit counts everyone's calls, so a trace of a function
   that's called a lot stops early, and the server carries on. One trace runs on a server at a time.

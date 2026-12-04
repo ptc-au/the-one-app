@@ -344,7 +344,7 @@ defmodule ServerDebug do
       app_artifact: artifact,
       own: if(own?, do: &(label.(&1) != nil)),
       label: label,
-      module: &(Version.module(version, &1) || raise("#{target.name} has no module #{&1}")),
+      module: &(Version.module(version, &1) || raise("#{target.name} has no module #{&1}: a trace names one as the app wrote it, such as `Backups.Run`, and One Core's own modules (`OneCore.…`) can't be traced")),
       calls: {OneCore.Apps.Calls, :running, [%{app_artifact: artifact, subject: target.whose}, :_]},
       name: &Version.own_names(&1, version)
     })
