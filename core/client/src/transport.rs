@@ -677,6 +677,15 @@ impl Client {
         aside
     }
 
+    /// The latest build of each name the network's update has, as its edge says, which asks no server: a device looks
+    /// there for a newer build of itself, and asks a server for one only once there is (`cli::serving::take_latest`).
+    /// Every look asked a server, which kept it awake (PTC, 4 Dec: 19 a minute). `None` where there's no edge to ask, as
+    /// in a network being built.
+    pub async fn latest(&self) -> Result<Option<serde_json::Map<String, Value>>> {
+        let Some(network) = self.link().network else { return Ok(None) };
+        network.latest(&self.key).await.map(Some)
+    }
+
     /// Which of `servers` the network's relay says are ready: `None` where it can't be asked, as in a network being
     /// built, which has none, or where it didn't answer, which it says to Telemetry.
     async fn ready(&self, servers: Vec<EndpointId>) -> Option<Vec<EndpointId>> {

@@ -41,6 +41,15 @@ pub async fn take_latest(client: &Client) -> Result<Option<String>> {
         Err(fs::TryLockError::WouldBlock) => return Ok(None),
         Err(fs::TryLockError::Error(error)) => return Err(error.into()),
     }
+    // Whether there's a newer build is the edge's to say, so a look asks no server, and one is asked for the build only
+    // once there is.
+    if let Some(latest) = client.latest().await? {
+        let newest = latest.get(&name()).and_then(Value::as_str).unwrap_or_default();
+        let there = build_of(&program()?).await?.unwrap_or_default();
+        if count(newest) <= count(client::build()).max(count(&there)) {
+            return Ok(None);
+        }
+    }
     if server().is_some() { take_program(client).await } else { take_own(client).await }
 }
 
@@ -142,8 +151,11 @@ pub fn name() -> String {
     format!("{PROGRAM}/{}", target())
 }
 
-/// The network's latest build of this program, if it has one.
+/// The network's latest build of this program, if it has one, as its edge says, or a server where there's no edge.
 pub async fn latest_program(client: &Client) -> Result<Option<String>> {
+    if let Some(latest) = client.latest().await? {
+        return Ok(latest.get(&name()).and_then(Value::as_str).map(str::to_owned));
+    }
     let builds = download(client, &program()?).await?;
     Ok(builds.get(PROGRAM).and_then(|one| one["build"].as_str()).map(str::to_owned))
 }

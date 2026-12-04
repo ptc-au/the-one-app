@@ -81,6 +81,17 @@ impl Network {
         }
         Ok(servers.iter().filter(|server| response["presence"][server.to_string()]["server_ready"] == true).copied().collect())
     }
+
+    /// The latest build of each name the network's update has (`one/macos-aarch64`, `one-cli/linux-x86_64`), as its
+    /// edge says (`/relay/update`).
+    pub(crate) async fn latest(&self, key: &SecretKey) -> Result<serde_json::Map<String, Value>> {
+        let url = format!("{}/relay/update", self.address.trim_end_matches('/'));
+        let (status, response) = ask(self, key, "/relay/update", "", || Ok(web()?.get(&url).timeout(CONNECT * 3))).await?;
+        if !status.is_success() {
+            bail!("{}", response["detail"].as_str().unwrap_or("the relay refused"))
+        }
+        Ok(response["latest"].as_object().cloned().unwrap_or_default())
+    }
 }
 
 /// What a client keeps of its network, in the file `network` of its home: the network's address, which whatever
