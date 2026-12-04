@@ -181,6 +181,8 @@ Explore.main([
     crashes: 1,
     always: fn run ->
       walked = Backups.transaction(backups, &Backups.query(&1, "select pass, max(last) as last from walked group by pass", []))
+      # One cut short once its list was made is only pruned: it lists nothing.
+      made = Backups.transaction(backups, &Backups.query(&1, "select 1 from run where made = 1", [])) != []
       got_to = Map.new(walked, &{&1["pass"], &1["last"]})
       Listings.start()
       # Starting again takes a while.
@@ -194,7 +196,8 @@ Explore.main([
 
       cond do
         not is_map(carried) -> "the backup wasn't carried on: #{inspect(carried)}"
-        run.results.backup == :cut and Listings.started() != [got_to["other"], got_to["log"]] -> "it listed from #{inspect(Listings.started())}, not from where the one cut short got to, #{inspect(got_to)}"
+        run.results.backup == :cut and made and Listings.started() != [] -> "it listed the bucket, where it had made its list: #{inspect(Listings.started())}"
+        run.results.backup == :cut and not made and Listings.started() != [got_to["other"], got_to["log"]] -> "it listed from #{inspect(Listings.started())}, not from where the one cut short got to, #{inspect(got_to)}"
         kept != blobs -> "the backup holds #{inspect(kept)}, not every blob, #{inspect(blobs)}"
         Explore.Bucket.list_all("cache/") != [] -> "the parts of its list are still there: #{inspect(Explore.Bucket.list_all("cache/"))}"
         true -> nil

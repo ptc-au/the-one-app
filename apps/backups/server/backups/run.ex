@@ -217,6 +217,9 @@ defmodule Backups.Run do
 
       made = if pruning, do: latest(call), else: make(call, opened, began, folder)
 
+      # What the walks kept of the list, the cut-short ones' too, once the list is made.
+      for key <- Bucket.list(parts()), do: Bucket.remove(key)
+
       # The run holds `run` until it has pruned, as restic holds its lock: a backup started meanwhile would send
       # objects that no backup in `backups` holds yet, which pruning removes.
       {gone, orphans} = prune(call, opened, folder, began)
@@ -287,9 +290,6 @@ defmodule Backups.Run do
       for table <- ~w(problem listed walked), do: query(db, "delete from #{table}", [])
       query(db, "update run set made = 1", [])
     end)
-
-    # What the walks kept of the list, the cut-short ones' too.
-    for key <- Bucket.list(parts()), do: Bucket.remove(key)
 
     %{
       name: name,
