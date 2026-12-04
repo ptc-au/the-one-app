@@ -14,9 +14,9 @@
 body {
   margin: 0;
   background: var(--background);
-  color: var(--foreground);
+  color: var(--label);
   font-family: var(--font-sans);
-  font-weight: var(--body-weight);
+  font-weight: var(--weight-regular);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -26,7 +26,7 @@ body {
   margin: 0 auto;
   padding: var(--gutter);
   padding-block: max(2.5rem, env(safe-area-inset-top)) max(3rem, env(safe-area-inset-bottom));
-  font-size: var(--text-lg);
+  font-size: var(--size-headline);
   line-height: 1.5;
 }
 .privacy .mark {
@@ -37,20 +37,20 @@ body {
 }
 .privacy h1 {
   margin: 1.25rem 0 0.75rem;
-  font-size: var(--text-title);
-  font-weight: var(--title-weight);
+  font-size: var(--size-title);
+  font-weight: var(--weight-semibold);
   line-height: 1.15;
 }
 .privacy h2 {
   margin: 2rem 0 0.5rem;
-  font-size: var(--text-lg);
-  font-weight: var(--title-weight);
+  font-size: var(--size-headline);
+  font-weight: var(--weight-semibold);
 }
 .privacy p {
   margin: 0 0 0.75rem;
 }
 .privacy .lead {
-  color: var(--muted-foreground);
+  color: var(--secondary-label);
 }
 .privacy ul {
   display: grid;

@@ -46,9 +46,9 @@ html {
 body {
   margin: 0;
   background: var(--background);
-  color: var(--foreground);
-  font: var(--text-base) / 1.5 var(--font-sans);
-  font-weight: var(--body-weight);
+  color: var(--label);
+  font: var(--size-body) / 1.5 var(--font-sans);
+  font-weight: var(--weight-regular);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   -webkit-tap-highlight-color: transparent;
@@ -63,11 +63,11 @@ h1, h2, h3, p {
 }
 /* What markup says is a heading is a title, and what it says is strong a label (tokens.css). */
 h1, h2, h3 {
-  font-weight: var(--title-weight);
+  font-weight: var(--weight-semibold);
   letter-spacing: var(--title-tracking);
 }
 b, strong {
-  font-weight: var(--label-weight);
+  font-weight: var(--weight-medium);
 }
 /* A form's fields, one under another. */
 form {
@@ -92,13 +92,13 @@ form {
 }
 /* What's typed in an app's own field, as in the UI library's, at least 16px under a finger (tokens.css). */
 :where(input, textarea, select) {
-  font-size: var(--text-field);
+  font-size: var(--size-field);
 }
 /* Under a finger no app's CSS takes a field under 16px, since an iPhone's browser zooms into one that is and stays
-   zoomed: a field of another size sets `--text-field`, which this keeps at 16px or more. */
+   zoomed: a field of another size sets `--size-field`, which this keeps at 16px or more. */
 @media (pointer: coarse) {
   input, textarea, select {
-    font-size: max(16px, var(--text-field)) !important;
+    font-size: max(16px, var(--size-field)) !important;
   }
 }
 /* A picture is part of what it's in, as in a phone's own apps: a long press on it opens no menu (iOS's Share, Copy,
@@ -146,8 +146,8 @@ img {
   transition-timing-function: var(--ease-quick);
 }
 .ring:focus-visible {
-  border-color: var(--ring-color, var(--muted-foreground));
-  outline-color: color-mix(in oklab, var(--ring-color, var(--muted-foreground)) 50%, transparent);
+  border-color: var(--ring-color, var(--secondary-label));
+  outline-color: color-mix(in oklab, var(--ring-color, var(--secondary-label)) 50%, transparent);
 }
 
 /* Under a finger, what's drawn smaller than a fingertip is still pressed over a fingertip's room. */
@@ -174,12 +174,12 @@ img {
   height: var(--control);
   padding: 0 1rem;
   border: 1px solid transparent;
-  border-radius: var(--radius-md);
-  background: var(--primary);
-  color: var(--primary-foreground);
+  border-radius: var(--radius-medium);
+  background: var(--label);
+  color: var(--on-accent);
   font: inherit;
-  font-size: var(--text-base);
-  font-weight: var(--label-weight);
+  font-size: var(--size-body);
+  font-weight: var(--weight-medium);
   white-space: nowrap;
   vertical-align: middle;
   cursor: pointer;
@@ -191,13 +191,13 @@ img {
 }
 .ui-button[data-variant="secondary"] {
   background: var(--quinary-label);
-  color: var(--foreground);
+  color: var(--label);
 }
 .ui-button[data-variant="outline"] {
-  border-color: var(--border);
-  background: light-dark(var(--background), color-mix(in oklab, var(--border) 30%, transparent));
-  color: var(--foreground);
-  box-shadow: var(--shadow-xs);
+  border-color: var(--quinary-label);
+  background: light-dark(var(--background), color-mix(in oklab, var(--quinary-label) 30%, transparent));
+  color: var(--label);
+  box-shadow: var(--shadow-keycap);
 }
 .ui-button[data-variant="ghost"] {
   background: none;
@@ -205,7 +205,7 @@ img {
 }
 /* Red words on a red tint, as the Button's. */
 .ui-button[data-variant="destructive"] {
-  --ring-color: var(--destructive);
+  --ring-color: var(--red);
   background: var(--red-tint);
   color: var(--red);
 }
@@ -217,21 +217,21 @@ img {
 
 /* A menu's button, while its menu is open: one with no fill of its own shows it's the one. */
 .ui-button[data-state="open"]:is([data-variant="outline"], [data-variant="ghost"]) {
-  background: var(--muted);
-  color: var(--foreground);
+  background: var(--quinary-label);
+  color: var(--label);
 }
 /* Hovering shows only under a mouse or a trackpad: a touch screen says it hovers too, and leaves what was tapped
    looking hovered. Every hover in the UI library is behind this same query. */
 @media (hover: hover) and (pointer: fine) {
   .ui-button:hover:not(:disabled) {
-    background: color-mix(in oklab, var(--primary) 90%, transparent);
+    background: color-mix(in oklab, var(--label) 90%, transparent);
   }
   .ui-button[data-variant="secondary"]:hover:not(:disabled) {
-    background: color-mix(in oklab, var(--muted) 80%, transparent);
+    background: color-mix(in oklab, var(--quinary-label) 80%, transparent);
   }
   .ui-button:is([data-variant="outline"], [data-variant="ghost"]):hover:not(:disabled) {
-    background: var(--muted);
-    color: var(--foreground);
+    background: var(--quinary-label);
+    color: var(--label);
   }
   .ui-button[data-variant="destructive"]:hover:not(:disabled) {
     background: var(--red-tint);
@@ -267,8 +267,8 @@ img {
   padding: 0;
   border: 0;
   background: var(--background);
-  color: var(--foreground);
-  font-size: var(--text-base);
+  color: var(--label);
+  font-size: var(--size-body);
   box-shadow: var(--shadow-window);
   outline: 0;
   overflow: hidden;
@@ -301,7 +301,7 @@ img {
 .ui-dialog h2 {
   flex: 1;
   min-width: 0;
-  font-size: var(--text-lg);
+  font-size: var(--size-headline);
   line-height: 1.3;
 }
 /* A sheet: up from the foot of a narrow window. By the window's width, not its own, as it lies over the window. */
@@ -310,7 +310,7 @@ img {
   max-height: 92dvh;
   margin: auto 0 0;
   border-width: 1px 0 0;
-  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+  border-radius: var(--radius-large) var(--radius-large) 0 0;
   opacity: 1;
   translate: 0 100%;
 }
@@ -337,7 +337,7 @@ img {
     height: 0.25rem;
     margin-top: 0.5rem;
     border-radius: 999px;
-    background: var(--border);
+    background: var(--quinary-label);
   }
   .ui-dialog.sheet header {
     padding-top: 0.125rem;
@@ -365,13 +365,13 @@ img {
   width: var(--control);
   height: var(--control);
   border: 1px solid transparent;
-  border-radius: var(--radius-md);
-  color: var(--muted-foreground);
+  border-radius: var(--radius-medium);
+  color: var(--secondary-label);
 }
 @media (hover: hover) and (pointer: fine) {
   .ui-dialog header button:hover {
-    background: var(--muted);
-    color: var(--foreground);
+    background: var(--quinary-label);
+    color: var(--label);
   }
 }
 .ui-dialog .body {
@@ -389,7 +389,7 @@ img {
     max-height: 88dvh;
     margin: auto;
     border-width: 1px;
-    border-radius: var(--radius-xl);
+    border-radius: var(--radius-large);
     opacity: 0;
     translate: none;
     scale: 0.97;
@@ -429,7 +429,7 @@ img {
 }
 .ui-dialog.alert h2 {
   font-size: var(--size-bar-title);
-  font-weight: var(--title-weight);
+  font-weight: var(--weight-semibold);
 }
 .ui-dialog.alert[open] {
   scale: 1;
@@ -444,7 +444,7 @@ img {
   padding: 1.25rem 1rem 1rem;
 }
 .ui-dialog.alert p {
-  color: var(--muted-foreground);
+  color: var(--secondary-label);
 }
 /* Cancel and the action side by side while each fits in half, and otherwise each a row of its own, the action
    above Cancel, as iOS lays them out: lines wrap from the foot up. */
@@ -509,9 +509,9 @@ body {
   grid-template-rows: auto minmax(0, 1fr);
   margin: 0;
   background: var(--background);
-  color: var(--foreground);
-  font: var(--text-base) / 1.5 var(--font-sans);
-  font-weight: var(--body-weight);
+  color: var(--label);
+  font: var(--size-body) / 1.5 var(--font-sans);
+  font-weight: var(--weight-regular);
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
   -webkit-user-select: none;
@@ -589,9 +589,9 @@ html[data-launcher="solid"] body {
   margin: 0;
   padding: var(--safe-top) calc(0.5rem + var(--safe-right)) 0 calc(0.5rem + var(--safe-left));
   overflow: hidden;
-  background: var(--muted);
-  color: var(--muted-foreground);
-  font-size: var(--text-footnote);
+  background: var(--quinary-label);
+  color: var(--secondary-label);
+  font-size: var(--size-body);
   animation: banner var(--move-settle) var(--ease-settle) 3s backwards;
 }
 @keyframes banner {
@@ -738,11 +738,11 @@ iframe[data-move] {
 
 /* A person's recovery key, shown or typed over whatever app asked: the client's own, in the UI library's sheet. */
 #recovery .about {
-  color: var(--muted-foreground);
+  color: var(--secondary-label);
 }
 #recovery .key,
 #recovery .entry {
-  font: var(--label-weight) var(--text-base) / 1.6 var(--font-mono);
+  font: var(--weight-medium) var(--size-body) / 1.6 var(--font-mono);
   letter-spacing: 0.04em;
   overflow-wrap: anywhere;
   -webkit-user-select: text;
@@ -755,22 +755,22 @@ iframe[data-move] {
   min-height: calc(var(--control) * 2);
   margin: 0;
   padding: 0.5rem 0.75rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: light-dark(transparent, color-mix(in oklab, var(--border) 30%, transparent));
+  border: 1px solid var(--quinary-label);
+  border-radius: var(--radius-medium);
+  background: light-dark(transparent, color-mix(in oklab, var(--quinary-label) 30%, transparent));
   color: inherit;
-  font-size: var(--text-field);
-  box-shadow: var(--shadow-xs);
+  font-size: var(--size-field);
+  box-shadow: var(--shadow-keycap);
   resize: none;
   field-sizing: content;
 }
 #recovery .key {
   padding: 0.75rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border: 1px solid var(--quinary-label);
+  border-radius: var(--radius-medium);
 }
 #recovery .wrong {
-  color: var(--destructive);
+  color: var(--red);
 }
 #recovery .wrong:empty,
 #recovery[data-typed="true"] .shown,
@@ -870,13 +870,13 @@ iframe[data-move] {
   grid-template-columns: 1.75rem minmax(0, 1fr);
   column-gap: 0.625rem;
   padding: 0.75rem 0.75rem 0.25rem;
-  border-radius: var(--radius-xl);
+  border-radius: var(--radius-large);
   background: oklch(0.25 0 0);
   color: var(--label);
   /* A rim of light, as what's raised has in dark, since black hides its shadow. */
   box-shadow:
     var(--shadow-lifted),
-    inset 0 0 0 0.5px var(--border);
+    inset 0 0 0 0.5px var(--quinary-label);
   transform-origin: 100% 100%;
   pointer-events: auto;
   transition:
@@ -919,7 +919,7 @@ iframe[data-move] {
 #tip b {
   display: block;
   font-size: 1rem;
-  font-weight: var(--title-weight);
+  font-weight: var(--weight-semibold);
   line-height: 1.25;
 }
 #tip p span {
@@ -934,12 +934,12 @@ iframe[data-move] {
   margin-top: 0.625rem;
   padding: 0.625rem 0 0.5rem;
   border: 0;
-  border-top: 0.5px solid var(--border);
+  border-top: 0.5px solid var(--quinary-label);
   background: none;
   color: var(--blue);
   font: inherit;
   font-size: 1rem;
-  font-weight: var(--title-weight);
+  font-weight: var(--weight-semibold);
   text-align: start;
   cursor: pointer;
 }
@@ -1009,10 +1009,10 @@ iframe[data-move] {
   justify-items: start;
   gap: 1rem;
   max-width: var(--readable);
-  font-size: var(--text-base);
+  font-size: var(--size-body);
 }
 .ui-state .empty {
-  color: var(--muted-foreground);
+  color: var(--secondary-label);
 }
 /* A problem, as the UI library's: a box tinted by how much it needs the person, its symbol in that colour, its words
    plain, and the action that fixes it at their end, or under them where beside them would leave the words narrower
@@ -1049,7 +1049,7 @@ iframe[data-move] {
   user-select: text;
 }
 .ui-state .problem strong {
-  font-weight: var(--label-weight);
+  font-weight: var(--weight-medium);
 }
 /* A state in the middle of its place: what's under way, or a problem with what fills it. */
 .ui-state.middle {
@@ -1071,12 +1071,12 @@ iframe[data-move] {
   display: grid;
   justify-items: center;
   gap: 0.5rem;
-  color: var(--muted-foreground);
-  font-size: var(--text-footnote);
+  color: var(--secondary-label);
+  font-size: var(--size-body);
 }
 .ui-state .status strong {
-  color: var(--foreground);
-  font-size: var(--text-base);
+  color: var(--label);
+  font-size: var(--size-body);
 }
 .ui-state .status p {
   margin: 0;
@@ -1093,10 +1093,10 @@ iframe[data-move] {
   display: grid;
   grid-template-columns: var(--icon) minmax(0, 1fr);
   gap: 0.625rem;
-  color: var(--muted-foreground);
+  color: var(--secondary-label);
 }
 .ui-state .steps li.now {
-  color: var(--foreground);
+  color: var(--label);
 }
 /* A step that stopped, as opening does while its network doesn't answer: a warning, not a spinner, until it's tried again. */
 .ui-state .steps li.stopped > .ui-icon {
@@ -1107,14 +1107,14 @@ iframe[data-move] {
 }
 .ui-state .steps small {
   display: block;
-  color: var(--muted-foreground);
-  font-size: var(--text-footnote);
+  color: var(--secondary-label);
+  font-size: var(--size-body);
 }
 .ui-state .steps .next {
   width: 0.625rem;
   height: 0.625rem;
   margin: 0.2em auto 0;
-  border: 1.5px solid var(--border);
+  border: 1.5px solid var(--quinary-label);
   border-radius: 50%;
 }
 .ui-state .problem.warn {
@@ -1132,14 +1132,14 @@ iframe[data-move] {
 /* Show Details: quiet, under the sentence, and what an agent reads of the problem once it's open. */
 .ui-state .problem details {
   margin-top: 0.25rem;
-  color: var(--muted-foreground);
+  color: var(--secondary-label);
 }
 .ui-state .problem summary {
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
-  border-radius: var(--radius-sm);
-  font-size: var(--text-footnote);
+  border-radius: var(--radius-small);
+  font-size: var(--size-body);
   cursor: pointer;
   list-style: none;
   -webkit-user-select: none;
@@ -1156,7 +1156,7 @@ iframe[data-move] {
 }
 @media (hover: hover) and (pointer: fine) {
   .ui-state .problem summary:hover {
-    color: var(--foreground);
+    color: var(--label);
   }
 }
 .ui-state .problem .ui-details {
@@ -1173,10 +1173,10 @@ iframe[data-move] {
   padding: 0.5rem;
   padding-inline: 0.75rem var(--control);
   overflow: auto;
-  border-radius: var(--radius-md);
-  background: var(--muted);
-  color: var(--foreground);
-  font: var(--text-footnote) / 1.45 var(--font-mono);
+  border-radius: var(--radius-medium);
+  background: var(--quinary-label);
+  color: var(--label);
+  font: var(--size-body) / 1.45 var(--font-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -1184,7 +1184,7 @@ iframe[data-move] {
   position: absolute;
   top: 0;
   inset-inline-end: 0;
-  color: var(--muted-foreground);
+  color: var(--secondary-label);
 }
 /* Its actions, the one that fixes it first, in a row that wraps where there's no room. */
 .ui-state .problem .action {
@@ -1193,7 +1193,7 @@ iframe[data-move] {
   flex-wrap: wrap;
   gap: 0.5rem;
   margin-top: 0.5rem;
-  color: var(--foreground);
+  color: var(--label);
 }
 @keyframes ui-late {
   to { opacity: 1; }

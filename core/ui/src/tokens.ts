@@ -4,10 +4,9 @@
 // raw values with no meaning (`zinc[977]`), private to this file, and the roles that point at it. `tokens` are by role, as Raycast's
 // model has them (text at 100, 60 (70 in light), 40, 20 and 10%, a background, a selection, a loader, seven accents each with a
 // tint, a 4px grid, three radii, a window's shadow and edge, three sizes of text and a large title), and a page's code
-// names only those, so their values change here alone. `legacy` are what the UI library's components drawn with CSS
-// name, until each is written on the drawing primitives. The UI library's build makes from it the web's
+// names only those, so their values change here alone. The UI library's build makes from it the web's
 // CSS variables (tokens.css, which isn't edited by hand) and a native host's token table (/ui/client/tokens.json), and
-// a style names a token here by reference (`tokens.colour.mutedForeground`), never by its value.
+// a style names a token here by reference (`tokens.colour.secondaryLabel`), never by its value.
 //
 // Values are Raycast's, as the round-two mockup measured them beside it (DESIGN.md), light and dark. The typeface is Allo (allo.joshpuckett.me, github.com/joshpuckett/
 // allo v1.0, SIL Open Font License with no Reserved Font Name: Allo-LICENSE.txt), built into the renderer and
@@ -22,7 +21,7 @@ import type { Condition, Length, Varies } from "./drawing-primitives/renderer.ts
 /** A token of a kind, whose `value` a style never reads: it names the token, and the build resolves it. */
 export interface Token<Kind extends string = string> {
   kind: Kind
-  /** Its id, which is its CSS variable's name: `muted-foreground` is `var(--muted-foreground)`. */
+  /** Its id, which is its CSS variable's name: `secondary-label` is `var(--secondary-label)`. */
   id: string
   value: unknown
 }
@@ -75,8 +74,8 @@ const spring = (duration: number, bounce: number): Token<"motion"> => ({ kind: "
 // too (lint-tokens.js).
 const black = "oklch(0 0 0)"
 const white = "oklch(1 0 0)"
-const neutral = { 185: "oklch(0.185 0 0)", 225: "oklch(0.225 0 0)", 260: "oklch(0.26 0 0)", 269: "oklch(0.269 0 0)" } as const
-const zinc = { 224: "oklch(0.224 0.008 285.76)", 919: "oklch(0.919 0.003 286.35)", 962: "oklch(0.962 0.004 286.32)", 977: "oklch(0.977 0.003 286.35)", 991: "oklch(0.991 0.001 286.38)" } as const
+const neutral = { 185: "oklch(0.185 0 0)", 225: "oklch(0.225 0 0)", 260: "oklch(0.26 0 0)" } as const
+const zinc = { 224: "oklch(0.224 0.008 285.76)", 962: "oklch(0.962 0.004 286.32)", 977: "oklch(0.977 0.003 286.35)", 991: "oklch(0.991 0.001 286.38)" } as const
 const red = { 510: "oklch(0.51 0.204 25.56)", 745: "oklch(0.745 0.191 23.4)" } as const
 const orange = { 460: "oklch(0.46 0.13 57.12)", 600: "oklch(0.60 0.164 57.12)", 782: "oklch(0.782 0.171 67.22)", 820: "#ffb340" } as const
 const yellow = { 865: "#ffcc00", 885: "#ffd60a" } as const
@@ -89,7 +88,6 @@ const opacity = (colour: `oklch(${string})`, percent: number) => colour.replace(
 
 const colours = {
   background: colour(zinc[977], black),
-  foreground: colour(zinc[224], white),
   /** What's raised off what it's on: a group of rows, a problem. In dark it's white at 11%, so each level up is
    * lighter, as iOS's dark grouped lists are: `#1C1C1E` on the black page (secondarySystemGroupedBackground), and
    * about `#2C2C2E` on a sheet or an alert (its elevated twin), as the widgets' tiles are. */
@@ -97,17 +95,6 @@ const colours = {
   /** What's over the page and holds cards of its own, under a finger: a sheet, an alert. The page's colour in light,
    * and in dark iOS's elevated background (`#1C1C1E`), off the black page. */
   elevated: colour(zinc[977], neutral[225]),
-  primary: colour(zinc[224], white),
-  primaryForeground: colour(white, black),
-  /** A quiet fill: a secondary button, what's hovered, a skeleton: the text at 10% over the page. */
-  muted: colour(zinc[919], neutral[269]),
-  /** Grey words, and where the keyboard is: the text at 60%, 70% in light (`secondaryLabel`). */
-  mutedForeground: colour(opacity(zinc[224], 70), opacity(white, 60)),
-  destructive: colour(red[510], red[745]),
-  /** Warn: "this needs you", but it can wait. */
-  warning: colour(orange[600], orange[782]),
-  /** A hairline, a field's edge, and what a pressed row fills with: the text at 10%. */
-  border: colour(opacity(zinc[224], 10), opacity(white, 10)),
   /** What dims the page under a sheet or an alert, as iOS's and macOS's do: black over a light page as over a dark one. */
   overlay: colour(opacity(black, 30), opacity(black, 40)),
 }
@@ -122,8 +109,6 @@ const lengths = {
   textTitle: length({ default: rem(1.25), phone: rem(28 / 17) }),
   /** A big number's: 34px, as iOS's widgets draw one. */
   textFigure: length({ default: rem(2.125), phone: rem(34 / 17) }),
-  /** Apple's footnote, the same under a finger and a mouse: for a count, code or a hint. */
-  textFootnote: length(rem(0.8125)),
   /** What's typed in a field: body, but never under 16px under a finger. */
   textField: length({ default: rem(0.8125), touch: rem(1) }),
   /** How tall what's pressed or typed in is, and an icon in it. */
@@ -138,18 +123,10 @@ const lengths = {
 }
 
 const radii = {
-  sm: radius(rem(0.375)),
-  md: radius(rem(0.5625)),
-  xl: radius(rem(0.875)),
   /** A pill, or a circle. */
   full: radius(px(9999)),
   /** An app's icon, as iOS rounds one. */
   icon: radius({ percent: 22.5 }),
-}
-
-const shadows = {
-  xs: shadow({ x: 0, y: 1, blur: 2, spread: 0, colour: opacity(black, 5) }),
-  lg: shadow({ x: 0, y: 10, blur: 15, spread: -3, colour: opacity(black, 10) }, { x: 0, y: 4, blur: 6, spread: -4, colour: opacity(black, 10) }),
 }
 
 const fonts = {
@@ -159,9 +136,9 @@ const fonts = {
 
 /** Weights between Allo's named ones. */
 const weights = {
-  body: weight(400),
-  label: weight(500),
-  title: weight(600),
+  regular: weight(400),
+  medium: weight(500),
+  semibold: weight(600),
 }
 
 /** A type style (DESIGN.md: text is one of a few): body; label, for what's pressed, named or a row's heading;
@@ -170,13 +147,11 @@ const weights = {
  * or line up are. Allo's optical size follows the text's size by itself. */
 const type = (size: Token<"length">, weight: Token<"weight">, { lineHeight = 1.5, tracking = 0, tabular = false } = {}): Token<"type"> => ({ kind: "type", id: "", value: { font: fonts.sans, size, lineHeight, weight, tracking, tabular } })
 const types = {
-  body: type(lengths.textBase, weights.body),
-  label: type(lengths.textBase, weights.label),
-  headline: type(lengths.textLg, weights.title, { tracking: -0.015 }),
-  title: type(lengths.textTitle, weights.title, { lineHeight: 1.2, tracking: -0.015 }),
+  body: type(lengths.textBase, weights.regular),
+  headline: type(lengths.textLg, weights.semibold, { tracking: -0.015 }),
+  title: type(lengths.textTitle, weights.semibold, { lineHeight: 1.2, tracking: -0.015 }),
   /** A big number, as an iOS widget's and Raycast's large numbers: 34px, tracked in, its figures tabular. */
-  figure: type(lengths.textFigure, weights.title, { lineHeight: 1.1, tracking: -0.03, tabular: true }),
-  footnote: type(lengths.textFootnote, weights.body),
+  figure: type(lengths.textFigure, weights.semibold, { lineHeight: 1.1, tracking: -0.03, tabular: true }),
 }
 
 /** How things move. Quick: what goes, what's small (a press, a fade, a menu). Settle: what arrives or shifts in
@@ -314,21 +289,6 @@ const sizes = {
   caption: length({ default: rem(0.75), touch: rem(0.8125), phone: rem(13 / 17) }),
   largeTitle: length({ default: rem(1.25), phone: rem(34 / 17) }),
 }
-const weightRoles = {
-  regular: weights.body,
-  medium: weights.label,
-  semibold: weights.title,
-}
-
-/** What the UI library's components drawn with CSS name, as their CSS variables, until each is written on the drawing primitives. */
-export const legacy = {
-  colour: named(colours, (key) => key),
-  length: named(lengths, (key) => key),
-  radius: named(radii, (key) => `radius-${key}`),
-  shadow: named(shadows, (key) => `shadow-${key}`),
-  weight: named(weights, (key) => `${key}-weight`),
-  type: named(types, (key) => `type-${key}`),
-}
 
 export const tokens = {
   colour: named(roles, (key) => key),
@@ -399,7 +359,7 @@ export const tokens = {
     sidebarIcon: length({ default: rem(1.375), touch: rem(1.875), phone: rem(30 / 17) }),
     groupedIcon: length({ default: rem(1.75), touch: rem(1.875), phone: rem(30 / 17) }),
   }, (key) => key),
-  size: named(sizes, (key) => `size-${key}`),
+  size: named({ ...sizes, body: lengths.textBase, headline: lengths.textLg, title: lengths.textTitle, figure: lengths.textFigure, field: lengths.textField }, (key) => `size-${key}`),
   radius: named({ small: radius(px(6)), medium: radius(px(10)), large: radius(px(18)), window: radius(px(26)), full: radii.full, icon: radii.icon }, (key) => `radius-${key}`),
   shadow: named({
     /** Liquid Glass's: a hairline rim, a line of light along its top, and a soft shadow under it. */
@@ -436,9 +396,11 @@ export const tokens = {
   }, (key) => `shadow-${key}`),
   material: named({ glass: material(20, 1.6), thin: material(18, 1.2), window: material(30, 1.8, true) }, (key) => `material-${key}`),
   font: named(fonts, (key) => `font-${key}`),
-  weight: named(weightRoles, (key) => `weight-${key}`),
+  weight: named(weights, (key) => `weight-${key}`),
   type: named({
-    largeTitle: type(sizes.largeTitle, weights.title, { lineHeight: 1.2, tracking: -0.015 }),
+    largeTitle: type(sizes.largeTitle, weights.semibold, { lineHeight: 1.2, tracking: -0.015 }),
+    /** What's drawn with no style of its own. */
+    body: types.body,
     /** A big number: a widget's stat. */
     figure: types.figure,
     /** A screen's, a dialog's and a big widget text. */
@@ -446,15 +408,15 @@ export const tokens = {
     /** A bar's title under a finger, which runs to a second line before it's cut: UIKit's `.headline`, 17 pt. */
     headline: types.headline,
     /** A computer's bar's title, deeper in an app, beside its Back: Raycast's 15px. */
-    barTitle: type(sizes.barTitle, weights.label, { lineHeight: 1.3, tracking: -0.01 }),
-    large: type(sizes.large, weights.label),
-    medium: type(sizes.medium, weights.body, { lineHeight: 1.35 }),
-    groupedRow: type(sizes.groupedRow, weights.body, { lineHeight: 1.35 }),
-    sidebarRow: type(sizes.sidebarRow, weights.body, { lineHeight: 1.35 }),
-    small: type(sizes.small, weights.body),
-    caption: type(sizes.caption, weights.body, { lineHeight: 1.35 }),
+    barTitle: type(sizes.barTitle, weights.medium, { lineHeight: 1.3, tracking: -0.01 }),
+    large: type(sizes.large, weights.medium),
+    medium: type(sizes.medium, weights.regular, { lineHeight: 1.35 }),
+    groupedRow: type(sizes.groupedRow, weights.regular, { lineHeight: 1.35 }),
+    sidebarRow: type(sizes.sidebarRow, weights.regular, { lineHeight: 1.35 }),
+    small: type(sizes.small, weights.regular),
+    caption: type(sizes.caption, weights.regular, { lineHeight: 1.35 }),
     /** What's typed in a field: medium, but never under 16px under a finger, where an iPhone would zoom into it. */
-    field: type(lengths.textField, weights.body),
+    field: type(lengths.textField, weights.regular),
   }, (key) => `type-${key}`),
   motion: named({ ...motions, spin: motion(1000, [0, 0, 1, 1]), hold: motion(500, out), pulse: motion(2000, [0.4, 0, 0.6, 1]) }, (key) => `move-${key}`),
 }
@@ -462,7 +424,7 @@ export const tokens = {
 
 /** Each token's id, its CSS variable's name, as its kind's group names it: a colour by itself (`secondary-label`), a
  * length as it's known (`control`), and the rest by their group (`grid-3`, `radius-small`, `type-medium`,
- * `move-quick`). A token in two groups keeps the first's: `legacy`'s, which its CSS names, until it goes. */
+ * `move-quick`). */
 function named<T extends Record<string, Token>>(group: T, id: (key: string) => string): T {
   for (const [key, token] of Object.entries(group)) token.id ||= id(key.replace(/([a-z])([A-Z0-9])/g, (_, before, letter) => `${before}-${letter.toLowerCase()}`).replace(/^x(x+)l$/, (_, more) => `${more.length + 1}xl`))
   return group

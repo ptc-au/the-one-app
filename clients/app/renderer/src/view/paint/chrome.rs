@@ -32,7 +32,7 @@ impl Painter<'_> {
         let colour = |id: &str| colour_token(id, conditions);
         let windows = cfg!(windows);
         let closing = windows && hovered && kind == super::super::WindowButton::Close;
-        let fill = if closing { colour("destructive") } else if hovered { colour("quaternary-label") } else if windows { Hsla::default() } else { colour("quinary-label") };
+        let fill = if closing { colour("red") } else if hovered { colour("quaternary-label") } else if windows { Hsla::default() } else { colour("quinary-label") };
         if windows {
             self.quad(bounds, ContentMask::from(window), fill, Edges::default(), Hsla::default(), Corners::default(), false, 1.0);
         } else {
@@ -88,10 +88,10 @@ impl Painter<'_> {
             }
         };
         let height = banner.size.height;
-        self.quad(banner, ContentMask::from(window), colour("muted"), Edges::default(), Hsla::default(), round, false, 1.0);
+        self.quad(banner, ContentMask::from(window), colour("quinary-label"), Edges::default(), Hsla::default(), round, false, 1.0);
         let middle = banner.origin.y + height / 2.0;
         let words_at = |paragraph: &Paragraph, x: f32| Bounds { origin: point(x, middle - paragraph.size().height / 2.0), size: paragraph.size() };
-        let text = Text { style: words_style, color: colour("muted-foreground"), align: 0.0, wrap: false, underline: false, selectable: false };
+        let text = Text { style: words_style, color: colour("secondary-label"), align: 0.0, wrap: false, underline: false, selectable: false };
         let start = if at == NoticeAt::Foot { banner.origin.x + 12.0 } else { (window.size.width - width) / 2.0 };
         self.paint_text(&words, &[], words_at(&words, start), words.size().width.ceil(), 1.0, text, 1.0, ContentMask::from(window));
         let action = action?;
@@ -157,7 +157,7 @@ impl Painter<'_> {
         let lifted = crate::tokens::Shadow { x: 0.0, y: 12.0, blur: 28.0, spread: -6.0, colour: crate::geometry::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.3 }, inset: false };
         self.shadow(&lifted, callout, Corners::all(14.0), 1.0, mask, 1.0);
         // A rim of light, as what's raised has in dark, since black hides its shadow.
-        self.quad(callout, mask, fill, Edges { top: 0.5, right: 0.5, bottom: 0.5, left: 0.5 }, colour("border"), Corners::all(14.0), false, 1.0);
+        self.quad(callout, mask, fill, Edges { top: 0.5, right: 0.5, bottom: 0.5, left: 0.5 }, colour("quinary-label"), Corners::all(14.0), false, 1.0);
         // Its point, a square turned a quarter, half out of its right edge.
         let point_at = point(callout.origin.x + width, callout.origin.y + height - 8.0 - 7.0);
         self.turned_quad(point_at, std::f32::consts::FRAC_PI_4, Size { width: 14.0, height: 14.0 }, fill, Corners { top_left: 0.0, top_right: 3.0, bottom_right: 0.0, bottom_left: 0.0 });
@@ -179,7 +179,7 @@ impl Painter<'_> {
         self.paint_text(&words, &[], Bounds { origin: point(x, y), size: words.size() }, column, 1.0, ink(about, colour("secondary-label")), 1.0, mask);
         y = callout.origin.y + pad + top_part + 10.0;
         let hairline = Bounds { origin: point(callout.origin.x + pad, y), size: Size { width: width - 2.0 * pad, height: 0.5 } };
-        self.quad(hairline, mask, colour("border"), none.0, none.1, Corners::default(), false, 1.0);
+        self.quad(hairline, mask, colour("quinary-label"), none.0, none.1, Corners::default(), false, 1.0);
         let button = Bounds { origin: point(callout.origin.x, y), size: Size { width, height: callout.origin.y + height - y } };
         let at = Bounds { origin: point(callout.origin.x + pad, y + 10.5), size: done.size() };
         self.paint_text(&done, &[], at, done.size().width.ceil(), 1.0, ink(heading, blue), if pressed { 0.7 } else { 1.0 }, mask);

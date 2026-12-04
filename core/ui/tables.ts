@@ -8,10 +8,10 @@ import { converter, parse } from "culori"
 import { parseAst, type Plugin } from "vite"
 import { conditions, RUNTIME_VERSION, type Condition, type Rgba, type State, type Style as Entry2, type Styles as Table, type Token as Entry, type Tokens } from "./src/drawing-primitives/renderer.ts"
 import { illustration, negative, sprung } from "./src/styles.ts"
-import { legacy, tokens, type Token } from "./src/tokens.ts"
+import { tokens, type Token } from "./src/tokens.ts"
 
 type Varying = Record<"default" | Condition, unknown>
-const all = [...new Set([...Object.values(tokens), ...Object.values(legacy)].flatMap((group) => Object.values(group) as Token[]))]
+const all = [...new Set(Object.values(tokens).flatMap((group) => Object.values(group) as Token[]))]
 
 /** A value by condition, as `{ default, dark, … }`, whether or not it varies. */
 const varying = (value: unknown): Partial<Varying> => (value && typeof value === "object" && "default" in value ? (value as Varying) : { default: value })
