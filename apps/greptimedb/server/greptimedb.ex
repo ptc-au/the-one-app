@@ -79,9 +79,12 @@ defmodule GreptimeDB do
       resolved: %{type: ["string", "null"], description: "When it was over, ISO 8601"},
       kind: %{
         type: ["string", "null"],
-        description: "The kind of problem, as the judge names it, the same each time it recurs"
+        description: "The kind of problem, as the judge names it: a trouble it never misses, or what the rule found"
       },
-      reason: %{type: ["string", "null"], description: "Why the judge sent it, in a line"},
+      reason: %{
+        type: ["string", "null"],
+        description: "Why the judge sent it, in a line, with the probability the model gave"
+      },
       summary: %{type: "string"}
     }
   }
@@ -213,7 +216,7 @@ defmodule GreptimeDB do
       %{
         name: "alert_candidates",
         description:
-          "What the alert rules found and the judge decided, newest first, kept 30 days: each candidate's rule, labels, value, whether it was sent, the kind of problem and the judge's reason. For tuning the rules and the judge",
+          "What the alert rules found and the judge decided, newest first, kept 30 days: each candidate's rule, labels, value, whether it was sent, the kind of problem, the judge's reason and the probability the model gave each question. For tuning the rules and the judge",
         read_only: true,
         inputs: %{
           type: "object",
@@ -231,7 +234,7 @@ defmodule GreptimeDB do
       %{
         name: "alert_judge",
         description:
-          "What the judge of alert candidates is told and which model it is: the network's own (model, prompt, notes), nil where it's the default, and the defaults",
+          "Which model judges alert candidates and what it's told: the network's own (model, notes), nil where it's the default, and the default model",
         read_only: true,
         inputs: %{type: "object", properties: %{}},
         outputs: %{type: "object"}
@@ -239,10 +242,10 @@ defmodule GreptimeDB do
       %{
         name: "set_alert_judge",
         description:
-          "Sets the judge of alert candidates: its model (<provider>/<model> through AI Gateway), its prompt, and notes it reads with every candidate, of what's known or being fixed. Only what's given changes, and an empty one goes back to the default",
+          "Sets the judge of alert candidates: its model (a decision model, <provider>/<model> through AI Gateway), and notes it reads with every candidate, of what's known or being fixed. Only what's given changes, and an empty one goes back to the default",
         inputs: %{
           type: "object",
-          properties: %{model: %{type: "string"}, prompt: %{type: "string"}, notes: %{type: "string"}}
+          properties: %{model: %{type: "string"}, notes: %{type: "string"}}
         },
         outputs: %{type: "object"}
       },

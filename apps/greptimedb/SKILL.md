@@ -196,8 +196,11 @@ What AI used and cost, per model per day:
 Alert rules work as Prometheus's do: a rule (`set_alert_rule`) is one SELECT whose rows are what's wrong now, the
 threshold in the query, each row an alert by its columns but `value` and `detail` (keep those to names, never a time or a
 count; `detail` is text the judge and the event carry, as what the last error said). Each minute
-the job `evaluate` runs every rule. A row that has shown for `for` seconds is a candidate, which a fast model through
-AI Gateway judges, once per incident (`alert_judge` says its model, prompt and notes; `set_alert_judge` changes them).
+the job `evaluate` runs every rule. A row that has shown for `for` seconds is a candidate, which is judged once per
+incident: dropped if it reads like an alert already firing, else a decision model (Jev, through AI Gateway's `decisions`)
+answers narrow yes/no questions about it (a crash loop? backups? a build or release? one user's own?) and code combines
+the probabilities (`alert_candidates` keeps each answer; `alert_judge` says the model and notes, `set_alert_judge`
+changes them).
 One worth sending is the event `greptimedb.alert_firing`, with the judge's `kind` and one-line `reason`, and once its row
 has been gone `keep_firing_for` seconds, `greptimedb.alert_resolved`; one that isn't stays quiet until it's over. A
 network with no AI key the judge can use sends every candidate, saying so in its reason. So write rules that find

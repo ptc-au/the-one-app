@@ -15,13 +15,13 @@ defmodule GreptimeDB.Rules do
     "create table if not exists alert_rules (name text primary key, sql text not null, for_seconds integer not null, keep_firing_for integer not null, description text not null, updated_at integer not null, last_error text)",
     "create table if not exists alert_instances (rule text not null, key text not null, alert text not null, primary key (rule, key))",
     "create table if not exists alert_candidates (id integer primary key autoincrement, at integer not null, rule text not null, labels text not null, value real, sent integer, kind text, reason text, model text)",
-    "create table if not exists alert_settings (id integer primary key, model text, prompt text, notes text)"
+    "create table if not exists alert_settings (id integer primary key, model text, prompt text, notes text)",
+    "alter table alert_candidates add column answers text",
+    "alter table alert_settings drop column prompt"
   ]
 
-  # How long candidates are kept, in seconds, and how many of the last three days' the judge is shown.
+  # How long candidates are kept, in seconds.
   @kept 30 * 86_400
-  @recent 3 * 86_400
-  @shown 40
 
   @doc "Every rule, with its alerts as they are now."
   def list(call) do
@@ -71,32 +71,24 @@ defmodule GreptimeDB.Rules do
     for row <- rows, do: candidate(row)
   end
 
-  @doc "What the judge is told and which model it is: the network's own, or nil for the default, beside the default."
+  @doc "Which model the judge is and what it's told: the network's own, or nil for the default, beside the default."
   def judge(call) do
     settings = settings(call)
-
-    %{
-      model: settings["model"],
-      prompt: settings["prompt"],
-      notes: settings["notes"],
-      default_model: Judge.model(),
-      default_prompt: Judge.prompt()
-    }
+    %{model: settings["model"], notes: settings["notes"], default_model: Judge.model()}
   end
 
-  @doc "Sets what the judge is told and which model it is, each given one, and an empty one back to the default."
+  @doc "Sets which model the judge is and what it's told, each given one, and an empty one back to the default."
   def set_judge(call, inputs) do
     transaction(call, fn db ->
       was = settings(db)
 
       now =
-        for field <- ["model", "prompt", "notes"],
+        for field <- ["model", "notes"],
             into: %{},
             do: {field, if(Map.has_key?(inputs, field), do: blank(inputs[field]), else: was[field])}
 
-      query(db, "insert or replace into alert_settings (id, model, prompt, notes) values (1, ?, ?, ?)", [
+      query(db, "insert or replace into alert_settings (id, model, notes) values (1, ?, ?)", [
         now["model"],
-        now["prompt"],
         now["notes"]
       ])
     end)
@@ -213,7 +205,7 @@ defmodule GreptimeDB.Rules do
       if action do
         query(
           db,
-          "insert into alert_candidates (at, rule, labels, value, sent, kind, reason, model) values (?, ?, ?, ?, ?, ?, ?, ?)",
+          "insert into alert_candidates (at, rule, labels, value, sent, kind, reason, answers, model) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
           [
             now,
             rule["name"],
@@ -222,6 +214,7 @@ defmodule GreptimeDB.Rules do
             if(verdict["send"], do: 1, else: 0),
             verdict["kind"],
             verdict["reason"],
+            verdict["answers"] && JSON.encode!(verdict["answers"]),
             verdict["model"]
           ]
         )
@@ -233,21 +226,15 @@ defmodule GreptimeDB.Rules do
     end)
   end
 
-  # What the judge is shown beside the candidate: what's firing now, and the last three days' candidates.
+  # What the judge is shown beside the candidate: what's firing now.
   defp context(db) do
-    since = System.system_time(:second) - @recent
-
     firing =
       for %{"rule" => rule, "alert" => alert} <- query(db, "select rule, alert from alert_instances"),
           alert = JSON.decode!(alert),
           alert["state"] == "firing",
           do: Map.merge(Map.take(alert, ["labels", "value", "detail", "since", "kind", "reason"]), %{"rule" => rule})
 
-    recent =
-      for row <- query(db, "select * from alert_candidates where at >= ? order by at desc limit ?", [since, @shown]),
-          do: candidate(row)
-
-    %{"now" => System.system_time(:second), "firing" => firing, "recent" => recent}
+    %{"firing" => firing}
   end
 
   defp candidate(row) do
@@ -259,6 +246,7 @@ defmodule GreptimeDB.Rules do
       "sent" => row["sent"] == 1,
       "kind" => row["kind"],
       "reason" => row["reason"],
+      "answers" => row["answers"] && JSON.decode!(row["answers"]),
       "model" => row["model"]
     }
   end
@@ -355,7 +343,7 @@ defmodule GreptimeDB.Rules do
   defp settings(%Call{} = call), do: transaction(call, &settings/1)
 
   defp settings(db) do
-    case query(db, "select model, prompt, notes from alert_settings where id = 1") do
+    case query(db, "select model, notes from alert_settings where id = 1") do
       [settings] -> settings
       [] -> %{}
     end

@@ -1,87 +1,162 @@
 defmodule GreptimeDB.Judge do
   @moduledoc """
-  Whether an alert rule's candidate is worth waking the network's maintainer for, as a fast model through AI Gateway
-  decides it (`chat_completions`), given the candidate and what it's like: the rule and what it says is normal, what's
-  firing now, the candidates of the last three days and what was decided of each, and the network's own notes of what's
-  known or being fixed (`alert_judge`). It answers whether to send it, the kind of problem it is, in the same words each
-  time that kind comes back, and why, in a line. A rule finds candidates cheaply and broadly, and this keeps the noise
-  out: a release's restarts, a device asleep, what's already firing or being fixed.
+  Whether an alert rule's candidate is worth waking the network's maintainer for, as a decision model through AI Gateway
+  (`decisions`) answers it, after code has dropped what's already firing. A rule finds candidates cheaply and broadly,
+  and this keeps the noise out: a release's restarts, one person's device, an outside service's limit, what's already
+  firing.
+
+  A decision model reads one text and answers each yes/no question put to it as a probability, in one pass, and it
+  doesn't weigh a run of history against an instruction: asked "worth sending?" with the history, Jev missed 7 of 17
+  real incidents on PTC's day of 3 Dec. So the history is code (`repeat?/2`: a candidate that reads like an alert
+  already firing is that alert), and the model is asked several narrow questions about the candidate alone, side
+  questions as `dspy-side-questions` calls them (cmpnd-ai), each a clue the answer turns on. They're combined in
+  `verdict/2`: a candidate is sent if a question about trouble that must never be missed says yes, or no question about
+  noise does. Its questions and thresholds were set on 104 candidates of both networks' 3 Dec, 27 of them worth
+  sending: every incident among them was sent once, with the noise that's left mostly what reads like no alert firing.
 
   A judge that can't be asked (no AI Gateway key, a provider that's down) sends the candidate, saying so: an alert lost
   while the network is in trouble costs more than one sent that wasn't needed.
   """
   alias OneCore.Call
 
-  # Flash: fast and cheap enough to ask about every candidate, as Claims reads receipts with it.
-  @model "google/gemini-flash-latest"
+  @model "typesafe/jev-latest"
 
-  @prompt """
-  You decide whether a candidate alert from a One App network's telemetry is worth waking its maintainer for: an AI \
-  agent that looks after the network and fixes what's wrong, and is interrupted by each alert it's sent. A rule found \
-  the candidate cheaply and broadly, so most are noise: a release restarting servers, a person's device asleep, offline \
-  or being set up, a known problem already being fixed (the notes), a level that's normal for this network, or what's \
-  already firing or was sent in the last hours.
+  # Trouble no candidate may hide: sent whatever else it says. `label` is how the verdict names it.
+  @trouble [
+    crash_loop:
+      {"crash loop",
+       "Did a server or device end or restart again and again without being asked and with no release to explain it?",
+       "A crash loop", "Not a crash loop"},
+    telemetry_database:
+      {"telemetry database",
+       "Is the network's telemetry database (GreptimeDB) failing, restarting or failing its elections?",
+       "The telemetry database is in trouble", "It is not about the telemetry database"},
+    backups:
+      {"backups", "Is this about backups failing or not reporting?", "Backups are not working", "Not about backups"}
+  ]
 
-  Send it when it's trouble people using the network feel now or soon, that nobody is on yet: a server or device \
-  crash-looping, the network or one of its core apps unreachable, backups or scheduled jobs not running, GreptimeDB \
-  itself restarting, errors well above their normal, a new kind of error, or a kind that had stopped and is back. \
-  Judge by kind, not exact text: a new error that resembles a kind sent before is that kind, and a kind whose last \
-  alert resolved and that recurs is worth sending again. Don't send the same kind again while it's firing, unless it \
-  has clearly got worse or spread.
+  # What a candidate is when it isn't worth sending.
+  @noise [
+    release:
+      {"a build or release", "Does the text name a build number, a deploy or a release?",
+       "It names a build, deploy or release", "It names none"},
+    outside_limit:
+      {"an outside service's limit", "Is this an outside service's quota or rate limit?", "An outside limit",
+       "Not an outside limit"},
+    own_setup:
+      {"one person's own setup",
+       "Is this about an app or feature on one person's own device being set up, signed out, or misconfigured?",
+       "One person's own setup", "Not one person's setup"},
+    one_user:
+      {"one user, device or call", "Is this limited to one named user, one device, or a single stray call?",
+       "Limited to one user, device or call", "Not limited to one"},
+    known:
+      {"known and being fixed", "Do the notes say this problem is already known or being fixed?",
+       "The notes say it is known or being fixed", "The notes don't"}
+  ]
 
-  Answer only JSON: send (true or false), kind (a short name for the kind of problem, the same words each time that \
-  kind comes back, e.g. "server crash loop"), and reason (one line, why, which the maintainer reads first).
-  """
-
-  @answer %{
-    type: "json_schema",
-    json_schema: %{
-      name: "verdict",
-      schema: %{
-        type: "object",
-        properties: %{send: %{type: "boolean"}, kind: %{type: "string"}, reason: %{type: "string"}},
-        required: ["send", "kind", "reason"]
-      }
-    }
-  }
+  # How much two texts share, as the share of all their words, from which one reads like the other.
+  @repeat 0.2
 
   @doc "The model asked where the network's settings name none."
   def model, do: @model
 
-  @doc "What the model is told where the network's settings say nothing else."
-  def prompt, do: @prompt
-
   @doc """
-  The verdict on `candidate` given `context`, with `settings` (`model`, `prompt`, `notes`, each nil for the default):
-  `%{"send", "kind", "reason", "model"}`.
+  The verdict on `candidate` given `context` (what's `firing`) and `settings` (`model`, `notes`, each nil for the
+  default): `%{"send", "kind", "reason", "answers", "model"}`, where `answers` is each question's probability.
   """
   def ask(%Call{} = call, candidate, context, settings) do
     model = settings["model"] || @model
 
-    request = %{
-      "model" => model,
-      "temperature" => 0,
-      "response_format" => @answer,
-      "messages" => [
-        %{"role" => "system", "content" => settings["prompt"] || @prompt},
-        %{
-          "role" => "user",
-          "content" => JSON.encode!(Map.merge(context, %{"candidate" => candidate, "notes" => settings["notes"]}))
-        }
-      ]
-    }
+    if firing = repeat?(candidate, context["firing"]) do
+      %{
+        "send" => false,
+        "kind" => firing["kind"] || firing["rule"],
+        "reason" => "Reads like #{firing["rule"]} (#{labels(firing)}), already firing",
+        "answers" => nil,
+        "model" => nil
+      }
+    else
+      request = %{
+        "model" => model,
+        "input" => text(candidate, settings["notes"]),
+        "questions" => questions(settings["notes"])
+      }
 
-    answer = Call.tool(call, "ai-gateway", "chat_completions", request)
+      answers =
+        for {name, %{"noul" => probability}} <- Call.tool(call, "ai-gateway", "decisions", request)["answers"],
+            into: %{},
+            do: {name, probability}
 
-    %{"send" => send, "kind" => kind, "reason" => reason} =
-      JSON.decode!(get_in(answer, ["choices", Access.at(0), "message", "content"]))
-
-    %{"send" => send == true, "kind" => kind, "reason" => reason, "model" => model}
+      verdict(candidate, answers) |> Map.merge(%{"answers" => answers, "model" => model})
+    end
   rescue
     error -> unjudged(model_of(settings), Exception.message(error))
   catch
     :exit, why -> unjudged(model_of(settings), inspect(why))
   end
+
+  @doc """
+  The alert in `firing` that `candidate` reads like (a different row, or the same rule's row would be the same alert),
+  or nil: the words of their labels and details overlap by `@repeat` or more.
+  """
+  def repeat?(candidate, firing) do
+    words = words(candidate)
+
+    Enum.find(firing || [], fn alert ->
+      not (alert["rule"] == candidate["rule"] and alert["labels"] == candidate["labels"]) and
+        jaccard(words, words(alert)) >= @repeat
+    end)
+  end
+
+  @doc "Whether to send `candidate`, given the probability the model gave each question: `%{\"send\", \"kind\", \"reason\"}`."
+  def verdict(candidate, answers) do
+    trouble = Enum.find(@trouble, fn {name, _} -> (answers["#{name}"] || 0) >= 0.5 end)
+    noise = Enum.find(@noise, fn {name, _} -> (answers["#{name}"] || 0) >= 0.5 end)
+
+    case {trouble, noise} do
+      {{name, {label, _, _, _}}, _} ->
+        %{"send" => true, "kind" => label, "reason" => "A #{label} (#{percent(answers["#{name}"])})"}
+
+      {nil, {name, {label, _, _, _}}} ->
+        %{"send" => false, "kind" => label, "reason" => "Noise: #{label} (#{percent(answers["#{name}"])})"}
+
+      {nil, nil} ->
+        %{"send" => true, "kind" => candidate["rule"], "reason" => "Nothing marks it as noise"}
+    end
+  end
+
+  defp questions(notes) do
+    for {name, {_, instructions, true_, false_}} <- @trouble ++ @noise,
+        name != :known or notes not in [nil, ""],
+        into: %{} do
+      {"#{name}",
+       %{"type" => "noul", "instructions" => instructions, "criteria" => %{"true" => true_, "false" => false_}}}
+    end
+  end
+
+  defp text(candidate, notes) do
+    String.trim("""
+    A candidate alert from a One App network's telemetry, found by a rule.
+    Rule: #{candidate["rule"]}. #{candidate["description"]}
+    This candidate: #{labels(candidate)}; value #{candidate["value"]}#{if candidate["detail"] not in [nil, ""], do: "; detail: #{candidate["detail"]}"}
+    #{if notes not in [nil, ""], do: "Notes: #{notes}"}
+    """)
+  end
+
+  defp labels(alert), do: Enum.map_join(alert["labels"] || %{}, "; ", fn {k, v} -> "#{k}: #{v}" end)
+
+  defp words(alert) do
+    "#{alert["labels"] |> Kernel.||(%{}) |> Map.values() |> Enum.join(" ")} #{alert["detail"]}"
+    |> String.downcase()
+    |> then(&Regex.scan(~r/[a-z][a-z0-9_?.:]{2,}/, &1))
+    |> List.flatten()
+    |> MapSet.new()
+  end
+
+  defp jaccard(a, b), do: MapSet.size(MapSet.intersection(a, b)) / max(1, MapSet.size(MapSet.union(a, b)))
+
+  defp percent(probability), do: "#{round(probability * 100)}%"
 
   defp model_of(settings), do: settings["model"] || @model
 
@@ -90,6 +165,7 @@ defmodule GreptimeDB.Judge do
       "send" => true,
       "kind" => nil,
       "reason" => "Sent unjudged: #{model} couldn't be asked (#{String.slice(why, 0, 200)})",
+      "answers" => nil,
       "model" => model
     }
   end
