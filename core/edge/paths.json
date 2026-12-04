@@ -8,5 +8,6 @@
   "skills": "mcp",
   "apps": "mcp",
   "link": "mcp",
-  "webhooks": "mcp"
+  "webhooks": "mcp",
+  "containers": "containers"
 }

@@ -7,6 +7,7 @@
 import PATHS from "./paths.json";
 import mcp from "./mcp/mcp.ts";
 import presigner from "./presigner/presigner.ts";
+import containers from "./containers.ts";
 import relay from "./relay/relay.ts";
 import web, { browsing, page as clientPage } from "./web/web.ts";
 import { followCore } from "./updater/core.ts";
@@ -38,7 +39,7 @@ declare global {
   }
 }
 
-const PIECES = { mcp, presigner, relay };
+const PIECES = { mcp, presigner, relay, containers };
 
 /** A page a browser goes to that the piece or part its path names doesn't answer is the web client's, as an app's
  * place is there (`/notifications` is Notifications', whose part answers `/notifications/send`). */

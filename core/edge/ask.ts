@@ -59,14 +59,22 @@ export function unsigned(request: Request): Response {
   return problem(401, error, { code }, { date: new Date().toUTCString() });
 }
 
+const joined = (a: Uint8Array, b: Uint8Array) => {
+  const both = new Uint8Array(a.length + b.length);
+  both.set(a);
+  both.set(b, a.length);
+  return both;
+};
+
 /**
- * The key that signed `request`, whose body is `body`, or null. An ask carries `one-key`, `one-at` (ms) and
+ * The key that signed `request`, whose body is `body` (text, or bytes as they came), or null. An ask carries `one-key`, `one-at` (ms) and
  * `one-signature`, over its path, when it was made and its body.
  */
-export async function verifiedKey(request: Request, body: string): Promise<string | null> {
+export async function verifiedKey(request: Request, body: string | Uint8Array): Promise<string | null> {
   const key = request.headers.get("one-key");
   const at = request.headers.get("one-at");
   if (!(Math.abs(Date.now() - Number(at)) <= FRESH)) return null;
-  const message = `one/ask/1\n${new URL(request.url).pathname}\n${at}\n${body}`;
+  const head = `one/ask/1\n${new URL(request.url).pathname}\n${at}\n`;
+  const message = typeof body === "string" ? head + body : joined(utf8.encode(head), body);
   return (await signedBy(key, request.headers.get("one-signature"), message)) ? key : null;
 }

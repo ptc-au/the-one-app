@@ -161,13 +161,22 @@ const [network, relay] = await Promise.all([tunnel("servers"), tunnel("relay")])
 });
 
 // The edge answers at the network's address, which Cloudflare attaches to it, making its DNS record and certificate,
-// and reaches the network's servers at its tunnel's (`origin.ts`).
+// and reaches the network's servers at its tunnel's (`origin.ts`), and the network's containers at the fallback's Worker
+// where that's deployed (`containers.ts`): Cloudflare refuses a binding to a Worker that isn't there, so a network's
+// first deploy binds it on the next.
 const edge = built.workers.find(({ kind }) => kind === "edge");
 const edgeConfig = await Bun.file(`${here}/${config(edge.name)}`).json();
+const fallbackName = built.workers.find(({ kind }) => kind === "fallback")?.name;
+const containers = fallbackName && (await live(fallbackName)) ? [{ binding: "CONTAINERS", service: fallbackName, entrypoint: "Apps" }] : [];
 await Bun.write(
   `${here}/${config(edge.name, "deployed.jsonc")}`,
   JSON.stringify(
-    { ...edgeConfig, vars: { ...edgeConfig.vars, ORIGIN: `https://${network.host}`, RELAY_ORIGIN: `https://${relay.host}` }, routes: [{ pattern: at.hostname, custom_domain: true }] },
+    {
+      ...edgeConfig,
+      vars: { ...edgeConfig.vars, ORIGIN: `https://${network.host}`, RELAY_ORIGIN: `https://${relay.host}` },
+      routes: [{ pattern: at.hostname, custom_domain: true }],
+      services: [...(edgeConfig.services ?? []), ...containers],
+    },
     null,
     2,
   ),
