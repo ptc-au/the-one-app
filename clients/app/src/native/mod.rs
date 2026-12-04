@@ -517,6 +517,10 @@ fn events(kind: &Kind, to: &UnboundedSender<Value>, entrypoint: &str, subject: O
     let (to, entrypoint, subject, link, shown) = (to.clone(), entrypoint.to_owned(), subject.map(str::to_owned), link.to_owned(), window.clone());
     let opening_view = format!("{}|{entrypoint}", subject.as_deref().unwrap_or_default());
     let mut opened = false;
+    // Whether it's put away (a panel, or a phone's root window hidden), and whether its page is frozen: its views are on
+    // screen while it's neither (`visible`).
+    // A computer's launcher opens put away, a panel summoned as it's wanted.
+    let (mut put_away, mut frozen) = (launcher && !Native::phone(), false);
     move |event: Event| match event {
             // How long it took to open, from being asked to, as a page tells the app's window it has drawn: once, as
             // a page loaded again in it (`reloaded`) says its own (`Opening`).
@@ -555,7 +559,8 @@ fn events(kind: &Kind, to: &UnboundedSender<Value>, entrypoint: &str, subject: O
                 if menu_bar {
                     let _ = to.send(json!({"id": "opened", "command": "opened", "args": {"view": app, "ms": ms.round() as u64}}));
                 }
-                visible(&shown, &to, true);
+                put_away = false;
+                visible(&shown, &to, !frozen);
                 crate::memory::changed();
             }
             Event::Live => Opening::live(&opening_view),
@@ -577,12 +582,20 @@ fn events(kind: &Kind, to: &UnboundedSender<Value>, entrypoint: &str, subject: O
             // as things change: on PTC's Mac the count in Virtual Office's icon stayed what it was for minutes.
             Event::PutAway if menu_bar => {}
             Event::PutAway | Event::Hidden(true) => {
+                put_away = true;
                 visible(&shown, &to, false);
                 crate::memory::changed();
             }
             Event::Hidden(false) => {
-                visible(&shown, &to, true);
+                put_away = false;
+                visible(&shown, &to, !frozen);
                 crate::memory::changed();
+            }
+            // A frozen page's views ask nothing as servers say what changed, and ask again as it's resumed, as a window
+            // put away's do.
+            Event::Frozen(now) => {
+                frozen = now;
+                visible(&shown, &to, !frozen && !put_away);
             }
             // Its person is using something else, so a new build waiting for what they typed to be sent looks
             // again (`updater::ready`), as a web view's window does as its frames say they're done typing.

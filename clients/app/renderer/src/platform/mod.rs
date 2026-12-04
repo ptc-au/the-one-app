@@ -153,6 +153,8 @@ pub enum Event {
     PutAway,
     /// A phone's root window was hidden, or shown again, as the page over it shows an app (`Windows::hide`).
     Hidden(bool),
+    /// Its page was frozen, or resumed (`crate::lifecycle`): what it shows asks nothing meanwhile, as if it were put away.
+    Frozen(bool),
     /// A window that isn't a panel took the keyboard.
     Focused,
     /// A window that isn't a panel lost the keyboard: its person is using something else.
@@ -389,6 +391,8 @@ struct Window {
     looking: web_time::Instant,
     /// What it painted isn't on the screen yet: painted while it wasn't shown, or not drawn since.
     unshown: bool,
+    /// Whether its page is frozen (`crate::lifecycle`), as it last said (`Event::Frozen`).
+    frozen: bool,
     /// Its app's new version's page, starting beside the page it shows, and since when: the page it shows keeps running
     /// and taking what its person does until the new one has heard back from what it first asked, or has waited long
     /// enough, then the new one takes its place on the next frame (`Windows::swap`).

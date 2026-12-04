@@ -141,6 +141,11 @@ impl Windows {
         self.turned();
         for window in self.windows.values_mut() {
             window.timing.turned(started.elapsed());
+            // Its page was frozen or resumed since its last turn, by whatever changed it: its window's client hears.
+            let frozen = window.screen.as_ref().is_ok_and(|screen| screen.lifecycle_state().0 == crate::lifecycle::State::Frozen);
+            if std::mem::replace(&mut window.frozen, frozen) != frozen {
+                (window.on_event)(Event::Frozen(frozen));
+            }
         }
     }
 
