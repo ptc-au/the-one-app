@@ -365,19 +365,41 @@ async fn window(started: Instant, entrypoint: &str, subject: Option<&str>, link:
         Kind::Launcher(told, _) | Kind::MenuBarExtra(told) => told.take(),
         Kind::App(_) | Kind::Sheet(_) | Kind::Unopened(_) => None,
     };
+    // Its window holds `open`, and lets go of it as it closes, which ends its opening (`closed`).
+    let (open, closed) = tokio::sync::oneshot::channel::<std::convert::Infallible>();
+    let on_event = {
+        let mut on_event = on_event;
+        move |event| {
+            let _open = &open;
+            on_event(event)
+        }
+    };
     let opened = open_window(&view, options, on_event, &window, told)?;
 
-    // Its page, read and started meanwhile.
-    let page = match own {
-        Some(page) => Ok(Some(page)),
-        None => read(entrypoint, subject, listed.as_ref().expect("an app's page is listed")).await,
+    // Its page, read and started meanwhile, unless its person closes its window first: one still blank as its page
+    // was read (Settings, as the edge's new build reloaded the pages, 4 Dec) is closed, and its opening ends with it,
+    // so nothing of it keeps its app (`app_shim::KeepAlive`) and the next open opens it anew, where it opened nothing.
+    let reading = async {
+        let page = match own {
+            Some(page) => Ok(Some(page)),
+            None => read(entrypoint, subject, listed.as_ref().expect("an app's page is listed")).await,
+        };
+        let Some(Page { page, module, trusted, tables, name: _, icon }) = page? else { return Ok(None) };
+        let begun = start_page(&view, entrypoint, subject, &module, page, &tables, &to, &asked).await?;
+        anyhow::Ok(Some((begun, trusted, icon)))
     };
-    let Some(Page { page, module, trusted, tables, name: _, icon }) = page.inspect_err(|_| close(&window))? else {
+    let read = tokio::select! {
+        read = reading => read,
+        _ = closed => {
+            OPENING.lock().expect("nothing panics holding it").remove(&view);
+            return Ok(true);
+        }
+    };
+    let Some(((begun, tokens_page, chosen), trusted, icon)) = read.inspect_err(|_| close(&window))? else {
         close(&window);
         OPENING.lock().expect("nothing panics holding it").remove(&view);
         return Ok(false);
     };
-    let (begun, tokens_page, chosen) = start_page(&view, entrypoint, subject, &module, page, &tables, &to, &asked).await.inspect_err(|_| close(&window))?;
 
     // Its window shows its page.
     let fragment = link.split_once('#').map(|(_, fragment)| fragment.to_owned());
