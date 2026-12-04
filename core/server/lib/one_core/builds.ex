@@ -153,15 +153,24 @@ defmodule OneCore.Builds do
 
   @doc """
   Keeps which build the device whose key is `device`, `by`'s, says it is, the protocol it speaks, its name and the
-  `command` that ran it if a terminal did, when that's changed.
+  `command` that ran it if a terminal did, when that's changed, and the build isn't an older one than it kept. Every
+  program that runs as the device says it, as its token renews: an agent's `one mcp` runs for as long as its agent
+  does, on the build it started on, so the device's record went back to it every half hour while the app ran a newer
+  one (Andre's Mac, 4 Dec: `0.51.2+7057` over `0.51.20+7124`). So the record is the newest build any of them says.
   """
   def seen(by, device, %{} = info) do
     info = Map.take(info, ~w(build target name protocol command))
     blob = "#{by}/devices/#{device}"
 
     case Bucket.read(blob) do
-      {:ok, was, tag} -> if JSON.decode!(was) != info, do: Bucket.replace(blob, JSON.encode!(info), tag)
-      :absent -> Bucket.write(blob, JSON.encode!(info))
+      {:ok, was, tag} ->
+        was = JSON.decode!(was)
+
+        if was != info and count(info["build"]) >= count(was["build"]),
+          do: Bucket.replace(blob, JSON.encode!(info), tag)
+
+      :absent ->
+        Bucket.write(blob, JSON.encode!(info))
     end
 
     :ok
