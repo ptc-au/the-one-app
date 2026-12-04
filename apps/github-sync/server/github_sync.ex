@@ -203,7 +203,7 @@ defmodule GitHubSync do
   # Whoever has the address could send it, and all it does is sync, which reads only what GitHub says.
   @impl true
   def webhook(call, %{method: "POST", name: "github", headers: headers}) do
-    event = Enum.find_value(headers, fn [name, value] -> String.downcase(name) == "x-github-event" && value end)
+    event = Enum.find_value(headers, fn {name, value} -> String.downcase(name) == "x-github-event" && value end)
     if event in ["push", "create", "delete", "installation_repositories"], do: Task.start(fn -> call("sync", %{}, call) end)
     {:ok, %{status: 202, headers: [], body: ""}}
   end
