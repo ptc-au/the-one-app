@@ -204,6 +204,7 @@ defmodule OneCore.Servers do
     if at = Application.get_env(:one_core, :address) do
       path = "/presence"
       response = Edge.send!(method: :get, url: at <> path, params: [keys: Enum.join(keys, ",")], headers: Edge.signed(path, ""))
+      if response.status == 200, do: told_active(response.body["active"])
       presence = if response.status == 200, do: response.body["presence"] || %{}, else: %{}
       Map.new(keys, &{&1, presence[&1]["server_ready"]})
     else
@@ -211,12 +212,60 @@ defmodule OneCore.Servers do
     end
   end
 
+  # How long the edge's word that this server is the active one holds: as long as the edge waits to take a server
+  # that says nothing for gone (`SILENT` in `core/edge/relay/presence.ts`).
+  @silent 45_000
+
   @doc """
-  Whether this server is the one of `keys` to do what one of them is enough for: the first by its key of those ready
-  and on a build as new as its own. A server that's stepped aside is behind (`behind?/0`), so the next does it in its
-  place.
+  The network's active server and its epoch, as the edge last said (`core/edge/relay/holder.ts`), `%{"key" => key,
+  "epoch" => epoch}`, the key `nil` for none; `nil` where the edge hasn't said, as one from before it did.
+  """
+  def active, do: :persistent_term.get({__MODULE__, :active}, nil)
+
+  @doc """
+  Whether this server is the network's active one: the one that runs the network's work and holds what that holds.
+  The edge says so each time this server says what it is, every 15 s (`say/0`), and as it moves; one that hasn't heard
+  it for `@silent` isn't, as the edge has taken it for gone by then and may have named another. `nil` where the edge
+  hasn't said (`active/0`).
+  """
+  def active? do
+    case active() do
+      nil -> nil
+      %{"key" => key} -> key == Server.key() and System.os_time(:millisecond) - :atomics.get(:persistent_term.get({__MODULE__, :activity}), 3) < @silent
+    end
+  end
+
+  # The edge said who the network's active server is, `said`, now. Whoever waits on it moving is told
+  # (`OneCore.Waiting`'s `:active`), with the epoch.
+  defp told_active(%{"key" => key, "epoch" => epoch}) when (is_binary(key) or is_nil(key)) and is_integer(epoch) do
+    if key == Server.key(), do: :atomics.put(:persistent_term.get({__MODULE__, :activity}), 3, System.os_time(:millisecond))
+    said = %{"key" => key, "epoch" => epoch}
+
+    case active() do
+      %{"epoch" => was} when was >= epoch ->
+        :ok
+
+      _older ->
+        :persistent_term.put({__MODULE__, :active}, said)
+        Registry.dispatch(OneCore.Waiting, :active, fn waiting -> for {process, _} <- waiting, do: send(process, {:active, said}) end)
+    end
+  end
+
+  defp told_active(_none), do: :ok
+
+  @doc """
+  Whether this server is the one of `keys` to do what one of them is enough for: the network's active server
+  (`active?/0`), or, where the edge hasn't said which that is, the first by its key of those ready and on a build as
+  new as its own. A server that's stepped aside is behind (`behind?/0`), so the next does it in its place.
   """
   def first?(keys) do
+    case active?() do
+      nil -> first_ready?(keys)
+      active -> active
+    end
+  end
+
+  defp first_ready?(keys) do
     {me, mine} = {Server.key(), Builds.count(Builds.build())}
     not Enum.any?(keys, &(&1 < me and ready?(&1) == true and Builds.count(build(&1)) >= mine))
   end
@@ -291,6 +340,7 @@ defmodule OneCore.Servers do
       response = Edge.send!(method: :get, url: at <> path, params: params, headers: Edge.signed(path, ""))
       build = List.first(Req.Response.get_header(response, "one-version"))
       body = if is_map(response.body), do: response.body, else: %{}
+      told_active(body["active"])
       %{"build" => build, "protocol" => Protocol.of(body["protocol"]), "presence" => body["presence"] || %{}}
     end
   rescue
@@ -344,7 +394,7 @@ defmodule OneCore.Servers do
   # When it last took a call (`called/0`) and when the next alarm it saw is due (`alarm/1`), in milliseconds since
   # 1970, kept where a call notes it without copying anything (`:atomics`), which this process, the application's,
   # makes as it starts.
-  def activity, do: :persistent_term.put({__MODULE__, :activity}, :atomics.new(2, signed: false))
+  def activity, do: :persistent_term.put({__MODULE__, :activity}, :atomics.new(3, signed: false))
 
   @doc """
   Notes that this server took a call now, which it says at the edge (`say/0`): the network's fallback server sleeps
@@ -409,6 +459,7 @@ defmodule OneCore.Servers do
   # server runs the network's relay (`OneCore.Tunnel`).
   defp heard(%{"update" => update, "moved" => moved} = said) do
     GenServer.cast(OneCore.Tunnel, {:relay, said["relay"] == Server.key()})
+    told_active(said["active"])
     if is_map(said["devices"]), do: :persistent_term.put({__MODULE__, :runs}, said["devices"])
 
     if is_binary(update) and update != :persistent_term.get({__MODULE__, :update}, nil) do

@@ -676,6 +676,12 @@ defmodule OneCore.Tools.Definitions do
             type: ["object", "null"],
             description: "The protocols the network's edge speaks, if it's reached"
           },
+          active: %{
+            type: ["object", "null"],
+            description:
+              "The network's active server, the one that runs its work, as the edge last said: its `key` (null for none) " <>
+                "and `epoch`, which goes up each time it moves; null where the edge hasn't said"
+          },
           latest: %{
             type: "object",
             description: "The latest build of each kind of machine, by its name: server-runtime/linux-x86_64"

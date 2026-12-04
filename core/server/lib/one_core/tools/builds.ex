@@ -83,6 +83,7 @@ defmodule OneCore.Tools.Builds do
       network: network(Task.await(update, :infinity), servers),
       edge: edge["build"],
       edge_protocol: edge["protocol"],
+      active: Servers.active(),
       latest: Task.await(latest, :infinity),
       servers: servers,
       devices: devices,
