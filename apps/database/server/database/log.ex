@@ -9,8 +9,8 @@ defmodule Database.Log do
 
   `snapshot/<number>` is the whole database file as it was after that log blob, which any SQLite opens. The newest
   two are kept and the ones before them removed, since the log after a snapshot is all that's read with it. So the
-  entries before the older snapshot are never read again by a server opening the database, and they may be removed
-  (`compact/2`).
+  entries before the older snapshot are never read again by a server opening the database, and they're removed
+  (`compact/2`), as one a transaction is the most of a bucket's blobs (4 Dec: 83,519 of Virtual Office's, PTC).
 
   A removed number would let a server that's behind write it again, as one that held the lease before it was cut off
   for long, or one that read the log just before it moved on: the write lands where no one reads. So `log/floor`
@@ -118,9 +118,22 @@ defmodule Database.Log do
     :ok
   end
 
-  # Raises the floor to `older`, the older of the two snapshots kept: the entries before it may be removed.
+  # How many entries are removed at once, each a trip to the bucket.
+  @removed_together 16
+
+  # Removes the log's entries before `older`, the older of the two snapshots kept, once the floor says they may be
+  # gone. Each is removed only once the floor's past it, so a server stopped partway leaves the rest to the next
+  # snapshot's, and one that lists an entry written after the floor was raised, below it, by a server that was behind,
+  # removes that too.
   defp compact(artifact, older) do
-    Artifact.update(artifact, "log/floor", &Integer.to_string(max(older, if(&1, do: String.to_integer(&1), else: 0))))
+    floor = Artifact.update(artifact, "log/floor", &Integer.to_string(max(older, if(&1, do: String.to_integer(&1), else: 0))))
+    floor = String.to_integer(floor)
+
+    artifact
+    |> Artifact.list("log/")
+    |> Enum.filter(&match?({number, ""} when number < floor, Integer.parse(Path.basename(&1))))
+    |> Task.async_stream(&Artifact.remove(artifact, &1), max_concurrency: @removed_together, timeout: :infinity)
+    |> Stream.run()
   end
 
   @doc """

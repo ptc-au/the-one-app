@@ -1,4 +1,4 @@
-# A database's lease, checked seven ways: `elixir apps/database/server/checks/lease.exs`.
+# A database's lease, checked eight ways: `elixir apps/database/server/checks/lease.exs`.
 #
 # 1. Two servers that each think they may write the log's next entry, the one holding the lease committing a
 #    transaction or handing it on as it stops, and one that couldn't reach it taking the lease over, for every reason
@@ -29,6 +29,11 @@
 #    peer is ready: the call is answered, the peer takes the lease only where neither build answers it, and the next
 #    build holds it from the log at once. Handing it on as it says it's stopping, and ending with the call still
 #    running, as before 4 Dec, must each be killed.
+# 8. The log's entries before the older of the two newest snapshots removed (`Database.Log`'s `compact/2`), twice, as a
+#    server cut off since it held the lease writes the next entry it knew of, one opening the database reads the log
+#    slowly and takes the lease, and a restore brings back an old snapshot and entries: nothing answered as logged is
+#    lost, nobody holds the lease from a log that moved on, and the database is whole, with a server stopping partway,
+#    the one removing entries among them. The log without its floor must be killed.
 # Where the lease goes, of the servers that may hold it, is `OneCore.Placement`'s, checked with calls in
 # `core/server/checks/placement.exs`: part 1 here is what makes taking it at once from a holder that isn't ready safe,
 # however wrongly it was judged, as the log's entry number is the fencing token that refuses a stale owner's writes.
@@ -554,6 +559,98 @@ reopening = fn blind ->
   })
 end
 
+# Part 8. The log moves on past servers that are behind, and its old entries are removed (`Database.Log`'s `compact/2`).
+# h2 held the lease from entry 3, wrote pages "b", "c" and "d" as entries 4 to 6, and handed it on at 7. In `:writer`,
+# snapshots 2 and 4 are kept, and h2's process that keeps snapshot 6 runs now, removing snapshot 2 and the entries
+# before 4, as h1, which held the lease to entry 2 and was cut off since, logs a write as entry 3, and a restore brings
+# back what a backup made before held (snapshot 2, entries 1 to 3), writing each only where it's gone, as
+# `Backups.Run.restore/2` does. In `:reader`, only snapshot 2 is kept, and h2's processes keep 4 and then 6, as h3 opens
+# the database as `Database.Lease`'s `look` does, slowly: reads the newest snapshot's number, the log after it, takes
+# the lease where it's free and reads the log into the copy it kept at entry 2, or the snapshot into a new one. They're
+# two scenarios as together they're more interleavings than a check runs. A server may stop partway, the one removing
+# entries among them. `blind` is the log without its floor: a write answered wherever it lands, and a read that ends
+# where an entry is missing.
+compacting = fn blind, part ->
+  log = fn number -> artifact.prefix <> "log/" <> String.pad_leading("#{number}", 16, "0") end
+  snapshot = fn number -> artifact.prefix <> "snapshot/" <> String.pad_leading("#{number}", 16, "0") end
+  files = Map.new(~w(keep4 keep6 h3)a, &{&1, Path.join(System.tmp_dir!(), "lease-check-#{&1}-#{System.pid()}")})
+  write = fn number, entry ->
+    if blind, do: OneCore.Artifact.write(artifact, "log/" <> String.pad_leading("#{number}", 16, "0"), :erlang.term_to_binary(entry)), else: Log.write(artifact, number, entry)
+  end
+  since = fn from ->
+    if blind, do: Stream.iterate(from + 1, &(&1 + 1)) |> Stream.map(&Log.entry(artifact, &1)) |> Enum.take_while(& &1), else: Log.since(artifact, from)
+  end
+  backup = [{log.(1), %{server: "h1"}}, {log.(2), %{server: "h1", size: 1, pages: [{1, "a"}]}}, {log.(3), %{server: "h2"}}]
+
+  # The database as a server opening it now reads it: the newest snapshot, then the log after it.
+  database = fn ->
+    newest = Explore.Bucket.list_all(artifact.prefix <> "snapshot/") |> List.last()
+    from = newest |> Path.basename() |> String.to_integer()
+    after_it = Stream.iterate(from + 1, &(&1 + 1)) |> Stream.map(entry) |> Enum.take_while(& &1)
+    pages = for %{pages: [{1, page}]} <- after_it, do: page
+    {List.last([Explore.Bucket.get(newest) | pages]), from + length(after_it)}
+  end
+
+  open = fn open ->
+    from = Rules.from(2, Log.snapshot(artifact))
+
+    case since.(from) do
+      :gone ->
+        open.(open)
+
+      entries ->
+        number = from + length(entries)
+        # Its copy kept at entry 2 where it's that, or the snapshot.
+        read = fn -> if from == 2, do: File.write!(files.h3, "a") && Log.apply_entries(entries, files.h3), else: Log.restore(artifact, from, entries, files.h3) end
+        copy = fn number -> with(:ok <- read.(), do: {:hold, number, File.read!(files.h3)}, else: (:gone -> open.(open))) end
+
+        case Rules.found(List.last(entries) || Log.entry(artifact, from), "h3", true) do
+          :take -> if write.(number + 1, %{server: "h3"}) == :ok, do: copy.(number + 1), else: open.(open)
+          :hold -> copy.(number)
+          other -> other
+        end
+    end
+  end
+
+  Explore.explore(%{
+    name: "the log's old entries are removed as a server that's behind #{if part == :writer, do: "writes it", else: "reads it"}",
+    world: fn ->
+      world.()
+      for {key, entry} <- backup, do: Explore.Bucket.put(key, :erlang.term_to_binary(entry))
+      for {number, entry} <- [{4, %{server: "h2", size: 1, pages: [{1, "b"}]}}, {5, %{server: "h2", size: 1, pages: [{1, "c"}]}}, {6, %{server: "h2", size: 1, pages: [{1, "d"}]}}, {7, %{server: nil}}],
+          do: Explore.Bucket.put(log.(number), :erlang.term_to_binary(entry))
+      Explore.Bucket.put(snapshot.(2), "a")
+      if part == :writer, do: Explore.Bucket.put(snapshot.(4), "b")
+      File.write!(files.keep4, "b")
+      File.write!(files.keep6, "d")
+    end,
+    requests:
+      %{
+        writer: %{
+          keeper: fn _world -> Log.keep(artifact, 6, files.keep6) end,
+          h1: fn _world -> write.(3, %{server: "h1", size: 1, pages: [{1, "h1's"}]}) end,
+          restore: fn _world -> for({key, entry} <- [{snapshot.(2), "a"} | Enum.map(backup, fn {key, entry} -> {key, :erlang.term_to_binary(entry)} end)], do: OneCore.Bucket.write(key, entry)) && :restored end
+        },
+        reader: %{
+          keeper: fn _world -> Log.keep(artifact, 4, files.keep4) && Log.keep(artifact, 6, files.keep6) end,
+          h3: fn _world -> open.(open) end
+        }
+      }[part],
+    crashes: 1,
+    loses: 1,
+    always: fn run ->
+      {data, last} = database.()
+
+      cond do
+        run.results[:h1] == {:ok, :ok} -> "h1 was told its write is logged as entry 3, and nobody reads it"
+        data != "d" -> "the database is #{inspect(data)} as a server opens it, not \"d\""
+        match?({:ok, {:hold, _, _}}, run.results[:h3]) and run.results[:h3] != {:ok, {:hold, last, "d"}} -> "h3 holds the lease as #{inspect(run.results[:h3])}, and the log is at #{last} with the database as \"d\""
+        true -> nil
+      end
+    end
+  })
+end
+
 {interleavings, broken} = results
 IO.puts("#{if broken == %{}, do: "ok    ", else: "BROKEN"} the holder logs a write or hands the lease on as another server takes the lease: #{interleavings} interleavings")
 for {violation, run} <- broken, do: IO.puts("  #{violation}\n  counterexample:\n    #{Enum.join(run.trace, "\n    ")}\n  answers: #{inspect(run.results)}\n")
@@ -612,4 +709,22 @@ mutants =
     killed
   end
 
-System.halt(if not Enum.all?(over) or not Enum.all?(mutants) or kept_broken != %{} or not stale or broken != %{} or read_broken != %{} or open_broken != %{} or start_broken != %{} or not found or not Enum.all?(killed), do: 1, else: 0)
+compacted =
+  for part <- [:writer, :reader] do
+    {compact_interleavings, compact_broken} = compacting.(false, part)
+    IO.puts("#{if compact_broken == %{}, do: "ok    ", else: "BROKEN"} the log's old entries are removed as a server that's behind #{if part == :writer, do: "writes", else: "reads"} it: #{compact_interleavings} interleavings")
+    for {violation, run} <- compact_broken, do: IO.puts("  #{violation}\n  counterexample:\n    #{Enum.join(run.trace, "\n    ")}\n  answers: #{inspect(run.results)}\n")
+    compact_broken == %{}
+  end
+
+# Without the floor, a write that landed where the log moved on must be found answered, and a server found holding a
+# log that moved on, or the check couldn't tell.
+floorless =
+  for {part, found} <- [writer: "nobody reads it", reader: "h3 holds"] do
+    {_interleavings, broken} = compacting.(true, part)
+    killed = Enum.any?(Map.keys(broken), &(&1 =~ found))
+    IO.puts("#{if killed, do: "ok    ", else: "WEAK  "} without the floor, the check finds #{found}: #{Enum.join(Map.keys(broken), "; ")}")
+    killed
+  end
+
+System.halt(if not Enum.all?(compacted) or not Enum.all?(floorless) or not Enum.all?(over) or not Enum.all?(mutants) or kept_broken != %{} or not stale or broken != %{} or read_broken != %{} or open_broken != %{} or start_broken != %{} or not found or not Enum.all?(killed), do: 1, else: 0)

@@ -16,11 +16,11 @@ defmodule Backups.Run do
   the ones nothing holds; a backup's list is read back from there, by the digest kept here, when what it holds is needed.
 
   A database is a snapshot and a log after it, where a snapshot is written whole and then the ones before the
-  newest two are removed, and the log is only added to, its entries before the older snapshot being replaced by
-  empty ones two days after (`Database.Log`). So the logs and the snapshots are listed last, once the rest is read,
-  each database's log before its snapshots, as their names sort: the snapshots a backup holds are the newest as the
-  last of the backup began, and the log it holds is whole from the older of those on for as long as a backup takes,
-  so it holds the database as it was at some moment, whatever was written meanwhile.
+  newest two are removed, and the log is only added to, its entries before the older snapshot being removed
+  (`Database.Log`). So the logs and the snapshots are listed last, once the rest is read, each database's log before
+  its snapshots, as their names sort: the snapshots a backup holds are the newest as the last of the backup began,
+  and an entry gone from the log as it was listed was before the older of those, so the log it holds is whole from
+  there on, and it holds the database as it was at some moment, whatever was written meanwhile.
 
   Old backups go by the rule `Backups` says, and with them the objects no backup kept holds any more, and the
   orphans: an object sent but not yet recorded when a backup was cut short stays there, which no backup holds, until
