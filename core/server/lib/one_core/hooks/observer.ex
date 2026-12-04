@@ -23,10 +23,29 @@ defmodule OneCore.Hooks.Observer do
     end
   end
 
+  @doc """
+  Waits for each app's observing to be told what it was given by now, until `until` by the monotonic clock, in
+  milliseconds, as a server stopping does (`OneCore.Application.prep_stop/1`), so an observer isn't cut partway. Gives
+  how many hadn't been told by then.
+  """
+  def drain(until) do
+    Enum.count(DynamicSupervisor.which_children(OneCore.Hooks), fn {_id, observer, _type, _modules} ->
+      try do
+        GenServer.call(observer, :drained, max(until - System.monotonic_time(:millisecond), 0)) != :ok
+      catch
+        :exit, _why -> true
+      end
+    end)
+  end
+
   def start_link(app), do: GenServer.start_link(__MODULE__, app, name: {:via, Registry, {__MODULE__, app}})
 
   @impl true
   def init(app), do: {:ok, app}
+
+  # Answered once what it was given before is told, as messages are taken in order.
+  @impl true
+  def handle_call(:drained, _from, app), do: {:reply, :ok, app}
 
   @impl true
   def handle_info({:observed, observed}, {at, name} = app) do

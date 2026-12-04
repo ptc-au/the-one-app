@@ -28,12 +28,22 @@ defmodule OneCore.Placement do
   end
 
   @doc """
-  The servers to place among (`place/3`): those `ready`, and `at` too where the relay says only that it's `stopped`
-  (`OneCore.Apps.stopped/1`), as it says of a server whose connection to it dropped, though it's running and answers
-  others directly. Where it is now isn't moved from for that: it's asked, and moved from once it doesn't answer, as
-  `Database.Lease` takes a lease from a holder that doesn't. Every lease moved at once before: the relay Worker hit
-  Cloudflare's CPU limit and dropped ptc-network-server's connection, which then handed every lease it held to a
-  laptop (PTC, 2 Dec).
+  The servers to place among (`place/3`): those `ready`, and `at` too where it's `returning` (`returning?/1`), as the
+  relay says of a server whose connection to it dropped, though it's running and answers others directly, and of one
+  whose next build is taking over from it. Where it is now isn't moved from for that: it's asked, and moved from once
+  it doesn't answer, as `Database.Lease` takes a lease from a holder that doesn't. Every lease moved at once before: the
+  relay Worker hit Cloudflare's CPU limit and dropped ptc-network-server's connection, which then handed every lease it
+  held to a laptop (PTC, 2 Dec); and a server restarting for an update handed every lease to the network's Cloudflare
+  fallback, awake just then, and its next build took them back, each move seconds of "isn't answering right now"
+  (personal network, 4 Dec, 01:59 and 04:26).
   """
-  def kept(ready, stopped, at), do: if(at in stopped and at not in ready, do: ready ++ [at], else: ready)
+  def kept(ready, returning, at), do: if(at in returning and at not in ready, do: ready ++ [at], else: ready)
+
+  @doc """
+  Whether a server whose presence is `presence` (`OneCore.Servers.presence/1`, or what this one says of itself,
+  `OneCore.Release.status/0`) isn't ready but is coming back by the same key, so what it holds stays with it
+  (`kept/3`): the relay says only that it's stopped, or it's being taken over by its next build (`server_update_status`
+  `verifying`), which `one serve run` starts beside it, or after it, as it stops, and which answers by its key.
+  """
+  def returning?(presence), do: presence["server_ready_reason"] == "stopped" or presence["server_update_status"] == "verifying"
 end

@@ -48,12 +48,13 @@ defmodule OneCore.Jobs do
   @alarms 60
 
   # Asks for each app that has a job due since `at` and runs here, apart from the others, and waits for the next time
-  # any app has one.
+  # any app has one. A server that isn't up asks for none, as one stopping waits for what it runs by itself
+  # (`OneCore.Asks.drain/1`) and starts nothing more: whichever is up asks for what was due meanwhile.
   defp schedule_next(%{at: at, timer: timer} = clock) do
     if timer, do: Process.cancel_timer(timer)
     now = System.os_time(:second)
     scheduled = Apps.scheduled()
-    clock = asked(clock, scheduled, at, now)
+    clock = if OneCore.Server.up?(), do: asked(clock, scheduled, at, now), else: clock
 
     next =
       for {_owner, _name, jobs, _trusted, _own} <- scheduled, job <- jobs, do: (div(now, job.every) + 1) * job.every

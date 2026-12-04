@@ -440,7 +440,7 @@ by app: each name with what it's for. Where the server's env file lacks one, the
 
     OneCore.Placement.place(
       servers,
-      OneCore.Placement.kept(ready(servers), stopped(servers), Server.key()),
+      OneCore.Placement.kept(ready(servers), returning(servers), Server.key()),
       Server.key()
     )
   end
@@ -455,13 +455,18 @@ by app: each name with what it's for. Where the server's env file lacks one, the
   end
 
   @doc """
-  Which of the servers whose keys are `keys` the relay says only are stopped (`OneCore.Servers.presence/1`): ones it
-  has no connection to, whether they're off or only its connection dropped, which it can't tell apart. This one while
-  it's up, as it knows it's running.
+  Which of the servers whose keys are `keys` are away but coming back (`OneCore.Placement.returning?/1`): the relay
+  says only that they're stopped, as it says of one whose connection to it dropped, or they're being taken over by
+  their next build, which answers by the same key. This one while it's up, as it knows it's running, or while its own
+  next build takes over from it.
   """
-  def stopped(keys) do
+  def returning(keys) do
     me = Server.key()
-    Enum.filter(keys, &(Servers.presence(&1)["server_ready_reason"] == "stopped" and (&1 != me or Server.up?())))
+
+    Enum.filter(keys, fn
+      ^me -> OneCore.Placement.returning?(OneCore.Release.status()) or (Servers.presence(me)["server_ready_reason"] == "stopped" and Server.up?())
+      key -> OneCore.Placement.returning?(Servers.presence(key) || %{})
+    end)
   end
 
   @doc "Whether this server takes such a call (`takers/1`)."

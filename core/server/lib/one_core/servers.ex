@@ -224,15 +224,6 @@ defmodule OneCore.Servers do
   @doc "The build the server whose key is `key` says it runs (`OneCore.Builds.say/1`), `nil` where it says none."
   def build(key), do: said(key)["build"]
 
-  @doc """
-  Whether the server whose key is `key` is restarting to take an update, as it says (`OneCore.Builds.say/1`): read
-  again, not as cached, as it says so just before it hands its databases' leases on (`OneCore.Release.told/1`).
-  """
-  def updating?(key) do
-    Cache.invalidate(__MODULE__, {:build, key})
-    said(key)["server_update_status"] == "verifying"
-  end
-
   # What the server whose key is `key` says of itself (`OneCore.Builds.say/1`).
   defp said(key), do: cached({:build, key}, fn -> read("servers/#{key}/build", %{}) end)
 

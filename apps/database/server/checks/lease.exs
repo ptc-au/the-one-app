@@ -1,4 +1,4 @@
-# A database's lease, checked four ways: `elixir apps/database/server/checks/lease.exs`.
+# A database's lease, checked seven ways: `elixir apps/database/server/checks/lease.exs`.
 #
 # 1. Two servers that each think they may write the log's next entry, the one holding the lease committing a
 #    transaction or handing it on as it stops, and one that couldn't reach it taking the lease over, for every reason
@@ -25,6 +25,10 @@
 #    as another server takes the lease, writes and hands it on: it reads the log after the entry its copy is at
 #    (`Rules.from/2`) into the copy, with the real `Database.Log`, and what it holds is the database as the log has it
 #    at the entry it holds from. A copy used without the entries after it, a version not compared, must be killed.
+# 7. A server holding the lease stopping with a call in flight as its next build takes over by the same key, while a
+#    peer is ready: the call is answered, the peer takes the lease only where neither build answers it, and the next
+#    build holds it from the log at once. Handing it on as it says it's stopping, and ending with the call still
+#    running, as before 4 Dec, must each be killed.
 # Where the lease goes, of the servers that may hold it, is `OneCore.Placement`'s, checked with calls in
 # `core/server/checks/placement.exs`: part 1 here is what makes taking it at once from a holder that isn't ready safe,
 # however wrongly it was judged, as the log's entry number is the fencing token that refuses a stale owner's writes.
@@ -33,7 +37,7 @@ Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2
 
 Explore.require(
   root,
-  ~w(core/server/lib/one_core/edge/unreachable.ex core/server/lib/one_core/bucket.ex core/server/checks/explore/bucket.ex core/server/lib/one_core/artifact.ex
+  ~w(core/server/lib/one_core/placement.ex core/server/lib/one_core/edge/unreachable.ex core/server/lib/one_core/bucket.ex core/server/checks/explore/bucket.ex core/server/lib/one_core/artifact.ex
      apps/database/server/database/log.ex apps/database/server/database/lease/rules.ex)
 )
 
@@ -384,6 +388,118 @@ starting = fn order ->
   })
 end
 
+# Part 7. h1 holds the lease (entry 1) and stops as its next build takes over, which answers by the same key, `h1`, as
+# `one serve run` takes an update; a call it took is still running, and h2, a peer that's ready (as the network's
+# Cloudflare fallback is, awake), is asked for the database. Each decides where the lease goes as `Database.Lease` does,
+# with the real `OneCore.Placement`: h1, as it says it's stopping, hands it on where `place/3` doesn't keep it there
+# (`yields?/1`), and as its process ends, where it isn't `returning?/1`; h2, following h1, takes it at once where
+# `place/3` doesn't keep it on h1 (`handed_on?/2`), and otherwise asks h1, taking it only where h1 doesn't answer, as
+# it doesn't while it stops and until its next build has taken over: the lease moves only for a call in that gap. The
+# next build starts once the one before has stopped, reads the log and holds what names `h1`. `rule` is how h1 decides
+# and how h2 reads it: `:now`; `:before`, h1 handing the lease on as it says it's stopping and only a stopped holder
+# kept (until 4 Dec), which must be found moving the lease and refusing the call; and `:no_drain`, nothing waiting for
+# the call before h1's process ends (until 4 Dec), which must be found cutting it.
+taking_over = fn rule, peered ->
+  # What the relay says of h1, and what h1 says of itself, as each step leaves it.
+  says = fn ->
+    case :ets.lookup_element(:takeover, :h1, 2) do
+      :running -> %{"server_ready" => true, "server_update_status" => "verifying"}
+      :stopping -> %{"server_ready_reason" => "draining", "server_daemon_status" => "stopping", "server_update_status" => "verifying"}
+      :stopped -> %{"server_ready_reason" => "stopped", "server_update_status" => "verifying"}
+    end
+  end
+
+  returning? = fn presence -> if rule != :before, do: OneCore.Placement.returning?(presence), else: presence["server_ready_reason"] == "stopped" end
+  # Where the lease goes, as `server` sees it held by `holder` (`Database.Lease`'s `placed/2`): of h1 and h2, h2 is
+  # ready, and h1 only while it's running.
+  placed = fn holder ->
+    presence = says.()
+    ready = Enum.filter(["h1", "h2"], &(&1 == "h1" and presence["server_ready"] == true or &1 == "h2" and peered))
+    returning = if returning?.(presence), do: ["h1"], else: []
+    OneCore.Placement.place(["h1", "h2"], OneCore.Placement.kept(ready, returning, holder), holder)
+  end
+
+  # h1 holds where the log's last entry names it, and h1 holds it here (it hasn't handed it on).
+  last = fn -> Enum.reduce_while(2..9, entry.(1), fn n, was -> if e = entry.(n), do: {:cont, e}, else: {:halt, was} end) end
+  next = fn -> Enum.find(2..9, &(entry.(&1) == nil)) end
+  hand_on = fn -> Log.write(artifact, next.(), %{server: nil}) && :ets.insert(:takeover, {:handed, true}) end
+  holds? = fn -> not :ets.lookup_element(:takeover, :handed, 2) and last.() == %{server: "h1"} end
+
+  job = fn ->
+    Explore.step("h1's job runs its transaction")
+
+    cond do
+      :ets.lookup_element(:takeover, :h1, 2) == :stopped -> :cut
+      holds?.() -> :answered
+      # Another took the lease, or may: the call is passed to it, where it's ready (`Database`'s `taken_over/3`).
+      last.() == %{server: "h2"} or peered -> :passed
+      true -> :refused
+    end
+  end
+
+  old = fn ->
+    Explore.step("h1 says it's stopping") && :ets.insert(:takeover, {:h1, :stopping})
+    placing = placed.("h1")
+    if rule == :before or (placing != [] and "h1" not in placing), do: hand_on.()
+    # The call it took, its scheduled job's, answered from its copy where it still holds the lease, and refused
+    # otherwise, as a stopping server takes nothing: run before its process ends, as `prep_stop/1` waits for it.
+    answered = if rule != :no_drain, do: job.()
+    Explore.step("h1's process ends")
+    if holds?.() and (rule == :before or not returning?.(says.())), do: hand_on.()
+    :ets.insert(:takeover, {:h1, :stopped})
+    Explore.step("h1's next build takes over")
+    found = Rules.found(last.(), "h1", false)
+    :ets.insert(:takeover, {:next, found == :hold})
+    {answered, found}
+  end
+
+  peer = fn ->
+    case Explore.step("h2 reads the log") && Rules.found(last.(), "h2", true) do
+      {:follow, "h1"} ->
+        cond do
+          "h1" not in placed.("h1") -> {:took, :at_once, Log.write(artifact, next.(), %{server: "h2"})}
+          # Only the next build answers it: h1 refuses what it's asked once it says it's stopping (`OneCore.Server.close/1`).
+          Explore.step("h2 asks h1") && (:ets.lookup_element(:takeover, :h1, 2) == :running and holds?.() or :ets.lookup_element(:takeover, :next, 2)) -> :asked
+          true -> {:took, :unanswered, Log.write(artifact, next.(), %{server: "h2"})}
+        end
+
+      :take ->
+        {:took, :free, Log.write(artifact, next.(), %{server: "h2"})}
+
+      other ->
+        other
+    end
+  end
+
+  Explore.explore(%{
+    name: "a holder stops with a call in flight as its next build takes over#{if peered, do: ", and a peer is ready"}",
+    world: fn ->
+      world.()
+      if :ets.whereis(:takeover) != :undefined, do: :ets.delete(:takeover)
+      :ets.new(:takeover, [:named_table, :public])
+      :ets.insert(:takeover, [{:h1, :running}, {:handed, false}, {:next, false}])
+    end,
+    requests:
+      Map.merge(
+        %{h1: fn _world -> old.() end},
+        Map.merge(if(peered, do: %{h2: fn _world -> peer.() end}, else: %{}), if(rule == :no_drain, do: %{job: fn _world -> job.() end}, else: %{}))
+      ),
+    crashes: 0,
+    loses: 0,
+    always: fn run ->
+      took = with({:ok, {:took, how, _}} <- run.results[:h2], do: how, else: (_ -> nil))
+
+      cond do
+        took in [:at_once, :free] -> "h2 took the lease from h1 (#{took}) while h1 or its next build answered for it"
+        match?({:ok, {:refused, _}}, run.results[:h1]) or run.results[:job] == {:ok, :refused} -> "the call h1 took was refused as it stopped"
+        run.results[:job] == {:ok, :cut} -> "the call h1 took was cut as its process ended"
+        took == nil and not match?({:ok, {_, :hold}}, run.results[:h1]) -> "h1's next build doesn't hold the lease, and nobody took it: #{inspect(run.results[:h1])}"
+        true -> nil
+      end
+    end
+  })
+end
+
 # Part 6. h1 held the lease to entry 2, a write of page 1, and handed it on at entry 3, keeping its copy at entry 2 in a
 # file. h2 takes the lease at the log's next entry, logs a write of page 1 and hands it on, while h1 opens the database
 # again from its copy, as it does once it has started again, taking the lease where the log says so. `blind` is h1
@@ -473,4 +589,22 @@ stale = Map.keys(blind_kept_broken) |> Enum.any?(&(&1 =~ "its copy as"))
 IO.puts("#{if stale, do: "ok    ", else: "WEAK  "} a kept copy used without the log after it is found stale (#{blind_kept_interleavings} interleavings)#{if stale, do: ": " <> hd(Map.keys(blind_kept_broken))}")
 File.rm(kept_file)
 
-System.halt(if kept_broken != %{} or not stale or broken != %{} or read_broken != %{} or open_broken != %{} or start_broken != %{} or not found or not Enum.all?(killed), do: 1, else: 0)
+over =
+  for peered <- [false, true] do
+    {over_interleavings, over_broken} = taking_over.(:now, peered)
+    IO.puts("#{if over_broken == %{}, do: "ok    ", else: "BROKEN"} a holder stops with a call in flight as its next build takes over#{if peered, do: ", and a peer is ready"}: #{over_interleavings} interleavings")
+    for {violation, run} <- over_broken, do: IO.puts("  #{violation}\n  counterexample:\n    #{Enum.join(run.trace, "\n    ")}\n  answers: #{inspect(run.results)}\n")
+    over_broken == %{}
+  end
+
+# The rules before must each be found out, or the check couldn't tell: handing the lease on as it says it's stopping
+# moves it where a peer is ready, and refuses the call where none is; not waiting for the call cuts it.
+mutants =
+  for {rule, peered, found} <- [{:before, true, "h2 took"}, {:before, false, "refused"}, {:no_drain, false, "cut"}] do
+    {_interleavings, broken} = taking_over.(rule, peered)
+    killed = Enum.any?(Map.keys(broken), &(&1 =~ found))
+    IO.puts("#{if killed, do: "ok    ", else: "WEAK  "} #{rule}#{if peered, do: " with a peer ready"}, the check finds #{found}: #{Enum.join(Map.keys(broken), "; ")}")
+    killed
+  end
+
+System.halt(if not Enum.all?(over) or not Enum.all?(mutants) or kept_broken != %{} or not stale or broken != %{} or read_broken != %{} or open_broken != %{} or start_broken != %{} or not found or not Enum.all?(killed), do: 1, else: 0)

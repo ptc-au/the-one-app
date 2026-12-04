@@ -74,13 +74,20 @@ defmodule Database.Lease do
 
   A server that stops as it's asked to hands its leases on: it writes the log's next entry naming nobody, once it
   answers nothing more from its copy, and whoever asks next takes it and writes at once, with nothing to wait out. It
-  does so as soon as it says it's stopping, not once its process stops: a server stopping answers what it took
-  already, for up to 15 s (`OneCore.Application.prep_stop/1`), and takes nothing new, so every other server's call
-  waited on a lease it held meanwhile, and Permissions' and Sign-in's hooks gave up at 10 s, as servers restarted for
-  an update (21 Nov). What it's still running is passed to whoever takes the lease, and it takes none back, not even
-  for a call it took before it said it's stopping that no other server ran: that call fails, as it would on a server
-  that had stopped. Taking them back had one stopping take the leases it had just handed on, and hand them on again
-  (2 Dec, Permissions' and Virtual Office's, as ptc-network-server restarted).
+  does so as soon as another ready server may take them, not once its process stops: a server stopping answers what it
+  took already, for up to 15 s (`OneCore.Application.prep_stop/1`), and takes nothing new, so every other server's
+  call waited on a lease it held meanwhile, and Permissions' and Sign-in's hooks gave up at 10 s, as servers restarted
+  for an update (21 Nov). Where no other is ready, it keeps them as it stops, so what it took, its jobs and hooks
+  among it, is answered, and hands them on as its process ends. What it's still running is passed to whoever takes the
+  lease, and it takes none back, not even for a call it took before it said it's stopping that no other server ran:
+  that call fails, as it would on a server that had stopped. Taking them back had one stopping take the leases it had
+  just handed on, and hand them on again (2 Dec, Permissions' and Virtual Office's, as ptc-network-server restarted).
+
+  A server whose next build takes over from it, as `one serve run` takes an update (`OneCore.Placement.returning?/1`),
+  hands nothing on: that build answers by the same key, so it holds each lease the log names it for at once, from the
+  copy kept here, and every other server asks it rather than taking the lease, until it doesn't answer. Handing them on
+  had the network's Cloudflare fallback, awake just then, take every lease, and the next build take them back, each move
+  seconds of "isn't answering right now" (personal network, 4 Dec).
 
   A lease belongs to whichever server the others reach, whatever its machine, as a lease in Chubby or etcd lasts only
   while its holder answers: a holder frozen, asleep, or behind a firewall that keeps the others out, though it still
@@ -183,7 +190,8 @@ defmodule Database.Lease do
   # `folder` is where this server keeps its copy, which is nobody else's.
   @impl true
   def init({artifact, server, folder}) do
-    # So it hears that its server is stopping, and hands its lease on (`terminate/3`), from when it says so.
+    # So it hears its server stopping, and hands its lease on where another may take it, or as its process ends
+    # (`terminate/3`).
     Process.flag(:trap_exit, true)
     Registry.register(OneCore.Waiting, :status, nil)
     # And that another server came or went, or said what it is, which may be one to hand it to (`yields?/1`).
@@ -321,21 +329,13 @@ defmodule Database.Lease do
 
   def handle_event({:timeout, :written}, nil, _state, _data), do: :keep_state_and_data
 
-  # Its server says it's stopping, or it isn't ready and another that may hold it is (`yields?/1`): the lease is
-  # handed on now, once a write being logged is done.
-  def handle_event(:info, :status, :writing, _data), do: {:keep_state_and_data, :postpone}
+  # Its server said what it is, or another server came or went or said what it is: a lease on a server that isn't
+  # ready goes to one that is (`yields?/1`), once a write being logged is done. One stopping that no other ready server
+  # may take it from keeps it meanwhile, and answers what it took with it as it stops, handing it on only once its
+  # process ends (`terminate/3`); one whose next build takes over from it keeps it throughout (`OneCore.Placement`).
+  def handle_event(:info, told, :writing, _data) when told in [:status, :seen], do: {:keep_state_and_data, :postpone}
 
-  def handle_event(:info, :status, :holding, data) do
-    if OneCore.Release.status()["server_daemon_status"] == "stopping" or yields?(data),
-      do: {:next_state, {:following, nil}, hand_on(close(data, :keep))},
-      else: :keep_state_and_data
-  end
-
-  # Another server came or went, or said what it is: a lease on a server that isn't ready goes to one that is
-  # (`yields?/1`), once a write being logged is done.
-  def handle_event(:info, :seen, :writing, _data), do: {:keep_state_and_data, :postpone}
-
-  def handle_event(:info, :seen, :holding, data) do
+  def handle_event(:info, told, :holding, data) when told in [:status, :seen] do
     if yields?(data),
       do: {:next_state, {:following, nil}, hand_on(close(data, :keep))},
       else: :keep_state_and_data
@@ -376,15 +376,18 @@ defmodule Database.Lease do
       else: {:keep_state, %{data | ticking: false, unreached: nil}}
   end
 
-  # A server stopping as it was asked to hands on the lease it holds, if it hasn't as it said it was stopping. Its copy
-  # is kept where it's the log's (`close/2`), as it is between transactions where it was asked to stop: not where it's
-  # writing, as it holds a write the log may not have, nor where what it ran raised partway.
+  # A server stopping as it was asked to hands on the lease it holds, if it hasn't yet (`yields?/1`), unless its next
+  # build is taking over from it (`OneCore.Placement.returning?/1`): that one answers by the same key, so the log names
+  # it already, and it holds the lease at once from the copy kept here, with no entry written and nobody else taking
+  # it meanwhile. Its copy is kept where it's the log's (`close/2`), as it is between transactions where it was asked
+  # to stop: not where it's writing, as it holds a write the log may not have, nor where what it ran raised partway.
   @impl true
   def terminate(why, state, data) do
     {_event, data} = abandon(data)
     asked = why in [:normal, :shutdown] or match?({:shutdown, _}, why)
     data = close(data, if(state == :holding and asked, do: :keep))
-    if state in [:holding, :writing] and asked and why != :normal, do: hand_on(data)
+    returning = OneCore.Placement.returning?(OneCore.Release.status())
+    if state in [:holding, :writing] and asked and why != :normal and not returning, do: hand_on(data)
   end
 
   # Hands on the lease, its copy closed first, so it answers nothing from it after: the log's next entry names nobody,
@@ -557,15 +560,15 @@ defmodule Database.Lease do
   end
 
   # What a transaction gave, once that's safe to say, and what follows from it: a call that asked is answered, and the
-  # jobs a schedule found due, marked as run by then, are called, each in a process of its own. A database is kept as a
-  # snapshot once its log is long enough.
+  # jobs a schedule found due, marked as run by then, are called, each in a process of its own, which a server stopping
+  # waits for (`OneCore.Asks.drain/1`). A database is kept as a snapshot once its log is long enough.
   # A transaction's answer says the log's entry the copy was at, which it's as of (`OneCore.Call.seen/3`).
   defp done({{:call, from}, {_codec, {:transaction, _schema, _fun, _at_least}}}, ran, data) do
     {snapshot(data, ran), [{:reply, from, with({:ok, result} <- ran, do: {:ok, result, data.number})}]}
   end
 
   defp done({{:call, from}, {_codec, {:schedule, _jobs, fire, _now}}}, {:ok, due} = ran, data) do
-    for {_job, _at, called} <- due, do: spawn(fn -> fire.(called) end)
+    for {_job, _at, called} <- due, do: Task.Supervisor.start_child(OneCore.Asks, fn -> fire.(called) end)
     {snapshot(data, ran), [{:reply, from, :ok}]}
   end
 
@@ -778,7 +781,7 @@ defmodule Database.Lease do
   # Said as what it's given or decides changes, as it's asked on every call a follower passes on.
   defp placed(data, holder) do
     servers = opening(data, OneCore.Apps.servers())
-    ready = OneCore.Placement.kept(OneCore.Apps.ready(servers), OneCore.Apps.stopped(servers), holder)
+    ready = OneCore.Placement.kept(OneCore.Apps.ready(servers), OneCore.Apps.returning(servers), holder)
     placed = OneCore.Placement.place(servers, ready, holder)
     if Process.put({:placed, holder}, {servers, ready, placed}) != {servers, ready, placed}, do: said(data, :place, [servers, ready, holder], placed), else: placed
   end

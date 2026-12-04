@@ -1,7 +1,8 @@
 defmodule OneCore.Asks do
   @moduledoc """
-  What this server asks of others, in processes of their own under the `Task.Supervisor` of this name
-  (`OneCore.Application`), and the one way to ask several at once: `each/3`.
+  What this server asks of others, and the calls it makes by itself (its scheduled jobs' and timers'), in processes of
+  their own under the `Task.Supervisor` of this name (`OneCore.Application`), which a server stopping waits for
+  (`drain/1`), and the one way to ask several at once: `each/3`.
 
   A target that missed its deadline isn't asked for a while (`@first`), as a circuit breaker opens, and its part fails
   at once. Then one ask is let through with its full deadline, as a breaker half-opens: if it misses that too, it isn't
@@ -84,6 +85,31 @@ defmodule OneCore.Asks do
         do: Logger.warning("Asking #{inspect(target)} failed: #{why}")
 
     {answers, failed}
+  end
+
+  @doc """
+  Waits for every process under this supervisor to end, those started meanwhile too, until `until` by the monotonic
+  clock, in milliseconds, as a server stopping does once it has answered what it took (`OneCore.Application.prep_stop/1`):
+  a scheduled job's call cut as its server stopped was made again only at the job's next time, and a hook's asks failed.
+  Gives how many hadn't ended by then.
+  """
+  def drain(until), do: Task.async(fn -> drained(until) end) |> Task.await(:infinity)
+
+  # In a process of its own, so the monitors' messages are its alone.
+  defp drained(until) do
+    case Task.Supervisor.children(__MODULE__) do
+      [] ->
+        0
+
+      running ->
+        Enum.each(running, &Process.monitor/1)
+
+        receive do
+          {:DOWN, _ref, :process, _pid, _why} -> drained(until)
+        after
+          max(until - System.monotonic_time(:millisecond), 0) -> length(Task.Supervisor.children(__MODULE__))
+        end
+    end
   end
 
   @doc """

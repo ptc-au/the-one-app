@@ -169,27 +169,34 @@ defmodule OneCore.Application do
 
   # A server that's stopping, as a system stops one with SIGTERM, drains: it says it's stopping, so it isn't ready
   # and the network sends it nothing new, then takes nothing new, so whoever asks it asks another, and the leases it
-  # holds are taken by whoever asks for them next, and it answers what it took already, before anything of it stops.
-  # That's within the time the program keeping it running gives it to stop (`STOP`).
+  # holds go to another server that's ready, or stay with it as it answers what it took already (`Database.Lease`),
+  # then with its next build, where that's taking over from it. What it runs by itself is answered too: the calls of
+  # its scheduled jobs and timers and its hooks' asks (`OneCore.Asks.drain/1`), and what its apps' observing was given
+  # (`OneCore.Hooks.Observer.drain/1`), which were cut as it stopped before. All of it within 15 s, inside the time the
+  # program keeping it running gives it to stop (`STOP`).
   @impl true
   def prep_stop(state) do
+    until = System.monotonic_time(:millisecond) + :timer.seconds(15)
     told = :timer.tc(fn -> Release.told(%{"server_daemon_status" => "stopping"}) end, :millisecond) |> elem(0)
     left = :timer.tc(&OneCore.Tunnel.leave/0, :millisecond) |> elem(0)
-    {answered, closed, unanswered} = Server.close(:timer.seconds(15))
-    :persistent_term.put({__MODULE__, :stopping}, {System.monotonic_time(:millisecond), told, left, answered, closed, unanswered})
+    {answered, closed, unanswered} = Server.close(max(until - System.monotonic_time(:millisecond), 0))
+    {drained, running} = :timer.tc(fn -> OneCore.Asks.drain(until) + OneCore.Hooks.Observer.drain(until) end, :millisecond)
+    :persistent_term.put({__MODULE__, :stopping}, {System.monotonic_time(:millisecond), told, left, answered, closed, unanswered, drained, running})
     state
   end
 
   # How long it took to stop, step by step, in its log: whoever ends up waiting on it is the next build taking over.
   @impl true
   def stop(_state) do
-    with {at, told, left, answered, closed, unanswered} <- :persistent_term.get({__MODULE__, :stopping}, nil) do
+    with {at, told, left, answered, closed, unanswered, drained, running} <- :persistent_term.get({__MODULE__, :stopping}, nil) do
       unanswered = Enum.map_join(unanswered, ", ", fn {named, ran} -> "#{named} (#{ran} ms)" end)
 
       Logger.info(
         "This server stopped: said it's stopping in #{told} ms, left the tunnel in #{left} ms, answered what it took in " <>
-          "#{answered} ms, closed its endpoint in #{closed} ms, and its processes stopped in " <>
-          "#{System.monotonic_time(:millisecond) - at} ms" <> if(unanswered == "", do: "", else: "; it hadn't answered #{unanswered}")
+          "#{answered} ms, closed its endpoint in #{closed} ms, finished what it ran by itself in #{drained} ms, and its " <>
+          "processes stopped in #{System.monotonic_time(:millisecond) - at} ms" <>
+          if(unanswered == "", do: "", else: "; it hadn't answered #{unanswered}") <>
+          if(running == 0, do: "", else: "; #{running} of its jobs' calls, hooks' asks and observers hadn't finished")
       )
     end
   end
