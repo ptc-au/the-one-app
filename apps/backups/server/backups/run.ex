@@ -52,10 +52,12 @@ defmodule Backups.Run do
   import Backups, only: [transaction: 2, query: 3]
 
   # How many blobs are compared with the last backup's at once, which is as many as the bucket lists in a page, and how
-  # many of those it has to read are read from the bucket before they're sent, and how many of them at once.
+  # many of those it has to read are read from the bucket before they're sent, and how many of them at once. Each is
+  # read into a file, so it's the round trips that cost: a first backup reads every blob, and 8 at once read PTC's
+  # about 780 a minute.
   @page 1000
   @together 32
-  @reads 8
+  @reads 32
   # How many objects are sent to a destination at once, and how big one is, in bytes, that's kept when it's sent
   # rather than with the rest of the blobs read with it.
   @uploads 8
