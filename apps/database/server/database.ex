@@ -209,10 +209,17 @@ defmodule Database do
   # The network's servers that may hold a database's lease and are ready (`OneCore.Apps.ready/1`).
   defp ready, do: OneCore.Apps.ready(OneCore.Apps.servers())
 
-  # What whoever asked is told of a call whose database couldn't be reached, by the name they know its app by.
+  # What whoever asked is told of a call whose database couldn't be reached, by the name they know its app by:
+  # UNAVAILABLE, so what asked it asks again (`OneCore.Status`), as a Home Screen's widget does while the one server
+  # the network has restarts, which is a few seconds, rather than showing it as the answer.
   defp unreachable(call) do
     app = OneCore.Apps.version(call.app_artifact)
-    raise "#{(app && app.title) || call.app} isn't answering right now."
+
+    raise OneCore.Status.Error,
+      code: :unavailable,
+      reason: "DATABASE_UNREACHABLE",
+      domain: "database",
+      message: "#{(app && app.title) || call.app} isn't answering right now."
   end
 
   @doc """
