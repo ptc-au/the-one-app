@@ -19,6 +19,28 @@ defmodule Settings do
   @impl true
   def requires, do: %{"core" => ">= 0.37.341"}
 
+  # A device's wake-ups, as it says them (`client::events::Device`).
+  @wake_ups %{
+      type: "object",
+      properties: %{
+        off: %{type: "boolean", description: "Whether they're all switched off"},
+        subscriptions: %{
+          type: "array",
+          items: %{
+            type: "object",
+            properties: %{
+              name: %{type: "string", description: "The event, <app>.<event>"},
+              arguments: %{type: "object", description: "What it's filtered by"},
+              for: %{type: ["string", "null"], description: "The group or the network it's followed for, or its person"},
+              to: %{type: "string", description: "What's woken, without its address: a command's program or a URL's host"}
+            },
+            required: ["name", "to"]
+          }
+        }
+      },
+      required: ["off", "subscriptions"]
+    }
+
   @impl true
   def tools do
     count = %{type: "object", properties: %{count: %{type: "integer"}}, required: ["count"]}
@@ -148,9 +170,33 @@ defmodule Settings do
           },
           required: ["apps"]
         }
+      },
+      %{
+        name: "wake_ups",
+        read_only: true,
+        description:
+          "The events a device of yours wakes an agent on it about (`one events subscribe --device` there), each with " <>
+            "what's woken but not its address, and whether they're switched off. Only the device's person adds or " <>
+            "changes one, on the device itself.",
+        inputs: %{type: "object", properties: %{device: %{type: "string", description: "The device's key"}}, required: ["device"]},
+        outputs: @wake_ups
+      },
+      %{
+        name: "switch_wake_ups",
+        description: "Switches all of a device's wake-ups off, or on again.",
+        inputs: %{
+          type: "object",
+          properties: %{device: %{type: "string", description: "The device's key"}, off: %{type: "boolean"}},
+          required: ["device", "off"]
+        },
+        outputs: @wake_ups
       }
     ]
   end
+
+  # Wake-ups are a computer's or a server's, as `one events subscribe --device` keeps them there, so a group on its page.
+  @impl true
+  def settings, do: [%{in: "device", component: "wake-ups", kinds: ["app", "server"]}]
 
   @impl true
   def call("sections", _inputs, call) do
@@ -181,6 +227,10 @@ defmodule Settings do
   end
 
   def call("updates", _inputs, _call), do: %{}
+
+  def call("wake_ups", %{"device" => device}, call), do: device(call, device, "subscriptions", %{})
+
+  def call("switch_wake_ups", %{"device" => device, "off" => off}, call), do: device(call, device, "switch", %{off: off})
 
   def call("app", %{"name" => name} = inputs, call) do
     %{apps: apps} = call("apps", %{}, call)
@@ -269,4 +319,15 @@ defmodule Settings do
     do: true
 
   defp section?(_section, _trusted), do: false
+
+  # Asks a device of whoever's calling its tool of wake-ups (`events_<tool>`): another's isn't theirs to see or switch.
+  defp device(call, device, tool, arguments) do
+    if OneCore.Hooks.whose(device) != call.subject, do: raise(Call.Refused, "That device isn't yours.")
+
+    case OneCore.Devices.ask(device, "events", tool, arguments) do
+      {:ok, %{"error" => why}} -> raise Call.Refused, why
+      {:ok, answer} -> answer
+      {:error, why} -> raise Call.Refused, why
+    end
+  end
 end

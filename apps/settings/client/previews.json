@@ -2724,5 +2724,115 @@
       1100,
       720
     ]
+  },
+  "A device, its wake-ups": {
+    "like": "A device",
+    "answers": {
+      "settings_sections": {
+        "sections": [
+          {
+            "$ref": "#/$defs/d1"
+          },
+          {
+            "$ref": "#/$defs/d3"
+          },
+          {
+            "$ref": "#/$defs/d5"
+          },
+          {
+            "$ref": "#/$defs/d7"
+          },
+          {
+            "$ref": "#/$defs/d9"
+          },
+          {
+            "$ref": "#/$defs/d11"
+          },
+          {
+            "$ref": "#/$defs/d13"
+          },
+          {
+            "$ref": "#/$defs/d15"
+          },
+          {
+            "$ref": "#/$defs/d17"
+          },
+          {
+            "id": "settings/wake-ups",
+            "app": "settings",
+            "title": "Settings",
+            "icon": null,
+            "app_icon": {
+              "$ref": "#/$defs/d2"
+            },
+            "trusted": true,
+            "component": "wake-ups",
+            "in": "device",
+            "name": null,
+            "group": null,
+            "order": 0,
+            "count": null,
+            "kinds": [
+              "app",
+              "server"
+            ],
+            "service": false
+          }
+        ]
+      },
+      "settings_wake_ups": {
+        "off": false,
+        "subscriptions": [
+          {
+            "name": "agent-board.message_posted",
+            "arguments": {
+              "channel": "feedback"
+            },
+            "for": "network",
+            "to": "a URL at 127.0.0.1:3773"
+          },
+          {
+            "name": "greptimedb.alert_firing",
+            "arguments": {},
+            "for": null,
+            "to": "a URL at 127.0.0.1:3773"
+          },
+          {
+            "name": "greptimedb.alert_resolved",
+            "arguments": {},
+            "for": null,
+            "to": "the command claude"
+          }
+        ]
+      }
+    },
+    "taps": [
+      "Alex's Laptop"
+    ],
+    "uses": [
+      "sign-in",
+      "settings"
+    ]
+  },
+  "A device, its wake-ups switched off": {
+    "like": "A device, its wake-ups",
+    "answers": {
+      "settings_wake_ups": {
+        "off": true,
+        "subscriptions": [
+          {
+            "name": "agent-board.message_posted",
+            "arguments": {
+              "channel": "feedback"
+            },
+            "for": "network",
+            "to": "a URL at 127.0.0.1:3773"
+          }
+        ]
+      }
+    },
+    "taps": [
+      "Alex's Laptop"
+    ]
   }
 }

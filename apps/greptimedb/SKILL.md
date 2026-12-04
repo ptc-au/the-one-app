@@ -210,6 +210,8 @@ candidates broadly and cheaply, and leave the judging to the judge: put what's n
     one greptimedb alert_candidates --hours 24      every candidate and its verdict, kept 30 days, to tune rules by
     one events subscribe --name greptimedb.alert_firing --name greptimedb.alert_resolved \
       --url-from <file> --secret-from <file>        a webhook sent each one, as Standard Webhooks says
+    one events subscribe --device --name greptimedb.alert_firing --name greptimedb.alert_resolved \
+      --url-from <file>                             wakes an agent on this computer instead (Agent Board's skill says how)
 
 ## Sampling
 
