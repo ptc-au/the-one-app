@@ -371,7 +371,10 @@ defmodule SoftwareUpdate do
           # leaves it running unheard, finds them (`started`).
           wrapper = ~s(echo $$ > "$0.pid"; "$@" > "$0.said" 2>&1; echo $? > "$0.part"; mv "$0.part" "$0.ended")
           deploy = [bun, "deploy.js", address | if(until, do: ["--until", "#{until}"], else: [])]
-          OneCore.Command.run(["sh", "-c", wrapper, marker() | deploy], 600, cd: folder, env: [{"CLOUDFLARE_API_TOKEN", token}])
+          # The fallback server is given what the network's apps read of this server's environment (`environment/0`).
+          environment = for {_, %{environment: names}} <- OneCore.Apps.versions(["network"]), name <- Map.keys(names), uniq: true, do: name
+          env = [{"CLOUDFLARE_API_TOKEN", token}, {"FALLBACK_ENVIRONMENT", Enum.join(environment, " ")}]
+          OneCore.Command.run(["sh", "-c", wrapper, marker() | deploy], 600, cd: folder, env: env)
           ended(build)
 
         %{stdout: said, stderr: errors} ->

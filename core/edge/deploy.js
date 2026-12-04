@@ -3,7 +3,8 @@
 //
 //     bun install --frozen-lockfile && bun deploy.js https://<the network's address> [--allow-downgrade] [--until <ms>]
 //
-// with the network's Cloudflare token in CLOUDFLARE_API_TOKEN. It needs nothing of the repo: each Worker is bundled
+// with the network's Cloudflare token in CLOUDFLARE_API_TOKEN, and in FALLBACK_ENVIRONMENT the names of what of its own
+// environment the fallback server is given as its own (below). It needs nothing of the repo: each Worker is bundled
 // already (`workers/<name>/`), as Wrangler bundles it, and is deployed as it is, with the web client's files
 // (`web/`). A network's servers each have the edge of the build they run (`server-code`'s `edge/`), and one deploys
 // it as the network's update asks (`core/edge/updater/updater.ts`).
@@ -19,6 +20,7 @@
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { parseEnv } from "node:util";
 import { $, Glob } from "bun";
 import { create, extract } from "tar";
 import { Registry } from "./registry.js";
@@ -48,6 +50,17 @@ if (until !== Infinity) {
   }, left).unref();
 }
 if (!process.env.CLOUDFLARE_API_TOKEN) throw new Error("No Cloudflare token: CLOUDFLARE_API_TOKEN isn't set");
+/**
+ * What the network's apps read of a server's environment, as the server deploying names it (`environment/0`, Software
+ * Update), from its own: the fallback server is given it each deploy, so it has what the servers have, where it was
+ * set by hand and drifted (personal network, 4 Dec: no backups bucket). A name it hasn't is left as the fallback has it.
+ */
+const environment = Object.fromEntries(
+  (process.env.FALLBACK_ENVIRONMENT ?? "")
+    .split(" ")
+    .filter((name) => name && process.env[name] !== undefined)
+    .map((name) => [name, process.env[name]]),
+);
 
 // Wrangler deploys to the account of the zone the address is on, as Cloudflare says to the token, and nothing is
 // deployed where the token can't see the zone: a token taken for another network's, as Andre's was the only one read,
@@ -176,14 +189,19 @@ const deployed = [];
 const deploy = async (/** @type {string} */ name, /** @type {string} */ file, /** @type {string[]} */ ...more) => {
   // A Worker's secrets are kept between deploys; a network's first deploy is given them by a file `secrets` beside it,
   // and the edge and the fallback server, which hands them to its container as its environment, are given the
-  // tunnels' tokens each time, which are the same until a tunnel's made again.
+  // tunnels' tokens each time, which are the same until a tunnel's made again, and the fallback server its apps'
+  // environment. As JSON, which Wrangler reads too, as a value may be more than a line (a service account's key).
   const kept = `${here}/workers/${name}/secrets`;
   const given = `${here}/workers/${name}/deploying.secrets`;
   const { kind } = built.workers.find((worker) => worker.name === name);
-  const tunnels = ["edge", "fallback"].includes(kind);
-  const secrets = (existsSync(kept) ? await Bun.file(kept).text() : "") + (tunnels ? `\nTUNNEL_TOKEN=${network.token}\nRELAY_TOKEN=${relay.token}\n` : "");
-  if (secrets.trim()) await Bun.write(given, secrets, { mode: 0o600 });
-  const failed = await wrangler("deploy", "-c", config(name, file), ...(secrets.trim() ? ["--secrets-file", given] : []), ...more);
+  const secrets = {
+    ...(existsSync(kept) ? parseEnv(await Bun.file(kept).text()) : {}),
+    ...(["edge", "fallback"].includes(kind) ? { TUNNEL_TOKEN: network.token, RELAY_TOKEN: relay.token } : {}),
+    ...(kind === "fallback" ? environment : {}),
+  };
+  const any = Object.keys(secrets).length > 0;
+  if (any) await Bun.write(given, JSON.stringify(secrets), { mode: 0o600 });
+  const failed = await wrangler("deploy", "-c", config(name, file), ...(any ? ["--secrets-file", given] : []), ...more);
   rmSync(given, { force: true });
   // The fallback server is the edge's spare: one that doesn't deploy leaves the rest deployed (`fallback`, which says
   // why), where it rolled back the whole edge (personal network, 4 Dec: Cloudflare refused its apps' containers).
@@ -234,8 +252,10 @@ async function fallback(/** @type {{name: string, tag: string, image: string}} *
     console.log(`No app's container is on Cloudflare, as the network's Cloudflare token can't read R2 ("Workers R2 Storage Read" on the account ${zone.account.name}): ${error.message}`);
     return {};
   });
-  // A new release is a new image, as is an app's, and the Worker is deployed again to start it.
-  worker.tag = new Bun.CryptoHasher("sha256").update(`${worker.tag} ${tag} ${JSON.stringify(apps)}`).digest("hex").slice(0, 24);
+  // A new release is a new image, as is an app's, and the Worker is deployed again to start it, as it is where its
+  // apps' environment changed, which only a deploy gives it: Cloudflare refuses a secret's edit while a Worker's latest
+  // version isn't the one deployed (error 10215).
+  worker.tag = new Bun.CryptoHasher("sha256").update(`${worker.tag} ${tag} ${JSON.stringify(apps)} ${JSON.stringify(environment)}`).digest("hex").slice(0, 24);
   if (before[name]?.tag === worker.tag) return console.log(`The fallback server is as deployed (${worker.tag})`);
   let digest;
   try {
