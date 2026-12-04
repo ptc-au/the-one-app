@@ -96,8 +96,9 @@ defmodule OneCore.Apps.Git do
     File.write!(wants, Enum.map(commits, &[&1, "\n"]))
 
     try do
-      with {:ok, out} <- git(copy, ["cat-file", "--batch-check=%(objectname) %(objecttype)"], true, in: wants, env: [{"GIT_NO_LAZY_FETCH", "1"}]) do
-        for line <- String.split(out, "\n", trim: true), [commit, "commit"] <- [String.split(line, " ")], into: MapSet.new(), do: commit
+      case git(copy, ["cat-file", "--batch-check=%(objectname) %(objecttype)"], true, in: wants, env: [{"GIT_NO_LAZY_FETCH", "1"}]) do
+        {:ok, out} -> for line <- String.split(out, "\n", trim: true), [commit, "commit"] <- [String.split(line, " ")], into: MapSet.new(), do: commit
+        {:error, why} -> raise why
       end
     after
       File.rm(wants)
