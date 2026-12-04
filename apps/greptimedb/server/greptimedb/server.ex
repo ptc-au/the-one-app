@@ -35,16 +35,59 @@ defmodule GreptimeDB.Server do
   @impl OneCore.Service
   def needs, do: "Nothing of this server: GreptimeDB runs in the network's container on Cloudflare, while it's used."
 
+  # How often what this server was given to keep (`hold/3`) is kept, in ms: one blob per signal each time, where one
+  # for each device's export each minute was 100 writes a minute, R2's billed Class A operations (PTC's, 4 Dec).
+  @every 60_000
+
   @impl GenServer
   def init(_) do
+    # So what it holds is kept as it's stopped (`terminate/2`).
+    Process.flag(:trap_exit, true)
     stop_local(OneCore.Service.folder(self()))
-    {:ok, nil}
+    Process.send_after(self(), :keep, @every)
+    {:ok, %{env: nil, held: %{}}}
   end
+
+  @doc """
+  Holds an OTLP export request of `signal`, `otlp` in base64, to be kept in the app's artifact with the others of its
+  signal this server holds, within `@every`: export requests of one kind are one when put one after another, as
+  protobuf merges the repeated fields of messages put together.
+  """
+  def hold(service, signal, otlp), do: GenServer.cast(service, {:hold, signal, Base.decode64!(otlp)})
 
   # What its container is given, made once, in its own process, which knows whom it runs for.
   @impl GenServer
-  def handle_call(:env, _from, nil), do: with(env = env(), do: {:reply, env, env})
-  def handle_call(:env, _from, env), do: {:reply, env, env}
+  def handle_call(:env, _from, %{env: nil} = state), do: with(env = env(), do: {:reply, env, %{state | env: env}})
+  def handle_call(:env, _from, state), do: {:reply, state.env, state}
+
+  @impl GenServer
+  def handle_cast({:hold, signal, data}, state),
+    do: {:noreply, update_in(state.held, &Map.update(&1, signal, [data], fn was -> [was, data] end))}
+
+  @impl GenServer
+  def handle_info(:keep, state) do
+    Process.send_after(self(), :keep, @every)
+    # Whom it keeps for is known only in its own process (`OneCore.Service.acts_for/0`), so it's asked here.
+    service = self()
+    held = state.held
+    who = List.first(OneCore.Service.acts_for())
+    if held != %{}, do: Task.start(fn -> keep(service, who, held) end)
+    {:noreply, %{state | held: %{}}}
+  end
+
+  def handle_info({:EXIT, _from, _why}, state), do: {:noreply, state}
+
+  @impl GenServer
+  def terminate(_why, state), do: keep(self(), List.first(OneCore.Service.acts_for()), state.held)
+
+  # What's held kept by the app, a blob per signal. Lost where it can't be, as telemetry about that would come here.
+  defp keep(_service, nil, _held), do: :ok
+
+  defp keep(service, who, held) do
+    for {signal, data} <- held, do: OneCore.Service.app(service, who, :kept, [signal, Base.encode64(IO.iodata_to_binary(data))])
+  rescue
+    _ -> :ok
+  end
 
   # GreptimeDB as a server before this code ran it on its own disk (`running.json`), stopped and its files gone: it
   # runs in the network's container now.

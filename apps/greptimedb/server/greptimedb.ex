@@ -265,7 +265,7 @@ defmodule GreptimeDB do
   @impl true
   # What this server's SDK exported, which is told on a server acting for the network.
   def hook("exported", %{"signal" => signal, "otlp" => otlp}, call) do
-    keep(call, signal, Base.decode64!(otlp))
+    hold(call, signal, otlp)
     due(call)
   end
 
@@ -276,7 +276,7 @@ defmodule GreptimeDB do
 
     for %{"signal" => signal, "otlp" => otlp} <- exports,
         is_map_key(@messages, signal),
-        do: keep(call, signal, stamp(signal, Base.decode64!(otlp), proved))
+        do: hold(call, signal, Base.encode64(stamp(signal, Base.decode64!(otlp), proved)))
 
     :ok
   end
@@ -456,6 +456,23 @@ defmodule GreptimeDB do
     Counter.add(:"greptimedb.exports.dropped", 1, %{"signal" => signal, "why" => why})
     :ok
   end
+
+  # One export held by this server's service, which keeps what it holds a minute at a time (`GreptimeDB.Server.hold/3`),
+  # or kept at once where it doesn't run here.
+  defp hold(call, signal, otlp) do
+    if Service.server() in Service.servers(call, Server),
+      do: Service.call(call, Server, :hold, [signal, otlp], Service.server()),
+      else: keep(call, signal, Base.decode64!(otlp))
+
+    :ok
+  rescue
+    _ -> dropped(signal, "raised")
+  catch
+    :exit, _ -> dropped(signal, "exited")
+  end
+
+  @doc "Keeps the export requests of `signal` the service held, in base64, as one blob. Called by `GreptimeDB.Server`."
+  def kept(call, signal, otlp), do: keep(call, signal, Base.decode64!(otlp))
 
   # One export kept, as `otlp/<day>/<hour>/<time>-<server>-<bytes>.<signal>`, named as the edge's minutes are, so
   # they're sent in order. One that isn't is dropped, and counted (`greptimedb.exports.dropped`, by signal and why),
