@@ -497,8 +497,11 @@ defmodule OneCore.Mcp do
       # Someone using the network keeps its sleeping fallback awake; a device's own check doesn't, whether it says so
       # (`_meta.background`) or the tool is one only devices ask on their own (`background: true`), as a client from
       # before `_meta.background` asks for the latest build and the network's skills (PTC, 4 Dec: one Mac on a client
-      # weeks old kept its server up whenever it was on).
-      if meta(params)["background"] != true and found[:background] != true, do: OneCore.Servers.called()
+      # weeks old kept its server up whenever it was on). Its span says which device asked and whether it counted, to
+      # find what keeps a network's server up.
+      background = meta(params)["background"] == true or found[:background] == true
+      Tracer.set_attributes(%{"one.device" => User.device(from, meta(params)) || "", "one.background" => background})
+      if !background, do: OneCore.Servers.called()
 
       run = fn ->
         {show, inputs} = Map.pop(Map.get(params, "arguments") || %{}, "show")
