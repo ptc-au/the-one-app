@@ -328,15 +328,21 @@ defmodule Backups.Run do
     Map.new(row, fn {key, value} -> {String.to_existing_atom(key), value} end)
   end
 
-  # What the apps that hook `changing` may be changing now (`Backups.offers/0`). One that can't say fails the backup,
-  # which can't know what of the bucket it would hold in part.
+  # What the apps that hook `changing` may be changing now (`Backups.offers/0`), for the network and for each person and
+  # group, as an app keeps what's deleted for whoever deleted it. One that can't say fails the backup, which can't know
+  # what of the bucket it would hold in part.
   defp changing(call) do
-    {:ok, parts, failed} = OneCore.Hooks.collect("backups.changing", %{}, {call.actor, call.subject})
+    subjects = ["network" | for(folder <- Bucket.folders("users/") ++ Bucket.folders("groups/"), do: String.trim_trailing(folder, "/"))]
 
-    if failed != %{},
-      do: raise("These couldn't say what they're changing: #{Enum.map_join(failed, ", ", fn {app, why} -> "#{app} (#{why})" end)}.")
+    Enum.flat_map(subjects, fn subject ->
+      {:ok, parts, failed} = OneCore.Hooks.collect("backups.changing", %{}, {call.actor, subject})
 
-    parts |> Map.values() |> List.flatten()
+      if failed != %{},
+        do: raise("These couldn't say what they're changing: #{Enum.map_join(failed, ", ", fn {app, why} -> "#{app} (#{why})" end)}.")
+
+      parts |> Map.values() |> List.flatten()
+    end)
+    |> Enum.uniq()
   end
 
   # Runs `fun`, a transaction of the run's, unless the database's lease has moved to another server.
