@@ -9,6 +9,10 @@ defmodule Database.Lease do
   another server wrote that entry first, this one lost the lease without knowing: it throws its copy away, and
   what it had committed there with it.
 
+  As it hands the lease on, or stops between transactions, it keeps that copy on its own disk, named by the log's
+  entry it's the database as of, and when it holds the lease again, as once it has started again for an update, it
+  reads only the log's entries after that one into it (`Rules.from/2`), not the whole database from the bucket.
+
   A server that can't reach the one holding the lease takes it, even while that one is up and answering others, and
   that one learns so only by looking at the log. Meanwhile it answers what only reads from its copy, which is the
   database as the log had it at the entry it last read: never what wasn't, and never what the log could still lose.
@@ -323,7 +327,7 @@ defmodule Database.Lease do
 
   def handle_event(:info, :status, :holding, data) do
     if OneCore.Release.status()["server_daemon_status"] == "stopping" or yields?(data),
-      do: {:next_state, {:following, nil}, hand_on(close(data))},
+      do: {:next_state, {:following, nil}, hand_on(close(data, :keep))},
       else: :keep_state_and_data
   end
 
@@ -333,7 +337,7 @@ defmodule Database.Lease do
 
   def handle_event(:info, :seen, :holding, data) do
     if yields?(data),
-      do: {:next_state, {:following, nil}, hand_on(close(data))},
+      do: {:next_state, {:following, nil}, hand_on(close(data, :keep))},
       else: :keep_state_and_data
   end
 
@@ -372,12 +376,15 @@ defmodule Database.Lease do
       else: {:keep_state, %{data | ticking: false, unreached: nil}}
   end
 
-  # A server stopping as it was asked to hands on the lease it holds, if it hasn't as it said it was stopping.
+  # A server stopping as it was asked to hands on the lease it holds, if it hasn't as it said it was stopping. Its copy
+  # is kept where it's the log's (`close/2`), as it is between transactions where it was asked to stop: not where it's
+  # writing, as it holds a write the log may not have, nor where what it ran raised partway.
   @impl true
   def terminate(why, state, data) do
     {_event, data} = abandon(data)
-    data = close(data)
-    if state in [:holding, :writing] and (why == :shutdown or match?({:shutdown, _}, why)), do: hand_on(data)
+    asked = why in [:normal, :shutdown] or match?({:shutdown, _}, why)
+    data = close(data, if(state == :holding and asked, do: :keep))
+    if state in [:holding, :writing] and asked and why != :normal, do: hand_on(data)
   end
 
   # Hands on the lease, its copy closed first, so it answers nothing from it after: the log's next entry names nobody,
@@ -660,12 +667,26 @@ defmodule Database.Lease do
   end
 
   defp read(data, reached) do
+    kept = kept(data)
     snapshot = Log.snapshot(data.artifact)
     reached.()
-    entries = Log.since(data.artifact, snapshot)
-    data = %{data | number: snapshot + length(entries)}
+    from = Rules.from(kept && elem(kept, 0), snapshot)
+    kept = if kept && elem(kept, 0) == from, do: kept
+    entries = Log.since(data.artifact, from)
+    last = List.last(entries) || Log.entry(data.artifact, from)
+    :otel_span.set_attribute(:otel_tracer.current_span_ctx(), "one.copy", if(kept, do: "kept", else: "snapshot"))
+    read(data, reached, {from, kept}, entries, last)
+  end
 
-    last = List.last(entries) || Log.entry(data.artifact, snapshot)
+  # A kept copy whose entry the log doesn't have is of a log that's gone since, as one brought back from a backup
+  # older than it: it's thrown away, and the log read from its snapshot.
+  defp read(data, reached, {_from, {_number, _logged}}, [], nil) do
+    File.rm_rf!(data.folder)
+    read(data, fn -> :ok end)
+  end
+
+  defp read(data, reached, {from, _kept} = opening, entries, last) do
+    data = %{data | number: from + length(entries)}
 
     takes = takes(data) == true and not failed?(data)
 
@@ -673,12 +694,12 @@ defmodule Database.Lease do
       # The entry it wrote is the log's newest, so what it read and that entry are the database: it isn't read again.
       :take ->
         case take(data, if(last, do: "handed_on", else: "free")) do
-          :ok -> hold(%{data | number: data.number + 1}, snapshot, entries ++ [%{server: data.server}])
+          :ok -> hold(%{data | number: data.number + 1}, opening, entries ++ [%{server: data.server}])
           _taken -> look(data)
         end
 
       :hold ->
-        hold(data, snapshot, entries)
+        hold(data, opening, entries)
 
       {:follow, server} ->
         if server, do: Logger.info("#{data.artifact.prefix}: its lease is held by #{server}")
@@ -802,10 +823,11 @@ defmodule Database.Lease do
     wrote
   end
 
-  # Opens the database this server holds the lease of: the snapshot `snapshot` and the log's `entries` after it.
-  defp hold(data, snapshot, entries) do
-    Logger.info("#{data.artifact.prefix}: holds its lease, from snapshot #{snapshot} and the log to #{data.number}")
-    open(data, snapshot, entries)
+  # Opens the database this server holds the lease of: the log's `entries` after `from`, on the copy it kept at that
+  # entry, `kept`, or on the snapshot there.
+  defp hold(data, {from, kept} = opening, entries) do
+    Logger.info("#{data.artifact.prefix}: holds its lease, from #{if kept, do: "its copy", else: "snapshot"} #{from} and the log to #{data.number}")
+    open(data, opening, entries)
   end
 
   @doc """
@@ -843,15 +865,32 @@ defmodule Database.Lease do
     end
   end
 
-  # The copy is made anew each time: one left by an earlier run may hold what was never in the bucket. One this server
-  # can't make, as one out of files can't, has its lease handed on (`failed/4`).
-  defp open(data, snapshot, entries) do
-    File.rm_rf!(data.folder)
-    File.mkdir_p!(data.folder)
+  # The copy is the one it kept, with what the log has after it, where it kept one (`close/2`), and is otherwise made
+  # anew: one left by an earlier run that it didn't keep may hold what was never in the bucket. Another run of this
+  # server on the same machine, as the build taking over from it is, may claim the kept one first, by moving it: then
+  # it reads the log again. One this server can't make, as one out of files can't, has its lease handed on
+  # (`failed/4`).
+  defp open(data, {from, kept}, entries) do
+    claimed = file(data) <> ".kept"
 
-    case Log.restore(data.artifact, snapshot, entries, file(data)) do
-      :ok -> {:holding, opened(data, entries)}
-      :gone -> look(data)
+    cond do
+      kept && File.rename(kept_file(data, kept), claimed) != :ok ->
+        look(data)
+
+      kept ->
+        for name <- File.ls!(data.folder), name != Path.basename(claimed), do: File.rm_rf!(Path.join(data.folder, name))
+        File.rename!(claimed, file(data))
+        :ok = Log.apply_entries(entries, file(data))
+        {:holding, opened(data, entries, elem(kept, 1))}
+
+      true ->
+        File.rm_rf!(data.folder)
+        File.mkdir_p!(data.folder)
+
+        case Log.restore(data.artifact, from, entries, file(data)) do
+          :ok -> {:holding, opened(data, entries, 0)}
+          :gone -> look(data)
+        end
     end
   rescue
     unreachable in OneCore.Edge.Unreachable -> reraise unreachable, __STACKTRACE__
@@ -859,11 +898,24 @@ defmodule Database.Lease do
   end
 
   # It writes at once: whatever another server that held the lease answers from its copy meanwhile is the database
-  # as the log had it, and what it'd write the log refuses.
-  defp opened(data, entries) do
-    logged = Enum.sum_by(entries, &max(length(Map.get(&1, :pages, [])), 1))
+  # as the log had it, and what it'd write the log refuses. `logged` is the pages logged before `entries` since the
+  # last snapshot.
+  defp opened(data, entries, logged) do
+    logged = logged + Enum.sum_by(entries, &max(length(Map.get(&1, :pages, [])), 1))
     %{data | db: connected(file(data)), reader: reader(file(data)), logged: logged}
   end
+
+  # The copy this server kept as it handed the lease on (`close/2`), as `{number, logged}`: the log's entry it's the
+  # database as of, and the pages logged since the snapshot before it. `nil` with none.
+  defp kept(data) do
+    data.folder
+    |> Path.join("kept-*-*.sqlite")
+    |> Path.wildcard()
+    |> Enum.map(fn path -> path |> Path.basename(".sqlite") |> String.split("-") |> tl() |> Enum.map(&String.to_integer/1) |> List.to_tuple() end)
+    |> Enum.max(fn -> nil end)
+  end
+
+  defp kept_file(data, {number, logged}), do: Path.join(data.folder, "kept-#{number}-#{logged}.sqlite")
 
   # The copy's second connection, which only reads: what's answered while a write is being logged.
   defp reader(file) do
@@ -1062,12 +1114,27 @@ defmodule Database.Lease do
     {:ok, [%{"busy" => 0}]} = sqlite(db, "pragma wal_checkpoint(truncate)")
   end
 
-  defp close(%{db: nil} = data), do: data
+  # Closes the copy, and throws it away, or, with `:keep`, keeps it for when this server holds the lease again, as it
+  # does once it's started again (`open/3`): only where it holds the lease and isn't writing, when the copy is the
+  # database as the log's entry it's at had it, which its name says. It's on the disk first, as SQLite doesn't wait
+  # for it (`connected/1`), so a machine that loses power has no kept copy that isn't.
+  defp close(data, keep \\ nil)
 
-  defp close(%{db: {sqlite, db}} = data) do
+  defp close(%{db: nil} = data, _keep), do: data
+
+  defp close(%{db: {sqlite, db}} = data, keep) do
     sqlite.close(db)
     with {sqlite, reader} <- data.reader, do: sqlite.close(reader)
-    File.rm_rf!(data.folder)
+
+    if keep == :keep do
+      {:ok, copy} = :file.open(file(data), [:read, :raw])
+      :ok = :file.sync(copy)
+      :ok = :file.close(copy)
+      File.rename!(file(data), kept_file(data, {data.number, data.logged}))
+    else
+      File.rm_rf!(data.folder)
+    end
+
     %{data | db: nil, reader: nil}
   end
 

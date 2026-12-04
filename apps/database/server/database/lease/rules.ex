@@ -57,6 +57,16 @@ defmodule Database.Lease.Rules do
   end
 
   @doc """
+  Which entry of the log a server opening the database reads it after: the one its copy kept on its own disk, `kept`,
+  is the database as of (`nil` for none), where that isn't before the newest snapshot, `snapshot`, and otherwise that
+  snapshot's. The entries before the older of the two snapshots kept are erased (`Database.Log`), so a copy from
+  before the newest is read from its snapshot. A kept copy is never used without the entries after it: any server may
+  have written them since.
+  """
+  def from(kept, snapshot) when is_integer(kept) and kept >= snapshot, do: kept
+  def from(_kept, snapshot), do: snapshot
+
+  @doc """
   Whether a server holding the lease, whose copy is the database as the log's entry `number` left it, answers a
   transaction at once (`:now`) or looks at the log's next entry first (`:look`, `caught_up/1`): it looks where the
   caller has seen a newer entry than `number`, `at_least`, or asked for the latest, `:latest`.

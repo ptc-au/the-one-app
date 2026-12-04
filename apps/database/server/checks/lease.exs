@@ -21,6 +21,10 @@
 #    `OneCore.Application` starts them: no call is refused, and the lease is held by the time they're done (liveness, the
 #    run's end being the bound). Started beside the server, as before 4 Dec, or before it says it's running, must be
 #    killed.
+# 6. A server that kept its copy as it handed the lease on (`Database.Lease`'s `close/2`) opening the database again
+#    as another server takes the lease, writes and hands it on: it reads the log after the entry its copy is at
+#    (`Rules.from/2`) into the copy, with the real `Database.Log`, and what it holds is the database as the log has it
+#    at the entry it holds from. A copy used without the entries after it, a version not compared, must be killed.
 # Where the lease goes, of the servers that may hold it, is `OneCore.Placement`'s, checked with calls in
 # `core/server/checks/placement.exs`: part 1 here is what makes taking it at once from a holder that isn't ready safe,
 # however wrongly it was judged, as the log's entry number is the fencing token that refuses a stale owner's writes.
@@ -380,6 +384,55 @@ starting = fn order ->
   })
 end
 
+# Part 6. h1 held the lease to entry 2, a write of page 1, and handed it on at entry 3, keeping its copy at entry 2 in a
+# file. h2 takes the lease at the log's next entry, logs a write of page 1 and hands it on, while h1 opens the database
+# again from its copy, as it does once it has started again, taking the lease where the log says so. `blind` is h1
+# using its copy without the log after it.
+page = fn number -> with(%{pages: [{1, page}]} <- entry.(number), do: page, else: (_ -> nil)) end
+kept_file = Path.join(System.tmp_dir!(), "lease-check-kept-#{System.pid()}.sqlite")
+
+reopening = fn blind ->
+  Explore.explore(%{
+    name: "a server opens a database from the copy it kept, as another writes",
+    world: fn ->
+      world.()
+      Explore.Bucket.put(artifact.prefix <> "log/" <> String.pad_leading("2", 16, "0"), :erlang.term_to_binary(%{server: "h1", size: 1, pages: [{1, "h1's"}]}))
+      Explore.Bucket.put(artifact.prefix <> "log/" <> String.pad_leading("3", 16, "0"), :erlang.term_to_binary(%{server: nil}))
+      File.write!(kept_file, "h1's")
+    end,
+    requests: %{
+      h2: fn _world ->
+        with :take <- Rules.found(List.last([Log.entry(artifact, 3) | List.wrap(Log.entry(artifact, 4))]), "h2", true),
+             :ok <- Log.write(artifact, 4, %{server: "h2"}),
+             :ok <- Log.write(artifact, 5, %{server: "h2", size: 1, pages: [{1, "h2's"}]}),
+             do: Log.write(artifact, 6, %{server: nil})
+      end,
+      h1: fn _world ->
+        from = Rules.from(2, Log.snapshot(artifact))
+        entries = Log.since(artifact, from)
+        number = from + length(entries)
+
+        with :take <- Rules.found(List.last(entries) || Log.entry(artifact, from), "h1", true),
+             :ok <- Log.write(artifact, number + 1, %{server: "h1"}) do
+          :ok = Log.apply_entries(if(blind, do: [], else: entries), kept_file)
+          {:hold, number + 1, File.read!(kept_file)}
+        end
+      end
+    },
+    crashes: 1,
+    loses: 1,
+    always: fn run ->
+      with {:ok, {:hold, number, copy}} <- run.results[:h1],
+           logged = 1..number |> Enum.map(page) |> Enum.reject(&is_nil/1) |> List.last(),
+           true <- copy != logged do
+        "h1 holds the lease from entry #{number} with its copy as #{inspect(copy)}, and the log has #{inspect(logged)}"
+      else
+        _ -> nil
+      end
+    end
+  })
+end
+
 {interleavings, broken} = results
 IO.puts("#{if broken == %{}, do: "ok    ", else: "BROKEN"} the holder logs a write or hands the lease on as another server takes the lease: #{interleavings} interleavings")
 for {violation, run} <- broken, do: IO.puts("  #{violation}\n  counterexample:\n    #{Enum.join(run.trace, "\n    ")}\n  answers: #{inspect(run.results)}\n")
@@ -410,4 +463,14 @@ killed =
     killed
   end
 
-System.halt(if broken != %{} or read_broken != %{} or open_broken != %{} or start_broken != %{} or not found or not Enum.all?(killed), do: 1, else: 0)
+{kept_interleavings, kept_broken} = reopening.(false)
+IO.puts("#{if kept_broken == %{}, do: "ok    ", else: "BROKEN"} a server opens a database from the copy it kept, as another writes: #{kept_interleavings} interleavings")
+for {violation, run} <- kept_broken, do: IO.puts("  #{violation}\n  counterexample:\n    #{Enum.join(run.trace, "\n    ")}\n  answers: #{inspect(run.results)}\n")
+
+# Its copy used without the log after it must be found stale, or the check couldn't tell.
+{blind_kept_interleavings, blind_kept_broken} = reopening.(true)
+stale = Map.keys(blind_kept_broken) |> Enum.any?(&(&1 =~ "its copy as"))
+IO.puts("#{if stale, do: "ok    ", else: "WEAK  "} a kept copy used without the log after it is found stale (#{blind_kept_interleavings} interleavings)#{if stale, do: ": " <> hd(Map.keys(blind_kept_broken))}")
+File.rm(kept_file)
+
+System.halt(if kept_broken != %{} or not stale or broken != %{} or read_broken != %{} or open_broken != %{} or start_broken != %{} or not found or not Enum.all?(killed), do: 1, else: 0)

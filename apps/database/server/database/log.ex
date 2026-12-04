@@ -152,7 +152,8 @@ defmodule Database.Log do
     end
   end
 
-  defp apply_entries(entries, file) do
+  @doc "Writes the pages of `entries` into `file`, the database as it was before them."
+  def apply_entries(entries, file) do
     {:ok, writing} = :file.open(file, [:read, :write, :raw, :binary])
 
     for %{pages: [{_number, first} | _] = pages, size: size} <- entries do
