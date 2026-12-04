@@ -216,7 +216,7 @@ export class Presence extends DurableObject<Env> {
    * isn't running (`fallback/worker.ts`), and gives what it found, or `null` where nothing answered within `PROBE`. It
    * asks with no origin secret, so a server refuses it at once (403) and runs nothing for it. Where Cloudflare says
    * there's none (530, `tunnel-530`), every server not heard from since it asked is gone, as one whose machine is off
-   * or whose network dropped is, but for one starting or stopping, which `STARTING` and `STOPPING` see to: with no
+   * or whose network dropped is, or one stopping for good, but for one starting or restarting onto an update: with no
    * replica, it takes no call through the edge, and the relay it ran is gone with its tunnel's.
    */
   async probe(): Promise<Tunnel | null> {
@@ -227,8 +227,11 @@ export class Presence extends DurableObject<Env> {
     if (answer.status !== 530) return "answered";
     const said = await this.ctx.storage.get<ServerStatus>([...this.heard.keys()].map((key) => `presence ${key}`));
     for (const [key, heard] of this.heard) {
-      const daemon = said.get(`presence ${key}`)?.server_daemon_status;
-      if (heard >= asked || daemon === "starting" || daemon === "stopping") continue;
+      // One starting isn't in the tunnel yet, and one stopping to restart onto an update is back in seconds; one
+      // stopping for good, as its machine shuts down, is gone with its replica.
+      const status = said.get(`presence ${key}`);
+      const restarting = status?.server_daemon_status === "stopping" && status.server_update_status !== "up_to_date";
+      if (heard >= asked || status?.server_daemon_status === "starting" || restarting) continue;
       this.heard.delete(key);
       await this.ctx.storage.delete(`heard ${key}`);
       await this.moved(key, true, heard);
