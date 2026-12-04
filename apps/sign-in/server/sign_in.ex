@@ -750,7 +750,7 @@ defmodule SignIn do
 
       "users/" <> name = who ->
         again = owns_network?(call, call.actor) and not owns_network?(call, who)
-        %{"link" => link} = ask(%{ask: "invite", who: name, again: again})
+        %{"link" => link} = ask(proven(%{ask: "invite", who: name, again: again}, call))
         %{link: link}
     end
   end
@@ -832,7 +832,7 @@ defmodule SignIn do
 
     if screen?(call) do
       # The device that asks lets the passkey made by its link unlock the key itself, where it holds it (`from`).
-      %{link: ask(%{ask: "passkey", who: who, device: device(call)["id"]})["link"]}
+      %{link: ask(proven(%{ask: "passkey", who: who, device: device(call)["id"]}, call))["link"]}
     else
       Call.tool(call, "notifications", "send", %{
         "title" => "Add a passkey",
@@ -851,7 +851,7 @@ defmodule SignIn do
   def call("encrypt_for_passkeys", %{"passkey" => passkey, "keys" => keys}, call) do
     case JSON.decode(keys) do
       {:ok, %{} = keys} ->
-        %{passkeys: ask(%{ask: "encrypt_for_passkeys", who: person(call), passkey: passkey, keys: keys})["passkeys"]}
+        %{passkeys: ask(proven(%{ask: "encrypt_for_passkeys", who: person(call), passkey: passkey, keys: keys}, call))["passkeys"]}
 
       _ ->
         raise "That isn't your key encrypted to your passkey. A device that holds it fills it in."
@@ -958,13 +958,13 @@ defmodule SignIn do
   end
 
   def call("approve", %{"code" => code}, call) do
-    %{"approved" => name} = ask(%{ask: "approve", who: person(call), code: code, device: device(call)["id"]})
+    %{"approved" => name} = ask(proven(%{ask: "approve", who: person(call), code: code, device: device(call)["id"]}, call))
     %{approved: name}
   end
 
   def call("scanned", %{"code" => code}, call) do
     case device(call) do
-      %{"id" => device} -> Map.take(ask(%{ask: "scanned", who: person(call), code: code, device: device}), ~w(code name kind key x_wing where asked))
+      %{"id" => device} -> Map.take(ask(proven(%{ask: "scanned", who: person(call), code: code, device: device}, call)), ~w(code name kind key x_wing where asked))
       _ -> raise "A code is scanned by a device of yours: an app, or a browser you signed in with a passkey or Google."
     end
   end
@@ -974,11 +974,11 @@ defmodule SignIn do
     %{denied: name}
   end
 
-  def call("browser", _inputs, call), do: ask(%{ask: "browser", who: person(call)})
+  def call("browser", _inputs, call), do: ask(proven(%{ask: "browser", who: person(call)}, call))
 
   def call("phone_code", _inputs, call) do
     case device(call) do
-      %{"kind" => kind, "id" => device} when kind in ["app", "browser"] -> Map.take(ask(%{ask: "phone_code", who: person(call), device: device}), ["link", "expires_in"])
+      %{"kind" => kind, "id" => device} when kind in ["app", "browser"] -> Map.take(ask(proven(%{ask: "phone_code", who: person(call), device: device}, call)), ["link", "expires_in"])
       _ -> raise "A code that signs another device in is shown by a device of yours: an app, or a browser you're signed in on."
     end
   end
@@ -1198,6 +1198,16 @@ defmodule SignIn do
 
   defp person(%Call{actor: "users/" <> _ = by}), do: by
   defp person(_call), do: raise("This is a person's to ask, and nobody is asking.")
+
+  # `what`, with the call its person's device signed for it and who that person is (`OneCore.Call.client/1`): what
+  # lets someone act as a person is done at the edge only for what one of their devices signed (`edge/signed.ts`), so
+  # this server alone can't ask it.
+  defp proven(what, call) do
+    case Call.client(call) do
+      %{"signed" => %{} = signed} -> Map.merge(what, %{signed: signed, asker: call.actor})
+      _ -> what
+    end
+  end
 
   # Asks this app's edge function, as this server: it answers only the network's own.
   defp address do

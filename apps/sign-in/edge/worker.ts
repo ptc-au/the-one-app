@@ -9,6 +9,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { problem } from "../../../core/edge/status.ts";
 import BROWSER from "./links/browser-paths.json";
 import { said } from "./traced.ts";
+import { mine } from "./signed.ts";
 import { asked, assistant, at, BELIEVED, browserDevice, DB, expire, keep, network, ONE_APP, who, type Ask, type Auth } from "./auth.ts";
 
 export default {
@@ -32,6 +33,7 @@ async function handle(request: Request, ctx: ExecutionContext) {
   if (request.method === "GET" && (url.pathname.includes("/.well-known/") || url.pathname === JWKS)) return discovery(url, ctx);
   const auth = await at(url.origin);
   if (url.pathname === "/sign-in/ask") return ask(request, auth, url);
+  if (url.pathname === "/sign-in/mine") return theirs(request);
   if (url.pathname === "/sign-in/logo") return logo(auth, url);
   if (url.pathname.startsWith("/sign-in/auth/") || url.pathname.startsWith("/.well-known/")) return auth.handler(request);
   return env.ASSETS.fetch(request);
@@ -309,6 +311,17 @@ async function appsSession(auth: Auth, url: URL): Promise<Signed | null> {
   for (const [gone, { until }] of believed) if (until <= now) believed.delete(gone);
   believed.set(session, { signed, until: Math.min(now + BELIEVED * 1000, stored.expiresAt.getTime()) });
   return signed;
+}
+
+/**
+ * Who the app that asks is, and the keys of all their apps, which a device asked for something by a server checks the
+ * call it's for against (`client::signed`): the list only this edge keeps, which no server can change.
+ */
+async function theirs(request: Request) {
+  const device = await signerKey(request, "");
+  if (!device) return env.NETWORK.unsigned(request.url, Object.fromEntries(request.headers));
+  const found = await mine(device);
+  return found ? Response.json(found, { headers: { "cache-control": "no-store" } }) : problem(403, "Only a device that's someone's asks this");
 }
 
 /** The key that signed what was asked, as the pieces of the edge check it, or null. */
