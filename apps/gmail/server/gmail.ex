@@ -118,7 +118,7 @@ defmodule Gmail do
         name: "thread",
         read_only: true,
         description: "A whole conversation, oldest first, each message as gmail_read gives it. gmail_read gives just the one.",
-        inputs: with_account.(%{id: string.("The thread's id, or the id of any message in it, from gmail_search")}, ["id"]),
+        inputs: with_account.(%{id: string.("The thread's id: `threadId` of any message gmail_search, gmail_read or gmail_send gives")}, ["id"]),
         outputs: %{
           type: "object",
           properties: %{
@@ -308,16 +308,7 @@ defmodule Gmail do
   end
 
   defp run("thread", %{"id" => id}, at) do
-    thread =
-      try do
-        api(at, "GET", "threads/#{path(at, id)}", query: %{format: "full"}, missing: no_message(id))
-      rescue
-        error ->
-          # Or a message's id, whose thread this is.
-          message = api(at, "GET", "messages/#{path(at, id)}", query: %{format: "minimal"}, missing: no_message(id))
-          if message["threadId"] == id, do: reraise(error, __STACKTRACE__)
-          api(at, "GET", "threads/#{path(at, message["threadId"])}", query: %{format: "full"})
-      end
+    thread = api(at, "GET", "threads/#{path(at, id)}", query: %{format: "full"}, missing: no_message(id))
 
     names = label_names(at)
     %{id: thread["id"], messages: Enum.map(thread["messages"], &Message.message(&1, names))}
