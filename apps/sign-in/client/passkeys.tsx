@@ -257,7 +257,7 @@ export default function SignInAndSecurity(props: Shown) {
             <Picture />
             <Handle open={props.inputs.form === "username"} username={props.inputs.username} show={props.show} />
             <Waiting />
-            <Grants grants={all().grants ?? []} />
+            <Section heading="Passkeys">
             <Show
               when={all().passkeys.length}
               fallback={
@@ -295,6 +295,8 @@ export default function SignInAndSecurity(props: Shown) {
           }}
             </List>
             </Show>
+            </Section>
+            <Grants grants={all().grants ?? []} />
           </Screen>
         )}
       </Show>
