@@ -91,6 +91,8 @@ defmodule OneCore.Application do
           Apps.started()
           OneCore.Bucket.Prefetch.done()
 
+          Servers.environment(Apps.environment())
+
           # What its apps need of its environment and it lacks is said now, once, rather than by the first call that needs it.
           # It's a state the network's owners haven't changed yet, not a failure of this start, so it's a warning.
           for {app, missing} <- Apps.missing_environment(),

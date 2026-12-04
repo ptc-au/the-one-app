@@ -202,6 +202,18 @@ by app: each name with what it's for. Where the server's env file lacks one, the
         do: {name, missing}
   end
 
+  @doc """
+  What the network's apps running here read of this server's environment (`environment/0`, `OneCore.App`) and it has:
+  each name with its value, which the network's fallback server is given (`OneCore.Servers.environment/1`).
+  """
+  def environment do
+    for {_name, %Version{environment: environment}} <- versions(["network"]),
+        variable <- Map.keys(environment),
+        value = System.get_env(variable),
+        into: %{},
+        do: {variable, value}
+  end
+
   @doc "The app that `name` is for `owner`, as its artifact's name, or `nil` if none runs for them by that name."
   def app(owner, name) do
     case versions([owner]) do
@@ -324,6 +336,7 @@ by app: each name with what it's for. Where the server's env file lacks one, the
       params = if deployed, do: Map.put(params, :deployed, deployed), else: params
       params = if tools, do: Map.put(params, :tools, tools), else: params
       Server.tell("changed", params, whose)
+      if @network in owners, do: Servers.environment(environment())
     end)
   end
 

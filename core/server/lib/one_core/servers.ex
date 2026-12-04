@@ -393,6 +393,39 @@ defmodule OneCore.Servers do
     :ok
   end
 
+  @doc """
+  Has this server tell the edge `environment`, the values of its environment that the network's apps read
+  (`OneCore.Apps.environment/0`), as it has started and as the network's apps change: the network's fallback server is
+  given them as its own when it starts (`core/edge/fallback/worker.ts`), so a key changed in the servers' environment
+  reaches it as they restart onto it, and nobody sets it there. It's said with its status (`say/0`), until the edge
+  takes it, which a release's edge doesn't until it has deployed, and again only once it differs. The fallback server
+  itself, whose environment is given it that way, says nothing.
+  """
+  def environment(environment), do: :persistent_term.put({__MODULE__, :environment}, environment)
+
+  defp say_environment(at) do
+    environment = :persistent_term.get({__MODULE__, :environment}, nil)
+    body = JSON.encode!(%{environment: environment})
+
+    if environment && !Server.fallback?() && :persistent_term.get({__MODULE__, :said_environment}, nil) != body do
+      path = "/relay/environment"
+      response = Edge.ask!([method: :post, url: at <> path, body: body, headers: [{"content-type", "application/json"}]], path)
+
+      cond do
+        response.status == 204 ->
+          :persistent_term.put({__MODULE__, :said_environment}, body)
+
+        # Said once for each, as it's asked again with each status of this server's.
+        :persistent_term.get({__MODULE__, :warned_environment}, nil) != {body, response.status} ->
+          :persistent_term.put({__MODULE__, :warned_environment}, {body, response.status})
+          Logger.warning("The edge didn't take this server's environment yet: it answered #{response.status}")
+
+        true ->
+          :ok
+      end
+    end
+  end
+
   @doc false
   # When it last took a call (`called/0`) and when the next alarm it saw is due (`alarm/1`), in milliseconds since
   # 1970, kept where a call notes it without copying anything (`:atomics`), which this process, the application's,
@@ -444,6 +477,7 @@ defmodule OneCore.Servers do
 
       if response.status == 200 do
         heard(response.body)
+        say_environment(at)
         OneCore.Release.reported(build)
       else
         {:error, "the edge didn't take #{body}: #{inspect(response.body)}"}
