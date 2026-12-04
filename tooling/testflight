@@ -321,12 +321,16 @@ upload=$(jq -r .data.id <<<"$upload")
 file=$(asc /v1/buildUploadFiles POST "$(jq -nc --arg upload "$upload" --argjson size "$(stat -c %s "$ipa")" '{data: {type: "buildUploadFiles",
   attributes: {fileName: "app.ipa", fileSize: $size, uti: "com.apple.ipa", assetType: "ASSET"},
   relationships: {buildUpload: {data: {type: "buildUploads", id: $upload}}}}}')")
-# Its parts, each where App Store Connect says, as it says.
+# Its parts, each where App Store Connect says, as it says, all at once.
+sending=()
 while read -r part; do
   mapfile -t headers < <(jq -r '.requestHeaders[] | "-H", "\(.name): \(.value)"' <<<"$part")
   dd if="$ipa" iflag=skip_bytes,count_bytes skip="$(jq .offset <<<"$part")" count="$(jq .length <<<"$part")" bs=1M status=none |
-    curl -fsS -o /dev/null -X "$(jq -r .method <<<"$part")" "${headers[@]}" --data-binary @- "$(jq -r .url <<<"$part")"
+    curl -fsS -o /dev/null -X "$(jq -r .method <<<"$part")" "${headers[@]}" --data-binary @- "$(jq -r .url <<<"$part")" &
+  sending+=($!)
 done < <(jq -c '.data.attributes.uploadOperations[]' <<<"$file")
+for part in "${sending[@]}"; do wait "$part"; done
+echo "Sent its ${#sending[@]} parts, $(($(stat -c %s "$ipa") / 1000000)) MB: Apple checks it"
 file=$(jq -r .data.id <<<"$file")
 asc "/v1/buildUploadFiles/$file" PATCH "$(jq -nc --arg file "$file" --arg hash "$(md5sum "$ipa" | cut -d' ' -f1)" '{data: {type: "buildUploadFiles",
   id: $file, attributes: {uploaded: true, sourceFileChecksums: {file: {hash: $hash, algorithm: "MD5"}}}}}')" >/dev/null
