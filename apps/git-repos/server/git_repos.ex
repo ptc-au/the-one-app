@@ -340,8 +340,10 @@ defmodule GitRepos do
         inputs: only.(%{repo: repo}, ["repo"]),
         outputs: only.(%{repo: repo}, ["repo"])
       },
+      # A push asked again finds each ref where it moved it, which it answers `ok` (`push/5`), and a fetch only reads.
       %{
         name: "git",
+        idempotent: true,
         description:
           "Carries one request of git's smart HTTP protocol to a repo. It's for `git-remote-one`, which git runs for `one::` addresses, not for calling by hand: clone, fetch and push with git",
         inputs:
