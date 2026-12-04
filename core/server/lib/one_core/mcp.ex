@@ -739,7 +739,7 @@ defmodule OneCore.Mcp do
 
   defp resources("resources/read", %{"uri" => uri}, who) do
     with ["ui:", "", app, code, path] <- String.split(uri, "/", parts: 5),
-         true <- Version.client?(path) and code =~ ~r/\A[0-9a-f]+((\.dirty\.[0-9a-f]+)?\.\d+)?\z/,
+         true <- Version.client?(path) and code =~ ~r/\A([0-9a-f]+(\.dirty\.[0-9a-f]+)?|dirty\.[0-9a-f]+)(\.\d+)?\z/,
          {requires, data} <- built(Apps.copies(who)[app] || [], code, path) do
       data = if Path.extname(path) == ".html", do: mapped(data, path, [app | requires]), else: data
       {:ok, %{contents: [Map.merge(%{uri: uri, mimeType: Version.kind(path)}, content(data))]}}
