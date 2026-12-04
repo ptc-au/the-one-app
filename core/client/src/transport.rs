@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use tokio::time::{sleep, timeout};
 
-use crate::{Changed, Client, Subscription, hex, auth::Network, rpc::unanswered, state::State, status::{Status, code}};
+use crate::{Changed, Client, DeviceTools, Subscription, auth, hex, signed, auth::Network, rpc::unanswered, state::State, status::{Status, code}};
 
 /// What servers and clients speak.
 pub const ALPN: &[u8] = b"one/mcp/1";
@@ -432,6 +432,22 @@ async fn receive_notifications(connection: iroh::endpoint::Connection, notificat
     }
 }
 
+/// How long this device goes by its person's apps as the edge listed them, and how soon it asks again for a signer
+/// that isn't among them, as one just let in isn't.
+const THEIRS: Duration = Duration::from_secs(60);
+const THEIRS_AGAIN: Duration = Duration::from_secs(10);
+
+/// How long a call this device did is answered with what it was, if a server asks it again (`Client::answer`).
+const DONE: Duration = Duration::from_secs(120);
+
+/// Whether `signature` (hex) is `by`'s (hex) over `message`.
+fn verified(by: &str, message: &str, signature: &str) -> bool {
+    let (Ok(by), Some(signature)) = (by.parse::<iroh::PublicKey>(), data_encoding::HEXLOWER.decode(signature.as_bytes()).ok().and_then(|bytes| <[u8; 64]>::try_from(bytes).ok())) else {
+        return false;
+    };
+    by.verify(message.as_bytes(), &iroh::Signature::from_bytes(&signature)).is_ok()
+}
+
 impl Client {
     pub(crate) fn link(&self) -> Link {
         self.link.read().expect("no renewal panics").clone()
@@ -578,20 +594,140 @@ impl Client {
         let Some((tools, tool)) = found.filter(|_| request["method"] == "tools/call") else {
             return error(-32601, format!("This device has no {} {name}", request["method"].as_str().unwrap_or("method")));
         };
+        let arguments = request["params"]["arguments"].clone();
+        let refuse = |refused: signed::Refused| {
+            let refused = Status::new(code::PERMISSION_DENIED, "NOT_ASKED_BY_ITS_PERSON", format!("This device didn't do {name}: {}", refused.why()));
+            json!({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32000, "message": refused.message, "data": refused}})
+        };
+        let claim = match self.vouched(tools.as_ref(), tool, name, &arguments, &request["params"]["_meta"]["one/signed"]).await {
+            Ok(claim) => claim,
+            Err(refused) => return refuse(refused),
+        };
         // Its server says how long its caller waits (`_meta.timeout`, as gRPC propagates a deadline): what isn't done by
         // then is dropped, as nobody's waiting for it, and a program's queue moves on (`stdio::Server`).
-        let called = tools.call(tool, request["params"]["arguments"].clone());
-        let called = match request["params"]["_meta"]["timeout"].as_u64() {
-            Some(waits) => tokio::time::timeout(Duration::from_millis(waits), called).await.unwrap_or_else(|_| {
-                Err(anyhow::anyhow!("It wasn't done within the {} ms its caller waits, so it was dropped.", waits))
-            }),
-            None => called.await,
+        let waits = request["params"]["_meta"]["timeout"].as_u64();
+        let (tools, tool) = (tools.clone(), tool.to_owned());
+        let called = async move {
+            let called = tools.call(&tool, arguments);
+            let called = match waits {
+                Some(waits) => tokio::time::timeout(Duration::from_millis(waits), called).await.unwrap_or_else(|_| {
+                    Err(anyhow::anyhow!("It wasn't done within the {} ms its caller waits, so it was dropped.", waits))
+                }),
+                None => called.await,
+            };
+            match called {
+                Ok(result) => result,
+                Err(why) => json!({"content": [{"type": "text", "text": format!("{why:#}")}], "isError": true}),
+            }
         };
-        let result = match called {
-            Ok(result) => result,
-            Err(why) => json!({"content": [{"type": "text", "text": format!("{why:#}")}], "isError": true}),
+        let result = match claim {
+            None => called.await,
+            // A call asked again, as a request is hedged to another server (`rpc::HEDGE`), is answered what it was the
+            // first time, while that's kept, and done once.
+            Some(claim) => {
+                let doing = {
+                    let mut done = self.done.lock().expect("no answer panics");
+                    done.retain(|_, (_, at)| at.elapsed() < DONE);
+                    match done.get(&claim) {
+                        Some((doing, _)) => Some(doing.clone()),
+                        None if !self.claim(&claim) => None,
+                        None => {
+                            let doing = called.boxed().shared();
+                            done.insert(claim, (doing.clone(), Instant::now()));
+                            Some(doing)
+                        }
+                    }
+                };
+                match doing {
+                    Some(doing) => doing.await,
+                    None => {
+                        self.report(json!({"name": "one.client.unvouched", "attributes": {"one.tool": name, "one.why": signed::Refused::Replayed.why(), "one.refused": true}}));
+                        return refuse(signed::Refused::Replayed);
+                    }
+                }
+            }
         };
         json!({"jsonrpc": "2.0", "id": request["id"], "result": result})
+    }
+
+    /// Whether this device does what a server asks it, `tool` of `tools` (`name` as the network names it) with
+    /// `arguments`, for whoever `signed` says asked (`crate::signed`). What says one of its person's devices signed it
+    /// and isn't so is refused; what says nobody did, or asks for what wasn't signed, is said to Telemetry and done
+    /// while servers and devices from before calls were signed are about (`OneCore.Protocol`). A network being
+    /// built has no edge to list its person's devices, so there it's done as its server asks.
+    async fn vouched(&self, tools: &dyn DeviceTools, tool: &str, name: &str, arguments: &Value, signed: &Value) -> Result<Option<String>, signed::Refused> {
+        let asked = signed::asked(signed, verified);
+        let by = match &asked {
+            signed::Asked::Signed { by, .. } => Some(by.as_str()),
+            _ => None,
+        };
+        let Some(theirs) = self.theirs(by).await else {
+            if !matches!(asked, signed::Asked::Unsigned) && self.link().network.is_some() {
+                self.report(json!({"name": "one.client.unvouched", "attributes": {"one.tool": name, "one.why": "the edge didn't list this device's person's devices"}}));
+            }
+            return Ok(None);
+        };
+        let allows = match &asked {
+            signed::Asked::Signed { call, .. } => tools.allows(tool, arguments, call),
+            _ => false,
+        };
+        let me = self.key.public().to_string();
+        let refused = match signed::decide(auth::now(), &me, &theirs, name, arguments, &asked, allows) {
+            signed::Verdict::Asked { claim, .. } => return Ok(claim),
+            signed::Verdict::Granted(_) => return Ok(None),
+            signed::Verdict::Refused(refused) => refused,
+        };
+        self.report(json!({"name": "one.client.unvouched", "attributes": {"one.tool": name, "one.why": refused.why(), "one.refused": refused.forged()}}));
+        if refused.forged() { Err(refused) } else { Ok(None) }
+    }
+
+    /// This device's person's apps and grants, as the network's edge lists them: what it listed last, or asked again
+    /// once that's a minute old, or `by` isn't among them and it's ten seconds old. `None` where nobody lists them, as in
+    /// a network being built, or for a device that's nobody's.
+    async fn theirs(&self, by: Option<&str>) -> Option<signed::Theirs> {
+        let network = self.link().network?;
+        let mut kept = self.theirs.lock().await;
+        let again = match &*kept {
+            None => true,
+            Some((theirs, at)) => at.elapsed() > THEIRS || (by.is_some_and(|by| !theirs.devices.contains(by)) && at.elapsed() > THEIRS_AGAIN),
+        };
+        if again {
+            match network.mine(&self.key).await {
+                Ok(Some(theirs)) => *kept = Some((theirs, Instant::now())),
+                Ok(None) => *kept = None,
+                // What it listed last stands until the edge answers.
+                Err(why) => self.report(json!({"name": "one.client.theirs", "error": format!("{why:#}")})),
+            }
+        }
+        kept.as_ref().map(|(theirs, _)| theirs.clone())
+    }
+
+    /// Claims `claim` for the request doing it now (`signed::Verdict::Asked`): whether none had, in this device's home,
+    /// which every run of it shares, so a request done by one run is done by no other. Claims go once they're stale.
+    fn claim(&self, claim: &str) -> bool {
+        let folder = self.home.join("signed");
+        let _ = fs::create_dir_all(&folder);
+        static PRUNED: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+        let mut pruned = PRUNED.lock().expect("no claim panics");
+        if pruned.is_none_or(|at| at.elapsed() > Duration::from_secs(60)) {
+            *pruned = Some(Instant::now());
+            let stale = std::time::SystemTime::now() - Duration::from_millis(2 * signed::FRESH);
+            for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+                if entry.metadata().and_then(|meta| meta.modified()).is_ok_and(|at| at < stale) {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
+        let file = folder.join(crate::hex(&<sha2::Sha256 as sha2::Digest>::digest(claim.as_bytes())));
+        match fs::OpenOptions::new().write(true).create_new(true).open(&file) {
+            Ok(_) => true,
+            Err(why) if why.kind() == std::io::ErrorKind::AlreadyExists => false,
+            // A home it can't write in can't tell, and it isn't the request's doing.
+            Err(why) => {
+                self.report(json!({"name": "one.client.claim", "error": format!("{why:#}")}));
+                true
+            }
+        }
     }
 
     /// Whether this device is offline, as far as it can tell: its network has a relay at its address, and it isn't

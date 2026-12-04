@@ -1,0 +1,175 @@
+// @pure
+//! Whether this device does what a server asks of it: a tool of the device's own (`DeviceTools`), which a server asks
+//! only because its person asked for something. Each tool call a device makes is signed with its key (`Call`), and a
+//! server passes that on with what it asks a device for it; the device does it only where one of its person's own apps
+//! signed it, as the network's edge lists them (`Theirs`, which no server can change), recently (`FRESH`), for what it
+//! asks (`asks_for`, or the app's own rule), and only the first time (`Verdict::Asked`'s claim). A server holds none of those keys, so a
+//! hacked one can hold up, drop or pass on what its person asked, and forge or replay nothing. What a server does with
+//! nobody asking at that moment, as a scheduled job does, needs a grant its person made for it instead (`Grant`).
+//! Checked with a hacked server as the opponent in every interleaving by `checks/signed.rs`.
+use std::collections::BTreeSet;
+
+use serde::Deserialize;
+use serde_json::{Map, Value};
+
+/// How far from this device's clock a call may say it was made, in ms, either way: as far as the edge takes a signed
+/// ask's clock to be off by (`core/edge/ask.ts`).
+pub const FRESH: u64 = 15 * 60_000;
+
+/// What a device signs before a call it makes, so the signature can't be taken for any other it makes (`one/ask/1`).
+pub const SIGNED: &str = "one/signed/1\n";
+
+/// A tool call, as its device signed it: its name as the network names its tools (`remote-shell_run`), its arguments,
+/// when it was made (ms since 1970, by its device's clock) and a nonce that's its own.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Call {
+    pub name: String,
+    #[serde(default)]
+    pub arguments: Value,
+    pub at: u64,
+    pub nonce: String,
+}
+
+/// What a request a server passed on says of who asked for it.
+#[derive(Clone, Debug)]
+pub enum Asked {
+    /// Nothing: a server from before it passed calls on, or one that dropped it.
+    Unsigned,
+    /// A signature that isn't its key's over what it says, or over what isn't a call.
+    Forged,
+    /// A call that the device whose key is `by` signed.
+    Signed { by: String, call: Call },
+}
+
+/// A standing permission a person made for their server's own work on one of their devices: `tool` (`load_now`), on the
+/// device whose key is `device`, with each of `arguments` as it says, whatever else it's asked with.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Grant {
+    pub id: String,
+    pub device: String,
+    pub tool: String,
+    #[serde(default)]
+    pub arguments: Map<String, Value>,
+}
+
+/// This device's person's own apps, by their keys, and the grants they made, as the network's edge lists them.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Theirs {
+    pub devices: BTreeSet<String>,
+    #[serde(default)]
+    pub grants: Vec<Grant>,
+}
+
+/// Why a request was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Refused {
+    /// Its signature isn't its signer's.
+    Forged,
+    /// It was signed by a device that isn't one of its person's.
+    NotTheirs,
+    /// It says it was signed more than `FRESH` from now.
+    Stale,
+    /// It was done before.
+    Replayed,
+    /// What was signed isn't what it asks.
+    NotAsked,
+    /// It says nobody asked for it, and no grant covers it.
+    Unsigned,
+}
+
+impl Refused {
+    /// Whether a request is refused for this while servers and devices from before calls were signed are still about
+    /// (`OneCore.Protocol`): what says it's signed and isn't is always refused, and what says nothing only once every
+    /// part signs and passes calls on.
+    pub fn forged(self) -> bool {
+        matches!(self, Self::Forged | Self::NotTheirs | Self::Stale | Self::Replayed)
+    }
+
+    /// Why, as the device says it to whoever asked.
+    pub fn why(self) -> &'static str {
+        match self {
+            Self::Forged => "its signature isn't its device's",
+            Self::NotTheirs => "it wasn't signed by one of this device's person's own devices",
+            Self::Stale => "it was signed too long ago",
+            Self::Replayed => "it was done once already",
+            Self::NotAsked => "it isn't what its person asked for",
+            Self::Unsigned => "nobody asked for it, and no grant of its person's covers it",
+        }
+    }
+}
+
+/// What the device does with a request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// Does it, as the device whose key is `by` asked, once it has claimed `claim`, which only one request may: the
+    /// device that signed it, its nonce and the tool, kept until it's stale (`FRESH`), in what every run of the device
+    /// shares. A claim that was made already is that request done before (`Refused::Replayed`). `<app>_about`, which
+    /// only says what a device is, claims nothing.
+    Asked { by: String, claim: Option<String> },
+    /// Does it: the grant whose id it is covers it.
+    Granted(String),
+    Refused(Refused),
+}
+
+/// Whether `call` asks this device for its tool `tool` (`<app>_<tool>`) with `arguments`: it's a call of that tool,
+/// and each of the arguments the device is asked with is what it was called with. `by` is who a server says asked,
+/// which the device logs and doesn't believe. The rule an app's tools of the device's own go by where they're asked
+/// with what they were called with; one whose server asks them for something else says what it allows itself
+/// (`DeviceTools::allows`).
+pub fn asks_for(tool: &str, arguments: &Value, call: &Call) -> bool {
+    call.name == tool
+        && arguments.as_object().is_none_or(|asked| {
+            asked.iter().filter(|(key, _)| !matches!(key.as_str(), "by" | "_meta")).all(|(key, value)| call.arguments.get(key) == Some(value))
+        })
+}
+
+/// Whether `grant` covers this device (`me`) being asked `tool` with `arguments`.
+fn covers(grant: &Grant, me: &str, tool: &str, arguments: &Value) -> bool {
+    grant.device == me && grant.tool == tool && grant.arguments.iter().all(|(key, value)| arguments.get(key) == Some(value))
+}
+
+/// What the device whose key is `me` does with being asked `tool` with `arguments`, `now` by its clock, for whoever
+/// `asked` says, its person's apps and grants being `theirs`; `allows` says whether the app whose tool it is allows a
+/// signed call that asks for it (`asks_for`, or the app's own rule).
+pub fn decide(now: u64, me: &str, theirs: &Theirs, tool: &str, arguments: &Value, asked: &Asked, allows: bool) -> Verdict {
+    let refused = match asked {
+        Asked::Unsigned => Refused::Unsigned,
+        Asked::Forged => Refused::Forged,
+        Asked::Signed { by, call } => {
+            let about = tool.ends_with("_about");
+            if !theirs.devices.contains(by) {
+                Refused::NotTheirs
+            } else if call.at.abs_diff(now) > FRESH {
+                Refused::Stale
+            } else if about || allows {
+                let claim = (!about).then(|| format!("{by} {} {tool}", call.nonce));
+                return Verdict::Asked { by: by.clone(), claim };
+            } else {
+                Refused::NotAsked
+            }
+        }
+    };
+    // A grant lets its server do what it covers whoever asks, so it's what's said whatever else is.
+    match theirs.grants.iter().find(|grant| covers(grant, me, tool, arguments)) {
+        Some(grant) => Verdict::Granted(grant.id.clone()),
+        None => Verdict::Refused(refused),
+    }
+}
+
+/// What a request's `_meta["one/signed"]` says of who asked for it, `verified` saying whether a signature (hex) is a key's
+/// (hex) over a message: `{by, payload, signature}`, `payload` being the call's JSON as it was signed.
+pub fn asked(signed: &Value, verified: impl Fn(&str, &str, &str) -> bool) -> Asked {
+    if signed.is_null() {
+        return Asked::Unsigned;
+    }
+    let (Some(by), Some(payload), Some(signature)) = (signed["by"].as_str(), signed["payload"].as_str(), signed["signature"].as_str()) else {
+        return Asked::Forged;
+    };
+    if !verified(by, &format!("{SIGNED}{payload}"), signature) {
+        return Asked::Forged;
+    }
+    match serde_json::from_str::<Call>(payload) {
+        Ok(call) => Asked::Signed { by: by.to_owned(), call },
+        Err(_) => Asked::Forged,
+    }
+}

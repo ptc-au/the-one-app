@@ -1,0 +1,46 @@
+//! What a device relies on from the system it runs on and the network's edge as it decides whether to do what a server
+//! asks of it (`src/signed.rs`, `src/transport.rs`), each with the doc that states it. Anything not here is the
+//! environment's nondeterministic choice, and the code has to be right without it: a server, which may be hacked,
+//! is one, and can drop, hold up, reorder, replay and make up anything it holds no key for.
+
+pub struct Assumption {
+    pub id: &'static str,
+    /// What the doc says, in our words.
+    pub says: &'static str,
+    pub doc: &'static str,
+    /// What the environment may then not do.
+    pub rules_out: &'static str,
+}
+
+pub const ASSUMPTIONS: &[Assumption] = &[
+    Assumption {
+        id: "claim-exclusive",
+        says: "open() with O_CREAT and O_EXCL fails with EEXIST if the file exists, checking and creating it in one step, which every process opening it shares.",
+        doc: "https://pubs.opengroup.org/onlinepubs/9799919799/functions/open.html",
+        rules_out: "two runs of a device (its app and a `one`) both claiming a call a server asked each of them for, so both doing it",
+    },
+    Assumption {
+        id: "ed25519-unforgeable",
+        says: "Ed25519 signatures are strongly unforgeable: without the private key nobody makes a signature that verifies over a message the key didn't sign.",
+        doc: "https://www.rfc-editor.org/rfc/rfc8032#section-8",
+        rules_out: "a server signing a call as one of its person's devices, which it holds no key of",
+    },
+    Assumption {
+        id: "edge-tls",
+        says: "What a device fetches from its network's address over HTTPS is what that address served: TLS authenticates the server by its certificate and protects what it sends.",
+        doc: "https://www.rfc-editor.org/rfc/rfc8446#section-1",
+        rules_out: "a server changing the list of its person's devices and grants the edge gives the device (`/sign-in/mine`)",
+    },
+    Assumption {
+        id: "edge-lists-only-what-people-made",
+        says: "A person's device is placed on their list only by the sign-in page or a code they let in from a device of theirs, each signed or seen by them (`apps/sign-in/edge`), which runs on Cloudflare, not on a network's server.",
+        doc: "https://developers.cloudflare.com/workers/reference/security-model/",
+        rules_out: "a hacked server adding its own key as one of a person's devices",
+    },
+];
+
+// Not assumed, so the code is right without it:
+// - That the device's clock is right: what it checks a call's time against is the edge's clock as it last heard it
+//   (`auth::now`), and a call far from it is refused, never done.
+// - That a server passes on what it was asked, or passes it once: a call it holds up past `FRESH` is refused, and one
+//   it asks again is answered what it was the first time, or refused, never done twice.

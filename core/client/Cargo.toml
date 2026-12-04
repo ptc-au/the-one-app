@@ -97,3 +97,9 @@ path = "checks/watch.rs"
 [[test]]
 name = "wakes"
 path = "checks/wakes.rs"
+
+# What a device does with what a server asks of it, with a hacked server as the opponent (`checks/signed.rs`):
+# `cargo test -p client --test signed`.
+[[test]]
+name = "signed"
+path = "checks/signed.rs"

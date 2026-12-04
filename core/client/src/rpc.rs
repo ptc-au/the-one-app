@@ -160,6 +160,9 @@ pub(crate) fn background(request: &Value) -> bool {
     request["params"]["_meta"]["background"] == true
 }
 
+/// The largest call a device signs, in bytes (`Client::say`).
+const SIGNED_AT_MOST: usize = 1 << 20;
+
 /// How long a request waits for its server's answer before it's asked of another server too, the first answer of the
 /// two being its answer, as gRPC's hedging policy and "The Tail at Scale" hedge what's safe to ask twice: a read, and
 /// a write by its idempotency key (`idempotent`). Most are answered within a second, and a server that's connected but
@@ -513,6 +516,23 @@ impl Client {
         for (says, value) in &self.says {
             if request["params"]["_meta"][says].is_null() {
                 request["params"]["_meta"][says] = json!(value);
+            }
+        }
+        // A tool call is signed by this device, as its person asks for it, so whatever a server does for it on their
+        // devices or at the edge is checked against what was asked (`crate::signed`). One passed on as it was is
+        // signed once. What was signed is sent beside the call, so one that carries files, as a deploy does, isn't:
+        // nothing done on a device or at the edge is asked with them, and it would be sent twice.
+        if request["method"] == "tools/call" && request["params"]["_meta"]["one/signed"].is_null() {
+            let arguments = match &request["params"]["arguments"] {
+                Value::Null => json!({}),
+                arguments => arguments.clone(),
+            };
+            let nonce = format!("{:016x}{:016x}", fastrand::u64(..), fastrand::u64(..));
+            let payload = json!({"name": request["params"]["name"], "arguments": arguments, "at": crate::auth::now(), "nonce": nonce}).to_string();
+            if payload.len() <= SIGNED_AT_MOST {
+                let signature = self.key.sign(format!("{}{payload}", crate::signed::SIGNED).as_bytes());
+                request["params"]["_meta"]["one/signed"] =
+                    json!({"by": self.key.public().to_string(), "payload": payload, "signature": crate::hex(&signature.to_bytes())});
             }
         }
         let session = self.session.lock().expect("no ask panics");

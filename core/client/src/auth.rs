@@ -323,6 +323,29 @@ impl Network {
     }
 }
 
+impl Network {
+    /// Who this device's person is, the keys of their apps and the grants they made, as the network's edge lists them
+    /// (`/sign-in/mine`), which no server can change: what a call a server passes on is checked against
+    /// (`crate::signed`). `None` where it doesn't know this device, or has no sign-in to ask.
+    pub(crate) async fn mine(&self, key: &SecretKey) -> Result<Option<crate::signed::Theirs>> {
+        let url = format!("{}/sign-in/mine", self.address.trim_end_matches('/'));
+        let (status, response) = ask(self, key, "/sign-in/mine", "", || Ok(web()?.get(&url).timeout(CONNECT))).await?;
+        if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            bail!("{}", response["detail"].as_str().unwrap_or("the edge refused"))
+        }
+        Ok(Some(serde_json::from_value(response).context("the edge's list of this device's person's devices")?))
+    }
+}
+
+/// Now, in ms since 1970, by the edge's clock as far as this device last heard it (`SKEW`): when a call is signed, and
+/// what one's time is checked against.
+pub(crate) fn now() -> u64 {
+    (millis(SystemTime::now()).unwrap_or_default() + SKEW.load(Ordering::Relaxed)).max(0) as u64
+}
+
 fn millis(time: SystemTime) -> Result<i64> {
     Ok(time.duration_since(UNIX_EPOCH)?.as_millis().try_into()?)
 }

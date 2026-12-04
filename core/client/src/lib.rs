@@ -30,6 +30,7 @@ mod resolve;
 mod rpc;
 pub mod scanned;
 pub mod sealed;
+pub mod signed;
 pub mod serve;
 mod state;
 pub mod status;
@@ -115,6 +116,13 @@ pub trait DeviceTools: Send + Sync {
     /// Calls the tool named `tool`, without its app's name, with `arguments`, and gives its result, as MCP's
     /// `CallToolResult`. An error is its result too, with `isError`.
     fn call<'a>(&'a self, tool: &'a str, arguments: Value) -> BoxFuture<'a, Result<Value>>;
+
+    /// Whether `call`, which this device's person signed, asks for `tool` (without its app's name) with `arguments`:
+    /// that it's a call of that tool with them (`signed::asks_for`). An app whose server asks its tools for something
+    /// else a person called says here what it allows, which no server can change.
+    fn allows(&self, tool: &str, arguments: &Value, call: &signed::Call) -> bool {
+        signed::asks_for(&format!("{}_{tool}", self.app()), arguments, call)
+    }
 }
 
 /// What this device is called, as its person named it and its system says to an app that asks without a
@@ -481,6 +489,10 @@ pub struct Client {
     resolvers: Vec<Arc<dyn InputResolver>>,
     /// The tools of the device's own that the native code of the apps the program ships with answers a server.
     tools: Vec<Arc<dyn DeviceTools>>,
+    /// Its person's apps and grants, as the network's edge last listed them, and when (`signed`).
+    theirs: Mutex<Option<(signed::Theirs, Instant)>>,
+    /// What each call it did for its person answered, by its claim, for a while (`transport::answer`).
+    done: std::sync::Mutex<std::collections::HashMap<String, (futures_util::future::Shared<BoxFuture<'static, Value>>, Instant)>>,
     /// What this client knows of each tool, as a server last listed them (`resolve`).
     listed: std::sync::Mutex<Option<Arc<resolve::Listed>>>,
     /// Asking a server for `tools/list`, one at a time, so concurrent startup calls don't stampede.
@@ -584,7 +596,7 @@ impl Client {
         let session = std::sync::Mutex::new(session);
         let client = Arc::new_cyclic(|me| Self {
             home, key, address, state: watch::Sender::new(state), admitting: Mutex::default(),
-            again: Arc::default(), approval: Arc::default(), link, retired: std::sync::Mutex::default(), reach, notifications, says, watching, resolvers, tools,
+            again: Arc::default(), approval: Arc::default(), link, retired: std::sync::Mutex::default(), reach, notifications, says, watching, resolvers, tools, theirs: Mutex::default(), done: std::sync::Mutex::default(),
             listed, listing, tasks: std::sync::Mutex::default(), session, resource, telemetry: Arc::default(), sending: Mutex::default(), unanswered: std::sync::Mutex::default(), watched: std::sync::Mutex::default(), views: std::sync::Mutex::default(),
             waits: matches!(service, "app" | "widget").then_some(WAITS), me: me.clone(), runtime: tokio::runtime::Handle::current(),
         });
