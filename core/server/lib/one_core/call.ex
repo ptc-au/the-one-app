@@ -73,11 +73,12 @@ defmodule OneCore.Call do
 
   @doc """
   Which client asked for what this call is part of: `%{"device" => key, "x_wing" => x_wing, "web" => web, "name" =>
-  name, "title" => title}`, the device it came from (`OneCore.User.device/2`), whose kind and name the apps that sign
+  name, "title" => title, "signed" => signed}`, the device it came from (`OneCore.User.device/2`), whose kind and name the apps that sign
   devices in keep, and the X-Wing key it said, which what's encrypted to it is encrypted to (`OneCore.Iroh.seal/4`);
   whether it came in at the network's address over the web, as a browser and an assistant somewhere else do, rather
   than over a connection of a device's own; and the name and title its MCP client says it goes by (its
-  `clientInfo`), where it says. `nil` for what no client asked, such
+  `clientInfo`), where it says; and the call as its device signed it, which whatever does something for it on its
+  person's devices or at the edge passes on as it is, to be checked there (`client::signed`). `nil` for what no client asked, such
   as a scheduled job. What a client says of itself is only what it says: who it acts for is `actor`.
   """
   def client(%__MODULE__{}), do: State.client()

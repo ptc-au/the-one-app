@@ -75,8 +75,9 @@ defmodule OneCore.Server do
   Asks the device whose key is `device` one JSON-RPC request, `message`, as its app runs: a device's app answers a
   call of a tool that acts on the device itself (`client::DeviceTools`), as MCP's `tools/call`. Gives `{:ok, answer}`,
   `:unreachable` where its app isn't watching this server or didn't answer, so it was asked nothing, or `:stopped`
-  where it stopped answering after it was asked, so it may have done it. Who may ask it what is the asking app's to
-  decide: the device answers any server acting for its person.
+  where it stopped answering after it was asked, so it may have done it. It's asked with the call its person's device
+  signed that the call asking it is for, where it says none of its own, and the device does only what one of its
+  person's devices asked for, or they granted (`client::signed`).
 
   A device whose app isn't running is woken first: the apps that run for the network that can wake one (the hook
   `wake`, as Notifications does by a push) are asked to, and it's asked once its app watches again, within
@@ -84,6 +85,8 @@ defmodule OneCore.Server do
   `wake: false` it isn't, as for what's only asked of devices that are awake.
   """
   def ask_device(device, message, options \\ []) do
+    message = signed(message)
+
     # The run watching this server, then each of the device's runs connected to the network's relay, as the edge
     # says (`OneCore.Servers.runs/1`), whichever server the call landed on, one at a time until one does it
     # (`OneCore.Server.Runs`).
@@ -106,6 +109,19 @@ defmodule OneCore.Server do
     else
       false -> :unreachable
       outcome -> outcome
+    end
+  end
+
+  # `message` with the call its device signed that the call asking it is for (`OneCore.Call.client/1`), which the device
+  # checks it against (`client::signed`), where it says none of its own.
+  defp signed(message) do
+    with %{"signed" => %{} = signed} <- OneCore.Call.State.client(),
+         {:ok, %{"method" => "tools/call", "params" => %{} = params} = request} <- JSON.decode(message),
+         meta = params["_meta"] || %{},
+         false <- Map.has_key?(meta, "one/signed") do
+      JSON.encode!(%{request | "params" => Map.put(params, "_meta", Map.put(meta, "one/signed", signed))})
+    else
+      _ -> message
     end
   end
 

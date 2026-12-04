@@ -330,7 +330,8 @@ defmodule OneCore.Mcp do
   end
 
   # Which client asked (`OneCore.Call.client/1`): the device it's from and the X-Wing key it says it has, whether it came in at the network's address
-  # over the web, and the name and title its MCP client says it goes by in each request from MCP's 2026-07-28. A
+  # over the web, the name and title its MCP client says it goes by in each request from MCP's 2026-07-28, and the call
+  # as it signed it. A
   # server passing on what it was asked says which client asked it, which is believed as it's believed about who
   # asked (`OneCore.Mcp.Principal.asking/3`).
   defp client(_from, %{"actor" => _actor, "client" => %{} = client}), do: client
@@ -339,7 +340,11 @@ defmodule OneCore.Mcp do
     said = with %{} = info <- meta["io.modelcontextprotocol/clientInfo"], do: info, else: (_ -> %{})
     named = fn key -> with name when is_binary(name) <- said[key], do: name, else: (_ -> nil) end
     device = User.device(from, meta)
-    %{"device" => device, "x_wing" => User.x_wing(device, meta), "web" => from == nil, "name" => named.("name"), "title" => named.("title")}
+    # The call as its device signed it, passed on as it is to whatever does something for it on its person's devices
+    # or at the edge, which checks it (`client::signed`): only that device's key signs it, so nothing here can change it.
+    signed = with %{} = signed <- meta["one/signed"], do: signed, else: (_ -> nil)
+
+    %{"device" => device, "x_wing" => User.x_wing(device, meta), "web" => from == nil, "name" => named.("name"), "title" => named.("title"), "signed" => signed}
   end
 
   # Who a request is from and for, as it says. A task is only whoever started it's, so a client checking on one, or

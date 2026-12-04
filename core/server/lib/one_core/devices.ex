@@ -12,10 +12,12 @@ defmodule OneCore.Devices do
   else its `about` says, in the order they're listed: each is asked what it is, together, and one that doesn't answer
   in time, as a phone, has none.
   """
-  def mine(%Call{subject: subject}, app) do
+  def mine(%Call{subject: subject} = call, app) do
+    signed = (Call.client(call) || %{})["signed"]
+
     Server.devices()
     |> Enum.filter(&(Hooks.whose(&1) == subject))
-    |> Task.async_stream(&{&1, ask(&1, app, "about", %{})}, timeout: 5_000, on_timeout: :kill_task)
+    |> Task.async_stream(&{&1, ask(&1, app, "about", %{}, signed)}, timeout: 5_000, on_timeout: :kill_task)
     |> Enum.flat_map(fn
       {:ok, {key, {:ok, %{"name" => name} = about}}} -> [Map.merge(%{key: key, name: name, os: about["os"]}, Map.drop(about, ["name", "os"]))]
       _ -> []
@@ -42,7 +44,7 @@ defmodule OneCore.Devices do
   result, or refused with why it couldn't, the device's name first. A device's tool says what it couldn't do as `{"error": why}`.
   """
   def ask!(call, %{key: key, name: name}, app, tool, arguments) do
-    case ask(key, app, tool, Map.put(arguments, :by, call.actor)) do
+    case ask(key, app, tool, Map.put(arguments, :by, call.actor), (Call.client(call) || %{})["signed"]) do
       {:ok, %{"error" => why}} -> raise Call.Refused, why
       {:ok, result} -> result
       {:error, why} -> raise Call.Refused, "#{name}: #{why}"
@@ -50,16 +52,20 @@ defmodule OneCore.Devices do
   end
 
   @doc """
-  Asks the device whose key is `key` `app`'s `tool` with `arguments`: `{:ok, structured result}` or `{:error, why}`.
+  Asks the device whose key is `key` `app`'s `tool` with `arguments`, for the call its person's device `signed`
+  (`OneCore.Call.client/1`), which the device checks it against (`client::signed`): `{:ok, structured result}` or
+  `{:error, why}`. What nobody asked for at that moment, as a scheduled job's, has none, and is done only where its
+  person granted it.
   """
-  def ask(key, app, tool, arguments) do
+  def ask(key, app, tool, arguments, signed \\ nil) do
     params = %{name: "#{app}_#{tool}", arguments: arguments}
+    params = if signed, do: Map.put(params, :_meta, %{"one/signed" => signed}), else: params
 
     # It says how long its call's caller has left to wait, as gRPC propagates a deadline (`OneCore.Call.Deadline`), so
     # the device drops it then rather than run it for nobody, as Computer Use's queued screenshots ran (2 Dec).
     params =
       with until when is_integer(until) <- OneCore.Call.State.until(),
-           do: Map.put(params, :_meta, %{timeout: OneCore.Call.Deadline.left(until, System.monotonic_time(:millisecond), OneCore.Writes.awaited())}),
+           do: Map.update(params, :_meta, %{timeout: left(until)}, &Map.put(&1, :timeout, left(until))),
            else: (_ -> params)
 
     request = JSON.encode!(%{jsonrpc: "2.0", id: 1, method: "tools/call", params: params})
@@ -77,4 +83,6 @@ defmodule OneCore.Devices do
       :stopped -> {:error, "its app went away before it answered, so it may or may not have done it"}
     end
   end
+
+  defp left(until), do: OneCore.Call.Deadline.left(until, System.monotonic_time(:millisecond), OneCore.Writes.awaited())
 end
