@@ -534,8 +534,8 @@ defmodule Backups do
 
   defp owner!(call) do
     cond do
-      call.subject != "network" -> raise "Backups are the network's: ask for the network (ONE_SUBJECT=network)."
-      not Call.owns?(call) -> raise "Only the network's owners see and change its backups."
+      call.subject != "network" -> raise Call.Refused, "Backups are the network's: ask for the network (ONE_SUBJECT=network)."
+      not Call.owns?(call) -> raise Call.Refused, "Only the network's owners see and change its backups."
       true -> :ok
     end
   end

@@ -1035,10 +1035,10 @@ defmodule Backups.Run do
     name =
       backup ||
         with({name, _modified} <- opened |> Destination.list("backups/") |> Enum.to_list() |> List.last(), do: name) ||
-        raise("#{@storage} has no backup yet.")
+        raise(OneCore.Call.Refused, "#{@storage} has no backup yet.")
 
     name = String.replace_prefix(name, "backups/", "")
-    listed = Destination.get(opened, "backups/" <> name) || raise "#{@storage} has no backup #{name}."
+    listed = Destination.get(opened, "backups/" <> name) || raise OneCore.Call.Refused, "#{@storage} has no backup #{name}."
 
     {gone, there} =
       JSON.decode!(listed)["blobs"]
