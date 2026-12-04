@@ -251,7 +251,7 @@ defmodule OneCore.Hooks do
 
   @doc """
   Asks each app that validates `hook` about it, for `asked`. Gives `:ok`, or `{:refuse, why}` from the first to
-  refuse, and raises where one couldn't answer. Where no app validates `reach` for them, a call or a reach is the network's first owner's alone.
+  refuse, and raises where one couldn't answer. Where no app validates `reach` for them, a reach is the network's first owner's alone.
   """
   def validate(hook, about, {_actor, subject} = principal) do
     case @caches[hook] do
@@ -270,7 +270,7 @@ defmodule OneCore.Hooks do
 
   defp decide(hook, about, {actor, subject} = principal) do
     # Who may do what is decided only where an app validates who reaches what.
-    undecided = hook in ["call", "reach"] and asked("reach", about, subject) == []
+    undecided = hook == "reach" and asked("reach", about, subject) == []
 
     with :ok <- if(undecided, do: undecided(actor), else: :ok) do
       Enum.find_value(asked(hook, about, subject), :ok, fn {_at, app} = installed ->
@@ -320,6 +320,12 @@ defmodule OneCore.Hooks do
   end
 
   defp asked(hook, _about, subject), do: hooking(hook, subject)
+
+  @doc """
+  Whether a call of a tool, `about`, may go ahead for `asked` as far as who may do what goes: `:ok`, or `{:refuse, why}`
+  where no app validates `reach` for whoever it's for, which leaves it the network's first owner's alone.
+  """
+  def callable(about, {actor, subject}), do: if(asked("reach", about, subject) == [], do: undecided(actor), else: :ok)
 
   # What's decided where no app validates who may reach what.
   defp undecided(by) do

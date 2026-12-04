@@ -632,7 +632,7 @@ defmodule OneCore.Sandbox.Check do
           hook in @deciding,
           do:
             "#{where(app)}: hooks/0 names `#{hook}`, which changes or decides what happens. An untrusted " <>
-              "app only observes: hook `changed` instead, or run it trusted."
+              "app only observes: run it trusted."
 
     offering =
       if offers == [],

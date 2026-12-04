@@ -134,10 +134,9 @@ defmodule OneCore.Apps.Calls do
 
     with :ok <- open_to(tool, about, principal),
          :ok <- refused(given(takes, about["inputs"]), -32602),
-         {:ok, hooked} <- hooked(about, takes, principal),
+         :ok <- Hooks.callable(about, principal),
          # A write asked before, here or of another server, isn't run again (`OneCore.Writes`).
          :run <- Writes.claim(tool, name, about["inputs"], principal) do
-      about = hooked
       # It's accepted: a caller that asked for a task is answered it now, and the tool runs.
       State.accepted(State.id(), &Tasks.made/1)
 
@@ -157,6 +156,7 @@ defmodule OneCore.Apps.Calls do
       # A call refused is observed as refused, with why: what it was given is wrong, or who may or a hook said no.
       {:error, why, code} -> refuse(about, principal, code, why)
       {:error, why} -> refuse(about, principal, -32000, why)
+      {:refuse, why} -> refuse(about, principal, -32000, why)
       # What it answered when it ran, as another server's answer is given, or why it doesn't run here.
       {:done, result} -> {:forwarded, result}
       {:not_run, why} ->
@@ -213,27 +213,6 @@ defmodule OneCore.Apps.Calls do
     if by != nil and User.link?(by) and tool[:by_link] != true,
       do: {:error, "#{name} isn't a tool that a sharing link's holder calls"},
       else: :ok
-  end
-
-  # What a call is about once the apps that mutate its inputs have, if the ones that validate it agree to it.
-  defp hooked(about, takes, principal) do
-    with {:ok, changes, by} <- Hooks.mutate("inputs", about, principal),
-         about = Map.put(%{about | "inputs" => Map.merge(about["inputs"], changes)}, "changed", by),
-         :ok <- if(changes == %{}, do: :ok, else: changed(takes, about)),
-         :ok <- Hooks.validate("call", about, principal) do
-      {:ok, about}
-    else
-      {:refuse, why} -> {:error, why}
-      {:error, why} -> {:error, why}
-    end
-  end
-
-  # A tool is only ever called with what it takes, whoever changed its inputs.
-  defp changed(takes, %{"inputs" => inputs, "changed" => by}) do
-    with {:error, wrong} <- given(takes, inputs) do
-      changed = Enum.map_join(Enum.sort(by), ", ", fn {input, app} -> "#{input} by #{app}" end)
-      {:error, "Its inputs were changed (#{changed}), and it doesn't take them now:\n#{wrong}"}
-    end
   end
 
   # Runs a call as a span of its trace, OpenTelemetry's, which the SDK exports (`OneCore.Otlp`), with how long it took

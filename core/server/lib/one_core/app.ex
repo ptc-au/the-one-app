@@ -347,13 +347,12 @@ defmodule OneCore.App do
   validate it. `hooks/0` names the hooks it hooks into, and `hook/3` is called at each:
 
       @impl true
-      def hooks, do: ["call"]
+      def hooks, do: ["reach"]
 
       @impl true
-      def hook("call", %{"app" => "hello", "inputs" => %{"name" => "nobody"}}, _call),
-        do: {:refuse, "Nobody is there to greet."}
+      def hook("reach", %{"artifact" => "groups/archive"}, _call), do: {:refuse, "The archive is closed."}
 
-      def hook("call", _about, _call), do: :ok
+      def hook("reach", _about, _call), do: :ok
 
   - `hook/3` is called with the hook's name, what the moment is about, a map with string keys, and an
     `OneCore.Call`: it runs as this app, for whoever the moment is about, with the app's own artifact. A

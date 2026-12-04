@@ -24,8 +24,7 @@ defmodule OneCore.Artifact do
   An artifact's name is its prefix in the bucket without the last `/`, which is how relation tuples name it, and
   its first parts say whose it is. An app has its own artifact (a call's `own`), makes others for whoever it
   runs for (`OneCore.Call.make/2`) and reaches the ones they may (`OneCore.Call.reach/3`). One that was made or
-  reached knows as what: reached as a `viewer`, it's only read, and a change to it is told to the apps that
-  observe `changed`.
+  reached knows as what: reached as a `viewer`, it's only read.
 
   An app gives an artifact a codec by saying what they pass through on their way in and out: `%{artifact |
   codec: {module, with}}`, where `module.encode(with, name, data)` and `module.decode(with, name, blob)` each give
@@ -33,7 +32,7 @@ defmodule OneCore.Artifact do
   then reads and writes through it without knowing, a database too. That's how an app encrypts
   one. A blob with a codec isn't handed out by a link, which would give what's in the bucket.
   """
-  alias OneCore.{Bucket, Hooks}
+  alias OneCore.Bucket
 
   @enforce_keys [:prefix]
   defstruct [:prefix, :reached, :codec]
@@ -80,19 +79,14 @@ defmodule OneCore.Artifact do
   (`OneCore.Bucket.upload_file/2`); a codec takes it whole.
   """
   def upload_file(%__MODULE__{codec: nil} = artifact, name, path),
-    do: changed(artifact, name, Bucket.upload_file(writes(artifact) <> name, path))
+    do: Bucket.upload_file(writes(artifact) <> name, path)
 
   def upload_file(artifact, name, path), do: write(artifact, name, File.read!(path))
 
-  def write(artifact, name, data) do
-    key = writes(artifact) <> name
-    changed(artifact, name, Bucket.write(key, passed(artifact, :encode, name, data)))
-  end
+  def write(artifact, name, data), do: Bucket.write(writes(artifact) <> name, passed(artifact, :encode, name, data))
 
-  def replace(artifact, name, data, tag) do
-    key = writes(artifact) <> name
-    changed(artifact, name, Bucket.replace(key, passed(artifact, :encode, name, data), tag))
-  end
+  def replace(artifact, name, data, tag),
+    do: Bucket.replace(writes(artifact) <> name, passed(artifact, :encode, name, data), tag)
 
   @doc """
   Changes a blob in one step, and gives what it wrote: `change` is given what's there, or `nil` for nothing, and
@@ -119,7 +113,7 @@ defmodule OneCore.Artifact do
   defp write_or_replace(artifact, name, data, nil), do: write(artifact, name, data)
   defp write_or_replace(artifact, name, data, tag), do: replace(artifact, name, data, tag)
 
-  def remove(artifact, name), do: changed(artifact, name, Bucket.remove(writes(artifact) <> name))
+  def remove(artifact, name), do: Bucket.remove(writes(artifact) <> name)
   def size(%__MODULE__{prefix: prefix}, name), do: Bucket.size(prefix <> name)
 
   @doc "A short-lived link to one of its blobs, for a client to read it with, or to write it if there's none."
@@ -151,9 +145,4 @@ defmodule OneCore.Artifact do
 
   defp writes(%__MODULE__{prefix: prefix}), do: prefix
 
-  defp changed(%__MODULE__{reached: {app, principal, _as}} = artifact, blob, :ok) do
-    Hooks.observe("changed", %{"artifact" => name(artifact), "blob" => blob, "by" => app}, principal)
-  end
-
-  defp changed(_artifact, _blob, outcome), do: outcome
 end

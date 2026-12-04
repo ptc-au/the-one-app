@@ -84,7 +84,7 @@ defmodule OneCore.Writes do
   @doc """
   Claims the write this process's call is, where its request says a key and its tool `tool` neither only reads nor
   does what it did when asked again (`idempotent`, as MCP's `idempotentHint` says), just
-  before it runs, as `name` with `inputs` (as asked, before any hook changed them) for `{actor, subject}`. Gives `:run`
+  before it runs, as `name` with `inputs` for `{actor, subject}`. Gives `:run`
   where it runs here, `{:done, result}` with what it answered where it ran already or once it's done where it runs,
   or `{:not_run, why}` where it isn't to run here: it's still being done elsewhere, or the key isn't one, or was used for another call. That's an error
   (`WRITE_NOT_RUN`), which a client that asked it again tells from an answer (`OneCore.Mcp`).

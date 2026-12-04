@@ -203,18 +203,6 @@ defmodule OneCore.App.Manifest do
   ]
 
   @hooks [
-    {"inputs", :mutate,
-     """
-     A tool is about to be called. It's about the tool's `app`, which is `nil` for one of One Core's own tools, its
-     `tool` name and the `inputs` it was asked with. The answer is the inputs to set, by name. The tool is called only
-     if they are still what it takes.
-     """},
-    {"call", :validate,
-     """
-     A tool is about to be called. It's about the tool's `app`, which is `nil` for one of One Core's own tools, its
-     `tool` name, the `inputs` it will be called with, and `changed`: the app that set each input that was changed,
-     by the input's name.
-     """},
     {"reach", :validate,
      """
      An app is about to reach an artifact that isn't its own. It's about `who` would reach it, the `relation`
@@ -225,24 +213,10 @@ defmodule OneCore.App.Manifest do
      It's also asked whether whoever asks is a `member` of the group or the network they ask for: then `who` is
      them, the `relation` is `member` and the `artifact` is the group, or `network`.
      """},
-    {"device", :mutate,
-     """
-     A device asks, and One Core is about to say whose it is. It's about the `device`, by its key, and `who`, which
-     is nobody: `nil`. The answer is `who`: the user whose device it is, as `users/<name>`. With no app
-     answering, the device is nobody's, and nobody is refused everything. It's asked of the apps installed for the
-     network, since nobody is asking yet, and what's answered is kept until a tool of the app is called that
-     doesn't only read.
-     """},
     {"owner", :validate,
      """
      The network is about to have its first owner. It's about `who` they are. An app that keeps who may do what
      writes that down before it answers, and refuses if it can't: nothing else tells it.
-     """},
-    {"changed", :observe,
-     """
-     A blob of an artifact that an app made or reached was written or removed. It's about the `artifact`'s name, the
-     `blob`'s name in it, and `by`, the app that did it, as a who. An app is told only if it could already reach
-     the artifact for whoever changed it, and isn't told what it changed itself.
      """},
     {"measured", :observe,
      """
@@ -258,21 +232,6 @@ defmodule OneCore.App.Manifest do
      This server's OpenTelemetry SDK exported what it gathered (`OneCore.Otlp`), as it does once a minute: its
      `signal`, `traces`, `metrics` or `logs`, and `otlp`, the export request in OTLP's protobuf, in base64. It's
      observed by the apps installed for the network, on a server that runs them.
-     """},
-    {"uninstalled", :observe,
-     """
-     An app was uninstalled for someone. It's about who it was installed `for`, the `name` it was installed by
-     there and the `app` it is, by its artifact's name, `with`, each app installed for them that required it
-     and went with it, by its `name` and `app`, and `artifacts`, the names of what they kept and made that goes with
-     them: what the same app installed for everyone reads for them stays. An app that keeps what's deleted takes
-     those along, as one.
-     """},
-    {"superseded", :observe,
-     """
-     An app has one copy, and this one was superseded by the broader copy of the same app, installed or deployed for
-     a group or the network that covers everyone who had it: each of its installs moved to that one. It's about the
-     `app` superseded, by its artifact's name, installed for nobody now, and `by`, the copy that stays. An app that
-     keeps what's deleted takes it along, so it comes back as it was if it's restored.
      """},
     {"joined", :observe,
      """
