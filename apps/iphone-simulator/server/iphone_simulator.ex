@@ -212,14 +212,14 @@ defmodule IphoneSimulator do
 
   def call("simulator", %{"simulator" => name}, call) do
     {simulators, _failed} = listed(call)
-    Enum.find(simulators, &(&1["name"] == name)) || raise "No simulator is called #{name}"
+    Enum.find(simulators, &(&1["name"] == name)) || raise Call.Refused, "No simulator is called #{name}"
   end
 
   def call("machines", _inputs, call), do: %{machines: for(mac <- Mac.macs(call), do: %{machine: mac.name})}
 
   def call("create", %{"name" => name} = inputs, call) do
     {simulators, _failed} = simulators(call)
-    if Enum.any?(simulators, &(&1["name"] == name)), do: raise("You have a simulator called #{name} already")
+    if Enum.any?(simulators, &(&1["name"] == name)), do: raise(Call.Refused, "You have a simulator called #{name} already")
     mac = mac!(call, inputs["machine"])
 
     spec = %{
@@ -290,7 +290,7 @@ defmodule IphoneSimulator do
           Mac.run!(call, s["mac"], "install", %{udid: s["udid"], url: url}, 420)
 
         _ ->
-          raise "Give the zipped .app, uploaded, or its url"
+          raise Call.Refused, "Give the zipped .app, uploaded, or its url"
       end
 
     %{simulator: inputs["simulator"], said: said}
@@ -389,7 +389,7 @@ defmodule IphoneSimulator do
   defp keeper(call) do
     case Enum.sort(Service.servers(call, Simulator)) |> Enum.reject(&is_integer(Service.seen(&1))) do
       [server | _] -> server
-      [] -> raise "No server of your network keeps your simulators. Ask your network's admin to set one up.\n\n`install_service` runs IphoneSimulator.Simulator on one."
+      [] -> raise Call.Refused, "No server of your network keeps your simulators. Ask your network's admin to set one up.\n\n`install_service` runs IphoneSimulator.Simulator on one."
     end
   end
 
@@ -447,7 +447,7 @@ defmodule IphoneSimulator do
       {"scroll", %{"x" => x, "y" => y, "direction" => direction} = inputs} -> [scroll(x, y, direction, inputs["amount"] || 5)]
       {"type", %{"text" => text}} -> [["text", text]]
       {"key", %{"keys" => keys}} -> Enum.map(String.split(keys), &key/1)
-      _ -> raise "#{action} needs more: Computer Use's tools say what each action takes"
+      _ -> raise Call.Refused, "#{action} needs more: Computer Use's tools say what each action takes"
     end
   end
 
@@ -476,10 +476,10 @@ defmodule IphoneSimulator do
         name =~ ~r/^[a-z]$/ -> 4 + :binary.first(name) - ?a
         name =~ ~r/^[1-9]$/ -> 30 + :binary.first(name) - ?1
         name == "0" -> 39
-        true -> raise "idb has no key #{name}"
+        true -> raise Call.Refused, "idb has no key #{name}"
       end
 
-    ["key" | Enum.map(mods, &(@modifiers[&1] || raise("idb has no modifier #{&1}")))] ++ ["#{usage}"]
+    ["key" | Enum.map(mods, &(@modifiers[&1] || raise(Call.Refused, "idb has no modifier #{&1}")))] ++ ["#{usage}"]
   end
 
   defp did("click", %{"x" => x, "y" => y, "button" => "right"}), do: "Long-pressed at #{x}, #{y}"
@@ -499,7 +499,7 @@ defmodule IphoneSimulator do
 
   defp simulator!(call, %{"simulator" => name}) do
     {simulators, failed} = simulators(call)
-    Enum.find(simulators, &(&1["name"] == name)) || raise("You have no simulator called #{name}#{Service.unanswered(failed)}")
+    Enum.find(simulators, &(&1["name"] == name)) || raise(Call.Refused, "You have no simulator called #{name}#{Service.unanswered(failed)}")
   end
 
   defp mac!(call, name) do
