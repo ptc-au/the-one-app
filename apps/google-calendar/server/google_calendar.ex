@@ -364,13 +364,13 @@ defmodule GoogleCalendar do
     if offset?(given) do
       case DateTime.from_iso8601(given) do
         {:ok, at, _offset} -> at
-        _ -> raise "#{given} isn't an RFC 3339 time, like 2026-11-02T09:30:00+11:00."
+        _ -> raise OneCore.Call.Refused, "#{given} isn't an RFC 3339 time, like 2026-11-02T09:30:00+11:00."
       end
     else
       wall =
         case NaiveDateTime.from_iso8601(if(given =~ ~r/^\d{4}-\d{2}-\d{2}$/, do: given <> "T00:00:00", else: given)) do
           {:ok, wall} -> wall
-          _ -> raise "#{given} isn't a time or a date, like 2026-11-02T09:30:00 or 2026-11-02."
+          _ -> raise OneCore.Call.Refused, "#{given} isn't a time or a date, like 2026-11-02T09:30:00 or 2026-11-02."
         end
 
       case DateTime.from_naive(wall, zone || "Etc/UTC") do
@@ -378,7 +378,7 @@ defmodule GoogleCalendar do
         # A time a clock skips, or passes twice, as it changes.
         {:gap, _before, after_} -> DateTime.shift_zone!(after_, "Etc/UTC")
         {:ambiguous, first, _second} -> DateTime.shift_zone!(first, "Etc/UTC")
-        {:error, _why} -> raise "#{zone} isn't a time zone."
+        {:error, _why} -> raise OneCore.Call.Refused, "#{zone} isn't a time zone."
       end
     end
   end
