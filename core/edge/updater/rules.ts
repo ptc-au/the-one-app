@@ -42,6 +42,8 @@
 //     deploying ──the deploy went back, or its time is up, or its Container stopped──► failed, said once, and tried again
 //                 after `RETRIES`, by the alarm, with no person: a deploy fails for what no new build mends (Cloudflare had
 //                 no Container to start, 4 Dec)
+//     failed ──the edge is on the build already: the deploy went live, and a step after it failed (the fallback server,
+//              the Logpush job, the deployer)──► failed still, and tried again after `RETRIES` as any deploy is
 //     needs_setup, failed or deployed ──a newer build──► (none), and servers first
 //
 // A server that's asleep or gone as an update begins, or goes while it's under way, is skipped (but one that stopped
@@ -263,8 +265,10 @@ export function update(
     if (state.network_update_status !== "preparing" && state.network_update_status !== "restarting") {
       if (state.build) begin(state, state.build, heard);
     } else state.now = true;
-    // And the edge's, which tried once for this build, tries again.
-    if (state.edge_update?.status !== "deploying") state.edge_update = null;
+    // And the edge's, which tried once for this build, tries again: one that failed is due now, whether the edge is on
+    // the build or not, and keeps count of its tries.
+    if (state.edge_update?.status === "failed") state.edge_update.retry_at = now;
+    else if (state.edge_update?.status !== "deploying") state.edge_update = null;
   } else if ("seen" in input) {
     if (presence[input.seen]?.connected) state.skipped = state.skipped.filter((key) => key !== input.seen);
   } else if ("reported" in input) {
@@ -536,7 +540,12 @@ function updateEdge(state: State, { now, said }: Heard, ended: { build: string; 
   // other, and the edge says it's on the build as soon as its code is, while its deploy still checks it.
   if (state.edge_update?.status === "deploying") return undefined;
   const build = state.latest?.["server-code"] ?? state.build;
-  if (!build || !state.edge || !newer(build, state.edge)) {
+  // A deploy of this build that failed stays failed though the edge is already on it: the edge goes live part way
+  // through a deploy, and a step after that (the fallback server, the Logpush job, the deployer) may fail, which a
+  // retry of the whole makes whole. Cleared as the edge is on the build, it showed as success (personal and PTC, 5 Dec:
+  // the Logpush job's step, for a token that couldn't make it).
+  const unfinished = state.edge_update?.status === "failed" && state.edge_update.build === build;
+  if (!build || !state.edge || (!newer(build, state.edge) && !unfinished)) {
     if (state.edge_update?.status === "deployed") state.timings.edge = now - (state.published ?? now);
     state.edge_update = null;
     return undefined;

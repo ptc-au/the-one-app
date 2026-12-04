@@ -184,6 +184,14 @@ if (existsSync(secrets)) {
 const before = Object.fromEntries(await Promise.all(built.workers.map(async ({ name }) => [name, await live(name)])));
 /** The Workers deployed here, which are rolled back if the edge doesn't answer as its build. */
 const deployed = [];
+/**
+ * What didn't finish after the edge was live, each as why: the fallback server (the edge's spare), the Logpush job and the
+ * deployer. None of them takes the edge back, but the deploy ends failing once they've all been tried, as a deploy that
+ * ended well said the edge is whole when it wasn't (5 Dec: the Logpush job, for a token that couldn't make it), so the
+ * network's update shows it and tries it again (`updater/rules.ts`).
+ */
+const unfinished = [];
+const unfinishing = (/** @type {string} */ step) => (/** @type {Error} */ error) => void unfinished.push(`${step}: ${error.message}`);
 const deploy = async (/** @type {string} */ name, /** @type {string} */ file, /** @type {string[]} */ ...more) => {
   // A Worker's secrets are kept between deploys; a network's first deploy is given them by a file `secrets` beside it,
   // and the edge and the fallback server, which hands them to its container as its environment, are given the
@@ -220,7 +228,7 @@ for (const worker of built.workers) {
   const { name, kind, tag, d1 } = worker;
   if (kind === "edge") await deploy(name, "deployed.jsonc");
   else if (kind === "deployer") continue;
-  else if (kind === "fallback") await fallback(worker).catch((error) => console.log(`The fallback server isn't deployed: ${error.message}`));
+  else if (kind === "fallback") await fallback(worker).catch(unfinishing("The fallback server isn't deployed"));
   else await deploy(name, "wrangler.jsonc", "--tag", tag);
   // A part's D1 databases are made what they should be by their migrations, as Wrangler applies them, just after it's
   // deployed, since Wrangler makes a database a part names on its first deploy, and refuses migrations for one that
@@ -422,7 +430,9 @@ let why = "";
 for (const { name, kind, tag } of built.workers) {
   if (!deployed.includes(name)) continue;
   const now = await live(name);
-  if (now?.version === before[name]?.version || now?.percentage !== 100 || (kind === "edge" ? now.build !== built.version : now.tag !== tag)) {
+  // A version that didn't change is the one before as it was this build already, as in a retry of what came after it.
+  const same = kind === "edge" ? before[name]?.build === built.version : before[name]?.tag === tag;
+  if ((now?.version === before[name]?.version && !same) || now?.percentage !== 100 || (kind === "edge" ? now.build !== built.version : now.tag !== tag)) {
     why = `Cloudflare says ${name} runs ${now ? `${now.version} at ${now.percentage}%` : "nothing"}, not the build deployed`;
     break;
   }
@@ -452,13 +462,17 @@ if (built.workers.some(({ kind }) => kind === "logpush")) {
   await (made
     ? cloudflare(`${jobs}/${made.id}`, { method: "PUT", body: JSON.stringify(job) })
     : cloudflare(jobs, { method: "POST", body: JSON.stringify({ ...job, name, dataset: "workers_trace_events" }) })
-  ).catch((/** @type {Error} */ error) => back(`${error.message}. The network's Cloudflare token needs Account › Logs › Edit`));
+  ).catch((/** @type {Error} */ error) => unfinished.push(`The Logpush job isn't made: ${error.message}. The network's Cloudflare token needs Account › Logs › Edit`));
 }
 
 // The network's deployer last, once the edge is live, where it changed: this deploy may be running in its Container,
 // which a new version of it may stop, and then the edge says it's on its build all the same.
 if (deployerWorker && before[deployerWorker.name] && before[deployerWorker.name].tag !== deployerWorker.tag)
-  await deployDeployer().catch((/** @type {Error} */ error) => console.log(`The network's deployer isn't deployed: ${error.message}`));
+  await deployDeployer().catch(unfinishing("The network's deployer isn't deployed"));
+if (unfinished.length) {
+  console.error(unfinished.join("; "));
+  process.exit(1);
+}
 
 /** Deploys the network's deployer, with the network's address. */
 async function deployDeployer() {

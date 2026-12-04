@@ -10,14 +10,16 @@
 // The opponent is a hacked server, holding every token a server has, none of which can write the edge: it says
 // whatever it likes of itself at any time (any build, published or not, up to date or not), as a server's reports
 // reach the updater (`relay/relay.ts`). The environment also publishes newer builds as a deploy runs (PTC's every few
-// minutes, 3 Dec), fails a deploy's check, stops the deployer's Container unheard (a new version of the deployer, which
+// minutes, 3 Dec), fails a deploy's check, fails a step after the edge is live (the fallback server, the Logpush job,
+// the deployer: 5 Dec), stops the deployer's Container unheard (a new version of the deployer, which
 // the deploy deploys last, or Cloudflare having no Container to start, 4 Dec), and lets time pass to the updater's alarm or a deploy's end of time, which stops it.
 // After each step:
 // - no two deploys run at once, nor does the next stop one under way, so none rolls back over another's (both
 //   networks, 3 Dec);
 // - the edge is only ever a build the core published, and never goes back to one older than it was;
 // - no time passes while the update waits on a deploy that has ended;
-// - a deploy that failed is started again when its time comes;
+// - a deploy that failed is started again when its time comes, though the edge is on its build already, and one whose
+//   step after the edge was live failed is said to have failed (5 Dec: it showed as success);
 // and once nothing more can happen, the edge is the newest build: a deploy that failed is tried again by the update's
 // own alarm, with no person, however many times the environment fails one.
 import type { Machine } from "../../../tooling/explore/states.ts";
@@ -51,12 +53,14 @@ type World = {
   now: number;
   published: number;
   fails: number;
+  /** How many more deploys that are live fail a step after it. */
+  late: number;
   crashes: number;
   lies: number;
   alarms: number;
 };
 
-type Setup = { name: string; builds: number; fails: number; crashes: number; lies: number; alarms: number; clearsOnNewer?: boolean; outlives?: boolean };
+type Setup = { name: string; builds: number; fails: number; late?: number; crashes: number; lies: number; alarms: number; clearsOnNewer?: boolean; outlives?: boolean; clearsLate?: boolean };
 
 function machine(setup: Setup): Machine<World> {
   const presence = (world: World): Record<string, Presence> =>
@@ -111,6 +115,12 @@ function machine(setup: Setup): Machine<World> {
         else out.push([`the deployer deploys ${deploy.build}`, { ...world, live: deploy.build, deploy: { ...deploy, step: "deployed", before: world.live } }]);
       } else {
         out.push([`the deploy of ${deploy.build} is live`, ended(world, null)]);
+        // The edge is live as the build, and a step after it fails: the deploy ends saying so, without rolling back.
+        if (world.late > 0) {
+          const late = ended({ ...world, late: world.late - 1 }, "a step after it was live failed");
+          // The rule before 5 Dec: the edge being on the build cleared it.
+          out.push([`the deploy of ${deploy.build} is live, and a step after it fails`, setup.clearsLate ? { ...late, updater: { ...late.updater, edge_update: null } } : late]);
+        }
         if (world.fails > 0)
           out.push([`the deploy of ${deploy.build} fails its check and rolls back to ${deploy.before}`, ended({ ...world, fails: world.fails - 1, live: deploy.before! }, "its check failed")]);
       }
@@ -137,7 +147,7 @@ function machine(setup: Setup): Machine<World> {
 
   return {
     name: setup.name,
-    breaks: setup.outlives || setup.clearsOnNewer,
+    breaks: setup.outlives || setup.clearsOnNewer || setup.clearsLate,
     init: [
       {
         updater: { ...initial(), build: BUILDS[0], serving: { "server-code": BUILDS[0] }, latest: { "server-code": BUILDS[0] }, edge: BUILDS[0] },
@@ -148,6 +158,7 @@ function machine(setup: Setup): Machine<World> {
         now: START,
         published: 0,
         fails: setup.fails,
+        late: setup.late ?? 0,
         crashes: setup.crashes,
         lies: setup.lies,
         alarms: setup.alarms,
@@ -169,8 +180,10 @@ function machine(setup: Setup): Machine<World> {
         return `time passes while the update waits on ${waiting.build}'s deploy, which has ended`;
       const failed = before.updater.edge_update;
       const retried = after.updater.edge_update;
-      if (label.endsWith(" s pass") && failed?.status === "failed" && failed.retry_at! <= after.now && retried?.status === "failed" && retried.build === after.updater.build && after.updater.network_update_status === "up_to_date" && after.live !== after.updater.build)
+      if (label.endsWith(" s pass") && failed?.status === "failed" && failed.retry_at! <= after.now && retried?.status === "failed" && retried.build === after.updater.build && after.updater.network_update_status === "up_to_date")
         return `time passed to ${failed.build}'s retry, and no deploy started`;
+      if (label.endsWith("a step after it fails") && !(after.updater.edge_update?.status === "failed" && after.updater.edge_update.build === after.live))
+        return `${after.live} is live, a step after it failed, and the update says ${after.updater.edge_update?.status ?? "nothing"}`;
       return null;
     },
     end: (world) => {
@@ -189,6 +202,10 @@ export const machines: Machine<World>[] = [
   machine({ name: "the deployer's Container stopping again and again", builds: 2, fails: 1, crashes: 3, lies: 0, alarms: 8 }),
   machine({ name: "a hacked server saying any build, as newer builds come", builds: 3, fails: 0, crashes: 0, lies: 2, alarms: 4 }),
   machine({ name: "a hacked server, a failed check and a stopped Container", builds: 2, fails: 1, crashes: 1, lies: 2, alarms: 4 }),
+  machine({ name: "a deploy that's live, and a step after it failing", builds: 2, fails: 0, late: 2, crashes: 0, lies: 0, alarms: 6 }),
+  machine({ name: "a failed step after it's live, a failed check and a stopped Container", builds: 2, fails: 1, late: 1, crashes: 1, lies: 1, alarms: 6 }),
+  // What it was before 5 Dec: the edge being on the build cleared a deploy that failed after it was live.
+  machine({ name: "the rule before: the edge on the build clears a deploy that failed", builds: 2, fails: 0, late: 1, crashes: 0, lies: 0, alarms: 4, clearsLate: true }),
   // What it was before 4 Dec: a newer build dropped the deploy under way.
   machine({ name: "the rule before: a newer build drops the deploy under way", builds: 3, fails: 0, crashes: 0, lies: 0, alarms: 3, clearsOnNewer: true }),
   machine({ name: "a deploy that doesn't stop at its end of time", builds: 3, fails: 0, crashes: 0, lies: 0, alarms: 4, outlives: true }),
