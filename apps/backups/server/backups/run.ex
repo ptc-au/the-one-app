@@ -75,19 +75,18 @@ defmodule Backups.Run do
   def stale, do: @stale
 
   @doc """
-  Backs up now in a process of its own, so one that's slow or stuck holds up only the call, and gives what `back_up/2`
-  gave, or `{:failed, why}`. It's waited for as long as it says it's under way, every `@beat`, and stopped once it
-  hasn't for `@stale`, as its row of `run` is then taken to have been cut short, which is kept as the problem.
+  Backs up now in a process of its own, so the call that waits for it can end without it, and gives what `back_up/2`
+  gave, or `{:failed, why}`. It's waited for until it's done, as long as that takes: it says it's under way every
+  `@beat` to the servers that look (`beat/2`), so whether it still is is for them to judge by that, not for this call: a server
+  too busy to say so for a minute doesn't have the backup stopped, which lost the page it was on.
   """
   def now(call) do
-    {trace, state, waiting} = {OpenTelemetry.Ctx.get_current(), OneCore.Call.State.id(), self()}
+    {trace, state} = {OpenTelemetry.Ctx.get_current(), OneCore.Call.State.id()}
 
     task =
       Task.Supervisor.async_nolink(OneCore.Asks, fn ->
         OpenTelemetry.Ctx.attach(trace)
         OneCore.Call.State.follow(state)
-        # Its beat tells `waiting` it's still under way (`beat/3`).
-        Process.put(__MODULE__, waiting)
 
         try do
           back_up(call)
@@ -96,37 +95,15 @@ defmodule Backups.Run do
         end
       end)
 
-    waited(call, task, now())
-  end
-
-  defp waited(call, %{ref: ref} = task, said) do
     receive do
-      {__MODULE__, :beat} ->
-        waited(call, task, now())
-
-      {^ref, result} ->
+      {ref, result} when ref == task.ref ->
         Process.demonitor(ref, [:flush])
         result
 
-      {:DOWN, ^ref, :process, _pid, why} ->
+      {:DOWN, ref, :process, _pid, why} when ref == task.ref ->
         {:failed, Exception.format_exit(why)}
-    after
-      max(said + @stale - now(), 0) ->
-        Task.shutdown(task, :brutal_kill)
-
-        text =
-          "It said nothing for #{div(@stale, 60_000)} minutes, where a backup under way says so every " <>
-            "#{div(@beat, 1000)} seconds, so it was stopped. The next one carries on from where it was."
-
-        transaction(call, fn db ->
-          query(db, "insert or replace into problem (id, at, kind, text) values (1, ?, 'backup', ?)", [System.os_time(:millisecond), text])
-        end)
-
-        {:failed, "Couldn't back up: #{text}"}
     end
   end
-
-  defp now, do: System.monotonic_time(:millisecond)
 
   @doc """
   Backs up now, and says what was sent and how long it took, or `:running` when a backup is under way already. A
@@ -222,8 +199,7 @@ defmodule Backups.Run do
   # `call` is passed on to no other server (`@moduledoc`).
   defp run(call, opened, began) do
     OneCore.Call.changed(call)
-    told = Process.get(__MODULE__)
-    beat = spawn_link(fn -> beat(call, began, told) end)
+    beat = spawn_link(fn -> beat(call, began) end)
 
     folder = Path.join(System.tmp_dir!(), "backups-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower))
 
@@ -345,9 +321,8 @@ defmodule Backups.Run do
 
   # Says the backup that began `at` is still under way, every `@beat`, for as long as the backup's process
   # runs: it's linked to it, so it ends with it, however that ends. It stops saying so once the database has moved
-  # to another server, and the backup finds that out at its next transaction. Each time, it tells `told` too, the
-  # process waiting for it, if any (`each/2`).
-  defp beat(call, at, told) do
+  # to another server, and the backup finds that out at its next transaction.
+  defp beat(call, at) do
     receive do
     after
       @beat ->
@@ -356,10 +331,7 @@ defmodule Backups.Run do
             transaction(call, &beaten(&1, at))
           end)
 
-        if said != :moved do
-          if told, do: send(told, {__MODULE__, :beat})
-          beat(call, at, told)
-        end
+        if said != :moved, do: beat(call, at)
     end
   end
 
