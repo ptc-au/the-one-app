@@ -16,6 +16,7 @@ defmodule OneCore.Apps.Version.Compile do
   alias OneCore.Apps.Version
   alias OneCore.Apps.Version.Checks
   require Logger
+  require OpenTelemetry.Tracer, as: Tracer
 
   @doc """
   Compiles the files of the app `artifact`'s build named `code` (`OneCore.Apps.Store.build/2`) under the name
@@ -63,7 +64,7 @@ defmodule OneCore.Apps.Version.Compile do
 
     with {:ok, skills} <- Skills.found(name, skills),
          {:ok, builds} <- nifs(under, nifs, rest),
-         {:ok, modules, warnings} <- compiled(under, sources, builds),
+         {:ok, modules, warnings} <- compiled(artifact, under, sources, builds),
          {:ok, version} <- described(under, modules, rest, skills) do
       kept = %{
         files: Enum.sort(for path <- Map.keys(rest), Version.loaded?(path), do: path),
@@ -99,14 +100,14 @@ defmodule OneCore.Apps.Version.Compile do
 
   # What a version was compiled to, kept by its name and the Elixir and OTP it was compiled with, on this machine or
   # else in the network's bucket, or else its files compiled together, then kept in both.
-  defp compiled(under, sources, builds) do
+  defp compiled(artifact, under, sources, builds) do
     code = compiled_code(under)
     cache = BuildCache.path(["compiled", code])
 
     compiled =
       with :error <- kept(cache),
            :error <- fetched(cache, code),
-           {:ok, modules, warnings, binaries, references} <- compile_files(under, sources, builds) do
+           {:ok, modules, warnings, binaries, references} <- compile_files(under, sources, builds, artifact) do
         kept = %{
           modules: Map.keys(binaries),
           references: Map.new(references, fn {module, kind} -> {module, {kind, md5(module, kind)}} end),
@@ -222,6 +223,14 @@ defmodule OneCore.Apps.Version.Compile do
   # in any order. The aliases share each file's first line, which keeps its line numbers. A loading that was killed
   # left its folder, which the next under its name clears. The compiler hands each module's binary, and each file's
   # references, to the callbacks here, in this process, as it does Mix's.
+  # Its own span, `app compile`, as nothing else says how often a server compiles an app, which every app does after a
+  # release that changed a module it's compiled with.
+  defp compile_files(under, sources, builds, artifact) do
+    Tracer.with_span "app compile", %{attributes: %{"one.app" => artifact, "one.files" => length(sources)}} do
+      compile_files(under, sources, builds)
+    end
+  end
+
   defp compile_files(under, sources, builds) do
     folder = Path.join([Server.home(), "compiling", List.last(Module.split(under))])
     File.rm_rf!(folder)
