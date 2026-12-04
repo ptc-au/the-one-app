@@ -25,41 +25,27 @@ defmodule OneCore.Apps.Store do
   @doc "Whose the app `artifact` is: a user, a group or the network."
   def whose(artifact), do: String.replace_suffix(artifact, "/apps/" <> Path.basename(artifact), "")
 
-  # What a build kept by its files' hash had among them to make its set its own: One Core's, not the app's.
-  @deployment "deployment"
-
   @doc """
   Where the build of the app `artifact` named `code` keeps its files, ending in `/`: a build is named
   `<commit>.<generation>`, the commit it was built from and the listing's generation it was built at
-  (`OneCore.Apps.Listings`), and kept at `commits/<commit>/<generation>/build/`. One built before builds were named so is
-  named by its files' hash, and kept at `code/<hash>/`, until every app's moved.
+  (`OneCore.Apps.Listings`), and kept at `commits/<commit>/<generation>/build/`.
   """
-  def build(artifact, code) do
-    if commit(code), do: folder(artifact, code) <> "build/", else: "#{artifact}/code/#{code}/"
-  end
+  def build(artifact, code), do: folder(artifact, code) <> "build/"
 
   # Everything of the build named `code`: its files, what it said of itself, and the zip of its source.
   defp folder(artifact, code), do: "#{artifact}/commits/#{commit(code)}/#{generation(code)}/"
 
   @doc "What the build named `code` said of itself where it was loaded (`describe/1`)."
-  def description_key(artifact, code) do
-    if commit(code), do: folder(artifact, code) <> "description", else: "#{artifact}/described/#{code}"
-  end
+  def description_key(artifact, code), do: folder(artifact, code) <> "description"
 
   @doc "The zip of the files the build named `code` was deployed from, kept while it's live (`prune/1`)."
   def source_key(artifact, code), do: folder(artifact, code) <> "source.zip"
 
   @doc """
   The commit a build named `code` was built from (`build/2`): its git commit, or for files not committed, as only a
-  network being built takes, `<commit>.dirty.<hash>`, as a server build's name has it (`tooling/version`). `nil` for one
-  named by its files' hash.
+  network being built takes, `<commit>.dirty.<hash>`, as a server build's name has it (`tooling/version`).
   """
-  def commit(code) do
-    case String.split(code, ".") do
-      [_hash] -> nil
-      parts -> Enum.join(Enum.drop(parts, -1), ".")
-    end
-  end
+  def commit(code), do: code |> String.split(".") |> Enum.drop(-1) |> Enum.join(".")
 
   @doc "The listing's generation the build named `code` was built at (`build/2`)."
   def generation(code), do: String.to_integer(List.last(String.split(code, ".")))
@@ -94,18 +80,9 @@ defmodule OneCore.Apps.Store do
   is live (`source_archive/2`). One whose source isn't kept gives its build's files.
   """
   def source(artifact, code) do
-    with commit when commit != nil <- commit(code),
-         {:ok, zip, _tag} <- Bucket.read(source_key(artifact, code)) do
-      unzip(zip)
-    else
-      nil ->
-        case files(artifact, code, "source") do
-          deployed when deployed == %{} -> Map.delete(files(artifact, code), @deployment)
-          deployed -> deployed
-        end
-
-      :absent ->
-        files(artifact, code)
+    case Bucket.read(source_key(artifact, code)) do
+      {:ok, zip, _tag} -> unzip(zip)
+      :absent -> files(artifact, code)
     end
   end
 
@@ -342,48 +319,8 @@ defmodule OneCore.Apps.Store do
     end
   end
 
-  # A listing written again, with `changes`: its generation counts each write (`OneCore.Apps.Listings`). One written
-  # before listings said a generation says its number, which counted the same.
-  defp written(version, changes), do: version |> Map.delete("number") |> Map.merge(changes) |> Map.update!("generation", &(&1 + 1))
-
-  @doc """
-  Moves the app `artifact`, kept as builds were before they were named by their commit, by its files' hash
-  (`code/<hash>/`), to a build named by its commit (`build/2`) at its listing's next generation: its files, what it
-  said of itself and the files it was deployed from, which then its listing names, written only if it's unchanged.
-  One whose files were changed since the commit it says, or that came from none, is `dirty` (`code/3`). A server does
-  it for each app it builds again (`OneCore.Apps.Deploy.rebuild/0`), until every network's apps are moved. Gives
-  `:ok`, or `:absent` for one moved already or not deployed, or `{:error, why}` where its listing changed meanwhile.
-  """
-  def move(artifact) do
-    with {:ok, json, tag} <- Bucket.read(listing(artifact)),
-         %{"code" => hash, "generation" => generation} = latest <- Listings.decoded(json),
-         nil <- commit(hash) do
-      deployed = source(artifact, hash)
-      from = latest["from"] && Map.delete(latest["from"], "hash")
-      named = if latest["from"] && latest["from"]["hash"] not in [nil, latest["source"]], do: Map.put(from, "dirty", true), else: from
-      code = code(named, deployed, {generation, hash, tag})
-      prefix = build(artifact, code)
-
-      described =
-        with {:ok, description, _tag} <- Bucket.read(description_key(artifact, hash)),
-             do: [fn -> Bucket.write(description_key(artifact, code), JSON.encode!(Map.put(JSON.decode!(description), "code", code))) end],
-             else: (_ -> [])
-
-      writes =
-        [fn -> Bucket.write(source_key(artifact, code), zip(deployed)) end | described] ++
-          for({path, text} <- files(artifact, hash), path != @deployment, do: fn -> Bucket.write(prefix <> path, text) end)
-
-      Stream.run(Task.async_stream(writes, & &1.(), max_concurrency: 16, timeout: :infinity))
-      moved = latest |> Map.drop(["number", "source"]) |> Map.merge(%{"generation" => generation(code), "code" => code, "from" => from})
-
-      with :ok <- Bucket.replace(listing(artifact), JSON.encode!(Map.reject(moved, &is_nil(elem(&1, 1)))), tag) do
-        forget([artifact])
-        :ok
-      end
-    else
-      _ -> :absent
-    end
-  end
+  # A listing written again, with `changes`: its generation counts each write (`OneCore.Apps.Listings`).
+  defp written(version, changes), do: version |> Map.merge(changes) |> Map.update!("generation", &(&1 + 1))
 
   @doc """
   Removes every build of the app `artifact` but the live one and the one before, which a server still moving to the
@@ -399,14 +336,12 @@ defmodule OneCore.Apps.Store do
   """
   def prune(artifact) do
     with {:ok, json, tag} <- Bucket.read(listing(artifact)),
-         %{"code" => code} = latest <- Listings.decoded(json),
-         true <- commit(code) != nil do
-      kept = for build <- [code, latest["before"]], build != nil and commit(build) != nil, do: folder(artifact, build)
-      before = if latest["before"] && commit(latest["before"]), do: source_key(artifact, latest["before"])
+         %{"code" => code} = latest <- Listings.decoded(json) do
+      kept = for build <- [code, latest["before"]], build != nil, do: folder(artifact, build)
+      before = if latest["before"], do: source_key(artifact, latest["before"])
 
       gone =
-        for prefix <- ~w(commits/ code/ source/ described/ versions/),
-            blob <- Bucket.list("#{artifact}/#{prefix}"),
+        for blob <- Bucket.list("#{artifact}/commits/"),
             blob == before or not Enum.any?(kept, &String.starts_with?(blob, &1)),
             do: blob
 
@@ -555,28 +490,23 @@ defmodule OneCore.Apps.Store do
   def platform(_name, _artifact, _about), do: nil
 
   @doc """
-  A set of files of an app, by their paths: the files the server keeps, or with `"source"` the ones they were
-  built from. Read at once: a bucket at an address is asked for each over the internet.
+  A set of files of an app's build, by their paths. Read at once: a bucket at an address is asked for each over the
+  internet.
 
-  The files a server keeps are named by their hash, so they never change: once read, they're kept on this machine
-  beside what they're compiled to (`OneCore.Apps.Version.Compile`), which goes as that does, and read from there for
-  as long as they still hash to their name. So a server that restarts asks the bucket for no app's files it had, nor
+  A build is never written again once a listing names it (`build/2`): once read, its files are kept on this machine
+  beside what they're compiled to (`OneCore.Apps.Version.Compile`), which goes as that does, and read from there. So a server that restarts asks the bucket for no app's files it had, nor
   does a server of another network on the machine that has the same.
   """
-  def files(artifact, code, prefix \\ "code")
-
-  def files(artifact, code, "code") do
+  def files(artifact, code) do
     kept = BuildCache.path(["compiled", Version.code({artifact, code})])
 
-    with %{} = files <- kept(kept), true <- whole?(code, files) do
+    with %{} = files <- kept(kept) do
       File.touch(kept)
       files
     else
-      _ -> tap(read(build(artifact, code)), &if(whole?(code, &1), do: BuildCache.write(kept, :erlang.term_to_binary(&1))))
+      _ -> tap(read(build(artifact, code)), &BuildCache.write(kept, :erlang.term_to_binary(&1)))
     end
   end
-
-  def files(artifact, code, "source"), do: read("#{artifact}/source/#{code}/")
 
   defp kept(file) do
     :erlang.binary_to_term(File.read!(file))
@@ -584,9 +514,6 @@ defmodule OneCore.Apps.Store do
     _ -> nil
   end
 
-  # Only a set that's all there is kept: one named by its hash is that hash, and a build named by its commit is never
-  # written again once a listing names it (`build/2`).
-  defp whole?(code, files), do: commit(code) != nil or Version.code(files) == code
 
   defp read(prefix) do
     paths = Bucket.list(prefix)

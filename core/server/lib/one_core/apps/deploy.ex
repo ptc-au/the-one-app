@@ -531,12 +531,9 @@ defmodule OneCore.Apps.Deploy do
   def rebuild do
     code = Entrypoint.library().code
     deployed = if newest?(), do: deployed(), else: []
-    # An app kept by its files' hash is moved to a build named by its commit first (`Store.move/1`).
-    latest = if deployed == [], do: %{}, else: OneCore.Apps.Listings.latest()
-
     stale =
       for %{app: artifact, trusted: trusted, ui: ui} <- deployed,
-          ui != code or Store.commit(latest[artifact]["code"] || "") == nil,
+          ui != code,
           whose = Store.whose(artifact),
           Apps.runs?(trusted),
           do: {whose, artifact}
@@ -548,8 +545,6 @@ defmodule OneCore.Apps.Deploy do
 
     at_once(Enum.filter(stale, fn {whose, _artifact} -> whose in ours end), fn {whose, artifact} ->
       name = Path.basename(artifact)
-
-      with {:error, why} <- Store.move(artifact), do: Logger.error("#{artifact} wasn't moved to a build named by its commit: #{inspect(why)}")
 
       with %{"code" => hash} = about <- Store.about(artifact),
            true <- about["ui"] != code and newest?() do
@@ -579,10 +574,8 @@ defmodule OneCore.Apps.Deploy do
     end
   end
 
-  # An app's client as built. A set deployed before listings said the UI library holds its code in `client/ui`, which
-  # is no part of what was built.
-  defp client(files),
-    do: for({path, text} <- files, String.starts_with?(path, "client/") and path != "client/ui", into: %{}, do: {path, text})
+  # An app's client as built.
+  defp client(files), do: for({path, text} <- files, String.starts_with?(path, "client/"), into: %{}, do: {path, text})
 
   # How many apps are deployed at once when a server takes its apps to its build: each one's build and compile use a
   # core of this machine, and what it writes goes to the bucket, a round trip at a time. One after another, they were

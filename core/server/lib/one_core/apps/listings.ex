@@ -50,11 +50,9 @@ defmodule OneCore.Apps.Listings do
   end
 
   @doc """
-  A version as a listing or a server's `reload` says it, or `nil`. One written before listings said a `generation` says
-  its `number`, which counted the same, and is read as that until every app's listing is written anew.
+  A version as a listing or a server's `reload` says it, or `nil`.
   """
   def version(%{"generation" => generation, "code" => _} = version) when is_integer(generation), do: version
-  def version(%{"number" => number, "code" => _} = version) when is_integer(number), do: Map.put(version, "generation", number)
   def version(_version), do: nil
 
   # `network/deployed/<whose>/<name>` lists `<whose>/apps/<name>`.
