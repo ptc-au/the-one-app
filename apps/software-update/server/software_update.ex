@@ -291,27 +291,34 @@ defmodule SoftwareUpdate do
   # A deploy a restart of this server left running says how it went once it ends, as it would have had the server not
   # restarted: in a burst of releases each one restarts the server that's deploying, and the next build's deploy waited
   # for the unheard one's end of time (personal network, 4 Dec: up to 10 min a build).
+  # Only one this server's run before started: one it started since is its own to say (PTC, 4 Dec: `started` came a
+  # second after the next deploy began, and said that one stopped saying nothing once its own end had been read). Once,
+  # as `started` may be said more than once.
   def hook("started", _about, _call) do
-    with %{"build" => build, "until" => until, "pid" => pid} <- deploying() do
+    beam = System.pid()
+
+    with %{"build" => build, "until" => until, "pid" => pid, "beam" => started} when started != beam <- deploying() do
       Task.start(fn ->
-        gone(pid, until)
-        OneCore.Release.edge_deployed(build, ended(build))
+        if :global.register_name({__MODULE__, :ended, build}, self()) == :yes do
+          gone(pid, until)
+          OneCore.Release.edge_deployed(build, ended(build))
+        end
       end)
     end
 
     nil
   end
 
-  # Where a deploy this server started keeps what it is, `{"build", "until"}` (`until` its end of time, ms since 1970,
-  # by which `deploy.js` has stopped itself), and beside it what its wrapper writes: its process (`.pid`), what it said
-  # (`.said`) and, once it ended, its exit status (`.ended`). The folder outlives a restart, which leaves a deploy
-  # running, whose parent then is gone.
+  # Where a deploy this server started keeps what it is, `{"build", "until", "beam"}` (`until` its end of time, ms since
+  # 1970, by which `deploy.js` has stopped itself, and `beam` the OS process of the server's run that started it), and
+  # beside it what its wrapper writes: its process (`.pid`), what it said (`.said`) and, once it ended, its exit status
+  # (`.ended`). The folder outlives a restart, which leaves a deploy running, whose parent then is gone.
   defp marker, do: Path.join([OneCore.Server.home(), "edge", "deploying"])
 
-  # The deploy this server started that may still run, or that ended unheard: `%{"build", "until", "pid"}`, or nil.
+  # The deploy this server started that may still run, or that ended unheard: `%{"build", "until", "beam", "pid"}`, or nil.
   defp deploying do
     with {:ok, text} <- File.read(marker()),
-         {:ok, %{"build" => _, "until" => until} = deploy} <- JSON.decode(text),
+         {:ok, %{"build" => _, "until" => until, "beam" => _} = deploy} <- JSON.decode(text),
          true <- until > System.os_time(:millisecond) or File.exists?(marker() <> ".ended"),
          {:ok, pid} <- File.read(marker() <> ".pid") do
       Map.put(deploy, "pid", String.trim(pid))
@@ -359,7 +366,7 @@ defmodule SoftwareUpdate do
       case OneCore.Command.run([bun, "install", "--frozen-lockfile"], 300, cd: folder) do
         %{exit: 0} ->
           for file <- [".pid", ".said", ".ended"], do: File.rm(marker() <> file)
-          File.write!(marker(), JSON.encode!(%{"build" => build, "until" => until || System.os_time(:millisecond) + 600_000}))
+          File.write!(marker(), JSON.encode!(%{"build" => build, "until" => until || System.os_time(:millisecond) + 600_000, "beam" => System.pid()}))
           # Its wrapper writes what it says and how it ended beside the marker, where a restart of this server, which
           # leaves it running unheard, finds them (`started`).
           wrapper = ~s(echo $$ > "$0.pid"; "$@" > "$0.said" 2>&1; echo $? > "$0.part"; mv "$0.part" "$0.ended")
