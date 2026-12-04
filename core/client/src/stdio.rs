@@ -185,7 +185,9 @@ async fn write(stdin: &tokio::sync::Mutex<ChildStdin>, message: &Value) -> Resul
 
 /// An app's own MCP servers that run on this computer as programs of their own, over stdio, as the app's server says
 /// (`mcp_call`): a build the app publishes, a `.tar.gz` fetched from its `url` and checked by its `sha256`, of which
-/// `program` is the program to run, as an app's helper for a Mac is. Each is started as it's first called, and
+/// `program` is the program to run, as an app's helper for a Mac is. The server names the build, so the computer runs
+/// only one its own developer signed, as the One App is (`signed_as_ours`): a hacked server can name an old helper of
+/// ours, and nothing of its own. Each is started as it's first called, and
 /// stopped once it's gone unused for ten minutes. A server acting for this computer's person may run one, as it may
 /// run a command (Remote Shell): the computer is theirs.
 #[derive(Default)]
@@ -262,6 +264,8 @@ impl Programs {
                 bail!("couldn't unpack {url}: {}", String::from_utf8_lossy(&unpacked.stderr).trim());
             }
             std::fs::remove_file(writing.join("build.tar.gz"))?;
+            // Checked as it's unpacked, before anything of it runs: `codesign` can't check an app whose program runs.
+            signed_as_ours(&writing, program).await?;
             std::fs::rename(&writing, &folder)?;
         }
         let path = folder.join(program);
@@ -274,3 +278,39 @@ impl Programs {
     }
 }
 
+
+/// Whether `program` in the build unpacked at `folder` is an app (`<name>.app/...`) that the developer who signed this
+/// One App signed, with Apple's Developer ID, as macOS's `codesign` checks it, every file of it: an app's helper for a
+/// Mac is (`tooling/mac-helper`). On another system, or a One App nobody signed, no program is run.
+async fn signed_as_ours(folder: &std::path::Path, program: &str) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let bundle = program.split('/').next().filter(|first| first.ends_with(".app")).context("an app's program for a Mac is in an app it signed")?;
+        let team = own_team().await.context("this One App isn't signed by a developer, so it runs no app's program")?;
+        let requirement = format!("=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \"{team}\"");
+        let checked = Command::new("codesign").args(["--verify", "--strict", "--deep", "-R", &requirement]).arg(folder.join(bundle)).output().await?;
+        if !checked.status.success() {
+            bail!("{bundle} isn't signed by the One App's own developer, so it isn't run: {}", String::from_utf8_lossy(&checked.stderr).trim());
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (folder, program);
+        bail!("an app's program runs only on a Mac, where its developer's signature is checked")
+    }
+}
+
+/// The team that signed this One App, as `codesign` says it (`TeamIdentifier`), or none.
+#[cfg(target_os = "macos")]
+async fn own_team() -> Option<String> {
+    static TEAM: tokio::sync::OnceCell<Option<String>> = tokio::sync::OnceCell::const_new();
+    TEAM.get_or_init(|| async {
+        let exe = std::env::current_exe().ok()?;
+        let described = Command::new("codesign").args(["-dv", "--verbose=2"]).arg(&exe).output().await.ok()?;
+        let said = String::from_utf8_lossy(&described.stderr).into_owned();
+        said.lines().find_map(|line| line.strip_prefix("TeamIdentifier=")).filter(|team| *team != "not set").map(str::to_owned)
+    })
+    .await
+    .clone()
+}

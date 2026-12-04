@@ -44,6 +44,12 @@ pub const ASSUMPTIONS: &[Assumption] = &[
         rules_out: "a hacked server signing a call as a person's browser",
     },
     Assumption {
+        id: "codesign-developer-id",
+        says: "`codesign --verify --strict --deep -R` checks every file of an app against its signature and that the signature meets the requirement: here, Apple's Developer ID chain with the team that signed the One App, which only that team's private key makes.",
+        doc: "https://developer.apple.com/library/archive/documentation/Security/Conceptual/CodeSigningGuide/RequirementLang/RequirementLang.html",
+        rules_out: "a hacked server having a Mac run a program of its own as an app's helper (`mcp_call`), by naming its own build",
+    },
+    Assumption {
         id: "device-clock-timer",
         says: "A tokio interval fires on the device's own clock for as long as its runtime runs, whatever any server says.",
         doc: "https://docs.rs/tokio/latest/tokio/time/fn.interval.html",
