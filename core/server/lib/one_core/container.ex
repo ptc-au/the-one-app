@@ -20,7 +20,9 @@ defmodule OneCore.Container do
 
   Where it runs is where the server that starts it is: with Podman on a network's server
   (`OneCore.Container.Podman`), and where the network's Cloudflare fallback server stands in, as a Cloudflare
-  Container of its own beside the fallback's (`core/edge/fallback/apps.ts`), which `@cloudflare` reaches. A container
+  Container of its own beside the fallback's (`core/edge/fallback/apps.ts`), which `@cloudflare` reaches; a program's
+  there runs in the fallback's own container, with bubblewrap (`OneCore.Container.Bubblewrap`), as it reads the
+  server's files. A container
   the network has one of (`network`) runs there too whichever server starts it, reached through the network's edge
   (`core/edge/containers.ts`), as one that writes what only one may must be: two servers each running their own would
   each write over the other's.
@@ -99,18 +101,25 @@ defmodule OneCore.Container do
 
     cond do
       json == nil -> {:error, "The app has no image built from #{path}/Dockerfile: deploying it again builds it"}
-      OneCore.Server.fallback?() -> {:error, "The Cloudflare fallback runs no container as a program's session yet"}
+      OneCore.Server.fallback?() -> OneCore.Container.Bubblewrap.open(JSON.decode!(json)["id"], command, options)
       true -> OneCore.Container.Podman.open(JSON.decode!(json)["id"], command, options)
     end
   end
 
   @doc "Stops the container of a program `open/4` gave as a port, at once."
-  def close(port), do: OneCore.Container.Podman.close(port)
+  def close(port), do: if(OneCore.Server.fallback?(), do: OneCore.Container.Bubblewrap.close(port), else: OneCore.Container.Podman.close(port))
 
-  @doc "Why this server can't run apps' containers, or `nil` where it can: a service's `lacks/0` for a container's."
-  def lacks do
-    if !OneCore.Server.fallback?() and !System.find_executable("podman"),
-      do: "Podman isn't installed, which runs the app's containers"
+  @doc """
+  Why this server can't run apps' containers, or `nil` where it can: a service's `lacks/0` for a container's, or with
+  `:program`, for a program's (`open/4`).
+  """
+  def lacks(kind \\ :service) do
+    cond do
+      OneCore.Server.fallback?() and kind == :program -> OneCore.Container.Bubblewrap.lacks()
+      OneCore.Server.fallback?() -> nil
+      !System.find_executable("podman") -> "Podman isn't installed, which runs the app's containers"
+      true -> nil
+    end
   end
 
   defp image(service, path) do

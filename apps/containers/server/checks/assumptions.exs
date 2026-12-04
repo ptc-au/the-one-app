@@ -33,5 +33,21 @@
     says: "Podman passes the systemd socket `NOTIFY_SOCKET` names on to a container, unless told not to.",
     doc: "https://docs.podman.io/en/latest/markdown/podman-run.1.html#sdnotify-container-conmon-healthy-ignore",
     rules_out: "running a container with the server's `NOTIFY_SOCKET` in Podman's environment"
+  },
+  %{
+    id: "cgroup-no-internal-process",
+    says:
+      "Non-root cgroups can distribute domain resources to their children only when they don't have any processes " <>
+        "of their own. ... The root cgroup is exempt from this restriction.",
+    doc: "https://docs.kernel.org/admin-guide/cgroup-v2.html#no-internal-process-constraint",
+    rules_out:
+      "a program's container on the Cloudflare fallback (`OneCore.Container.Bubblewrap`) held to its memory while the " <>
+        "fallback's own processes sit in the cgroup above it: they move to `init` first (`core/edge/fallback/image/entrypoint.sh`)"
+  },
+  %{
+    id: "cgroup-kill",
+    says: "Writing \"1\" to the file causes the cgroup and all descendant cgroups to be killed.",
+    doc: "https://docs.kernel.org/admin-guide/cgroup-v2.html (cgroup.kill)",
+    rules_out: "a program's container on the Cloudflare fallback outliving its `close`, with anything it started"
   }
 ]

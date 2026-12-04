@@ -10,6 +10,15 @@
 # while the server isn't ready, as nothing else reads a container's own output.
 set -euo pipefail
 exec > >(tee -a /data/start.log) 2>&1
+# Cgroups beneath this one, for untrusted apps' programs each to have their own memory limit
+# (`OneCore.Container.Bubblewrap`): a cgroup gives its children controllers only while it holds no process itself, so
+# every process moves to one of its own first, as docker-in-docker's entrypoint does; a kernel thread that can't move
+# stays.
+{
+  mkdir -p /sys/fs/cgroup/init
+  xargs -rn1 </sys/fs/cgroup/cgroup.procs >/sys/fs/cgroup/init/cgroup.procs 2>/dev/null || :
+  sed -e "s/ / +/g" -e "s/^/+/" </sys/fs/cgroup/cgroup.controllers >/sys/fs/cgroup/cgroup.subtree_control
+} || echo "Untrusted apps can't run here: this machine's cgroups give none beneath its own"
 : "${ONE_ADDRESS:?the network address, https://<host>}"
 if [ -n "${ONE_IDENTITY:-}" ]; then
   (umask 077 && base64 -d <<<"$ONE_IDENTITY" | tar xz -C "$ONE_HOME")
