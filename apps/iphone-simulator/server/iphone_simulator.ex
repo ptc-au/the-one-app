@@ -338,19 +338,16 @@ defmodule IphoneSimulator do
   end
 
   # Shuts down each of the caller's simulators that's running and has gone unused for @idle_hours, on each of their
-  # Macs.
+  # Macs, each Mac deciding which by when it was last used: it's their timer's, which asks with nobody asking, so it's
+  # the one command of theirs they granted (`Mac.idle/1`).
   def call("stop_idle", _inputs, call) do
-    {simulators, failed} = simulators(call)
-    now = System.system_time(:millisecond)
+    {answers, failed} = Asks.each(Mac.macs(call), &Mac.stop_idle!(call, &1, @idle_hours))
 
-    stopped =
-      for s <- simulators, s["state"] == "running", now - s["last_used"] > @idle_hours * 3_600_000 do
-        stop(call, s)
-        %{machine: s["machine"], name: s["name"]}
-      end
-
-    timed(call)
-    %{stopped: stopped, failed: failed}
+    stopped = for {mac, %{"stopped" => names}} <- answers, name <- names, do: %{machine: mac.name, name: name}
+    # What's running or stopped is what each Mac's simctl says, so nothing's kept of it: those watching are told.
+    if stopped != [], do: changed(call)
+    timed(call, for({_mac, %{"running" => used}} <- answers, at <- used, do: at))
+    %{stopped: stopped, failed: named(failed)}
   end
 
   # Boots it and waits until it has, and until idb's companion for it has started, which takes seconds the first
@@ -402,7 +399,10 @@ defmodule IphoneSimulator do
   # @idle_hours, set as one is created or started and again each time it's called (`Database.timer/5`).
   defp timed(call) do
     {all, _failed} = listed(call)
-    used = for %{"state" => "running", "last_used" => at} <- all, do: at
+    timed(call, for(%{"state" => "running", "last_used" => at} <- all, do: at))
+  end
+
+  defp timed(call, used) do
     next = if used != [], do: div(Enum.min(used), 1000) + @idle_hours * 3600 + 1
     Call.app(call, "database").timer(call, "stop_idle", %{}, next)
   end

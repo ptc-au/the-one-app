@@ -253,6 +253,49 @@ defmodule IphoneSimulator.Mac do
   print(json.dumps(answer))
   """
 
+  # Shuts down each of this network's simulators on a Mac that's running and has gone unused for `@idle_hours`, as its
+  # time in `used/` says, and prints the names of those it shut down and when each still running was last used, in milliseconds
+  # since 1970. It's what its person's timer asks while nobody else does, so it's one command that never changes but
+  # with this network's folder: what they granted (Settings → Sign In & Security → Allowed While You're Away) is that
+  # very command, and a change to it asks them to grant it again.
+  @idle ~S"""
+  import glob, json, os, subprocess, sys, time
+
+  folder, hours = os.path.join(os.path.expanduser("~"), sys.argv[1]), float(sys.argv[2])
+  listed = json.loads(subprocess.run(["xcrun", "simctl", "list", "--json", "devices"], capture_output=True, text=True, timeout=30).stdout)["devices"]
+  booted = {d["udid"] for ds in listed.values() for d in ds if d["state"] == "Booted"}
+  stopped, running = [], []
+  for file in glob.glob(os.path.join(folder, "simulators", "*.json")):
+      s = json.load(open(file))
+      if s["udid"] not in booted:
+          continue
+      u = os.path.join(folder, "used", s["udid"])
+      used = int(os.path.getmtime(u) * 1000) if os.path.exists(u) else s["created"]
+      if time.time() * 1000 - used > hours * 3600000:
+          subprocess.run(["xcrun", "simctl", "shutdown", s["udid"]], capture_output=True, timeout=120)
+          stopped.append(s["name"])
+      else:
+          running.append(used)
+  print(json.dumps({"stopped": stopped, "running": running}))
+  """
+
+  @doc """
+  The command that shuts down this network's simulators on a Mac that have gone unused for `hours` (`@idle`): as its
+  person grants it, and as `stop_idle!/3` runs it.
+  """
+  def idle(hours), do: "/usr/bin/python3 - '#{folder()}' #{hours} <<'PY'\n#{@idle}PY\n"
+
+  @doc """
+  Runs `idle(hours)` on `mac`, which its person's grant lets it do with nobody asking: `%{"stopped" => [name],
+  "running" => [last used]}`.
+  """
+  def stop_idle!(call, mac, hours) do
+    case Devices.ask!(call, mac, "remote-shell", "run", %{command: idle(hours), timeout: 180}) do
+      %{"exit" => 0, "stdout" => out} -> JSON.decode!(out)
+      %{"stderr" => why} -> raise OneCore.Call.Refused, "#{mac.name}: #{why |> String.split("\n", trim: true) |> List.last() || "it failed"}"
+    end
+  end
+
   @doc "The caller's Macs with the One App open, as `OneCore.Devices.mine/2` gives them."
   def macs(call), do: Enum.filter(Devices.mine(call, "remote-shell"), &(&1.os == "macos"))
 
