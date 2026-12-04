@@ -147,14 +147,22 @@ defmodule OneCore.Apps.Deploy do
 
   # After its listing: the servers of whoever it runs for take it, this one at once, with the version the deploy loaded.
   # The deploy answers once this one runs it, as the others load it: one restarting onto a new build answers nothing
-  # until it's up, and held every deploy that long (133 s while a network updated).
+  # until it's up, and held every deploy that long (133 s while a network updated). What this server keeps of everyone's
+  # deployed apps (`forget/1`, two reads of the bucket, 150 ms) is read again while it takes the version over, and
+  # before its clients, who list apps from it, are told.
   defp committed(owner, name, %{"generation" => generation} = latest, %Version{artifact: artifact} = version, began) do
-    forget([artifact])
+    trace = OpenTelemetry.Ctx.get_current()
+    forgotten =
+      Task.async(fn ->
+        OpenTelemetry.Ctx.attach(trace)
+        step("forget", fn -> forget([artifact]) end)
+      end)
     whose = Store.whose(artifact)
     # The other servers load it while this one takes it over.
     owners = Enum.uniq([owner, whose | Apps.running_for(artifact)])
     Server.notify_servers(owners, "reload", %{apps: [artifact], versions: %{artifact => latest}, deployed: %{name => began}})
     step("sync", fn -> Apps.sync(whose, [{artifact, generation, {:ok, version}}], %{artifact => nil}) end)
+    Task.await(forgotten, :infinity)
     # This server's clients are told it moved, and when its deploy began, as the others tell theirs.
     Apps.changed(owners, nil, %{name => began})
     :ok
