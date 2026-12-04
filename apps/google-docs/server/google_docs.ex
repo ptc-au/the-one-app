@@ -153,7 +153,7 @@ defmodule GoogleDocs do
     markdown = inputs["format"] != "text"
     tabs = tabs(document["tabs"] || [], nil)
     read = tabs |> Enum.filter(&tab?(&1, inputs["tab"]))
-    if read == [], do: raise("No tab #{inspect(inputs["tab"])} in #{id}. Its tabs: #{Enum.map_join(tabs, ", ", & &1.title)}.")
+    if read == [], do: raise(OneCore.Call.Refused, "No tab #{inspect(inputs["tab"])} in #{id}. Its tabs: #{Enum.map_join(tabs, ", ", & &1.title)}.")
 
     text =
       case {tabs, read} do
@@ -188,9 +188,9 @@ defmodule GoogleDocs do
 
     tab =
       case written do
-        [] -> raise("No tab #{inspect(given)} in #{id}. Its tabs: #{listing}.")
+        [] -> raise(OneCore.Call.Refused, "No tab #{inspect(given)} in #{id}. Its tabs: #{listing}.")
         [one] -> one
-        _ -> raise("#{id} has several tabs: give tab, one of #{listing}.")
+        _ -> raise(OneCore.Call.Refused, "#{id} has several tabs: give tab, one of #{listing}.")
       end
 
     # The body ends with a newline that stays: the markdown goes in front of it.
@@ -349,7 +349,7 @@ defmodule GoogleDocs do
 
   defp id(given) do
     given = String.trim(given)
-    if given == "", do: raise("Give documentId: the document's id or address.")
+    if given == "", do: raise(OneCore.Call.Refused, "Give documentId: the document's id or address.")
 
     case Regex.run(~r/\/d\/([a-zA-Z0-9_-]+)/, given) do
       [_all, id] -> id
