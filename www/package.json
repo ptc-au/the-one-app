@@ -1,6 +1,6 @@
 {
   "name": "www",
-  "description": "the One App's own website at one.ptcau.dev: the gateway, the marketing page and the app directory, each a Worker.",
+  "description": "the One App's own website at one.ptcau.dev: the marketing page and the app directory, each a Worker.",
   "private": true,
   "type": "module",
   "devDependencies": {
@@ -9,7 +9,7 @@
     "wrangler": "^4.160.0"
   },
   "scripts": {
-    "types": "wrangler types -c gateway/wrangler.jsonc gateway/worker-configuration.d.ts --include-runtime=false && wrangler types -c app-directory/wrangler.jsonc app-directory/worker-configuration.d.ts --include-runtime=false",
-    "typecheck": "tsc -p gateway && tsc -p app-directory"
+    "types": "wrangler types -c app-directory/wrangler.jsonc app-directory/worker-configuration.d.ts --include-runtime=false",
+    "typecheck": "tsc -p app-directory"
   }
 }
