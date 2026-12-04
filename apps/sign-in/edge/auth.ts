@@ -1711,9 +1711,11 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, ...abo
     };
   }
   // A grant lets the network's servers ask one of its person's apps for one tool of the device's own, with what it says
-  // of what it's asked with, while nobody asks, as a scheduled job does. Only their own device makes one (`PROVEN`).
+  // of what it's asked with, while nobody asks, as a scheduled job does. Only their own device makes one (`PROVEN`):
+  // for the device it names, or else the one that signed it, as one allows its Vault item's use (`vault_use`).
   if (ask === "grant") {
-    const [device] = await adapter.findMany<Device>({ model: "device", where: [...mine, { field: "id", value: String(about.device ?? "") }] });
+    const named = about.device ?? (about.signed as { by?: string } | undefined)?.by;
+    const [device] = await adapter.findMany<Device>({ model: "device", where: [...mine, { field: "id", value: String(named ?? "") }] });
     if (!device || device.kind !== "app") return { error: "That isn't one of your devices." };
     if (typeof about.tool !== "string" || !/^[a-z0-9-]+_[a-z0-9_]+$/.test(about.tool)) return { error: "A tool is named as the network names it, like load_now." };
     const given = about.arguments ?? {};

@@ -38,11 +38,13 @@ const owner = (artifact: string) => artifact.match(/^((?:users|groups)\/[^/]+|ne
 /**
  * Each of `fields`, opened: a secret one, `{sealed}`, by the edge, for what `signed` shows its owner asked; one that
  * isn't, `{value}`, as it is. With the websites each secret is for. A secret that wasn't asked for by its owner is
- * still opened while servers come to send what they're asked with (expand), and said (`one.vault.unproven`).
+ * still opened while servers come to send what they're asked with (expand), and said (`one.vault.unproven`), and why
+ * is in what's answered (`unproven`), so the Vault asks its owner to allow it while they're away.
  */
 async function opened(server: string, artifact: string, fields: Record<string, Given>, signed: unknown) {
   const values: Record<string, string> = {};
   const secret: Record<string, string[]> = {};
+  let unproven: string | undefined;
   for (const [field, given] of Object.entries(fields ?? {})) {
     if (typeof given?.value === "string") {
       values[field] = given.value;
@@ -54,13 +56,19 @@ async function opened(server: string, artifact: string, fields: Record<string, G
       if (owner(from) !== owner(artifact)) throw new Refused(`${field} is another's.`);
       const found = await env.WHO.vaultOpened(from, given.field ?? field, given.sealed, signed);
       if ("error" in found) throw new Refused(found.error);
-      if (found.unproven) said("one.vault.unproven", { "one.artifact": from, "one.field": given.field ?? field, "one.server": server, "one.problem": found.unproven });
+      if (found.unproven) {
+        said("one.vault.unproven", { "one.artifact": from, "one.field": given.field ?? field, "one.server": server, "one.problem": found.unproven });
+        unproven = found.unproven;
+      }
       values[field] = found.value;
       secret[field] = found.hosts;
     } else throw new Refused(`${field} is given as {value} or {sealed}.`);
   }
-  return { values, secret };
+  return { values, secret, unproven };
 }
+
+/** What's answered, with why a secret it used was opened for nobody's asking, where one was (`opened`). */
+const saying = <T extends object>(answer: T, unproven: string | undefined) => (unproven ? { ...answer, unproven } : answer);
 
 /** A field as a server gives it: its value, where it isn't secret, or as it's sealed, of `artifact` and `field` where it's another item's or field's. */
 type Given = { value?: string; sealed?: string; artifact?: string; field?: string; secret?: boolean; hosts?: string[] };
@@ -136,7 +144,7 @@ const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"];
  */
 async function fetched(server: string, asked: { artifact: string; fields: Record<string, Given>; request: Request_; signed?: unknown; outside?: unknown }) {
   const { artifact, request } = asked;
-  const { values, secret } = await opened(server, artifact, asked.fields, asked.signed);
+  const { values, secret, unproven } = await opened(server, artifact, asked.fields, asked.signed);
   const headers = Object.entries(request.headers ?? {});
   const used = [...new Set([request.url, request.body ?? "", ...headers.flat()].flatMap(named))];
   const url = new URL(fill(request.url, values, (value) => encodeURIComponent(value).replace(/[!'()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`)));
@@ -166,7 +174,7 @@ async function fetched(server: string, asked: { artifact: string; fields: Record
   }
   const answered: Record<string, string> = {};
   response.headers.forEach((value, name) => (answered[name] = blotted(value, secrets)));
-  return { status: response.status, headers: answered, ...answer };
+  return saying({ status: response.status, headers: answered, ...answer }, unproven);
 }
 
 interface Request_ {
@@ -195,7 +203,7 @@ function claims(token: unknown) {
  */
 async function token(server: string, asked: { artifact: string; url: string; form: Record<string, string>; secret?: Record<string, Given>; hosts: string[]; signed?: unknown; outside?: unknown }) {
   const { artifact } = asked;
-  const { values, secret } = await opened(server, artifact, asked.secret ?? {}, asked.signed);
+  const { values, secret, unproven } = await opened(server, artifact, asked.secret ?? {}, asked.signed);
   const url = new URL(asked.url);
   allowed(url, secret, Object.keys(secret));
   const form = new URLSearchParams({ ...asked.form, ...values });
@@ -208,12 +216,12 @@ async function token(server: string, asked: { artifact: string; url: string; for
   const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
   if (response.status !== 200 || typeof body?.access_token !== "string") {
     const error = typeof body?.error === "string" && /^[a-z_]{1,40}$/.test(body.error) ? body.error : null;
-    return { status: response.status, error };
+    return saying({ status: response.status, error }, unproven);
   }
   const hosts = secret.refresh_token ?? asked.hosts;
   const sealed: Record<string, Awaited<ReturnType<typeof kept>>> = {};
   for (const field of ["access_token", "refresh_token"]) if (typeof body[field] === "string") sealed[field] = await kept(artifact, field, body[field] as string, hosts);
-  return { status: 200, sealed, expires_in: body.expires_in ?? null, scope: body.scope ?? null, token_type: body.token_type ?? null, claims: claims(body.id_token) };
+  return saying({ status: 200, sealed, expires_in: body.expires_in ?? null, scope: body.scope ?? null, token_type: body.token_type ?? null, claims: claims(body.id_token) }, unproven);
 }
 
 /** A DER length. */
@@ -236,12 +244,12 @@ const base64url = (bytes: Uint8Array) => base64(bytes).replace(/\+/g, "-").repla
 
 /** A JSON Web Token (RFC 7519) with `claims`, signed with RS256 by the item's private key, as a GitHub App's are. */
 async function jwt(server: string, asked: { artifact: string; field: string; sealed: string; claims: Record<string, unknown>; signed?: unknown }) {
-  const { values } = await opened(server, asked.artifact, { [asked.field]: { sealed: asked.sealed } }, asked.signed);
+  const { values, unproven } = await opened(server, asked.artifact, { [asked.field]: { sealed: asked.sealed } }, asked.signed);
   const body = `${base64url(new TextEncoder().encode(JSON.stringify({ alg: "RS256", typ: "JWT" })))}.${base64url(new TextEncoder().encode(JSON.stringify(asked.claims)))}`;
   const key = await rsa(values[asked.field]).catch(() => {
     throw new Refused(`${asked.field} isn't an RSA private key.`);
   });
-  return { jwt: `${body}.${base64url(new Uint8Array(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(body))))}` };
+  return saying({ jwt: `${body}.${base64url(new Uint8Array(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(body))))}` }, unproven);
 }
 
 /**
@@ -249,11 +257,11 @@ async function jwt(server: string, asked: { artifact: string; field: string; sea
  * it opens; or, for a trusted app's own code that runs a command with it, the value, which is said.
  */
 async function open(server: string, asked: { artifact: string; field: string; sealed: string; to?: { device: string; x_wing: string; about: string }; signed?: unknown }) {
-  const { values } = await opened(server, asked.artifact, { [asked.field]: { sealed: asked.sealed } }, asked.signed);
+  const { values, unproven } = await opened(server, asked.artifact, { [asked.field]: { sealed: asked.sealed } }, asked.signed);
   const value = values[asked.field];
-  if (asked.to) return { sealed: await env.WHO.sealedTo(asked.to.device, asked.to.x_wing, asked.to.about, value) };
+  if (asked.to) return saying({ sealed: await env.WHO.sealedTo(asked.to.device, asked.to.x_wing, asked.to.about, value) }, unproven);
   said("one.vault.opened", { "one.artifact": asked.artifact, "one.field": asked.field, "one.server": server });
-  return { value };
+  return saying({ value }, unproven);
 }
 
 /**
