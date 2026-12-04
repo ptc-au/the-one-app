@@ -306,7 +306,19 @@ impl Client {
         let request = async {
             let mut stopped = false;
             for _ in 0..2 {
-                let open = self.reached().await?;
+                let open = match self.reached().await {
+                    Ok(open) => open,
+                    // No server answers over iroh, as when the machine they run on is off or its network dropped: the
+                    // edge holds the request and wakes the network's fallback, which answers it. Not one for a server it
+                    // names, which nothing else answers. The device's relay connection says nothing here, as the relay
+                    // is run by one of those servers (`Client::offline`).
+                    Err(why) if unreached(&why) && said.as_ref().is_none_or(|request| !request["params"]["_meta"]["server"].is_string()) => {
+                        *reached.lock().expect("no ask panics") = "edge";
+                        let held = said.as_ref().map_or_else(|| message.to_vec(), |request| request.to_string().into_bytes());
+                        return self.held(&held).await;
+                    }
+                    Err(why) => return Err(why),
+                };
                 *reached.lock().expect("no ask panics") = open.path();
                 connected.lock().expect("no ask panics").get_or_insert_with(std::time::SystemTime::now);
                 let asked = match (&said, reads, &write) {
