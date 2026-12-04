@@ -102,7 +102,9 @@ defmodule AgentBoard do
             body: %{type: "string"},
             no_sync: %{type: "boolean"}
           }
-        }
+        },
+        place: "channel",
+        author: "display_author"
       },
       %{
         name: "message_edited",

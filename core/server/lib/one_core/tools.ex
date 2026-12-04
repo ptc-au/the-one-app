@@ -31,6 +31,7 @@ defmodule OneCore.Tools do
   @agents for tool <- Definitions.agents(), do: tool.name
   @apps for tool <- Definitions.apps(), do: tool.name
   @servers for tool <- Definitions.servers(), do: tool.name
+  @events for tool <- Definitions.events(), do: tool.name
 
   @doc """
   One Core's own tools, each as an app says one of its own. Code mode lists only `search`, `execute`, `call` and
@@ -71,19 +72,24 @@ defmodule OneCore.Tools do
         State.run(fn ->
           if tool[:task_support] != nil and not OneCore.Servers.here?(whose),
             do: OneCore.Apps.held([], fn -> forward.(whose) end),
-            else: Calls.tool(tool, about, principal, [], &run(name, &1, principal, forward, request))
+            else: Calls.tool(tool, about, principal, [], &run(name, &1, principal, forward, request, forwarded))
         end)
     end
   end
 
-  defp run(name, inputs, principal, forward, request) when name in @agents,
+  # What happened in an app is read where its database is, which `OneCore.Events` finds, passing it on as its polls are.
+  defp run(name, inputs, principal, _forward, _request, forwarded) when name in @events,
+    do: OneCore.Events.read(inputs, principal, forwarded)
+
+  defp run(name, inputs, principal, forward, request, _forwarded) when name in @agents,
     do: Agents.run(name, inputs, principal, forward, request)
 
-  defp run(name, inputs, principal, forward, request) when name in @apps,
+  defp run(name, inputs, principal, forward, request, _forwarded) when name in @apps,
     do: Apps.run(name, inputs, principal, forward, request)
 
-  defp run(name, inputs, principal, forward, request) when name in @servers,
+  defp run(name, inputs, principal, forward, request, _forwarded) when name in @servers,
     do: Servers.run(name, inputs, principal, forward, request)
 
-  defp run(name, inputs, principal, forward, request), do: Builds.run(name, inputs, principal, forward, request)
+  defp run(name, inputs, principal, forward, request, _forwarded),
+    do: Builds.run(name, inputs, principal, forward, request)
 end

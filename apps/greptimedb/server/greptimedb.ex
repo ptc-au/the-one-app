@@ -98,14 +98,16 @@ defmodule GreptimeDB do
         description:
           "An alert rule's alert has held for its rule's `for`, and its judge found it worth sending: once per incident.",
         inputs: %{type: "object", properties: %{rule: %{type: "string"}}},
-        outputs: @alert
+        outputs: @alert,
+        place: "rule"
       },
       %{
         name: "alert_resolved",
         description:
           "An alert that fired is over: its rule's query hasn't given its row for the rule's `keep_firing_for`.",
         inputs: %{type: "object", properties: %{rule: %{type: "string"}}},
-        outputs: @alert
+        outputs: @alert,
+        place: "rule"
       }
     ]
   end

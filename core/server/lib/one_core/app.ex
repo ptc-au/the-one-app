@@ -432,6 +432,8 @@ defmodule OneCore.App do
     them, so an app with events requires `database`, and an agent follows it as MCP's Events: `events/list` lists what the apps installed for it say, `events/poll` says what
     happened since a cursor, and `events/subscribe` has each one sent to an address, as a Standard Webhooks webhook.
     `delivery` says how an event is followed, `[:poll]` for one that's never sent, and both unless it says.
+  - `place` and `author` name the outputs that say where it happened and who it was by (`place: "channel", author:
+    "display_author"`), which a device's wake-up names it by without its text, and `events_read` gives with it.
 
   What of an app runs in a client is its folder `client/`, as the server built it, which reaches each client from
   the server. Its other files that aren't Elixir or skills stay on servers: the source of a program a service brings,
