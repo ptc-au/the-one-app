@@ -90,6 +90,11 @@ impl Video {
         });
     }
 
+    /// Whether it has a connection, made or being made, as it does from its `ice` until it's closed.
+    pub fn live(&self) -> bool {
+        self.commands.is_some()
+    }
+
     fn close(&mut self) {
         if let Some(commands) = self.commands.take() {
             let _ = commands.send(Command::Close);

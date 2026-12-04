@@ -89,6 +89,8 @@ pub(crate) struct Voice {
     offer: Option<String>,
     /// It's been in its page, so it's closed once it's out of it (`Screen::sync_voices`).
     pub shown: bool,
+    /// It's in a call: it was given `ice`, not none. One that only lists the devices isn't.
+    pub call: bool,
 }
 
 impl Drop for Voice {
@@ -106,11 +108,12 @@ impl Voice {
         let out = Out { shared: shared.clone(), wake };
         let sender = commands.clone();
         let _ = std::thread::Builder::new().name("voice".into()).spawn(move || run(sender, received, out));
-        Self { commands, shared, input: String::new(), output: String::new(), volume: 1.0, offer: None, shown: false }
+        Self { commands, shared, input: String::new(), output: String::new(), volume: 1.0, offer: None, shown: false, call: false }
     }
 
     /// A new call with `ice`, the last one ended. No `ice` is none.
     pub fn connect(&mut self, ice: &Value) {
+        self.call = !ice.is_null();
         self.send(Command::Call(ice.clone()));
         // What its page said before it was connected, which it hadn't a connection to say to.
         if let Some(sdp) = self.offer.clone().filter(|_| !ice.is_null()) {

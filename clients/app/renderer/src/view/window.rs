@@ -116,11 +116,11 @@ impl Screen {
         }
     }
 
-    /// Whether something keeps its page awake, as Chrome keeps a tab with a live WebRTC connection: a call (a voice), or
-    /// a live video, its own or a frame's page's.
+    /// Whether something keeps its page awake, as Chrome keeps a tab with a live WebRTC connection: a call (a voice
+    /// given `ice`, not one that only lists the devices), or a live video, its own or a frame's page's.
     fn awake(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        let own = !self.voices.is_empty() || !self.videos.is_empty();
+        let own = self.voices.values().any(|voice| voice.call) || self.videos.values().any(crate::video::Video::live);
         #[cfg(target_arch = "wasm32")]
         let own = false;
         own || self.frames.values().any(|child| child.screen.awake())
