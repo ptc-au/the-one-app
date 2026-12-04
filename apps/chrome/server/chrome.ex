@@ -591,7 +591,7 @@ defmodule Chrome do
   def call("screen", %{"session" => session} = inputs, call), do: walled_screen(call, running!(call, session), session, inputs)
 
   def call("upload", _inputs, %Call{caller: nil}),
-    do: raise("chrome_upload is for an app's code, which says where what it takes goes and what it's sealed with.")
+    do: raise(Call.Refused, "chrome_upload is for an app's code, which says where what it takes goes and what it's sealed with.")
 
   # Each piece is written where the browser is, and only the gathered file leaves it, sealed (the moduledoc).
   def call("upload", %{"session" => session, "link" => link, "key" => sealing, "fields" => fields} = inputs, call) do
@@ -602,16 +602,16 @@ defmodule Chrome do
     # Playwright writes a file by a name under its own folder: the one it keeps where the browser is.
     piece = &"one-save-#{nonce}-#{&1}"
 
-    for {name, _field} <- fields, not (name =~ ~r/^[A-Za-z0-9_]+$/), do: raise("A field's name is letters, digits and _.")
+    for {name, _field} <- fields, not (name =~ ~r/^[A-Za-z0-9_]+$/), do: raise(Call.Refused, "A field's name is letters, digits and _.")
 
     if download && (download != Path.basename(download) or download in [".", ".."]),
-      do: raise("Name the download as Chrome saved it, like client_secret_123.json.")
+      do: raise(Call.Refused, "Name the download as Chrome saved it, like client_secret_123.json.")
 
     mcp(call, session, "browser_evaluate", %{"function" => "() => location.host", "filename" => piece.("site")})
 
     if !download do
       for {name, field} <- fields do
-        target = field["target"] || raise("Say which element holds #{name}, as its `target`, or take it from a `download`.")
+        target = field["target"] || raise(Call.Refused, "Say which element holds #{name}, as its `target`, or take it from a `download`.")
         mcp(call, session, "browser_evaluate", %{"function" => @take, "target" => target, "filename" => piece.("f-" <> name)})
       end
     end
@@ -746,7 +746,7 @@ defmodule Chrome do
   # The record of a browser that's been opened, else what it is to ask for one that hasn't.
   defp running!(call, session) do
     record = record(call, session)
-    if opened?(record), do: record, else: raise("You have no browser called #{session}. `open` starts one.")
+    if opened?(record), do: record, else: raise(Call.Refused, "You have no browser called #{session}. `open` starts one.")
   end
 
   # What Chrome's service on a machine calls a browser: one name for whoever's it is and what they called it.
@@ -827,7 +827,7 @@ defmodule Chrome do
     end
 
     # Xvfb's screen keeps the size it started with, and a view takes its shape, as a phone's.
-    if action == "resize" and record["headed"] == true, do: raise("A headed browser's screen keeps its size")
+    if action == "resize" and record["headed"] == true, do: raise(Call.Refused, "A headed browser's screen keeps its size")
 
     case action do
       "screenshot" -> {:blob, "image/png", run.("screenshot", %{}) |> JSON.decode!() |> Map.fetch!("png") |> Base.decode64!()}
@@ -859,13 +859,13 @@ defmodule Chrome do
   defp did("scroll", %{"direction" => direction} = inputs), do: "Scrolled #{direction} #{inputs["amount"] || 5}"
   defp did("type", %{"text" => text}), do: "Typed #{String.length(text)} characters"
   defp did("key", %{"keys" => keys}), do: "Pressed #{keys}"
-  defp did(action, _inputs), do: raise("#{action} needs more: Computer Use's tools say what each action takes")
+  defp did(action, _inputs), do: raise(Call.Refused, "#{action} needs more: Computer Use's tools say what each action takes")
 
   # Runs one of the hooks Chrome offers, and gives what's changed.
   defp run_hook(call, hook, about) do
     case Call.run_hook(call, hook, about) do
       {:ok, changes, _by} -> changes
-      {:refuse, why} -> raise why
+      {:refuse, why} -> raise Call.Refused, why
       :ok -> %{}
     end
   end
@@ -912,7 +912,7 @@ defmodule Chrome do
     text = Enum.join(for(%{"type" => "text", "text" => t} <- content, do: t), "\n")
 
     case for(%{"type" => "image"} = image <- content, do: image) do
-      _ when error? == true -> raise text
+      _ when error? == true -> raise Call.Refused, text
       [%{"data" => data, "mimeType" => type} | _] -> {:blob, type, Base.decode64!(data)}
       [] -> %{text: text}
     end
@@ -940,9 +940,9 @@ defmodule Chrome do
     try do
       on_machine(call, record, :request, [wall_key(call, session), headers, JSON.encode!(body)])
     rescue
-      e in RuntimeError ->
+      e in Call.Refused ->
         if Exception.message(e) =~ "isn't running",
-          do: raise("The browser isn't running.\n\n`open` starts #{session} again."),
+          do: raise(Call.Refused, "The browser isn't running.\n\n`open` starts #{session} again."),
           else: reraise(e, __STACKTRACE__)
     end
   end

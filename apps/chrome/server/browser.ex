@@ -127,7 +127,7 @@ defmodule Chrome.Browser do
     response = Req.post!(at!(service, session) <> "/mcp", headers: headers, body: body, retry: false, decode_body: false, receive_timeout: @request)
 
     if response.status == 503,
-      do: raise("#{session} isn't running"),
+      do: raise(OneCore.Call.Refused, "#{session} isn't running"),
       else: %{
         "status" => response.status,
         "headers" => Map.new(response.headers, fn {name, values} -> {name, Enum.join(List.wrap(values), ", ")} end),
@@ -236,7 +236,7 @@ defmodule Chrome.Browser do
   # The address of the browser's container, which must be running.
   defp at!(service, session) do
     OneCore.Service.touch(service, session)
-    Container.address(service, @image, instance: session) || raise "#{session} isn't running"
+    Container.address(service, @image, instance: session) || raise OneCore.Call.Refused, "#{session} isn't running"
   end
 
   defp call!(service, session, path, body) do
@@ -268,7 +268,7 @@ defmodule Chrome.Browser do
   end
 
   defp name!(name) do
-    if name == Path.basename(name) and name not in [".", ".."], do: name, else: raise("#{name} isn't a file's name")
+    if name == Path.basename(name) and name not in [".", ".."], do: name, else: raise(OneCore.Call.Refused, "#{name} isn't a file's name")
   end
 
   defp with_file(fun), do: Kept.with_file(fun)
