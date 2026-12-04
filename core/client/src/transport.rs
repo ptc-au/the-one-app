@@ -793,10 +793,27 @@ impl Client {
     /// Connects to whichever of `servers` the relay says is ready (`Network::ready`) and finishes the handshake first.
     /// A server that's stuck, or isn't on, still finishes it, and was connected to first, then every request waited
     /// for the hedge (`rpc::HEDGE`) before it went to one that's ready. So one that isn't ready is kept aside, only
-    /// for where no ready one connects, and nothing is waited for if the relay says none is ready or can't be asked.
+    /// for where no ready one connects, and nothing is waited for if the relay can't be asked. If it says none is
+    /// ready, none is connected to: nothing is, as when the network's fallback is asleep and each connection waited
+    /// out `CONNECT` for a server that wasn't there, so the request goes through the edge at once (`Client::held`),
+    /// which wakes it (PTC, 4 Dec: 3 s more than the server's start).
     async fn first(&self, servers: Vec<EndpointAddr>) -> Option<Reached> {
         let ready = self.ready(servers.iter().map(|server| server.id).collect()).shared();
-        let mut connecting = FuturesUnordered::from_iter(servers.into_iter().map(|server| self.connect(server)));
+        let none_ready = async { ready.clone().await.is_some_and(|ready| ready.is_empty()) };
+        let connecting = FuturesUnordered::from_iter(servers.into_iter().map(|server| self.connect(server)));
+        tokio::select! {
+            biased;
+            true = none_ready => None,
+            found = self.fastest(connecting, ready.clone()) => found,
+        }
+    }
+
+    /// The first of `connecting` that's ready, as `ready` says, or the first that connects where none is.
+    async fn fastest(
+        &self,
+        mut connecting: FuturesUnordered<impl std::future::Future<Output = Option<Reached>>>,
+        ready: impl std::future::Future<Output = Option<Vec<EndpointId>>> + Clone,
+    ) -> Option<Reached> {
         let mut aside: Option<Reached> = None;
         while let Some(connected) = connecting.next().await {
             let Some(open) = connected else { continue };
