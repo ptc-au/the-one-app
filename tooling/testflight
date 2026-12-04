@@ -171,14 +171,15 @@ fi
 # The commit's plain build, made once for every network's (`tooling/release` runs this for each at the same moment) and
 # kept here by its commit, also for a release tried again: whichever is first makes it, by `tooling/on-mac` (the Mac's
 # checkout builds only what changed, in a few minutes; GitHub's runner, from its cache, in 15), and the others wait on
-# its lock and take it. Only the newest commit's is kept.
+# its lock and take it. Its lock is the commit's alone, so a release of another commit, as one whose build waits on
+# GitHub, holds up none of this (4 Dec: 13 minutes). What's a day old goes.
 plain=${XDG_STATE_HOME:-$HOME/.local/state}/one/iphone
-mkdir -p "$plain"
+mkdir -p "$plain/$commit"
+find "$plain" -mindepth 1 -maxdepth 1 -mmin +1440 -exec rm -rf {} +
 (
   flock 9
   if [[ ! -f $plain/$commit/iphone.zip ]]; then
     echo "Building $build for iPhone, plain"
-    find "$plain" -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} +
     tooling/on-mac iphone.yml iphone.zip "$plain/$commit" \
       'cd clients/app && export ONE_BUILD=$(../../tooling/version) APPLE_DEVELOPMENT_TEAM='"$team"' && gen/apple/generate &&
         cargo tauri ios build --archive-only --no-sign && at=$(mktemp -d) && mkdir "$at/Payload" &&
@@ -187,7 +188,7 @@ mkdir -p "$plain"
       -f rust="$(rustc -V | cut -d' ' -f2)"
   fi
   unzip -q "$plain/$commit/iphone.zip" -d "$work"
-) 9>"$plain/lock"
+) 9>"$plain/$commit/lock"
 bundle=$(echo "$work"/Payload/*.app)
 
 # The network's icon and logo in the app's asset catalog, compiled on the Mac, over the One App's: its `Assets.car` and
