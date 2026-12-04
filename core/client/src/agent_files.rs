@@ -109,7 +109,7 @@ pub fn keep(client: Arc<Client>) {
                 // The view says when what it read changed, once the notice below has it asked again.
                 () = told.notified() => asking = true,
                 () = tokio::time::sleep(EVERY) => {}
-                heard = notices.recv() => for changed in changes(heard, &mut notices) {
+                heard = notices.recv() => for changed in changes(heard, &mut notices).await {
                     view.refresh(&changed).await;
                 },
             }
@@ -117,10 +117,16 @@ pub fn keep(client: Arc<Client>) {
     });
 }
 
-/// What the servers said changed, from the notice just heard and any waiting behind it, each once: as the app's windows
-/// are, only the views that read it are asked again. A notice missed, as one dropped for a slow reader, may have said
-/// anything.
-fn changes(heard: Result<(String, Value), broadcast::error::RecvError>, notices: &mut broadcast::Receiver<(String, Value)>) -> HashSet<Changed> {
+/// How long the notices must stop for before what they said is read: a release says one for each app it deploys, a
+/// second apart, and each read of both would come back the same, 24 in 12 s on a device (PTC, 5 Dec).
+const SETTLED: Duration = Duration::from_secs(3);
+/// The longest it waits for them to stop.
+const MOST: Duration = Duration::from_secs(30);
+
+/// What the servers said changed, from the notice just heard and those that come until they stop, each once: as the
+/// app's windows are, only the views that read it are asked again. A notice missed, as one dropped for a slow reader,
+/// may have said anything.
+async fn changes(heard: Result<(String, Value), broadcast::error::RecvError>, notices: &mut broadcast::Receiver<(String, Value)>) -> HashSet<Changed> {
     let mut changes = HashSet::new();
     let mut hear = |heard: Result<(String, Value), broadcast::error::RecvError>| match heard {
         Ok((_, message)) if message["method"] == "notifications/one/changed" => {
@@ -133,8 +139,13 @@ fn changes(heard: Result<(String, Value), broadcast::error::RecvError>, notices:
         Err(broadcast::error::RecvError::Closed) => {}
     };
     hear(heard);
-    while let Ok(heard) = notices.try_recv() {
-        hear(Ok(heard));
+    let until = tokio::time::Instant::now() + MOST;
+    while let Ok(heard) = tokio::time::timeout_at(until.min(tokio::time::Instant::now() + SETTLED), notices.recv()).await {
+        let closed = matches!(heard, Err(broadcast::error::RecvError::Closed));
+        hear(heard);
+        if closed {
+            break;
+        }
     }
     changes
 }
