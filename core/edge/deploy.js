@@ -219,6 +219,7 @@ async function fallback(/** @type {{name: string, tag: string, image: string}} *
   // On a connection of its own, as Cloudflare has closed the one kept from before the deploys (below, 3 Dec).
   const reach = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/containers/applications`, { headers: { authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}` }, keepalive: false });
   if (!reach.ok) return console.log(`The network has no fallback server: its Cloudflare token can't use Containers (${reach.status}), which it's given as "Containers Edit" on the account ${zone.account.name}`);
+  const applications = await reach.json();
   const listed = await fetch(`${built.releases}/linux-x86_64.json`);
   if (!listed.ok) return console.log(`The fallback server isn't deployed: the core's latest release didn't read (${listed.status})`);
   const release = await listed.json();
@@ -262,7 +263,27 @@ async function fallback(/** @type {{name: string, tag: string, image: string}} *
     console.log(`The apps' containers on Cloudflare are ${Object.keys(apps).join(", ")}`);
   }
   await Bun.write(`${here}/${config(name, "deployed.jsonc")}`, JSON.stringify({ ...shipped, containers, exports, vars: { ...shipped.vars, ADDRESS: at.origin } }, null, 2));
+  await orphans(applications, containers.map((/** @type {{name: string}} */ container) => container.name));
   await deploy(name, "deployed.jsonc", "--tag", worker.tag);
+}
+
+/**
+ * Deletes the account's container applications named `names` whose Durable Object namespace is gone. Cloudflare keeps
+ * one when its namespace goes, as a rollback to a version without its class takes it, and refuses to make another of
+ * its name for the class's new namespace, so Wrangler's every deploy of the Worker after fails (personal network, 3
+ * Dec: "An application with the name apps already exists", left by the rollbacks of 23:21–23:44).
+ */
+async function orphans(/** @type {{result: {id: string, name: string, durable_objects?: {namespace_id: string}}[]}} */ applications, /** @type {string[]} */ names) {
+  const api = `https://api.cloudflare.com/client/v4/accounts/${zone.account.id}`;
+  const headers = { authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}` };
+  const listed = await fetch(`${api}/workers/durable_objects/namespaces?per_page=1000`, { headers, keepalive: false });
+  if (!listed.ok) throw new Error(`Cloudflare didn't list the account's Durable Object namespaces (${listed.status})`);
+  const namespaces = new Set((await listed.json()).result.map((/** @type {{id: string}} */ namespace) => namespace.id));
+  for (const { id, name, durable_objects } of applications.result) {
+    if (!names.includes(name) || !durable_objects || namespaces.has(durable_objects.namespace_id)) continue;
+    const deleted = await fetch(`${api}/containers/applications/${id}`, { method: "DELETE", headers, keepalive: false });
+    console.log(`The container application ${name} (${id}), whose Durable Object namespace is gone, ${deleted.ok ? "is deleted" : `wasn't deleted (${deleted.status})`}`);
+  }
 }
 
 /**
