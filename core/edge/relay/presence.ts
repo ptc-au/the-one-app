@@ -23,6 +23,22 @@ import type { Input, Reported } from "../updater/rules.ts";
 import { holder } from "./holder.ts";
 import type { Presence as Here, Protocol, ServerReadyReason, ServerStatus } from "./common.ts";
 import { unserved, type Request, type Tunnel } from "../fallback/decide.ts";
+import { outage, type Outage } from "./outage.ts";
+
+/**
+ * A subscription to the network's alerts, as its servers keep it (`GreptimeDB.Rules`), which the edge sends its own
+ * alert to where there's no server (`outage.ts`): a webhook, and its Standard Webhooks secret (`whsec_…`).
+ */
+export type Subscription = { id: string; url: string; secret: string };
+/** One delivery of an alert to a subscription: tried at `at`, `tries` times so far. */
+type Delivery = { id: string; subscription: Subscription; body: string; tries: number; at: number };
+/**
+ * How long a delivery that failed waits before it's tried again, and how many tries it has, as the network's own
+ * deliveries do (`OneCore.Events`). One being sent is left to whoever sends it for `SENDING`, which a send outlasts.
+ */
+const WAITS = [60_000, 300_000, 1_800_000];
+const TRIES = 5;
+const SENDING = 60_000;
 
 /**
  * How long a server may say nothing before it's taken as gone: it says what it is every 15 s
@@ -92,6 +108,7 @@ export class Presence extends DurableObject<Env> {
     if (status && (was?.server_membership !== status.server_membership || was?.server_daemon_status !== status.server_daemon_status)) await this.seen(true);
     await this.moved(key, true);
     if (update) await this.updated({ reported: { key, ...update } });
+    if (await this.ctx.storage.get<Outage>("outage")) await this.look();
     const relay = await this.relay(key);
     if (relay === key && devices) await this.connected(devices);
     const [presence, said, moved] = await Promise.all([this.presence([key]), this.ctx.storage.get<string>("update"), this.ctx.storage.get<number>("moved")]);
@@ -204,6 +221,70 @@ export class Presence extends DurableObject<Env> {
     const was = (await this.ctx.storage.get<number>("unserved at")) ?? null;
     const now = unserved(was, Date.now(), request);
     if (now !== was) await this.ctx.storage.put("unserved at", now);
+    if (request !== "notification") await this.look();
+  }
+
+  /** The network's servers say who's subscribed to its alerts, and its address, which the edge's own alert says. */
+  async subscribed(subscriptions: Subscription[], network: string) {
+    await this.ctx.storage.put({ subscriptions, network });
+  }
+
+  /**
+   * Whether there's a server for the network's people (`outage.ts`), as a request finds none, a server says what it
+   * is while there was none, and every `SILENT / 3` meanwhile; and what that sends, sent.
+   */
+  async look() {
+    const { storage } = this.ctx;
+    const now = Date.now();
+    const keys = [...this.heard.keys()];
+    const here = await this.presence(keys);
+    const was = (await storage.get<Outage>("outage")) ?? null;
+    const { kept, send } = outage(was, { now, ready: keys.some((key) => here[key]?.server_ready), unserved: await this.lastUnserved() });
+    if (kept) await storage.put("outage", kept);
+    else if (was) await storage.delete("outage");
+    if (send) await this.alerted(send, (kept ?? was)!.since, now);
+    await this.deliver();
+    if (kept || ((await storage.get<Delivery[]>("outbox")) ?? []).length) await this.wake(now + SILENT / 3);
+  }
+
+  /** Its alarm, by `at` or sooner. */
+  async wake(at: number) {
+    const alarm = await this.ctx.storage.getAlarm();
+    if (!alarm || alarm > at) await this.ctx.storage.setAlarm(at);
+  }
+
+  /** Has `edge.<name>` sent to each subscription, as an MCP event is (`OneCore.Events`), since `since`. */
+  async alerted(name: "no_server" | "no_server_resolved", since: number, now: number) {
+    const { storage } = this.ctx;
+    const [subscriptions, network, outbox] = await Promise.all([storage.get<Subscription[]>("subscriptions"), storage.get<string>("network"), storage.get<Delivery[]>("outbox")]);
+    const minutes = Math.round((now - since) / 60_000);
+    const summary = name === "no_server"
+      ? `No server has answered the network's requests for ${minutes} min, and its fallback server hasn't taken over.`
+      : `A server answers the network's requests again, after ${minutes} min with none.`;
+    const data = { network: network ?? null, since: new Date(since).toISOString(), ...(name === "no_server_resolved" && { resolved: new Date(now).toISOString() }), summary };
+    const body = JSON.stringify({ eventId: `evt_${random()}`, name: `edge.${name}`, timestamp: new Date(now).toISOString(), data });
+    told(`edge.${name}`, { "one.subscriptions": (subscriptions ?? []).length });
+    const queued = (subscriptions ?? []).map((subscription) => ({ id: `msg_${random()}`, subscription, body, tries: 0, at: now }));
+    await storage.put("outbox", [...(outbox ?? []), ...queued]);
+  }
+
+  /** Sends each delivery that's due, signed as Standard Webhooks says; one that fails waits, and goes after `TRIES`. */
+  async deliver() {
+    const { storage } = this.ctx;
+    const due = ((await storage.get<Delivery[]>("outbox")) ?? []).filter((delivery) => delivery.at <= Date.now());
+    if (!due.length) return;
+    // Each is left to this send for `SENDING`, so another look meanwhile doesn't send it too.
+    const change = async (f: (outbox: Delivery[]) => Delivery[]) => storage.put("outbox", f((await storage.get<Delivery[]>("outbox")) ?? []));
+    const ids = new Set(due.map((delivery) => delivery.id));
+    await change((outbox) => outbox.map((delivery) => (ids.has(delivery.id) ? { ...delivery, at: Date.now() + SENDING } : delivery)));
+    for (const delivery of due) {
+      const failed = await send(delivery);
+      const tries = delivery.tries + 1;
+      if (failed) told("edge alert not delivered", { "one.tries": tries }, failed);
+      await change((outbox) =>
+        outbox.flatMap((kept) => (kept.id !== delivery.id ? [kept] : !failed || tries >= TRIES ? [] : [{ ...kept, tries, at: Date.now() + WAITS[Math.min(tries, WAITS.length) - 1] }])),
+      );
+    }
   }
 
   /** When a client's request last found no server (`unserved`), or `null`. */
@@ -293,9 +374,34 @@ export class Presence extends DurableObject<Env> {
   /** Every `SILENT / 3` while a server is here: one that hasn't said what it is within `SILENT` has gone since it last did. */
   async alarm() {
     for (const [key, heard] of this.heard) if (Date.now() - heard >= SILENT) await this.moved(key, true, heard);
+    await this.look();
     // With the server running the relay gone, nobody is connected to it.
     const relay = await this.ctx.storage.get<string>("relay");
     if (relay && !this.on(relay)) await this.connected({});
     if ([...this.heard.values()].some((heard) => Date.now() - heard < SILENT)) await this.ctx.storage.setAlarm(Date.now() + SILENT / 3);
+  }
+}
+
+const random = () => hex.encode(crypto.getRandomValues(new Uint8Array(12)));
+
+/**
+ * Sends one delivery, as the network's own are (`OneCore.Events.Webhook`): signed with its subscription's secret, given
+ * five seconds, following no redirect. Gives why it failed, or nothing where its receiver answered 2xx.
+ */
+async function send({ id, subscription, body }: Delivery): Promise<string | null> {
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const key = await crypto.subtle.importKey("raw", Uint8Array.from(atob(subscription.secret.slice("whsec_".length)), (c) => c.charCodeAt(0)), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const signature = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${id}.${timestamp}.${body}`)))));
+  try {
+    const answer = await fetch(subscription.url, {
+      method: "POST",
+      body,
+      redirect: "manual",
+      signal: AbortSignal.timeout(5_000),
+      headers: { "content-type": "application/json", "webhook-id": id, "webhook-timestamp": timestamp, "webhook-signature": `v1,${signature}`, "x-mcp-subscription-id": subscription.id },
+    });
+    return answer.ok ? null : `it answered ${answer.status}`;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
   }
 }

@@ -7,6 +7,7 @@
 // Parts of the platform talk where the protocols they speak overlap (`OneCore.Protocol`): a server says the range it
 // speaks, and its build, as it says what it is, and a call from outside says the edge's (`origin.ts`).
 import { verifiedKey } from "../ask.ts";
+import type { Subscription } from "./presence.ts";
 import { reached } from "../origin.ts";
 import { admits, reader, servers } from "../presigner/presigner.ts";
 import { followCore } from "../updater/core.ts";
@@ -60,6 +61,7 @@ export default {
     if (url.pathname === "/relay/update") return handleUpdate(env, request);
     if (url.pathname === "/relay/released") return handleReleased(env, request);
     if (url.pathname === "/relay/admits") return handleAdmits(env, request);
+    if (url.pathname === "/relay/subscriptions") return handleSubscriptions(env, request);
     // The relay itself, and iroh's probe of how far away it is, are the network server's that runs it, at the relay's
     // tunnel (`OneCore.Tunnel`): passed on as they are, a WebSocket's frames too, which the edge doesn't touch.
     if (url.pathname === "/relay" || url.pathname === "/ping") return reached(env, url.pathname === "/relay" ? "relay" : "ping", await fetch(new Request(`${env.RELAY_ORIGIN}${url.pathname}${url.search}`, request)));
@@ -136,6 +138,23 @@ async function handleAdmits(env: Env, request: Request) {
   // for itself.
   const device = !its ? null : its.until === undefined ? key : (shown!.split(".")[1] ?? key);
   return Response.json({ device });
+}
+
+/**
+ * A server says who's subscribed to the network's alerts, `{"subscriptions": [{id, url, secret}], "network": <its
+ * address>}`, with a POST, each minute (`GreptimeDB.Rules`): the edge sends them its own, where there's no server
+ * (`presence.ts`). A webhook is https, or http at this machine while a network is being built.
+ */
+async function handleSubscriptions(env: Env, request: Request) {
+  const admitted = await admit(env, request, await request.text());
+  if (admitted instanceof Response) return admitted;
+  if (request.method !== "POST" || admitted.admitted.until !== undefined) return refuse(403, "Only a server says who's subscribed");
+  const { subscriptions, network } = admitted.said as { subscriptions?: unknown; network?: unknown };
+  const webhook = (url: unknown) => typeof url === "string" && URL.canParse(url) && (new URL(url).protocol === "https:" || ["localhost", "127.0.0.1"].includes(new URL(url).hostname));
+  const valid = Array.isArray(subscriptions) && subscriptions.every((one) => typeof one?.id === "string" && webhook(one?.url) && typeof one?.secret === "string" && one.secret.startsWith("whsec_"));
+  if (!valid || typeof network !== "string") return refuse(400, "A server says {subscriptions: [{id, url, secret}], network}: each a webhook and its whsec_ secret");
+  await relay(env, (presence) => presence.subscribed(subscriptions as Subscription[], network));
+  return new Response(null, { status: 204 });
 }
 
 /**
