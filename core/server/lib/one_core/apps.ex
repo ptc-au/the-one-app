@@ -561,7 +561,9 @@ by app: each name with what it's for. Where the server's env file lacks one, the
     end
 
     if any do
-      Hooks.invalidate()
+      # What the apps answer may have changed with them. Whose a device is is the edge's (`Hooks.whose/1`), which no
+      # app changes: asked again after every deploy, it held each client's next requests 320-490 ms (4 Dec).
+      Hooks.invalidate(Hooks.cached() -- ["device"])
       OneCore.Cache.invalidate(__MODULE__)
       Skills.invalidate()
       Jobs.reload()
