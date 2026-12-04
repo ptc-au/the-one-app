@@ -387,6 +387,7 @@ defmodule Permissions do
   def call("share", %{"artifact" => artifact, "relation" => relation, "who" => who}, call) do
     transaction(call, fn db ->
       shares!(db, call, artifact, relation)
+      edge_owners!(call, "add_owner", artifact, relation, who)
       query(db, "insert or ignore into tuples (artifact, relation, who) values (?, ?, ?)", [artifact, relation, who])
       publish_owners(db)
       %{artifact: artifact, relation: relation, who: who}
@@ -397,6 +398,7 @@ defmodule Permissions do
     transaction(call, fn db ->
       shares!(db, call, artifact, relation)
       keeps_an_owner!(db, artifact, relation, who)
+      edge_owners!(call, "remove_owner", artifact, relation, who)
       query(db, "delete from tuples where artifact = ? and relation = ? and who = ?", [artifact, relation, who])
       publish_owners(db)
       %{artifact: artifact, relation: relation, who: who}
@@ -814,6 +816,29 @@ defmodule Permissions do
   end
 
   defp keeps_an_owner!(_db, _artifact, _relation, _who), do: :ok
+
+  # Who owns the network is the edge's to keep too, as only its owners add a server, which is handed its people's
+  # keys: the edge changes it only for this call as an owner's device signed it, so a server alone, which may hold the
+  # bucket's keys, can't make anyone an owner. A network being built has nobody signed in, so it isn't told.
+  defp edge_owners!(call, ask, "network", "owner", who) do
+    address = Application.get_env(:one_core, :address)
+
+    if address && !Application.get_env(:one_core, :development, false) do
+      asked =
+        case OneCore.Call.client(call) do
+          %{"signed" => %{} = signed} -> %{ask: ask, who: call.actor, owner: who, signed: signed, asker: call.actor}
+          _ -> %{ask: ask, who: call.actor, owner: who}
+        end
+
+      case OneCore.Edge.ask!([method: :post, url: address <> "/sign-in/ask", body: JSON.encode!(asked), retry: false], "/sign-in/ask") do
+        %{status: 200, body: %{"error" => why}} -> raise why
+        %{status: 200} -> :ok
+        %{status: status} -> raise "The network's edge answered #{status}"
+      end
+    end
+  end
+
+  defp edge_owners!(_call, _ask, _artifact, _relation, _who), do: :ok
 
   # Whoever asks: the call's actor, or whoever it runs for where nobody asked, as for a scheduled job.
   defp asking(call), do: call.actor || call.subject

@@ -174,7 +174,7 @@ defmodule Encryption do
 
   # Whoever's key servers wait for is told once while each waits, and again if it waits again after the key was handed
   # over (`store`), by a notification that opens Sign In & Security, where their passkey hands it over: a person of
-  # their own, and the network's owners, as the edge reads them (`network/owners`, which Permissions keeps), of the
+  # their own, and the network's owners, as the edge keeps them, of the
   # network's.
   defp tell(call, owner, waiting) do
     key = key_of(owner)
@@ -196,10 +196,13 @@ defmodule Encryption do
   end
 
   defp owners do
-    case OneCore.Bucket.read("network/owners") do
-      {:ok, owners, _tag} -> JSON.decode!(owners)
-      _ -> []
-    end
+    address = Application.get_env(:one_core, :address)
+
+    with true <- is_binary(address),
+         %{status: 200, body: %{"owners" => owners}} <-
+           OneCore.Edge.ask!([method: :post, url: address <> "/sign-in/ask", body: JSON.encode!(%{ask: "owners"})], "/sign-in/ask"),
+         do: owners,
+         else: (_ -> [])
   end
 
   # Why nothing opens an encrypted artifact for a call: which servers that act for whose it is lack its keys, and which
