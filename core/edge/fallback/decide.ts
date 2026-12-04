@@ -7,8 +7,8 @@
 // network's servers is ready, or is restarting onto an update, which is back within seconds and the edge holds calls
 // for: so a release's restart doesn't start it. Its Durable Object asks the tunnel at each look (`Presence.probe`), and Cloudflare says there's no replica (530) once a server's cloudflared has gone, at once where it
 // closed and within QUIC's idle timeout where its network dropped; `Presence` then takes every server it hadn't heard
-// from since as gone, where it would have waited 45 s for one that went without a word. It starts too when any request
-// a client makes finds no server to take it (the edge holds a call meanwhile, `origin.ts`), as after it stopped with
+// from since as gone, where it would have waited 45 s for one that went without a word. It starts too when a call finds
+// no server to take it (the edge holds it meanwhile, `origin.ts`), as after it stopped with
 // every server still off; and for the network's timed jobs, as nothing else runs them while every server is off: at
 // the next alarm one of them saw (a person's timer, `OneCore.Jobs`), and every `WAKE` for the jobs that are due every
 // so often, which run late meanwhile. It stops once it has taken no call for `IDLE`, unless an alarm is due within it
@@ -33,7 +33,7 @@ export type Seen = {
   ready: boolean;
   /** Whether another stopped to restart onto an update and isn't back yet (`Presence`'s `STOPPING`, a minute at most). */
   restarting: boolean;
-  /** When a client's request last found no server to take it (`Presence.unserved`). */
+  /** When a call last found no server to take it (`Presence.unserved`). */
   unserved: number | null;
   /** What the network's tunnel said as it looked (`Presence.probe`), `null` where it didn't answer in time. */
   tunnel: Tunnel | null;
@@ -59,12 +59,14 @@ export const REQUESTS = ["call", "listen", "relay", "ping", "notification"] as c
 export type Request = (typeof REQUESTS)[number];
 
 /**
- * When a request a client made, `request`, last found no server, as `Presence` keeps it, from `was`, at `now`: any a
- * client makes wakes the fallback, as the app's own retries of the relay are all a person's devices may make while
- * every server is off (3 Dec). The edge's own notification wakes nothing, as it tells of the fallback stopping too.
+ * When a call, the one request that wakes the fallback, last found no server, as `Presence` keeps it, from `was`, at
+ * `now`: a network whose server sleeps while nobody uses it (PTC's) wakes for what someone does, not for an open
+ * window listening, nor the app's own retries of the relay and its probe, which every device with the app makes, and
+ * which kept it up all night. The same is what the alert where there's no server counts (`relay/outage.ts`), as a
+ * network asleep with nobody calling is no outage.
  */
 export function unserved(was: number | null, now: number, request: Request): number | null {
-  return request === "notification" ? was : now;
+  return request === "call" ? now : was;
 }
 
 /**

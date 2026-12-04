@@ -2,8 +2,8 @@
 // GreptimeDB's alerts are raised by its servers (`apps/greptimedb`). A pure step, of what `Presence` saw as it looked
 // and what it kept, which `checks/fallback.ts` runs through every interleaving with the fallback server's.
 //
-// It fires once requests have found no server for `NO_SERVER`, each within `HOLD` of the one before, while none is
-// ready: longer than the fallback server takes to start for a request (`fallback/decide.ts`), so it fires only where
+// It fires once calls have found no server for `NO_SERVER`, each within `HOLD` of the one before, while none is
+// ready: longer than the fallback server takes to start for a call (`fallback/decide.ts`), so it fires only where
 // that can't take over either (a network with no fallback, one that fails to start, or a server stuck restarting onto
 // an update), and not while nobody asks, as a network whose one machine sleeps at night with its fallback stopped. It
 // resolves once a server is ready, once, and only if it fired.

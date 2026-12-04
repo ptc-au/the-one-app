@@ -16,18 +16,18 @@
 // Invariants: it starts only while no other server is ready or restarting onto an update, as `Presence` has it once
 // the tunnel was asked, so a release doesn't start it, nor the relay moving; and only for the tunnel losing the server
 // it had since it last stopped, a client's request, an alarm or its timed jobs; the tunnel losing a server a look saw
-// on has it running by the next look, as any request a client made that found no server does while none is
-// restarting; an alarm that's due while every server is off has it running by the next look; it stops only once it
+// on has it running by the next look, as a call that found no server does while none is restarting, and nothing
+// else a client asks (listening, the relay and its probe) starts it; an alarm that's due while every server is off has it running by the next look; it stops only once it
 // has taken no call for `IDLE`, with no alarm due within it that no other server is ready for; and once it has stepped
 // aside for a server that's ready, it has stopped by the first look `IDLE` after its last call.
 //
 // And the alert the edge raises where there's no server (`relay/outage.ts`), as `Presence` looks each time a request
 // finds no server, a server reports while it keeps an outage, and every so often (here, as time passes), with a
-// person's app that reconnects to the relay every 250 ms until the person closes it, and a fallback that may be unable
-// to start (a network with none, or one that fails): it fires only while no server is ready, once, and resolves once
-// after it fired, by the look that finds one ready; it fires once requests have found no server, each within `HOLD` of
-// the last, with none ready, for `NO_SERVER`; and while the fallback can start, only for a server stuck restarting
-// onto an update.
+// person's app that reconnects to the relay every 250 ms until the person closes it, and calls again every `HOLD`
+// until a server answers or they stop trying, and a fallback that may be unable to start (a network with none, or one
+// that fails): it fires only while no server is ready, once, and resolves once after it fired, by the look that finds
+// one ready; it fires once calls have found no server, each within `HOLD` of the last, with none ready, for
+// `NO_SERVER`; and while the fallback can start, only for a server stuck restarting onto an update.
 import type { Machine } from "../../../tooling/explore/states.ts";
 import { decide, HOLD, IDLE, LOOK, REQUESTS, unserved as missed, WAKE, type Kept, type Tunnel } from "../fallback/decide.ts";
 import { NO_SERVER, outage as alerted, type Outage } from "../relay/outage.ts";
@@ -43,9 +43,9 @@ type State = {
   /** Whether the fallback has stepped aside. */
   aside: boolean;
   kept: Kept;
-  /** When a client's request last found no server, as `Presence` keeps it. */
+  /** When a call last found no server, as `Presence` keeps it. */
   unserved: number | null;
-  /** When a client's request last found no server, whatever it was. */
+  /** When a call last found no server: the invariants' own. */
   asked: number | null;
   /** When a look last found the tunnel answered by the server, and when the tunnel last lost it after that. */
   answered: number | null;
@@ -65,6 +65,8 @@ type State = {
   broken: boolean;
   /** Whether a person's app reconnects to the relay every `AGAIN`, as it does while it finds no server. */
   reconnecting: boolean;
+  /** Whether a person's app calls again every `RETRY` while its call finds no server, as one does who keeps trying. */
+  calling: boolean;
   /** Since which look requests have found no server, each within `HOLD` of the last, with none ready: the invariants' own count. */
   spell: number | null;
   /** How many more things the environment does, and how many more times time passes, which bound the search. */
@@ -100,6 +102,8 @@ const none = (state: State, request: (typeof REQUESTS)[number]) => !serving(stat
 const ready = (state: State) => said(state) || state.running;
 /** How often the app reconnects to the relay. */
 const AGAIN = 250;
+/** How often a person's app calls again while its call finds no server: once the edge stops holding the last. */
+const RETRY = HOLD;
 
 function machine(name: string, step: typeof decide, probe: typeof probed = probed, unserved: typeof missed = missed, breaks = false, learns = true, outage: typeof alerted = alerted): Machine<State> {
   /** `Presence` looks whether there's a server, and sends what that says. */
@@ -141,16 +145,19 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
     // The fallback looks whether to step aside within `ASIDE`.
     const aside = by >= ASIDE ? state.running && said({ ...state, server }) : state.aside;
     // The app's reconnects meanwhile, the last of which `Presence` has as it looks.
-    const tried = state.reconnecting && none(state, "relay") ? { unserved: unserved(state.unserved, now - (by % AGAIN), "relay"), asked: now - (by % AGAIN) } : {};
-    return look({ ...state, ...tried, now, server, aside, went: noticed ? null : state.went, replica: noticed ? false : state.replica });
+    const tried = state.reconnecting && none(state, "relay") ? { unserved: unserved(state.unserved, now - (by % AGAIN), "relay") } : {};
+    // And the person's calls, the last of which `Presence` has as it looks.
+    const last = now - (by % RETRY);
+    const again = state.calling && none({ ...state, ...tried }, "call") ? { unserved: unserved(tried.unserved ?? state.unserved, last, "call"), asked: last } : {};
+    return look({ ...state, ...tried, ...again, calling: "asked" in again, now, server, aside, went: noticed ? null : state.went, replica: noticed ? false : state.replica });
   };
   return {
     name,
     breaks,
     most: 40_000_000,
     init: [
-      { now: WAKE, server: "ready", replica: false, running: false, aside: false, kept: { started: null, slept: null, served: null }, unserved: null, asked: null, answered: null, lost: null, relay: true, called: null, alarm: null, went: null, outage: null, firing: false, sent: null, broken: false, reconnecting: false, spell: null, left: 4, ticks: 5 },
-      { now: WAKE, server: "off", replica: false, running: false, aside: false, kept: { started: null, slept: 0, served: null }, unserved: null, asked: null, answered: null, lost: null, relay: true, called: null, alarm: null, went: null, outage: null, firing: false, sent: null, broken: false, reconnecting: false, spell: null, left: 4, ticks: 5 },
+      { now: WAKE, server: "ready", replica: false, running: false, aside: false, kept: { started: null, slept: null, served: null }, unserved: null, asked: null, answered: null, lost: null, relay: true, called: null, alarm: null, went: null, outage: null, firing: false, sent: null, broken: false, reconnecting: false, calling: false, spell: null, left: 4, ticks: 5 },
+      { now: WAKE, server: "off", replica: false, running: false, aside: false, kept: { started: null, slept: 0, served: null }, unserved: null, asked: null, answered: null, lost: null, relay: true, called: null, alarm: null, went: null, outage: null, firing: false, sent: null, broken: false, reconnecting: false, calling: false, spell: null, left: 4, ticks: 5 },
     ],
     moves: (state) => {
       const moves: [string, State][] = [];
@@ -169,9 +176,11 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
       for (const request of REQUESTS) {
         if (!none(state, request)) continue;
         // `Presence` looks as it's told, but for its own notification.
-        env(`a ${request} finds no server`, { unserved: unserved(state.unserved, state.now, request), ...(request !== "notification" && { asked: state.now }) }, request !== "notification");
+        env(`a ${request} finds no server`, { unserved: unserved(state.unserved, state.now, request), ...(request === "call" && { asked: state.now }) }, request !== "notification");
       }
-      if (!state.reconnecting && none(state, "relay")) env(`the app reconnects to the relay every ${AGAIN} ms till a server answers`, { reconnecting: true, unserved: unserved(state.unserved, state.now, "relay"), asked: state.now }, true);
+      if (!state.reconnecting && none(state, "relay")) env(`the app reconnects to the relay every ${AGAIN} ms till a server answers`, { reconnecting: true, unserved: unserved(state.unserved, state.now, "relay") }, true);
+      if (state.calling) env("the person stops trying", { calling: false }, false);
+      if (!state.calling && none(state, "call")) env(`the person's app calls again every ${RETRY / 1000} s till a server answers`, { calling: true, unserved: unserved(state.unserved, state.now, "call"), asked: state.now }, true);
       if (state.reconnecting) env("the person closes the app", { reconnecting: false });
       if (!state.broken && !state.running) env("the fallback can't start, as on a network with none", { broken: true });
       if (serving(state) && state.relay) env("the relay moves to another server", { relay: false });
@@ -252,6 +261,6 @@ export const machines: Machine<State>[] = [
   machine("mutant: only Cloudflare's 530 is no replica, as before 4 Dec's test: a frozen server's 502s aren't", decide, (state) => (replica(state) && state.server === "gone" ? null : probed(state)), missed, true),
   machine("mutant: Presence doesn't take a server the tunnel lost as gone, but waits for it to say nothing for 45 s", decide, probed, missed, true, false),
   machine("mutant: the tunnel losing its server starts it even after it stopped with none there", (seen, kept) => decide(seen, { ...kept, served: kept.served === null ? null : Infinity }), probed, missed, true),
-  machine("mutant: only calls wake it, as before 3 Dec, not the app's relay or its probe, nor listening", decide, probed, (was, now, request) => (request === "call" ? missed(was, now, request) : was), true),
-  machine("mutant: the edge's own notification wakes it too", decide, probed, (was, now, request) => missed(was, now, request === "notification" ? "listen" : request), true),
+  machine("mutant: any request a client makes wakes it, as from 3 Dec, the app's relay retries and an open window's listening too", decide, probed, (was, now, request) => missed(was, now, request === "notification" ? request : "call"), true),
+  machine("mutant: the edge's own notification wakes it too", decide, probed, (was, now, request) => missed(was, now, request === "notification" ? "call" : request), true),
 ];
