@@ -207,7 +207,6 @@ export interface Commands {
   sign_out(): void
   /** Has a phone whose push failed try again, saying where it is once that try has ended, or a browser turn its notifications on, as its person taps to. */
   push(): { message: string }
-  serve(args: { on: boolean }): string
   update(): string
   recovery_key(args: { subject: string | undefined }): string
   recover(args: { key: string; subject: string | undefined }): void

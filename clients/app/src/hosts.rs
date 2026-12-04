@@ -522,9 +522,6 @@ async fn change(args: &Value) -> Result<Value, String> {
         #[cfg(mobile)]
         return Err(format!("This device has no shortcut ({paused})."));
     }
-    if let Some(on) = args.get("serve") {
-        return serve(on == true).await.map(|message| json!({"message": message}));
-    }
     if args["update"] == true {
         return update().await.map(|message| json!({"message": if message.is_empty() { "Updating…".into() } else { message }}));
     }
@@ -579,7 +576,6 @@ async fn answered(label: &str, command: &str, args: Value) -> Result<Value, Stri
         "apps" => apps(text("subject")).await,
         "refresh" => refresh(text("view").unwrap_or_default()).await.map(done),
         "client" => client(),
-        "serve" => serve(args["on"].as_bool() == Some(true)).await.map(Value::from),
         "update" => update().await.map(Value::from),
         "visible" => {
             let views = views()?;

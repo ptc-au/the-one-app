@@ -2,11 +2,9 @@
 // update is ready for it, and is updated here; its page says its build under About. The servers take each
 // build by themselves, as the network's update says (`core/edge/updater/updater.ts`), which Software Update heads
 // them with, in Apple's words: up to date, updating, or failed (Try Again).
-// A computer becomes a server and stops being one by the switch at the top ("Run your own server on this Mac"), the
-// one Onboarding's Your own server says is here; a server's services are switched on and off; and a device is
-// taken out, or this one signs out. Each server says whether it's ready, active and running, or why not, and an
-// update it's taking as it moves on (`OneCore.Release`). This device becoming a server, or stopping being one, says
-// each stage.
+// A server's services are switched on and off, and a device is taken out, or this one signs out. Each server says
+// whether it's ready, active and running, or why not, and an update it's taking as it moves on (`OneCore.Release`). A
+// machine becoming a server, or stopping being one, says each stage.
 import { createMemo, createSignal, For, refresh, Show } from "solid-js"
 import { Badge, Button, call, changed, client, CodeTabs, confirm, date, Empty, Errored, Icon, List, Loading, open as visit, Problem, Row, Screen, Section, seen, Sheet, since, Spinner, Split, Steps, styles, Switch, Text, toast, tokens, type CodeProblem, type Element, View } from "ui"
 import { LetIn, Unlock } from "./let-in.tsx"
@@ -164,12 +162,11 @@ const joining = { registering: "Registering", downloading: "Downloading", instal
 const leaving = { draining: "Draining", deregistering: "Deregistering", uninstalling: "Uninstalling" }
 
 /// What's under way for something, as its row says it beside a spinner: an update, a server starting or stopping,
-/// or this device updating itself or becoming a server or stopping being one.
+/// or this device updating itself.
 function underway(thing: Thing) {
   if (thing.server_update_status === "downloading" || thing.server_update_status === "verifying") return updates[thing.server_update_status].row
   if (thing.server_daemon_status === "starting" || thing.server_daemon_status === "stopping") return `${capital(thing.server_daemon_status)}…`
   if (thing.here && thing.kind && working() === thing.id) return "Downloading update…"
-  if (thing.here && thing.kind === "app" && serving() !== undefined) return serving() ? "Starting its server…" : "Stopping its server…"
 }
 
 /// A device's or a server's grey line: what's under way for it, or whether it's on, and that an update is ready for
@@ -224,15 +221,6 @@ async function removeServer(server: Thing) {
 }
 
 const [working, setWorking] = createSignal<string>()
-/// Whether this device is becoming a server (`true`) or stopping being one (`false`), while it is.
-const [serving, setServing] = createSignal<boolean>()
-
-/// Makes this computer a server of its person's, or with `now` false, no longer one: the switch here.
-async function serve(now: boolean) {
-  setServing(now)
-  await doing(() => client({ serve: now }).then(({ message }) => toast(message)))
-  setServing()
-}
 
 /// What `does` does to `thing`, shown on its button while it's under way.
 const press = (thing: Thing, does: (thing: Thing) => Promise<unknown>) => async () => {
@@ -372,10 +360,6 @@ const called = (thing: Thing) => (thing.command ? `${thing.command} CLI on ${thi
 /// What kind of thing a device is, as About says it.
 const kinds = { app: "App", assistant: "Assistant", browser: "Browser", server: "Server" }
 
-/// What this device is called where it's a computer whose app runs a server, by its build's target (`macos-aarch64`):
-/// "this Mac", "this PC" or "this computer". A phone and a browser are none.
-const computer = (target?: string) => ({ macos: "this Mac", windows: "this PC", linux: "this computer" } as Record<string, string>)[target?.split("-")[0] ?? ""]
-
 /// A build's target, `macos-aarch64`, as npm names its system: `darwin`.
 const system = (target?: string) => ({ linux: "linux", macos: "darwin", windows: "win32" })[target?.split("-")[0] as "linux"]
 
@@ -455,17 +439,6 @@ function Things(props: { all: All; groups?: Groups } & Shown) {
             {(device) => <Unlock device={device} onDone={() => setOpen()} />}
           </Show>
         </Sheet>
-        <Show when={computer(props.all.here.target)}>
-          {(here) => (
-            <List>
-              <Row
-                heading={`Run your own server on ${here()}`}
-                text={serving() === undefined ? "Only runs your own apps and data, never anyone else's." : <><Spinner /> {serving() ? "Starting…" : "Stopping…"}</>}
-                end={<Switch aria-label="Run your own server" value={serving() ?? !!props.all.here.server} disabled={serving() !== undefined} onValueChange={serve} />}
-              />
-            </List>
-          )}
-        </Show>
         <Section heading="Your Devices">
           <Show when={props.all.devices.length} fallback={<Empty>No devices yet.</Empty>}>
             <List each={props.all.devices} keyed={(device) => device.id}>{row}</List>

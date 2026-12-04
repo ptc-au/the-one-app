@@ -867,7 +867,6 @@ export type ClientChange = {
   theme?: "light" | "dark" | null
   statusBar?: boolean
   leave?: boolean
-  serve?: boolean
   /** A computer's app opens when its person logs in, or not. */
   login?: boolean
   /** A computer's launcher's shortcut, in global-hotkey's words, or null for its default: refused with why, where the

@@ -222,8 +222,7 @@ async function respond(view, method, params) {
       else throw new Error("This device has no Settings to open here.")
       return { message: "" }
     }
-    // This device becomes a server of its person's, or stops being one, or takes the latest builds.
-    if ("serve" in params) return { message: await invoke("serve", { on: params.serve === true }) }
+    // This device takes the latest builds.
     // It updates as the window shows it, over every app, where an update is ready.
     if (params.update) {
       if (!shown.getSnapshot().context.updateReady) on({ type: "updateReady", ready: !phone && (await behind()) })

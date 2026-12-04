@@ -120,15 +120,6 @@ pub(crate) fn login() -> Option<bool> {
     None
 }
 
-/// Makes this device a server of its person's, or with `on` false, no longer one, as `one serve on` and `one serve
-/// off` do. Gives what they say.
-#[cfg_attr(mobile, tauri::command)]
-pub(crate) async fn serve(on: bool) -> Result<String, String> {
-    let views = views()?;
-    let done = if on { cli::serving::on(&views.client).await } else { cli::serving::off(&views.client).await };
-    done.map_err(|error| format!("{error:#}"))
-}
-
 /// Takes the latest builds for this device, as `one update` does, and starts again on them, as an app does once
 /// it has updated. Gives what it says, which it gives only where it isn't starting again (a restart never returns):
 /// the window then asks its network whether it's still behind. On a device that's also a server, the program keeping its server running

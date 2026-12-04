@@ -325,8 +325,7 @@ function requested<T>(attempt: () => Promise<T>): Promise<T> {
 /// network's address, if it has one, the build it's on, its server's key and state if it's a server, and on a phone or in a
 /// browser, whether it's woken by its notifications. `await client({ theme: "dark" })` has every app drawn dark, or `"light"`, or with
 /// `null` as the device is, and `client({ leave: true })` signs this device out once it's been removed from its
-/// person's devices. `client({ serve: true })` makes this device a server of its person's and `false` stops it being
-/// one, `client({ update: true })` has it take the latest builds, and `client({ push: true })` has a phone whose push
+/// person's devices. `client({ update: true })` has it take the latest builds, and `client({ push: true })` has a phone whose push
 /// failed try again, or a browser turn its notifications on, from its person's tap: each answers `{ message }`, what it did, or throws why it couldn't. `client({ statusBar: false })`
 /// hides the device's status bar while this app is showing, as an iPhone's Home Screen does while it's edited, and
 /// `true` shows it again; a device with none, or whose app can't, keeps what it has. An update shows over every app

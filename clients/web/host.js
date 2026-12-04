@@ -922,7 +922,6 @@ const commands = {
     await (await navigator.serviceWorker?.getRegistration())?.pushManager.getSubscription().then((subscription) => subscription?.unsubscribe())
     location.reload()
   },
-  serve: cannot("A browser can't be a server. Make your phone or computer one in its app."),
   update: cannot("A browser has the latest each time it opens."),
   recovery_key: cannot(NO_KEY),
   recover: cannot(NO_KEY),

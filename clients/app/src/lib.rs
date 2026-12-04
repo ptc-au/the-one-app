@@ -140,7 +140,6 @@ pub fn run() {
             recovery_key,
             recover,
             client,
-            serve,
             update,
             visible,
             editing,
