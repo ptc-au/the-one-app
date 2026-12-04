@@ -73,10 +73,8 @@ pub fn keep(shortcuts: Vec<Shortcut>) {
     });
 }
 
-/// The network's logo was kept or went (`logo::keep`), so every icon is drawn again with it, as the Dock's are.
+/// The network's logo was kept or went (`logo::keep`), so every icon is drawn again with it.
 pub fn logo_changed() {
-    #[cfg(target_os = "macos")]
-    DRAWN.lock().expect("no dock panics").take();
     let kept = KEPT.lock().expect("no keep panics").take();
     if let Some(shortcuts) = kept {
         keep(shortcuts);
@@ -700,43 +698,6 @@ pub fn titled(name: &str) -> String {
     let network = ::client::app_name();
     let network = network.strip_prefix("the ").or_else(|| network.strip_prefix("The ")).unwrap_or(network);
     format!("{network} · {name}")
-}
-
-/// Each app's Dock icon, drawn.
-#[cfg(target_os = "macos")]
-static DRAWN: Mutex<Option<std::collections::HashMap<String, Vec<u8>>>> = Mutex::new(None);
-
-/// The Dock's tile shows `entrypoint`'s icon, as its bundle has it (`badged`), as its window comes in front: macOS
-/// gives a process one tile, and this one holds every app's window. It's drawn once per app, off the thread that asks.
-#[cfg(target_os = "macos")]
-pub fn dock(entrypoint: &str) {
-    let Some(icon) = KEPT.lock().expect("no keep panics").iter().flatten().find(|shortcut| shortcut.entrypoint == entrypoint).map(|shortcut| shortcut.icon.clone()) else { return };
-    let entrypoint = entrypoint.to_owned();
-    std::thread::spawn(move || {
-        let drawn = DRAWN.lock().expect("no dock panics").get_or_insert_default().get(&entrypoint).cloned();
-        let png = match drawn {
-            Some(png) => png,
-            None => match badged_pixmap(&icon).and_then(|whole| Ok(scaled(&whole, 512)?.encode_png()?)) {
-                Ok(png) => {
-                    DRAWN.lock().expect("no dock panics").get_or_insert_default().insert(entrypoint, png.clone());
-                    png
-                }
-                Err(error) => return eprintln!("{entrypoint}'s icon isn't one the Dock can show: {error:#}"),
-            },
-        };
-        use objc2::rc::{Allocated, Retained, autoreleasepool};
-        use objc2::runtime::AnyObject;
-        use objc2::{class, msg_send, sel};
-        // SAFETY: AppKit's own classes, and the icon is set on the main thread, as AppKit's application is changed.
-        autoreleasepool(|_| unsafe {
-            let data: Retained<AnyObject> = msg_send![class!(NSData), dataWithBytes: png.as_ptr().cast::<std::ffi::c_void>(), length: png.len()];
-            let allocated: Allocated<AnyObject> = msg_send![class!(NSImage), alloc];
-            let image: Option<Retained<AnyObject>> = msg_send![allocated, initWithData: &*data];
-            let Some(image) = image else { return };
-            let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
-            let () = msg_send![&*app, performSelectorOnMainThread: sel!(setApplicationIconImage:), withObject: &*image, waitUntilDone: false];
-        });
-    });
 }
 
 /// An app's screen's name, as its shortcut has it, once this device has listed them.

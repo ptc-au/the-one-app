@@ -293,8 +293,8 @@ fn draw(key: String, entrypoint: String, subject: Option<String>, link: String) 
 /// An app's bundle started to open its window ended (`app_shim::launch`): where it didn't say hello, its window is
 /// forgotten, and where it didn't start, it opens here, so it opens all the same.
 #[cfg(target_os = "macos")]
-pub(crate) fn unlaunched(entrypoint: &str, started: bool) {
-    let key = format!("|{entrypoint}");
+pub(crate) fn unlaunched(entrypoint: &str, subject: Option<String>, started: bool) {
+    let key = format!("{}|{entrypoint}", subject.as_deref().unwrap_or_default());
     let mut open = HOSTS.open.lock().expect("no host panics");
     let Some(host) = open.get_mut(&key).filter(|host| host.to.is_none()) else { return };
     let link = host.link.take().unwrap_or_else(|| entrypoint.to_owned());
@@ -303,7 +303,7 @@ pub(crate) fn unlaunched(entrypoint: &str, started: bool) {
         return;
     }
     drop(open);
-    draw(key, entrypoint.to_owned(), None, link);
+    draw(key, entrypoint.to_owned(), subject, link);
 }
 
 /// Talks with one app's window until it ends, or with a second start of the app (`again`).

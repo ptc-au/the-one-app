@@ -260,12 +260,20 @@ impl crate::Shell for Shim {
     fn theme(&self, _: Option<crate::Theme>) {}
 }
 
-/// Opens `entrypoint`'s window for its person, at `link`, by starting its app's bundle, where it has one: it says hello
-/// for its window once it's up (`hosts::talk`). → whether it did. It's forgotten if its bundle ends without having said
-/// hello, as LaunchServices says, so the app opens again next time it's asked.
+/// Opens `entrypoint`'s window for its person, for `subject`, at `link`, by starting its app's bundle, where it has one:
+/// it says hello for its window once it's up (`hosts::talk`). → whether it did. It's forgotten if its bundle ends
+/// without having said hello, as LaunchServices says, so the app opens again next time it's asked. Each window is a
+/// process of its own (`open -n`), as only a window not open yet is opened so: one for a group is a second of its
+/// bundle, beside its person's own, whose Dock tile is named and drawn as its app is, where the One App's showed the
+/// app's icon under the One App's name (4 Dec).
 pub(crate) fn launch(entrypoint: &str, subject: Option<&str>) -> bool {
-    let Some(bundle) = subject.is_none().then(|| crate::shortcuts::bundle(entrypoint)).flatten() else { return false };
-    let started = std::process::Command::new("/usr/bin/open").arg("-W").arg("-a").arg(&bundle).stdin(std::process::Stdio::null()).spawn();
+    let Some(bundle) = crate::shortcuts::bundle(entrypoint) else { return false };
+    let mut open = std::process::Command::new("/usr/bin/open");
+    open.args(["-n", "-W"]);
+    if let Some(subject) = subject {
+        open.arg("--env").arg(format!("ONE_SUBJECT={subject}"));
+    }
+    let started = open.arg("-a").arg(&bundle).stdin(std::process::Stdio::null()).spawn();
     let mut open = match started {
         Ok(open) => open,
         Err(error) => {
@@ -273,13 +281,13 @@ pub(crate) fn launch(entrypoint: &str, subject: Option<&str>) -> bool {
             return false;
         }
     };
-    let entrypoint = entrypoint.to_owned();
+    let (entrypoint, subject) = (entrypoint.to_owned(), subject.map(str::to_owned));
     std::thread::spawn(move || {
         let ended = open.wait();
         if !ended.as_ref().is_ok_and(|ended| ended.success()) {
             eprintln!("{entrypoint}'s app didn't start: {ended:?}");
         }
-        crate::hosts::unlaunched(&entrypoint, ended.is_ok_and(|ended| ended.success()));
+        crate::hosts::unlaunched(&entrypoint, subject, ended.is_ok_and(|ended| ended.success()));
     });
     true
 }
