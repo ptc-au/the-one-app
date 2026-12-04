@@ -2,6 +2,9 @@ defmodule Backups.Run do
   @moduledoc """
   Backing up to a destination, checking what's there, and restoring from it into the running network.
 
+  A backup leaves out what the network's servers make again when it's missing, as backups leave out a build cache:
+  what's under `OneCore.Bucket.cache/1`.
+
   A backup lists the bucket with each blob's tag (`OneCore.Bucket.stream_tagged/1`), a page at a time, and reads only
   the blobs whose tag isn't the one the last backup there had, as restic reads only files whose metadata changed: a
   blob with the same tag is the same blob. The last backup's list of blobs, which is kept at the destination, is read
@@ -378,7 +381,7 @@ defmodule Backups.Run do
       File.open!(file, [:write, :binary], fn out ->
         {_cursor, state} =
           Bucket.stream_tagged("")
-          |> Stream.filter(fn {key, _tag} -> phase.(key) end)
+          |> Stream.filter(fn {key, _tag} -> phase.(key) and not String.starts_with?(key, Bucket.cache("")) end)
           |> Stream.chunk_every(@page)
           |> Enum.reduce({cursor, state}, fn page, {cursor, state} ->
             {matched, cursor} = matched(cursor, page, phase)
