@@ -1,19 +1,21 @@
-defmodule GoogleChatApp.Watch do
+defmodule OneCore.WorkspaceEvents do
   @moduledoc """
   What Google should hold of a space beside what it does, and the step that brings them together: a plain function,
-  with no I/O, which `GoogleChatApp` runs.
+  with no I/O, which `GoogleChat` and `GoogleChatApp` run, for a person's account and for the network's Chat app. It's
+  here, in One Core, because an app can't call another's code and both need the same step.
 
-  While anyone watches a space, Google should hold one active subscription of it, sending to the app's Pub/Sub topic;
-  once nobody does, none. Nothing at Google stops two being made at once (`workspace-events-create`,
-  `apps/agent-board-google-chat/server/checks/assumptions.exs`), so which is kept is the same whoever decides: the first by name.
+  While anyone watches a space, Google should hold one active subscription of it, sending to the Pub/Sub topic; once
+  nobody does, none. Nothing at Google stops two being made at once (`workspace-events-create`,
+  `apps/agent-board-google-chat/server/checks/assumptions.exs`), so which is kept is the same whoever decides: the
+  first by name.
 
   Checked in every interleaving, with servers racing, a server stopping and an answer lost:
-  `apps/google-chat-app/server/checks/watch.exs`.
+  `apps/google-chat/server/checks/watch.exs` and `apps/google-chat-app/server/checks/watch.exs`.
   """
 
   @doc """
   The step for a space, given whether anyone watches it, the subscriptions Google holds of it (each `%{subscription,
-  expire_time, state, topic}`), the app's topic and the time: `%{delete: names, keep: held or nil, then: then}`. Each
+  expire_time, state, topic}`), the topic and the time: `%{delete: names, keep: held or nil, then: then}`. Each
   of `delete` goes; then, where `then` is `:create`, one is made, where `:renew`, `keep` is renewed, as it ends within
   two hours, and where `:none`, nothing more.
   """

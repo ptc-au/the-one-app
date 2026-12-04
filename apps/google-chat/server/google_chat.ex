@@ -22,8 +22,8 @@ defmodule GoogleChat do
   @behaviour OneCore.App
   require Logger
 
-  alias GoogleChat.{Api, Store, Watch}
-  alias OneCore.Call
+  alias GoogleChat.{Api, Store}
+  alias OneCore.{Call, WorkspaceEvents}
 
   # What Google says happened, as the event it's followed by.
   @happened %{
@@ -57,7 +57,7 @@ defmodule GoogleChat do
   @impl true
   def requires do
     %{
-      "core" => ">= 0.37.0",
+      "core" => ">= 0.51.5",
       "database" => "to keep the spaces you watch and what happened in them",
       "google-account" => "to read your spaces and react as you"
     }
@@ -464,7 +464,7 @@ defmodule GoogleChat do
   defp topic!(call),
     do: pubsub_topic(call) || raise(Call.Refused, "Watching a space isn't set up for the network yet: one of its owners calls google-chat_configure with pubsub_topic.")
 
-  # Brings what Google holds of `space`, as its person's account, to what they want (`Watch.next/4`), from what Google
+  # Brings what Google holds of `space`, as its person's account, to what they want (`WorkspaceEvents.next/4`), from what Google
   # says it holds: so a subscription a stop or a racing call left there is found and ended, and a lapsed one made
   # again. Whose each is, for the network to say its events to, is kept as it's made, and forgotten as it's ended; an
   # event from one that isn't the one settled on isn't said (`Store.delivered/4`). What it was brought to is kept only
@@ -481,7 +481,7 @@ defmodule GoogleChat do
 
   defp reconcile(call, space, seen, account) do
     topic = topic!(call)
-    step = Watch.next(seen.watched, Api.subscriptions(call, account, space, topic), topic, DateTime.utc_now())
+    step = WorkspaceEvents.next(seen.watched, Api.subscriptions(call, account, space, topic), topic, DateTime.utc_now())
 
     for name <- step.delete do
       Api.unsubscribe(call, account, name)

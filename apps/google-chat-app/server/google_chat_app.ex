@@ -17,7 +17,7 @@ defmodule GoogleChatApp do
   @behaviour OneCore.App
   require Logger
 
-  alias GoogleChatApp.{Api, Store, Watch}
+  alias GoogleChatApp.{Api, Store}
   alias OneCore.Call
 
   # What Google says happened, as the hook and event it's followed by.
@@ -43,7 +43,7 @@ defmodule GoogleChatApp do
   @impl true
   def requires do
     %{
-      "core" => ">= 0.48.58",
+      "core" => ">= 0.51.5",
       "database" => "to keep what it's set up with, the spaces it watches and the events it has handled"
     }
   end
@@ -351,14 +351,14 @@ defmodule GoogleChatApp do
     %{space: space, subscription: row && row.subscription, removed: removed}
   end
 
-  # Brings what Google holds of `space` to what its watchers want (`Watch.next/4`), from what Google says it holds:
+  # Brings what Google holds of `space` to what its watchers want (`OneCore.WorkspaceEvents.next/4`), from what Google says it holds:
   # so a subscription a stop or a racing call left there is found and ended, and a lapsed one made again. What it was
   # brought to is kept only where nothing changed since it looked: nobody started or stopped watching, and no other
   # call settled it first (`Store.settle/4`); where something did, it looks again, so two calls that each made one end
   # one of them. A watched space's messages are then caught up on.
   defp reconcile(call, config, space) do
     seen = Store.look(call, space)
-    step = Watch.next(seen.watched, Api.subscriptions(call, config, space), config["pubsub_topic"], DateTime.utc_now())
+    step = OneCore.WorkspaceEvents.next(seen.watched, Api.subscriptions(call, config, space), config["pubsub_topic"], DateTime.utc_now())
     for name <- step.delete, do: Api.unsubscribe(call, config, name)
 
     kept =

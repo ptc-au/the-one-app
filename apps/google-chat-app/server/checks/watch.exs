@@ -183,7 +183,8 @@ end
 
 Code.with_diagnostics([log: false], fn ->
   for file <- ~w(core/server/lib/one_core/edge/unreachable.ex core/server/lib/one_core/bucket.ex core/server/checks/explore/bucket.ex
-                 core/server/lib/one_core/json.ex apps/database/server/database/timers.ex core/server/lib/one_core/events.ex) ++
+                 core/server/lib/one_core/json.ex apps/database/server/database/timers.ex core/server/lib/one_core/events.ex
+                 core/server/lib/one_core/workspace_events.ex) ++
                 Enum.map(Path.wildcard(Path.join(root, "apps/google-chat-app/server/**/*.ex")), &Path.relative_to(&1, root)),
       do: Code.require_file(file, root)
 end)
