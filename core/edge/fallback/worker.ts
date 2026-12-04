@@ -105,13 +105,17 @@ export class Fallback extends DurableObject<FallbackEnv> {
     const mine = await storage.get<string>("key");
     const listed = await this.env.NETWORK.servers();
     const servers = listed.filter((key) => key !== mine);
+    // Asked first, as where the tunnel has no replica `Presence` takes the servers it lost as gone. Asked while it runs
+    // too: aside, it's no replica (`OneCore.Tunnel`), so the tunnel losing the server it stepped aside for is seen.
+    const tunnel = await asked(this.env.PRESENCE, (presence) => presence.probe());
     // Disposed of once it's copied, so the call ends as it answers.
     using presence = await asked(this.env.PRESENCE, (presence) => presence.presence(listed));
     const here: Record<string, Presence | null> = Object.fromEntries(Object.entries(presence));
     const unserved = await asked(this.env.PRESENCE, (presence) => presence.lastUnserved());
     // One that stopped to take an update, and isn't back yet, is back within seconds.
     const restarting = (key: string) => ["stopping", "starting"].includes(here[key]?.server_daemon_status ?? "") && here[key]?.server_update_status !== "up_to_date";
-    const kept: Kept = { started: (await storage.get<number>("started")) ?? null, slept: (await storage.get<number>("slept")) ?? null };
+    const was = await storage.get<number>(["started", "slept", "served"]);
+    const kept: Kept = { started: was.get("started") ?? null, slept: was.get("slept") ?? null, served: was.get("served") ?? null };
     const { act, kept: keep, why } = decide(
       {
         now: Date.now(),
@@ -119,6 +123,7 @@ export class Fallback extends DurableObject<FallbackEnv> {
         ready: servers.some((key) => here[key]?.server_ready),
         restarting: servers.some(restarting),
         unserved,
+        tunnel,
         called: (mine && here[mine]?.last_call) || null,
         alarms: listed.flatMap((key) => (here[key]?.alarm ? [here[key].alarm] : [])),
       },

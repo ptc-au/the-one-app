@@ -36,7 +36,7 @@ export const assumptions = [
     id: "tunnel-530",
     says: "Cloudflare answers a request to a tunnel with no connected replica with error 1033, status 530.",
     doc: "https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-1xxx-errors/error-1033/",
-    rulesOut: "requests finding no server without the fallback hearing of it (`checks/fallback.ts`: any a client makes that finds none sets `unserved`)",
+    rulesOut: "requests finding no server without the fallback hearing of it (`checks/fallback.ts`: any a client makes that finds none sets `unserved`), and the tunnel losing its last server unseen (`Presence.probe`, which a server refuses with 403, never 530)",
   },
   {
     id: "tunnel-502",
