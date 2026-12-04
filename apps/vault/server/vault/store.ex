@@ -130,9 +130,9 @@ defmodule Vault.Store do
   def artifact(db, id), do: root(db).prefix <> id
 
   @doc "An item's record, by its id, or nil where it's gone or aside."
-  def record(db, id) do
+  def record(call, db, id) do
     case Artifact.read(root(db), "#{id}/item") do
-      {:ok, data, _tag} -> sealed(db, JSON.decode!(data))
+      {:ok, data, _tag} -> sealed(call, db, JSON.decode!(data))
       :absent -> nil
     end
   end
@@ -140,16 +140,17 @@ defmodule Vault.Store do
   @doc """
   A record with its secrets sealed for the websites they go to (`Vault.Items.sites/1`), as `sealed_for` says they
   were: one kept as its value, from before they were sealed to the edge (`Vault.Secrets`), or sealed for other sites,
-  is sealed again as it's first read since, in one step, and changed for nothing else.
+  is sealed again as it's first read since, in one step, and changed for nothing else. One sealed for other sites is
+  opened to be sealed again, so only for a call its person's device signed (`Vault.Items.reseal/3`).
   """
-  def sealed(db, record) do
-    if Vault.Items.sealed_for?(record) do
+  def sealed(call, db, record) do
+    if not Vault.Items.reseal?(call, record) do
       record
     else
       changed =
         Artifact.update(root(db), "#{record["id"]}/item", fn
           nil -> nil
-          data -> data |> JSON.decode!() |> Vault.Items.reseal(db) |> JSON.encode!()
+          data -> data |> JSON.decode!() |> Vault.Items.reseal(call, db) |> JSON.encode!()
         end)
 
       changed && JSON.decode!(changed)
@@ -170,7 +171,7 @@ defmodule Vault.Store do
   @doc "The item named `name`, any case: the first whose record is there."
   def find(call, db, name) do
     ids = transaction(call, db, &for(%{"id" => id} <- query(&1, "select id from artifacts where name = ? collate nocase", [name]), do: id))
-    Enum.find_value(ids, &record(db, &1))
+    Enum.find_value(ids, &record(call, db, &1))
   end
 
   def find!(call, db, name), do: find(call, db, name) || raise("There's no item named #{name} in the Vault.")
@@ -178,7 +179,7 @@ defmodule Vault.Store do
   @doc "Every item that's there."
   def everything(call, db) do
     ids = transaction(call, db, &for(%{"id" => id} <- query(&1, "select id from artifacts"), do: id))
-    for {:ok, data, _tag} <- Artifact.read_all(root(db), Enum.map(ids, &"#{&1}/item")), sealed = sealed(db, JSON.decode!(data)), do: sealed
+    for {:ok, data, _tag} <- Artifact.read_all(root(db), Enum.map(ids, &"#{&1}/item")), sealed = sealed(call, db, JSON.decode!(data)), do: sealed
   end
 
   @doc "Whether a name is another item's than `id`'s."
@@ -187,7 +188,7 @@ defmodule Vault.Store do
   defp taken(d, db, name, id) do
     for %{"id" => other} <- query(d, "select id from artifacts where name = ? collate nocase", [name]),
         other != id,
-        record(db, other),
+        Artifact.read(root(db), "#{other}/item") != :absent,
         do: other
   end
 

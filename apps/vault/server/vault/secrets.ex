@@ -61,14 +61,15 @@ defmodule Vault.Secrets do
 
   @doc """
   A web request (`Vault.Fetch`'s) with the item's fields filled in, made by the edge, for `call`: `%{status, headers,
-  body}`, with any secret blotted out of what the site said.
+  body, unproven}`, with any secret blotted out of what the site said, and why the edge opened a secret for nobody's
+  asking, where it did (`unproven/1`).
   """
   def fetch(call, artifact, item, request) do
     request = Map.new(request, fn {key, value} -> {key, value} end)
     request = if bytes = request[:bytes], do: request |> Map.delete(:bytes) |> Map.put(:body_base64, Base.encode64(bytes)), else: request
     answer = ask!("fetch", %{artifact: artifact, fields: given(item), request: Map.reject(request, &match?({_, nil}, &1)), signed: signed(call)})
     body = if answer["body_base64"], do: Base.decode64!(answer["body_base64"]), else: answer["body"]
-    %{status: answer["status"], headers: answer["headers"], body: body}
+    %{status: answer["status"], headers: answer["headers"], body: body, unproven: answer["unproven"]}
   end
 
   @doc """
@@ -84,30 +85,33 @@ defmodule Vault.Secrets do
       else: {:error, answer["error"], answer["status"]}
   end
 
-  @doc "A JSON Web Token with `claims`, signed with RS256 by the item's field `field`, a private key, by the edge."
-  def jwt(call, artifact, %{"name" => field, "sealed" => sealed}, claims),
-    do: ask!("jwt", %{artifact: artifact, field: field, sealed: sealed, claims: claims, signed: signed(call)})["jwt"]
+  @doc "A JSON Web Token with `claims`, signed with RS256 by the item's field `field`, a private key, by the edge: `%{jwt, unproven}`."
+  def jwt(call, artifact, %{"name" => field, "sealed" => sealed}, claims) do
+    answer = ask!("jwt", %{artifact: artifact, field: field, sealed: sealed, claims: claims, signed: signed(call)})
+    %{jwt: answer["jwt"], unproven: answer["unproven"]}
+  end
 
   def jwt(_call, _artifact, %{"name" => field}, _claims), do: raise("#{field} isn't sealed to the edge yet. Look at it in the Vault, then try again.")
 
   @doc """
   A field's value: sealed by the edge to the device `{device, x_wing, about}`, which alone opens it, or, with `nil`, the
-  value itself, for a trusted app's own code that runs a command with it, which the edge says it gave.
+  value itself, for a trusted app's own code that runs a command with it, which the edge says it gave: `{that,
+  unproven}`.
   """
   def open(call, artifact, %{"name" => field} = kept, to) do
     case kept do
       %{"sealed" => sealed} ->
         to = to && %{device: elem(to, 0), x_wing: elem(to, 1), about: elem(to, 2)}
         answer = ask!("open", Map.reject(%{artifact: artifact, field: field, sealed: sealed, to: to, signed: signed(call)}, &match?({_, nil}, &1)))
-        answer["sealed"] || answer["value"]
+        {answer["sealed"] || answer["value"], answer["unproven"]}
 
       %{"value" => value} when to == nil ->
-        value
+        {value, nil}
 
       %{"value" => value} ->
         {device, x_wing, about} = to
         {:ok, sealed} = OneCore.Iroh.seal(device, x_wing, about, value)
-        Base.encode64(sealed)
+        {Base.encode64(sealed), nil}
     end
   end
 

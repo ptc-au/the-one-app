@@ -160,13 +160,33 @@ defmodule Vault.Items do
     do: item["sealed_for"] == sites(item) or not Enum.any?(item["fields"], &(&1["secret"] == true))
 
   @doc """
-  An item with each of its secrets sealed to the edge for the websites it goes to (`sites/1`): one kept as its value,
-  from before, or sealed already, for other sites.
+  Whether `reseal/3` has something to do for `call`: a secret kept as its value, from before, or, for a call its
+  person's device signed, which the edge opens one for, one sealed for other sites.
   """
-  def reseal(item, db) do
-    fields = for %{"secret" => true, "name" => name} = field <- item["fields"], into: %{}, do: {name, Map.take(field, ["sealed", "value"])}
-    sealed = if fields == %{}, do: %{}, else: Secrets.ask!("seal", %{artifact: Store.artifact(db, item["id"]), fields: fields, hosts: sites(item)})["sealed"]
-    Enum.reduce(sealed, Map.put(item, "sealed_for", sites(item)), fn {name, kept}, item -> put_kept(item, name, kept) end)
+  def reseal?(call, item), do: resealed(call, item) != %{}
+
+  defp resealed(call, item) do
+    if sealed_for?(item),
+      do: %{},
+      else:
+        for(
+          %{"secret" => true, "name" => name} = field <- item["fields"],
+          field["value"] || Secrets.signed(call),
+          into: %{},
+          do: {name, Map.take(field, ["sealed", "value"])}
+        )
+  end
+
+  @doc """
+  An item with its secrets sealed to the edge for the websites it goes to (`sites/1`), as `reseal?/2` says: one kept as
+  its value, from before, and one sealed already, for other sites, for a call its person's device signed. It says it's
+  sealed for them once each is.
+  """
+  def reseal(item, call, db) do
+    fields = resealed(call, item)
+    sealed = if fields == %{}, do: %{}, else: Secrets.ask!("seal", %{artifact: Store.artifact(db, item["id"]), fields: fields, hosts: sites(item), signed: Secrets.signed(call)})["sealed"]
+    item = Enum.reduce(sealed, item, fn {name, kept}, item -> put_kept(item, name, kept) end)
+    if map_size(fields) == Enum.count(item["fields"], &(&1["secret"] == true)), do: Map.put(item, "sealed_for", sites(item)), else: item
   end
 
   @doc """
@@ -176,6 +196,42 @@ defmodule Vault.Items do
   def sites(item) do
     token = get_in(item, ["oauth", "token"])
     Enum.uniq(item["hosts"] ++ if(token, do: [Vault.Fetch.site!(URI.parse(token))], else: []))
+  end
+
+  @doc """
+  What a use of an item's secret that nobody asked for, as a scheduled job's, says of it: where the edge opened it
+  for no call its person's device signed and no grant of theirs (`unproven`), its person is asked to allow it while
+  they're away, by a grant in Sign In & Security (`vault_use`), on the item and once in a notification; where it was
+  granted, that's done. A call its person asked for says nothing of a grant.
+  """
+  def away(call, db, item, unproven) do
+    asking? = get_in(item, ["status", "action", "tool"]) == "grant"
+
+    cond do
+      Secrets.signed(call) != nil -> item
+      unproven != nil and not asking? -> ask_away(call, db, item)
+      unproven == nil and asking? -> Store.change!(db, item, &if(get_in(&1, ["status", "action", "tool"]) == "grant", do: Map.put(&1, "status", nil), else: &1))
+      true -> item
+    end
+  end
+
+  defp ask_away(call, db, item) do
+    artifact = Store.artifact(db, item["id"])
+    name = "#{item["name"]} used while you're away"
+    action = %{"label" => "Allow", "tool" => "grant", "inputs" => %{"tool" => "vault_use", "arguments" => %{"item" => artifact}, "name" => name}}
+    status = %{"state" => "needs_action", "message" => "Your apps use it while you're away", "action" => action, "by" => "sign-in"}
+    changed = Store.change!(db, item, &if(get_in(&1, ["status", "state"]) == "needs_action", do: &1, else: Map.put(&1, "status", status)))
+
+    if changed["status"] == status do
+      Store.notify(
+        call,
+        "Allow #{item["name"]} while you're away",
+        "Your apps use it when you aren't using them. Open it in Vault to allow it.",
+        "accounts#item=#{URI.encode_www_form(item["name"])}&owner=#{URI.encode_www_form(call.subject)}"
+      )
+    end
+
+    changed
   end
 
   @doc """

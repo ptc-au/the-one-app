@@ -633,16 +633,16 @@ defmodule SignIn do
       %{
         name: "grant",
         description:
-          "Lets the network's servers ask one of your devices for one of its own tools while nobody asks, as a scheduled job does: `tool` as the network names it (load_now), with each of `arguments` as it says, whatever else it's asked with. Anything else they ask a device for is done only for what you asked from a device of yours, which it checks. Only from a device of yours, never for an assistant or a server; `devices` lists them under `grants`, and `revoke_grant` ends one",
+          "Lets the network's servers ask one of your devices for one of its own tools while nobody asks, as a scheduled job does: `tool` as the network names it (load_now), with each of `arguments` as it says, whatever else it's asked with; or, with vault_use and {\"item\": <its artifact>}, use a Vault item's secrets (the Vault asks for it on the item). Anything else they ask a device for is done only for what you asked from a device of yours, which it checks. Only from a device of yours, never for an assistant or a server; `devices` lists them under `grants`, and `revoke_grant` ends one",
         inputs: %{
           type: "object",
           properties: %{
-            device: %{type: "string", description: "The device's id, as `devices` lists it"},
-            tool: %{type: "string", description: "The device's tool, as the network names it, like load_now"},
+            device: %{type: "string", description: "The device's id, as `devices` lists it. The one asking if left out"},
+            tool: %{type: "string", description: "The device's tool, as the network names it, like load_now, or vault_use for a Vault item"},
             arguments: %{type: "object", description: "What it's asked with that the grant holds it to, like {\"command\": \"pmset -g\"}, or {} for nothing"},
             name: %{type: "string", description: "What it's called where you see it, like \"Server Load reads my Mac\""}
           },
-          required: ["device", "tool", "arguments"]
+          required: ["tool", "arguments"]
         },
         outputs: %{type: "object", properties: %{id: %{type: "string"}, name: %{type: "string"}}, required: ["id", "name"]}
       },
@@ -1025,8 +1025,8 @@ defmodule SignIn do
     %{removed: name}
   end
 
-  def call("grant", %{"device" => device, "tool" => tool, "arguments" => arguments} = inputs, call) do
-    asked = %{ask: "grant", who: person(call), device: device, tool: tool, arguments: arguments, name: inputs["name"]}
+  def call("grant", %{"tool" => tool, "arguments" => arguments} = inputs, call) do
+    asked = Map.reject(%{ask: "grant", who: person(call), device: inputs["device"], tool: tool, arguments: arguments, name: inputs["name"]}, &match?({_, nil}, &1))
     Map.take(ask(proven(asked, call)), ["id", "name"])
   end
 
