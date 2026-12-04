@@ -43,7 +43,7 @@ defmodule OneCore.Apps.Open do
   """
   def open(installed, name, version, {_actor, subject} = principal, denied) do
     running = Apps.running(subject)
-    requires = closure(running, version.requires, %{})
+    requires = closure(running, version.requires)
     prefix = data(installed, version, subject, name)
 
     # Its requirements' data is made with it, so their scheduled jobs run for them too.
@@ -100,17 +100,32 @@ defmodule OneCore.Apps.Open do
 
   defp opened, do: JSON.encode!(%{at: System.os_time(:millisecond)})
 
-  # Every app `requires` names, and those each requires in turn, by name, with why: the nearest's why for each, and
-  # nothing for the platform (`core`).
-  defp closure(running, requires, found) do
-    Enum.reduce(requires, found, fn {name, why}, found ->
-      cond do
-        name == "core" or is_map_key(found, name) -> found
-        version = running[name] -> closure(running, version.requires, Map.put(found, name, why))
-        true -> Map.put(found, name, why)
+  # Every app `requires` names, and those each requires in turn, by name, each with why the opened app needs it, as
+  # an iPhone app's own purpose string says it: the whys of the app's own requirements it's reached through (Claims
+  # reaches Google through Gmail and Google Drive, so "to send your claim from your own Gmail, and to keep a copy of
+  # each receipt in your Google Drive", not Gmail's "to reach your mail"). Nothing for the platform (`core`).
+  defp closure(running, requires) do
+    reached =
+      for {name, why} <- Enum.sort(requires), name != "core", required <- reach(running, name, MapSet.new()), reduce: %{} do
+        found -> Map.update(found, required, [why], &Enum.uniq(&1 ++ [why]))
       end
-    end)
+
+    # One it requires itself is needed for what it says there.
+    Map.new(reached, fn {name, whys} -> {name, requires[name] || joined(whys)} end)
   end
+
+  # `name` and every app it requires in turn, each once.
+  defp reach(running, name, seen) do
+    if name == "core" or name in seen do
+      seen
+    else
+      requires = if version = running[name], do: Map.keys(version.requires), else: []
+      Enum.reduce(requires, MapSet.put(seen, name), &reach(running, &1, &2))
+    end
+  end
+
+  defp joined([why]), do: why
+  defp joined(whys), do: Enum.join(Enum.drop(whys, -1), ", ") <> " and " <> List.last(whys)
 
   # Each requirement that answers `permission` with something to ask, as its tool, its title and why it's needed.
   defp permissions(name, requires, principal, running) do
