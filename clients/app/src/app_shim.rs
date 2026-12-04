@@ -115,6 +115,13 @@ pub fn run(entrypoint: String, subject: Option<String>, link: String) -> ExitCod
     };
     crate::computer::keep_log(&home);
     crate::begin(Shim, started);
+    // Its windows' thread starts while it connects to the One App, not after: starting it (its GPU and the display's
+    // link) took 55-120 ms of every open of an app with its own bundle (4 Dec).
+    std::thread::spawn(|| {
+        if let Err(error) = renderer::platform::Native::get() {
+            eprintln!("no native window here: {error:#}");
+        }
+    });
     let runtime = crate::computer::runtime();
     if let Err(error) = runtime.block_on(connect(&home, &entrypoint, subject.as_deref(), &link)) {
         eprintln!("{entrypoint} didn't open: {error:#}");
@@ -129,11 +136,6 @@ pub fn run(entrypoint: String, subject: Option<String>, link: String) -> ExitCod
         "settings" => drop(home_link("one:settings")),
         id => drop(renderer::platform::menu_chosen(id)),
     }));
-    std::thread::spawn(|| {
-        if let Err(error) = renderer::platform::Native::get() {
-            eprintln!("no native window here: {error:#}");
-        }
-    });
     crate::spawn(async move {
         if let Err(error) = crate::hosts::open_window(entrypoint.clone(), subject, link) {
             eprintln!("{entrypoint} didn't open: {error}");
