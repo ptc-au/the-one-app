@@ -832,7 +832,7 @@ defmodule SignIn do
 
     if owns_network?(call, who) and not owns_network?(call, call.actor),
       do: raise("Only the network's owners take out one of its owners.")
-    ask(%{ask: "remove_person", who: who})
+    ask(proven(%{ask: "remove_person", who: who}, call))
     Call.tool(call, "permissions", "forget", %{"who" => who})
     %{who: who}
   end
@@ -986,7 +986,7 @@ defmodule SignIn do
         ask(%{ask: "rename", who: old, to: username, check: true})
         {:ok, _heard, unheard} = OneCore.Renames.rename(old, new, &Call.stage(call, &1))
         Call.stage(call, "Signing #{new} in under the new name")
-        ask(%{ask: "rename", who: old, to: username})
+        ask(proven(%{ask: "rename", who: old, to: username}, call))
         unheard
       end
 

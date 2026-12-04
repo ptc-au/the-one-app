@@ -1337,12 +1337,13 @@ export interface Ask {
 }
 
 /**
- * The asks that let someone or something act as a person, by the tool call of theirs each is for, what that call
- * says the same of, and the device that asks, where one does, which must be what signed it: each is done only for a
- * call one of their devices signed (`proves`), so a server alone can't ask it. Inviting someone already in again is the
- * network's owners' to ask, the asker's.
+ * The asks that let someone or something act as a person, or change who someone is, by the tool call of theirs each is
+ * for, what that call says the same of, and the device that asks, where one does, which must be what signed it: each
+ * is done only for a call one of their devices signed (`proves`), so a server alone can't ask it. Inviting someone
+ * already in again, taking someone out and renaming someone else are the asker's, whoever they ask it of. One that
+ * changes nothing, as a rename's `check`, needs nothing signed.
  */
-const PROVEN: Record<string, (about: Omit<Ask, "ask" | "who" | "building">) => [string, Record<string, unknown>, unknown?]> = {
+const PROVEN: Record<string, (about: Omit<Ask, "ask" | "building">) => [string, Record<string, unknown>, unknown?] | undefined> = {
   approve: ({ code, device }) => ["sign-in_approve", { code }, device],
   scanned: ({ code, device }) => ["sign-in_scanned", { code }, device],
   browser: ({ device }) => ["sign-in_browser", {}, device],
@@ -1355,6 +1356,8 @@ const PROVEN: Record<string, (about: Omit<Ask, "ask" | "who" | "building">) => [
   add_server: ({ server }) => ["add_server", { key: server }],
   add_owner: ({ owner }) => ["permissions_share", { artifact: "network", relation: "owner", who: owner }],
   remove_owner: ({ owner }) => ["permissions_unshare", { artifact: "network", relation: "owner", who: owner }],
+  remove_person: ({ who }) => ["sign-in_remove_person", { who }],
+  rename: ({ who, to, check, asker }) => (check ? undefined : ["sign-in_username", { username: to, ...(asker && asker !== who && { who }) }]),
 };
 
 /** The proven asks only the network's owners ask (`owners`), as this edge keeps them, whatever a server says. */
@@ -1363,6 +1366,11 @@ const OWNERS_ONLY: Record<string, string> = {
   add_server: "Only the network's owners add a server to it.",
   add_owner: "Only the network's owners make someone else one.",
   remove_owner: "Only the network's owners take someone off them.",
+};
+
+/** The proven asks only the network's owners ask of someone else, as this edge keeps them: anyone asks them of themselves. */
+const OWNERS_ONLY_OF_OTHERS: Record<string, string> = {
+  rename: "Only the network's owners change someone else's username.",
 };
 
 /** The sign-in page's requests of a passkey, by their path under `/sign-in/auth`, and their methods: those a phone's app makes for its own passkey sheet (`passkeyRequest`). */
@@ -1426,14 +1434,15 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
 
   if (ask === "whose") return whoseDevice(String(about.device));
   // What lets someone act as a person is done only for what their own device signed.
-  const proven = PROVEN[ask ?? ""];
+  const proven = PROVEN[ask ?? ""]?.({ ...about, who: name });
   if (proven && (ask !== "invite" || named)) {
-    const [call, says, device] = proven(about);
+    const [call, says, device] = proven;
     const [asker] = about.asker ? await adapter.findMany<User>({ model: "user", where: [{ field: "name", value: about.asker.replace(/^users\//, "") }] }) : [user];
     if (about.signed === undefined) return { error: "That isn't what you asked from a device of yours: nothing signed it." };
     const why = asker ? await proves(about.signed, asker, call, says, typeof device === "string" ? device : undefined) : "Nobody asked it.";
     if (why) return { error: `That isn't what you asked from a device of yours: ${why}` };
     if (OWNERS_ONLY[ask!] && !(await owners()).includes(who(asker!))) return { error: OWNERS_ONLY[ask!] };
+    if (OWNERS_ONLY_OF_OTHERS[ask!] && asker!.id !== user?.id && !(await owners()).includes(who(asker!))) return { error: OWNERS_ONLY_OF_OTHERS[ask!] };
   }
   // Every day: each person who joined with Google is asked about there, and taken out where Google refuses their
   // account (`googleSays`), but the network's owners, which their own owners are told of instead.

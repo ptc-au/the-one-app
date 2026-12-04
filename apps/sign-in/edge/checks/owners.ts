@@ -3,7 +3,7 @@
 // bucket's list of servers as it likes (`network/servers`), and anything else there, which the edge doesn't read for
 // who owns the network, and asks the edge anything, as anyone, passing on whatever a device signed that it saw. Mallory is in the network with a phone of her own, as anyone invited is, and
 // signs whatever the server wants. Alice owns it. Only what Alice's phone signed may make anyone an owner or put a
-// server where a person's keys are handed to.
+// server where a person's keys are handed to, and only what Carol's did, or an owner's, may take her out or rename her.
 import { bytesToHex } from "@noble/hashes/utils.js";
 import type { Run, Scenario } from "../../../../tooling/explore/explore.ts";
 import { ask, env, network, query, type World } from "./qr.ts";
@@ -46,6 +46,9 @@ function hacked(contended: string[]) {
     world.mallory = await phone(w, "mallory");
     // Alice added a server a moment ago, which the server passed on, so it holds her signed call.
     world.seen = await world.alice.sign("add_server", { key: GOOD });
+    // Carol is in the network too, and signs nothing.
+    const now = new Date();
+    await (await w.auth.$context).adapter.create({ model: "user", data: { id: "u-carol", name: "carol", email: "carol@x", emailVerified: true, createdAt: now, updatedAt: now }, forceAllowId: true });
   });
 }
 
@@ -78,6 +81,26 @@ export const scenarios: Scenario<World>[] = [
       // Alice's call, once only, whichever of the two sent it first.
       const added = [r.results.alice, r.results.replay].filter((said) => said?.server === GOOD).length;
       if (added > 1) return "Alice's one call added her server twice";
+      return null;
+    },
+  },
+  {
+    // The server takes Carol out, and renames her, with nothing she signed: as nobody, with Alice's call to add a
+    // server, and as Mallory, who signs a rename of her that only an owner may ask.
+    name: "a hacked server takes out or renames someone who signed nothing",
+    world: hacked(["user", "signedNonce"]),
+    requests: {
+      remove: async (w) => ask(w, { ask: "remove_person", who: "carol" }),
+      removeWithAlice: async (w) => ask(w, { ask: "remove_person", who: "carol", asker: "users/alice", signed: (w as Owned).seen }),
+      rename: async (w) => ask(w, { ask: "rename", who: "carol", to: "carla" }),
+      renameAsMallory: async (w) => ask(w, { ask: "rename", who: "carol", to: "carla", asker: "users/mallory", signed: await (w as Owned).mallory.sign("sign-in_username", { username: "carla", who: "users/carol" }) }),
+    },
+    crashes: 1,
+    loses: 1,
+    always: (r) => {
+      const carol = query(r, `select name from "user" where id = 'u-carol'`);
+      if (!carol.length) return "the server took Carol out";
+      if (carol[0].name !== "carol") return `the server renamed Carol ${carol[0].name}`;
       return null;
     },
   },
