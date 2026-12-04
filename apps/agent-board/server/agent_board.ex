@@ -1266,7 +1266,7 @@ defmodule AgentBoard do
     call = %{call | actor: nil}
     dispatch("schemas_create", %{"name" => "decision@1", "description" => @decision_description, "schema" => @decision}, call)
     have = Store.transaction(call, fn db -> MapSet.new(Store.query(db, "select distinct channel from messages"), & &1["channel"]) end)
-    apps = for {name, app} <- Call.apps(call), do: {"apps/#{name}", app_intro(app[:title] || name)}
+    apps = for %{name: name} = app <- Call.apps(call), do: {"apps/#{name}", app_intro(app.title || name)}
 
     made =
       for {channel, body} <- [{"feedback", @feedback_intro} | Enum.sort(apps)], channel not in have do
