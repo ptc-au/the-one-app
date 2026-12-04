@@ -813,6 +813,8 @@ export declare function copy(text: string): Promise<void>
 /** All of what was thrown, as a problem's Show Details has it: a tool's whole error, a message, or what was thrown and where from where it says nothing. */
 export declare function whole(error: unknown): string
 export declare function date(at: string | number | Date): string
+/** `firstNames(people.map((person) => person.name))`: what each of the people a screen shows is called on it, their first name, or their whole name where another of them shares it ("James Woollett", "James Law", "Andre"). */
+export declare function firstNames(names: readonly string[]): (name: string) => string
 export declare function plural(count: number, one: string, other?: string): string
 export declare function seen(at: string | number | Date): string
 export declare function since(at: string | number | Date, style?: "long" | "narrow"): string

@@ -23,6 +23,20 @@ export function since(at: string | number | Date, style: "long" | "narrow" = "lo
 /// ago", never "Seen now". `at` is a time, or milliseconds since 1970.
 export const seen = (at: string | number | Date): string => `Seen ${since(Math.min(new Date(at).getTime(), Date.now() - 60_000))}`
 
+/// `firstNames(people.map((person) => person.name))`: what each of the people a screen shows is called on it: their first
+/// name, or their whole name where another of them has that first name too, as Slack and Google Chat tell two Jameses
+/// apart ("James Woollett", "James Law", "Andre"). It answers for one of `names` at a time; a name it wasn't given is
+/// its first name.
+export function firstNames(names: readonly string[]): (name: string) => string {
+  const first = (name: string) => name.trim().split(/\s+/)[0]
+  const people = new Map<string, Set<string>>()
+  for (const name of names) {
+    const key = first(name).toLocaleLowerCase()
+    people.set(key, (people.get(key) ?? new Set()).add(name.trim()))
+  }
+  return (name) => ((people.get(first(name).toLocaleLowerCase())?.size ?? 0) > 1 ? name.trim() : first(name))
+}
+
 const counted: { numbers?: Intl.NumberFormat; rules?: Intl.PluralRules } = {}
 
 /// `plural(calls, "call")`: a count and its noun, as the language says them: "1 call", "2 calls", "1,200 calls". `other`

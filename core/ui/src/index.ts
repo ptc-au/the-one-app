@@ -45,7 +45,7 @@
 /// whether the UI library's components take it.
 export { call, canDetectText, canScan, canScanCode, changed, client, copy, detectText, deviceorientation, memoryWarning, component, connection, covers, direction, displayMode, go, haptic, idle, inChat, keydown, leave, link, menuBarExtra, navigate, pickFiles, pinShortcut, play, reducedMotion, requestDisplayMode, resizeImage, safeArea, scanCode, scanDocuments, share, showRecoveryKey, sizeChanged, toolInput, toolResult, touch, upload, useRecoveryKey, viewport, visible } from "./bridge.ts"
 export { open } from "./opening.ts"
-export { date, plural, seen, since, size } from "./format.ts"
+export { date, firstNames, plural, seen, since, size } from "./format.ts"
 export { whole } from "./words.ts"
 export { Code, reason, type RpcStatus } from "./status.ts"
 export { mutation } from "./mutation.ts"
