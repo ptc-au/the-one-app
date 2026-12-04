@@ -3,9 +3,9 @@ defmodule Vault.Handles do
   A handle: one secret, from an item or from a page in a browser, that a command is handed once, while whoever asked
   for it (an agent) holds only the handle, as 1Password's `op run` hands a command what it names and Docker's build
   secrets mount one for one step. It's used once, within `@lasts`, and then it's spent: as `one vault run` on a device
-  of its person's, which the Vault answers sealed to that device's key (`OneCore.Iroh.seal/4`), so a tool's answer, a
-  log and the agent never hold it; or by the code of a trusted app that runs a command (Remote Shell's `run`,
-  Containers' `exec`), as `Vault.value/3` hands one.
+  of its person's, which the edge answers sealed to that device's key (`Vault.Secrets.open/4`), so no server, tool's
+  answer, log or agent holds it; or by the code of a trusted app that runs a command (Remote Shell's `run`,
+  Containers' `exec`), which the edge hands it to and says so.
 
   Each handle is kept in its Vault's database, which is encrypted with its keys, and is the log of what was handed to
   commands: what it's of (an item and field, or a site), who made it and when, and when it was used and where, kept a
@@ -62,8 +62,9 @@ defmodule Vault.Handles do
   end
 
   @doc """
-  Spends the handle `id`, as `where` (a device's name, or an app's) uses it, and gives its value: once, within its
-  time. One that's spent, past its time or never was is refused alike.
+  Spends the handle `id`, as `where` (a device's name, or an app's) uses it, and gives what it was of: once, within
+  its time. One that's spent, past its time or never was is refused alike. What a browser showed is `{:value, value}`,
+  and an item's field `{:field, artifact, field}`, as it's kept, which the edge opens (`Vault.Secrets.open/4`).
   """
   def use(call, db, id, where) do
     now = Store.now()
@@ -81,11 +82,11 @@ defmodule Vault.Handles do
 
     case made do
       %{"item" => nil, "value" => value} ->
-        value
+        {:value, value}
 
       %{"item" => name, "field" => field} ->
         found = Access.may!(Items.find!(call, db, name), :commands)
-        Items.fields(found)[field] || raise("#{found["name"]} has no field named #{field}.")
+        {:field, Store.artifact(db, found["id"]), Items.field(found, field) || raise("#{found["name"]} has no field named #{field}.")}
     end
   end
 

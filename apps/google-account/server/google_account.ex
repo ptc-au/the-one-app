@@ -29,11 +29,10 @@ defmodule GoogleAccount do
   @userinfo "https://openidconnect.googleapis.com/v1/userinfo"
 
   # The network's own Google client (a Desktop client of the network's Google Cloud project), which its owners put in
-  # every server's environment. Its secret goes only to Google's token address above, from `oauth_token`, and nowhere
-  # else: no app names an address for it. A person's own "Google client" item in their Vault is used before it
+  # every server's environment. Its secret goes only to the Vault's code (`oauth_client`), whose edge sends it to Google's
+  # token address with a sign-in's code or refresh token, and nowhere else. A person's own "Google client" item in their Vault is used before it
   # (`@service`'s `client`, which the Vault looks for first), and its secret goes only to the sites they chose.
   @client ~w(GOOGLE_ACCOUNT_CLIENT_ID GOOGLE_ACCOUNT_CLIENT_SECRET)
-  @grant ~w(grant_type code redirect_uri code_verifier refresh_token)
 
   @impl true
   def requires, do: %{"core" => ">= 0.48.58", "vault" => "to keep your Google sign-ins"}
@@ -175,26 +174,9 @@ defmodule GoogleAccount do
       },
       %{
         name: "oauth_client",
-        description: "The Vault's own, which only it calls, for a sign-in of its person's with no Google client of theirs: the network's Google client's client_id and sign-in page, never its secret",
+        description: "The Vault's own, which only it calls, for a sign-in of its person's with no Google client of theirs: the network's Google client and its sign-in page, which the Vault's edge makes token requests with",
         inputs: object.(%{}, []),
-        outputs: object.(%{client_id: string.("The client's id"), authorize: string.("Google's sign-in page")}, ["client_id", "authorize"])
-      },
-      %{
-        name: "oauth_token",
-        description: "The Vault's own, which only it calls: a token request of a sign-in with the network's Google client, sent to Google's token address",
-        inputs:
-          object.(
-            %{params: %{type: "object", additionalProperties: %{type: "string"}, description: "The request's grant_type and what it sends with it"}},
-            ["params"]
-          ),
-        outputs: %{
-          type: "object",
-          properties: %{
-            tokens: %{type: "object", description: "What Google gave"},
-            error: nullable.(string.("Google's error (RFC 6749 5.2)")),
-            message: string.("What went wrong")
-          }
-        }
+        outputs: object.(%{client_id: string.("The client's id"), client_secret: string.("The client's secret"), authorize: string.("Google's sign-in page")}, ["client_id", "client_secret", "authorize"])
       },
       %{
         name: "request",
@@ -246,32 +228,12 @@ defmodule GoogleAccount do
     %{apps: Enum.sort_by(apps, & &1.title)}
   end
 
+  # The network's Google client, which the Vault's edge makes a sign-in's token requests with, as it alone opens the
+  # tokens they give (`apps/vault/edge/secrets.ts`).
   def call("oauth_client", _inputs, call) do
     vault!(call, "oauth_client")
-    %{client_id: client()["GOOGLE_ACCOUNT_CLIENT_ID"], authorize: @service["authorize"]}
-  end
-
-  # A code or a refresh token is spent as it's sent, so a token request isn't sent again on its own (RFC 6749 4.1.3, 6).
-  def call("oauth_token", %{"params" => params}, call) do
-    vault!(call, "oauth_token")
     client = client()
-
-    if params["grant_type"] not in ~w(authorization_code refresh_token),
-      do: raise("A sign-in's token request swaps a code or a refresh token, never another grant.")
-
-    form = params |> Map.take(@grant) |> Map.merge(%{"client_id" => client["GOOGLE_ACCOUNT_CLIENT_ID"], "client_secret" => client["GOOGLE_ACCOUNT_CLIENT_SECRET"]})
-
-    case Req.post(@service["token"], form: form, retry: false, redirect: false) do
-      {:ok, %{status: 200, body: %{"access_token" => token} = tokens}} when is_binary(token) ->
-        %{tokens: tokens}
-
-      {:ok, %{status: status, body: body}} ->
-        why = if is_map(body) and is_binary(body["error"]) and body["error"] =~ ~r/^[a-z_]{1,40}$/, do: body["error"]
-        %{error: why, message: "Google gave no tokens (#{status}#{if why, do: ": " <> why}). Sign in again."}
-
-      {:error, _unreached} ->
-        raise "Google couldn't be reached for tokens."
-    end
+    %{client_id: client["GOOGLE_ACCOUNT_CLIENT_ID"], client_secret: client["GOOGLE_ACCOUNT_CLIENT_SECRET"], authorize: @service["authorize"]}
   end
 
   def call("request", _inputs, %OneCore.Call{caller: nil}),

@@ -40,7 +40,7 @@ end
 always = fn run ->
   alarms = for [who, valid] <- :ets.match(Explore.Database, {{:alarm, :"$1"}, :"$2"}), do: {who, valid}
   item = World.item(call)
-  held = Vault.Items.fields(item)["refresh_token"]
+  held = World.value(item, "refresh_token")
 
   # Sent again only after an answer that never came, or came to a server that stopped before keeping it, which may have
   # spent it: the tokens it gave are lost either way.

@@ -23,9 +23,12 @@ defmodule GitHubSync.GitHub do
     request(call, "POST", "/app-manifests/#{code}/conversions", nil, nil)
   end
 
-  @doc "A token for the app's installation on `org`, good for an hour, from its private key `pem`."
-  def token(call, app_id, org, pem) do
-    jwt = jwt(app_id, pem)
+  @doc """
+  A token for the app's installation on `org`, good for an hour, by its JSON Web Token, which `signed` signs with its
+  private key from the claims it's given (`claims/1`).
+  """
+  def token(call, app_id, org, signed) do
+    jwt = signed.(claims(app_id))
     %{"id" => installation} = request(call, "GET", "/orgs/#{org}/installation", nil, {:bearer, jwt})
     request(call, "POST", "/app/installations/#{installation}/access_tokens", nil, {:bearer, jwt})["token"]
   end
@@ -33,18 +36,15 @@ defmodule GitHubSync.GitHub do
   @doc """
   Points the app's webhook at `url`, as JSON, active (GitHub's "Update a webhook configuration for an app", as the app).
   """
-  def hook(call, app_id, pem, url) do
-    request(call, "PATCH", "/app/hook/config", %{url: url, content_type: "json"}, {:bearer, jwt(app_id, pem)})
+  def hook(call, app_id, signed, url) do
+    request(call, "PATCH", "/app/hook/config", %{url: url, content_type: "json"}, {:bearer, signed.(claims(app_id))})
   end
 
-  # A JSON Web Token that says it's the app, signed with its key (RS256), as GitHub asks for: issued a minute ago, for
+  # What the app's JSON Web Token says, as GitHub asks for it, signed with its key (RS256): issued a minute ago, for
   # clocks that differ, and good for nine more.
-  defp jwt(app_id, pem) do
+  defp claims(app_id) do
     now = System.system_time(:second)
-    encode = &Base.url_encode64(JSON.encode!(&1), padding: false)
-    signed = encode.(%{alg: "RS256", typ: "JWT"}) <> "." <> encode.(%{iat: now - 60, exp: now + 540, iss: app_id})
-    [entry] = :public_key.pem_decode(pem)
-    signed <> "." <> Base.url_encode64(:public_key.sign(signed, :sha256, :public_key.pem_entry_decode(entry)), padding: false)
+    %{iat: now - 60, exp: now + 540, iss: app_id}
   end
 
   @doc "The repos the app's installation reaches, by their full names: owner/name."

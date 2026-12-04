@@ -47,7 +47,7 @@ end
 always = fn _run ->
   [row] = World.rows("select ended, ending from sign_ins where state = ?", [state])
   item = World.item(call)
-  signed = item != nil and Vault.Items.fields(item)["access_token"] == "a1"
+  signed = World.value(item, "access_token") == "a1"
   sent = Service.redeemed("code1")
   # Its page, asked once it would have waited too long for a browser still finishing it.
   Explore.jump(601_000)
@@ -56,7 +56,7 @@ always = fn _run ->
   cond do
     length(sent) - length(Service.unanswered("code1")) > 1 -> "the code was sent #{length(sent)} times, by #{inspect(sent)}"
     row["ended"] == "failed" and signed -> "the sign-in ended failed (#{row["ending"]}), and its item was signed in"
-    row["ended"] == "ok" and not signed -> "the sign-in ended ok, and its item holds #{inspect(item && Vault.Items.fields(item))}"
+    row["ended"] == "ok" and not signed -> "the sign-in ended ok, and its item holds #{inspect(World.value(item, "access_token"))}"
     signed and page.status != "ok" -> "its item was signed in, and its page says #{page.status}: #{page[:problem]}"
     true -> nil
   end

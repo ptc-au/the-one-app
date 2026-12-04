@@ -146,6 +146,8 @@ defmodule Mix.Tasks.Network do
     if file = System.get_env("ONE_OUTSIDE") do
       %{"rewrite" => rewrite} = file |> File.read!() |> JSON.decode!()
       Req.default_options(plugins: [&Network.Outside.attach(&1, rewrite)])
+      # The Vault's edge makes its requests itself, and is told where they go too (`apps/vault/edge/secrets.ts`).
+      Application.put_env(:one_core, :outside, rewrite)
     end
 
     # Run by `one serve run`, as `tooling/network` runs it and a machine's system runs an installed server: it's told what

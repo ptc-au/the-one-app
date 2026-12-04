@@ -20,7 +20,7 @@ renew = fn _world ->
     item = World.item(call)
 
     try do
-      {:ok, Vault.SignIns.renewed(call, World.db(call), item, Vault.Items.fields(item))["access_token"]}
+      {:ok, World.value(Vault.SignIns.renewed(call, World.db(call), item, Vault.Items.fields(item)), "access_token")}
     rescue
       error -> {:told, Exception.message(error)}
     end

@@ -16,7 +16,7 @@ defmodule Vault.Items do
   """
 
   alias OneCore.Apps
-  alias Vault.Store
+  alias Vault.{Secrets, Store}
 
   @kinds ~w(password account app_item)
 
@@ -96,17 +96,39 @@ defmodule Vault.Items do
   @doc "An item's field by its name, as it's kept, or nil."
   def field(item, name), do: Enum.find(item["fields"], &(&1["name"] == name))
 
-  @doc "An item's fields' values, by name."
-  def fields(item), do: Map.new(item["fields"], &{&1["name"], &1["value"]})
+  @doc """
+  An item's fields, by name: a secret one as it's sealed to the edge, which tells one value from another and holds
+  none (`Vault.Secrets`), and one that isn't as its value.
+  """
+  def fields(item), do: Map.new(item["fields"], &{&1["name"], &1["sealed"] || &1["value"]})
 
   @doc "Whether the item has the field as given already, with all its websites: a write of it would change nothing."
   def holds?(item, field, value, secret, hosts),
-    do: Enum.any?(item["fields"], &(&1["name"] == field and &1["value"] == value and &1["secret"] == (secret == true))) and hosts!(hosts) -- item["hosts"] == []
+    do: Enum.any?(item["fields"], &(&1["name"] == field and same?(&1, value) and &1["secret"] == (secret == true))) and hosts!(hosts) -- item["hosts"] == []
 
-  @doc "Puts a field in a record, in place of one by its name or after the rest."
-  def put_field(item, name, value, secret) do
-    field = %{"name" => field!(name), "value" => value, "secret" => secret == true}
+  defp same?(%{"sealed" => _} = kept, value), do: kept["sha256"] == Secrets.sha256(value) and kept["length"] == String.length(value)
+  defp same?(kept, value), do: kept["value"] == value
 
+  @doc """
+  Puts fields in a record, each in place of one by its name or after the rest: `fields` are `{name, value, secret}`,
+  and each secret one is sealed to the edge for the record's websites, all in one ask (`Vault.Secrets`).
+  """
+  def put_fields(item, db, fields) do
+    secret = for {name, value, true} <- fields, into: %{}, do: {field!(name), value}
+    sealed = Secrets.sealed(Store.artifact(db, item["id"]), secret, item["hosts"])
+
+    Enum.reduce(fields, item, fn {name, value, secret?}, item ->
+      name = field!(name)
+      put(item, if(secret? == true, do: Secrets.field(name, sealed[name]), else: %{"name" => name, "value" => value, "secret" => false}))
+    end)
+  end
+
+  def put_field(item, db, name, value, secret), do: put_fields(item, db, [{name, value, secret}])
+
+  @doc "Puts a secret field in a record as the edge sealed it for the record's item (`Vault.Secrets.field/2`)."
+  def put_kept(item, name, kept), do: put(item, Secrets.field(field!(name), kept))
+
+  defp put(item, %{"name" => name} = field) do
     Map.update!(item, "fields", fn fields ->
       if Enum.any?(fields, &(&1["name"] == name)),
         do: Enum.map(fields, &if(&1["name"] == name, do: field, else: &1)),
@@ -114,8 +136,21 @@ defmodule Vault.Items do
     end)
   end
 
-  @doc "Adds websites to a record's: a write never takes one away, which only its person does."
-  def add_hosts(item, hosts), do: Map.update!(item, "hosts", &Enum.uniq(&1 ++ hosts!(hosts)))
+  @doc """
+  Adds websites to a record's: a write never takes one away, which only its person does. Its secrets are sealed again
+  for them, as the edge sends each only to the websites it was sealed for, for `call`, which its person's device signed.
+  """
+  def add_hosts(item, call, db, hosts) do
+    hosts = Enum.uniq(item["hosts"] ++ hosts!(hosts))
+
+    if hosts == item["hosts"] do
+      item
+    else
+      sealed = Secrets.resealed(call, Store.artifact(db, item["id"]), item["fields"], hosts)
+      fields = Enum.map(item["fields"], &if(kept = sealed[&1["name"]], do: Secrets.field(&1["name"], kept), else: &1))
+      %{item | "hosts" => hosts, "fields" => fields}
+    end
+  end
 
   @doc """
   Moves an item's status, as the app that keeps it says (`@status_moves`): `:ready`, which keeps nothing; `:busy`,

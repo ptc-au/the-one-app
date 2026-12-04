@@ -217,8 +217,7 @@ defmodule GitHubSync do
 
   defp hooked(call, app) do
     url = Application.fetch_env!(:one_core, :address) <> Call.webhook(call, "github")
-    pem = Call.app(call, "vault").value(%{call | actor: nil, subject: call.for}, @item, "private_key")
-    GitHub.hook(call, app["id"], pem, url)
+    GitHub.hook(call, app["id"], signer(%{call | actor: nil, subject: call.for}), url)
     Artifact.update(call.own, "app.json", fn _ -> JSON.encode!(Map.put(app, "hook", true)) end)
   end
 
@@ -352,10 +351,14 @@ defmodule GitHubSync do
     network = %{call | actor: nil, subject: call.for}
 
     Cache.fetch(__MODULE__, {:token, app["id"]}, fn ->
-      token = GitHub.token(call, app["id"], app["org"], Call.app(network, "vault").value(network, @item, "private_key"))
+      token = GitHub.token(call, app["id"], app["org"], signer(network))
       {:commit, token, expire: @token_kept}
     end)
   end
+
+  # What signs the app's JSON Web Tokens: its key, in the network's Vault, which the network's edge signs with, so no
+  # server holds it (`Vault.jwt/4`).
+  defp signer(network), do: &Call.app(network, "vault").jwt(network, @item, "private_key", &1)
 
   # The GitHub App this network made, once it's connected.
   defp connected(call) do

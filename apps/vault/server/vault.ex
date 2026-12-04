@@ -10,7 +10,7 @@ defmodule Vault do
   answers with a secret, and nothing a tool raises says one (`Vault.Store.quietly/2`).
 
   This module is the app: its tools, which act for its person, or for the app that calls them (its `caller`), and
-  the functions an app trusted with secrets calls (`value/3`, `keep/4`, `state/5` and the rest).
+  the functions an app trusted with secrets calls (`jwt/4`, `keep/4`, `state/5` and the rest).
   """
   @behaviour OneCore.App
 
@@ -23,7 +23,7 @@ defmodule Vault do
   def sensitive, do: true
 
   alias OneCore.{Artifact, Call}
-  alias Vault.{Access, Fetch, Handles, Items, Requests, SignIns, Store}
+  alias Vault.{Access, Handles, Items, Requests, Secrets, SignIns, Store}
 
   # How ready someone's Vault is, which `security` says and its screen shows, worked out each time from their key and
   # the servers they chose, never kept. Each state is the first thing missing, in the order they're done:
@@ -789,25 +789,18 @@ defmodule Vault do
   end
 
   @doc """
-  One field of an item, for the app that calls this, which has access to it: to hand to a program a service brings.
-  What's given is the secret itself, so it goes nowhere a person or an agent reads.
+  A JSON Web Token with `claims`, signed with RS256 by the item `item`'s field `field`, a private key, for the app that
+  calls this, which has access to it, as a GitHub App's are: the edge signs it (`Vault.Secrets.jwt/4`), so the key
+  goes nowhere.
   """
-  def value(%Call{} = call, item, field) do
+  def jwt(%Call{} = call, item, field, claims) do
     db = Store.reached(call)
 
-    Store.quietly("Reading #{field}", fn ->
+    Store.quietly("Signing with #{field}", fn ->
       found = Access.may!(Items.find!(call, db, item), {:app, call.app_artifact})
-      Items.fields(found)[field] || raise "#{found["name"]} has no field named #{field}."
+      kept = Items.field(found, field) || raise "#{found["name"]} has no field named #{field}."
+      Secrets.jwt(call, Store.artifact(db, found["id"]), kept, claims)
     end)
-  end
-
-  @doc """
-  The fields of the item `item`, by their names, for the app that calls this, which has access to it: as `value/3`
-  gives each.
-  """
-  def values(%Call{} = call, item) do
-    db = Store.reached(call)
-    Store.quietly("Reading #{item}", fn -> Items.fields(Access.may!(Items.find!(call, db, item), {:app, call.app_artifact})) end)
   end
 
   @doc """
@@ -822,7 +815,7 @@ defmodule Vault do
 
     Store.quietly("Keeping #{item}", fn ->
       Items.write!(call, db, item, Items.kept_by(call, call.app_artifact, item, hosts), {:app, call.app_artifact}, fn record ->
-        Enum.reduce(fields, record, fn {name, value}, record -> Items.put_field(record, name, value, true) end)
+        Items.put_fields(record, db, Enum.map(fields, fn {name, value} -> {name, value, true} end))
       end)
 
       :ok
@@ -1059,10 +1052,10 @@ defmodule Vault do
 
         true ->
           old = found && Items.field(found, field)
-          if old && (old["value"] != value or old["secret"] != (secret == true)), do: replaced!(call, found, old, "replaced")
+          if old && not Items.holds?(found, field, value, secret, []), do: replaced!(call, found, old, "replaced")
 
           Items.write!(call, db, name, Items.password(hosts), :person, fn record ->
-            record |> Items.add_hosts(hosts) |> Items.put_field(field, value, secret)
+            record |> Items.add_hosts(call, db, hosts) |> Items.put_field(db, field, value, secret)
           end)
       end
 
@@ -1093,8 +1086,8 @@ defmodule Vault do
 
       saved =
         Items.write!(call, db, name, Items.password(hosts), :person, fn record ->
-          record = record |> Items.add_hosts(hosts) |> Map.put("added", added)
-          Enum.reduce(values, record, fn {field, value}, record -> Items.put_field(record, field, value, secret[field]) end)
+          record = record |> Items.add_hosts(call, db, hosts) |> Map.put("added", added)
+          Items.put_fields(record, db, Enum.map(values, fn {field, value} -> {field, value, secret[field]} end))
         end)
 
       Call.changed(call)
@@ -1155,12 +1148,10 @@ defmodule Vault do
     Store.quietly("Using the handle", fn ->
       case to do
         {:app, app} ->
-          %{value: Handles.use(call, db, handle, app)}
+          %{value: revealed(call, Handles.use(call, db, handle, app), nil)}
 
         {:device, device, x_wing, name} ->
-          value = Handles.use(call, db, handle, name)
-          {:ok, sealed} = OneCore.Iroh.seal(device, x_wing, "one/vault/1/handle\n" <> handle, value)
-          %{sealed: Base.encode64(sealed)}
+          %{sealed: revealed(call, Handles.use(call, db, handle, name), {device, x_wing, "one/vault/1/handle\n" <> handle})}
       end
     end)
   end
@@ -1275,15 +1266,15 @@ defmodule Vault do
   defp fetched(call, db, name, request, by) do
     Store.quietly("The request", fn ->
       item = Access.may!(Items.find!(call, db, name), by)
-      secret = for %{"name" => field, "secret" => true} <- item["fields"], do: field
       oauth = item["oauth"]
-      renewed = fn had -> :global.trans({{SignIns, item["id"]}, self()}, fn -> SignIns.renewed(call, db, item, had) end, [node()]) end
+      renewed = fn had -> :global.trans({{SignIns, item["id"]}, self()}, fn -> SignIns.renewed(call, db, item, Items.fields(had)) end, [node()]) end
       ended? = oauth != nil and oauth["expires"] <= Store.now() + 60
-      fields = if ended?, do: renewed.(Items.fields(item)), else: Items.fields(item)
-      response = Fetch.request(request, fields, secret, item["hosts"])
+      artifact = Store.artifact(db, item["id"])
+      used = if ended?, do: renewed.(item), else: item
+      response = Secrets.fetch(call, artifact, used, request)
 
       if oauth != nil and response.status == 401 and not ended?,
-        do: Fetch.request(request, renewed.(fields), secret, item["hosts"]),
+        do: Secrets.fetch(call, artifact, renewed.(used), request),
         else: response
     end)
   end
@@ -1315,8 +1306,18 @@ defmodule Vault do
     sent
   end
 
-  # The first 8 hex of a value's SHA-256, to check it against what a site says, never the value.
-  defp sha256(value), do: :sha256 |> :crypto.hash(value) |> Base.encode16(case: :lower) |> binary_part(0, 8)
+  # What a handle was of, for what runs a command: sealed to the device `to` (`{device, x_wing, about}`), which alone
+  # opens it, or, with nil, for a trusted app's own code. An item's field is opened by the edge (`Vault.Secrets`).
+  defp revealed(_call, {:value, value}, nil), do: value
+
+  defp revealed(_call, {:value, value}, {device, x_wing, about}) do
+    {:ok, sealed} = OneCore.Iroh.seal(device, x_wing, about, value)
+    Base.encode64(sealed)
+  end
+
+  defp revealed(call, {:field, artifact, kept}, to), do: Secrets.open(call, artifact, kept, to)
+
+  defp sha256(value), do: Secrets.sha256(value)
 
   # Whether an app's code is trusted, as one that runs commands is: it runs in One Core, as this app's does.
   defp trusted?(call, app), do: Enum.any?(OneCore.Apps.running(call.subject), fn {_name, version} -> version.artifact == app and version.trusted end)

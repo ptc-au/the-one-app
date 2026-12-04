@@ -132,8 +132,31 @@ defmodule Vault.Store do
   @doc "An item's record, by its id, or nil where it's gone or aside."
   def record(db, id) do
     case Artifact.read(root(db), "#{id}/item") do
-      {:ok, data, _tag} -> JSON.decode!(data)
+      {:ok, data, _tag} -> sealed(db, JSON.decode!(data))
       :absent -> nil
+    end
+  end
+
+  @doc """
+  A record whose secrets were kept as their values, from before they were sealed to the edge (`Vault.Secrets`), with
+  them sealed there, as it's first read since: in one step, and changed for nothing else.
+  """
+  def sealed(db, record) do
+    if Enum.any?(record["fields"], &match?(%{"secret" => true, "value" => _}, &1)) do
+      changed =
+        Artifact.update(root(db), "#{record["id"]}/item", fn
+          nil ->
+            nil
+
+          data ->
+            record = JSON.decode!(data)
+            values = for %{"secret" => true, "value" => value, "name" => name} <- record["fields"], do: {name, value, true}
+            record |> Vault.Items.put_fields(db, values) |> JSON.encode!()
+        end)
+
+      changed && JSON.decode!(changed)
+    else
+      record
     end
   end
 
@@ -159,7 +182,7 @@ defmodule Vault.Store do
   @doc "Every item that's there."
   def everything(call, db) do
     ids = transaction(call, db, &for(%{"id" => id} <- query(&1, "select id from artifacts"), do: id))
-    for {:ok, data, _tag} <- Artifact.read_all(root(db), Enum.map(ids, &"#{&1}/item")), do: JSON.decode!(data)
+    for {:ok, data, _tag} <- Artifact.read_all(root(db), Enum.map(ids, &"#{&1}/item")), sealed = sealed(db, JSON.decode!(data)), do: sealed
   end
 
   @doc "Whether a name is another item's than `id`'s."
@@ -172,10 +195,13 @@ defmodule Vault.Store do
         do: other
   end
 
-  @doc "A new item, made once its name is free: `record` is all of it but its id, name and when it changed."
+  @doc """
+  A new item, made once its name is free: `record` is all of it but its name and when it changed, and its id where
+  what's sealed for it was sealed before it's made (a sign-in's tokens), or else a new one.
+  """
   def create(call, db, name, record) do
     if String.trim(name) == "", do: raise("An item has a name.")
-    id = random(9)
+    id = record["id"] || random(9)
 
     transaction(call, db, fn d ->
       if taken(d, db, name, nil) != [], do: raise("There's an item named #{name} already.")

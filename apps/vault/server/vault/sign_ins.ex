@@ -22,7 +22,7 @@ defmodule Vault.SignIns do
   """
 
   alias OneCore.{Artifact, Call, User}
-  alias Vault.{Access, Items, Store}
+  alias Vault.{Access, Items, Secrets, Store}
 
   @moves %{"started" => ~w(ok cancelled failed)}
 
@@ -183,11 +183,18 @@ defmodule Vault.SignIns do
   # Swaps the code for tokens, which the service gives once, and keeps them in the item, for the app that began it.
   defp signed!(call, db, sign_in, service, code) do
     code || raise "#{service["name"]} sent no code back."
-    tokens = exchange(call, db, service, sign_in["app"], code, sign_in["verifier"], address() <> "/vault/callback")
+    # The edge seals its tokens for the item they're kept in: the one a sign-in again names, or else a new one, which
+    # is made as it's kept. One whose name is of an item there already moves them there (`moved/4`).
+    named = if not String.contains?(sign_in["item"], "{{"), do: Store.find(call, db, sign_in["item"])
+    id = (named && named["id"]) || Store.random(9)
+    hosts = Enum.uniq(((named && named["hosts"]) || []) ++ service["hosts"] ++ [Vault.Fetch.site!(URI.parse(service["token"]))])
+    tokens = exchange(call, db, service, sign_in["app"], code, sign_in["verifier"], address() <> "/vault/callback", Store.artifact(db, id), hosts)
     name = signed_in(sign_in["item"], service, tokens)
     app = sign_in["app"]
-    ours!(Store.find(call, db, name), app, service["name"])
-    account = claims(tokens["id_token"])["email"]
+    found = Store.find(call, db, name)
+    ours!(found, app, service["name"])
+    {id, tokens} = if found && found["id"] != id, do: {found["id"], moved(db, tokens, id, found, hosts)}, else: {id, tokens}
+    account = tokens["claims"]["email"]
     ending = Map.merge(%{"status" => "ok", "item" => name}, if(is_binary(account), do: %{"account" => account}, else: %{}))
 
     # How it ends once its tokens are kept, written first, so a server stopping between keeping them and writing its
@@ -196,9 +203,9 @@ defmodule Vault.SignIns do
 
     # Signed in, it's ready: whatever it needed of its person is done, and the app they signed in for has access, as
     # their signing in says.
-    Items.write!(call, db, name, Items.kept_by(call, app, name, service["hosts"]), :person, fn record ->
+    Items.write!(call, db, name, Map.put(Items.kept_by(call, app, name, service["hosts"]), "id", id), :person, fn record ->
       record
-      |> Items.add_hosts(service["hosts"])
+      |> Items.add_hosts(call, db, service["hosts"])
       |> kept_tokens(service, tokens)
       |> put_in(["oauth", "sign_in"], sign_in["state"])
       |> Map.put("status", nil)
@@ -290,11 +297,12 @@ defmodule Vault.SignIns do
   end
 
   # The client a sign-in uses: its person's own item of that name, or else the network's, which belongs to the app the
-  # sign-in is for (`oauth_client`, `oauth_token`), as a workplace registers one OAuth client for all its staff and its
-  # owners give the app it: the app sends its secret, only where it says, and the Vault never has it.
+  # sign-in is for (`oauth_client`), as a workplace registers one OAuth client for all its staff and its owners give the
+  # app it. What signs its person in is its client_id and sign-in page; its secret goes only to the edge, with a token
+  # request (`tokens/8`).
   defp client(call, db, service, app) do
     case Store.find(call, db, service.client) do
-      nil -> Call.tool(call, Items.app_name(call, app), "oauth_client", %{})
+      nil -> Map.take(Call.tool(call, Items.app_name(call, app), "oauth_client", %{}), ["client_id", "authorize"])
       found -> described(call, db, service, found, app)
     end
   end
@@ -328,7 +336,7 @@ defmodule Vault.SignIns do
       do: raise("#{service.client}'s sign-in page is an https address.")
 
     if client["authorize"] == nil,
-      do: Items.write!(call, db, found["name"], nil, {:app, app}, &Items.put_field(&1, "authorize", authorize, false))
+      do: Items.write!(call, db, found["name"], nil, {:app, app}, &Items.put_field(&1, db, "authorize", authorize, false))
 
     authorize
   end
@@ -377,7 +385,7 @@ defmodule Vault.SignIns do
 
   # The item a sign-in's tokens become: its name, with any {{<claim>}} filled in from who the service says signed in.
   defp signed_in(name, service, tokens) do
-    claims = claims(tokens["id_token"])
+    claims = tokens["claims"] || %{}
 
     Regex.replace(~r/\{\{([A-Za-z0-9_]+)\}\}/, name, fn _all, claim ->
       case claims[claim] do
@@ -388,7 +396,7 @@ defmodule Vault.SignIns do
   end
 
   @doc """
-  An item's fields with its tokens renewed, unless another call renewed them since `had`. A refresh token is spent
+  An item with its tokens renewed, unless another call renewed them since `had`. A refresh token is spent
   once, wherever it's spent from: a service may give a new one with each renewal and end the old (RFC 6749 6), and
   one that's sent an old one again ends the new one too (RFC 9700 4.14.2), so two servers spending one would have
   their person sign in again for nothing. So a renewal is claimed in the item first, by a conditional write of its
@@ -402,12 +410,10 @@ defmodule Vault.SignIns do
     mine = Store.random(9)
     claimer = %{"id" => mine, "at" => Store.now(), "server" => call.server, "process" => process()}
     claimed = Store.change!(db, item, &claim(&1, had, claimer, fn renewing -> gone?(call, renewing) end))
-    fields = Items.fields(claimed)
-
     cond do
-      fields["access_token"] != had["access_token"] -> fields
+      Items.fields(claimed)["access_token"] != had["access_token"] -> claimed
       claimed["oauth"]["renewing"]["id"] == mine -> renew!(call, db, claimed, mine)
-      claimed["oauth"]["expires"] > Store.now() -> fields
+      claimed["oauth"]["expires"] > Store.now() -> claimed
       true -> raise "#{item["name"]}'s sign-in is being renewed. Try again in a moment."
     end
   end
@@ -470,7 +476,7 @@ defmodule Vault.SignIns do
 
     renewal =
       try do
-        renew(call, db, item["oauth"], item["app"], refresh)
+        renew(call, db, item)
       rescue
         error in RuntimeError ->
           Store.change!(db, item, &let_go(&1, mine))
@@ -478,7 +484,7 @@ defmodule Vault.SignIns do
       end
 
     case renewal do
-      {:ok, tokens} -> Items.fields(Store.change!(db, item, &renewed_with(&1, refresh, tokens, mine)))
+      {:ok, tokens} -> Store.change!(db, item, &renewed_with(&1, refresh, tokens, mine))
       :ended -> ended!(call, db, item, refresh, mine)
     end
   end
@@ -513,7 +519,7 @@ defmodule Vault.SignIns do
 
     cond do
       Items.fields(marked)["refresh_token"] != refresh ->
-        Items.fields(marked)
+        marked
 
       get_in(marked, ["status", "state"]) != "needs_action" ->
         raise "#{item["name"]}'s sign-in is being renewed. Try again in a moment."
@@ -535,10 +541,11 @@ defmodule Vault.SignIns do
     end
   end
 
+  # The tokens a token request gave, as the edge sealed them (`Vault.Secrets.token/6`), kept, and when they end.
   defp kept_tokens(record, service, tokens) do
     record =
       Enum.reduce(~w(access_token refresh_token), record, fn field, record ->
-        if value = tokens[field], do: Items.put_field(record, field, value, true), else: record
+        if kept = tokens["sealed"][field], do: Items.put_kept(record, field, kept), else: record
       end)
 
     oauth = %{
@@ -570,70 +577,62 @@ defmodule Vault.SignIns do
     service.authorize <> "?" <> URI.encode_query(query)
   end
 
-  defp exchange(call, db, service, app, code, verifier, back) do
-    case tokens(call, db, service, app, %{"grant_type" => "authorization_code", "code" => code, "redirect_uri" => back, "code_verifier" => verifier}) do
+  defp exchange(call, db, service, app, code, verifier, back, artifact, hosts) do
+    params = %{"grant_type" => "authorization_code", "code" => code, "redirect_uri" => back, "code_verifier" => verifier}
+
+    case tokens(call, db, service, app, artifact, params, %{}, hosts) do
       {:ok, tokens} -> tokens
       {:error, _why, message} -> raise message
     end
   end
 
-  # Tokens, or `:ended` where the service says the refresh token is no good any more.
-  defp renew(call, db, service, app, refresh_token) do
-    case tokens(call, db, service, app, %{"grant_type" => "refresh_token", "refresh_token" => refresh_token}) do
+  # Tokens for the item's refresh token, which the edge opens, or `:ended` where the service says it's no good any more.
+  defp renew(call, db, item) do
+    refresh = %{"refresh_token" => Secrets.given(item)["refresh_token"]}
+
+    case tokens(call, db, item["oauth"], item["app"], Store.artifact(db, item["id"]), %{"grant_type" => "refresh_token"}, refresh, item["hosts"]) do
       {:ok, tokens} -> {:ok, tokens}
       {:error, "invalid_grant", _message} -> :ended
       {:error, _why, message} -> raise message
     end
   end
 
-  # A token request with the client of `service`: its person's own, or the network's, which the app `app` sends (`client/4`).
-  defp tokens(call, db, service, app, params) do
-    case Store.find(call, db, service["client"]) do
-      nil ->
-        case Call.tool(call, Items.app_name(call, app), "oauth_token", %{"params" => params}) do
-          %{"tokens" => tokens} -> {:ok, tokens}
-          %{"error" => why, "message" => message} -> {:error, why, message}
-        end
-
-      found ->
-        token_request(service, Items.fields(found), params)
-    end
+  # Tokens moved from the item `from` they were sealed for to `to`, as the edge seals them again (`Vault.Secrets`).
+  defp moved(db, tokens, from, to, hosts) do
+    fields = for {field, kept} <- tokens["sealed"], into: %{}, do: {field, %{sealed: kept["sealed"], artifact: Store.artifact(db, from)}}
+    resealed = Secrets.ask!("seal", %{artifact: Store.artifact(db, to["id"]), fields: fields, hosts: Enum.uniq(to["hosts"] ++ hosts)})
+    Map.put(tokens, "sealed", resealed["sealed"])
   end
 
   # What a token request sends: what's spent for tokens, by the grant it is (RFC 6749 4.1.3, 6).
-  @grant ~w(grant_type code redirect_uri code_verifier refresh_token)
+  @grant ~w(grant_type code redirect_uri code_verifier)
 
-  # A code or a refresh token is spent as it's sent, so a token request isn't sent again on its own. Gives the tokens, or
-  # why not: the service's `error` (RFC 6749 5.2) and what's said of it.
-  defp token_request(service, client, params) do
+  # A token request with the client of `service`: its person's own, whose client_secret the edge opens, or the
+  # network's, which the app `app` gives (`oauth_client`), as a workplace registers one OAuth client for all its staff.
+  # The edge sends it with what's secret of it filled in (`secret`), and seals the tokens it gives for the item
+  # `artifact` and `hosts`. A code or a refresh token is spent as it's sent, so it isn't sent again on its own. Gives
+  # the tokens, or why not: the service's `error` (RFC 6749 5.2) and what's said of it.
+  defp tokens(call, db, service, app, artifact, params, secret, hosts) do
     url = service["token"]
     Vault.Fetch.site!(URI.parse(url))
-    secret = if secret = client["client_secret"], do: %{"client_secret" => secret}, else: %{}
-    form = params |> Map.take(@grant) |> Map.put("client_id", client["client_id"]) |> Map.merge(secret)
 
-    case Req.post(url, form: form, retry: false, redirect: false) do
-      {:ok, %{status: 200, body: %{"access_token" => token} = tokens}} when is_binary(token) ->
-        {:ok, tokens}
+    {client, secret} =
+      case Store.find(call, db, service["client"]) do
+        nil ->
+          client = Call.tool(call, Items.app_name(call, app), "oauth_client", %{})
+          {Map.take(client, ["client_id", "client_secret"]), secret}
 
-      {:ok, %{status: status, body: body}} ->
-        why = if is_map(body) and is_binary(body["error"]) and body["error"] =~ ~r/^[a-z_]{1,40}$/, do: body["error"]
-        {:error, why, "#{service["name"]} gave no tokens (#{status}#{if why, do: ": " <> why}). Sign in again."}
+        found ->
+          given = Secrets.given(found)["client_secret"]
+          secret = if given, do: Map.put(secret, "client_secret", Map.put(given, :artifact, Store.artifact(db, found["id"]))), else: secret
+          {%{"client_id" => Items.fields(found)["client_id"]}, secret}
+      end
 
-      {:error, _unreached} ->
-        raise "#{service["name"]} couldn't be reached for tokens."
-    end
-  end
+    form = params |> Map.take(@grant) |> Map.merge(client)
 
-  # Who an OpenID Connect ID token says signed in: its claims, or none without one.
-  defp claims(nil), do: %{}
-
-  defp claims(id_token) do
-    with [_head, payload, _signature] <- String.split(id_token, "."),
-         {:ok, json} <- Base.url_decode64(payload, padding: false),
-         {:ok, claims} when is_map(claims) <- JSON.decode(json) do
-      claims
-    else
-      _ -> raise "The ID token isn't one."
+    case Secrets.token(call, artifact, url, form, secret, hosts) do
+      {:ok, tokens} -> {:ok, tokens}
+      {:error, why, status} -> {:error, why, "#{service["name"]} gave no tokens (#{status}#{if why, do: ": " <> why}). Sign in again."}
     end
   end
 

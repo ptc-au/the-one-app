@@ -118,7 +118,7 @@ defmodule Vault.Requests do
     made = if request["app"] not in [nil, "agents"] and Items.type_of(call, request["app"], name), do: Items.kept_by(call, request["app"], name, hosts), else: Items.password(hosts)
 
     Items.write!(call, db, name, made, :person, fn record ->
-      Enum.reduce(wanted, record, &Items.put_field(&2, &1["name"], values[&1["name"]], &1["secret"]))
+      Items.put_fields(record, db, Enum.map(wanted, &{&1["name"], values[&1["name"]], &1["secret"]}))
     end)
   end
 
@@ -129,7 +129,7 @@ defmodule Vault.Requests do
 
   # Allowed with an item: access for whichever app asked, or for agents if no app did, and its websites too.
   defp allow!(call, db, request, item) do
-    item = Store.change!(db, item, &Items.add_hosts(&1, JSON.decode!(request["hosts"])))
+    item = Store.change!(db, item, &Items.add_hosts(&1, call, db, JSON.decode!(request["hosts"])))
     Access.switch(call, db, item, request["app"] || "agents", true)
   end
 

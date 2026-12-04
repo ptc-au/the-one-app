@@ -44,10 +44,10 @@ defmodule OneCore.Call do
     end
   end
 
-  # The Google app's own tools the Vault calls for a sign-in with the network's client (`google-account_oauth_client`,
-  # `oauth_token`): a call of the app's, which has the client in its server's environment and so runs only on one of the
+  # The Google app's own tool the Vault calls for a sign-in with the network's client (`google-account_oauth_client`):
+  # a call of the app's, which has the client in its server's environment and so runs only on one of the
   # network's servers (`OneCore.Placement`), where its answer reaches the Vault as JSON.
-  def tool(call, "google", tool, inputs) when tool in ~w(oauth_client oauth_token) do
+  def tool(call, "google", tool, inputs) when tool == "oauth_client" do
     as = %{call | caller: call.app_artifact, own: nil}
 
     result =
@@ -296,13 +296,58 @@ end
 
 # What the Google app's tools do with the network's client, which is in its server's environment.
 defmodule GoogleAccount do
-  def call("oauth_client", _inputs), do: %{client_id: "id", authorize: "https://accounts.example/auth"}
+  def call("oauth_client", _inputs), do: %{client_id: "id", client_secret: "shh", authorize: "https://accounts.example/auth"}
+end
 
-  def call("oauth_token", %{"params" => params}) do
-    case Req.post("https://oauth2.example/token", form: Map.merge(params, %{"client_id" => "id", "client_secret" => "shh"})) do
-      {:ok, %{status: 200, body: tokens}} -> %{tokens: tokens}
-      {:ok, %{body: body}} -> %{error: body["error"], message: "Google gave no tokens. Sign in again."}
-      {:error, _unreached} -> raise "Google couldn't be reached for tokens."
+# The network's edge, which alone opens what's sealed to it, and makes the token requests a sign-in needs with it
+# (`apps/vault/edge/secrets.ts`): here, what's sealed says what it is, for which item and field and which sites, and
+# opens only as that, and the edge's request is the service's, which the internet may lose as it may a server's.
+defmodule OneCore.Edge do
+  def ask!(request, "/vault/secrets/" <> what) do
+    case Edge.answer(what, JSON.decode!(request[:body])) do
+      {:ok, answer} -> %{status: 200, body: JSON.encode!(answer)}
+      {:refused, why} -> %{status: 422, body: JSON.encode!(%{error: why})}
+    end
+  end
+end
+
+defmodule Edge do
+  def sealed(artifact, field, value, hosts),
+    do: %{"sealed" => JSON.encode!([artifact, field, value, hosts]), "length" => String.length(value), "sha256" => Vault.Secrets.sha256(value)}
+
+  @doc "What `given` is, of `artifact`'s `field`, with the sites it's for: a value as it is, or one sealed for it."
+  def opened(artifact, field, %{"sealed" => sealed} = given) do
+    [of, named, value, hosts] = JSON.decode!(sealed)
+    if of != (given["artifact"] || artifact) or named != (given["field"] || field), do: throw({:refused, "That isn't #{field} of that item."})
+    {value, hosts}
+  end
+
+  def opened(_artifact, _field, %{"value" => value} = given), do: {value, given["hosts"]}
+
+  def answer(what, asked) do
+    {:ok, answered(what, asked)}
+  catch
+    {:refused, why} -> {:refused, why}
+  end
+
+  defp answered("seal", %{"artifact" => artifact, "fields" => fields, "hosts" => hosts}) do
+    %{sealed: Map.new(fields, fn {field, given} -> {field, sealed(artifact, field, elem(opened(artifact, field, given), 0), hosts)} end)}
+  end
+
+  defp answered("token", %{"artifact" => artifact, "url" => url, "form" => form, "secret" => secret, "hosts" => hosts}) do
+    opened = Map.new(secret, fn {field, given} -> {field, opened(artifact, field, given)} end)
+    hosts = if opened["refresh_token"], do: elem(opened["refresh_token"], 1), else: hosts
+
+    case Req.post(url, form: Map.merge(form, Map.new(opened, fn {field, {value, _hosts}} -> {field, value} end))) do
+      {:ok, %{status: 200, body: tokens}} ->
+        sealed = for field <- ~w(access_token refresh_token), tokens[field], into: %{}, do: {field, sealed(artifact, field, tokens[field], hosts)}
+        %{status: 200, sealed: sealed, expires_in: tokens["expires_in"], claims: %{}}
+
+      {:ok, %{status: status, body: body}} ->
+        %{status: status, error: body["error"]}
+
+      {:error, _unreached} ->
+        throw({:refused, "oauth2.example couldn't be reached for tokens."})
     end
   end
 end
@@ -374,7 +419,7 @@ end
 Code.with_diagnostics([log: false], fn ->
   for file <- ~w(apps/vault/server/vault/public_suffix.ex apps/vault/server/vault/store.ex apps/vault/server/vault/items.ex
                  apps/vault/server/vault/access.ex apps/vault/server/vault/fetch.ex apps/vault/server/vault/requests.ex
-                 apps/vault/server/vault/handles.ex apps/vault/server/vault/sign_ins.ex),
+                 apps/vault/server/vault/handles.ex apps/vault/server/vault/sign_ins.ex apps/vault/server/vault/secrets.ex),
       do: Code.require_file(file, root)
 end)
 
@@ -382,6 +427,17 @@ Logger.configure(level: :error)
 Application.put_env(:one_core, :address, "https://net.example")
 
 defmodule World do
+  @doc "What a field of an item holds, as the edge would open it: its value, sealed or kept from before."
+  def value(nil, _field), do: nil
+
+  def value(item, field) do
+    case Vault.Items.field(item, field) do
+      %{"sealed" => sealed} -> Enum.at(JSON.decode!(sealed), 2)
+      %{"value" => value} -> value
+      nil -> nil
+    end
+  end
+
   @items "users/alice/made/vault/items/"
   def call(opts \\ []), do: struct(OneCore.Call, [actor: "users/alice", subject: "users/alice", app: "vault", app_artifact: "network/apps/vault"] ++ opts)
   def db(call), do: Vault.Store.own(call)

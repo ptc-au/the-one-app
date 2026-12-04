@@ -78,6 +78,10 @@ with `request`; only as a plain tool on a device (`one mcp`, `one vault set`) ke
 - The servers that open the Vault are those that act for whose it is, and they're handed its key only by its
   person's passkey, on the network's sign-in page (the skill `encryption` says how). No tool does it: a Vault no
   server opens keeps no secret, so tell the person to open Sign In & Security, where a server waiting for it says so.
+- What's secret of an item is sealed to the network's edge, with the websites it's for, and no server ever holds it:
+  the edge makes the web request (`fetch`), the sign-in's token requests, a JSON Web Token with a key, or seals it to
+  the device that runs a command, for a call its person's device signed, or what they granted in Sign In & Security
+  under "Allowed While You're Away" for a job that runs while nobody asks.
 - Someone's Vault is theirs alone: nobody asks for another user's, and the network's owner reads none. A group's
   or the network's is its members' to use (`ONE_SUBJECT=groups/family`), and its owners' to hand to its servers.
 - Deleting an item is soft delete's, as for anything an app made: `soft-delete delete --artifact` with its
@@ -142,14 +146,13 @@ and never sees a secret, so an untrusted app can use one too. It requires this a
 An app trusted with a secret itself, whose service hands it to a program, requires this app (`def requires, do:
 %{"vault" => "to sign you in to GitHub"}`) and calls its functions, which run inside it on a server of its owner's:
 
-- `value(call, item, field)` gives one field itself, to hand to a program a service brings. Hand it over on the
-  program's input, and never answer with it, raise it or log it.
+- `jwt(call, item, field, claims)` gives a JSON Web Token with `claims`, signed with RS256 by a private key the item
+  keeps, which the edge signs, as a GitHub App's are: the key itself is given to no app.
 - `keep(call, item, fields)` keeps secrets the app made itself or an outside service handed it, such as the
   key a session it holds is encrypted with, in an item it makes, switched on for it. `remove(call, item)` removes
   one, as when that account is signed out. `items(call)` lists what's switched on for it.
-- `value` raises unless the item is switched on for the app, which its person does in the Vault's app or
-  with `access`, or which `keep` did. `values(call, item)` gives all its fields at once, and `rename(call, item, to)`
-  renames it, its fields and contents with it.
+- `jwt` raises unless the item is switched on for the app, which its person does in the Vault's app or
+  with `access`, or which `keep` did. `rename(call, item, to)` renames it, its fields and contents with it.
 - An item's contents are what's too large for a field, like a Chrome profile, kept as 1Password keeps a file: a
   blob of the Vault's, sealed under a key made for it alone, which only the item holds. `write_contents(call, item,
   name, send)` gives `send` a link that writes one blob and that key, for whatever holds the bytes to seal and send
