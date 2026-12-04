@@ -135,19 +135,6 @@ cpSync(here("src/types"), here("dist/build/src/types"), { recursive: true })
 cpSync(here("node_modules/solid-js/skills"), here("dist/skills"), { recursive: true })
 cpSync(here("node_modules/solid-js/CHEATSHEET.md"), here("dist/skills/solid-2.0/CHEATSHEET.md"))
 
-// Emil Kowalski's skills (vendor/emil-kowalski-skills), each with its LICENSE, and a line in those that name React's
-// APIs, after their frontmatter.
-const emil = here("vendor/emil-kowalski-skills")
-for (const name of ["gestures", "apple-design", "review-animations", "break-ui", "mobile-native"]) {
-  cpSync(`${emil}/${name}`, here(`dist/skills/${name}`), { recursive: true })
-  cpSync(`${emil}/LICENSE`, here(`dist/skills/${name}/LICENSE`))
-}
-for (const name of ["gestures", "review-animations"]) {
-  const skill = here(`dist/skills/${name}/SKILL.md`)
-  writeFileSync(skill, readFileSync(skill, "utf8").replace(/^(---\n[\s\S]*?\n---\n)/,
-    "$1\nOur apps are written in Solid with the UI library (the `ui` skill), not React: where this names React's APIs, use Solid's.\n"))
-}
-
 // Our design rules, from DESIGN.md as it is: its Everywhere, which every app follows.
 const everywhere = text("../../DESIGN.md").match(/^## Everywhere\n([\s\S]*?)(?=^## )/m)[1]
 mkdirSync(here("dist/skills/design"), { recursive: true })

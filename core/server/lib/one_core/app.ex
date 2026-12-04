@@ -553,9 +553,7 @@ defmodule OneCore.App do
     skill, `ui`, has every component with an example. It speaks to the client for the app: its `call` and `changed` are
     how an app asks and hears, done.
   - How an app looks, reads and behaves follows `design` (skill://ui/skills/design/SKILL.md), the network's own
-    rules. Beside it are Emil Kowalski's: `gestures` for drags, swipes and sheets, `apple-design` for fluid motion,
-    `mobile-native` for what makes it feel at home on a phone, and `review-animations` to review its motion. Where one of
-    them says otherwise (a motion library's springs, say), `design` and the UI library win: they're what every app shares.
+    rules.
   - The UI library's components are its own and work on every host. For something it lacks,
     compose its primitives (and, later, the element API).
   - An app reaches nothing but its client, and speaks to it as an MCP App does: JSON-RPC messages posted to
@@ -761,8 +759,7 @@ defmodule OneCore.App do
   - Try it as the people who'll use it: do what they'll do, on the devices they'll use, a phone first.
   - Take real pictures of its screens (the `chrome`, `iphone-simulator`, `android-emulator` and `computer-use`
     apps' skills say how), look at each, and show them to the person.
-  - Try it with worst-case data: long names, nothing at all, huge counts, other scripts. The skill `break-ui`
-    (skill://ui/skills/break-ui/SKILL.md) says how.
+  - Try it with worst-case data: long names, nothing at all, huge counts, other scripts.
   """
   @moduledoc "The interface an app's server-side code is written against.\n\n" <> @text
 
