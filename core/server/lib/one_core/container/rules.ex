@@ -11,11 +11,13 @@ defmodule OneCore.Container.Rules do
                             └──stop: stopped as it's up (whoever waited is told so)
                                                   └──gone──► stopped (it ended by itself)
 
-  A `start` while it runs answers at once, and while it's starting or stopping waits for it. Each `start` says it's
+  A `start` while it runs answers at once, unless it asks for another image, as its app's new version does, which stops
+  it and runs it again from that image, as a Deployment's new pod template replaces its pods; while it's starting or
+  stopping it waits for it, and it's run from the image last asked for. Each `start` says it's
   used, as does its coming up, so one is stopped as idle only once its `idle` has passed since the last. A server that
   comes back finds the ones it started still running (`adopt`), as they outlive it, and counts each as used then.
 
-  Its state is a map of each container that isn't stopped, by name: its `state`, who `waiting` for it to be up,
+  Its state is a map of each container that isn't stopped, by name: its `state`, its `image`, who `waiting` for it to be up,
   `used`, when it was last started, how long it may go unused, `idle`, its `url` once it's up, and whether it's to
   `stop` once it is. Each function is given it and what happened, with the time, and gives the new state and what to
   do: `{:run, name}`, `{:stop, name}` and `{:reply, from, answer}`.
@@ -26,19 +28,22 @@ defmodule OneCore.Container.Rules do
   @moduledoc pure: true
 
   @doc """
-  Someone (`from`) needs the container `name` up, and stopped once it's gone unused for `idle` ms: answered `{:ok, url}`
-  once it is, or `{:error, why}`.
+  Someone (`from`) needs the container `name` up from `image`, and stopped once it's gone unused for `idle` ms: answered
+  `{:ok, url}` once it is, or `{:error, why}`.
   """
-  def start(containers, name, from, now, idle) do
+  def start(containers, name, image, from, now, idle) do
     case containers[name] do
       nil ->
-        {Map.put(containers, name, %{state: :starting, waiting: [from], used: now, idle: idle, url: nil, stop: false}), [{:run, name}]}
+        {Map.put(containers, name, %{state: :starting, image: image, waiting: [from], used: now, idle: idle, url: nil, stop: false}), [{:run, name}]}
 
-      %{state: :running, url: url} = c ->
+      %{state: :running, image: ^image, url: url} = c ->
         {Map.put(containers, name, %{c | used: now, idle: idle}), [{:reply, from, {:ok, url}}]}
 
+      %{state: :running} = c ->
+        {Map.put(containers, name, %{c | state: :stopping, image: image, waiting: [from], used: now, idle: idle, url: nil}), [{:stop, name}]}
+
       %{state: state} = c when state in [:starting, :stopping] ->
-        {Map.put(containers, name, %{c | waiting: c.waiting ++ [from], used: now, idle: idle, stop: false}), []}
+        {Map.put(containers, name, %{c | image: image, waiting: c.waiting ++ [from], used: now, idle: idle, stop: false}), []}
     end
   end
 
@@ -59,9 +64,15 @@ defmodule OneCore.Container.Rules do
     end
   end
 
-  @doc "What running it gave: `{:ok, url}` once it's up, which counts as used then, as its start may have taken long, or `{:error, why}`."
-  def ran(containers, name, result, now) do
+  @doc """
+  What running it from `image` gave: `{:ok, url}` once it's up, which counts as used then, as its start may have taken
+  long, or `{:error, why}`. One up from an image older than was asked for since is stopped and run again.
+  """
+  def ran(containers, name, image, result, now) do
     case containers[name] do
+      %{state: :starting, image: wanted} = c when image != wanted and elem(result, 0) == :ok ->
+        {Map.put(containers, name, %{c | state: :stopping}), [{:stop, name}]}
+
       %{state: :starting, waiting: waiting} = c ->
         replies = for from <- waiting, do: {:reply, from, result}
 
@@ -102,16 +113,25 @@ defmodule OneCore.Container.Rules do
     end
   end
 
-  @doc "Of those running, only `running` are: the rest ended by themselves, and run again when next started."
+  @doc """
+  Of those running, only `running` are, each from the image it gives: the rest ended by themselves, and run again when
+  next started. One from another image, as one a server's VM before this one ran as it stopped, is from that one, and
+  is replaced as it's next started from the image asked for.
+  """
   def gone(containers, running) do
-    {Map.reject(containers, fn {name, c} -> c.state == :running and name not in running end), []}
+    containers =
+      for {name, c} <- containers, c.state != :running or Map.has_key?(running, name), into: %{} do
+        if c.state == :running, do: {name, %{c | image: running[name]}}, else: {name, c}
+      end
+
+    {containers, []}
   end
 
   @doc "It was found running, at `url`, as this server started, to be stopped once unused for `idle` ms: used now."
-  def adopt(containers, name, url, now, idle) do
+  def adopt(containers, name, image, url, now, idle) do
     if Map.has_key?(containers, name),
       do: {containers, []},
-      else: {Map.put(containers, name, %{state: :running, waiting: [], used: now, idle: idle, url: url, stop: false}), []}
+      else: {Map.put(containers, name, %{state: :running, image: image, waiting: [], used: now, idle: idle, url: url, stop: false}), []}
   end
 
   @doc """

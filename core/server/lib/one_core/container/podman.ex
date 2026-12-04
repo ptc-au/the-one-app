@@ -149,8 +149,8 @@ defmodule OneCore.Container.Podman do
   end
 
   @impl true
-  def handle_call({:start, name, {_id, _port, options} = spec}, from, state) do
-    act(%{state | specs: Map.put(state.specs, name, spec)}, &Rules.start(&1, name, from, now(), options[:idle]))
+  def handle_call({:start, name, {id, _port, options} = spec}, from, state) do
+    act(%{state | specs: Map.put(state.specs, name, spec)}, &Rules.start(&1, name, id, from, now(), options[:idle]))
   end
 
   def handle_call({:stop, name}, _from, state) do
@@ -169,8 +169,8 @@ defmodule OneCore.Container.Podman do
     swept()
 
     state =
-      Enum.reduce(running(), state, fn {name, {url, idle}}, state ->
-        elem(act(state, &Rules.adopt(&1, name, url, now(), idle)), 1)
+      Enum.reduce(running(), state, fn {name, {image, url, idle}}, state ->
+        elem(act(state, &Rules.adopt(&1, name, image, url, now(), idle)), 1)
       end)
 
     {:noreply, state}
@@ -181,12 +181,14 @@ defmodule OneCore.Container.Podman do
     swept()
 
     {:noreply, state} =
-      if state.containers == %{}, do: {:noreply, state}, else: act(state, &Rules.gone(&1, Map.keys(running())))
+      if state.containers == %{},
+        do: {:noreply, state},
+        else: act(state, &Rules.gone(&1, Map.new(running(), fn {name, {image, _url, _idle}} -> {name, image} end)))
 
     act(state, &Rules.idle(&1, now()))
   end
 
-  def handle_info({:ran, name, result}, state), do: act(state, &Rules.ran(&1, name, result, now()))
+  def handle_info({:ran, name, id, result}, state), do: act(state, &Rules.ran(&1, name, id, result, now()))
   def handle_info({:stopped, name}, state), do: act(state, &Rules.stopped(&1, name))
   def handle_info(_, state), do: {:noreply, state}
 
@@ -210,7 +212,7 @@ defmodule OneCore.Container.Podman do
           e -> {:error, Exception.message(e)}
         end
 
-      send(keeper, {:ran, name, result})
+      send(keeper, {:ran, name, id, result})
     end)
   end
 
@@ -324,7 +326,7 @@ defmodule OneCore.Container.Podman do
             into: %{},
             do:
               {name,
-               {"http://127.0.0.1:#{port["host_port"]}",
+               {c["ImageID"], "http://127.0.0.1:#{port["host_port"]}",
                 String.to_integer((c["Labels"] || %{})["one.idle"] || "300000")}}
 
       _ ->
