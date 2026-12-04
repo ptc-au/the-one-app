@@ -8,7 +8,7 @@
 // it and hands it to every server waiting for it, with one passkey. Coming back, the picture shows it done, the lock
 // shut on the Vault or opened off it, and the button goes on. Later goes on without it: Vault in Settings still asks.
 import { createEffect, createMemo, createProjection, createSignal, For, isPending, onCleanup, refresh, Show } from "solid-js"
-import { Button, call, changed, client, component, defineVars, Icon, illustration, Image, Loading, Pressable, safeArea, ScrollView, Sheet, styles, Text, toast, tokens, type Element, View, visible } from "ui"
+import { Button, call, canUsePasskeys, changed, client, component, defineVars, Icon, illustration, Image, Loading, Pressable, safeArea, ScrollView, Sheet, styles, Text, toast, tokens, type Element, View, visible } from "ui"
 import { Box, circle, Panel, type Part, rect, Shape, Words } from "./art.tsx"
 import { amazon, google, microsoft, stripe } from "./slides.tsx"
 import { network } from "./welcome.tsx"
@@ -368,7 +368,8 @@ export function VaultStep(props: { kind: VaultStepKind; width: number; height: n
           </Text>
         </View>
       </Show>
-      <Show when={!setUp()}>
+      {/* The browser's passkey prompt offers another device's passkey; a phone's own sheet has its own. */}
+      <Show when={!setUp() && !canUsePasskeys()}>
         <View style={look.tip}>
           <View style={look.tipMark}>
             <Icon name="device-mobile" />
