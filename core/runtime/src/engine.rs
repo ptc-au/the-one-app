@@ -91,7 +91,7 @@ pub type Shared = Rc<RefCell<Host>>;
 
 deno_core::extension!(
     one_runtime,
-    deps = [deno_web],
+    deps = [deno_web, deno_crypto],
     ops = [
         needs::op_need,
         needs::op_need_sync,
@@ -196,6 +196,7 @@ pub fn extensions() -> Vec<deno_core::Extension> {
     vec![
         embedded(deno_webidl::deno_webidl::init()),
         embedded(deno_web::deno_web::init(Arc::new(deno_web::BlobStore::default()), None, Default::default(), Default::default())),
+        embedded(deno_crypto::deno_crypto::init(None)),
         embedded(one_runtime::init()),
     ]
 }

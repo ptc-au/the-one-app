@@ -10,7 +10,7 @@ fn main() {
     let home = std::env::var("CARGO_HOME").unwrap_or_else(|_| format!("{}/.cargo", std::env::var("HOME").unwrap()));
     let registries: Vec<_> = std::fs::read_dir(format!("{home}/registry/src")).expect("Cargo's registry").map(|e| e.unwrap().path()).collect();
     let mut sources = String::from("pub static SOURCES: &[(&str, &str)] = &[\n");
-    for name in ["deno_web", "deno_webidl"] {
+    for name in ["deno_web", "deno_webidl", "deno_crypto"] {
         let at = lock.find(&format!("name = \"{name}\"\nversion = \"")).expect("a Deno extension the runtime uses is locked");
         let version = lock[at..].lines().nth(1).unwrap().trim_start_matches("version = ").trim_matches('"');
         let dir = registries.iter().map(|r| r.join(format!("{name}-{version}"))).find(|d| d.exists()).expect("Cargo unpacked it");

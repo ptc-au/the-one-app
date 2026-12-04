@@ -137,7 +137,8 @@ async fn fetch(args: &Value) -> Result<Value, String> {
         .unwrap_or_default();
     let body = args["body"].as_str().map(str::to_string);
     tokio::task::spawn_blocking(move || {
-        let agent = ureq::Agent::new_with_defaults();
+        // fetch answers with any status, as the Fetch standard does: a 401 is a Response, not an error.
+        let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
         let mut req = ureq::http::Request::builder().method(method.as_str()).uri(&url);
         for (k, v) in &headers {
             req = req.header(k, v);

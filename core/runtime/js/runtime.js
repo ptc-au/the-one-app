@@ -30,6 +30,7 @@ const performanceWeb = core.loadExtScript("ext:deno_web/15_performance.js");
 const compression = core.loadExtScript("ext:deno_web/14_compression.js");
 const messagePort = core.loadExtScript("ext:deno_web/13_message_port.js");
 core.loadExtScript("ext:deno_webidl/00_webidl.js");
+const webCrypto = core.loadExtScript("ext:deno_crypto/00_crypto.js");
 
 /** The step whose code runs now, which V8 carries across each `await` (its continuation-preserved data). */
 function step() {
@@ -119,7 +120,12 @@ function setInterval(callback, ms = 0, ...args) {
   return id;
 }
 
+/** WebCrypto: `subtle` is Deno's; the random values a step reads are its recorded ones. */
 const crypto = {
+  get subtle() {
+    // Made on first use: deno_crypto's objects can't be made while a snapshot is.
+    return webCrypto.crypto.subtle;
+  },
   getRandomValues(array) {
     op_random_bytes(step(), new Uint8Array(array.buffer, array.byteOffset, array.byteLength));
     return array;
@@ -209,6 +215,8 @@ const globals = {
   fetch,
   Headers,
   Response,
+  CryptoKey: webCrypto.CryptoKey,
+  SubtleCrypto: webCrypto.SubtleCrypto,
   performance: { now: () => Number(op_time(step()) % 1_000_000_000_000n) / 1e6, timeOrigin: 0 },
   navigator: { userAgent: "One" },
 };
