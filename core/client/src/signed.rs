@@ -83,16 +83,11 @@ pub enum Refused {
     NotAsked,
     /// It says nobody asked for it, and no grant covers it.
     Unsigned,
+    /// The network's edge hasn't said who this device's person's devices are, so nothing says who asked.
+    Unlisted,
 }
 
 impl Refused {
-    /// Whether a request is refused for this while servers and devices from before calls were signed are still about
-    /// (`OneCore.Protocol`): what says it's signed and isn't is always refused, and what says nothing only once every
-    /// part signs and passes calls on.
-    pub fn forged(self) -> bool {
-        matches!(self, Self::Forged | Self::NotTheirs | Self::Stale | Self::Replayed)
-    }
-
     /// Why, as the device says it to whoever asked.
     pub fn why(self) -> &'static str {
         match self {
@@ -102,6 +97,7 @@ impl Refused {
             Self::Replayed => "it was done once already",
             Self::NotAsked => "it isn't what its person asked for",
             Self::Unsigned => "nobody asked for it, and no grant of its person's covers it",
+            Self::Unlisted => "the network's edge hasn't said whose devices may ask it",
         }
     }
 }
@@ -110,12 +106,15 @@ impl Refused {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
     /// Does it, as the device whose key is `by` asked, once it has claimed `claim`, which only one request may: the
-    /// device that signed it, its nonce, the tool and what it's asked with (one call may ask for several), kept until it's stale (`FRESH`), in what every run of the device
-    /// shares. A claim that was made already is that request done before (`Refused::Replayed`). `<app>_about`, which
-    /// only says what a device is, claims nothing.
-    Asked { by: String, claim: Option<String> },
+    /// device that signed it, its nonce, the tool and what it's asked with (one call may ask for several), kept until
+    /// it's stale (`FRESH`), in what every run of the device shares. A claim that was made already is that request done
+    /// before (`Refused::Replayed`).
+    Asked { by: String, claim: String },
     /// Does it: the grant whose id it is covers it.
     Granted(String),
+    /// Does it, whoever asked: `<app>_about`, which only says what the device is and does nothing, as a server asks
+    /// each of its person's devices to know which it may ask, with nobody asking as often as with someone.
+    About,
     Refused(Refused),
 }
 
@@ -153,22 +152,26 @@ fn covers(grant: &Grant, me: &str, tool: &str, arguments: &Value) -> bool {
 }
 
 /// What the device whose key is `me` does with being asked `tool` with `arguments`, `now` by its clock, for whoever
-/// `asked` says, its person's apps and grants being `theirs`; `allows` says whether the app whose tool it is allows a
-/// signed call that asks for it (`asks_for`, or the app's own rule).
-pub fn decide(now: u64, me: &str, theirs: &Theirs, tool: &str, arguments: &Value, asked: &Asked, allows: bool) -> Verdict {
+/// `asked` says, its person's apps and grants being `theirs`, as the network's edge listed them, if it has; `allows`
+/// says whether the app whose tool it is allows a signed call that asks for it (`asks_for`, or the app's own rule).
+pub fn decide(now: u64, me: &str, theirs: Option<&Theirs>, tool: &str, arguments: &Value, asked: &Asked, allows: bool) -> Verdict {
+    if tool.ends_with("_about") {
+        return Verdict::About;
+    }
+    let Some(theirs) = theirs else {
+        return Verdict::Refused(Refused::Unlisted);
+    };
     let refused = match asked {
         Asked::Unsigned => Refused::Unsigned,
         Asked::Forged => Refused::Forged,
         Asked::Signed { by, call } => {
-            let about = tool.ends_with("_about");
             let edge = theirs.edge.as_ref() == Some(by);
             if !(theirs.devices.contains(by) || edge && call.who.as_ref() == Some(&theirs.who)) {
                 Refused::NotTheirs
             } else if call.at.abs_diff(now) > FRESH {
                 Refused::Stale
-            } else if about || allows {
-                let claim = (!about).then(|| format!("{by} {} {tool} {}", call.nonce, claimed(arguments)));
-                return Verdict::Asked { by: by.clone(), claim };
+            } else if allows {
+                return Verdict::Asked { by: by.clone(), claim: format!("{by} {} {tool} {}", call.nonce, claimed(arguments)) };
             } else {
                 Refused::NotAsked
             }

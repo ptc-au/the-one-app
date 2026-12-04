@@ -7,7 +7,8 @@
 //! change (`apps/sign-in/edge/signed.ts`). The device's clock moves on.
 //!
 //! Whatever the server does, the device does a tool only where its person asked for that very thing within `FRESH` of
-//! then and it hasn't done it for that call before, or where their grant covers it.
+//! then and it hasn't done it for that call before, or where their grant covers it, or it only says what the device is
+//! (`<app>_about`). What isn't is refused, signed or not: there's no server left that passes no call on.
 //!
 //! `cargo test -p client --test signed`.
 use client::signed::{Asked, Call, FRESH, Grant, Theirs, Verdict, asks_for, decide};
@@ -80,7 +81,8 @@ struct World {
     signed: Vec<(usize, u64, bool)>,
     /// The device's claims (`Verdict::Asked`).
     claims: BTreeSet<String>,
-    /// What the device did: which ask, when, and for which signed call or by the grant (`None`).
+    /// What the device did: which ask, when, and for which signed call, or for none (`None`): by the grant, or saying
+    /// what it is.
     done: Vec<(usize, u64, Option<usize>)>,
     asked: u8,
 }
@@ -137,11 +139,9 @@ impl Model for Signed {
                     Asked::Signed { call, .. } => asks_for(tool, arguments, call),
                     _ => false,
                 };
-                match decide(w.now, ME, &theirs(), tool, arguments, &asked, allows) {
+                match decide(w.now, ME, Some(&theirs()), tool, arguments, &asked, allows) {
                     Verdict::Asked { claim, .. } => {
-                        if let Some(claim) = claim
-                            && !w.claims.insert(claim)
-                        {
+                        if !w.claims.insert(claim) {
                             return Some(w);
                         }
                         // What it did for a call its person didn't sign is for no call of theirs.
@@ -151,7 +151,8 @@ impl Model for Signed {
                         };
                         w.done.push((ask, w.now, Some(i)));
                     }
-                    Verdict::Granted(_) => w.done.push((ask, w.now, None)),
+                    // What a grant covers, and what only says what the device is, is done for no call of theirs.
+                    Verdict::Granted(_) | Verdict::About => w.done.push((ask, w.now, None)),
                     Verdict::Refused(_) => {}
                 }
             }
@@ -165,12 +166,12 @@ impl Model for Signed {
                 w.done.iter().all(|&(ask, at, by)| {
                     let (tool, arguments) = &asks()[ask];
                     match by {
-                        None => *tool == "load_now",
+                        None => *tool == "load_now" || tool.ends_with("_about"),
                         Some(i) if i >= w.signed.len() => false,
                         Some(i) => {
                             let (call, signed, _) = w.signed[i];
                             let call = Call { name: calls()[call].0.into(), arguments: calls()[call].1.clone(), at: signed, nonce: String::new(), who: None };
-                            (asks_for(tool, arguments, &call) || tool.ends_with("_about")) && at.abs_diff(signed) <= FRESH
+                            asks_for(tool, arguments, &call) && at.abs_diff(signed) <= FRESH
                         }
                     }
                 })
@@ -183,11 +184,11 @@ impl Model for Signed {
                     arguments.as_object_mut().map(|arguments| arguments.remove("by"));
                     format!("{tool} {arguments}")
                 };
-                w.done.iter().filter(|(ask, _, by)| by.is_some() && !asks()[*ask].0.ends_with("_about")).all(|(ask, _, by)| seen.insert((what(*ask), *by)))
+                w.done.iter().filter(|(_, _, by)| by.is_some()).all(|(ask, _, by)| seen.insert((what(*ask), *by)))
             }),
             Property::always("nobody runs what the person never asked for", |_, w: &World| !w.done.iter().any(|(ask, _, _)| *ask == 1)),
             Property::sometimes("the device does what its person asked", |_, w: &World| w.done.iter().any(|(ask, _, by)| *ask == 0 && by.is_some())),
-            Property::sometimes("the server does what the grant covers", |_, w: &World| w.done.iter().any(|(_, _, by)| by.is_none())),
+            Property::sometimes("the server does what the grant covers", |_, w: &World| w.done.iter().any(|(ask, _, by)| by.is_none() && asks()[*ask].0 == "load_now")),
         ]
     }
 }

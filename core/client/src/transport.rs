@@ -641,7 +641,7 @@ impl Client {
                 match doing {
                     Some(doing) => doing.await,
                     None => {
-                        self.report(json!({"name": "one.client.unvouched", "attributes": {"one.tool": name, "one.why": signed::Refused::Replayed.why(), "one.refused": true}}));
+                        self.report(json!({"name": "one.client.unvouched", "attributes": {"one.tool": name, "one.why": signed::Refused::Replayed.why()}}));
                         return refuse(signed::Refused::Replayed);
                     }
                 }
@@ -651,34 +651,27 @@ impl Client {
     }
 
     /// Whether this device does what a server asks it, `tool` of `tools` (`name` as the network names it) with
-    /// `arguments`, for whoever `signed` says asked (`crate::signed`). What says one of its person's devices signed it
-    /// and isn't so is refused; what says nobody did, or asks for what wasn't signed, is said to Telemetry and done
-    /// while servers and devices from before calls were signed are about (`OneCore.Protocol`). A network being
+    /// `arguments`, for whoever `signed` says asked (`crate::signed`), and what it claims to do it: what its person didn't
+    /// ask for from a device of theirs, and no grant of theirs covers, is refused and said to Telemetry. A network being
     /// built has no edge to list its person's devices, so there it's done as its server asks.
     async fn vouched(&self, tools: &dyn DeviceTools, tool: &str, name: &str, arguments: &Value, signed: &Value) -> Result<Option<String>, signed::Refused> {
-        let asked = signed::asked(signed, verified);
-        let by = match &asked {
-            signed::Asked::Signed { by, .. } => Some(by.as_str()),
-            _ => None,
-        };
-        let Some(theirs) = self.theirs(by).await else {
-            if !matches!(asked, signed::Asked::Unsigned) && self.link().network.is_some() {
-                self.report(json!({"name": "one.client.unvouched", "attributes": {"one.tool": name, "one.why": "the edge didn't list this device's person's devices"}}));
-            }
+        if self.link().network.is_none() {
             return Ok(None);
+        }
+        let asked = signed::asked(signed, verified);
+        let (by, allows) = match &asked {
+            signed::Asked::Signed { by, call } => (Some(by.as_str()), tools.allows(tool, arguments, call)),
+            _ => (None, false),
         };
-        let allows = match &asked {
-            signed::Asked::Signed { call, .. } => tools.allows(tool, arguments, call),
-            _ => false,
-        };
+        let theirs = self.theirs(by).await;
         let me = self.key.public().to_string();
-        let refused = match signed::decide(auth::now(), &me, &theirs, name, arguments, &asked, allows) {
-            signed::Verdict::Asked { claim, .. } => return Ok(claim),
-            signed::Verdict::Granted(_) => return Ok(None),
+        let refused = match signed::decide(auth::now(), &me, theirs.as_ref(), name, arguments, &asked, allows) {
+            signed::Verdict::Asked { claim, .. } => return Ok(Some(claim)),
+            signed::Verdict::Granted(_) | signed::Verdict::About => return Ok(None),
             signed::Verdict::Refused(refused) => refused,
         };
-        self.report(json!({"name": "one.client.unvouched", "attributes": {"one.tool": name, "one.why": refused.why(), "one.refused": refused.forged()}}));
-        if refused.forged() { Err(refused) } else { Ok(None) }
+        self.report(json!({"name": "one.client.unvouched", "attributes": {"one.tool": name, "one.why": refused.why()}}));
+        Err(refused)
     }
 
     /// This device's person's apps and grants, as the network's edge lists them: what it listed last, or asked again
