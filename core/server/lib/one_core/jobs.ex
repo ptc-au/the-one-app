@@ -15,10 +15,11 @@ defmodule OneCore.Jobs do
   server the one rule picks (`OneCore.Apps.Calls.schedule/4`), once.
 
   A look is a list for each person and group, a list being the bucket's dearest kind of request, so the network's active
-  server (`OneCore.Servers.active?/0`) keeps when the earliest alarm it found is due, and looks again only then: an
-  alarm set meanwhile says so (`armed/1`, which `Database.Timers` calls), and the databases that set them are on the active
-  server, as it's ready (`OneCore.Placement`). It starts knowing none, as it does when the edge names another server
-  active or this one isn't, so what another server set meanwhile is found.
+  server (`OneCore.Servers.active?/0`) keeps the keys of the alarms it found, by whose they are, and lists again only the
+  folders of those that have one that's due: an alarm set meanwhile says so (`armed/1`, which `Database.Timers`
+  calls), and the databases that set them are on the active server, as it's ready (`OneCore.Placement`). It starts
+  knowing none, as it does when the edge names another server active or this one isn't, so what another server set
+  meanwhile is found.
   """
 
   use GenServer
@@ -63,16 +64,15 @@ defmodule OneCore.Jobs do
   def reload, do: GenServer.cast(__MODULE__, :reload)
 
   @doc """
-  Notes an alarm was written, due at `at` in seconds since 1970 (`Database.Timers` says so for each, and the sandbox's op
-  for an untrusted app's), which a clock that doesn't look at every alarm each minute needs to know.
+  Notes an alarm was written at `key` (`Database.Timers` says so for each, and the sandbox's op for an untrusted
+  app's), which a clock that doesn't look at every alarm each minute needs to know.
   """
-  def armed(at), do: GenServer.cast(__MODULE__, {:armed, at})
+  def armed(key), do: GenServer.cast(__MODULE__, {:armed, key})
 
   # `at` is the second up to which what was due has been asked for, `alarms` the minute (`@alarms`) alarms were last
   # looked at in, `timer` wakes this at the next, and `unreachable` is whether the last time couldn't say which apps
-  # run here. `known` is what the last look at everyone's alarms found, while this server stays the network's active
-  # one: `{epoch, soonest, future}`, when the earliest alarm is due, and the earliest that isn't yet, or `:none`
-  # (`:none` sorts after every number). Nil where it found none.
+  # run here. `known` is what looks at everyone's alarms found, while this server stays the network's active one:
+  # `{epoch, alarms}`, the keys of each one's alarms by whose they are. Nil where it found none.
   @impl true
   def init(nil), do: {:ok, %{at: 0, alarms: 0, timer: nil, unreachable: false, known: nil}, {:continue, :reload}}
 
@@ -82,13 +82,14 @@ defmodule OneCore.Jobs do
   @impl true
   def handle_cast(:reload, clock), do: {:noreply, schedule_next(%{clock | at: 0, known: nil})}
 
-  def handle_cast({:armed, at}, %{known: {epoch, soonest, future}} = clock) do
-    future = if at > System.os_time(:second), do: min(future, at), else: future
-    Servers.alarm(if future == :none, do: 0, else: future)
-    {:noreply, %{clock | known: {epoch, min(soonest, at), future}}}
+  def handle_cast({:armed, key}, %{known: {epoch, alarms}} = clock) do
+    whose = whose(key)
+    alarms = Map.update(alarms, whose, MapSet.new([key]), &MapSet.put(&1, key))
+    Servers.alarm(next(alarms, System.os_time(:second)))
+    {:noreply, %{clock | known: {epoch, alarms}}}
   end
 
-  def handle_cast({:armed, _at}, clock), do: {:noreply, clock}
+  def handle_cast({:armed, _key}, clock), do: {:noreply, clock}
 
   @impl true
   def handle_info(:due, clock), do: {:noreply, schedule_next(clock)}
@@ -144,44 +145,65 @@ defmodule OneCore.Jobs do
       %{clock | unreachable: true}
   end
 
-  # Has each alarm that's due, of whoever this server looks at, make what's due, unless it knows none is yet (`known`).
-  # Where the bucket won't list them yet, as for a server whose start the presigner hasn't heard of, they're looked
-  # for again the next minute. An app with several alarms due is asked once.
+  # Has each alarm that's due, of whoever this server looks at, make what's due. Where it knows the alarms (`known`), it
+  # lists the folders of only those with one that's due, and none where there's none. Where the bucket won't list them yet,
+  # as for a server whose start the presigner hasn't heard of, they're looked for again the next minute. An app with
+  # several alarms due is asked once.
   defp alarmed(clock, now) do
     active = Servers.active?() == true and Servers.here?("network")
     epoch = if active, do: Servers.active()["epoch"]
 
     case clock.known do
-      {^epoch, soonest, _future} when active and soonest > now -> clock
-      _ -> look(%{clock | known: nil}, now, if(active, do: epoch))
+      {^epoch, alarms} when active ->
+        case for({whose, keys} <- alarms, due?(whose, keys, now), do: whose) do
+          [] -> clock
+          due -> look(clock, now, epoch, alarms, due)
+        end
+
+      _ ->
+        look(%{clock | known: nil}, now, if(active, do: epoch), %{}, looked_at())
     end
   end
 
-  defp look(clock, now, epoch) do
-    # An alarm of an app that isn't deployed for whoever it says, as one deleted, has nobody to make what's due: it's
-    # looked for again when the apps running change (`reload/0`).
-    alarms =
-      for whose <- looked_at(),
-          key <- Bucket.list(whose <> "/alarms/"),
-          {at, name, _due} = alarm = alarm(whose, key),
-          Apps.app(at, name) != nil,
-          do: {whose, alarm}
-    due = for {whose, {at, name, due}} <- alarms, due <= now, uniq: true, do: {at, name, whose}
-    # When the next is due, which it says at the edge, where the network's fallback server is woken for it.
-    future = Enum.min(for({_whose, {_at, _name, due}} <- alarms, due > now, do: due), fn -> :none end)
-    Servers.alarm(if future == :none, do: 0, else: future)
+  # `alarms` are those known, and those of `whose` are listed again.
+  defp look(clock, now, epoch, alarms, whose) do
+    alarms = for(whose <- whose, into: alarms, do: {whose, MapSet.new(Bucket.list(whose <> "/alarms/"))})
+    due = for {whose, keys} <- alarms, {at, name, due} <- deployed(whose, keys), due <= now, uniq: true, do: {at, name, whose}
+    Servers.alarm(next(alarms, now))
 
     for {at, name, whose} <- due do
       run(fn -> Calls.schedule(at, name, whose) end)
     end
 
     # What was due is looked at again next minute, so a call that was cut short is made again.
-    soonest = Enum.min(for({_whose, {_at, _name, due}} <- alarms, do: due), fn -> :none end)
-    if epoch, do: %{clock | known: {epoch, soonest, future}}, else: clock
+    if epoch, do: %{clock | known: {epoch, alarms}}, else: clock
   rescue
     refused in Bucket.Refused ->
       Logger.info("Alarms are looked for again in a minute: #{Exception.message(refused)}")
       clock
+  end
+
+  # An alarm of an app that isn't deployed for whoever it says, as one deleted, has nobody to make what's due: it's
+  # looked for again when the apps running change (`reload/0`).
+  defp deployed(whose, keys) do
+    for key <- keys, {at, name, _due} = alarm = alarm(whose, key), Apps.app(at, name) != nil, do: alarm
+  end
+
+  defp due?(whose, keys, now), do: Enum.any?(deployed(whose, keys), fn {_at, _name, due} -> due <= now end)
+
+  # When the next alarm that isn't due is, which it says at the edge, where the network's fallback server is woken for
+  # it, or 0 for none.
+  defp next(alarms, now) do
+    future = for {whose, keys} <- alarms, {_at, _name, due} <- deployed(whose, keys), due > now, do: due
+    if future == [], do: 0, else: Enum.min(future)
+  end
+
+  # Whose alarm a key is, as `alarm/2` takes it: the network's, or a person's or a group's, by their two parts.
+  defp whose(key) do
+    case String.split(key, "/") do
+      ["network" | _] -> "network"
+      [kind, name | _] -> kind <> "/" <> name
+    end
   end
 
   # Whose alarms this server looks at: whoever it's for, and everyone's, which it lists by their folders, for the one

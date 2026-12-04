@@ -173,8 +173,9 @@ defmodule Database.Timers do
   # Writes an alarm at `at`, with an id no other has, and gives `at`. The id is `:rand`'s, which a check draws the
   # same in every run. The clock is told, as it looks for alarms only when it knows one is due (`OneCore.Jobs`).
   defp write(prefix, at) do
-    OneCore.Bucket.write("#{prefix}#{at}-#{Base.encode16(:rand.bytes(4), case: :lower)}", "")
-    OneCore.Jobs.armed(at)
+    key = "#{prefix}#{at}-#{Base.encode16(:rand.bytes(4), case: :lower)}"
+    OneCore.Bucket.write(key, "")
+    OneCore.Jobs.armed(key)
     at
   end
 

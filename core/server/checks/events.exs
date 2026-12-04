@@ -14,7 +14,7 @@ Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2
 
 # The server's clock, which `Database.Timers` tells of each alarm it writes.
 defmodule OneCore.Jobs do
-  def armed(_at), do: :ok
+  def armed(_key), do: :ok
 end
 
 # What `OneCore.Events` asks of the rest of One Core, as a network with one app that has the event answers it.

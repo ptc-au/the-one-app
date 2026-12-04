@@ -866,8 +866,6 @@ defmodule OneCore.Sandbox do
     error -> Logger.warning("What an app's VM compiled wasn't kept: #{Exception.message(error)}")
   end
 
-  # An alarm's key ends in when it's due and its id (`OneCore.Jobs`), which the clock is told.
-  defp arm(key) do
-    with {due, _id} <- key |> Path.basename() |> Integer.parse(), do: OneCore.Jobs.armed(due)
-  end
+  # The clock is told of an alarm written (`OneCore.Jobs`).
+  defp arm(key), do: OneCore.Jobs.armed(key)
 end
