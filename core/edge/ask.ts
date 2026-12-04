@@ -43,7 +43,7 @@ export async function signedBy(key: unknown, signature: unknown, message: string
  * before it waits its turn to send it (`OneCore.Bucket.S3`'s `@at_once`), and one starting under heavy load waited
  * more than a minute for its turn. An ask seen on the wire is no use to anyone after this.
  */
-const FRESH = 15 * 60_000;
+export const FRESH = 15 * 60_000;
 
 /**
  * The answer to `request`, which isn't `verifiedKey`'s, as S3 answers one it refuses: by S3's code, which says

@@ -20,7 +20,10 @@ defmodule OneCore.Container do
 
   Where it runs is where the server that starts it is: with Podman on a network's server
   (`OneCore.Container.Podman`), and where the network's Cloudflare fallback server stands in, as a Cloudflare
-  Container of its own beside the fallback's (`core/edge/fallback/apps.ts`), which `@cloudflare` reaches.
+  Container of its own beside the fallback's (`core/edge/fallback/apps.ts`), which `@cloudflare` reaches. A container
+  the network has one of (`network`) runs there too whichever server starts it, reached through the network's edge
+  (`core/edge/containers.ts`), as one that writes what only one may must be: two servers each running their own would
+  each write over the other's.
   """
 
   # Where the fallback server's container reaches the apps' containers: its Durable Object has Cloudflare send what's
@@ -35,15 +38,20 @@ defmodule OneCore.Container do
   - `env`: what its program is given in its environment, beside `PORT`, as it starts.
   - `memory`: the most it may use, in bytes; 1 GiB unless it's said.
   - `idle`: how long it may go without a `start` before it's stopped, in ms; five minutes unless it's said.
+  - `network`: `true` for the one the network has, whichever server starts it, on Cloudflare; its address is good for
+    15 minutes, so the service asks for it again (`start/3`, `address/3`) at least as often.
   """
   def start(service, path, options \\ []) when is_pid(service) do
     {app, image} = image(service, path)
     options = Keyword.merge([env: %{}, memory: 1024 * 1024 * 1024, idle: :timer.minutes(5)], options)
     name = name(app, path, options[:instance])
+    start = %{name: name, image: image(image["id"]), port: image["port"], env: options[:env], memory: options[:memory], idle: options[:idle]}
 
-    if Application.get_env(:one_core, :fallback, false),
-      do: cloudflare("/start", %{name: name, image: image(image["id"]), port: image["port"], env: options[:env], memory: options[:memory], idle: options[:idle]}) && "#{@cloudflare}/c/#{name}",
-      else: OneCore.Container.Podman.start(podman(name), image["id"], image["port"], options)
+    cond do
+      options[:network] -> edge("/start", start) && edge(name)
+      Application.get_env(:one_core, :fallback, false) -> cloudflare("/start", start) && "#{@cloudflare}/c/#{name}"
+      true -> OneCore.Container.Podman.start(podman(name), image["id"], image["port"], options)
+    end
   end
 
   @doc "Stops the container `start/3` started with the same `path` and `instance` now, if it runs."
@@ -51,9 +59,11 @@ defmodule OneCore.Container do
     {app, _image} = image(service, path)
     name = name(app, path, options[:instance])
 
-    if Application.get_env(:one_core, :fallback, false),
-      do: cloudflare("/stop", %{name: name}) && :ok,
-      else: OneCore.Container.Podman.stop(podman(name))
+    cond do
+      options[:network] -> edge("/stop", %{name: name}) && :ok
+      Application.get_env(:one_core, :fallback, false) -> cloudflare("/stop", %{name: name}) && :ok
+      true -> OneCore.Container.Podman.stop(podman(name))
+    end
   end
 
   @doc """
@@ -64,9 +74,11 @@ defmodule OneCore.Container do
     {app, _image} = image(service, path)
     name = name(app, path, options[:instance])
 
-    if Application.get_env(:one_core, :fallback, false),
-      do: if(cloudflare("/running", %{name: name})["running"], do: "#{@cloudflare}/c/#{name}"),
-      else: OneCore.Container.Podman.address(podman(name))
+    cond do
+      options[:network] -> if(edge("/running", %{name: name})["running"], do: edge(name))
+      Application.get_env(:one_core, :fallback, false) -> if(cloudflare("/running", %{name: name})["running"], do: "#{@cloudflare}/c/#{name}")
+      true -> OneCore.Container.Podman.address(podman(name))
+    end
   end
 
   @doc """
@@ -127,6 +139,22 @@ defmodule OneCore.Container do
       {:error, error} -> raise "The app's container didn't #{String.trim_leading(path, "/")} on Cloudflare: #{Exception.message(error)}"
     end
   end
+
+  # Asks the network's edge of its containers on Cloudflare, as `core/edge/containers.ts` answers.
+  defp edge(path, body) do
+    body = JSON.encode!(body)
+    request = [method: :post, url: address() <> "/containers" <> path, body: body, headers: [{"content-type", "application/json"}], retry: false, receive_timeout: 120_000]
+
+    case OneCore.Edge.ask!(request, "/containers" <> path) do
+      %{status: 200, body: body} -> body
+      %{status: status, body: why} -> raise "The network's container didn't #{String.trim_leading(path, "/")} on Cloudflare: #{status} #{inspect(why)}"
+    end
+  end
+
+  # The address of the network's container `name`, presigned by this server for the edge.
+  defp edge(name), do: address() <> OneCore.Edge.presigned("/containers", "/c/#{name}")
+
+  defp address, do: Application.get_env(:one_core, :address) || raise("The network has no address, where its containers are reached")
 
   @doc "The image `id`'s name in the fallback's Worker, where the edge's deploy adds it (`core/edge/deploy.js`)."
   def image(id), do: "app-" <> String.slice(id, 0, 16)
