@@ -61,15 +61,13 @@ grep -qE '(^|[^[:alnum:]_-])timeout[[:space:]][^|;&]*tooling/release' <<<"$comma
 grep -qE '(^|[[:space:];&])CARGO_TARGET_DIR=|cargo[^|;&]*--target-dir' <<<"$command" &&
   refuse "Don't set CARGO_TARGET_DIR or --target-dir: tooling/network runs target/debug/one from your worktree, and a target folder set elsewhere has it run another worktree's build."
 
-# The Mac is the owner's, and shared: two simulators at once took its load to 300 (17 Nov).
+# The Mac is the owner's, and shared: two simulators at once took its load to 300 (17 Nov), and its load alone is no
+# reason to wait (the skill `iphone`).
 if grep -qE 'simctl[[:space:]]+boot([[:space:]]|$)' <<<"$command"; then
   if [[ $(uname) == Darwin ]]; then on=(bash -c); else on=(ssh -o BatchMode=yes -o ConnectTimeout=5 mac); fi
-  booted=$("${on[@]}" 'xcrun simctl list devices booted | grep "(Booted)"; uptime' 2>/dev/null) || exit 0
-  load=$(sed -n 's/.*load averages*: *\([0-9]*\).*/\1/p' <<<"$booted")
-  booted=$(grep '(Booted)' <<<"$booted")
+  booted=$("${on[@]}" 'xcrun simctl list devices booted | grep "(Booted)"' 2>/dev/null) || exit 0
   [[ -z $booted ]] ||
     refuse "A simulator is booted on the Mac already, and only one may be at a time: use it, by its udid, rather than boot another.
 $booted"
-  ((${load:-0} <= 20)) || refuse "The Mac's load is $load: above 20, don't add to it, and tell whoever you work for."
 fi
 exit 0
