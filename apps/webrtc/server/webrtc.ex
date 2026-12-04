@@ -209,7 +209,7 @@ defmodule WebRTC do
   @impl true
   def call(tool, _inputs, %Call{caller: nil})
       when tool in ~w(ice_servers sender sfu_session sfu_tracks sfu_renegotiate sfu_close),
-      do: raise("WebRTC's #{tool} is for an app's code, which knows who may see what it streams")
+      do: raise(Call.Refused, "WebRTC's #{tool} is for an app's code, which knows who may see what it streams")
 
   # As published (`server/checksums.json`), each build named by its path.
   def call("sender", _inputs, _call) do
@@ -287,7 +287,7 @@ defmodule WebRTC do
   defp session!(session) do
     if is_binary(session) and session =~ ~r/\A[A-Za-z0-9_-]+\z/,
       do: session,
-      else: raise("An SFU session's id is letters, digits, dashes and underscores, as `sfu_session` answered.")
+      else: raise(Call.Refused, "An SFU session's id is letters, digits, dashes and underscores, as `sfu_session` answered.")
   end
 
   defp answered(""), do: %{}
