@@ -43,10 +43,13 @@ defmodule GoogleChatApp do
   @impl true
   def requires do
     %{
-      "core" => ">= 0.37.320",
+      "core" => ">= 0.48.58",
       "database" => "to keep what it's set up with, the spaces it watches and the events it has handled"
     }
   end
+
+  @impl true
+  def environment, do: %{"GOOGLE_CHAT_APP_CREDENTIALS" => "to act as the network's Chat app, with its service account's key"}
 
   @impl true
   def jobs, do: [%{tool: "renew_subscriptions", every: 1800}]

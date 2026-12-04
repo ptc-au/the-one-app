@@ -92,6 +92,15 @@ defmodule Backups do
     }
   end
 
+  @impl true
+  def environment do
+    %{
+      "BACKUPS_BUCKET" => "to back up to the network's own bucket",
+      "BACKUPS_ACCESS_KEY_ID" => "to back up to the network's own bucket",
+      "BACKUPS_SECRET_ACCESS_KEY" => "to back up to the network's own bucket"
+    }
+  end
+
   # Backups is a section of Settings, for the network's owners, who alone see and change them.
   @impl true
   def settings,

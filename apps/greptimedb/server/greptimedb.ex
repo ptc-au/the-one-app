@@ -45,9 +45,18 @@ defmodule GreptimeDB do
   @impl true
   def requires,
     do: %{
-      "core" => ">= 0.37.390",
+      "core" => ">= 0.48.58",
       "database" => "to run GreptimeDB on one server at a time"
     }
+
+  @impl true
+  def environment do
+    %{
+      "GREPTIMEDB_BUCKET" => "to keep GreptimeDB's data in its bucket",
+      "GREPTIMEDB_ACCESS_KEY_ID" => "to keep GreptimeDB's data in its bucket",
+      "GREPTIMEDB_SECRET_ACCESS_KEY" => "to keep GreptimeDB's data in its bucket"
+    }
+  end
 
   # The server holding the app's database lease is elected each minute, so GreptimeDB runs where the lease is.
   @impl true

@@ -36,7 +36,10 @@ defmodule GoogleAccount do
   @grant ~w(grant_type code redirect_uri code_verifier refresh_token)
 
   @impl true
-  def requires, do: %{"core" => ">= 0.48.13", "vault" => "to keep your Google sign-ins"}
+  def requires, do: %{"core" => ">= 0.48.58", "vault" => "to keep your Google sign-ins"}
+
+  @impl true
+  def environment, do: Map.new(@client, &{&1, "to sign Google accounts in with the network's Google client"})
 
   # It has no app, and its Google accounts are listed in the Vault, so it draws itself.
   @impl true

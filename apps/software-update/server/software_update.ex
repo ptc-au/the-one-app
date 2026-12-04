@@ -35,10 +35,13 @@ defmodule SoftwareUpdate do
   @impl true
   def requires do
     %{
-      "core" => ">= 0.34.403",
+      "core" => ">= 0.48.58",
       "sign-in" => "to list your devices"
     }
   end
+
+  @impl true
+  def environment, do: %{"CLOUDFLARE_API_TOKEN" => "to deploy the network's edge"}
 
   # Its data is the network's: one setting, kept for every device of everyone's.
   @impl true
