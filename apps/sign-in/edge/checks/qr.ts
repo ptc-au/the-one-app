@@ -8,11 +8,10 @@ import { clock, step } from "../../../../tooling/explore/explore.ts";
 import { d1 } from "../../../../tooling/explore/d1.ts";
 import type { Run, Scenario } from "../../../../tooling/explore/explore.ts";
 
-/** The Worker's bindings, which each world sets its database in. */
-const env: Record<string, unknown> = {
-  ANDROID_KEYS: [],
-  NETWORK: { owners: async () => ["users/alice"], verifiedKey: async (_url: string, _headers: unknown, body: string) => new URLSearchParams(body).get("client_id"), servers: async () => [], notify: async () => {}, presence: async () => ({ [Symbol.dispose]: () => {} }) },
-};
+/** The edge's `Network`, as a world starts with it: Alice owns the network, which has no servers. */
+const NETWORK = { owners: async () => ["users/alice"], verifiedKey: async (_url: string, _headers: unknown, body: string) => new URLSearchParams(body).get("client_id"), servers: async () => [] as string[], addServer: async (_key: string) => {}, notify: async () => {}, presence: async () => ({ [Symbol.dispose]: () => {} }) };
+/** The Worker's bindings, which each world sets its database and `Network` in. */
+export const env: Record<string, any> = { ANDROID_KEYS: [] };
 Bun.plugin({
   name: "cloudflare:workers",
   setup(build) {
@@ -36,7 +35,7 @@ const MIGRATIONS = join(import.meta.dir, "..", "migrations");
 const ADDRESS = "203.0.113.7";
 const POSTED = ["/browser/token", "/one-time-token/sign-in", "/device/approve"] as const;
 
-type World = { auth: any; db: ReturnType<typeof d1>; own: Map<string, { data: string }>; token?: string; link?: string; cookie?: string };
+export type World = { auth: any; db: ReturnType<typeof d1>; own: Map<string, { data: string }>; token?: string; link?: string; cookie?: string };
 
 /**
  * The app's own blobs, as the edge's `Own` keeps them (`core/edge/presigner/presigner.ts`): `update` reads one, has
@@ -71,13 +70,14 @@ function own(blobs: Map<string, { data: string }>, contended: string[]) {
 }
 
 /** A network with Alice and Mallory in it, each with a phone, and whatever `seed` adds, its statements on `contended` tables steps. */
-function network(contended: string[], seed: (w: World) => Promise<void> = async () => {}) {
+export function network(contended: string[], seed: (w: World) => Promise<void> = async () => {}) {
   return async (): Promise<World> => {
     const db = d1(MIGRATIONS, contended);
     // The network's picture is kept, as the edge's first ten minutes made it (`pictures`).
     const blobs = new Map([["pictures/network", { data: "{}" }]]);
     env.DB = db;
     env.OWN = own(blobs, contended);
+    env.NETWORK = { ...NETWORK };
     const auth = betterAuth({ ...options(ORIGIN, SECRET, db), logger: { disabled: true } });
     const { adapter } = await auth.$context;
     const now = new Date();
@@ -122,7 +122,7 @@ async function poll(w: World) {
   return { ...json, token: token ? decodeURIComponent(token) : undefined };
 }
 
-const query = (r: Run, sql: string) => (r.world as World).db.query(sql);
+export const query = (r: Run, sql: string) => (r.world as World).db.query(sql);
 
 /** Alice's own browser, signed in with her passkey just now, as its cookie says. */
 async function signedIn(w: World) {
@@ -140,7 +140,7 @@ async function laptop(w: World) {
   return { told, in: !!(await w.db.prepare("select id from device where id = 'laptop-key'").first()) };
 }
 
-const ask = (w: World, what: Record<string, unknown>) => asked(w.auth, ORIGIN, what);
+export const ask = (w: World, what: Record<string, unknown>) => asked(w.auth, ORIGIN, what);
 
 /** Whether `who` stopped partway, or failed where the network lost one of its calls: what it did is anyone's guess. */
 const unsure = (r: Run, who: string) =>

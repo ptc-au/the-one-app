@@ -21,7 +21,7 @@ import Bowser from "bowser";
 import * as z from "zod";
 import { keepGoogle, keepNetwork, MOST, removeAll, setOwn } from "./pictures.ts";
 import { bound, traced } from "./traced.ts";
-import { addServer, proves, servers } from "./signed.ts";
+import { addOwner, addServer, owners, proves, servers } from "./signed.ts";
 import type { AuthContext, BetterAuthOptions, BetterAuthPlugin, DBAdapter, GenericEndpointContext, User as AuthUser } from "better-auth";
 
 declare global {
@@ -1127,11 +1127,19 @@ async function reinvite(adapter: Adapter, origin: string, name: string, user: Us
   return { link: joinLink(origin, await invitation(adapter, user, INVITED_FOR)) };
 }
 
-/** The first owner, who the network is built for: their user is made as they're invited, by the name it's built with. */
+/**
+ * The first owner, who the network is built for: their user is made as they're invited, by the name it's built with,
+ * and is its owner from then on (`owners`). Once it has one, nobody else is invited this way, so a server can't make
+ * an owner, or someone who hasn't joined, join as whoever it names.
+ */
 async function inviteOwner(adapter: Adapter, origin: string, name: string, user: User | undefined) {
+  const now = await owners();
+  if (now.length && !now.includes(`users/${name}`)) return { error: `The network's first owner is ${now[0]}. Invite anyone else with sign-in_invite.` };
   if (user && (await joined(adapter, user))) return { joined: true };
   if (!user && !(await free(adapter, name))) return { error: USERNAME.test(name) ? `${name} is taken: someone has it, had it, or the network's addresses use it.` : RULE };
-  return { link: joinLink(origin, await invitation(adapter, user ?? (await made(adapter, origin, name)), INVITED_FOR)) };
+  const first = user ?? (await made(adapter, origin, name));
+  await addOwner(first.id);
+  return { link: joinLink(origin, await invitation(adapter, first, INVITED_FOR)) };
 }
 
 /** Where someone opens an invitation. */
@@ -1320,6 +1328,8 @@ export interface Ask {
   asker?: string;
   /** With `add_server`: the key of the server an owner puts on the network's list. */
   server?: unknown;
+  /** With `add_owner` and `remove_owner`: whom an owner makes one of the network's owners, or takes off them, `users/<name>`. */
+  owner?: unknown;
   /** With `grant`: the tool of the device's own, and what it's asked with, and what the grant is called. */
   tool?: unknown;
   arguments?: unknown;
@@ -1342,6 +1352,16 @@ const PROVEN: Record<string, (about: Omit<Ask, "ask" | "who" | "building">) => [
   // The device it's for is what the call says, from whichever of theirs made it.
   grant: ({ device, tool, arguments: given }) => ["sign-in_grant", { device, tool, arguments: given }],
   add_server: ({ server }) => ["add_server", { key: server }],
+  add_owner: ({ owner }) => ["permissions_share", { artifact: "network", relation: "owner", who: owner }],
+  remove_owner: ({ owner }) => ["permissions_unshare", { artifact: "network", relation: "owner", who: owner }],
+};
+
+/** The proven asks only the network's owners ask (`owners`), as this edge keeps them, whatever a server says. */
+const OWNERS_ONLY: Record<string, string> = {
+  invite: "Only the network's owners invite someone who's in again.",
+  add_server: "Only the network's owners add a server to it.",
+  add_owner: "Only the network's owners make someone else one.",
+  remove_owner: "Only the network's owners take someone off them.",
 };
 
 /** The sign-in page's requests of a passkey, by their path under `/sign-in/auth`, and their methods: those a phone's app makes for its own passkey sheet (`passkeyRequest`). */
@@ -1412,15 +1432,14 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
     if (about.signed === undefined) return { error: "That isn't what you asked from a device of yours: nothing signed it." };
     const why = asker ? await proves(about.signed, asker, call, says, typeof device === "string" ? device : undefined) : "Nobody asked it.";
     if (why) return { error: `That isn't what you asked from a device of yours: ${why}` };
-    if (ask === "invite" && !(await env.NETWORK.owners()).includes(who(asker!))) return { error: "Only the network's owners invite someone who's in again." };
-    if (ask === "add_server" && !(await env.NETWORK.owners()).includes(who(asker!))) return { error: "Only the network's owners add a server to it." };
+    if (OWNERS_ONLY[ask!] && !(await owners()).includes(who(asker!))) return { error: OWNERS_ONLY[ask!] };
   }
   // Every day: each person who joined with Google is asked about there, and taken out where Google refuses their
   // account (`googleSays`), but the network's owners, which their own owners are told of instead.
   if (ask === "google_check") {
     if (!env.GOOGLE_CLIENT_ID) return { checked: 0, removed: [], kept: [], unknown: 0 };
-    const [owners, admitted, { results }] = await Promise.all([
-      env.NETWORK.owners(),
+    const [owning, admitted, { results }] = await Promise.all([
+      owners(),
       domains(),
       DB.prepare(`select account."userId" as id, account."refreshToken" as token from account where account."providerId" = 'google' and account."refreshToken" is not null`).all<{ id: string; token: string }>(),
     ]);
@@ -1433,7 +1452,7 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
       if (says === "unknown") answer.unknown++;
       if (says !== "refused") continue;
       const named = { who: who(person), called: person.called ?? person.name };
-      if (owners.includes(named.who)) answer.kept.push(named);
+      if (owning.includes(named.who)) answer.kept.push(named);
       else answer.removed.push({ ...named, called: await removePerson(adapter, person) });
     }
     return answer;
@@ -1455,7 +1474,19 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
     await addServer(String(about.server));
     return { server: about.server };
   }
-  if (ask === "invite") return named ? reinvite(adapter, origin, named, user, about.again === true) : invite(adapter, origin, about.email);
+  // An owner makes someone who's in one of the network's owners, or takes one off them, leaving at least one.
+  if (ask === "add_owner" || ask === "remove_owner") {
+    const owner = String(about.owner ?? "");
+    const [person] = owner.startsWith("users/") ? await adapter.findMany<User>({ model: "user", where: [{ field: "name", value: owner.slice("users/".length) }] }) : [];
+    if (!person) return { error: `The network's owners are people in it, and ${owner} isn't one.` };
+    if (ask === "add_owner") await addOwner(person.id);
+    else if ((await DB.prepare(`delete from owner where "userId" = ? and (select count(*) from owner) > 1`).bind(person.id).run()).meta.changes === 0 && (await owners()).includes(owner))
+      return { error: `${owner} is the network's only owner. Make someone else one first.` };
+    return { owners: await owners() };
+  }
+  // The network's owners, as this edge keeps them, for any of its servers.
+  if (ask === "owners") return { owners: await owners() };
+  if (ask === "invite") return named ? reinvite(adapter, origin, named, user, about.again === true && !(user && (await owners()).includes(who(user)))) : invite(adapter, origin, about.email);
   // The network's first owner is invited only until they've joined, so a link to join as them isn't made after.
   if (ask === "owner") return inviteOwner(adapter, origin, named, user);
   // An invitation for someone new, which isn't anybody's yet, ended before it's used.
@@ -1731,7 +1762,11 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
   // Someone taken out of the network: nothing acts as them from then on, they sign in nowhere, and what they made stays
   // under the names they had, which nobody else is given (`free`), as GitHub retires the name of an account that
   // still has repos. Someone who never joined made nothing.
-  if (ask === "remove_person") return { removed: await removePerson(adapter, user) };
+  // An owner is taken out only once they're no longer one, which only another owner's signed call does (`remove_owner`).
+  if (ask === "remove_person") {
+    if ((await owners()).includes(who(user))) return { error: `${who(user)} owns the network. Another owner takes them off its owners first.` };
+    return { removed: await removePerson(adapter, user) };
+  }
   // Their username changes, as GitHub's does: they're `users/<to>` from now on. Every name they had stays theirs, so
   // nobody else is given it (`free`) and it can be theirs again, and their key stays sealed by the name it was made
   // under (`keyed`), as a passkey that holds it says. With `check`, it only says whether it may.
