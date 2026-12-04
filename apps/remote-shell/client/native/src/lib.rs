@@ -50,6 +50,31 @@ impl DeviceTools for Runner {
             Ok(json!({"content": [{"type": "text", "text": answer.to_string()}], "structuredContent": answer}))
         })
     }
+
+    /// What Remote Shell's server asks for each call (`apps/remote-shell/server/remote_shell.ex`): a command as it was
+    /// asked, its secrets redeemed, and its 60-second timeout where it said none; a file sent or received at the path a
+    /// download, an upload or a copy named. The apps that run their own commands through it (iPhone Simulator, Stay
+    /// Awake) are asked by their own calls, whose commands their servers make.
+    fn allows(&self, tool: &str, arguments: &Value, call: &client::signed::Call) -> bool {
+        let said = |key: &str| call.arguments.get(key).filter(|value| !value.is_null());
+        let asked = |key: &str| arguments.get(key).filter(|value| !value.is_null());
+        let path = |spec: &str| said(spec).and_then(Value::as_str).and_then(|spec| spec.split_once(':')).map(|(_, path)| json!(path));
+        let secrets = |given: Option<&Value>| given.and_then(Value::as_object).map(|secrets| secrets.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
+        match (tool, call.name.as_str()) {
+            (_, name) if name.starts_with("iphone-simulator_") || name.starts_with("stay-awake_") => true,
+            ("run", "remote-shell_run") => {
+                asked("command") == said("command")
+                    && asked("dir") == said("dir")
+                    && asked("timeout").and_then(Value::as_u64) == Some(said("timeout").and_then(Value::as_u64).unwrap_or(60))
+                    && secrets(asked("secrets")) == secrets(said("secrets"))
+            }
+            ("send_file", "remote-shell_download") | ("receive_file", "remote-shell_upload") => asked("path") == said("path"),
+            ("send_file", "remote-shell_copy") => asked("path") == path("from").as_ref(),
+            ("receive_file", "remote-shell_copy") => asked("path") == path("to").as_ref(),
+            ("copy_local", "remote-shell_copy") => asked("from") == path("from").as_ref() && asked("to") == path("to").as_ref(),
+            _ => false,
+        }
+    }
 }
 
 fn text<'a>(arguments: &'a Value, name: &str) -> Result<&'a str> {
