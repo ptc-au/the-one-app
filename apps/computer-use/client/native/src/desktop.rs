@@ -58,7 +58,6 @@ impl DeviceTools for Desktop {
 
     fn call<'a>(&'a self, tool: &'a str, arguments: Value) -> BoxFuture<'a, Result<Value>> {
         Box::pin(async move {
-            self.stop_idle().await;
             let answer = match tool {
                 "about" => Ok(json!({"name": client::name(), "os": std::env::consts::OS, "desktop": true})),
                 // Cua Driver's own result, whole, which says what it couldn't do itself (`isError`).
@@ -125,18 +124,19 @@ impl Desktop {
             .collect();
         let session = Arc::new(Session { cua, takes, used: Instant::now().into() });
         sessions.insert(name.to_owned(), session.clone());
-        Ok(session)
-    }
-
-    async fn stop_idle(&self) {
-        let mut sessions = self.sessions.lock().await;
-        let idle: Vec<String> =
-            sessions.iter().filter(|(_, s)| s.used.lock().expect("no panics").elapsed() > IDLE).map(|(n, _)| n.clone()).collect();
-        for name in idle {
-            if let Some(session) = sessions.remove(&name) {
-                session.cua.stop().await;
+        // It stops once unused for `IDLE`, whether or not anything's asked after: it was stopped only as the next call
+        // came, so one an agent left ran for hours (4 Dec). The next call starts it again (`running`).
+        let unused = Arc::downgrade(&session);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(IDLE).await;
+                let Some(session) = unused.upgrade() else { return };
+                if session.used.lock().expect("no panics").elapsed() >= IDLE {
+                    return session.cua.stop().await;
+                }
             }
-        }
+        });
+        Ok(session)
     }
 }
 

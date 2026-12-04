@@ -27,6 +27,10 @@ const QUEUE: usize = 16;
 /// A running MCP server's program. It's stopped when this is dropped, or with `stop`.
 pub struct Server {
     child: tokio::sync::Mutex<Child>,
+    /// Its process group, which it leads: a program it starts is in it too, as Computer Use's helper starts itself
+    /// again and then Cua Driver, which outlived the helper killed alone, for hours (4 Dec).
+    #[cfg(unix)]
+    group: Option<i32>,
     stdin: Arc<tokio::sync::Mutex<ChildStdin>>,
     waiting: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>,
     next: AtomicU64,
@@ -70,12 +74,16 @@ impl Server {
     pub async fn start(mut command: Command, log: &std::path::Path) -> Result<Self> {
         let log = std::fs::File::create(log).with_context(|| format!("couldn't write {}", log.display()))?;
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(log).kill_on_drop(true);
+        #[cfg(unix)]
+        command.process_group(0);
         let mut child = command.spawn().context("couldn't start the MCP server")?;
         let stdin = child.stdin.take().context("no stdin")?;
         let stdout = child.stdout.take().context("no stdout")?;
         let waiting: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>> = Default::default();
         let stdin = Arc::new(tokio::sync::Mutex::new(stdin));
         let server = Self {
+            #[cfg(unix)]
+            group: child.id().map(|id| id as i32),
             child: child.into(),
             stdin: stdin.clone(),
             waiting: waiting.clone(),
@@ -145,10 +153,25 @@ impl Server {
         matches!(self.child.lock().await.try_wait(), Ok(None))
     }
 
-    /// Stops its program.
+    /// Stops its program, and what it started.
     pub async fn stop(&self) {
+        self.kill_group();
         let mut child = self.child.lock().await;
         let _ = child.kill().await;
+    }
+
+    fn kill_group(&self) {
+        // SAFETY: it only signals the group this server's program leads.
+        #[cfg(unix)]
+        if let Some(group) = self.group {
+            unsafe { libc::killpg(group, libc::SIGKILL) };
+        }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.kill_group();
     }
 }
 
@@ -242,3 +265,4 @@ impl Programs {
         Ok(server)
     }
 }
+

@@ -1390,6 +1390,7 @@ dependencies = [
  "iroh",
  "jiff",
  "jni 0.21.1",
+ "libc",
  "ndk-context",
  "objc2-ui-kit 0.3.2",
  "opentelemetry",
