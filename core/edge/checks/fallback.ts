@@ -7,7 +7,9 @@
 // passes to the servers (`REQUESTS`), each telling `Presence` as it finds none (`origin.ts`), and the edge's own
 // notifications; the relay's tunnel, run by one server, having none while the relay moves to another; a person's
 // alarm set for later; and time, which passes a look at a time, or the longer spans the fallback waits for at once
-// (`IDLE`, `WAKE`), with a look at the end of each. Each look asks the tunnel first (`Presence.probe`): a server that's
+// (`IDLE`, `WAKE`), with a look at the end of each. The fallback's own program may restart onto an update as it runs,
+// and then says it has taken no call, as what it took is in the program that ended; `Presence` keeps the last it
+// was told, which that program's last word said (`Presence.report`). Each look asks the tunnel first (`Presence.probe`): a server that's
 // ready answers, one restarting has no replica for a moment, and one gone answers 502 or nothing, which `Presence`
 // takes as none once it has lasted `DEAD`, or none once Cloudflare drops its replica, and then takes it as gone. The fallback steps aside while the server is
 // ready as `Presence` has it, and back once it isn't (`OneCore.Servers.Aside`), as it looks, by `ASIDE`; aside, it takes
@@ -54,6 +56,8 @@ type State = {
   relay: boolean;
   /** When the fallback last took a call. */
   called: number | null;
+  /** Whether the fallback's program restarted onto an update since, so it says it has taken no call yet. */
+  forgot: boolean;
   alarm: number | null;
   /** When the server went without a word. */
   went: number | null;
@@ -105,7 +109,7 @@ const AGAIN = 250;
 /** How often a person's app calls again while its call finds no server: once the edge stops holding the last. */
 const RETRY = HOLD;
 
-function machine(name: string, step: typeof decide, probe: typeof probed = probed, unserved: typeof missed = missed, breaks = false, learns = true, outage: typeof alerted = alerted): Machine<State> {
+function machine(name: string, step: typeof decide, probe: typeof probed = probed, unserved: typeof missed = missed, breaks = false, learns = true, outage: typeof alerted = alerted, forgets = false): Machine<State> {
   /** `Presence` looks whether there's a server, and sends what that says. */
   const alert = (state: State): State => {
     const { kept, send } = outage(state.outage, { now: state.now, ready: ready(state), unserved: state.unserved });
@@ -129,13 +133,13 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
         restarting: server === "restarting",
         unserved: state.unserved,
         tunnel,
-        called: state.called,
+        called: forgets && state.forgot ? null : state.called,
         alarms: state.alarm === null ? [] : [state.alarm],
       },
       state.kept,
     );
     const running = act === "start" ? !state.broken : act === "stop" ? false : state.running;
-    return { ...state, server, went: server === "off" ? null : state.went, answered, kept, running, aside: running && state.aside };
+    return { ...state, server, went: server === "off" ? null : state.went, answered, kept, running, aside: running && state.aside, forgot: running && state.forgot };
   };
   const passes = (state: State, by: number) => {
     const now = state.now + by;
@@ -156,8 +160,8 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
     breaks,
     most: 40_000_000,
     init: [
-      { now: WAKE, server: "ready", replica: false, running: false, aside: false, kept: { started: null, slept: null, served: null }, unserved: null, asked: null, answered: null, lost: null, relay: true, called: null, alarm: null, went: null, outage: null, firing: false, sent: null, broken: false, reconnecting: false, calling: false, spell: null, left: 4, ticks: 5 },
-      { now: WAKE, server: "off", replica: false, running: false, aside: false, kept: { started: null, slept: 0, served: null }, unserved: null, asked: null, answered: null, lost: null, relay: true, called: null, alarm: null, went: null, outage: null, firing: false, sent: null, broken: false, reconnecting: false, calling: false, spell: null, left: 4, ticks: 5 },
+      { now: WAKE, server: "ready", replica: false, running: false, aside: false, kept: { started: null, slept: null, served: null }, unserved: null, asked: null, answered: null, lost: null, relay: true, called: null, forgot: false, alarm: null, went: null, outage: null, firing: false, sent: null, broken: false, reconnecting: false, calling: false, spell: null, left: 4, ticks: 5 },
+      { now: WAKE, server: "off", replica: false, running: false, aside: false, kept: { started: null, slept: 0, served: null }, unserved: null, asked: null, answered: null, lost: null, relay: true, called: null, forgot: false, alarm: null, went: null, outage: null, firing: false, sent: null, broken: false, reconnecting: false, calling: false, spell: null, left: 4, ticks: 5 },
     ],
     moves: (state) => {
       const moves: [string, State][] = [];
@@ -168,7 +172,8 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
         moves.push([label, looks || (!ready(state) && ready(next) && next.outage !== null) ? alert(next) : next]);
       };
       if (state.server === "ready") env("the server takes a call", {});
-      if (state.running && !state.aside) env("the fallback takes a call", { called: state.now });
+      if (state.running && !state.aside) env("the fallback takes a call", { called: state.now, forgot: false });
+      if (state.running && !state.forgot) env("the fallback's program restarts onto an update, and says it has taken no call", { forgot: true });
       // It hears the server came or went, and looks.
       if (state.running && state.aside !== said(state)) env(said(state) ? "the fallback steps aside" : "the fallback steps back", { aside: said(state) });
       // A client's request finds no server, whichever it is, or the edge's own notification does. The relay's do while
@@ -255,6 +260,7 @@ export const machines: Machine<State>[] = [
   machine("mutant: the alert fires again each time requests come back", decide, probed, missed, true, true, (was, seen) => alerted(was && { ...was, fired: false }, seen)),
   machine("mutant: it starts whenever no server is ready, as one restarting onto an update isn't", (seen, kept) => decide({ ...seen, restarting: false }, kept), probed, missed, true),
   machine("mutant: it stops once it has run for 5 min, whatever it was asked", (seen, kept) => decide({ ...seen, called: null }, kept), probed, missed, true),
+  machine("mutant: Presence forgets the calls a server's program took before it restarted onto an update, as before 4 Dec", decide, probed, missed, true, true, alerted, true),
   machine("mutant: alarms don't wake it", (seen, kept) => decide({ ...seen, alarms: [] }, kept), probed, missed, true),
   machine("mutant: an alarm the server that's ready runs keeps it running", (seen, kept) => decide(seen.running ? { ...seen, ready: false } : seen, kept), probed, missed, true),
   machine("mutant: the tunnel isn't asked, as before 4 Dec: only a request wakes it", decide, () => null, missed, true),

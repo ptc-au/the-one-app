@@ -51,6 +51,12 @@ export const assumptions = [
     rulesOut: "a call reaching a stopping server's replica after its origin closed being lost: the edge holds and tries it again as it does one finding none (`forward` in `origin.ts`), since a server's origin never answers 502 itself, so nothing ran",
   },
   {
+    id: "server-says-last-call",
+    says: "A server says when it last took a call each time it says what it is, as its program stops too, as that changes its status (`OneCore.Servers.say/0`, which `OneCore.Release` has it do on each change); a program that restarted says none until it takes one, as it's kept in the program's memory.",
+    doc: "core/server/lib/one_core/servers.ex",
+    rulesOut: "the fallback taken as idle and stopped right after its program restarted onto an update: `Presence.report` keeps the last call it was told (`checks/fallback.ts`, mutant: Presence forgets the calls a server's program took before it restarted)",
+  },
+  {
     id: "container-clock",
     says: "In the fallback's Cloudflare Container, a Firecracker microVM with its own kernel, no time service runs and no systemd booted it, so the kernel may never say its clock is synchronised (`adjtimex` keeps TIME_ERROR) and `time-sync.target` is never reached: the server starts there without waiting for either (`synchronised` in `clients/cli/src/serving.rs`), as it does for anything else only a booted host gives. Missing on 3 Dec: the server waited for the clock until it was stopped, every time.",
     doc: "https://www.freedesktop.org/software/systemd/man/latest/systemd.special.html#time-sync.target, https://developers.cloudflare.com/containers/concepts/architecture/, https://github.com/firecracker-microvm/firecracker/blob/main/FAQ.md",

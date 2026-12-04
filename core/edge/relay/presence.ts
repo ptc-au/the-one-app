@@ -102,9 +102,13 @@ export class Presence extends DurableObject<Env> {
    */
   async report(key: string, version: string, protocol: Protocol | undefined, status?: ServerStatus, update?: Reported, devices?: Record<string, string[]>) {
     const was = status && (await this.ctx.storage.get<ServerStatus>(`presence ${key}`));
+    // The last call it took is kept, as one whose program restarted onto an update says it has taken none: those it
+    // took are in the program that ended, whose last word said when. The network's fallback server, told so, stopped
+    // at once as idle while calls came every few seconds (PTC, 4 Dec).
+    const last_call = Math.max(status?.last_call ?? 0, was?.last_call ?? 0) || undefined;
     const now = Date.now();
     this.heard.set(key, now);
-    await this.ctx.storage.put({ [`heard ${key}`]: now, [`version ${key}`]: version, [`protocol ${key}`]: protocol ?? null, ...(status && { [`presence ${key}`]: status }) });
+    await this.ctx.storage.put({ [`heard ${key}`]: now, [`version ${key}`]: version, [`protocol ${key}`]: protocol ?? null, ...(status && { [`presence ${key}`]: { ...status, ...(last_call && { last_call }) } }) });
     if (!(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(now + SILENT / 3);
     // Starting, stopping, joining or leaving moves it, as coming or going does; saying the same again doesn't.
     if (status && (was?.server_membership !== status.server_membership || was?.server_daemon_status !== status.server_daemon_status)) await this.seen(true);
