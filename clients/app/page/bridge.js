@@ -183,13 +183,13 @@ async function respond(view, method, params) {
   // computer's browser shows. Each file comes as base64, the only way one crosses the renderer's JSON channel.
   if (method === "one/files" || method === "one/scan") {
     const scan = method === "one/scan"
-    const chosen = await new Promise((resolve) => {
+    const chosen = await /** @type {Promise<File[]>} */ (new Promise((resolve) => {
       const input = Object.assign(document.createElement("input"), { type: "file", accept: scan ? "image/*" : (params.accept ?? []).join(","), multiple: !scan && params.multiple === true })
       if (scan) input.capture = "environment"
       input.onchange = () => resolve([...(input.files ?? [])])
       input.oncancel = () => resolve([])
       input.click()
-    })
+    }))
     return {
       files: await Promise.all(
         chosen.map(async (file) => {
