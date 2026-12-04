@@ -2,7 +2,7 @@
 // whoever's looking (Sign In & Security under their name), the apps' sections in their groups, then every app they
 // have, A to Z. What's chosen opens beside it on a computer and is pushed over it on a phone. A section is its app's
 // component (`settings/0`), drawn here if the app is trusted and by its page in a frame if it isn't, as the
-// Vault draws an item type's. Updates and an app's page are Settings' own.
+// Vault draws an item type's. An app's page is Settings' own.
 import { createMemo, createOptimisticStore, createProjection, createSignal, For, refresh, Show } from "solid-js"
 import { Avatar, Badge, Button, call, changed, client, component, Empty, Errored, Frame, History, Image, List, ListStyle, Loading, mutation, navigate, render, Row, Screen, Search, Section, Spinner, Split, styles, Switch, Text, toast, tokens, toolInput, View, viewport } from "ui"
 
@@ -45,12 +45,6 @@ interface Serving {
   services: { app: string; service: string; called: string; servers: string[]; lacks: Record<string, string> }[]
 }
 
-/** What `builds` answers that Updates shows. */
-interface Builds {
-  devices: { device: string; build?: string; target?: string }[]
-  latest: Record<string, { build: string }>
-}
-
 const json = <T,>(tool: string, inputs?: object, subject?: string): Promise<T> => call(tool, inputs, { subject }).then(JSON.parse)
 
 /// The sidebar's groups, in order: whoever's looking, then the three the apps' sections are in.
@@ -84,13 +78,12 @@ const look = styles({
   readable: { gap: tokens.length.gutter, maxWidth: tokens.length.readable },
 })
 
-/// What's open beside the sidebar, by its id: a section's (`<app>/<component>`), `updates`, or an app's page
+/// What's open beside the sidebar, by its id: a section's (`<app>/<component>`), or an app's page
 /// (`app:<for>:<name>`), as the screen shown says it, a tool and its arguments (`toolInput`): `settings_section
-/// { app: "sign-in", section: "devices" }` at /settings/sign-in/devices, `settings_updates`, `settings_app { name }`.
+/// { app: "sign-in", section: "devices" }` at /settings/sign-in/devices, or `settings_app { name }`.
 /// The section's own arguments are the section's (Vault's `request`).
 const open = () => {
   const { name, arguments: inputs } = toolInput("settings_sections")
-  if (name === "settings_updates") return "updates"
   if (name === "settings_app") {
     const app = apps.apps.find((one) => one.name === inputs.name && (inputs.for === undefined || one.for === inputs.for))
     return app ? `app:${app.for}:${app.name}` : undefined
@@ -114,7 +107,6 @@ const appInputs = () => {
 /// Shows what an id names beside the sidebar, as a step Back goes back from, or the sidebar alone.
 function setOpen(id?: string) {
   if (!id) return navigate("settings_sections")
-  if (id === "updates") return navigate("settings_updates")
   const [kind, owner, name] = id.split(":")
   if (kind === "app") return navigate("settings_app", { name, for: owner })
   const [app, ...section] = id.split("/")
@@ -132,7 +124,7 @@ function Tile(props: { icon: string | null; small?: boolean }) {
 const tips = [
   { title: "Find a setting fast", body: "Type a few letters in Search to find a setting or an app." },
   { title: "Every app has a page", body: "Open an app under Apps to see whose it is, or update it." },
-  { title: "Updates in one place", body: "Updates shows when this device or an app has a new version ready." },
+  { title: "Updates in one place", body: "Updates shows when this device has a new version ready." },
 ]
 
 /// The sidebar: search, whoever's looking, the apps' sections by group, then every app A to Z.
@@ -159,9 +151,8 @@ function Sidebar(props: { shown?: string }) {
       />
     )
   }
-  const own = () => wanted("Updates")
-  // What a search found: sections, Updates or apps.
-  const found = () => groups.slice(1).some((group) => of(group).length) || own() || apps.apps.some((app) => wanted(app.title))
+  // What a search found: sections or apps.
+  const found = () => groups.slice(1).some((group) => of(group).length) || apps.apps.some((app) => wanted(app.title))
   return (
     <Screen heading="Settings" tips={tips}>
       <Search placeholder="Search settings…" aria-label="Search Settings" value={words()} onChangeText={setWords} />
@@ -178,13 +169,8 @@ function Sidebar(props: { shown?: string }) {
       </Show>
       <For each={groups.slice(1)}>
         {(group) => (
-          <Show when={of(group).length || (group === "system" && own())}>
-            <List>
-              <For each={of(group)} keyed={(one) => one.id}>{row}</For>
-              <Show when={group === "system" && own()}>
-                <Row start={<Image src="updates.svg" alt="" style={look.icon} />} heading="Updates" current={props.shown === "updates"} onPress={() => choose("updates")} />
-              </Show>
-            </List>
+          <Show when={of(group).length}>
+            <List each={of(group)} keyed={(one) => one.id}>{row}</List>
           </Show>
         )}
       </For>
@@ -210,7 +196,7 @@ function Sidebar(props: { shown?: string }) {
   )
 }
 
-/// What's open: a section of an app's, Updates, or an app's page.
+/// What's open: a section of an app's, or an app's page.
 function Detail(props: { id: string }) {
   // The same section while what draws it is: `added` asked again, as it is whenever anything changes, gives new
   // objects, and a new one would draw the section from scratch, losing what's open in it (a live screen's stream).
@@ -224,7 +210,7 @@ function Detail(props: { id: string }) {
     return one && `${one.for}:${one.name}`
   })
   return (
-    <Show when={section()} keyed fallback={<Show when={props.id === "updates"} fallback={<Show when={identity()} keyed>{(identity) => <AppPage identity={identity} />}</Show>}><Updates /></Show>}>
+    <Show when={section()} keyed fallback={<Show when={identity()} keyed>{(identity) => <AppPage identity={identity} />}</Show>}>
       {(section) => <Drawn section={section} />}
     </Show>
   )
@@ -309,41 +295,6 @@ async function doing(does: () => Promise<unknown>) {
   }
 }
 
-/// What's waiting to update: this device. Nothing watches an app's repo: its page's Update takes it to the latest commit. The network's servers' is Software
-/// Update's, at the top of Servers (Devices).
-const updates = createProjection(async () => {
-  const [mine, network, here] = await Promise.all([json<Builds>("builds"), json<Builds>("builds", {}, "network").catch(() => undefined) /* whoever isn't one of the network's owners isn't let read its builds */, client()])
-  const latest = { ...network?.latest, ...mine.latest }
-  const target = mine.devices.find((device) => device.device === here.device)?.target
-  const newest = target && latest[`one/${target}`]?.build
-  return { behind: !!newest && newest !== here.build }
-})
-
-function Updates() {
-  const [working, setWorking] = createSignal<string>()
-  const press = (id: string, does: () => Promise<unknown>) => async () => {
-    setWorking(id)
-    await doing(does)
-    refresh(updates)
-    setWorking()
-  }
-  return (
-    <Screen heading="Updates" back>
-      <Errored heading="Can't show what's waiting to update">
-        <Loading fallback={<Spinner delay />}>
-          <List>
-            <Row
-              heading="This Device"
-              text={updates.behind ? "Update ready" : "Up to date"}
-              action={<Show when={updates.behind}><Button variant="outline" loading={working() === "here"} onPress={press("here", () => client({ update: true }).then(({ message }) => toast(message)))}>Update</Button></Show>}
-            />
-          </List>
-        </Loading>
-      </Errored>
-    </Screen>
-  )
-}
-
 /// Who an app is installed for, as a person reads it.
 const whose = (owner: string) => (owner === "network" ? "Everyone" : owner === me.people[0]?.who ? "You" : owner.split("/").pop()!)
 
@@ -426,7 +377,7 @@ function AppPage(props: { identity: string }) {
 function Settings() {
   // Beside the sidebar, the first section shows until another is chosen, as Raycast's Settings opens on General.
   const opened = createMemo(open)
-  const shown = createMemo(() => opened() ?? (beside() ? (added.sidebar.find((one) => one.group !== "you")?.id ?? "updates") : undefined))
+  const shown = createMemo(() => opened() ?? (beside() ? (added.sidebar.find((one) => one.group !== "you")?.id) : undefined))
   // Back and Forward go through what was open beside the sidebar, as macOS's System Settings' do.
   const [past, setPast] = createSignal<string[]>([])
   const [future, setFuture] = createSignal<string[]>([])

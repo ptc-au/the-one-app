@@ -612,7 +612,28 @@
         "secret": true
       }
     ],
-    "d70": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Crect%20width%3D%2232%22%20height%3D%2232%22%20rx%3D%228%22%20fill%3D%22%23f5a623%22/%3E%3C/svg%3E"
+    "d70": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Crect%20width%3D%2232%22%20height%3D%2232%22%20rx%3D%228%22%20fill%3D%22%23f5a623%22/%3E%3C/svg%3E",
+    "d71": {
+      "id": "software-update/updates",
+      "app": "software-update",
+      "title": "Software Update",
+      "icon": {
+        "$ref": "#/$defs/d72"
+      },
+      "app_icon": {
+        "$ref": "#/$defs/d72"
+      },
+      "trusted": true,
+      "component": "updates",
+      "in": "settings",
+      "name": "Updates",
+      "group": "system",
+      "order": 3,
+      "count": null,
+      "kinds": null,
+      "service": false
+    },
+    "d72": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDAgMTAwIiB3aWR0aD0iMTAwIiBoZWlnaHQ9IjEwMCI+PGRlZnM+CjxsaW5lYXJHcmFkaWVudCBpZD0iYmciIHgxPSIwIiB5MT0iMCIgeDI9IjAiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiNiOWJlYzYiPjwvc3RvcD48c3RvcCBvZmZzZXQ9IjAuNTUiIHN0b3AtY29sb3I9IiM4YTkxOWIiPjwvc3RvcD48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiM1ZjY2NzAiPjwvc3RvcD48L2xpbmVhckdyYWRpZW50Pgo8cmFkaWFsR3JhZGllbnQgaWQ9ImhsIiBjeD0iLjUiIGN5PSItLjA1IiByPSIuODUiPjxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iI2ZmZiIgc3RvcC1vcGFjaXR5PSIuMzgiPjwvc3RvcD48c3RvcCBvZmZzZXQ9Ii41NSIgc3RvcC1jb2xvcj0iI2ZmZiIgc3RvcC1vcGFjaXR5PSIuMDYiPjwvc3RvcD48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiNmZmYiIHN0b3Atb3BhY2l0eT0iMCI+PC9zdG9wPjwvcmFkaWFsR3JhZGllbnQ+CjxsaW5lYXJHcmFkaWVudCBpZD0ibG8iIHgxPSIwIiB5MT0iMCIgeDI9IjAiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiMwMDAiIHN0b3Atb3BhY2l0eT0iMCI+PC9zdG9wPjxzdG9wIG9mZnNldD0iMC42IiBzdG9wLWNvbG9yPSIjMDAwIiBzdG9wLW9wYWNpdHk9IjAiPjwvc3RvcD48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMwMDAiIHN0b3Atb3BhY2l0eT0iMC4xNCI+PC9zdG9wPjwvbGluZWFyR3JhZGllbnQ+Cgo8bGluZWFyR3JhZGllbnQgaWQ9InciIHgxPSIwIiB5MT0iMCIgeDI9IjAiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiNmZmZmZmYiPjwvc3RvcD48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiNlZWYwZjMiPjwvc3RvcD48L2xpbmVhckdyYWRpZW50Pgo8ZmlsdGVyIGlkPSJzaCIgeD0iLTMwJSIgeT0iLTMwJSIgd2lkdGg9IjE2MCUiIGhlaWdodD0iMTcwJSIgY29sb3ItaW50ZXJwb2xhdGlvbi1maWx0ZXJzPSJzUkdCIj48ZmVEcm9wU2hhZG93IGR4PSIwIiBkeT0iMi42IiBzdGREZXZpYXRpb249IjIuNiIgZmxvb2QtY29sb3I9IiMyZjM0M2IiIGZsb29kLW9wYWNpdHk9Ii41NSI+PC9mZURyb3BTaGFkb3c+PGZlRHJvcFNoYWRvdyBkeD0iMCIgZHk9Ii43IiBzdGREZXZpYXRpb249Ii41IiBmbG9vZC1jb2xvcj0iIzJmMzQzYiIgZmxvb2Qtb3BhY2l0eT0iLjM1Ij48L2ZlRHJvcFNoYWRvdz48L2ZpbHRlcj4KPGxpbmVhckdyYWRpZW50IGlkPSJzY3IiIHgxPSIwIiB5MT0iMCIgeDI9IjAiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiM4YmUwZmYiPjwvc3RvcD48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMzYjZjZmYiPjwvc3RvcD48L2xpbmVhckdyYWRpZW50PjwvZGVmcz4KPHBhdGggZD0iTTAgMEgxMDBWMTAwSDBaIiBmaWxsPSJ1cmwoI2JnKSI+PC9wYXRoPjxnPjxwYXRoIGQ9Ik0wIDBIMTAwVjEwMEgwWiIgZmlsbD0idXJsKCNobCkiPjwvcGF0aD48cGF0aCBkPSJNMCAwSDEwMFYxMDBIMFoiIGZpbGw9InVybCgjbG8pIj48L3BhdGg+CjxnIGZpbHRlcj0idXJsKCNzaCkiPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDUwIDUwKSBzY2FsZSgwLjkwNjEpIHRyYW5zbGF0ZSgtNDYuMDEgLTUwKSI+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoNTAgNTApIHNjYWxlKDEuMCkgdHJhbnNsYXRlKC01MCAtNTApIj48cGF0aCBkPSJNNTAgMjJhMjggMjggMCAxIDEtMjYuNiAxOS4zIiBmaWxsPSJub25lIiBzdHJva2U9InVybCgjdykiIHN0cm9rZS13aWR0aD0iOCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIj48L3BhdGg+PHBhdGggZD0iTTE0IDMwbDEwLjUgMTQuNUwzOCAzNFoiIGZpbGw9InVybCgjdykiIHN0cm9rZT0idXJsKCN3KSIgc3Ryb2tlLXdpZHRoPSIzIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48L3BhdGg+PHBhdGggZD0iTTUwIDM2djE1bDkgNyIgZmlsbD0ibm9uZSIgc3Ryb2tlPSJ1cmwoI3cpIiBzdHJva2Utd2lkdGg9IjciIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCI+PC9wYXRoPjwvZz48L2c+PC9nPgo8L2c+PC9zdmc+Cg=="
   },
   "Settings": {
     "answers": {
@@ -644,6 +665,9 @@
           },
           {
             "$ref": "#/$defs/d17"
+          },
+          {
+            "$ref": "#/$defs/d71"
           }
         ]
       },
@@ -768,8 +792,7 @@
       },
       "sign-in_pictures": {
         "$ref": "#/$defs/d42"
-      },
-      "settings_updates": {}
+      }
     },
     "page": "client/index.html#updates",
     "size": [
@@ -878,6 +901,9 @@
           },
           {
             "$ref": "#/$defs/d17"
+          },
+          {
+            "$ref": "#/$defs/d71"
           },
           {
             "id": "home-screen/general",
@@ -2371,6 +2397,9 @@
             "$ref": "#/$defs/d17"
           },
           {
+            "$ref": "#/$defs/d71"
+          },
+          {
             "id": "encryption/device",
             "app": "encryption",
             "title": "Encryption",
@@ -2539,6 +2568,9 @@
                 },
                 {
                   "$ref": "#/$defs/d17"
+                },
+                {
+                  "$ref": "#/$defs/d71"
                 }
               ]
             }
@@ -2587,6 +2619,9 @@
                 },
                 {
                   "$ref": "#/$defs/d17"
+                },
+                {
+                  "$ref": "#/$defs/d71"
                 }
               ]
             }
@@ -2755,6 +2790,9 @@
           },
           {
             "$ref": "#/$defs/d17"
+          },
+          {
+            "$ref": "#/$defs/d71"
           },
           {
             "id": "settings/wake-ups",

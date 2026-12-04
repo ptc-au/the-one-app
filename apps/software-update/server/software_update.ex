@@ -50,6 +50,10 @@ defmodule SoftwareUpdate do
   @impl true
   def widgets, do: [%{name: "Dev Builds", tool: "widget", sizes: ["4x4"]}]
 
+  # Updates is a section of Settings: whether this device's app has a newer build ready.
+  @impl true
+  def settings, do: [%{in: "settings", name: "Updates", component: "updates", icon: "client/updates.svg", group: "system", order: 3}]
+
   @impl true
   def tools do
     devices = %{

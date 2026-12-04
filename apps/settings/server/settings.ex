@@ -1,7 +1,7 @@
 defmodule Settings do
   @moduledoc """
   Settings: one app where every app brings its settings, as macOS's System Settings has its panes and Raycast's
-  Settings its extensions. Its own are Updates and an app's page; the rest are other apps' components, which they
+  Settings its extensions. Its own is an app's page; the rest are other apps' components, which they
   declare in their manifest (`settings/0`, SKILL.md): a section in its sidebar, or a group in a page another section
   offers (a device's), each drawn by the app that brings it.
   """
@@ -106,16 +106,6 @@ defmodule Settings do
           required: ["app"]
         },
         outputs: %{type: "object", properties: %{section: %{type: "object"}}, required: ["section"]}
-      },
-      %{
-        name: "updates",
-        read_only: true,
-        ui: "client/index.html",
-        path: "updates",
-        runtime_version: 9,
-        description: "Settings' Updates: this device's update. An app's is its page's Update (`apps_update`).",
-        inputs: %{type: "object", properties: %{}},
-        outputs: %{type: "object", properties: %{}}
       },
       %{
         name: "app",
@@ -225,8 +215,6 @@ defmodule Settings do
     one = if inputs["section"], do: Enum.find(theirs, &(&1.component == inputs["section"])), else: List.first(theirs)
     if one, do: %{section: one}, else: raise(Call.Refused, "#{app} adds no section #{inputs["section"]} to Settings.")
   end
-
-  def call("updates", _inputs, _call), do: %{}
 
   def call("wake_ups", %{"device" => device}, call), do: device(call, device, "subscriptions", %{})
 

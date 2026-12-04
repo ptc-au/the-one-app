@@ -1,0 +1,44 @@
+{
+  "Updates": {
+    "component": "updates",
+    "answers": {
+      "builds": {
+        "devices": [
+          {
+            "device": "d1",
+            "build": "0.26.89+3790.abc",
+            "target": "linux-x86_64"
+          }
+        ],
+        "latest": {
+          "one/linux-x86_64": {
+            "build": "0.26.90+3800.abc"
+          }
+        }
+      },
+      "one/client": {
+        "device": "d1",
+        "build": "0.26.89+3790.abc",
+        "theme": null
+      }
+    }
+  },
+  "Up to date": {
+    "like": "Updates",
+    "answers": {
+      "one/client": {
+        "device": "d1",
+        "build": "0.26.90+3800.abc",
+        "theme": null
+      }
+    }
+  },
+  "Can't Show": {
+    "like": "Updates",
+    "answers": {
+      "builds": {
+        "$error": "Sign-In isn't answering right now."
+      }
+    }
+  }
+}

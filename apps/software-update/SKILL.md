@@ -21,6 +21,9 @@ it ended, or its time is up, which that deploy stops itself a minute before, rol
 It deploys with the network's Cloudflare API token, `CLOUDFLARE_API_TOKEN` in each server's environment (its env
 file, which its secrets manager writes), a token that can edit Workers and read the zone of the network's address.
 
+Its section of Settings, Updates, shows whether this device's app has a newer build ready, with Update, which updates
+it as the app's own Check for Updates does. An app's update is on its page in Settings.
+
 ## Dev builds
 
 `dev_builds` lists your devices (Sign-In's apps), each with whether it gets dev builds, and `set_dev_build` switches

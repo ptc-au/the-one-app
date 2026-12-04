@@ -11,15 +11,15 @@ metadata:
 Settings is one app where every app brings its settings, as macOS's System Settings has its panes. Its sidebar has
 whoever's looking (Sign In & Security under their name), the sections apps add, in three groups, then every app they
 have, A to Z, each with its own page: who it's for, whether it's trusted, its notifications, its update, and Remove
-App. Updates is its own: Software Update for the network's servers, this device, and each app with an update ready.
+App.
 
 - `sections` lists what the apps you have add, as below, each with its app's title and icon and its red count.
 - `apps` lists the apps you have as the sidebar shows them; One Core's `apps` says the rest of each.
 - `badge` is the red count on Settings' icon: what waits in its sections, together.
 
 Each of its screens is a tool that only reads and its arguments, which a link names and a browser's address shows:
-`section` (`one:settings#section&app=sign-in&section=devices`, /settings/sign-in/devices), `updates`
-(/settings/updates), or `app`, an app's page (`one:settings#app&name=<name>&for=<who it's for>`, /settings/apps/<name>).
+`section` (`one:settings#section&app=sign-in&section=devices`, /settings/sign-in/devices), or `app`, an app's page
+(`one:settings#app&name=<name>&for=<who it's for>`, /settings/apps/<name>).
 A link's other arguments are the section's own, which its component reads from `link()`: Vault's `request`
 (`one:settings#section&app=vault&section=accounts&request=<id>`).
 
