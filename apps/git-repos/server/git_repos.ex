@@ -761,7 +761,8 @@ defmodule GitRepos do
           end
         end)
 
-      if Enum.any?(results, &(elem(&1, 1) == :ok)), do: pushed(name)
+      # When it was pushed is for `list`, not what git is answered, which waited 245 ms for it (4 Dec).
+      if Enum.any?(results, &(elem(&1, 1) == :ok)), do: Task.start(fn -> pushed(name) end)
       Wire.report(results)
     after
       if file, do: File.rm(file)
