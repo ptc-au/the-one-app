@@ -4,7 +4,7 @@ defmodule OneCore.Container.Image do
   `Dockerfile` (`server/bridge/Dockerfile`) is built with Podman, as `docker build` would build it, from that folder
   alone, and kept in the bucket as an OCI archive by its image's ID, `containers/<id>.tar`, beside what it listens on,
   `containers/<id>.json`. The app's build is given `<folder>/image.json`, saying which image is its and its port (its
-  `EXPOSE`), which is how every server, and a restore, runs the same image (`OneCore.Container`).
+  `EXPOSE`, or none for one whose program talks over its standard input and output), which is how every server, and a restore, runs the same image (`OneCore.Container`).
 
   An image is built once for the files it's built from: what they built is kept as `containers/built/<their hash>`,
   so a deploy of the app whose folder didn't change, from any server, builds nothing, and needs no Podman. One that
@@ -79,7 +79,9 @@ defmodule OneCore.Container.Image do
       port =
         case Map.keys(JSON.decode!(ports) || %{}) do
           [exposed] -> exposed |> String.split("/") |> hd() |> String.to_integer()
-          _ -> raise "its Dockerfile EXPOSEs #{ports}: it needs one port, which its program listens on"
+          # Its program talks over its standard input and output alone (`OneCore.Container.open/4`).
+          [] -> nil
+          _ -> raise "its Dockerfile EXPOSEs #{ports}: it needs one port, which its program listens on, or none"
         end
 
       archive = Path.join(work, "image.tar")

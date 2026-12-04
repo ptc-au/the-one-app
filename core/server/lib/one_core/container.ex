@@ -15,6 +15,9 @@ defmodule OneCore.Container do
   A service runs one container of a folder, or one for each of what it runs (`instance`), as a browser's service runs
   one per browser.
 
+  A container can also be a program's, run as a session over its standard input and output, as `docker run -i` runs
+  one (`open/4`): Sandbox runs an untrusted app's VM so.
+
   Where it runs is where the server that starts it is: with Podman on a network's server
   (`OneCore.Container.Podman`), and where the network's Cloudflare fallback server stands in, as a Cloudflare
   Container of its own beside the fallback's (`core/edge/fallback/apps.ts`), which `@cloudflare` reaches.
@@ -65,6 +68,32 @@ defmodule OneCore.Container do
       do: if(cloudflare("/running", %{name: name})["running"], do: "#{@cloudflare}/c/#{name}"),
       else: OneCore.Container.Podman.address(podman(name))
   end
+
+  @doc """
+  Runs `command`, a program in the image of the app `app` (its module) built from the folder `path` up and its
+  arguments, in a container of its own, with its standard input and output as a port the calling process owns, in
+  stream mode, its standard error in its output: `{:ok, port}`, or `{:error, why}`. The container is the program's:
+  it goes once the program ends, or `close/1` stops it. It has no network but a loopback of its own, none of this
+  machine's files but its `mounts`, and nothing of this server's environment.
+
+  - `mounts`: paths of this machine it may use, each where it is here, as `{path, :read}` or `{path, :write}`.
+  - `env`: its environment, by name.
+  - `memory`: the most it may use, in bytes, or `nil` for no limit but the machine's.
+  """
+  def open(app, path, command, options \\ []) do
+    options = Keyword.merge([mounts: [], env: %{}, memory: nil], options)
+
+    json = OneCore.Apps.Version.own(app, path <> "/image.json")
+
+    cond do
+      json == nil -> {:error, "The app has no image built from #{path}/Dockerfile: deploying it again builds it"}
+      Application.get_env(:one_core, :fallback, false) -> {:error, "The Cloudflare fallback runs no container as a program's session yet"}
+      true -> OneCore.Container.Podman.open(JSON.decode!(json)["id"], command, options)
+    end
+  end
+
+  @doc "Stops the container of a program `open/4` gave as a port, at once."
+  def close(port), do: OneCore.Container.Podman.close(port)
 
   @doc "Why this server can't run apps' containers, or `nil` where it can: a service's `lacks/0` for a container's."
   def lacks do

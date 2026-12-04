@@ -31,6 +31,74 @@ defmodule OneCore.Container.Podman do
     end
   end
 
+  @doc """
+  Runs `[program | arguments]` in a container of the image `id` of its own, as `OneCore.Container.open/4` says, with
+  `mounts`, `env` and `memory`: `{:ok, port}`, or `{:error, why}`. Its standard input and output are the port's own
+  (Podman's `passthrough`), so nothing it says is kept in a log. It's labelled with this server's VM (`one.session`), so
+  one a VM that ended left behind is stopped as the next starts (`swept/0`).
+  """
+  def open(id, [program | arguments], options) do
+    with {:ok, podman} <- found(),
+         :ok <- loaded(id) do
+      name = "one-session-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower) <> "-" <> String.slice(OneCore.Server.key(), 0, 8)
+      mounts = Enum.flat_map(options[:mounts], fn {path, :read} -> ["--volume", "#{path}:#{path}:ro"]; {path, :write} -> ["--volume", "#{path}:#{path}"] end)
+      memory = if m = options[:memory], do: ["--memory", to_string(m), "--memory-swap", to_string(m)], else: []
+      env = Enum.flat_map(options[:env], fn {key, value} -> ["--env", "#{key}=#{value}"] end)
+
+      args =
+        ~w(run --interactive --rm --init --log-driver passthrough --network none --cap-drop ALL --security-opt no-new-privileges) ++
+          ~w(--read-only --tmpfs /tmp --workdir /tmp --pids-limit 4096 --name) ++
+          [name, "--label", "one.server=#{OneCore.Server.key()}", "--label", "one.session=#{System.pid()}"] ++
+          memory ++ mounts ++ env ++ [id, program | arguments]
+
+      {:ok, Port.open({:spawn_executable, podman}, [:binary, :stream, :exit_status, :use_stdio, :stderr_to_stdout, args: args, env: [{~c"NOTIFY_SOCKET", false}]])}
+    end
+  rescue
+    e -> {:error, "The program's container didn't start: #{Exception.message(e)}"}
+  end
+
+  @doc "Stops the container of a program `open/3` gave as a port, at once: its name is in the command that runs it."
+  def close(port) do
+    with {:os_pid, pid} <- Port.info(port, :os_pid),
+         {:ok, command} <- File.read("/proc/#{pid}/cmdline"),
+         [_, name | _] <- Enum.drop_while(String.split(command, <<0>>), &(&1 != "--name")),
+         do: Enum.each(Rules.close(pid, name), &session/1)
+
+    :ok
+  end
+
+  @doc """
+  Stops the programs' containers (`open/3`) of this server that a VM of it before this one started: as it starts, and
+  as the keeper looks, since a Podman client the VM before started may make one after.
+  """
+  def swept do
+    case podman(["ps", "--all", "--filter", "label=one.server=#{OneCore.Server.key()}", "--filter", "label=one.session", "--format", "json"], 30) do
+      %{exit: 0, stdout: json} ->
+        found = for c <- JSON.decode!(json), do: {c["Id"], c["Labels"]["one.session"]}
+        Enum.each(Rules.swept(found, System.pid()), &session/1)
+
+      _ ->
+        nil
+    end
+
+    :ok
+  end
+
+  defp session({:kill, pid}), do: OneCore.Command.run(["kill", "-KILL", to_string(pid)], 10)
+  defp session({:remove, name}), do: podman(["rm", "--force", "--time", "0", name], 30)
+
+  defp found do
+    case System.find_executable("podman") do
+      nil -> {:error, "This server can't run the program's container: Podman isn't installed, which is all a server needs for one"}
+      podman -> {:ok, podman}
+    end
+  end
+
+  defp loaded(id) do
+    if podman(["image", "exists", id], 10).exit != 0, do: load(id)
+    :ok
+  end
+
   @doc "Stops the container `name` now, if it runs."
   def stop(name), do: GenServer.call(__MODULE__, {:stop, name})
 
@@ -61,12 +129,14 @@ defmodule OneCore.Container.Podman do
   @impl true
   def handle_info(:adopt, state) do
     Process.send_after(self(), :look, @look)
+    swept()
     state = Enum.reduce(running(), state, fn {name, {url, idle}}, state -> elem(act(state, &Rules.adopt(&1, name, url, now(), idle)), 1) end)
     {:noreply, state}
   end
 
   def handle_info(:look, state) do
     Process.send_after(self(), :look, @look)
+    swept()
     {:noreply, state} = if state.containers == %{}, do: {:noreply, state}, else: act(state, &Rules.gone(&1, Map.keys(running())))
     act(state, &Rules.idle(&1, now()))
   end
@@ -112,7 +182,7 @@ defmodule OneCore.Container.Podman do
 
   # Loads its image if it isn't here, runs it, and gives its address once it answers.
   defp up(name, id, port, options) do
-    if podman(["image", "exists", id], 10).exit != 0, do: load(id)
+    loaded(id)
 
     # Started in a systemd scope of its own where this server is a systemd service, so it outlives the server, as the
     # Containers app's do (`Containers.Podman.start/2`): conmon would otherwise be in the service's cgroup, which
@@ -125,7 +195,9 @@ defmodule OneCore.Container.Podman do
         ["--memory", to_string(options[:memory]), "--pids-limit", "4096", "--publish", "127.0.0.1::#{port}", "--env", "PORT=#{port}"] ++
         Enum.flat_map(options[:env], fn {key, value} -> ["--env", "#{key}=#{value}"] end) ++ [id]
 
-    case OneCore.Command.run(scope ++ ["podman" | args], 120) do
+    # Podman passes a server's systemd socket (`NOTIFY_SOCKET`) on to its containers, through which their program
+    # could tell systemd the server is ready or stopping.
+    case OneCore.Command.run(scope ++ ["podman" | args], 120, env: [{"NOTIFY_SOCKET", false}]) do
       %{exit: 0} -> :ok
       %{stderr: why} -> raise "The app's container didn't start: #{String.trim(why)}"
     end
@@ -136,7 +208,8 @@ defmodule OneCore.Container.Podman do
   end
 
   defp load(id) do
-    file = Path.join(System.tmp_dir!(), "one-image-#{id}.tar")
+    # Its own file, as two may load it at once.
+    file = Path.join(System.tmp_dir!(), "one-image-#{id}-#{System.unique_integer([:positive])}.tar")
 
     try do
       if OneCore.Bucket.download_file("containers/#{id}.tar", file) == :absent,

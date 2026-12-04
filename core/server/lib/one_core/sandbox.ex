@@ -1,7 +1,7 @@
 defmodule OneCore.Sandbox do
   @moduledoc """
   The sandbox an untrusted app runs in: its version's code runs in an Erlang VM of its own, a child of this
-  server's, behind this machine's process sandbox, never in this server's VM. Any of the network's servers runs one
+  server's, behind the wall, a container of its own, never in this server's VM. Any of the network's servers runs one
   for anyone, since what it reaches is only what this server hands it. The wall is the app `sandbox`, which One
   Core asks one thing of: start this program under this policy and give me its pipes (`Sandbox.start/3`). Without it,
   no untrusted app runs, and a call to one says why.
@@ -40,7 +40,7 @@ defmodule OneCore.Sandbox do
   """
   @behaviour :gen_statem
   require Logger
-  alias OneCore.{Artifact, Bucket, Builds, Call, Command, Apps, Release, Server, Servers, User, Writes}
+  alias OneCore.{Artifact, Bucket, Builds, Call, Apps, Release, Server, Servers, User, Writes}
   alias OneCore.Apps.Calls
   alias OneCore.Call.State
   alias OneCore.Apps.{Store, Version}
@@ -122,12 +122,8 @@ defmodule OneCore.Sandbox do
     end
   end
 
-  # Kills what a port runs, the wall, and with it the program behind it, which goes with the wall everywhere.
-  defp kill(port) do
-    with {:os_pid, pid} <- Port.info(port, :os_pid) do
-      Command.run(["kill", "-KILL", to_string(pid)], 10)
-    end
-  end
+  # Stops what a port runs, the wall and the program behind it, as the wall does (`Sandbox.stop/1`).
+  defp kill(port), do: Apps.run(["network"], "sandbox", fn _at, versions -> versions["sandbox"].app.stop(port) end)
 
   # Starts a program behind the wall, which the app `sandbox` is, with its pipes as a port this process owns.
   defp walled(program, arguments, policy) do

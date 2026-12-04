@@ -19,6 +19,9 @@ defmodule OneCore.Container.Rules do
   `used`, when it was last started, how long it may go unused, `idle`, its `url` once it's up, and whether it's to
   `stop` once it is. Each function is given it and what happened, with the time, and gives the new state and what to
   do: `{:run, name}`, `{:stop, name}` and `{:reply, from, answer}`.
+
+  A program's container (`OneCore.Container.open/4`) isn't kept here: it's its caller's, and goes as its program ends,
+  or as its caller closes it (`close/2`); one whose caller's VM ended is stopped as the next looks (`swept/2`).
   """
   @moduledoc pure: true
 
@@ -110,4 +113,16 @@ defmodule OneCore.Container.Rules do
       do: {containers, []},
       else: {Map.put(containers, name, %{state: :running, waiting: [], used: now, idle: idle, url: url, stop: false}), []}
   end
+
+  @doc """
+  What stops a program's container (`OneCore.Container.open/4`), named `name`, whose Podman client is the process
+  `client`: the client first, so it can't go on to make or start it, then the container, made or not.
+  """
+  def close(client, name), do: [{:kill, client}, {:remove, name}]
+
+  @doc """
+  What stops the programs' containers found here that an earlier VM of this server started, whose callers are gone
+  with it: `found` is each one's name with the VM that started it, and `vm` this one.
+  """
+  def swept(found, vm), do: for({name, started} <- found, started != vm, do: {:remove, name})
 end
