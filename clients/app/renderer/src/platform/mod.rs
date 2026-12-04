@@ -64,22 +64,22 @@ pub(crate) mod rail;
 mod conformance;
 mod snapshot;
 mod cover;
+mod frame;
 mod handover;
+mod happened;
 #[cfg(feature = "fake")]
 mod headless;
-mod input;
+mod landing;
 #[cfg(not(feature = "fake"))]
 mod native;
 mod open;
 mod pages;
 mod panel;
-mod touch;
-mod turn;
 mod window;
 use cover::{BLANK, FADES_IN, QUIET, SHOWN_WITHIN, SPLASH, Cover, covered, whole};
 use handover::{Whose, swaps, whose};
 use window::fit;
-pub(crate) use input::Input;
+pub(crate) use happened::Input;
 mod frame_clock;
 mod frame_timing;
 pub use frame_timing::Frames;
