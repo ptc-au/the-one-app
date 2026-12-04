@@ -48,7 +48,7 @@ end
 
 defmodule OneCore.Artifact, do: defstruct([:prefix, :reached])
 # Each app runs on the version it was loaded at, which a call passed on says (`OneCore.Call`): none, here.
-defmodule OneCore.Apps, do: def(number(_artifact), do: nil)
+defmodule OneCore.Apps, do: def(generation(_artifact), do: nil)
 defmodule OpenTelemetry.Ctx, do: (def get_current, do: nil; def attach(_ctx), do: :ok)
 defmodule OpenTelemetry, do: def(status(_code, _message), do: nil)
 defmodule OpenTelemetry.Span, do: (def set_status(_span, _status), do: :ok; def end_span(_span), do: :ok)
