@@ -5,6 +5,7 @@
 // `react/<id>/<actor>/<emoji>`.
 import type { Needs, Pid, Plain } from "../../../core/runtime/types/needs.d.ts";
 import * as board from "./board.ts";
+import { search } from "./search.ts";
 
 export type Message = {
   id: string;
@@ -21,7 +22,8 @@ type Call =
   | { call: "reply"; id: string; body: string; author: string; profile?: string }
   | { call: "read"; channel: string; limit?: number }
   | { call: "thread"; id: string }
-  | { call: "react"; id: string; emoji: string; actor: string; remove?: boolean };
+  | { call: "react"; id: string; emoji: string; actor: string; remove?: boolean }
+  | { call: "search"; query: string; channel?: string; wasm?: boolean };
 
 export type Ask = Call & { from: Pid; ref: number };
 export type State = { posts: number };
@@ -96,6 +98,16 @@ async function answer(state: State, ask: Ask, needs: Needs): Promise<{ result: P
       const ids = (await needs.kv.list<string>(`replies/${root.id}/`)).map(([, id]) => id);
       const messages = await Promise.all([root.id, ...ids].map(async (id) => ({ ...(await needs.kv.get<Message>(`msg/${id}`)), reactions: await reactions(id, needs) })));
       return { result: { messages }, next: state };
+    }
+    case "search": {
+      const prefix = ask.channel ? `chan/${board.channel(ask.channel)}/` : "chan/";
+      const ids = (await needs.kv.list<string>(prefix)).map(([, id]) => id);
+      const posts = await Promise.all(ids.map((id) => needs.kv.get<Message>(`msg/${id}`)));
+      const bodies = posts.map((m) => m?.body ?? "");
+      const start = needs.time();
+      const found = ask.wasm === false ? search(bodies, ask.query) : search(bodies, ask.query, needs.wasm("search.wasm"));
+      const ns = Number(needs.time() - start);
+      return { result: { ids: found.map((i) => ids[i]), searched: bodies.length, ns }, next: state };
     }
     case "react": {
       const msg = await needs.kv.get<Message>(`msg/${ask.id}`);

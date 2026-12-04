@@ -2,7 +2,7 @@
 //! first time, in the order it came back; either way it's recorded with the step. A process killed while it waits has
 //! each need it waits on cancelled, so nothing it asked for goes on after it.
 use crate::engine::{Asked, Got, Shared};
-use deno_core::{OpState, op2};
+use deno_core::{OpState, op2, v8};
 use deno_error::JsErrorBox;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
@@ -313,4 +313,38 @@ pub fn op_random_bytes(state: &mut OpState, #[smi] step: u32, #[buffer] out: &mu
 pub fn op_step_done(state: &mut OpState, #[smi] step: u32, #[string] failed: &str) {
     let failed = (!failed.is_empty()).then(|| failed.to_string());
     host(state).borrow_mut().ended.push((step, failed));
+}
+
+/// A WebAssembly module of the step's app, by its path: compiled by V8 once for every isolate in this process (the
+/// compiled code shared between threads), its hash recorded so a replay takes the same one.
+#[op2]
+pub fn op_wasm<'s>(scope: &mut v8::PinScope<'s, '_>, #[smi] step: u32, #[string] path: String) -> Result<v8::Local<'s, v8::Value>, JsErrorBox> {
+    let host = deno_core::JsRuntime::op_state_from(scope).borrow().borrow::<Shared>().clone();
+    let state = deno_core::JsRuntime::op_state_from(scope);
+    let got = answered(&state.borrow(), step, "wasm", json!(path), |host| {
+        let h = host.borrow();
+        let code = h.steps.get(&step).map(|r| r.code);
+        match code.and_then(|c| h.wasm_paths.get(&(c, path.clone()))) {
+            Some(hash) => Got::Value(json!(hash)),
+            None => Got::Failed(format!("no WebAssembly module {path}")),
+        }
+    })?;
+    let hash = match got {
+        Got::Value(v) => v.as_str().unwrap_or_default().to_string(),
+        Got::Failed(e) => return Err(JsErrorBox::generic(e)),
+        _ => return Err(JsErrorBox::generic("a wasm need's result is a hash")),
+    };
+    let shared = crate::engine::COMPILED.lock().unwrap().get(&hash).map(|c| v8::WasmModuleObject::from_compiled_module(scope, c));
+    let module = match shared {
+        Some(m) => m,
+        None => {
+            let bytes = host.borrow().wasm.get(&hash).cloned().ok_or_else(|| JsErrorBox::generic(format!("no WebAssembly module {hash}")))?;
+            let m = v8::WasmModuleObject::compile(scope, &bytes);
+            if let Some(m) = m {
+                crate::engine::COMPILED.lock().unwrap().insert(hash, m.get_compiled_module());
+            }
+            m
+        }
+    };
+    module.map(Into::into).ok_or_else(|| JsErrorBox::generic(format!("{path} doesn't compile")))
 }

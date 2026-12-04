@@ -10,6 +10,7 @@ import {
   op_send,
   op_step_done,
   op_time,
+  op_wasm,
 } from "ext:core/ops";
 
 const { ObjectDefineProperty, SafeMap, Promise, PromisePrototypeThen, BigInt } = primordials;
@@ -74,7 +75,7 @@ const needs = Object.freeze({
   }),
   sleep: (ms) => need("sleep", ms),
   fetch: (request) => need("fetch", request),
-  wasm: (path) => sync("wasm", path),
+  wasm: (path) => op_wasm(step(), path),
 });
 
 // Time: Date and performance read the step's recorded clock.

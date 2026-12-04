@@ -51,6 +51,7 @@ pub struct StepLog {
 /// A step in flight.
 pub struct Running {
     pub pid: Pid,
+    pub code: Code,
     pub log: StepLog,
     pub cancel: Rc<needs::Cancel>,
     pub replay: Option<Rc<needs::Replay>>,
@@ -69,8 +70,13 @@ pub struct Host {
     pub kv: rusqlite::Connection,
     pub table: Arc<needs::Table>,
     pub pids: Arc<std::sync::atomic::AtomicU64>,
+    /// WebAssembly modules' bytes by hash, and each version's by path.
     pub wasm: HashMap<String, Vec<u8>>,
+    pub wasm_paths: HashMap<(Code, String), String>,
 }
+
+/// WebAssembly modules V8 compiled, by hash, for every isolate in the process.
+pub static COMPILED: std::sync::LazyLock<std::sync::Mutex<HashMap<String, v8::CompiledWasmModule>>> = std::sync::LazyLock::new(Default::default);
 
 pub type Shared = Rc<RefCell<Host>>;
 
@@ -85,6 +91,7 @@ deno_core::extension!(
         needs::op_random,
         needs::op_random_bytes,
         needs::op_step_done,
+        needs::op_wasm,
     ],
     esm_entry_point = "ext:one_runtime/runtime.js",
     esm = [dir "js", "runtime.js"],
@@ -189,6 +196,7 @@ impl Engine {
             table: options.table,
             pids: options.pids,
             wasm: HashMap::new(),
+            wasm_paths: HashMap::new(),
         }));
         needs::kv_tables(&host.borrow().kv)?;
         js.op_state().borrow_mut().put::<Shared>(host.clone());
@@ -254,6 +262,12 @@ impl Engine {
             deno_core::scope!(scope, &mut self.js);
             self.modules.load(scope, files, entry)?
         };
+        for (path, bytes) in files.iter().filter(|(p, _)| p.ends_with(".wasm")) {
+            let hash = crate::modules::hex(&crate::modules::sha256(bytes));
+            let mut host = self.host.borrow_mut();
+            host.wasm.insert(hash.clone(), bytes.clone());
+            host.wasm_paths.insert((code, path.clone()), hash);
+        }
         if self.modules.fresh(code) {
             let ns = self.modules.namespace(code);
             self.call(|scope, fns| {
@@ -445,7 +459,7 @@ impl Engine {
         };
         self.host.borrow_mut().steps.insert(
             step,
-            Running { pid, log, cancel: Rc::new(needs::Cancel::default()), replay, calls: 0, returned: 0 },
+            Running { pid, code, log, cancel: Rc::new(needs::Cancel::default()), replay, calls: 0, returned: 0 },
         );
         let run = self.fns.run.clone();
         let r = self.call_cut(|scope, _| {
