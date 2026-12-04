@@ -84,9 +84,10 @@ stops = fn profile ->
   end
 end
 
-# A request that raised, but for the bucket not saying what it did, which is the network's to do, or a copy that was
-# removed between its listing and its reading (by a keep of a newer one): opening says so, and opens as it's asked again.
-raised = fn run -> Enum.find_value(run.results, fn {who, {:raised, why}} -> if(not (why =~ ~r/[Tt]he bucket|the copy is gone/), do: "#{who} raised: #{why}"); _ -> nil end) end
+# A request that raised, but for the bucket not saying what it did, which is the network's to do. A copy gone between
+# its listing and its reading raises "the copy is gone", which is no one's but ours: another's keep of a newer copy
+# removed it, and opening must never fail for that.
+raised = fn run -> Enum.find_value(run.results, fn {who, {:raised, why}} -> if(not (why =~ ~r/[Tt]he bucket/), do: "#{who} raised: #{why}"); _ -> nil end) end
 
 Explore.main([
   %{
