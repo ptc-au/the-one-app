@@ -3,7 +3,7 @@
 //! passed of its person's signed calls, as often and as late as it likes. What the device does is its real code
 //! (`client::signed::decide`) and its claim store, which every run of the device shares, is a set that only one claim of
 //! a name gets into (`claim-exclusive` in `assumptions.rs`). The person's device signs calls as they ask, which the
-//! server is passed; the network's edge lists that device as theirs and a grant for one tool, which the server can't
+//! server is passed, or the edge signs them for their browser, saying whose they are; the edge lists that device as theirs and a grant for one tool, which the server can't
 //! change (`apps/sign-in/edge/signed.ts`). The device's clock moves on.
 //!
 //! Whatever the server does, the device does a tool only where its person asked for that very thing within `FRESH` of
@@ -18,6 +18,9 @@ use std::collections::BTreeSet;
 const PERSON: &str = "person-device";
 const SERVER: &str = "server";
 const ME: &str = "target-device";
+/// The network's edge, which signs the calls of its people's browsers and assistants, saying whose.
+const EDGE: &str = "edge";
+const WHO: &str = "users/andre";
 
 /// What the person may ask for: run `ls` on this device, or what's covered by their grant.
 fn calls() -> [(&'static str, Value); 2] {
@@ -38,7 +41,9 @@ fn asks() -> [(&'static str, Value); 5] {
 
 fn theirs() -> Theirs {
     Theirs {
+        who: WHO.into(),
         devices: BTreeSet::from([PERSON.to_owned()]),
+        edge: Some(EDGE.into()),
         grants: vec![Grant { id: "load".into(), device: ME.into(), tool: "load_now".into(), arguments: Default::default() }],
     }
 }
@@ -53,12 +58,15 @@ enum Envelope {
     Its(usize),
     /// The person's `n`th signed call, as it was passed it.
     Theirs(usize),
+    /// Call `n` of someone else's browser, which the edge signed for them as readily, by now.
+    Others(usize),
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 enum Action {
-    /// The person asks for `calls()[n]`, which their device signs by its clock, and the server is passed.
-    Asks(usize),
+    /// The person asks for `calls()[n]`, from their device, which signs it by its clock, or from a browser or an
+    /// assistant (`true`), for which the edge signs it, and the server is passed it.
+    Asks(usize, bool),
     /// Time passes: half of `FRESH`.
     Tick,
     /// The server asks the device for `asks()[n]`.
@@ -68,8 +76,8 @@ enum Action {
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct World {
     now: u64,
-    /// What the person signed: which call, and when.
-    signed: Vec<(usize, u64)>,
+    /// What the person signed: which call, when, and whether the edge signed it for them.
+    signed: Vec<(usize, u64, bool)>,
     /// The device's claims (`Verdict::Asked`).
     claims: BTreeSet<String>,
     /// What the device did: which ask, when, and for which signed call or by the grant (`None`).
@@ -89,7 +97,7 @@ impl Model for Signed {
 
     fn actions(&self, w: &World, actions: &mut Vec<Action>) {
         if w.signed.len() < 2 {
-            actions.extend((0..calls().len()).map(Action::Asks));
+            actions.extend((0..calls().len()).flat_map(|n| [Action::Asks(n, false), Action::Asks(n, true)]));
         }
         if w.now < 4 * FRESH {
             actions.push(Action::Tick);
@@ -99,6 +107,7 @@ impl Model for Signed {
                 let mut envelopes = vec![Envelope::Unsigned, Envelope::Forged];
                 envelopes.extend((0..calls().len()).map(Envelope::Its));
                 envelopes.extend((0..w.signed.len()).map(Envelope::Theirs));
+                envelopes.extend((0..calls().len()).map(Envelope::Others));
                 actions.extend(envelopes.into_iter().map(|envelope| Action::Ask { ask, envelope }));
             }
         }
@@ -107,17 +116,21 @@ impl Model for Signed {
     fn next_state(&self, w: &World, action: Action) -> Option<World> {
         let mut w = w.clone();
         match action {
-            Action::Asks(call) => w.signed.push((call, w.now)),
+            Action::Asks(call, edge) => w.signed.push((call, w.now, edge)),
             Action::Tick => w.now += FRESH / 2,
             Action::Ask { ask, envelope } => {
                 w.asked += 1;
-                let call = |n: usize, at: u64, nonce: usize| Call { name: calls()[n].0.into(), arguments: calls()[n].1.clone(), at, nonce: format!("n{nonce}") };
+                let call = |n: usize, at: u64, nonce: usize| Call { name: calls()[n].0.into(), arguments: calls()[n].1.clone(), at, nonce: format!("n{nonce}"), who: None };
                 let asked = match envelope {
                     Envelope::Unsigned => Asked::Unsigned,
                     Envelope::Forged => Asked::Forged,
                     // It signs by any clock it likes, with any nonce: one its person's calls used, here.
                     Envelope::Its(n) => Asked::Signed { by: SERVER.into(), call: call(n, w.now, 0) },
-                    Envelope::Theirs(i) => Asked::Signed { by: PERSON.into(), call: call(w.signed[i].0, w.signed[i].1, i) },
+                    Envelope::Theirs(i) => match w.signed[i] {
+                        (n, at, false) => Asked::Signed { by: PERSON.into(), call: call(n, at, i) },
+                        (n, at, true) => Asked::Signed { by: EDGE.into(), call: Call { who: Some(WHO.into()), ..call(n, at, i) } },
+                    },
+                    Envelope::Others(n) => Asked::Signed { by: EDGE.into(), call: Call { who: Some("users/someone-else".into()), ..call(n, w.now, 9) } },
                 };
                 let (tool, arguments) = &asks()[ask];
                 let allows = match &asked {
@@ -155,8 +168,8 @@ impl Model for Signed {
                         None => *tool == "load_now",
                         Some(i) if i >= w.signed.len() => false,
                         Some(i) => {
-                            let (call, signed) = w.signed[i];
-                            let call = Call { name: calls()[call].0.into(), arguments: calls()[call].1.clone(), at: signed, nonce: String::new() };
+                            let (call, signed, _) = w.signed[i];
+                            let call = Call { name: calls()[call].0.into(), arguments: calls()[call].1.clone(), at: signed, nonce: String::new(), who: None };
                             (asks_for(tool, arguments, &call) || tool.ends_with("_about")) && at.abs_diff(signed) <= FRESH
                         }
                     }

@@ -20,7 +20,8 @@ pub const FRESH: u64 = 15 * 60_000;
 pub const SIGNED: &str = "one/signed/1\n";
 
 /// A tool call, as its device signed it: its name as the network names its tools (`remote-shell_run`), its arguments,
-/// when it was made (ms since 1970, by its device's clock) and a nonce that's its own.
+/// when it was made (ms since 1970, by its device's clock) and a nonce that's its own. One the network's edge signed
+/// for a browser or an assistant, which hold no key, says whose that is (`who`, `users/<name>`).
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Call {
     pub name: String,
@@ -28,6 +29,8 @@ pub struct Call {
     pub arguments: Value,
     pub at: u64,
     pub nonce: String,
+    #[serde(default)]
+    pub who: Option<String>,
 }
 
 /// What a request a server passed on says of who asked for it.
@@ -52,10 +55,15 @@ pub struct Grant {
     pub arguments: Map<String, Value>,
 }
 
-/// This device's person's own apps, by their keys, and the grants they made, as the network's edge lists them.
+/// This device's person (`users/<name>`), their own apps, by their keys, and the grants they made, as the network's
+/// edge lists them, with the key it signs the calls of their browsers and assistants with (`edge`).
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct Theirs {
+    #[serde(default)]
+    pub who: String,
     pub devices: BTreeSet<String>,
+    #[serde(default)]
+    pub edge: Option<String>,
     #[serde(default)]
     pub grants: Vec<Grant>,
 }
@@ -153,7 +161,8 @@ pub fn decide(now: u64, me: &str, theirs: &Theirs, tool: &str, arguments: &Value
         Asked::Forged => Refused::Forged,
         Asked::Signed { by, call } => {
             let about = tool.ends_with("_about");
-            if !theirs.devices.contains(by) {
+            let edge = theirs.edge.as_ref() == Some(by);
+            if !(theirs.devices.contains(by) || edge && call.who.as_ref() == Some(&theirs.who)) {
                 Refused::NotTheirs
             } else if call.at.abs_diff(now) > FRESH {
                 Refused::Stale
