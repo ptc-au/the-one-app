@@ -71,7 +71,8 @@ async function transaction(schema, fun) {
     sync("db.rollback", null);
     throw e;
   }
-  sync("db.commit", null);
+  // Answered once what it wrote is logged in the bucket, where there's one, as the database app answers.
+  if (sync("db.commit", null)) await need("db.log", null);
   return result;
 }
 

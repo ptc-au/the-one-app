@@ -9503,8 +9503,10 @@ dependencies = [
  "deno_web",
  "deno_webidl",
  "ed25519-dalek 2.2.0",
+ "flate2",
  "getrandom 0.3.4",
  "rusqlite",
+ "rusty-s3",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -9516,6 +9518,7 @@ dependencies = [
  "swc_ts_fast_strip",
  "tokio",
  "ureq",
+ "url",
 ]
 
 [[package]]

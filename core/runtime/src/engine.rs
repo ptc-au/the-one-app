@@ -80,6 +80,10 @@ pub struct Host {
     /// Each app's database, opened when it's first used, in `db_dir` (in memory without one).
     pub dbs: HashMap<App, rusqlite::Connection>,
     pub db_dir: Option<std::path::PathBuf>,
+    pub bucket: Option<Arc<needs::Bucket>>,
+    /// Each app's last log entry's number, and each step's write waiting to be logged.
+    pub logged: HashMap<App, u64>,
+    pub logging: HashMap<Step, (String, Vec<u8>)>,
     pub table: Arc<needs::Table>,
     pub pids: Arc<std::sync::atomic::AtomicU64>,
     /// WebAssembly modules' bytes by hash, and each version's by path.
@@ -130,6 +134,9 @@ pub struct Options {
     pub record: bool,
     /// The folder each app's database is kept in, as `<app>.sqlite`; in memory without one.
     pub db: Option<std::path::PathBuf>,
+    /// The bucket each write to a database is logged in before its transaction answers, as the database app's is;
+    /// none without one.
+    pub bucket: Option<needs::Bucket>,
     pub table: Arc<needs::Table>,
     pub pids: Arc<std::sync::atomic::AtomicU64>,
     pub snapshot: Option<&'static [u8]>,
@@ -142,6 +149,7 @@ impl Default for Options {
             restarts: Restarts { max: 3, window: 5_000 },
             record: false,
             db: None,
+            bucket: None,
             table: Arc::default(),
             pids: Arc::new(1.into()),
             snapshot: None,
@@ -241,6 +249,9 @@ impl Engine {
             apps: HashMap::new(),
             dbs: HashMap::new(),
             db_dir: options.db,
+            bucket: options.bucket.map(Arc::new),
+            logged: HashMap::new(),
+            logging: HashMap::new(),
             table: options.table,
             pids: options.pids,
             wasm: HashMap::new(),

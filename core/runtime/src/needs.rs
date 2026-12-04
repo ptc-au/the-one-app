@@ -85,6 +85,76 @@ fn killed() -> JsErrorBox {
     JsErrorBox::generic("killed")
 }
 
+/// An S3 bucket, as the network's: its address with the bucket's name as its path, and its keys.
+pub struct Bucket {
+    pub bucket: rusty_s3::Bucket,
+    pub credentials: rusty_s3::Credentials,
+    pub agent: ureq::Agent,
+}
+
+impl Bucket {
+    pub fn new(address: &str, access_key_id: &str, secret_access_key: &str) -> anyhow::Result<Self> {
+        let url = url::Url::parse(address)?;
+        let name = url.path().trim_matches('/').to_string();
+        let mut endpoint = url.clone();
+        endpoint.set_path("/");
+        let bucket = rusty_s3::Bucket::new(endpoint, rusty_s3::UrlStyle::Path, name, "auto")?;
+        let agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+        Ok(Self { bucket, credentials: rusty_s3::Credentials::new(access_key_id, secret_access_key), agent })
+    }
+
+    /// Writes a blob only if there's none at `key`, as the database app's log is written.
+    fn write(&self, key: &str, data: Vec<u8>) -> Result<(), String> {
+        use rusty_s3::S3Action;
+        let url = self.bucket.put_object(Some(&self.credentials), key).sign(std::time::Duration::from_secs(60));
+        let req = ureq::http::Request::put(url.as_str()).header("If-None-Match", "*").body(data).map_err(|e| e.to_string())?;
+        let res = self.agent.run(req).map_err(|e| e.to_string())?;
+        match res.status().as_u16() {
+            200 => Ok(()),
+            412 => Err(format!("{key} was already written")),
+            status => Err(format!("the bucket answered {status} for {key}")),
+        }
+    }
+}
+
+/// What the transaction just committed changed, as the database app logs it (`Database.Log.changed/1`): the pages
+/// SQLite put in its write-ahead log (https://www.sqlite.org/fileformat2.html#the_write_ahead_log), each by its
+/// number, and the file's size in pages, compressed; `None` where it changed nothing. The log is emptied after, so it
+/// holds the next transaction alone.
+fn changed(db: &rusqlite::Connection, file: &std::path::Path) -> Result<Option<Vec<u8>>, String> {
+    use std::io::Write;
+    let mut wal = file.as_os_str().to_owned();
+    wal.push("-wal");
+    let bytes = std::fs::read(&wal).unwrap_or_default();
+    if bytes.len() < 32 {
+        return Ok(None);
+    }
+    let page = u32::from_be_bytes(bytes[8..12].try_into().unwrap()) as usize;
+    let salt = &bytes[16..24];
+    let (mut pages, mut size, mut at) = (std::collections::BTreeMap::new(), 0u32, 32);
+    while at + 24 + page <= bytes.len() && &bytes[at + 8..at + 16] == salt {
+        let number = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+        let ends = u32::from_be_bytes(bytes[at + 4..at + 8].try_into().unwrap());
+        pages.insert(number, &bytes[at + 24..at + 24 + page]);
+        if ends > 0 {
+            size = ends;
+        }
+        at += 24 + page;
+    }
+    let entry = if size == 0 {
+        None
+    } else {
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        z.write_all(&size.to_be_bytes()).map_err(|e| e.to_string())?;
+        for (number, data) in &pages {
+            z.write_all(&number.to_be_bytes()).and_then(|_| z.write_all(data)).map_err(|e| e.to_string())?;
+        }
+        Some(z.finish().map_err(|e| e.to_string())?)
+    };
+    db.query_row("pragma wal_checkpoint(truncate)", [], |_| Ok(())).map_err(|e| e.to_string())?;
+    Ok(entry)
+}
+
 /// The app's database: SQLite, a file of its own, opened as the database app opens one.
 fn database<'h>(h: &'h mut crate::engine::Host, app: crate::scheduler::App) -> Result<&'h rusqlite::Connection, String> {
     if !h.dbs.contains_key(&app) {
@@ -94,7 +164,7 @@ fn database<'h>(h: &'h mut crate::engine::Host, app: crate::scheduler::App) -> R
             None => rusqlite::Connection::open_in_memory(),
         }
         .map_err(|e| e.to_string())?;
-        db.execute_batch("pragma journal_mode = wal; pragma synchronous = off; pragma busy_timeout = 5000; create table if not exists runtime_schema (n integer not null)")
+        db.execute_batch("pragma journal_mode = wal; pragma synchronous = off; pragma wal_autocheckpoint = 0; pragma busy_timeout = 5000; create table if not exists runtime_schema (n integer not null)")
             .map_err(|e| e.to_string())?;
         h.dbs.insert(app, db);
     }
@@ -202,6 +272,19 @@ pub async fn op_need(state: Rc<RefCell<OpState>>, #[smi] step: u32, #[string] na
                 Ok(Value::Null)
             }
             "fetch" => fetch(&args).await,
+            // The step's write, logged in the bucket before its transaction answers.
+            "db.log" => {
+                let (bucket, write) = {
+                    let mut h = host.borrow_mut();
+                    (h.bucket.clone(), h.logging.remove(&step))
+                };
+                match (bucket, write) {
+                    (Some(bucket), Some((key, data))) => {
+                        tokio::task::spawn_blocking(move || bucket.write(&key, data)).await.map_err(|e| e.to_string()).and_then(|r| r).map(|_| Value::Null)
+                    }
+                    _ => Err("no write to log".to_string()),
+                }
+            }
             _ => Err(format!("no need {name}")),
         };
         match r {
@@ -272,12 +355,33 @@ pub fn op_need_sync(state: &mut OpState, #[smi] step: u32, #[string] name: Strin
             "db.begin" | "db.query" | "db.commit" | "db.rollback" => {
                 let mut h = host.borrow_mut();
                 let app = h.steps.get(&step).map(|r| r.app).unwrap_or_default();
-                database(&mut h, app).and_then(|db| match name.as_str() {
+                let name_of = h.apps.iter().find(|(_, a)| **a == app).map(|(n, _)| n.clone()).unwrap_or_default();
+                let file = h.db_dir.as_ref().filter(|_| h.bucket.is_some()).map(|d| d.join(format!("{name_of}.sqlite")));
+                let mut entry = None;
+                let r = database(&mut h, app).and_then(|db| match name.as_str() {
                     "db.begin" => db_begin(db, &args),
                     "db.query" => db_query(db, &args),
-                    "db.commit" => db.execute_batch("commit").map(|_| Value::Null).map_err(|e| e.to_string()),
+                    // Where there's a bucket, what the transaction changed waits to be logged there (`db.log`), and
+                    // the commit says so.
+                    "db.commit" => {
+                        db.execute_batch("commit").map_err(|e| e.to_string())?;
+                        if let Some(file) = &file {
+                            entry = changed(db, file)?;
+                        }
+                        Ok(Value::Null)
+                    }
                     _ => db.execute_batch("rollback").map(|_| Value::Null).map_err(|e| e.to_string()),
-                })
+                });
+                match (r, entry) {
+                    (Ok(_), Some(entry)) => {
+                        let number = h.logged.entry(app).or_insert(0);
+                        *number += 1;
+                        let key = format!("runtime/{name_of}/log/{number:016}");
+                        h.logging.insert(step, (key, entry));
+                        Ok(json!(true))
+                    }
+                    (r, _) => r,
+                }
             }
             _ => Err(format!("no need {name}")),
         };
