@@ -286,7 +286,7 @@ pub(crate) fn answered(client: &Client, result: &Value) -> Result<ExitCode> {
 pub(crate) async fn command(client: &Client, args: &[String]) -> Result<ExitCode> {
     let (words, flags) = args.split_at(args.iter().take_while(|arg| !arg.starts_with("--")).count());
     let name = words.join("_");
-    let (listed, listed_result) = match client.fresh("tools/list", &json!({})).await {
+    let (listed, listed_result) = match client.fresh("tools/list", &json!({}), false).await {
         Ok(listed) => (listed, Ok(())),
         Err(error) => (client.cached("tools/list", &json!({})).unwrap_or_default(), Err(error)),
     };
@@ -310,7 +310,7 @@ pub(crate) async fn command(client: &Client, args: &[String]) -> Result<ExitCode
                 .collect();
             // What a server says now, or what one last said if none is answering.
             let says = async |method: &str, params: Value| match listed_result {
-                Ok(()) => client.fresh(method, &params).await.ok(),
+                Ok(()) => client.fresh(method, &params, false).await.ok(),
                 Err(_) => client.cached(method, &params),
             };
             // An app with no tools can still have a skill: the UI library's says how an app is written with it. It's

@@ -298,6 +298,6 @@ impl Client {
     pub async fn retry(&self) -> Result<()> {
         self.reconnect();
         self.moved(|now| matches!(now.connection(), Connection::Behind(_)).then(|| now.with(Connection::Reconnecting)).flatten());
-        self.fresh("resources/list", &json!({})).await.map(drop)
+        self.fresh("resources/list", &json!({}), false).await.map(drop)
     }
 }

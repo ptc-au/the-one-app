@@ -106,7 +106,7 @@ impl Client {
             self.refresh_listed();
             return Ok(known);
         }
-        Box::pin(self.fresh("tools/list", &json!({}))).await?;
+        Box::pin(self.fresh("tools/list", &json!({}), false)).await?;
         Ok(self.listed.lock().expect("no ask panics").clone().unwrap_or_default())
     }
 
@@ -115,12 +115,13 @@ impl Client {
         self.listed().await.is_ok_and(|listed| listed.reads.contains(tool))
     }
 
-    /// Refreshes what this client knows of the tools in the background, once at a time.
+    /// Refreshes what this client knows of the tools in the background, once at a time, as a server said they changed:
+    /// asked in the background (`rpc::background`), so it doesn't wake the network's sleeping fallback server.
     pub fn refresh_listed(&self) {
         let Some(client) = self.me.upgrade() else { return };
         self.runtime.spawn(async move {
             let Ok(_listing) = client.listing.try_lock() else { return };
-            let _ = client.fresh("tools/list", &json!({})).await;
+            let _ = client.fresh("tools/list", &json!({}), true).await;
         });
     }
 

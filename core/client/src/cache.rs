@@ -27,18 +27,18 @@ impl Client {
     /// Asks the server for `method`, which only reads, and keeps its answer. A list of files is answered once it's
     /// whole (`keep_whole`). Where what's kept says its ETag (`_meta.etag`), it's asked with it (`ifNoneMatch`, as
     /// HTTP's `If-None-Match`), and a server that answers it isn't modified is answered with what's kept: a `one`
-    /// command asked for the whole of PTC's tools each time it ran, 780 KB, a second over a relay.
-    pub async fn fresh(&self, method: &str, params: &Value) -> Result<Value> {
+    /// command asked for the whole of PTC's tools each time it ran, 780 KB, a second over a relay. Asked in the
+    /// `background` (`rpc::background`) where nobody asks it right then, as what a server said changed, which neither
+    /// wakes the network's sleeping fallback server nor keeps it awake.
+    pub async fn fresh(&self, method: &str, params: &Value, background: bool) -> Result<Value> {
         let kept = self.cached(method, params);
-        let etag = kept.as_ref().and_then(|kept| kept["_meta"]["etag"].as_str());
-        let asked = match etag {
-            Some(etag) => {
-                let mut asked = params.clone();
-                asked["_meta"]["ifNoneMatch"] = json!(etag);
-                asked
-            }
-            None => params.clone(),
-        };
+        let mut asked = params.clone();
+        if let Some(etag) = kept.as_ref().and_then(|kept| kept["_meta"]["etag"].as_str()) {
+            asked["_meta"]["ifNoneMatch"] = json!(etag);
+        }
+        if background {
+            asked["_meta"]["background"] = json!(true);
+        }
         let response = self.request(method, asked).await?;
         if let Some(kept) = kept.filter(|_| response["_meta"]["notModified"] == true) {
             return Ok(kept);
@@ -443,27 +443,29 @@ impl Subscription {
         }
         for (key, method, params, generation, tx) in spawned {
             let shown = self.clone();
-            tokio::spawn(async move { shown.fetch(key, method, params, generation, Some(tx)).await });
+            tokio::spawn(async move { shown.fetch(key, method, params, generation, Some(tx), true).await });
         }
     }
 
     /// Asks the server again for what the view still reads that `changed` says may have changed, and tells the view
     /// as each answer changes. What the view hasn't read since it was last told something changed is no longer shown,
     /// as a screen it went on from, and is forgotten rather than asked again: read again, what was kept is shown at
-    /// once and asked again behind it.
+    /// once and asked again behind it. It's asked in the background: nobody asked it right then, and a server said it
+    /// changed for a call that kept it awake already (PTC, 5 Dec: a Mac nobody had touched for hours asked its views
+    /// again at every change anyone made, which kept PTC's server up).
     pub async fn refresh(&self, changed: &Changed) -> usize {
-        self.refetch(|query| changed.covers(&query.method, &query.params)).await
+        self.refetch(|query| changed.covers(&query.method, &query.params), true).await
     }
 
     /// Asks the server again for what the view still reads that's stale (`STALE_TIME`), as its user returns to it, as
     /// TanStack Query's `refetchOnWindowFocus`: what changed while they were away, a server said (`refresh`).
     pub async fn refetch_stale(&self) {
-        self.refetch(stale).await;
+        self.refetch(stale, false).await;
     }
 
     /// Asks the server again for what the view still reads that `which` says, and tells the view as each answer
-    /// changes, as `refresh` says. → how many it asked for.
-    async fn refetch(&self, which: impl Fn(&Query) -> bool) -> usize {
+    /// changes, as `refresh` says, in the `background` where nobody asked. → how many it asked for.
+    async fn refetch(&self, which: impl Fn(&Query) -> bool, background: bool) -> usize {
         let mut asks = Vec::new();
         let mut waiting = Vec::new();
         let dropped;
@@ -489,7 +491,7 @@ impl Subscription {
             }
         }
         let fetches = asks.into_iter().map(|(key, method, params, generation)| async move {
-            self.fetch(key, method, params, generation, None).await;
+            self.fetch(key, method, params, generation, None, background).await;
         });
         let joins = waiting.into_iter().map(|mut rx| async move {
             let _ = rx.wait_for(|done| *done).await;
@@ -530,7 +532,7 @@ impl Subscription {
                 let (tx, rx) = watch::channel(false);
                 query.fetching = Some((query.invalidated, rx));
                 let (shown, key, method, params, generation) = (self.clone(), key.clone(), method.to_owned(), params.clone(), query.invalidated);
-                tokio::spawn(async move { shown.fetch(key, method, params, generation, Some(tx)).await });
+                tokio::spawn(async move { shown.fetch(key, method, params, generation, Some(tx), false).await });
             }
             return Ok(query.response.clone());
         }
@@ -566,7 +568,7 @@ impl Subscription {
         if revalidate {
             let shown = self.clone();
             let method = method.to_owned();
-            tokio::spawn(async move { shown.fetch(key, method, params, 0, Some(tx)).await });
+            tokio::spawn(async move { shown.fetch(key, method, params, 0, Some(tx), false).await });
         }
         Ok(response)
     }
@@ -588,7 +590,7 @@ impl Subscription {
             Ok(tx) => {
                 // Said in the app's log, as a read a window waits on: one a server holds, as it starts, holds the window.
                 eprintln!("{} had nothing kept, so it waits for a server", asked(method, params));
-                let fresh = self.client.fresh(method, params).await;
+                let fresh = self.client.fresh(method, params, false).await;
                 self.asking.lock().expect("no view panics").remove(key);
                 let _ = tx.send(Some(fresh.as_ref().map(Value::clone).map_err(|error| format!("{error:#}"))));
                 fresh
@@ -598,7 +600,7 @@ impl Subscription {
                 match answer {
                     Ok(answer) => answer.map_err(anyhow::Error::msg),
                     // Whoever asked first stopped waiting before it was answered: this asks itself.
-                    Err(_) => self.client.fresh(method, params).await,
+                    Err(_) => self.client.fresh(method, params, false).await,
                 }
             }
         }
@@ -611,9 +613,10 @@ impl Subscription {
         params: Value,
         generation: u64,
         done: Option<watch::Sender<bool>>,
+        background: bool,
     ) {
         let asked = Instant::now();
-        let fresh = self.client.fresh(&method, &params).await;
+        let fresh = self.client.fresh(&method, &params, background).await;
         let mut notify = false;
         {
             let mut responses = self.responses.lock().expect("no view panics");

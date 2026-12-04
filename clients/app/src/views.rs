@@ -168,7 +168,7 @@ impl Views {
         request["uri"] = json!(resource);
         let read = match self.client.cached("resources/read", &request) {
             Some(read) => read,
-            None => self.client.fresh("resources/read", &request).await?,
+            None => self.client.fresh("resources/read", &request, false).await?,
         };
         let file = &read["contents"][0];
         let kind = file["mimeType"].as_str().unwrap_or_default().to_owned();
