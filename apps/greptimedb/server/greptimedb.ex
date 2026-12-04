@@ -9,7 +9,7 @@ defmodule GreptimeDB do
   each client what it gathered of itself (the hook `measured`), stamped with the device and person its request proved
   it is; the edge keeps its spans a minute at a time (`edge/worker.ts`). Each export is kept in the app's own artifact
   as it is, OTLP, and sent on from there in a batch (`ingest/1`), oldest first: as a server has exported for
-  `@every` since its last batch, and before a query, so GreptimeDB's container runs a few minutes in ten while servers
+  `@every` since its last batch, and as a query starts, which answers from what's there already, so GreptimeDB's container runs a few minutes in ten while servers
   run, and not at all while none does. A batch sent has the alert rules evaluated, so they're evaluated as telemetry
   arrives, and not while none does.
   """
@@ -294,7 +294,7 @@ defmodule GreptimeDB do
         %{"apps" => apps, "me" => OneCore.User.owner(call.actor || "")}
       end
 
-    ingest(call)
+    Task.start(fn -> ingest(call) end)
     Service.call(call, Server, :query, [sql, reader], server(call))
   end
 
@@ -340,7 +340,7 @@ defmodule GreptimeDB do
   Sends the exports kept in the app's artifact on to GreptimeDB, oldest first, up to `@batch`, and removes each once
   it's there; then has the alert rules evaluated. One server at a time sends (`take/3`), so none is sent twice; one
   that finds another sending sends nothing. The newest `@kept` are kept, so a GreptimeDB that never comes back doesn't
-  fill the bucket. Called before a query, and by `due/1`.
+  fill the bucket. Called as a query starts, and by `due/1`.
   """
   def ingest(call) do
     me = Service.server()

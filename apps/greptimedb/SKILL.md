@@ -11,8 +11,8 @@ metadata:
 The network's telemetry is in GreptimeDB, which runs in the one container the network has of it, on Cloudflare,
 whichever server starts it, and only while it's used: there's one, so nothing decides which server runs it. Every
 export is kept in the app's artifact first, and sent to GreptimeDB in a batch every 10 minutes while servers run, and
-before every query (`sql`), so a query sees everything kept until then; it waits a minute or so where GreptimeDB's
-container is starting. It keeps its metadata in its bucket beside its data, saved each minute and as it stops.
+as a query (`sql`) starts, so a query sees what was sent until then, and the next one what was kept since; a query
+waits a minute or so where GreptimeDB's container is starting. It keeps its metadata in its bucket beside its data, saved each minute and as it stops.
 Its data is in a bucket of its own, named in each server's environment (its env file, which its secrets manager
 writes): the bucket's S3 address, `GREPTIMEDB_BUCKET` (`https://<account>.r2.cloudflarestorage.com/<name>`), and
 `GREPTIMEDB_ACCESS_KEY_ID` and `GREPTIMEDB_SECRET_ACCESS_KEY`, keys for that bucket alone. Every server sends what its OpenTelemetry SDK gathered once a minute, each device what it gathered
