@@ -830,16 +830,43 @@ defmodule Backups.Run do
 
     held = blobs |> Enum.map(& &1["object"]) |> Enum.uniq()
 
+    # What an earlier check of this backup, cut short, read is kept (`checked`), so this one reads only the rest, and
+    # its time counts from when the first began.
+    id = destination["id"]
+
+    done =
+      transaction(call, fn db ->
+        query(db, "delete from checked where destination = ? and backup != ?", [id, name])
+        query(db, "select object, bytes, digest, began from checked where destination = ?", [id])
+      end)
+
+    began = Enum.min([began | Enum.map(done, & &1["began"])])
+    already = MapSet.new(done, & &1["object"])
+
     # Each object is hashed as it's read and let go, so a check holds a few objects at a time, however large the
-    # backup. One the destination doesn't give back in time, as a machine that's there but stuck, fails the check,
-    # saying so: what it couldn't read isn't known to be wrong.
+    # backup, and what it read is kept a few hundred objects at a time. One the destination doesn't give back in
+    # time, as a machine that's there but stuck, fails the check, saying so: what it couldn't read isn't known to be
+    # wrong.
     read =
       held
+      |> Enum.reject(&(&1 in already))
       |> Task.async_stream(&read_back(opened, &1), max_concurrency: @checks, timeout: @reads_within, on_timeout: :kill_task, zip_input_on_exit: true)
-      |> Enum.map(fn
+      |> Stream.map(fn
         {:ok, read} -> read
         {:exit, {object, :timeout}} -> raise "#{destination["name"]} didn't give back #{object} within #{div(@reads_within, 60_000)} minutes"
       end)
+      |> Stream.chunk_every(500)
+      |> Enum.flat_map(fn reads ->
+        transaction(call, fn db ->
+          for {object, bytes, digest} <- reads,
+              do: query(db, "insert or replace into checked (destination, backup, object, bytes, digest, began) values (?, ?, ?, ?, ?, ?)", [id, name, object, bytes, digest, began])
+        end)
+
+        reads
+      end)
+      |> Enum.concat(Enum.map(done, &{&1["object"], &1["bytes"], &1["digest"]}))
+
+    transaction(call, &query(&1, "delete from checked where destination = ?", [id]))
 
     wrong = for {object, _bytes, digest} <- read, digest != objects[object], into: MapSet.new(), do: object
     bytes = Enum.sum_by(read, fn {_object, bytes, _digest} -> bytes end)

@@ -76,7 +76,13 @@ defmodule Backups do
       primary key (destination, pass, last))
     """,
     # The process the backup under way runs in, on its server (`Backups.Run.here/0`).
-    "alter table runs add column process text"
+    "alter table runs add column process text",
+    # The objects a check of a destination's newest backup has read back so far, each with its size and digest, so a
+    # check cut short is carried on from there.
+    """
+    create table checked (destination text not null, backup text not null, object text not null, bytes integer not null,
+      digest text, began integer not null, primary key (destination, object))
+    """
   ]
 
   # How often each schedule backs up, in seconds.

@@ -3,6 +3,7 @@
 # the bucket could take their calls (`tooling/explore`), then restores what the backup holds of it, and
 # checks each artifact of the item came back whole or not at all. And a backup cut short at any step is carried on by
 # its server from the last page of the bucket's listing it got through, and finishes whole.
+# A check cut short is carried on by the next, which reads the backup whole.
 root = Path.expand("../../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}])
 
@@ -195,6 +196,31 @@ Explore.main([
         run.results.backup == :cut and Listings.started() != [got_to["other"], got_to["log"]] -> "it listed from #{inspect(Listings.started())}, not from where the one cut short got to, #{inspect(got_to)}"
         kept != blobs -> "the backup holds #{inspect(kept)}, not every blob, #{inspect(blobs)}"
         Explore.Bucket.list_all("cache/") != [] -> "the parts of its list are still there: #{inspect(Explore.Bucket.list_all("cache/"))}"
+        true -> nil
+      end
+    end
+  },
+  %{
+    # A check of the newest backup, cut short at any step, is carried on by the next, which reads back only what the
+    # first didn't and says the backup holds every object it should, as it was sent.
+    name: "a check cut short at any step is carried on, and reads the backup whole",
+    world: fn ->
+      world.()
+      %{} = Backups.Run.back_up(backups, disk)
+    end,
+    requests: %{check: fn _ -> Backups.Run.check(backups, disk) end},
+    crashes: 1,
+    always: fn run ->
+      checked = if run.results.check == :cut, do: Backups.Run.check(backups, disk), else: elem(run.results.check, 1)
+      objects = Backups.transaction(backups, &Backups.query(&1, "select count(*) as n from objects where destination = 'd1'", []))
+      left = Backups.transaction(backups, &Backups.query(&1, "select count(*) as n from checked", []))
+      bytes = folder |> Path.join("objects/**") |> Path.wildcard() |> Enum.reject(&File.dir?/1) |> Enum.sum_by(&File.stat!(&1).size)
+
+      cond do
+        not match?(%{objects: _}, checked) -> "the check ended #{inspect(checked)}"
+        checked.objects != hd(objects)["n"] -> "it read #{checked.objects} objects back, not #{hd(objects)["n"]}"
+        checked.bytes != bytes -> "it read #{checked.bytes} bytes back, not #{bytes}"
+        hd(left)["n"] != 0 -> "what it read is still kept: #{hd(left)["n"]}"
         true -> nil
       end
     end
