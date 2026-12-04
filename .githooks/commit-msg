@@ -1,5 +1,5 @@
 #!/bin/sh
-# Git runs this on each commit's message, once the clone has `git config core.hooksPath .githooks`.
+# Git runs this on each commit's message, once `sh .githooks/install` has run in the clone.
 #
 # A commit marked breaking (`type!:` or a `BREAKING CHANGE:` footer) takes the platform to its next minor
 # (`tooling/version`), so the mark is refused where it can't mean that: on a type that changes nothing its user

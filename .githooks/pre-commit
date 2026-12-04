@@ -1,5 +1,5 @@
 #!/bin/sh
-# Git runs this before each commit, once the clone has `git config core.hooksPath .githooks`.
+# Git runs this before each commit, once `sh .githooks/install` has run in the clone.
 
 # A commit is made in a worktree of its own, never in the clone's main checkout, which every thread on the machine
 # shares.
