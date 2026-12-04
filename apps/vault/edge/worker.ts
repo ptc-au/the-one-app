@@ -3,10 +3,7 @@
 // to a server acting for whoever's sign-in it is, which the state starts with. That server swaps the code for
 // tokens and keeps them in their Vault: this part holds nothing, and a code alone redeems nothing, since only the
 // server holds what proves who asked for it (PKCE), and only the browser its link was opened in (`/vault/start`)
-// finishes it. A request for a key's link (`/vault/request?id=`) opens it in the
-// Vault, by the web client's link to an app's place (`/?open=<one: link>`), as the app on a device opens it: a phone's
-// app follows this to read where it leads (clients/app/src/mobile.rs), so it stays until phones read the web client's
-// path for it (`pathOf` in clients/app/page/path.js).
+// finishes it.
 import { env } from "cloudflare:workers";
 
 declare global {
@@ -101,13 +98,6 @@ export default {
       return Response.json(await callback(url.searchParams, { again: again === true, browser }));
     }
     if (url.pathname === "/vault/callback") return env.ASSETS.fetch(new URL("/vault/", url));
-    if (url.pathname === "/vault/request") {
-      const id = url.searchParams.get("id");
-      // Whose Vault the request waits in: the person's own where the link says none.
-      const owner = url.searchParams.get("owner");
-      const place = `settings#section&app=vault&section=accounts${id ? `&request=${id}` : ""}${id && owner ? `&owner=${encodeURIComponent(owner)}` : ""}`;
-      return Response.redirect(new URL(`/?open=${encodeURIComponent(place)}`, url).href, 302);
-    }
     return env.ASSETS.fetch(request);
   },
 } satisfies ExportedHandler;

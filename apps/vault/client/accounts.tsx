@@ -177,9 +177,9 @@ void client().then(({ network }) => network && setAddress(network))
 
 const security = createProjection(() => ask<Security>("vault_security"))
 /// The link that opens a request in the Vault it waits in, on a device of its person's, in the One App or the browser: what `vault_request` gives.
-const requestLink = (id: string) => `${address()}/vault/request?id=${encodeURIComponent(id)}&owner=${encodeURIComponent(security.owner)}`
+const requestLink = (id: string) => `${address()}/settings/vault/accounts?request=${encodeURIComponent(id)}&owner=${encodeURIComponent(security.owner)}`
 /// The link that opens one of this Vault's items on a device of its person's.
-const itemLink = (name: string) => `${address()}/?open=${encodeURIComponent(`settings#section&app=vault&section=accounts&owner=${encodeURIComponent(security.owner)}&item=${encodeURIComponent(name)}`)}`
+const itemLink = (name: string) => `${address()}/settings/vault/accounts?owner=${encodeURIComponent(security.owner)}&item=${encodeURIComponent(name)}`
 const nothing = { items: [] as Item[], requests: [] as Request[], apps: [] as App[], types: [] as ItemType[] }
 const contents = createProjection(async () => (security.servers.length ? await ask<typeof nothing>("vault_list") : nothing))
 const again = () => [security, contents].forEach(refresh)

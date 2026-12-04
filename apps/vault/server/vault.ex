@@ -1294,7 +1294,7 @@ defmodule Vault do
     Store.notify(call, "#{asked} asks for #{title}", inputs["why"] || "Open Vault to allow it or not.", "accounts#request=#{id}&owner=#{URI.encode_www_form(call.subject)}")
 
     # Whose Vault it waits in, so the link opens it there: the person's, a group's or the network's.
-    link = if address = Application.get_env(:one_core, :address), do: "#{address}/vault/request?id=#{id}&owner=#{URI.encode_www_form(call.subject)}"
+    link = if address = Application.get_env(:one_core, :address), do: "#{address}/settings/vault/accounts?request=#{id}&owner=#{URI.encode_www_form(call.subject)}"
     where = if link, do: "Give them this link: #{link}. It", else: "Ask them to open Vault on a device of theirs: it"
     %{id: id, link: link, message: "#{where} shows the request, to answer on their own device. You never see what they type."}
   end

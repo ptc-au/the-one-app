@@ -18,7 +18,7 @@ const look = styles({
   code: { width: tokens.grid[24], height: tokens.grid[24], borderRadius: tokens.radius.small },
 })
 
-/// `<OwnDevice what="Answering a request" link={`${network}/vault/request?id=${id}`}><Button>Allow</Button></OwnDevice>`:
+/// `<OwnDevice what="Answering a request" link={`${network}/settings/vault/accounts?request=${id}`}><Button>Allow</Button></OwnDevice>`:
 /// what only its person's own device may do. Where the page is in a computer's or phone's own window, a browser, it's
 /// its `children`, the action, as they are. In an assistant's chat (`inChat`), where every call the page makes is the
 /// assistant's and the network refuses this, the action isn't there: it says `what` is theirs to do on their own device,

@@ -55,7 +55,13 @@
   const element = (tag, text, className) => Object.assign(document.createElement(tag), { textContent: text, className: className ?? "" })
   const listed = (things) => new Intl.ListFormat("en", { type: "conjunction" }).format(things)
   const titled = (app) => app[0].toUpperCase() + app.split("#")[0].slice(1)
-  const open = (app) => location.assign(`/?open=${encodeURIComponent(app)}`)
+  // An app's place opens at its address, as the web client's `pathOf` (clients/app/page/path.js) makes it with no tools.
+  const open = (link) => {
+    const [page, fragment = ""] = link.split("#")
+    const [place, ...rest] = fragment.split("&")
+    const path = [page.split("/")[0], ...place.split("/")].filter(Boolean).map(encodeURIComponent).join("/")
+    location.assign(`/${path}${rest.length ? `?${rest.join("&")}` : ""}`)
+  }
 
   async function again(button) {
     button.disabled = true

@@ -766,13 +766,13 @@ document.head.append(Object.assign(document.createElement("link"), { rel: "manif
 const cannot = (why) => () => Promise.reject(new Error(why))
 const NO_KEY = "A browser can't hold your key. Use the app on your phone or computer for that."
 
-/// Where this tab keeps the address it was opened at while its person signs in, or the link `/?open=` named.
+/// Where this tab keeps the address it was opened at while its person signs in.
 const OPEN = "open"
 // The address it was opened at is read as this file loads, before the window's page has run: its first launcher
 // replaces the address (`restart` in client.js), which `start` below would find already gone where the network answers
 // before the browser says it has WebGPU. The address goes back to the Home Screen's, which the app's own is pushed over
 // (`go` in client.js), so Back goes home.
-const linked = new URLSearchParams(location.search).get("open") ?? (location.pathname === "/" ? null : `${location.pathname}${location.search}`)
+const linked = location.pathname === "/" ? null : `${location.pathname}${location.search}`
 if (linked) {
   sessionStorage.setItem(OPEN, linked)
   history.replaceState(null, "", "/")
@@ -801,8 +801,7 @@ const commands = {
   /// Where the address it was opened at is, an app's screen (`/my-week/week/2026-11-23`, as `pathOf` makes it), is
   /// opened once it's signed in, as a link to it (`my-week#week&start=2026-11-23`) by the tools it lists, kept in
   /// this tab while its person signs in (`OPEN`), as a phone's app opens a link of the network's (`go` in
-  /// clients/app/page/client.js). A request's link in Vault leads to `/?open=<one: link>` first (`apps/vault/edge/worker.ts`),
-  /// which a phone's app follows too (clients/app/src/mobile.rs).
+  /// clients/app/page/client.js).
   async start() {
     const asked = opening
     if (!(await drawable)) {
