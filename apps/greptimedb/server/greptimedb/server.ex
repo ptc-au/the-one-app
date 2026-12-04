@@ -210,9 +210,12 @@ defmodule GreptimeDB.Server do
   end
 
   # Elected: where another was the leader it waits for that one to find it lost (`GreptimeDB.Leader.waits/3`), and
-  # then starts from the metadata that one last saved, where it's still the leader.
+  # then starts from the metadata that one last saved, where it's still the leader. The Cloudflare fallback is never
+  # elected: it runs only while the network's own servers are off, and the lease it took then kept GreptimeDB from
+  # the first of them back for 10 minutes (4 Dec), where the leader before it, still named, takes it up again at once.
   def handle_info(:elect, %{leader: false} = state) do
-    with {:ok, _bucket} <- bucket(),
+    with false <- OneCore.Service.fallback?(),
+         {:ok, _bucket} <- bucket(),
          blob = leader(context(), :elect, [System.os_time(:millisecond)]),
          true <- blob["leader"] == OneCore.Service.server() do
       waited(state, blob)

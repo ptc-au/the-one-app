@@ -10,7 +10,8 @@ metadata:
 
 The network's telemetry is in GreptimeDB, run by one network server at a time: its service (`GreptimeDB.Server`) is on
 every network server that can run it, the Cloudflare fallback too, and the one holding the app's database lease runs
-GreptimeDB (its job `elect`, each minute). That one saves GreptimeDB's metadata to the app's artifact each minute, so
+GreptimeDB (its job `elect`, each minute), unless it's the fallback, which never does, so the first server back after
+an outage takes it up at once; what's exported while every other server is off is lost. That one saves GreptimeDB's metadata to the app's artifact each minute, so
 whichever server runs it next reads the same data; what's lost when it moves is what was written since the last
 minute's save, and what's exported while none runs it (about 3 minutes for a server that stopped without warning).
 Its data is in a bucket of its own, named in each server's environment (its env file, which its secrets manager

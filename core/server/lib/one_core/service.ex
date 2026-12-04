@@ -250,6 +250,12 @@ defmodule OneCore.Service do
   def server, do: Server.key()
 
   @doc """
+  Whether the server a service runs on is the network's Cloudflare fallback (`core/edge/fallback`): one that runs
+  only while every other server is off, and steps aside as one is back, on a disk that's new each time it starts.
+  """
+  def fallback?, do: Application.get_env(:one_core, :fallback, false)
+
+  @doc """
   A folder on this machine that is the service's own, for what it keeps there. It stays for as long as the service
   is installed on this server, through its app's updates, and goes when it's removed. It also holds the folders
   `folder/2` gives, each named after its path.
