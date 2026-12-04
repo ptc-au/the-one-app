@@ -340,7 +340,11 @@ defmodule Chrome do
         inputs: %{type: "object", properties: %{}},
         outputs: %{
           type: "object",
-          properties: %{failed: %{type: "object", description: "Why each one that couldn't be sealed couldn't, by its name"}},
+          properties: %{
+            failed: %{type: "object", description: "Why each one that couldn't be sealed couldn't, by its name"},
+            plain: %{type: "array", items: %{type: "string"}, description: "For the network: the browsers still kept plain"},
+            unowned: %{type: "array", items: %{type: "string"}, description: "For the network: the browsers kept plain that no record says whose they are"}
+          },
           required: ["failed"]
         }
       },
@@ -611,9 +615,12 @@ defmodule Chrome do
 
   # For the network, each person who has a browser is asked, as themselves.
   def call("seal", _inputs, %Call{subject: "network"} = call) do
-    people = for "browsers/" <> name <- Artifact.list(call.own, "browsers/"), uniq: true, do: name |> String.split("/") |> Enum.drop(-1) |> Enum.join("/")
+    names = for "browsers/" <> name <- Artifact.list(call.own, "browsers/"), do: name
+    people = names |> Enum.map(&(&1 |> String.split("/") |> Enum.drop(-1) |> Enum.join("/"))) |> Enum.uniq()
     {_answered, failed} = Asks.each(people, &Call.tool(%{call | subject: &1}, call.app, "seal", %{}), @seal)
-    %{failed: failed}
+    # What's still plain, and which of it no browser's record says whose it is, as nothing could seal that.
+    plain = Chrome.Kept.plain()
+    %{failed: failed, plain: plain, unowned: plain -- Enum.map(names, &String.replace(&1, "/", "_"))}
   end
 
   # A person's browsers on servers that have a plain kept profile, or are running (and may have started before the
