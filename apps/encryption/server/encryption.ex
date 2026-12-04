@@ -676,8 +676,7 @@ defmodule Encryption do
           type: "object",
           properties: %{
             device: device,
-            name: %{type: "string", format: "device-name", description: "What to call it"},
-            x_wing: %{type: "string", format: "x-wing", description: "Its X-Wing key, signed by its own, which it fills in"}
+            name: %{type: "string", format: "device-name", description: "What to call it"}
           }
         },
         outputs: %{type: "object", properties: %{device: %{type: "string"}}, required: ["device"]}
@@ -841,7 +840,17 @@ defmodule Encryption do
     key = key(call)
     if holder(call, device) == nil, do: raise("A browser can't hold your key. Use the app on your phone or computer for that.")
     if not (device =~ ~r/^[0-9a-f]{64}$/), do: raise("A device is named by its key.")
-    Artifact.write(key, "asking/" <> device, JSON.encode!(%{name: inputs["name"] || "A device", x_wing: inputs["x_wing"]}))
+
+    # Its X-Wing key is the one its request says it has (`_meta.x_wing`), as every write from a build since X-Wing
+    # says it, so an ask never depends on which tools the device last listed. Only a device asks for itself.
+    x_wing =
+      case Call.client(call) do
+        %{"device" => ^device, "x_wing" => x_wing} when is_binary(x_wing) -> x_wing
+        %{"device" => ^device} -> raise("This app is too old to hold your key. Update it, then try again.")
+        _ -> raise("A device asks for your key from itself: in the app there, or with `one` on it.")
+      end
+
+    Artifact.write(key, "asking/" <> device, JSON.encode!(%{name: inputs["name"] || "A device", x_wing: x_wing}))
     %{device: device}
   end
 
