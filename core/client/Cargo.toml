@@ -22,6 +22,8 @@ hpke = { version = "0.15", default-features = false, features = ["alloc", "getra
 # Reading the edge's clock from its `Date`, by which this device corrects its own (`ask` in `src/lib.rs`).
 httpdate = "1"
 iroh.workspace = true
+# The network's relay, which a network server runs (`src/relay.rs`): by the program keeping it running, or its NIF.
+iroh-relay = { version = "1.4", features = ["server"], optional = true }
 # The times AI plans' windows reset at, which a provider says in RFC 3339 (`src/ai_usage.rs`).
 jiff = { version = "0.2", default-features = false, features = ["std"] }
 # Asking the presigner at a network's address, with the TLS iroh reaches the relay there with.
@@ -44,6 +46,9 @@ opentelemetry_sdk = { version = "0.33", default-features = false, features = ["t
 # A random part of each wait before it asks its network again, so devices that lost it together don't all ask at once.
 fastrand = "2"
 tokio.workspace = true
+
+[features]
+relay = ["dep:iroh-relay"]
 
 [build-dependencies]
 serde_json.workspace = true

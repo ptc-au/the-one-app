@@ -22,7 +22,7 @@ use tokio::sync::{RwLock, broadcast, oneshot};
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 
 mod origin;
-mod relay;
+use client::relay;
 
 mod atoms {
     rustler::atoms! { ok, ask, closed, connected, gone, stopped, unreachable }
@@ -612,11 +612,7 @@ fn relay_stop(reached: ResourceArc<Reached>) -> Atom {
 #[rustler::nif(schedule = "DirtyIo")]
 fn relay_devices(reached: ResourceArc<Reached>) -> Vec<(String, String, Option<bool>)> {
     RUNTIME.block_on(async {
-        let relay = reached.relay.lock().await;
-        let mut runs: Vec<(String, String, Option<bool>)> = relay.iter().flat_map(|relay| relay.devices.lock().expect("no connection panics").values().cloned().collect::<Vec<_>>()).collect();
-        runs.sort();
-        runs.dedup();
-        runs
+        reached.relay.lock().await.as_ref().map(relay::Relay::runs).unwrap_or_default()
     })
 }
 

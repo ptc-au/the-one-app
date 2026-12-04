@@ -176,6 +176,8 @@ mod membership;
 #[cfg(unix)]
 mod prefetch;
 mod record;
+#[cfg(target_os = "linux")]
+mod relay;
 mod update;
 
 pub use builds::*;

@@ -153,8 +153,9 @@ defmodule OneCore.Server do
   (`OneCore.Server.Runs.listed/1`), as `%{device => [run]}`: none where it doesn't.
   """
   def relay_devices do
+    # Where it runs: in this runtime, or by the program keeping it running, which tells it them (`OneCore.Release`).
     case endpoint() do
-      {nif, endpoint} -> Runs.listed(nif.relay_devices(endpoint))
+      {nif, endpoint} -> Runs.listed(nif.relay_devices(endpoint) ++ OneCore.Release.relay_devices())
       nil -> %{}
     end
   end

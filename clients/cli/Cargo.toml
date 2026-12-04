@@ -36,6 +36,12 @@ vault_client = { path = "../../apps/vault/client/native" }
 libc = "0.2"
 rlimit = "0.11"
 
+# The network's relay, which a network server's program runs for it, on Linux, where a network's servers run
+# (`serving::relay`).
+[target.'cfg(target_os = "linux")'.dependencies]
+client = { path = "../../core/client", features = ["relay"] }
+iroh.workspace = true
+
 # Whose a Mac's app bundle is, by its Info.plist (`serving::builds`).
 [target.'cfg(target_os = "macos")'.dependencies]
 plist = "1"

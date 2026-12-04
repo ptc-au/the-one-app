@@ -268,3 +268,24 @@ pub fn takeover(at: Takeover, happened: Happened) -> (Takeover, Do) {
         (at, _) => (at, Do::Nothing),
     }
 }
+
+/// What moves the network's relay this program runs for its server (`relay::Relays`): a build of the server said to run
+/// it or to stop it (`Said::Relay`), or a build is started, which runs the relay through this program or, a build from
+/// before `relay::RELAYS`, in its own runtime.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum RelayHeard {
+    Said(bool),
+    Starting { runs_it_itself: bool },
+}
+
+/// Whether this program runs the network's relay, as it did (`runs`), once it heard `heard`. Only a build says to stop
+/// it, as the edge names another server to run it: a build that stops, as one does for the next to take over, says
+/// nothing, and the relay goes on for whichever takes over, every device staying connected. A build that runs it
+/// itself has it stopped here first, as the network has one relay.
+pub fn relay(runs: bool, heard: RelayHeard) -> bool {
+    match heard {
+        RelayHeard::Said(run) => run,
+        RelayHeard::Starting { runs_it_itself: true } => false,
+        RelayHeard::Starting { runs_it_itself: false } => runs,
+    }
+}

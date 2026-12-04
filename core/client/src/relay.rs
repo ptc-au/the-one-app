@@ -1,5 +1,7 @@
 //! The network's relay, n0's own (`iroh-relay`), which one network server runs at a time, the one the edge names
-//! (`OneCore.Tunnel`), on its loopback, behind the network's relay tunnel. Every device and server reaches it at the
+//! (`OneCore.Tunnel`), on its loopback, behind the network's relay tunnel. The program keeping the server running runs
+//! it (`one serve run`), so it goes on as one build of the server takes over from another, every device staying
+//! connected to it; a server kept running by a program from before runs it in its own runtime (its NIF). Every device and server reaches it at the
 //! network's address, which the edge passes `/relay` of on to that tunnel (`core/edge/relay/relay.ts`): it helps two
 //! of them connect directly, and carries their traffic where no direct path exists. It's plain HTTP here, Cloudflare
 //! holding the TLS, and has no QUIC address discovery, which needs UDP that a tunnel doesn't carry.
@@ -20,17 +22,36 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use tokio::sync::Notify;
+
 use anyhow::{Context, Result};
-use client::Network;
+use crate::Network;
 use iroh::SecretKey;
 use data_encoding::BASE64URL_NOPAD;
 use iroh_relay::server::clients::Clients;
 use iroh_relay::server::{Access, AccessControl, ClientRequest, ConnectionId, RelayConfig, Server, ServerConfig};
 
-/// The relay while it runs, and the devices connected to it, by each connection.
+/// The relay while it runs, the devices connected to it, by each connection, and what's notified as they change.
 pub struct Relay {
     pub server: Server,
     pub devices: Devices,
+    pub changed: Arc<Notify>,
+}
+
+impl Relay {
+    /// The runs of clients connected to it, each as the device it's for, its own key, and whether it answers the
+    /// device's own tools, where it says.
+    pub fn runs(&self) -> Vec<(String, String, Option<bool>)> {
+        runs(&self.devices)
+    }
+}
+
+/// The runs of clients `devices` says are connected, each once (`Relay::runs`).
+pub fn runs(devices: &Devices) -> Vec<(String, String, Option<bool>)> {
+    let mut runs: Vec<_> = devices.lock().expect("no connection panics").values().cloned().collect();
+    runs.sort();
+    runs.dedup();
+    runs
 }
 
 /// The device each connection that's a device's run of its client is for, that run's key, and whether it answers the
@@ -41,16 +62,17 @@ pub type Devices = Arc<Mutex<HashMap<ConnectionId, (String, String, Option<bool>
 /// the server whose key is `key` asks it. Gives it and its port.
 pub async fn start(network: Network, key: SecretKey, port: u16) -> Result<(Relay, u16)> {
     let devices = Devices::default();
+    let changed = Arc::new(Notify::new());
     let mut relay = RelayConfig::new(SocketAddr::from(([127, 0, 0, 1], port)));
     relay.tls = None;
     let clients = Arc::new(OnceLock::new());
-    relay.access = Arc::new(Admit { network, key, devices: devices.clone(), clients: clients.clone() });
+    relay.access = Arc::new(Admit { network, key, devices: devices.clone(), changed: changed.clone(), clients: clients.clone() });
     let mut config = ServerConfig::default();
     config.relay = Some(relay);
     let server = Server::spawn(config).await.context("the relay didn't start")?;
     let _ = clients.set(server.relay_service().context("the relay has no service")?.clients().clone());
     let port = server.http_addr().context("the relay has no address")?.port();
-    Ok((Relay { server, devices }, port))
+    Ok((Relay { server, devices, changed }, port))
 }
 
 /// Who the relay admits: the network's own, as the edge says.
@@ -58,6 +80,7 @@ struct Admit {
     network: Network,
     key: SecretKey,
     devices: Devices,
+    changed: Arc<Notify>,
     /// Its connections, once it's started, to close one whose token ended.
     clients: Arc<OnceLock<Clients>>,
 }
@@ -78,6 +101,7 @@ impl AccessControl for Admit {
                 if device != endpoint {
                     let tools = token.as_deref().and_then(|token| token.split('.').nth(3)).map(|tools| tools == "tools");
                     self.devices.lock().expect("no connection panics").insert(request.connection_id(), (device, endpoint, tools));
+                    self.changed.notify_one();
                 }
                 // A server's token doesn't end.
                 if let Some(ends) = token.as_deref().and_then(ends) {
@@ -97,7 +121,9 @@ impl AccessControl for Admit {
     }
 
     fn on_disconnect(&self, _endpoint: iroh::EndpointId, connection: ConnectionId) {
-        self.devices.lock().expect("no connection panics").remove(&connection);
+        if self.devices.lock().expect("no connection panics").remove(&connection).is_some() {
+            self.changed.notify_one();
+        }
     }
 }
 

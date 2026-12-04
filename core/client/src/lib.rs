@@ -21,6 +21,8 @@ mod cache;
 /// How busy a computer or server is, which a phone isn't asked.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod load;
+#[cfg(feature = "relay")]
+pub mod relay;
 mod poll;
 mod resolve;
 mod rpc;

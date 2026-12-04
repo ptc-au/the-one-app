@@ -87,6 +87,20 @@ pub enum Told {
     Status(Status),
     /// Take over from the build it was started beside on standby, which has stopped (`Said::Standby`): always `true`.
     TakeOver { take_over: bool },
+    /// The runs of clients connected to the network's relay, which the program runs for it (`Said::Relay`), each as
+    /// the device it's for, its own key, and whether it answers the device's own tools, where it says: told as they
+    /// change, and as a build of it starts.
+    RelayDevices { relay_devices: Vec<(String, String, Option<bool>)> },
+}
+
+/// What the program needs to run the network's relay for its server (`Said::Relay`): the token the server shows its
+/// network's edge as it asks whom the relay admits, and the `cloudflared` the relay's tunnel connector runs. The
+/// relay tunnel's own token is the server's environment's (`RELAY_TOKEN`), which the program reads where the server
+/// does, never said.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Hash, Debug)]
+pub struct RelayRun {
+    pub token: String,
+    pub cloudflared: String,
 }
 
 /// What the server, or a build being checked, says.
@@ -114,6 +128,10 @@ pub enum Said {
     NoLatest { why: String },
     /// The build being checked started, loaded its NIFs, and is this one (`OneCore.Release.check/0`).
     Checked { build: String },
+    /// Run the network's relay for it, as the edge names this server to, or stop it, `None`: said only by a build
+    /// started with `ONE_RELAYS`, which the program running the relay starts it with. The relay goes on as one build
+    /// takes over from another, so no device connected to it is dropped.
+    Relay(Option<RelayRun>),
 }
 
 impl Said {

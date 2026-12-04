@@ -89,7 +89,20 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
             *paired = Some(pair.clone());
         })?;
     }
-    let launch = Launch { address, who, program: program.clone(), log, device: client.key().to_owned() };
+    // The network's relay, where it runs here, is this program's, so it goes on through each build's start.
+    #[cfg(target_os = "linux")]
+    let (relays, mut relay_told) = relay::Relays::new(here, &address)?;
+    #[cfg(not(target_os = "linux"))]
+    let (_relays, mut relay_told) = tokio::sync::mpsc::unbounded_channel::<Told>();
+    let launch = Launch {
+        address,
+        who,
+        program: program.clone(),
+        log,
+        device: client.key().to_owned(),
+        #[cfg(target_os = "linux")]
+        relays,
+    };
     let spawned = Instant::now();
     let mut server = match launch.start(here, &pair, &record, false) {
         Ok(server) => server,
@@ -108,7 +121,12 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
         tokio::select! {
             heard = server.said.recv() => match heard {
                 Some(Heard { said: Some(Said::Prepare), .. }) => prepare(here, &mut record, &mut server.child, &mut server.said, &program, reports).await?,
-                Some(Heard { said: Some(Said::Go), .. }) => go(here, &mut record, &mut server, &launch, reports).await?,
+                Some(Heard { said: Some(Said::Go), .. }) => {
+                    go(here, &mut record, &mut server, &launch, reports).await?;
+                    // The build that took over is told who's connected to the relay, which the one before was.
+                    #[cfg(target_os = "linux")]
+                    tell(&mut server.child, &launch.relays.devices()).await;
+                }
                 Some(_) => {}
                 None => {
                     let why = format!("The server stopped: {}", server.child.wait().await?);
@@ -118,6 +136,7 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
                     bail!(why)
                 }
             },
+            Some(told) = relay_told.recv() => tell(&mut server.child, &told).await,
             // `one serve off` says it's leaving before it has the system stop this, and the server drains.
             _ = &mut stopping => {
                 let why = "The system stopped it";
@@ -148,6 +167,8 @@ pub(super) struct Launch {
     pub program: PathBuf,
     log: PathBuf,
     device: String,
+    #[cfg(target_os = "linux")]
+    relays: relay::Relays,
 }
 
 /// A build of this server, started: the process and what it says.
@@ -178,6 +199,11 @@ impl Launch {
         if standby {
             server.env("ONE_SERVER_STANDBY", "1");
         }
+        // A build that has this program run the network's relay is told so; one from before runs it itself.
+        #[cfg(target_os = "linux")]
+        if self.relays.starting(&pair.build) {
+            server.env("ONE_RELAYS", "1");
+        }
         // What its network's admin sets for it, as their secrets manager writes it (Infisical's Agent, `op inject`):
         // `env` in its folder, owner-only, read each time a build starts, so one changed since reaches the next.
         if let Ok(given) = dotenvy::from_path_iter(here.folder.join("env")) {
@@ -196,7 +222,12 @@ impl Launch {
         if !asks.is_empty() {
             prefetch::start(&mut child, &here.folder.join("home"), &self.address, &self.who, asks)?;
         }
-        let said = listen(&mut child, self.log.clone())?;
+        let said = listen(
+            &mut child,
+            self.log.clone(),
+            #[cfg(target_os = "linux")]
+            self.relays.clone(),
+        )?;
         Ok(Server { child, said })
     }
 }
@@ -308,7 +339,11 @@ pub(super) async fn didnt_start(
 /// server whose output isn't read is held up once the pipe it writes to is full, 16 KB on a Mac, so each line it
 /// logs holds up whatever logged it. Gives every line, to act on the messages (that it's running, that it's asked to
 /// update) and to say why a build didn't start.
-pub(super) fn listen(server: &mut Child, log: PathBuf) -> Result<UnboundedReceiver<Heard>> {
+pub(super) fn listen(
+    server: &mut Child,
+    log: PathBuf,
+    #[cfg(target_os = "linux")] relays: relay::Relays,
+) -> Result<UnboundedReceiver<Heard>> {
     let (heard, said) = tokio::sync::mpsc::unbounded_channel();
     let mut errors = BufReader::new(server.stderr.take().context("the server's errors")?).lines();
     let heard_error = heard.clone();
@@ -325,7 +360,13 @@ pub(super) fn listen(server: &mut Child, log: PathBuf) -> Result<UnboundedReceiv
             if let Err(error) = system::bound(&log) {
                 eprintln!("Couldn't keep {} small: {error:#}", log.display());
             }
-            let _ = heard.send(Heard { said: Said::read(&line), line });
+            let said = Said::read(&line);
+            // What it says of the relay is done as it's said, whichever build says it and whatever waits on it.
+            #[cfg(target_os = "linux")]
+            if let Some(Said::Relay(run)) = &said {
+                relays.said(run.clone()).await;
+            }
+            let _ = heard.send(Heard { said, line });
         }
     });
     Ok(said)

@@ -7,7 +7,11 @@ defmodule OneCore.Tunnel do
   sends each request to the closest that's connected, and to another at once where that one goes (Cloudflare's
   "Deploy replicas").
 
-  The relay's tunnel passes the network's relay (`relay.rs`), which the edge passes `/relay` of the address on to.
+  The relay's tunnel passes the network's relay (`relay.rs` in `core/client`), which the edge passes `/relay` of the
+  address on to. Where the program keeping this server running runs it (`Release.relays?/0`), as `one serve run` does
+  on Linux, it's told to (`Release.relay/1`), and runs the relay and its connector itself, so they go on as the next
+  build takes over from this one: every device stays connected through the start. This server says nothing of it as it
+  stops, only when the edge names another server to run it. Otherwise it runs both here, and they stop with it.
   Two endpoints meet on the same relay, and Cloudflare can't be told which replica a request goes to, so only one
   server runs the relay and its connector at a time: the one the edge names as it answers what each server says it is
   (`OneCore.Servers.say/0`), the one that ran it while it's here, and another of the network's servers once it's gone.
@@ -25,7 +29,7 @@ defmodule OneCore.Tunnel do
   use GenServer
   require Logger
   require OpenTelemetry.Tracer, as: Tracer
-  alias OneCore.{Server, Servers}
+  alias OneCore.{Release, Server, Servers}
 
   # The cloudflared it runs, for each kind of machine a network server is, with its SHA-256, from Cloudflare's
   # releases (https://github.com/cloudflare/cloudflared/releases): `priv/cloudflared.json`, which the fallback server's
@@ -143,6 +147,16 @@ defmodule OneCore.Tunnel do
       end
 
     cond do
+      state.relays and state.listed and state.relay == nil and Release.relays?() and not local?() ->
+        Release.relay(%{"token" => OneCore.Edge.token(), "cloudflared" => program()})
+        Logger.info("This server's program runs the network's relay")
+        %{state | relay: :program}
+
+      not (state.relays and state.listed) and state.relay == :program ->
+        Release.relay(nil)
+        Logger.info("This server's program no longer runs the network's relay")
+        %{state | relay: nil}
+
       state.relays and state.listed and state.relay == nil ->
         {:ok, port} = Server.relay_start(String.to_integer(System.get_env("ONE_RELAY_PORT", "0")))
         Logger.info("This server runs the network's relay, on port #{port}")
@@ -204,11 +218,9 @@ defmodule OneCore.Tunnel do
 
   # A network on this machine has no tunnel: its edge reaches the server's origin and relay itself, at the ports it
   # gave them (`tooling/network`).
-  defp connect(token, port) do
-    if URI.parse(Application.fetch_env!(:one_core, :address)).host in ["localhost", "127.0.0.1"],
-      do: :local,
-      else: open(token, port)
-  end
+  defp connect(token, port), do: if(local?(), do: :local, else: open(token, port))
+
+  defp local?, do: URI.parse(Application.fetch_env!(:one_core, :address)).host in ["localhost", "127.0.0.1"]
 
   # A port's program isn't stopped as the server is, only its input closed, which cloudflared doesn't read: so `sh`
   # runs it and stops it as its input closes, or ends as it does. A replica left running after its server stopped

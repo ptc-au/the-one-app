@@ -101,6 +101,9 @@ defmodule OneCore.Release do
               for {process, _} <- waiting, do: send(process, :take_over)
             end)
 
+          {:ok, %{"relay_devices" => runs}} ->
+            :persistent_term.put({__MODULE__, :relay_devices}, Enum.map(runs, &List.to_tuple/1))
+
           {:ok, said} ->
             told(said)
 
@@ -160,6 +163,21 @@ defmodule OneCore.Release do
     Registry.unregister(OneCore.Waiting, :take_over)
     :ok
   end
+
+  @doc """
+  Whether the program keeping this server running runs the network's relay for it, where the edge names it to
+  (`OneCore.Tunnel`): it says so as it starts it (`ONE_RELAYS`).
+  """
+  def relays?, do: System.get_env("ONE_RELAYS") == "1"
+
+  @doc "Has the program keeping this server running run the network's relay, as `run` says, or stop it, `nil`."
+  def relay(run), do: say(%{"relay" => run})
+
+  @doc """
+  The runs of clients connected to the network's relay the program keeping this server running runs, as it last told
+  it, each `{device, run, tools}`.
+  """
+  def relay_devices, do: :persistent_term.get({__MODULE__, :relay_devices}, [])
 
   @doc "Says this server is waiting to start, for `why`, so the program keeping it running waits on it."
   def waiting(why), do: say(%{"waiting" => %{"why" => why}})

@@ -10,12 +10,17 @@
 //! new build is killed only before it took a call; and one that didn't get as far as standby leaves the one running as
 //! it was. Liveness: taking over ends, kept, stayed or gone back.
 //!
+//! The network's relay, which the program runs for its server (`relay::Relays`, its step function `record::relay`):
+//! the build running had it run there, and the new one has it run there too, or runs it itself (a build from before
+//! `relay::RELAYS`, as going back to one does). The network never has two relays, and where both builds have the
+//! program run it, it runs throughout, so no device connected to it is dropped, whatever the takeover comes to.
+//!
 //! `cargo test -p cli --test takeover`.
 #[path = "../src/serving/record.rs"]
 #[allow(dead_code)]
 mod record;
 
-use record::{Do, Happened, Takeover, takeover};
+use record::{Do, Happened, RelayHeard, Takeover, relay, takeover};
 use stateright::{Checker, Model, Property};
 
 /// The build that was running.
@@ -58,6 +63,13 @@ struct World {
     /// A build was killed with calls it took.
     killed_with_calls: bool,
     calls: u8,
+    /// Whether the new build runs the relay itself, as one from before `RELAYS` does.
+    new_runs_relay_itself: bool,
+    /// Whether the program runs the network's relay, and whether the new build runs one in its own runtime.
+    relay: bool,
+    new_relay: bool,
+    /// The program's relay stopped.
+    relay_stopped: bool,
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -75,6 +87,8 @@ enum Action {
     OldStops,
     /// The program steps on what it heard (`takeover`), and does what that says.
     Step,
+    /// The new build, answering, says to run the relay, as the edge names it (`Said::Relay`), or starts its own.
+    NewRelays,
 }
 
 const CALLS: u8 = 3;
@@ -86,7 +100,7 @@ impl Model for Taking {
     type Action = Action;
 
     fn init_states(&self) -> Vec<World> {
-        vec![World {
+        [false, true].into_iter().map(|new_runs_relay_itself| World {
             at: Takeover::Standby,
             heard: None,
             old: Old::Running,
@@ -98,7 +112,12 @@ impl Model for Taking {
             lost: 0,
             killed_with_calls: false,
             calls: 0,
-        }]
+            new_runs_relay_itself,
+            // The new build is started (`Launch::start`), with the program running the relay for the one running.
+            relay: relay(true, RelayHeard::Starting { runs_it_itself: new_runs_relay_itself }),
+            new_relay: false,
+            relay_stopped: new_runs_relay_itself,
+        }).collect()
     }
 
     fn actions(&self, w: &World, actions: &mut Vec<Action>) {
@@ -122,6 +141,9 @@ impl Model for Taking {
         }
         if w.heard.is_some() {
             actions.push(Action::Step);
+        }
+        if w.new == New::Answering && !(w.new_relay || w.relay) {
+            actions.push(Action::NewRelays);
         }
     }
 
@@ -170,6 +192,10 @@ impl Model for Taking {
                     hear(&mut w, Happened::Stopped);
                 }
             }
+            Action::NewRelays => match w.new_runs_relay_itself {
+                true => w.new_relay = true,
+                false => w.relay = relay(w.relay, RelayHeard::Said(true)),
+            },
             Action::Step => {
                 let happened = w.heard.take()?;
                 let done;
@@ -215,6 +241,10 @@ impl Model for Taking {
             }),
             Property::eventually("taking over ends", |_, w: &World| {
                 matches!(w.at, Takeover::Took | Takeover::Stayed | Takeover::WentBack)
+            }),
+            Property::always("the network never has two relays", |_, w: &World| !(w.relay && w.new_relay)),
+            Property::always("where both builds have the program run the relay, it runs throughout", |_, w: &World| {
+                w.new_runs_relay_itself || (w.relay && !w.relay_stopped)
             }),
             Property::sometimes("it can take over", |_, w: &World| w.at == Takeover::Took),
             Property::sometimes("it can stay", |_, w: &World| w.at == Takeover::Stayed),
