@@ -240,7 +240,7 @@ async function respond(view, method, params) {
     return { ...client, theme: chosen(), pinsShortcuts: !!globalThis.androidPin, settings: !!globalThis.androidSettings || client.settings === true }
   }
   if (method.startsWith("ui/")) throw Object.assign(new Error(`This client has no ${method}`), { code: -32601 })
-  // An app opened from a group's page is answered for the group. What else an untrusted app's page says of its
+  // An app a group installed is answered for the group. What else an untrusted app's page says of its
   // request, who it's from among it, isn't passed on.
   const subject = await whom(params._meta?.subject)
   if (subject && !listed.has(subject)) list(subject)

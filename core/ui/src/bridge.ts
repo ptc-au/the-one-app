@@ -264,7 +264,7 @@ type Content = { type: string; text?: string; uri?: string; data?: string; mimeT
 /// tool answers reads it in a projection, `const notes = createProjection(() => call("notes_list").then(JSON.parse))`, under
 /// `<Loading>`: asked again (`refresh(notes)`), each record with the same `id` stays the same object, so what's drawn of
 /// it isn't made again, and nothing flashes. A memo's answer is new objects each time, which `lint:app` fails.
-/// An app opened from a group's Home Screen page is answered for the group, with nothing said. A page that shows more
+/// An app a group installed runs for the group, with nothing said; any other opens for whoever opens it. A page that shows more
 /// than one of them says who each call is for: `call("home-screen_pages", {}, { subject: "groups/family" })`, or `network`.
 /// A call that fails for a while, as while a server restarts, is asked again by itself, its `<Loading>` still showing,
 /// and throws only once asking again can't help, or after a minute (`request.ts`): each time with the same idempotency
