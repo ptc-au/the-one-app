@@ -325,8 +325,8 @@ defmodule OneCore.Events do
   wrote, with the app it happened in (`source`), who it was by and where, as its declaration says (`occurrence/5`),
   and when. Its id says whoever it happened for, whose database it's in: whoever asks reads it only where they're
   them or one of them (a member of the group or the network) and the app is installed for them, as they'd poll it,
-  checked as it's read, so access lost since a device was woken about it is access lost. Every read is said in
-  Telemetry.
+  checked as it's read, so access lost since a device was woken about it is access lost. Every read is a span of its
+  own in Telemetry, as every tool's call is.
   """
   def read(%{"id" => id}, {actor, _asker}, forwarded) do
     with [_, app, subject] <- Regex.run(~r/^evt_([a-z0-9-]+)_(.+)_[A-Za-z0-9_-]{16}$/, to_string(id)),
@@ -336,7 +336,7 @@ defmodule OneCore.Events do
       ask = {"tools/call", %{name: "events_read", arguments: %{id: id}}}
 
       # A server that doesn't run the app passes the call on, and ends it with what the one that does answered.
-      case Calls.within(app, ask, {actor, subject}, forwarded, &found(&1, id, actor, subject)) do
+      case Calls.within(app, ask, {actor, subject}, forwarded, &found(&1, id, subject)) do
         {:forwarded, result} -> throw({Call, {:forwarded, result}})
         :forwarding_loop -> throw({Call, :forwarding_loop})
         {:error, why} -> raise Call.Refused, why
@@ -352,7 +352,7 @@ defmodule OneCore.Events do
     end
   end
 
-  defp found(call, id, actor, subject) do
+  defp found(call, id, subject) do
     kept =
       transaction(
         call,
@@ -362,7 +362,6 @@ defmodule OneCore.Events do
     with [%{"occurrence" => kept}] <- kept,
          occurrence = JSON.decode!(kept),
          {:ok, _event} <- declared(occurrence["name"], subject) do
-      Logger.info("#{actor || subject} read #{occurrence["name"]} #{id}", event: occurrence["name"], event_id: id)
       meta = occurrence["_meta"] || %{}
 
       %{
