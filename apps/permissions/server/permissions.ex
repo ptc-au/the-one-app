@@ -249,7 +249,7 @@ defmodule Permissions do
       },
       %{
         name: "transfer",
-        changes: ["transfers", "moved", "shared", "check", "users"],
+        changes: ["transfers", "shared", "check", "users"],
         description:
           "Moves something an app made to another owner, a person, a group or the network, who it's then " <>
             "`<owner>/made/<app>/<name>` of: its history, its other shares and its links go with it, and its old " <>
@@ -278,19 +278,8 @@ defmodule Permissions do
         }
       },
       %{
-        name: "moved",
-        read_only: true,
-        description: "Says where an artifact you could read went, if it was moved to another owner and nothing has been made at its old name since",
-        inputs: %{type: "object", properties: %{artifact: artifact}, required: ["artifact"]},
-        outputs: %{
-          type: "object",
-          properties: %{now: %{type: ["string", "null"], description: "What it's named now, or null for what wasn't moved"}},
-          required: ["now"]
-        }
-      },
-      %{
         name: "accept",
-        changes: ["transfers", "moved", "shared", "check", "users"],
+        changes: ["transfers", "shared", "check", "users"],
         description: "Accepts a transfer waiting for you, or a group you own: it's moved to them now",
         inputs: %{type: "object", properties: %{artifact: artifact}, required: ["artifact"]},
         outputs: transfer
@@ -570,13 +559,6 @@ defmodule Permissions do
             do: %{artifact: artifact, to: to, now: renamed!(artifact, to), state: "waiting", by: sender}
 
       %{transfers: transfers}
-    end)
-  end
-
-  def call("moved", %{"artifact" => artifact}, call) do
-    transaction(call, fn db ->
-      reaches!(db, asking(call), "viewer", artifact)
-      %{now: gone(db, artifact)}
     end)
   end
 

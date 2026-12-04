@@ -382,7 +382,7 @@ defmodule GitRepos do
          true <- name =~ @repo,
          repo = reach!(call, name),
          {:ok, _json, _tag} <- Artifact.read(repo, "repo.json") do
-      {folder, _state} = synced(call, Mirror.of(call, repo), repo)
+      {folder, _state} = Mirror.sync(Mirror.of(call, repo), repo)
       %{"bundle" => Base.encode64(Mirror.git!(folder, ["bundle", "create", "--quiet", "-", "--all"]))}
     else
       _ -> nil
@@ -690,14 +690,14 @@ defmodule GitRepos do
     {type, result} =
       case String.split(path, "?", parts: 2) do
         ["info/refs", "service=git-receive-pack"] ->
-          {_folder, state} = synced(call, process, repo)
+          {_folder, state} = Mirror.sync(process, repo)
           Wire.advertise(state)
 
         ["git-receive-pack"] ->
           receive_pack(call, writable(call, repo), process, body)
 
         [service | _] when service in ["info/refs", "git-upload-pack"] ->
-          {folder, _state} = synced(call, process, repo)
+          {folder, _state} = Mirror.sync(process, repo)
           Wire.upload_pack(folder, path, body, inputs["protocol"], inputs["encoding"])
 
         _ ->
@@ -888,7 +888,7 @@ defmodule GitRepos do
   # The repo as a viewer, its mirror brought up to date: its folder and `repo.json`.
   defp read(call, name) do
     repo = reach!(call, name)
-    synced(call, Mirror.of(call, repo), repo)
+    Mirror.sync(Mirror.of(call, repo), repo)
   end
 
   # Whoever only reads a repo still opens pull requests on it and closes their own, which this app keeps in the
@@ -900,20 +900,6 @@ defmodule GitRepos do
   end
 
   defp writable(_call, repo), do: repo
-
-  # `Mirror.sync/2`, and where a repo that isn't there went, if it was moved to another owner (`permissions transfer`): its old
-  # address says so.
-  defp synced(call, process, repo) do
-    Mirror.sync(process, repo)
-  rescue
-    error ->
-      name = Artifact.name(repo)
-
-      case Call.tool(call, "permissions", "moved", %{"artifact" => name}) do
-        %{"now" => now} when is_binary(now) -> reraise "#{name} was moved to #{now}. Clone it from there.", __STACKTRACE__
-        _ -> reraise error, __STACKTRACE__
-      end
-  end
 
   defp reach!(call, name) do
     repo!(name)

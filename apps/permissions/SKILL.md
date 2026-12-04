@@ -51,7 +51,7 @@ Its words:
   nothing of it unless it's shared back. Its owner, or the network's owner, moves it, and a transfer to someone it
   isn't the mover's to give to (a network's owner owns everything, so anyone) waits in `transfers` until they, or
   whoever owns the group or network it's to, `accept` it (or `decline`: whoever asked takes it back too). They're
-  notified, never emailed. Its old name says where it went (`moved`). It's refused where the app that made it doesn't
+  notified, never emailed. Its old name says where it went, in what refuses whoever reaches it there. It's refused where the app that made it doesn't
   hook `permissions.transferred`, which it's told of the move by to keep what it lists true, and for what's encrypted:
   the key stays its first owner's, since a key reaches another only by their passkey. A move cut short, as when a
   server stops partway, is finished by whoever asked for it asking the same again.
