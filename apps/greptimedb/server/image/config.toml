@@ -60,7 +60,7 @@ manifest_cache_size = "16MB"
 write_cache_size = "1GiB"
 scan_memory_limit = "256MB"
 experimental_compaction_memory_limit = "256MB"
-auto_flush_interval = "1m"
+auto_flush_interval = "5m"
 
 [region_engine.mito.index]
 metadata_cache_size = "16MiB"

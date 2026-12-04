@@ -90,7 +90,14 @@ save() {
 "$greptime" standalone start -c /config.toml --user-provider=static_user_provider:file:/users &
 child=$!
 stopping=
-stop() { stopping=1; save; kill -TERM "$child"; }
+# Every table flushed to the bucket, 16 at a time, as it's stopped while its hold is its server's: what's only in its
+# write-ahead log, on a disk that goes with the container, is kept, as a hand-over stops it so.
+flush() {
+  holds || return 0
+  curl -sf -u "one:$ONE_PASSWORD" --data-urlencode "sql=SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'" "http://127.0.0.1:4000/v1/sql?format=csv" |
+    xargs -r -P 16 -I{} curl -s -o /dev/null -u "one:$ONE_PASSWORD" --data-urlencode "sql=ADMIN flush_table('{}')" "http://127.0.0.1:4000/v1/sql" || true
+}
+stop() { stopping=1; flush; save; kill -TERM "$child"; }
 # Stopped, with nothing saved, as its hold is another's: killed where it hasn't stopped within 10 s.
 lost() {
   stopping=1

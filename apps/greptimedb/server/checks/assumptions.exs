@@ -48,7 +48,8 @@
       "https://github.com/GreptimeTeam/greptimedb/blob/v1.3.2/config/standalone.example.toml, " <>
         "https://github.com/GreptimeTeam/greptimedb/blob/v1.3.2/src/mito2/src/worker/handle_flush.rs (flush_periodically)",
     rules_out:
-      "a table's new data staying only in the container's write-ahead log, on its disk, for more than about two " <>
-        "minutes, so nobody flushes every table itself"
+      "a table's new data staying only in the container's write-ahead log, on its disk, for more than about six " <>
+        "minutes while it runs (`auto_flush_interval`, five, where one flushed every table each minute it was written " <>
+        "and doubled the bucket's writes), so nobody flushes every table itself but as it stops (`image/entrypoint.sh`)"
   }
 ]
