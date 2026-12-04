@@ -11,6 +11,8 @@ anything you build, use a network of your own (`tooling/network`, whose header s
 
 - Read: `one builds`, `one --help`, `ONE_SUBJECT=network one code --name <app>`, an app's read-only tools.
 - Release your own change, once it's on `main`, by the smallest path (`release`).
+- Put a key in the network's Vault: declare its item in the network repo's `.env.schema` and run `tooling/vault-sync`.
+  Never `one vault set` by hand.
 
 ## Try a change on one device
 
@@ -43,7 +45,7 @@ upload`ed and run there with one call each, which wait and give its exit and out
 
 - Delete or rewrite anything stored: blobs, databases, Recently Deleted, backups.
 - Remove an app, a server, a device or a person.
-- Touch the Vault: no `vault set`, `use`, `grant` or `remove`, and never read a secret.
+- Switch a Vault item on for an app (`vault grant`, `use`), remove one, or read a secret.
 - Send anything outside: email, messages, notifications to people.
 
 The network's address, its servers' names and where its secrets are kept are in Agent Memory, not the repo. Never

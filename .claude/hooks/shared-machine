@@ -47,10 +47,11 @@ grep -qE '(^|[^[:alnum:]_-])rm[[:space:]][^|;&]*(/tmp|/var/tmp)/[^[:space:]]*\*'
 grep -qE '(\.local/share|\.config|Application Support|AppData)[^[:space:]]*/app\.theone\.client' <<<"$command" && grep -qE '(^|[^[:alnum:]_-])(cat|head|tail|less|more|sed|grep|rg|jq|cp|xxd|strings)[[:space:]]' <<<"$command" &&
   refuse "The client's own files hold this device's token: never print or copy them. Use a network of your own (tooling/network) to see what a client keeps."
 
-# Only the owner changes the live network's Vault.
+# The live network's Vault is written by `tooling/vault-sync`, from the network repo's `.env.schema`; switching an item
+# on for an app is the owner's.
 grep -qE '(^|[^[:alnum:]_/.-])one[[:space:]]+vault[[:space:]]+(set|use|grant|remove|remove_field|forget_version|restore_version)([[:space:]]|$)' <<<"$command" &&
   [[ $command != *ONE_HOME=* && -z ${ONE_HOME:-} ]] &&
-  refuse "This changes the owner's live Vault, which only the owner does. On a network of your own, set ONE_HOME first."
+  refuse "Don't change the live Vault by hand: declare the item in the network repo's .env.schema and run tooling/vault-sync. Switching an item on for an app is the owner's. On a network of your own, set ONE_HOME first."
 
 # A release killed by a timeout halfway leaves a network half updated.
 grep -qE '(^|[^[:alnum:]_-])timeout[[:space:]][^|;&]*tooling/release' <<<"$command" &&
