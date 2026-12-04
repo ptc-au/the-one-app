@@ -154,6 +154,9 @@ pub enum Event {
     Hidden(bool),
     /// Its page was frozen, or resumed (`crate::lifecycle`): what it shows asks nothing meanwhile, as if it were put away.
     Frozen(bool),
+    /// Its page began a call or a live video, or ended its last (`Screen::awake`): its person is using it, whatever
+    /// else holds the keyboard.
+    Calling(bool),
     /// A window that isn't a panel took the keyboard.
     Focused,
     /// A window that isn't a panel lost the keyboard: its person is using something else.
@@ -392,6 +395,8 @@ struct Window {
     unshown: bool,
     /// Whether its page is frozen (`crate::lifecycle`), as it last said (`Event::Frozen`).
     frozen: bool,
+    /// Whether its page is in a call or showing a live video, as it last said (`Event::Calling`).
+    calling: bool,
     /// Its app's new version's page, starting beside the page it shows, and since when: the page it shows keeps running
     /// and taking what its person does until the new one has heard back from what it first asked, or has waited long
     /// enough, then the new one takes its place on the next frame (`Windows::swap`).

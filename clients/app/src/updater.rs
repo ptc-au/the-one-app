@@ -37,6 +37,9 @@ static EDITING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 /// (`focus`).
 #[cfg(not(mobile))]
 static FOCUSED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// The windows whose page is in a call or showing a live video, by their label (`calling`).
+#[cfg(not(mobile))]
+static CALLING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 /// A newer build or page is in place, to start again on, or reload, once nothing typed is in the way.
 static DUE: AtomicBool = AtomicBool::new(false);
 /// What's due is a newer build of this program, which it starts again on, not only a page.
@@ -311,9 +314,36 @@ pub fn focus(label: &str, focused: bool) {
     let mut windows = FOCUSED.lock().expect("nothing panics holding it");
     let changed = if focused { windows.insert(label.to_owned()) } else { windows.remove(label) };
     drop(windows);
+    if changed {
+        crate::computer::tell_in_use();
+    }
     if changed && !focused {
         crate::spawn(ready());
     }
+}
+
+/// Window `label`'s page began a call or a live video, or ended its last: its person is using the app while one is,
+/// whichever app they type in.
+#[cfg(not(mobile))]
+pub fn calling(label: &str, calling: bool) {
+    let mut windows = CALLING.lock().expect("nothing panics holding it");
+    let changed = if calling { windows.insert(label.to_owned()) } else { windows.remove(label) };
+    drop(windows);
+    if changed {
+        crate::computer::tell_in_use();
+    }
+}
+
+/// Whether one of this app's windows holds the keyboard.
+#[cfg(not(mobile))]
+pub(crate) fn in_app() -> bool {
+    !FOCUSED.lock().expect("nothing panics holding it").is_empty()
+}
+
+/// Whether its person is using this app: one of its windows holds the keyboard, or one is in a call.
+#[cfg(not(mobile))]
+pub(crate) fn in_use() -> bool {
+    in_app() || !CALLING.lock().expect("nothing panics holding it").is_empty()
 }
 
 /// Window `label` closed, or went off screen: what it held is no longer in the way.
@@ -344,7 +374,7 @@ pub async fn ready() {
     // windows closing and opening, three times in half an hour (4 Dec). Waiting while any window was on screen waited
     // all day, as one always is (Andre's Mac, 4 Dec: 7057 taken at 15:12, started at 16:52).
     #[cfg(not(mobile))]
-    if !crate::computer::idle() && !FOCUSED.lock().expect("nothing panics holding it").is_empty() {
+    if !crate::computer::idle() && in_app() {
         if !WAITING.swap(true, Ordering::Relaxed) {
             report("one.client.update.waiting", json!({"one.in_use": true}));
         }

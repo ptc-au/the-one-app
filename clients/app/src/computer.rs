@@ -25,7 +25,7 @@ use crate::{hosts, notifications};
 mod idle;
 mod menu_bar;
 mod shortcut;
-pub(crate) use idle::now as idle;
+pub(crate) use idle::{now as idle, tell_in_use};
 pub(crate) use menu_bar::{SIZE as MENU_BAR_EXTRA, changed as menu_bar, closed as menu_bar_closed, listed};
 pub(crate) use shortcut::{change as change_shortcut, networks, now as shortcut_now, pause as pause_shortcut, places, switch};
 

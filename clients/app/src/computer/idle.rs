@@ -23,6 +23,18 @@ pub(crate) fn now() -> bool {
     IDLE.load(Ordering::Relaxed)
 }
 
+/// Tells the client whether anyone is using this app (`Client::away`): its person is at the computer, and one of its
+/// windows holds the keyboard or is in a call. While nobody is, what its pages and widgets ask on their own (a refresh,
+/// a badge, a presence heartbeat) is in the background, as it is for a person who's away (PTC, 5 Dec: Macs whose people
+/// were active in other apps kept PTC's server up with Virtual Office's heartbeat and every page's refresh). Said as
+/// either changes: a window taking or losing the keyboard or a call (`updater::focus`, `updater::calling`), and the next
+/// ask of the idle time.
+pub(crate) fn tell_in_use() {
+    if let Ok(views) = crate::views() {
+        views.client.away(now() || !crate::updater::in_use());
+    }
+}
+
 /// Asks, every `EVERY`, whether its person is away, and tells every page as it changes.
 pub(crate) fn watch() {
     crate::spawn(async {
@@ -30,11 +42,10 @@ pub(crate) fn watch() {
         loop {
             every.tick().await;
             let idle = locked() || since_input().is_some_and(|since| since >= AWAY);
-            // What it asks while they're away, nobody asks (`Client::away`), told each time, as its client may open later.
-            if let Ok(views) = crate::views() {
-                views.client.away(idle);
-            }
-            if IDLE.swap(idle, Ordering::Relaxed) != idle {
+            let changed = IDLE.swap(idle, Ordering::Relaxed) != idle;
+            // Told each time, as its client may open later.
+            tell_in_use();
+            if changed {
                 eprintln!("its person is {} this computer", if idle { "away from" } else { "back at" });
                 crate::app().shell.emit("idle", json!(idle));
                 // What's due to update waits for its person to be away (`updater::ready`).

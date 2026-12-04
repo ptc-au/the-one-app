@@ -146,6 +146,10 @@ impl Windows {
             if std::mem::replace(&mut window.frozen, frozen) != frozen {
                 (window.on_event)(Event::Frozen(frozen));
             }
+            let calling = window.screen.as_ref().is_ok_and(|screen| screen.awake());
+            if std::mem::replace(&mut window.calling, calling) != calling {
+                (window.on_event)(Event::Calling(calling));
+            }
         }
     }
 

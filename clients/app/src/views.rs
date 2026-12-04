@@ -74,6 +74,10 @@ impl Views {
                 self.missed.store(true, Ordering::Relaxed);
             }
         }
+        // A phone's person is using the app while a window is on screen (`Client::away`); a computer's is told as its
+        // windows take the keyboard (`computer::tell_in_use`).
+        #[cfg(mobile)]
+        self.client.away(shown.is_empty());
         drop(shown);
         let mut windows = self.windows.lock().expect("no view panics");
         if on_screen {

@@ -631,6 +631,11 @@ fn events(kind: &Kind, to: &UnboundedSender<Value>, entrypoint: &str, subject: O
                 crate::updater::focus(&opening_view, false);
                 crate::spawn(crate::updater::ready())
             }
+            // A call or a live video its person is in, whichever app they're typing in: it's in use (`computer::tell_in_use`).
+            Event::Calling(calling) => {
+                #[cfg(not(mobile))]
+                crate::updater::calling(&opening_view, calling);
+            }
             Event::Focused => {
                 #[cfg(not(mobile))]
                 crate::updater::focus(&opening_view, true);
@@ -647,6 +652,8 @@ fn events(kind: &Kind, to: &UnboundedSender<Value>, entrypoint: &str, subject: O
             Event::Closed => {
                 #[cfg(not(mobile))]
                 crate::updater::focus(&opening_view, false);
+                #[cfg(not(mobile))]
+                crate::updater::calling(&opening_view, false);
                 crate::memory::changed();
                 if let Some(id) = shown.get().copied().filter(|_| launcher) {
                     launcher_closed(id);

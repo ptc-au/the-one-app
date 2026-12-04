@@ -147,6 +147,7 @@ impl Windows {
                 missed: 0,
                 unshown: false,
                 frozen: false,
+                calling: false,
                 text_input: Default::default(),
                 text_menu: None,
                 magnifier: None,
