@@ -90,7 +90,8 @@ refuses (`Locked`). `one builds` shows the phone's new build only once the app h
 
 The owner's phone takes the One App from TestFlight, which updates it by itself; its Update Required's Update opens
 TestFlight. `tooling/testflight <the network's repo>` publishes main, as `tooling/release client` does whenever the
-phone's native code changed: GitHub's macOS runner builds it plain (`.github/workflows/iphone.yml`), and the script
+phone's native code changed: a Mac builds it plain once for every network (`tooling/on-mac`: the Mac's checkout `~/scratch/one-release`,
+which builds only what changed, in about 2 minutes, or GitHub's macOS runner, in about 15), and the script
 finishes it on Linux, signs it with rcodesign, the App Store profiles and Apple Distribution, and uploads it with the
 API key (App Store Connect's `buildUploads`), with no Mac. Apple processes it by itself in a few minutes, which
 nothing waits for: then the internal group "The One App" has the build (`hasAccessToAllBuilds`) and its testers take

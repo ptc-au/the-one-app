@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Makes a network's iPhone app at the commit checked out, which is on main, and uploads it to TestFlight, whose internal
-# group has every build, as white-label apps are made (fastlane's `resign`): GitHub's macOS runner builds the One App
-# plain, with no network in it (`.github/workflows/iphone.yml`), and this finishes it here, on Linux, for the network
-# whose repo it's given, so nothing of a network is in the public repo's runs, whose logs anyone can read:
+# group has every build, as white-label apps are made (fastlane's `resign`): a Mac builds the One App plain, with no
+# network in it (`tooling/on-mac`: GitHub's macOS runner, by `.github/workflows/iphone.yml`, or the Mac `ssh mac`
+# reaches), and this finishes it here, on Linux, for the network whose repo it's given, so nothing of a network is in
+# the public repo's runs, whose logs anyone can read:
 #
 #     tooling/testflight <the network's repo>
 #
@@ -167,24 +168,26 @@ if [[ -n $latest && $(sed -n "s/^$latest //p" "$record" 2>/dev/null) == "$made" 
   echo "$build is made from what TestFlight's $latest was: the phone takes its page and apps without a build" && exit 0
 fi
 
-# The commit's plain build, as GitHub's runner made it already where it did, as for a release tried again.
-id=$(gh run list -w iphone.yml -L 100 --json databaseId,displayTitle,conclusion \
-  --jq "[.[] | select(.displayTitle == \"iPhone app $commit\" and .conclusion == \"success\")][0].databaseId // empty")
-if [[ -z $id ]]; then
-  echo "Building $build for iPhone, plain, on GitHub's macOS runner"
-  run=$(gh workflow run iphone.yml --ref main -f commit="$commit" -f rust="$(rustc -V | cut -d' ' -f2)" 2>&1 |
-    grep -o 'https://github.com/.*/actions/runs/[0-9]*') || { echo "GitHub wasn't asked to build it" >&2 && exit 1; }
-  id=${run##*/}
-fi
-# `gh run watch` ends at the first of GitHub's API calls that fails, as some do while many releases watch at once, so
-# one that ends early is started again, after the 30 s GitHub asks a client to wait.
-until [[ $(gh run view "$id" --json status --jq .status 2>/dev/null) == completed ]]; do
-  gh run watch "$id" --interval 30 >/dev/null 2>&1 || sleep 30
-done
-[[ $(gh run view "$id" --json conclusion --jq .conclusion) == success ]] ||
-  { echo "The iPhone's build failed on GitHub: gh run view $id --log-failed" >&2 && exit 1; }
-gh run download "$id" -n iphone -D "$work"
-(cd "$work" && unzip -q iphone.zip && rm iphone.zip)
+# The commit's plain build, made once for every network's (`tooling/release` runs this for each at the same moment) and
+# kept here by its commit, also for a release tried again: whichever is first makes it, by `tooling/on-mac` (the Mac's
+# checkout builds only what changed, in a few minutes; GitHub's runner, from its cache, in 15), and the others wait on
+# its lock and take it. Only the newest commit's is kept.
+plain=${XDG_STATE_HOME:-$HOME/.local/state}/one/iphone
+mkdir -p "$plain"
+(
+  flock 9
+  if [[ ! -f $plain/$commit/iphone.zip ]]; then
+    echo "Building $build for iPhone, plain"
+    find "$plain" -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} +
+    tooling/on-mac iphone.yml iphone.zip "$plain/$commit" \
+      'cd clients/app && export ONE_BUILD=$(../../tooling/version) APPLE_DEVELOPMENT_TEAM='"$team"' && gen/apple/generate &&
+        cargo tauri ios build --archive-only --no-sign && at=$(mktemp -d) && mkdir "$at/Payload" &&
+        cp -R gen/apple/build/app_iOS.xcarchive/Products/Applications/*.app "$at/Payload/" &&
+        (cd "$at" && zip -qry - Payload) >../../iphone.zip && rm -rf "$at"' \
+      -f rust="$(rustc -V | cut -d' ' -f2)"
+  fi
+  unzip -q "$plain/$commit/iphone.zip" -d "$work"
+) 9>"$plain/lock"
 bundle=$(echo "$work"/Payload/*.app)
 
 # The network's icon and logo in the app's asset catalog, compiled on the Mac, over the One App's: its `Assets.car` and
