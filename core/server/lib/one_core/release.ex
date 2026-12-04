@@ -104,6 +104,9 @@ defmodule OneCore.Release do
               for {process, _} <- waiting, do: send(process, :take_over)
             end)
 
+          {:ok, %{"relay_registered" => true}} ->
+            Server.network_changed()
+
           {:ok, %{"relay_devices" => runs}} ->
             :persistent_term.put({__MODULE__, :relay_devices}, Enum.map(runs, &List.to_tuple/1))
 

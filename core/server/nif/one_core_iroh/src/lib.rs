@@ -582,11 +582,16 @@ fn relay_start(reached: ResourceArc<Reached>, port: u16) -> Result<u16, String> 
         let network = reached.network.clone().ok_or("A server on no network runs no relay")?;
         let (started, port) = relay::start(network, reached.endpoint.secret_key().clone(), port).await.map_err(|error| format!("{error:#}"))?;
         *relay = Some(started);
-        // Its own endpoint, and every other on this machine, tried the relay before it ran and waits to try again:
-        // told the network changed, it connects now.
-        reached.endpoint.network_change().await;
         Ok(port)
     })
+}
+
+/// Tells the endpoint its network changed, as it has once the relay's tunnel has registered: it tried the relay at
+/// its network's address before that, and waits to try again, so told, it connects now.
+#[rustler::nif(schedule = "DirtyIo")]
+fn network_change(reached: ResourceArc<Reached>) -> Atom {
+    RUNTIME.block_on(reached.endpoint.network_change());
+    atoms::ok()
 }
 
 /// Returns once the endpoint is connected to its network's relay, or after `within` milliseconds: whether it is. A

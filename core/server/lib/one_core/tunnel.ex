@@ -193,9 +193,13 @@ defmodule OneCore.Tunnel do
     end
   end
 
+  # The relay's tunnel registered: this server's endpoint, which tried the relay before it was reached and waits to try
+  # again, connects to it now, not once it tries again (PTC, 4 Dec: a device waited 3 s a request for ~20 s after a
+  # start). Where the relay is run by the program keeping this server running, that says so (`OneCore.Release`).
   defp connected(state, port, line) do
     with %{^port => span} <- state.connecting, true <- String.contains?(line, "Registered tunnel connection") do
       OpenTelemetry.Span.end_span(span)
+      if port == state.relay, do: Server.network_changed()
       %{state | connecting: Map.delete(state.connecting, port)}
     else
       _ -> state

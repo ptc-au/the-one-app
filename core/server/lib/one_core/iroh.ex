@@ -43,6 +43,9 @@ defmodule OneCore.Iroh do
   """
   def relay_start(_endpoint, _port), do: :erlang.nif_error(:nif_not_loaded)
 
+  @doc "Tells the endpoint its network changed, as it has once the relay's tunnel has registered, so it connects to the relay now."
+  def network_change(_endpoint), do: :erlang.nif_error(:nif_not_loaded)
+
   @doc "Returns once the endpoint is connected to its network's relay, or after `within` milliseconds: whether it is."
   def online(_endpoint, _within), do: :erlang.nif_error(:nif_not_loaded)
 

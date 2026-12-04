@@ -165,6 +165,14 @@ defmodule OneCore.Server do
     end
   end
 
+  @doc """
+  Has this server's endpoint connect to its network's relay now, as it's said to once the relay's tunnel has registered
+  (`OneCore.Tunnel`, `OneCore.Release`): it tried the relay before it was there and waits to try again.
+  """
+  def network_changed do
+    with {nif, endpoint} <- endpoint(), do: nif.network_change(endpoint)
+  end
+
   @doc "Stops the network's relay where it runs here."
   def relay_stop do
     with {nif, endpoint} <- endpoint(), do: nif.relay_stop(endpoint)

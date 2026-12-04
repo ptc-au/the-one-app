@@ -91,6 +91,10 @@ pub enum Told {
     /// the device it's for, its own key, and whether it answers the device's own tools, where it says: told as they
     /// change, and as a build of it starts.
     RelayDevices { relay_devices: Vec<(String, String, Option<bool>)> },
+    /// The relay's tunnel has registered its first connection to Cloudflare, so the relay is reached at the network's
+    /// address from now (`Said::Relay`): always `true`. The server's endpoint, which tried the relay before that and
+    /// waits to try again, connects to it now.
+    RelayRegistered { relay_registered: bool },
     /// Take a build in place of the one it runs, as one whose code is the same, told only to a server that said it
     /// takes one so (`Said::Running`'s `switches`): it says it's on it once the network's edge has it
     /// (`Said::Reported`).
