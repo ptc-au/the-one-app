@@ -1,7 +1,7 @@
 // The Home Screen's apps and widgets as each is drawn wherever it is: a widget, an icon with its name and its red count,
 // and the ⊖ that takes one off.
 import { createEffect, createProjection, createSignal, onSettled, refresh, Show, untrack } from "solid-js"
-import { Badge, call, changed, Errored, Icon, Image, Loading, Pressable, Text, type Laid, type Layout, type Located, type Rect, type Styles, View, visible, Widget } from "ui"
+import { Badge, call, changed, Errored, Icon, Image, Loading, Pressable, Text, type Laid, type Layout, type Located, type Rect, type Styles, View, visible, idle, Widget } from "ui"
 import { type Widget as WidgetItem, src } from "./types.ts"
 import { corner } from "./layout.ts"
 import { looks } from "./looks.ts"
@@ -45,13 +45,14 @@ export function Card(props: { item: WidgetItem; owner: Owner; still?: boolean })
   )
 }
 
-/// Runs `then` every `every` seconds, while the Home Screen is shown.
+/// Runs `then` every `every` seconds, while the Home Screen is shown and its person is at the device (`idle`): a refresh
+/// nobody sees would keep the network's server awake all night.
 function Refresh(props: { every?: number; then: () => void }) {
   createEffect(
     () => props.every,
     (every) => {
       if (!every) return
-      const timer = setInterval(() => untrack(visible) && props.then(), every * 1000)
+      const timer = setInterval(() => untrack(visible) && !untrack(idle) && props.then(), every * 1000)
       return () => clearInterval(timer)
     },
   )

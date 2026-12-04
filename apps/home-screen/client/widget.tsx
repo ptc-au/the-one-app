@@ -2,7 +2,7 @@
 // the size the call asked for or the widget's first, with its buttons and switches calling their tools, and asked again
 // as its app says something changed, and as often as its layout says while it's shown. The assistant is told how tall it is.
 import { createEffect, createProjection, onSettled, refresh, Show, untrack } from "solid-js"
-import { call, changed, Errored, Loading, render, styles, toolInput, toolResult, type Layout, View, visible, Widget } from "ui"
+import { call, changed, Errored, Loading, render, styles, toolInput, toolResult, type Layout, View, visible, idle, Widget } from "ui"
 import { type Size } from "./types.ts"
 
 /// A widget's size on a phone's Home Screen, in points, as the cells of its page have it.
@@ -12,13 +12,14 @@ const looks = styles({
   box: (width: number, height: number) => ({ width, height, maxWidth: "100%", display: "grid" }),
 })
 
-/// Runs `then` every `every` seconds, while the page is shown.
+/// Runs `then` every `every` seconds, while the page is shown and its person is at the device (`idle`): a refresh nobody
+/// sees would keep the network's server awake all night.
 function Refresh(props: { every?: number; then: () => void }) {
   createEffect(
     () => props.every,
     (every) => {
       if (!every) return
-      const timer = setInterval(() => untrack(visible) && props.then(), every * 1000)
+      const timer = setInterval(() => untrack(visible) && !untrack(idle) && props.then(), every * 1000)
       return () => clearInterval(timer)
     },
   )
