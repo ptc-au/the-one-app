@@ -168,8 +168,9 @@ defmodule RemoteShell do
   @impl true
   def call("run", %{"command" => command} = inputs, call) do
     if String.trim(command) == "", do: raise(Call.Refused, "Give a command")
-    run = %{command: command, dir: inputs["dir"], timeout: Map.get(inputs, "timeout", 60), secrets: redeemed(call, Map.get(inputs, "secrets", %{}))}
-    ask!(call, device(call, inputs["device"]), "run", run)
+    device = device(call, inputs["device"])
+    run = %{command: command, dir: inputs["dir"], timeout: Map.get(inputs, "timeout", 60), secrets: redeemed(call, Map.get(inputs, "secrets", %{}), device)}
+    ask!(call, device, "run", run)
   end
 
   def call("copy", %{"from" => from, "to" => to}, call) do
@@ -248,15 +249,22 @@ defmodule RemoteShell do
     end
   end
 
-  # Each handle's secret, by the variable it's given in: the Vault hands it to this app's code, once.
-  defp redeemed(call, secrets) do
+  # Each handle's secret, by the variable it's given in, spent once: sealed by the Vault to the device that runs the
+  # command, which alone opens it, where its runner said the X-Wing key to seal it with; and to a runner before that,
+  # the value itself, as the Vault hands it to this app's code (expand, by `OneCore.Protocol`).
+  defp redeemed(call, secrets, device) do
     for {name, handle} <- secrets, into: %{} do
       if not (name =~ ~r/^[A-Za-z_][A-Za-z0-9_]*$/),
         do: raise(Call.Refused, "A variable's name is letters, digits and _, like AZURE_CLIENT_SECRET.")
 
-      {name, Call.tool(call, "vault", "redeem", %{"handle" => handle})["value"]}
+      {name, redeemed_for(call, handle, device)}
     end
   end
+
+  defp redeemed_for(call, handle, %{:key => key, "x_wing" => x_wing}) when is_binary(x_wing),
+    do: %{sealed: Call.tool(call, "vault", "redeem", %{"handle" => handle, "to" => %{"device" => key, "x_wing" => x_wing}})["sealed"], handle: handle}
+
+  defp redeemed_for(call, handle, _device), do: Call.tool(call, "vault", "redeem", %{"handle" => handle})["value"]
 
   defp device(call, name), do: Devices.pick(call, "remote-shell", name)
 

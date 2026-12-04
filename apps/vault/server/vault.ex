@@ -395,7 +395,13 @@ defmodule Vault do
           type: "object",
           properties: %{
             handle: %{type: "string"},
-            by: %{type: "string", format: "device-name", description: "Your device fills this in"}
+            by: %{type: "string", format: "device-name", description: "Your device fills this in"},
+            to: %{
+              type: "object",
+              description: "For a trusted app's code: the device that runs the command, sealed to which it's handed",
+              properties: %{device: %{type: "string"}, x_wing: %{type: "string"}},
+              required: ["device", "x_wing"]
+            }
           },
           required: ["handle"]
         },
@@ -1181,6 +1187,9 @@ defmodule Vault do
 
     to =
       cond do
+        call.caller != nil and trusted?(call, call.caller) and is_map(inputs["to"]) ->
+          {:device, inputs["to"]["device"], inputs["to"]["x_wing"], Items.app_name(call, call.caller)}
+
         call.caller != nil and trusted?(call, call.caller) -> {:app, Items.app_name(call, call.caller)}
         call.caller != nil -> raise Call.Refused, "A handle's secret is handed only to a trusted app's code, which runs a command with it."
         client["web"] == false and is_binary(client["device"]) -> {:device, client["device"], client["x_wing"], inputs["by"] || "a device"}
