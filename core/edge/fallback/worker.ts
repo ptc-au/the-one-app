@@ -54,13 +54,12 @@ const STOP = 30_000;
 /** Cloudflare's longest inactivity timeout for a container, which it's given each time it's looked at. */
 const INACTIVE = 6 * 60 * 60_000;
 /**
- * Its size: 2 GiB, as a network's server peaks at 0.7 to 1.1 GB since backups, catch-ups and prunes no longer grow with
- * a blob's size (0.48.50), where Telemetry's `spending` once took it past 2 GiB, which ended the container (27 Nov); and
- * 1 vCPU, as it compiles none of its apps since the network's servers keep them compiled in its bucket (2 Dec): on a
- * fresh disk, compiling them took 11 s on 4 vCPUs and 95 s on 1. CPU is billed as it's used, and memory by the second
- * it's on.
+ * Its size: Cloudflare's largest, 4 vCPU and 12 GiB, as the network's only server. On 1 vCPU and 2 GiB it ran PTC
+ * (4 Dec) at 0.8 to 1.0 of its CPU and at its memory's cap with a Chrome open, and every call took 1.2 s more than on
+ * PTC's own machine: a hook that takes 1 ms there took 700 ms at its 95th percentile. CPU is billed as it's used, so
+ * more of it costs only what's used, and memory by the second it's on, which is 3 GiB a vCPU at least.
  */
-const INSTANCE = { vcpu: 1, memoryMib: 2048, diskMb: 8000 };
+const INSTANCE = { vcpu: 4, memoryMib: 12288, diskMb: 8000 };
 /** The server's `ONE_HOME` in its image (`image/Dockerfile`), named here as what's run in it is given none of its environment. */
 const HOME = "/data/home";
 /** What's kept of a joined server, from its `ONE_HOME`, as a gzipped tar in base64, once its record says it's active. */
