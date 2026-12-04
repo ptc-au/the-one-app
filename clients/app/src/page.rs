@@ -148,22 +148,15 @@ pub async fn update(client: &::client::Client, home: &Path) -> anyhow::Result<bo
     let at = format!("{}/page/", address.trim_end_matches('/'));
     let web = ::client::web()?;
     let get = async |at: &str| -> anyhow::Result<Vec<u8>> { Ok(web.get(at).send().await?.error_for_status()?.bytes().await?.to_vec()) };
-    // The page's `update.json` and its signature as one request gets them: `update.signed.json` has both, where two
-    // requests across its edge's deploy got one build's `update.json` and another's signature (`asset-whole` in
-    // `core/edge/checks/assumptions.ts`). An edge not deployed since it has it yet answers 404 for it, and has the two
-    // files as they were (`update.json` and `.sig`, which go once every app asks for the one).
-    let answer = web.get(format!("{at}update.signed.json")).send().await?;
-    let (said, sig) = if answer.status() == 404 {
-        (get(&format!("{at}update.json")).await?, get(&format!("{at}update.json.sig")).await?)
-    } else {
-        #[derive(Deserialize)]
-        struct Signed {
-            update: String,
-            signature: String,
-        }
-        let signed: Signed = serde_json::from_slice(&answer.error_for_status()?.bytes().await?).context("update.signed.json")?;
-        (signed.update.into_bytes(), signed.signature.into_bytes())
-    };
+    // The page's `update.json` and its signature as one request gets them, where two requests across its edge's
+    // deploy got one build's `update.json` and another's signature (`asset-whole` in `core/edge/checks/assumptions.ts`).
+    #[derive(Deserialize)]
+    struct Signed {
+        update: String,
+        signature: String,
+    }
+    let both: Signed = serde_json::from_slice(&get(&format!("{at}update.signed.json")).await?).context("update.signed.json")?;
+    let (said, sig) = (both.update.into_bytes(), both.signature.into_bytes());
     let update = signed(&said, &sig).context("the network's page")?;
     let newest = copies(home).map(|(kept, _)| kept.version).chain([build()]).max().expect("there's the build");
     if !update.newer(&newest) {
