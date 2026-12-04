@@ -67,17 +67,28 @@ defmodule OneCore.Hooks do
   end
 end
 
-# The model checker's bucket, keeping where each listing of the bucket started after.
+# The model checker's bucket, keeping where each listing of the bucket started after, and each page asked for, with the
+# listing it's of. A listing's page takes a minute, as a real one's takes seconds, if `Listings.slow/1` says so: a
+# backup that keeps what it's got through every minute then keeps each page.
 defmodule Listings do
-  def started, do: for({_at, start} <- :ets.tab2list(__MODULE__) |> Enum.sort(), do: start)
+  def started, do: for({at, start} <- :ets.tab2list(__MODULE__) |> Enum.sort(), is_integer(at), do: start)
+
+  # The listing the last page asked for was of, 1 for the first, and the key it was asked for after.
+  def last_asked, do: :ets.lookup_element(__MODULE__, :asked, 2)
+
+  def slow(slow), do: :ets.insert(__MODULE__, {:slow, slow})
 
   def start do
     if :ets.whereis(__MODULE__) == :undefined, do: :ets.new(__MODULE__, [:named_table, :public, :ordered_set]), else: :ets.delete_all_objects(__MODULE__)
+    :ets.insert(__MODULE__, [{:asked, {0, nil}}, {:slow, false}])
     Application.put_env(:one_core, :bucket, {__MODULE__, nil})
   end
 
   def list_tagged_page(where, prefix, next, start_after) do
     if next == nil, do: :ets.insert(__MODULE__, {System.unique_integer([:monotonic]), start_after})
+    {listing, _} = last_asked()
+    :ets.insert(__MODULE__, {:asked, {if(next == nil, do: listing + 1, else: listing), next || start_after}})
+    if :ets.lookup_element(__MODULE__, :slow, 2), do: Explore.jump(60_000)
     Explore.Bucket.list_tagged_page(where, prefix, next, start_after)
   end
 
@@ -128,6 +139,56 @@ requests = %{
   backup: fn _ -> Backups.Run.back_up(backups) end
 }
 
+cut_short = fn name, slow ->
+  %{
+    # The server a backup began on cuts it short at any step, as a call cancelled or the server starting again does
+    # (either way its process is gone), and backs up again. It takes the backup over at once, lists the bucket on from the last page the one cut
+    # short got through in each pass, and finishes with every blob. Cut short again and again, each one carries on from
+    # the last, so a backup finishes in about the time it takes uncut plus each start again, however often that is.
+    name: name,
+    world: fn ->
+      world.()
+      # More pages, a database's log and snapshot among them, for its second pass.
+      # Backups' own database's too, and an image of a container, which a backup leaves out (`Backups.Run`).
+      for key <- ~w(users/alice/made/notes/1/text users/alice/made/notes/2/text users/alice/own/notes/log/1 users/alice/own/notes/snapshot/1 network/own/backups/log/1 containers/image.tar),
+          do: Explore.Bucket.put(key, key)
+
+      Listings.start()
+      Listings.slow(slow)
+    end,
+    requests: Map.take(requests, [:backup]),
+    crashes: 1,
+    always: fn run ->
+      {listing, asked} = Listings.last_asked()
+      walked = Backups.transaction(backups, &Backups.query(&1, "select pass, max(last) as last from walked group by pass", []))
+      # One cut short once its list was made is only pruned: it lists nothing.
+      made = Backups.transaction(backups, &Backups.query(&1, "select 1 from run where made = 1", [])) != []
+      got_to = Map.new(walked, &{&1["pass"], &1["last"]})
+      Listings.start()
+      # Starting again takes a while.
+      Explore.jump(60_000)
+      carried = if run.results.backup == :cut, do: Backups.Run.back_up(backups), else: elem(run.results.backup, 1)
+      kept = with %{name: name} <- carried, do: for(blob <- JSON.decode!(File.read!(Path.join([folder, "backups", name])))["blobs"], do: blob["key"])
+      # What an app is changing is left out of a backup (`Backups.Run`).
+      {:ok, changing, _} = OneCore.Hooks.collect("backups.changing", %{}, {nil, "network"})
+      changing = changing |> Map.values() |> List.flatten()
+      blobs = for blob <- Explore.Bucket.list_all(""), not String.starts_with?(blob, ["cache/", "containers/", "network/own/backups/" | changing]), do: blob
+
+      cond do
+        not is_map(carried) -> "the backup wasn't carried on: #{inspect(carried)}"
+        run.results.backup == :cut and made and Listings.started() != [] -> "it listed the bucket, where it had made its list: #{inspect(Listings.started())}"
+        run.results.backup == :cut and not made and Listings.started() != [got_to["other"], got_to["log"]] -> "it listed from #{inspect(Listings.started())}, not from where the one cut short got to, #{inspect(got_to)}"
+        slow and run.results.backup == :cut and not made and asked != nil and got_to[if(listing == 1, do: "other", else: "log")] < asked ->
+          "it had listed on from #{inspect(asked)}, but kept it got to #{inspect(got_to)}"
+
+        kept != blobs -> "the backup holds #{inspect(kept)}, not every blob, #{inspect(blobs)}"
+        Explore.Bucket.list_all("cache/") != [] -> "the parts of its list are still there: #{inspect(Explore.Bucket.list_all("cache/"))}"
+        true -> nil
+      end
+    end
+  }
+end
+
 Explore.main([
   %{
     name: "a backup is made while alice's deleted note is purged, then restored",
@@ -162,48 +223,10 @@ Explore.main([
       end
     end
   },
-  %{
-    # The server a backup began on cuts it short at any step, as a call cancelled or the server starting again does
-    # (either way its process is gone), and backs up again. It takes the backup over at once, lists the bucket on from the last page the one cut
-    # short got through in each pass, and finishes with every blob. Cut short again and again, each one carries on from
-    # the last, so a backup finishes in about the time it takes uncut plus each start again, however often that is.
-    name: "a backup cut short at any step is carried on by its server, and finishes whole",
-    world: fn ->
-      world.()
-      # More pages, a database's log and snapshot among them, for its second pass.
-      # Backups' own database's too, and an image of a container, which a backup leaves out (`Backups.Run`).
-      for key <- ~w(users/alice/made/notes/1/text users/alice/made/notes/2/text users/alice/own/notes/log/1 users/alice/own/notes/snapshot/1 network/own/backups/log/1 containers/image.tar),
-          do: Explore.Bucket.put(key, key)
-
-      Listings.start()
-    end,
-    requests: Map.take(requests, [:backup]),
-    crashes: 1,
-    always: fn run ->
-      walked = Backups.transaction(backups, &Backups.query(&1, "select pass, max(last) as last from walked group by pass", []))
-      # One cut short once its list was made is only pruned: it lists nothing.
-      made = Backups.transaction(backups, &Backups.query(&1, "select 1 from run where made = 1", [])) != []
-      got_to = Map.new(walked, &{&1["pass"], &1["last"]})
-      Listings.start()
-      # Starting again takes a while.
-      Explore.jump(60_000)
-      carried = if run.results.backup == :cut, do: Backups.Run.back_up(backups), else: elem(run.results.backup, 1)
-      kept = with %{name: name} <- carried, do: for(blob <- JSON.decode!(File.read!(Path.join([folder, "backups", name])))["blobs"], do: blob["key"])
-      # What an app is changing is left out of a backup (`Backups.Run`).
-      {:ok, changing, _} = OneCore.Hooks.collect("backups.changing", %{}, {nil, "network"})
-      changing = changing |> Map.values() |> List.flatten()
-      blobs = for blob <- Explore.Bucket.list_all(""), not String.starts_with?(blob, ["cache/", "containers/", "network/own/backups/" | changing]), do: blob
-
-      cond do
-        not is_map(carried) -> "the backup wasn't carried on: #{inspect(carried)}"
-        run.results.backup == :cut and made and Listings.started() != [] -> "it listed the bucket, where it had made its list: #{inspect(Listings.started())}"
-        run.results.backup == :cut and not made and Listings.started() != [got_to["other"], got_to["log"]] -> "it listed from #{inspect(Listings.started())}, not from where the one cut short got to, #{inspect(got_to)}"
-        kept != blobs -> "the backup holds #{inspect(kept)}, not every blob, #{inspect(blobs)}"
-        Explore.Bucket.list_all("cache/") != [] -> "the parts of its list are still there: #{inspect(Explore.Bucket.list_all("cache/"))}"
-        true -> nil
-      end
-    end
-  },
+  cut_short.("a backup cut short at any step is carried on by its server, and finishes whole", false),
+  # Each page of its listing a minute, as a big bucket's is when its blobs are read, so each is kept (`Backups.Run`'s `@flush`):
+  # what the listing had got past when it was cut short is what the next carries on from.
+  cut_short.("a backup that takes a minute a page, cut short at any step, carries on from the last page it listed past", true),
   %{
     # Backups' own database isn't backed up, so after a restore it's empty while the storage holds every backup. A
     # backup then, cut short at any step and carried on, reads the storage's record back first: it sends nothing the

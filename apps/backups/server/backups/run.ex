@@ -34,11 +34,13 @@ defmodule Backups.Run do
   server's clock is compared with another's, as none bounds how far they run apart: a clock that's fast or slow only
   has a backup taken over early or late, and then the one taken over finds it isn't the backup under way at its next
   transaction or `beat`, and stops. A backup's process runs where it began, so one whose server has started again since
-  is cut short for sure, and the server it began on takes its place at once. Each blob read is kept in `listed` as
-  it's sent, so the next one reads only what the cut-short one didn't either, and each page of the listing, once it's
-  done, is kept as how far it got (`walked`), with what it adds to the backup's list kept among what the servers make
-  again when it's missing (`Bucket.cache/1`): so the next one lists the bucket from where the cut-short one got to,
-  and a backup finishes in about the time it takes uncut however often it's cut short. A timer has `due` called every
+  is cut short for sure, and the server it began on takes its place at once. What the walk of the listing gets through
+  is kept in one transaction every `@flush` (`flush/5`), where one for each page of a thousand blobs was most of a
+  bucket's writes (4 Dec): each blob read in `listed`, and how far the listing got (`walked`), with what the pages add
+  to the backup's list kept among what the servers make again when it's missing (`Bucket.cache/1`). So the next one
+  reads only what the cut-short one didn't either, and lists the bucket from where the cut-short one got to, and a
+  backup finishes in about the time it takes uncut plus at most `@flush` of work for each time it's cut short. A timer
+  has `due` called every
   minute while a backup is under way or has failed (`Database.timer/5`), so one cut short carries on, and one that
   failed is tried again, within minutes, not at the next hour.
 
@@ -57,14 +59,16 @@ defmodule Backups.Run do
 
   # How many blobs are compared with the last backup's at once, which is as many as the bucket lists in a page, all
   # read, sent and kept together, and how many of those it has to read are read from the bucket at once. Each is read
-  # into a file, so it's the round trips that cost: a first backup reads every blob, and 32 at a time, each 32 kept in
-  # transactions of their own, read PTC's about 850 a minute.
+  # into a file, so it's the round trips that cost: a first backup reads every blob, 32 at a time, PTC's about 850 a
+  # minute.
   @page 1000
   @reads 32
   # How many objects are sent to the storage at once, and how big one is, in bytes, that's kept when it's sent
   # rather than with the rest of the blobs read with it.
   @uploads 8
   @kept_at 8_000_000
+  # How often what a backup's walk got through is kept, in milliseconds, which is how much of its work one cut short loses.
+  @flush 60_000
   # How often a backup under way says it still is, and how long after it last did it's taken to have been cut short.
   @beat 15_000
   @stale 60_000
@@ -458,58 +462,104 @@ defmodule Backups.Run do
     cursor = %{list: previous && Backups.List.open(previous), head: if(previous, do: nil, else: :done)}
 
     try do
-      {_cursor, state, parts} =
+      {_cursor, state, parts, batch} =
         Bucket.stream_tagged("", start)
         |> Stream.reject(&(&1 == []))
-        |> Enum.reduce({cursor, state, for(%{"part" => part} <- Enum.reverse(walked), part, do: part)}, fn listed, {cursor, state, parts} ->
+        |> Enum.reduce({cursor, state, for(%{"part" => part} <- Enum.reverse(walked), part, do: part), batch()}, fn listed, {cursor, state, parts, batch} ->
           page = for {key, _tag} = blob <- listed, phase.(key) and not String.starts_with?(key, [call.own.prefix | Bucket.remade()]), do: blob
-          {entries, sent, cursor} = if page == [], do: {[], [], cursor}, else: back_up_page(call, opened, began, page, cursor, phase, state)
+          {entries, read, sent, cursor} = if page == [], do: {[], [], [], cursor}, else: back_up_page(call, opened, page, cursor, phase, state, batch.known)
           state = %{state | listed: state.listed + length(entries), sent: state.sent + length(sent), sent_bytes: state.sent_bytes + Enum.sum_by(sent, & &1.stored)}
 
           {last, _tag} = List.last(listed)
 
-          # Named by the backup that made it and the page, which no other backup makes.
-          part =
-            if entries != [] do
-              part = parts() <> "#{began}-#{pass}-" <> Base.encode16(:crypto.hash(:sha256, last), case: :lower)
-              :ok = Bucket.write(part, Enum.map(entries, &[JSON.encode!(&1), ?\n]) |> IO.iodata_to_binary())
-              part
-            end
+          batch = %{
+            batch
+            | entries: [entries | batch.entries],
+              listed: read ++ batch.listed,
+              sent: sent ++ batch.sent,
+              known: Enum.reduce(sent, batch.known, &Map.put(&2, &1.sha256, &1.object)),
+              last: last
+          }
 
-          transaction(call, fn db ->
-            claimed!(db, began)
-
-            query(db, "insert into walked (pass, last, part, listed, sent, sent_bytes, began) values (?, ?, ?, ?, ?, ?, ?)", [
-              pass,
-              last,
-              part,
-              state.listed,
-              state.sent,
-              state.sent_bytes,
-              state.began
-            ])
-          end)
-
-          {cursor, state, if(part, do: [part | parts], else: parts)}
+          if System.monotonic_time(:millisecond) - batch.since >= @flush do
+            {part, batch} = flush(call, began, pass, state, batch)
+            {cursor, state, if(part, do: [part | parts], else: parts), batch}
+          else
+            {cursor, state, parts, batch}
+          end
         end)
 
+      {part, _batch} = flush(call, began, pass, state, batch)
+      parts = if part, do: [part | parts], else: parts
       Map.put(state, :parts, Enum.reverse(parts))
     after
       if cursor.list, do: Backups.List.close(cursor.list)
     end
   end
 
+  # What the pages since the last `flush/5` got through: their blobs' entries of the list, the blobs read (`listed`) and
+  # the objects sent for them, and `known`, the sent ones by their digest, as the blobs of the next page that hold the
+  # same are not sent again; and `last`, the last key of the last page. `since` is when it began.
+  defp batch, do: %{entries: [], listed: [], sent: [], known: %{}, last: nil, since: System.monotonic_time(:millisecond)}
+
+  # Keeps what the pages in `batch` got through in one transaction, as they're recorded together so a backup cut short
+  # carries on from the last of them with each of their blobs read and sent kept, and what each adds to the backup's
+  # list, a line of JSON a blob, in one part in the bucket among what's made again when it's missing (`parts/0`). Gives
+  # the part, which is named by the backup that made it and the last key, which no other part has, or `nil` where it
+  # holds no blob, and an empty batch. It's the one write a backup makes while it walks, so its cost is every
+  # `@flush`, however many pages it holds.
+  defp flush(_call, _began, _pass, _state, %{last: nil} = batch), do: {nil, batch}
+
+  defp flush(call, began, pass, state, batch) do
+    entries = batch.entries |> Enum.reverse() |> Enum.concat()
+
+    part =
+      if entries != [] do
+        part = parts() <> "#{began}-#{pass}-" <> Base.encode16(:crypto.hash(:sha256, batch.last), case: :lower)
+        :ok = Bucket.write(part, Enum.map(entries, &[JSON.encode!(&1), ?\n]) |> IO.iodata_to_binary())
+        part
+      end
+
+    transaction(call, fn db ->
+      claimed!(db, began)
+      keep(db, Enum.reverse(batch.sent))
+
+      for blob <- Enum.reverse(batch.listed) do
+        query(db, "insert or replace into listed (key, tag, object, size, sha256) values (?, ?, ?, ?, ?)", [
+          blob.key,
+          blob.tag,
+          blob.object,
+          blob.size,
+          blob.sha256
+        ])
+      end
+
+      query(db, "insert into walked (pass, last, part, listed, sent, sent_bytes, began) values (?, ?, ?, ?, ?, ?, ?)", [
+        pass,
+        batch.last,
+        part,
+        state.listed,
+        state.sent,
+        state.sent_bytes,
+        state.began
+      ])
+    end)
+
+    {part, batch()}
+  end
+
   # Backs up the blobs of `page`: those with the same tag as the last backup or a backup cut short (`kept/4`) aren't
-  # read again. Gives the page's blobs as the list holds them, by key, the objects sent, and the cursor after them.
-  defp back_up_page(call, opened, began, page, cursor, phase, state) do
+  # read again. Gives the page's blobs as the list holds them, by key, those read, the objects sent, and the cursor after
+  # them. `known` is the objects sent since the last that was kept, by their digest.
+  defp back_up_page(call, opened, page, cursor, phase, state, known) do
     {matched, cursor} = matched(cursor, page, phase)
     kept = kept(call, page, matched)
     changed = for {key, _tag} <- page, not is_map_key(kept, key), do: key
 
     OneCore.Call.stage(call, "Backing up: #{state.listed} blobs listed")
-    {read, sent} = if changed == [], do: {[], []}, else: read(call, opened, began, changed)
+    {read, sent} = if changed == [], do: {[], []}, else: read(call, opened, changed, known)
 
-    {Enum.sort_by(Map.values(kept) ++ read, & &1.key), sent, cursor}
+    {Enum.sort_by(Map.values(kept) ++ read, & &1.key), read, sent, cursor}
   end
 
   # Where the parts of the list of the backup under way are kept.
@@ -574,9 +624,10 @@ defmodule Backups.Run do
 
   # Reads each of `keys` from the bucket, hashes it and sends what the storage doesn't have: the blobs read, and
   # the objects sent. Each is read into a file of its own, hashed there and sent from there, so a backup holds a little
-  # of each at a time, however large the blobs. What was sent and read is kept as it's sent, so a backup cut short, as
-  # by its server restarting, sends and reads none of it again.
-  defp read(call, opened, began, keys) do
+  # of each at a time, however large the blobs. What was sent and read is kept with the pages after it (`flush/5`), and
+  # an object as big as `@kept_at` as it's sent, so a backup cut short, as by its server restarting, sends and reads
+  # little of it again.
+  defp read(call, opened, keys, known) do
     folder = Path.join(System.tmp_dir!(), "backups-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower))
     File.mkdir_p!(folder)
 
@@ -586,7 +637,7 @@ defmodule Backups.Run do
       known =
         transaction(call, fn db ->
           for row <- query(db, "select sha256, object from objects where sha256 in (#{marks(files)})", Enum.map(files, &elem(&1, 4))),
-              into: %{},
+              into: known,
               do: {row["sha256"], row["object"]}
         end)
 
@@ -606,21 +657,6 @@ defmodule Backups.Run do
         end)
 
       new = upload(call, opened, Enum.reverse(new))
-
-      transaction(call, fn db ->
-        claimed!(db, began)
-        keep(db, new)
-
-        for blob <- read do
-          query(db, "insert or replace into listed (key, tag, object, size, sha256) values (?, ?, ?, ?, ?)", [
-            blob.key,
-            blob.tag,
-            blob.object,
-            blob.size,
-            blob.sha256
-          ])
-        end
-      end)
 
       {read, new}
     after
