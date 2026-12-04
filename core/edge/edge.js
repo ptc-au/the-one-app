@@ -152,7 +152,7 @@ if (what !== "pages") {
   await $`bun install --frozen-lockfile && bun build.js`.cwd(`${root}/core/ui`).quiet();
   if (what === "dev") symlinkSync(`${root}/core/ui/dist/client`, `${web}/ui/client`);
   else cpSync(`${root}/core/ui/dist/client`, `${web}/ui/client`, { recursive: true });
-  // The renderer's frame, with the renderer built for it as WebAssembly, and its check page, built with the UI library.
+  // The renderer's frame, with the renderer built for it as WebAssembly.
   await $`bun build.js ${web}/renderer`.cwd(`${root}/clients/web/renderer`).quiet();
 }
 // The app's own page, as its window has it, at `/page/`, which the app keeps and loads from its next start if it's

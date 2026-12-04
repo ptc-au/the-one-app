@@ -27,13 +27,10 @@
   const javascript = await (async () => WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])))().then(() => false, () => true)
   const compiled = javascript ? undefined : WebAssembly.compileStreaming(fetch(new URL("web_renderer_bg.wasm", here)))
   const libraryTables = Promise.all(["/ui/client/tokens.json", "/ui/client/styles.json"].map(async (table) => (await got(new URL(table, page))).text()))
-  /// How long each step took, from the frame's script, which its first frame tells (`seen`), and each step as it's
-  /// done, which its client says a page that doesn't draw waits on (`waitedOn` in clients/app/page/page-machine.js).
-  /** @type {Record<string, number>} */
-  const took = {}
-  const step = (/** @type {string} */ name) => seen(name, (took[name] = Math.round(performance.now() - started)))
-  /// What happened, said once of each kind to the frame's client, which may tell Telemetry (check.js): the first
-  /// frame, the edits its real field had, a screen reader's presses.
+  /// Each step as it's done, which its client says a page that doesn't draw waits on (`waitedOn` in
+  /// clients/app/page/page-machine.js).
+  const step = (/** @type {string} */ name) => seen(name, Math.round(performance.now() - started))
+  /// What happened, said once of each kind to the frame's client.
   /** @type {Set<string>} */
   const said = new Set()
   const seen = (/** @type {string} */ kind, /** @type {unknown} */ value = true) => {
@@ -60,7 +57,6 @@
     await renderer.default({ module_or_path: await Promise.resolve(compiled).then((module) => (step("compiled"), module)) })
     step("renderer")
     seen("build", javascript ? "javascript" : "wasm")
-    // A page built with this renderer's own UI library (check/) names none.
     const needs = client.runtime ?? 0
     if (!(needs <= renderer.runtime_version())) throw new Error(`it needs runtime version ${needs}`)
     // What the page's JS draws through, and asks its client through, as a native host's sandbox has them; its videos
@@ -120,7 +116,7 @@
     // Typing, through a real field (text-input.js), and what a screen reader reads (semantics.js).
     // What the pointer does on the field typed in is the canvas's, as it would be with no field over it.
     const pointed = (/** @type {PointerEvent | WheelEvent} */ event) => canvas.dispatchEvent(event instanceof WheelEvent ? new WheelEvent(event.type, event) : new PointerEvent(event.type, event))
-    const typing = textInput((method, args) => renderer.text_input_client(method, args), (edit) => seen(`edit:${edit}`), pointed)
+    const typing = textInput((method, args) => renderer.text_input_client(method, args), pointed)
     // What's selected of a text that isn't a field, as the page's own selection, so the browser's Copy (its key, and its
     // menu where the mirror is under a right click) copies it, as a web page's text is copied.
     const mirror = (/** @type {string | null} */ text) => {
@@ -128,7 +124,7 @@
       if (text && document.activeElement !== typing.field) getSelection()?.selectAllChildren(selection)
       else if (getSelection()?.anchorNode && selection.contains(getSelection()?.anchorNode ?? null)) getSelection()?.removeAllRanges()
     }
-    const spoken = semantics(reading, (id, action) => (seen(`screen reader:${action}`), renderer.act(id, action)))
+    const spoken = semantics(reading, (id, action) => renderer.act(id, action))
     const sized = (/** @type {number} */ width, /** @type {number} */ height) => [Math.max(1, Math.round(width)), Math.max(1, Math.round(height))]
     ;[canvas.width, canvas.height] = sized(innerWidth * devicePixelRatio, innerHeight * devicePixelRatio)
     // A finger points at it on a phone or a tablet, whose own app draws at the text size its person chose: Safari says
@@ -166,10 +162,7 @@
       // Its first frame, marked on the frame's own element for whoever measures it.
       drawn: () => {
         document.documentElement.dataset.drawn = String(Math.round(performance.now()))
-        seen("first frame ms", Math.round(performance.now()))
-        const loaded = /** @type {PerformanceResourceTiming | undefined} */ (performance.getEntriesByName(new URL(javascript ? "web_renderer_js.js" : "web_renderer_bg.wasm", here).href)[0])
         step("drawn")
-        seen("took", { ...took, script: Math.round(started), rendererDownload: loaded && Math.round(loaded.responseEnd - loaded.startTime), rendererBytes: loaded?.transferSize })
         console.info(`first frame ${Math.round(performance.now() - started)} ms after the frame's script, ${Math.round(performance.now())} ms after it was opened`)
       },
       unopened,
