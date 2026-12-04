@@ -50,26 +50,15 @@ pub(crate) fn network_links(context: &mut tauri::Context) {
 }
 
 /// Opens what `url` links to: a `one:` link says so itself, and one of the network's own addresses opens as its web
-/// client opens it, at its path (`go` in client.js). The network's edge sends some on first (a request's link in Vault
-/// leads to `/?open=<one: link>`, `apps/vault/edge/worker.ts`), which is asked where it leads, and an address that
-/// can't be asked is opened as it is.
+/// client opens it, at its path (`go` in client.js).
 #[cfg(mobile)]
 pub(crate) fn open_link(url: String) {
     if let Some(opens) = link(&url) {
         return app().shell.emit("open", json!(opens));
     }
-    spawn(async move {
-        let Ok(address) = Url::parse(&url) else { return eprintln!("{url} is no link") };
-        let to = match ::client::web().map(|web| web.head(&url)) {
-            Ok(head) => head.send().await.map(|answer| answer.url().clone()).unwrap_or(address),
-            Err(_) => address,
-        };
-        let opens = match to.query_pairs().find(|(name, _)| name == "open") {
-            Some((_, opens)) => opens.into_owned(),
-            None => to.query().map_or_else(|| to.path().to_owned(), |query| format!("{}?{query}", to.path())),
-        };
-        app().shell.emit("open", json!(opens));
-    });
+    let Ok(to) = Url::parse(&url) else { return eprintln!("{url} is no link") };
+    let opens = to.query().map_or_else(|| to.path().to_owned(), |query| format!("{}?{query}", to.path()));
+    app().shell.emit("open", json!(opens));
 }
 
 /// An iPhone's page runs under its status bar and home indicator, as its `viewport-fit=cover` asks, and keeps clear of
