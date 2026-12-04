@@ -120,26 +120,6 @@ defmodule OneCore.Apps.Lifecycle do
   end
 
   @doc """
-  Removes what servers of older builds kept in the bucket where no server reads it now: what apps were compiled to
-  and their icons, which are kept under `cache/` (`OneCore.Bucket.cache/1`), apps under their name before they were
-  apps (`network/plugins/`), and the builds each network published before they came from the core's release
-  (`network/builds/`). One server on the network's latest build does it, under the claim its apps are built again
-  under (`Deploy.rebuild/0`).
-  """
-  def remove_old_blobs do
-    if Servers.here?("network") and OneCore.Builds.latest()["server-code"]["build"] in [nil, OneCore.Builds.build()] and
-         Servers.claims?("network/rebuild", OneCore.Builds.build()) do
-      for prefix <- ~w(network/compiled/ icons/ network/plugins/ network/builds/) do
-        keys = Bucket.list(prefix)
-        Deploy.at_once(keys, &Bucket.remove/1)
-        if keys != [], do: Logger.info("Removed #{length(keys)} blobs under #{prefix}, which no server reads now")
-      end
-    end
-
-    :ok
-  end
-
-  @doc """
   Makes the user `who` the network's first owner, which a network gets once: `:ok`, or `{:error, why}`. The network's
   apps run for it as they're deployed (`update_core_apps/0`), so the apps that validate `owner` are asked once it's
   written: the one that keeps who may do what writes it down, and the one that signs people in says where they join.
