@@ -57,7 +57,7 @@ for network in "${networks[@]}"; do
       .config | to_entries[]
       | select(.key | startswith($p))
       | select((.value.value // "") != "")
-      | [.key, (.key | ltrimstr($p)), (.value.isSensitive // true)]
+      | [.key, (.key | ltrimstr($p)), (.value.isSensitive != false)]
       | @tsv
     ' <<<"$resolved")
   done < <(jq -r '
