@@ -55,6 +55,12 @@ defmodule OneCore.Jobs do
   @doc "The apps running changed: every app's jobs are looked at now. With no clock running, nothing is."
   def reload, do: GenServer.cast(__MODULE__, :reload)
 
+  @doc """
+  Notes an alarm was written, due at `at` in seconds since 1970 (`Database.Timers` says so for each, and the sandbox's op
+  for an untrusted app's), which a clock that doesn't look at every alarm each minute needs to know.
+  """
+  def armed(at), do: GenServer.cast(__MODULE__, {:armed, at})
+
   # `at` is the second up to which what was due has been asked for, `alarms` the minute (`@alarms`) alarms were last
   # looked at in, `timer` wakes this at the next, and `unreachable` is whether the last time couldn't say which apps
   # run here.
@@ -66,6 +72,8 @@ defmodule OneCore.Jobs do
 
   @impl true
   def handle_cast(:reload, clock), do: {:noreply, schedule_next(%{clock | at: 0})}
+
+  def handle_cast({:armed, _at}, clock), do: {:noreply, clock}
 
   @impl true
   def handle_info(:due, clock), do: {:noreply, schedule_next(clock)}

@@ -13,6 +13,11 @@
 root = Path.expand("../../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}, {:ex_json_schema, "~> 0.11"}])
 
+# The server's clock, which `Database.Timers` tells of each alarm it writes.
+defmodule OneCore.Jobs do
+  def armed(_at), do: :ok
+end
+
 # What Agent Board asks of One Core, as a network of one person with Agent Board answers it.
 defmodule OneCore.Call do
   defstruct [:actor, :subject, :app, :own]

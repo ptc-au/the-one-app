@@ -318,7 +318,7 @@ defmodule OneCore.Sandbox do
 
     cond do
       request["list"] -> Bucket.list(key)
-      request["write"] -> Bucket.write(key, Base.decode64!(request["data"]))
+      request["write"] -> tap(Bucket.write(key, Base.decode64!(request["data"])), fn _ -> arm(key) end)
       true -> Bucket.remove(key)
     end
   end
@@ -864,5 +864,10 @@ defmodule OneCore.Sandbox do
         do: File.rm_rf!(folder)
   rescue
     error -> Logger.warning("What an app's VM compiled wasn't kept: #{Exception.message(error)}")
+  end
+
+  # An alarm's key ends in when it's due and its id (`OneCore.Jobs`), which the clock is told.
+  defp arm(key) do
+    with {due, _id} <- key |> Path.basename() |> Integer.parse(), do: OneCore.Jobs.armed(due)
   end
 end

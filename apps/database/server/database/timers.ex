@@ -1,7 +1,7 @@
 defmodule Database.Timers do
   @moduledoc """
   An app's timers (`Database.timer/5`), kept in its database, and the alarms that have One Core's clock fire them
-  (`OneCore.Jobs`): keys `<prefix><due>-<id>`, which the clock lists each minute, under whose data it is.
+  (`OneCore.Jobs`): keys `<prefix><due>-<id>`, which the clock lists, under whose data it is, each minute or when one is known to be due.
 
   Whatever order a transaction, the bucket's calls and a server stopping take, while the database has a timer there's
   an alarm no later than the first one, so none is left with nothing to fire it, and no clock decides that. An alarm
@@ -171,9 +171,10 @@ defmodule Database.Timers do
   end
 
   # Writes an alarm at `at`, with an id no other has, and gives `at`. The id is `:rand`'s, which a check draws the
-  # same in every run.
+  # same in every run. The clock is told, as it looks for alarms only when it knows one is due (`OneCore.Jobs`).
   defp write(prefix, at) do
     OneCore.Bucket.write("#{prefix}#{at}-#{Base.encode16(:rand.bytes(4), case: :lower)}", "")
+    OneCore.Jobs.armed(at)
     at
   end
 

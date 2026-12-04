@@ -193,6 +193,12 @@ defmodule OneCore.Apps do
   def version(artifact), do: with(%{"title" => title} <- Child.request("version", %{"artifact" => artifact}), do: %{title: title})
 end
 
+defmodule OneCore.Jobs do
+  @moduledoc false
+  # The server's clock is told of an alarm written here as its op says so (`OneCore.Sandbox`), not by the app.
+  def armed(_at), do: :ok
+end
+
 defmodule OneCore.Bucket do
   @moduledoc false
   # Only the keys of the alarms of the call's app, for whose data it keeps (`OneCore.Jobs`).
