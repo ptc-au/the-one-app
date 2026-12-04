@@ -60,7 +60,16 @@ impl World {
                 Action::Init { pid, code } => {
                     self.held.insert(pid, code);
                 }
-                Action::Run { pid, step, code, msg, from } => {
+                Action::Upgrade { pid, code, from } => {
+                    if self.running.values().any(|(p, _)| *p == pid) {
+                        self.wrong = Some(format!("{pid} moved to new code mid-step"));
+                    }
+                    if self.held.get(&pid) != Some(&from) || self.sched.current[&0] != code {
+                        self.wrong = Some(format!("{pid} moved from {from} to {code} where it held {:?}", self.held.get(&pid)));
+                    }
+                    self.held.insert(pid, code);
+                }
+                Action::Run { pid, step, code, msg } => {
                     if self.killed.contains(&pid) {
                         self.wrong = Some(format!("{pid} ran after it was killed"));
                     }
@@ -71,9 +80,8 @@ impl World {
                     if code != current {
                         self.wrong = Some(format!("{pid} ran on {code}, not its app's newest {current}"));
                     }
-                    let had = self.held[&pid];
-                    if from != (had != code).then_some(had) {
-                        self.wrong = Some(format!("{pid} moved from {from:?} where it held {had}"));
+                    if self.held[&pid] != code {
+                        self.wrong = Some(format!("{pid} ran on {code} where it held {}", self.held[&pid]));
                     }
                     if self.dropped_code.contains(&code) {
                         self.wrong = Some(format!("{pid} ran on dropped code {code}"));
@@ -240,8 +248,8 @@ impl Model for Processes {
             Property::always("whoever monitors a killed process is told once", |_, w: &World| {
                 !w.killed.contains(&2) || w.killed.contains(&1) || w.downs.iter().filter(|d| **d == (1, 2)).count() == 1
             }),
-            Property::always("old code is dropped once nothing holds it", |_, w: &World| {
-                !w.quiet() || w.loads == 0 || w.held.values().any(|&c| c == 1) || w.dropped_code.contains(&1)
+            Property::always("old code is dropped once no step runs on it", |_, w: &World| {
+                w.loads == 0 || !w.running.is_empty() || (!w.held.values().any(|&c| c == 1) && w.dropped_code.contains(&1))
             }),
             Property::sometimes("a process moves to new code mid-mailbox", |_, w: &World| {
                 w.loads > 0 && w.held.values().any(|&c| c == 2) && w.finished.values().any(|f| f.len() == 2)

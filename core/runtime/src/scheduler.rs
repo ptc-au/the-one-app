@@ -4,10 +4,11 @@
 //! (`checks/scheduler.rs`) gives it every interleaving the engine allows.
 //!
 //! A process is a mailbox, the code its next message runs on, and the step it runs, if any; its state is the
-//! engine's. One message at a time per process. A process moves to its app's newest code at its next message, the one
-//! it runs finishing on the code it started on, as Erlang's do. A step that throws or is cut off is dropped, with its
+//! engine's. One message at a time per process. A process moves to its app's newest code between messages, the one it
+//! runs finishing on the code it started on, as Erlang's do. A step that throws or is cut off is dropped, with its
 //! message, and its process started again from `init` with the rest of its mailbox, as a supervisor would, until it
-//! fails too often; then it's dead and whoever monitors it is told. Code no process holds is dropped.
+//! fails too often; then it's dead and whoever monitors it is told. Code no process holds is dropped: a process not
+//! running a step moves to new code as it's loaded, and one running a step as it ends, so none holds old code for long.
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub type Pid = u64;
@@ -74,8 +75,10 @@ pub enum Why {
 pub enum Action<M> {
     /// Make a process's state with `init` of `code`.
     Init { pid: Pid, code: Code },
-    /// Run `msg` on `code`, after `upgrade` of `code` from the process's state on `from` when it moved.
-    Run { pid: Pid, step: Step, code: Code, msg: M, from: Option<Code> },
+    /// Run `msg` on `code`.
+    Run { pid: Pid, step: Step, code: Code, msg: M },
+    /// Move a process from `from` to `code`, by `upgrade` of `code` if it has one.
+    Upgrade { pid: Pid, code: Code, from: Code },
     /// Stop a step wherever it is: its JS if it runs, and every need it waits on.
     Cancel { step: Step },
     /// Forget a process's state.
@@ -95,7 +98,12 @@ impl<M: Clone> Scheduler<M> {
         match event {
             Event::Load { app, code } => {
                 let old = self.current.insert(app, code);
-                old.filter(|&old| old != code).map(|old| self.unless_held(old)).into_iter().flatten().collect()
+                let mut out = vec![];
+                for (&pid, p) in self.procs.iter_mut().filter(|(_, p)| p.app == app && p.running.is_none() && p.code != code) {
+                    out.push(Action::Upgrade { pid, code, from: std::mem::replace(&mut p.code, code) });
+                }
+                out.extend(old.filter(|&old| old != code).and_then(|old| self.unless_held(old)));
+                out
             }
             Event::Spawn { pid, app } => {
                 let Some(&code) = self.current.get(&app) else { return vec![] };
@@ -125,7 +133,14 @@ impl<M: Clone> Scheduler<M> {
                 if !p.mailbox.is_empty() {
                     self.ready.push_back(pid);
                 }
-                vec![]
+                let code = *self.current.get(&p.app).expect("a process's app has code");
+                if p.code == code {
+                    return vec![];
+                }
+                let from = std::mem::replace(&mut p.code, code);
+                let mut out = vec![Action::Upgrade { pid, code, from }];
+                out.extend(self.unless_held(from));
+                out
             }
             Event::Failed { step, now } => {
                 let Some(pid) = self.steps.remove(&step) else { return vec![] };
@@ -161,23 +176,16 @@ impl<M: Clone> Scheduler<M> {
         }
     }
 
-    /// The next ready process's next message, on its app's newest code.
+    /// The next ready process's next message.
     fn next(&mut self) -> Vec<Action<M>> {
         let Some(pid) = self.ready.pop_front() else { return vec![] };
         let step = self.next_step;
         self.next_step += 1;
         let p = self.procs.get_mut(&pid).expect("a ready process is alive");
         let msg = p.mailbox.pop_front().expect("a ready process has mail");
-        let code = *self.current.get(&p.app).expect("a process's app has code");
-        let from = (p.code != code).then_some(p.code);
-        p.code = code;
         p.running = Some(step);
         self.steps.insert(step, pid);
-        let mut out = vec![Action::Run { pid, step, code, msg, from }];
-        if let Some(old) = from {
-            out.extend(self.unless_held(old));
-        }
-        out
+        vec![Action::Run { pid, step, code: p.code, msg }]
     }
 
     fn end(&mut self, pid: Pid, why: Why) -> Vec<Action<M>> {

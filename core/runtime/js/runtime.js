@@ -227,14 +227,12 @@ function failure(e) {
 }
 
 /** A process's next message: true when its step returned, false while it waits, or why it failed. */
-function run(pid, s, code, msg, from) {
+function run(pid, s, code, msg) {
   const ns = codes.get(code);
   const previous = core.getAsyncContext();
   core.setAsyncContext(s);
   try {
-    let state = states.get(pid);
-    if (from !== undefined && typeof ns.upgrade === "function") state = ns.upgrade(state);
-    const result = ns.step(state, core.deserialize(msg), needs);
+    const result = ns.step(states.get(pid), core.deserialize(msg), needs);
     if (result !== null && typeof result === "object" && typeof result.then === "function") {
       PromisePrototypeThen(
         result,
@@ -255,6 +253,18 @@ function run(pid, s, code, msg, from) {
   }
 }
 
+/** Moves a process to new code, by its `upgrade` if it has one; if that throws, it starts again from `init`. */
+function upgrade(pid, code) {
+  const ns = codes.get(code);
+  if (typeof ns.upgrade !== "function") return true;
+  try {
+    states.set(pid, ns.upgrade(states.get(pid)));
+    return true;
+  } catch {
+    return init(pid, code);
+  }
+}
+
 function init(pid, code) {
   const ns = codes.get(code);
   try {
@@ -267,6 +277,7 @@ function init(pid, code) {
 
 globalThis[Symbol.for("one.runtime")] = {
   run,
+  upgrade,
   init,
   forget: (pid) => states.delete(pid),
   code: (id, ns) => codes.set(id, ns),

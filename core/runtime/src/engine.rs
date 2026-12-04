@@ -40,8 +40,6 @@ pub struct StepLog {
     pub step: Step,
     /// The code it ran on, by content.
     pub code: String,
-    /// The code the process moved from at this step, by content.
-    pub from: Option<String>,
     pub msg: Vec<u8>,
     pub before: Vec<u8>,
     pub after: Vec<u8>,
@@ -94,6 +92,7 @@ deno_core::extension!(
 
 struct Fns {
     run: v8::Global<v8::Function>,
+    upgrade: v8::Global<v8::Function>,
     init: v8::Global<v8::Function>,
     forget: v8::Global<v8::Function>,
     code: v8::Global<v8::Function>,
@@ -148,6 +147,27 @@ pub fn extensions() -> Vec<deno_core::Extension> {
     ]
 }
 
+/// A V8 startup snapshot of the runtime with its globals made, for a device to make once and start from.
+/// It's made on a thread of its own, outside any async runtime, as deno_core starts one for it.
+pub fn snapshot() -> anyhow::Result<Vec<u8>> {
+    std::thread::spawn(make_snapshot).join().map_err(|_| anyhow::anyhow!("making the snapshot panicked"))?
+}
+
+fn make_snapshot() -> anyhow::Result<Vec<u8>> {
+    let out = deno_core::snapshot::create_snapshot(
+        deno_core::snapshot::CreateSnapshotOptions {
+            cargo_manifest_dir: env!("CARGO_MANIFEST_DIR"),
+            startup_snapshot: None,
+            skip_op_registration: false,
+            extensions: extensions(),
+            extension_transpiler: None,
+            with_runtime_cb: None,
+        },
+        None,
+    )?;
+    Ok(out.output.to_vec())
+}
+
 impl Engine {
     pub fn new(options: Options) -> anyhow::Result<Self> {
         let mut js = JsRuntime::new(RuntimeOptions {
@@ -179,6 +199,7 @@ impl Engine {
             };
             Fns {
                 run: get("run")?,
+                upgrade: get("upgrade")?,
                 init: get("init")?,
                 forget: get("forget")?,
                 code: get("code")?,
@@ -210,6 +231,13 @@ impl Engine {
         let mut host = self.host.borrow_mut();
         let next = host.apps.len() as App + 1;
         *host.apps.entry(name.to_string()).or_insert(next)
+    }
+
+    /// Loads a version of an app its publisher signed, its files from `store`.
+    pub fn load_signed(&mut self, store: &crate::code::Store, signed: &crate::code::Signed, trusted: &[ed25519_dalek::VerifyingKey]) -> anyhow::Result<Code> {
+        let manifest = signed.verify(trusted)?;
+        let files = store.files(manifest)?;
+        self.load(&manifest.app, &files, &manifest.entry)
     }
 
     /// Loads a version of an app, its files by path, and moves its processes to it at their next message.
@@ -338,7 +366,20 @@ impl Engine {
                         self.apply(actions)?;
                     }
                 }
-                Action::Run { pid, step, code, msg, from } => self.run(pid, step, code, msg, from)?,
+                Action::Run { pid, step, code, msg } => self.run(pid, step, code, msg)?,
+                Action::Upgrade { pid, code, from } => {
+                    let upgrade = self.fns.upgrade.clone();
+                    self.call(|scope, _| {
+                        (
+                            upgrade,
+                            vec![
+                                v8::Number::new(scope, pid as f64).into(),
+                                v8::Integer::new_from_unsigned(scope, code).into(),
+                                v8::Integer::new_from_unsigned(scope, from).into(),
+                            ],
+                        )
+                    })?;
+                }
                 Action::Cancel { step } => {
                     if let Some(running) = self.host.borrow_mut().steps.remove(&step) {
                         running.cancel.cancel();
@@ -371,17 +412,16 @@ impl Engine {
         v8::Local::new(scope, v).is_true()
     }
 
-    fn run(&mut self, pid: Pid, step: Step, code: Code, msg: Vec<u8>, from: Option<Code>) -> anyhow::Result<()> {
-        self.run_with(pid, step, code, msg, from, None)
+    fn run(&mut self, pid: Pid, step: Step, code: Code, msg: Vec<u8>) -> anyhow::Result<()> {
+        self.run_with(pid, step, code, msg, None)
     }
 
-    fn run_with(&mut self, pid: Pid, step: Step, code: Code, msg: Vec<u8>, from: Option<Code>, replay: Option<Rc<needs::Replay>>) -> anyhow::Result<()> {
+    fn run_with(&mut self, pid: Pid, step: Step, code: Code, msg: Vec<u8>, replay: Option<Rc<needs::Replay>>) -> anyhow::Result<()> {
         let before = if self.record && replay.is_none() { self.state(pid)? } else { vec![] };
         let log = StepLog {
             pid,
             step,
             code: self.modules.hash(code),
-            from: from.map(|f| self.modules.hash(f)),
             msg: msg.clone(),
             before,
             after: vec![],
@@ -399,10 +439,6 @@ impl Engine {
             let store = v8::ArrayBuffer::new_backing_store_from_vec(msg).make_shared();
             let buffer = v8::ArrayBuffer::with_backing_store(scope, &store);
             let msg = v8::Uint8Array::new(scope, buffer, 0, len).unwrap().into();
-            let from = match from {
-                Some(f) => v8::Integer::new_from_unsigned(scope, f).into(),
-                None => v8::undefined(scope).into(),
-            };
             (
                 run,
                 vec![
@@ -410,7 +446,6 @@ impl Engine {
                     v8::Integer::new_from_unsigned(scope, step).into(),
                     v8::Integer::new_from_unsigned(scope, code).into(),
                     msg,
-                    from,
                 ],
             )
         });
@@ -529,10 +564,6 @@ impl Engine {
     /// Runs a recorded step again, on the code it ran on, with what it was handed: the state it left and what it sent.
     pub async fn replay(&mut self, log: &StepLog) -> anyhow::Result<StepLog> {
         let code = self.modules.by_hash(&log.code).ok_or_else(|| anyhow::anyhow!("no code {}", log.code))?;
-        let from = match &log.from {
-            Some(h) => Some(self.modules.by_hash(h).ok_or_else(|| anyhow::anyhow!("no code {h}"))?),
-            None => None,
-        };
         let pid = log.pid;
         let load = self.fns.load.clone();
         let before = log.before.clone();
@@ -544,7 +575,7 @@ impl Engine {
         })?;
         let step = u32::MAX - self.log.len() as u32;
         let replay = Rc::new(needs::Replay::new(log.asked.clone()));
-        self.run_with(pid, step, code, log.msg.clone(), from, Some(replay))?;
+        self.run_with(pid, step, code, log.msg.clone(), Some(replay))?;
         std::future::poll_fn(|cx| {
             if self.log.last().is_some_and(|l| l.step == step) {
                 return Poll::Ready(Ok(()));
