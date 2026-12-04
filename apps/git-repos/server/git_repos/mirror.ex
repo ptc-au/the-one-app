@@ -76,14 +76,18 @@ defmodule GitRepos.Mirror do
        reconcile(folder, repo, state)
        indexed = pack && index(folder, pack)
 
+       # The mirror is what the bucket says, whatever was decided: a pack nothing names goes. That's what this wrote,
+       # or where it failed, what it reads there.
        try do
          {result, state} = attempt(folder, repo, state, tag, indexed, MapSet.new(), decide, @tries)
+         reconcile(folder, repo, state)
          if length(state["packs"]) > @packs, do: send(self(), {:merge, repo})
          {result, state}
-       after
-         # The mirror is what the bucket says, whatever was decided: a pack nothing names goes.
-         {state, _tag} = read!(repo)
-         reconcile(folder, repo, state)
+       rescue
+         error ->
+           {state, _tag} = read!(repo)
+           reconcile(folder, repo, state)
+           reraise error, __STACKTRACE__
        end
      end), folder}
   end
@@ -196,11 +200,11 @@ defmodule GitRepos.Mirror do
     end
   end
 
+  # A pack and its index at once, as nothing reads either until `repo.json` names them.
   defp store(folder, repo, pack) do
-    for kind <- ["pack", "idx"] do
-      data = File.read!(Path.join(folder, "objects/pack/pack-#{pack}.#{kind}"))
-      :ok = with :exists <- Artifact.write(repo, "packs/#{pack}.#{kind}", data), do: :ok
-    end
+    ["pack", "idx"]
+    |> Task.async_stream(&Artifact.write(repo, "packs/#{pack}.#{&1}", File.read!(Path.join(folder, "objects/pack/pack-#{pack}.#{&1}"))), timeout: :infinity)
+    |> Enum.each(fn {:ok, written} -> :ok = with(:exists <- written, do: :ok) end)
   end
 
   # A pack a push brought, completed with what it's thin against, as a pack of the mirror's. Gives its name, or
