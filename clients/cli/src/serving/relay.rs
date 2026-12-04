@@ -89,7 +89,7 @@ impl Relays {
         let (relay, port) = client::relay::start(network, self.key.clone(), 0).await?;
         println!("This program runs the network's relay, on port {port}");
         let (stop, stopped) = oneshot::channel();
-        let connector = tokio::spawn(connect(run.cloudflared.clone(), token, port, stopped));
+        let connector = tokio::spawn(connect(run.cloudflared.clone(), token, port, stopped, self.told.clone()));
         let (changed, told, devices) = (relay.changed.clone(), self.told.clone(), relay.devices.clone());
         let watcher = tokio::spawn(async move {
             loop {
@@ -118,25 +118,46 @@ impl Relays {
 }
 
 /// Runs the relay tunnel's connector, `cloudflared`, passing it to the relay on `port`, until `stopped` is sent or
-/// dropped, when it ends it and waits for it to have ended: one that ends by itself is started again in `AGAIN`.
-async fn connect(cloudflared: String, token: String, port: u16, mut stopped: oneshot::Receiver<()>) {
+/// dropped, when it ends it and waits for it to have ended: one that ends by itself is started again in `AGAIN`. The
+/// first connection it registers is told the server (`Told::RelayRegistered`), as `OneCore.Tunnel` waits for it too,
+/// and what it warns of is passed on.
+async fn connect(cloudflared: String, token: String, port: u16, mut stopped: oneshot::Receiver<()>, told: UnboundedSender<Told>) {
     loop {
         let started = Command::new(&cloudflared)
-            .args(["tunnel", "--no-autoupdate", "--loglevel", "warn", "--grace-period", "5s", "run", "--url"])
+            .args(["tunnel", "--no-autoupdate", "--loglevel", "info", "--grace-period", "5s", "run", "--url"])
             .arg(format!("http://127.0.0.1:{port}"))
             .env("TUNNEL_TOKEN", &token)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn();
         match started {
-            Ok(mut connector) => tokio::select! {
-                ended = connector.wait() => eprintln!("cloudflared for the relay's tunnel ended ({ended:?}), so it's started again in {} s", AGAIN.as_secs()),
-                _ = &mut stopped => {
-                    let _ = connector.kill().await;
-                    return;
+            Ok(mut connector) => {
+                let mut lines = tokio::io::BufReader::new(connector.stderr.take().expect("it was piped")).lines();
+                let reading = async {
+                    let mut registered = false;
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        if line.contains("Registered tunnel connection") {
+                            if !std::mem::replace(&mut registered, true) {
+                                let _ = told.send(Told::RelayRegistered { relay_registered: true });
+                            }
+                        } else if line.contains(" WRN ") || line.contains(" ERR ") {
+                            eprintln!("{line}");
+                        }
+                    }
+                };
+                tokio::select! {
+                    () = reading => {
+                        let ended = connector.wait().await;
+                        eprintln!("cloudflared for the relay's tunnel ended ({ended:?}), so it's started again in {} s", AGAIN.as_secs());
+                    }
+                    _ = &mut stopped => {
+                        let _ = connector.kill().await;
+                        return;
+                    }
                 }
-            },
+            }
             Err(error) => eprintln!("Couldn't run cloudflared for the relay's tunnel, so it's tried again in {} s: {error}", AGAIN.as_secs()),
         }
         tokio::select! {
