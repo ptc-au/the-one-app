@@ -42,7 +42,7 @@ defmodule GitRepos.Mirror do
   end
 
   @doc "Brings the mirror up to date with the bucket. Gives its folder and `repo.json` as it is."
-  def sync(process, repo), do: unwrap(GenServer.call(process, {:sync, repo}, :infinity))
+  def sync(process, repo), do: unwrap(GenServer.call(process, {:sync, repo, OpenTelemetry.Ctx.get_current()}, :infinity))
 
   @doc """
   Changes the repo. `pack`, a file of a pack a push brought, or `nil`, is indexed into the mirror first.
@@ -51,7 +51,7 @@ defmodule GitRepos.Mirror do
   Gives what it answered, and `repo.json` as it is after.
   """
   def change(process, repo, pack, decide),
-    do: unwrap(GenServer.call(process, {:change, repo, pack, decide}, :infinity))
+    do: unwrap(GenServer.call(process, {:change, repo, pack, decide, OpenTelemetry.Ctx.get_current()}, :infinity))
 
   defp unwrap({:ok, result}), do: result
   defp unwrap({:error, why}), do: raise(why)
@@ -60,7 +60,10 @@ defmodule GitRepos.Mirror do
   def init(folder), do: {:ok, folder}
 
   @impl true
-  def handle_call({:sync, repo}, _from, folder) do
+  # Each runs in its caller's trace, so what it reads and writes is in the call's.
+  def handle_call({:sync, repo, trace}, _from, folder) do
+    OpenTelemetry.Ctx.attach(trace)
+
     {:reply,
      answering(fn ->
        {state, _tag} = read!(repo)
@@ -69,7 +72,9 @@ defmodule GitRepos.Mirror do
      end), folder}
   end
 
-  def handle_call({:change, repo, pack, decide}, _from, folder) do
+  def handle_call({:change, repo, pack, decide, trace}, _from, folder) do
+    OpenTelemetry.Ctx.attach(trace)
+
     {:reply,
      answering(fn ->
        {state, tag} = read!(repo)
