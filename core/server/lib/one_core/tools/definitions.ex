@@ -305,7 +305,9 @@ defmodule OneCore.Tools.Definitions do
       servers, so it needs no server of yours: it then reaches only what One Core hands it, and the tools of the apps its requires/0 names,
       and no website. It answers with those apps. It's removed as anything deleted is, by the app that keeps what's
       deleted (soft-delete).
-      `one deploy --files-from <folder>` in a git repo sends its remote and commit, not its files, and
+      A push to a repo of this network's Git Repos deploys each app deployed from the branch it moved whose folder it
+      changed, as this does, and git shows what each deploy said: deploying is for an app's first deploy, or another
+      commit. `one deploy --files-from <folder>` in a git repo sends its remote and commit, not its files, and
       `one deploy <git url>` deploys the app at a repo, someone else's too, at its default branch's latest commit
       (`--ref` for another). What's live is a commit: it's refused where that
       commit isn't on the remote's default branch, or has changes not committed (but on a local network being built),

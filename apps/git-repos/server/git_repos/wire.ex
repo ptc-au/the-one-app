@@ -6,12 +6,13 @@ defmodule GitRepos.Wire do
   A fetch is git's own: `git http-backend` answers it from the mirror, protocol v2 included. A push is answered
   here, since what it changes is decided against the bucket and not the mirror: its commands are read, its pack is
   indexed into the mirror by `git index-pack`, and each ref moves only from where the pusher saw it, as
-  report-status says back.
+  report-status says back, with what else the push did (the apps it deployed) on side-band-64k's channel 2, which git
+  shows its person as `remote:` lines.
   """
   alias GitRepos.Mirror
 
   @zero Mirror.zero()
-  @caps "report-status delete-refs ofs-delta"
+  @caps "report-status delete-refs ofs-delta side-band-64k"
 
   @doc "What `git http-backend` answers for the request at `path` (and query), from the mirror at `folder`."
   def upload_pack(folder, path, body, protocol, encoding) do
@@ -54,22 +55,33 @@ defmodule GitRepos.Wire do
      IO.iodata_to_binary([pkt("# service=git-receive-pack\n"), "0000", Enum.map(lines, &pkt/1), "0000"])}
   end
 
-  @doc "A push's request: its commands, each `{old, new, ref}`, and its pack, which may be empty."
-  def commands(body), do: commands(body, [])
+  @doc """
+  A push's request: its commands, each `{old, new, ref}`, the capabilities git asked for with the first, and its
+  pack, which may be empty.
+  """
+  def commands(body), do: commands(body, [], [])
 
-  defp commands("0000" <> pack, read), do: {Enum.reverse(read), pack}
-  defp commands("", read), do: {Enum.reverse(read), ""}
+  defp commands("0000" <> pack, read, caps), do: {Enum.reverse(read), caps, pack}
+  defp commands("", read, caps), do: {Enum.reverse(read), caps, ""}
 
-  defp commands(<<size::binary-4, rest::binary>>, read) do
+  defp commands(<<size::binary-4, rest::binary>>, read, caps) do
     size = String.to_integer(size, 16) - 4
     <<line::binary-size(^size), rest::binary>> = rest
-    [line | _caps] = String.split(line, "\0", parts: 2)
-    [old, new, ref] = line |> String.trim_trailing("\n") |> String.split(" ", parts: 3)
-    commands(rest, [{old, new, ref} | read])
+    {line, caps} =
+      case String.split(String.trim_trailing(line, "\n"), "\0", parts: 2) do
+        [line, asked] -> {line, String.split(asked, " ", trim: true)}
+        [line] -> {line, caps}
+      end
+
+    [old, new, ref] = String.split(line, " ", parts: 3)
+    commands(rest, [{old, new, ref} | read], caps)
   end
 
-  @doc "What a push is told back: each ref `:ok` or `{:no, why}`."
-  def report(results) do
+  @doc """
+  What a push is told back: each ref `:ok` or `{:no, why}`, and, where git asked for side-band-64k (`caps`), each
+  line of `said` for its person.
+  """
+  def report(results, caps \\ [], said \\ []) do
     lines =
       for {ref, result} <- results do
         case result do
@@ -78,9 +90,13 @@ defmodule GitRepos.Wire do
         end
       end
 
-    {"application/x-git-receive-pack-result", IO.iodata_to_binary([pkt("unpack ok\n"), lines, "0000"])}
+    status = IO.iodata_to_binary([pkt("unpack ok\n"), lines, "0000"])
+
+    if "side-band-64k" in caps,
+      do: {"application/x-git-receive-pack-result", IO.iodata_to_binary([Enum.map(said, &pkt([2, &1, "\n"])), pkt([1, status]), "0000"])},
+      else: {"application/x-git-receive-pack-result", status}
   end
 
   defp pkt(line),
-    do: [String.pad_leading(Integer.to_string(byte_size(line) + 4, 16), 4, "0") |> String.downcase(), line]
+    do: [String.pad_leading(Integer.to_string(IO.iodata_length(line) + 4, 16), 4, "0") |> String.downcase(), line]
 end

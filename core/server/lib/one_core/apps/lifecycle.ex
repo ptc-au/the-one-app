@@ -5,8 +5,9 @@ defmodule OneCore.Apps.Lifecycle do
   and an app to trusted or untrusted (`trust/2`). Nothing is installed: an app runs for whoever can see it
   (`OneCore.Apps.Visible`).
 
-  A newer version is a newer commit of the git repo an app was deployed from. Nothing watches a repo: it's taken when
-  someone deploys it, or presses Update (`update/1`), which deploys the latest commit of its branch. A failed update
+  A newer version is a newer commit of the git repo an app was deployed from. A push to a repo of the network's Git
+  Repos deploys each app deployed from the branch it moved whose folder it changed (`GitRepos`); any other repo
+  nothing watches, and its newer commit is taken when someone deploys it, or presses Update (`update/1`), which deploys the latest commit of its branch. A failed update
   leaves the version that ran running.
 
   It's a GenServer only for the clock: once a day it prunes the apps this server takes (`OneCore.Apps.Store.prune/1`), and
@@ -252,7 +253,7 @@ defmodule OneCore.Apps.Lifecycle do
 
   @doc """
   Updates the app `artifact` to the latest commit of its git repo's branch, or of the ref it was deployed from
-  (Update), for everyone it runs for: it's deployed as `one deploy <git url>` would. Nothing watches a repo, so it's
+  (Update), for everyone it runs for: it's deployed as `one deploy <git url>` would. Nothing watches a repo but the network's Git Repos, so it's
   this or a deploy that brings a newer build. Gives its commit, or `{:error, why}`.
   """
   def update(artifact) do

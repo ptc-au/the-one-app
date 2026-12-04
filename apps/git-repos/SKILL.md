@@ -29,6 +29,9 @@ git-remote-one`, or on Windows `mklink /H git-remote-one.exe one.exe`.
 - Who reads and who pushes is sharing, as for anything: `permissions share --artifact <repo> --relation viewer` (reads
   and clones, and opens pull requests) or `editor` (pushes, and merges pull requests). A group's members push to its
   repos. Share only when asked.
+- A push to the branch an app was deployed from deploys it, where it changed the app's folder, and git shows what
+  the deploy said (`remote: Deployed notes at 1a2b3c4d5e6f in 1840 ms`, or why it wasn't); one that fails leaves the
+  version running as it is. `one deploy` is for an app's first deploy, or another commit.
 - A push moves a branch only from where you fetched it. If someone pushed first, git says `fetch first`: fetch,
   rebase or merge, and push again. Nothing pushed is lost.
 

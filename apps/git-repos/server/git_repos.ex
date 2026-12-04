@@ -712,13 +712,13 @@ defmodule GitRepos do
     name = Artifact.name(repo)
     editor = Call.reaches?(call, name, "editor")
     by = call.actor || call.subject
-    {commands, pack} = Wire.commands(body || "")
+    {commands, caps, pack} = Wire.commands(body || "")
     Logger.info("git-repos: taking a push of #{byte_size(pack)} bytes to #{name}")
     file = if pack != "", do: Path.join(System.tmp_dir!(), "git-repos-push-" <> random())
     if file, do: File.write!(file, pack)
 
     try do
-      {results, _state} =
+      {{results, folder}, state} =
         Mirror.change(process, repo, file, fn state, folder ->
 
           {changed, results} =
@@ -733,19 +733,71 @@ defmodule GitRepos do
           updates = for {_old, new, ref} <- commands, state["refs"][ref] != changed["refs"][ref], do: update(state, ref, new)
 
           case validated(call, name, by, updates, %{"pack" => file && Base.encode64(File.read!(file))}) do
-            :ok -> {if(changed != state, do: changed), [], results}
+            :ok -> {if(changed != state, do: changed), [], {results, folder}}
             # What git is told is a line of text for each ref, which a NUL would end.
             {:refuse, why} ->
               why = String.replace(why, ~r/\s*[[:cntrl:]]+\s*/, " ")
-              {nil, [], for({ref, result} <- results, do: {ref, if(result == :ok, do: {:no, why}, else: result)})}
+              {nil, [], {for({ref, result} <- results, do: {ref, if(result == :ok, do: {:no, why}, else: result)}), folder}}
           end
         end)
 
       # When it was pushed is for `list`, not what git is answered, which waited 245 ms for it (4 Dec).
       if Enum.any?(results, &(elem(&1, 1) == :ok)), do: Task.start(fn -> pushed(name) end)
-      Wire.report(results)
+      moved = for {_old, new, "refs/heads/" <> branch = ref} <- commands, new != @zero, {ref, :ok} in results, do: {branch, new}
+      Wire.report(results, caps, deploy(call, name, state["head"], folder, moved))
     after
       if file, do: File.rm(file)
+    end
+  end
+
+  # A push to the branch an app was deployed from deploys it at the commit pushed, as `one deploy` would, for whoever
+  # pushed, who may, as they change the repo: each app of the repo whose branch it is (its `ref`, or the repo's
+  # default branch where it names none, as `one deploy --files-from` deploys one) and whose folder changed, once
+  # wherever it's deployed. Git is answered after, so what each deploy says, or why it failed, reaches whoever pushed
+  # as git's `remote:` lines; one that fails leaves the version running as it is.
+  defp deploy(_call, _name, _head, _folder, []), do: []
+
+  defp deploy(call, name, head, folder, moved) do
+    for %{app: app, from: %{"source" => source} = from} <- OneCore.Apps.Deploy.apps(),
+        String.ends_with?(source, "::" <> name),
+        {branch, commit} <- moved,
+        (from["ref"] || head) in [branch, "refs/heads/" <> branch],
+        tree(folder, from["commit"], from["path"]) != tree(folder, commit, from["path"]) do
+      {Path.basename(app), commit, Map.take(from, ["source", "path", "ref"])}
+    end
+    |> Enum.uniq_by(fn {app, _commit, from} -> {app, from["path"]} end)
+    |> Enum.map(fn {app, commit, from} -> deployed(call, app, commit, from) end)
+  end
+
+  defp deployed(call, app, commit, from) do
+    began = System.monotonic_time(:millisecond)
+    inputs = %{"name" => app, "from" => Map.put(from, "commit", commit)}
+
+    result =
+      try do
+        OneCore.Tools.call("deploy", inputs, {call.actor, call.subject}, false, %{})
+      rescue
+        error -> {:error, Exception.message(error)}
+      catch
+        :throw, {OneCore.Call, {:refused, why, _details}} -> {:error, why}
+      end
+
+    case result do
+      {:forwarded, %{"isError" => true, "content" => [%{"text" => why} | _]}} -> "#{app} wasn't deployed: #{why}"
+      {done, _deployed} when done in [:ok, :forwarded] -> "Deployed #{app} at #{String.slice(commit, 0, 12)} in #{System.monotonic_time(:millisecond) - began} ms"
+      {_refused, why} -> "#{app} wasn't deployed: #{why}"
+      {:refused, why, _details} -> "#{app} wasn't deployed: #{why}"
+    end
+  end
+
+  # A folder's tree at a commit, which is the same for two commits only where its files are; `nil` for a commit the
+  # repo hasn't.
+  defp tree(_folder, nil, _path), do: nil
+
+  defp tree(folder, commit, path) do
+    case Mirror.git(folder, ["rev-parse", "--verify", "--quiet", "--end-of-options", "#{commit}:#{path}"]) do
+      %{exit: 0, stdout: tree} -> tree
+      _ -> nil
     end
   end
 

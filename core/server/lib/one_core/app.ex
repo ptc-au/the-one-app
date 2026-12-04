@@ -7,7 +7,8 @@ defmodule OneCore.App do
   its repo's owner's, or whoever's deployed it: a user, or the group or the network they asked for. It runs for whoever
   can see it: the network's for everyone, and one from someone's repo for whoever may see the repo, as sharing the repo
   publishes it. An app is updated by deploying it again, which everyone who has it runs at once: an app has one
-  version. A trusted app deployed from a git repo also takes the repo's newer commits by itself, and an untrusted one offers them as its
+  version. One deployed from a repo of the network's Git Repos is deployed again by each push to its branch that
+  changes it, and git shows whoever pushed what that deploy said. A trusted app deployed from a git repo also takes the repo's newer commits by itself, and an untrusted one offers them as its
   update (`apps`).
 
   What agents know of an app is in its channel on the network's Agent Board: read it before you change the app, and
