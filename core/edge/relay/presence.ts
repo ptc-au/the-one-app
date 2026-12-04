@@ -267,7 +267,7 @@ export class Presence extends DurableObject<Env> {
    */
   tell() {
     if (!this.fallback || !this.env.FALLBACK) return;
-    this.ctx.waitUntil(this.env.FALLBACK.getByName("server").wake().catch((error) => console.log(JSON.stringify({ presence: "fallback not told", error: String(error) }))));
+    this.ctx.waitUntil(this.env.FALLBACK.getByName("server").look().catch((error) => console.log(JSON.stringify({ presence: "fallback not told", error: String(error) }))));
   }
 
   /**

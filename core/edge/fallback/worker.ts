@@ -17,7 +17,7 @@
 // (San Jose to Oceania, 27 Nov: calls took 4 to 15 times as long as on the network's other servers).
 //
 // It looks, by its alarm, at who's here as the edge says (`relay/presence.ts`), which is deployed on every network,
-// where this is only on one whose account runs Containers: as the edge tells it something changed (`wake`), as its last
+// where this is only on one whose account runs Containers: as the edge tells it something changed (`look`), as its last
 // look said it would (`decide.ts`'s `next`), and as the Worker's cron says, each minute, whatever it was told, so a word
 // lost on the way is late and not lost.
 import { DurableObject } from "cloudflare:workers";
@@ -90,7 +90,7 @@ async function object(env: FallbackEnv, name = "server") {
 
 export default {
   async scheduled(_controller, env) {
-    await (await object(env)).wake();
+    await (await object(env)).look();
   },
 } satisfies ExportedHandler<FallbackEnv>;
 
@@ -102,20 +102,35 @@ export class Fallback extends DurableObject<FallbackEnv> {
     await this.look();
   }
 
+  /** Whether it's looking, and whether it was told to look while it did. */
+  looking = false;
+  told = false;
+
   /**
-   * Has it look now, by its alarm, which a look is never run from but: one at a time, however many are told, as each
-   * time it's told while it looks is one more look after it.
+   * Looks, one at a time, whoever asks (its alarm, its Worker's cron, the edge telling it something changed): one asked
+   * while it looks has it look once more when it's done, as what it was told may have come after what that look read.
    */
-  async wake() {
-    const alarm = await this.ctx.storage.getAlarm();
-    if (alarm === null || alarm > Date.now()) await this.ctx.storage.setAlarm(Date.now());
+  async look() {
+    if (this.looking) {
+      this.told = true;
+      return;
+    }
+    this.looking = true;
+    try {
+      do {
+        this.told = false;
+        await this.consider();
+      } while (this.told);
+    } finally {
+      this.looking = false;
+    }
   }
 
   /**
    * Starts the server or stops it as `decide.ts` says, from who's here as the edge says, and keeps what makes it the
-   * same server once it's joined. Gives its alarm the look it says is next, unless something told it to look sooner.
+   * same server once it's joined. Sets its alarm to the look it says is next, or to none.
    */
-  async look() {
+  async consider() {
     const { container } = this;
     const { storage } = this.ctx;
     const mine = await storage.get<string>("key");
@@ -154,9 +169,8 @@ export class Fallback extends DurableObject<FallbackEnv> {
       // that fails before the server is up is read here (`image/entrypoint.sh`).
       if (mine && !here[mine]?.server_ready) console.log(JSON.stringify({ fallback: "starting", said: await this.said(`tail -n 10 ${HOME}/../start.log`) }));
     }
-    // Told to look again while it looked (`wake`) has its alarm set already, which is sooner.
-    const told = await storage.getAlarm();
-    if (next !== null && (told === null || told > next)) await storage.setAlarm(next);
+    if (next !== null) await storage.setAlarm(next);
+    else await storage.deleteAlarm();
     // An image's first start in a place takes Cloudflare 5 to 10 s, and a start after it on a machine that has it 0.1 s
     // (PTC, 4 Dec: 4.9 s for a 2 MB image, 7.4 s for this one's 141 MB, then 64 to 87 ms), and a deploy
     // gives the server a new image with each release. So each one it's given is started at once by `WARMS` objects of

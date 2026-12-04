@@ -22,15 +22,9 @@ export const assumptions = [
   },
   {
     id: "do-rpc-cron",
-    says: "A call from one Worker's Durable Object to another's (`Presence.tell` to `Fallback.wake`) may fail or never arrive, and a Worker's cron trigger runs its scheduled handler each minute its expression names, whatever else was or wasn't sent.",
+    says: "A call from one Worker's Durable Object to another's (`Presence.tell` to `Fallback.look`) may fail or never arrive, and a Worker's cron trigger runs its scheduled handler each minute its expression names, whatever else was or wasn't sent.",
     doc: "https://developers.cloudflare.com/durable-objects/best-practices/error-handling/, https://developers.cloudflare.com/workers/configuration/cron-triggers/",
     rulesOut: "the fallback server's start depending on being told: `checks/fallback.ts` has every telling lost as well as delivered, and no time passes beyond `SAFETY` without its look, which the cron makes",
-  },
-  {
-    id: "do-alarm-while-running",
-    says: "While a Durable Object's alarm handler runs, `getAlarm()` gives null unless `setAlarm()` was called since it started, and an alarm set meanwhile runs after the handler ends.",
-    doc: "https://developers.cloudflare.com/durable-objects/api/alarms/",
-    rulesOut: "a look's own alarm (`next`) replacing the one a told fallback set meanwhile: that would only make it late, to `next` or the cron (`Fallback.look`)",
   },
   {
     id: "server-ready-answers",
