@@ -73,7 +73,7 @@ export async function proves(signed: unknown, user: { id: string }, name: string
   return seen.meta.changes === 1 ? null : "It was shown before.";
 }
 
-/** The apps of whoever the app whose key is `device` is, by their keys: who may ask their devices for something. */
+/** The apps of whoever the app whose key is `device` is, by their keys, who may ask their devices for something, and the grants they made. */
 export async function mine(device: string) {
   const { results } = await DB.prepare(
     `select mine.id, user.name from device asking join device mine on mine."userId" = asking."userId" join user on user.id = asking."userId"
@@ -82,5 +82,12 @@ export async function mine(device: string) {
     .bind(device)
     .all<{ id: string; name: string }>();
   if (!results.length) return null;
-  return { who: `users/${results[0].name}`, devices: results.map(({ id }) => id) };
+  const grants = await DB.prepare(`select "grant".id, "grant".device, "grant".tool, "grant".arguments from "grant" join device on device."userId" = "grant"."userId" where device.id = ?`)
+    .bind(device)
+    .all<{ id: string; device: string; tool: string; arguments: string }>();
+  return {
+    who: `users/${results[0].name}`,
+    devices: results.map(({ id }) => id),
+    grants: grants.results.map(({ arguments: given, ...grant }) => ({ ...grant, arguments: JSON.parse(given) })),
+  };
 }

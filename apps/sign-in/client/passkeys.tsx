@@ -5,7 +5,8 @@
 // person says it may. Whoever uses it has their key from then on, so a passkey nobody here allowed never does. Above
 // them are the servers waiting for a key that a passkey hands over, their person's own or a group's or the
 // network's they own, each with Use Passkey. A phone's own passkey sheet makes and uses them here, and the sign-in
-// page in the device's browser elsewhere (`with-passkey.ts`).
+// page in the device's browser elsewhere (`with-passkey.ts`). Below them is what their servers may ask their devices for
+// while they aren't asking (`sign-in_grant`), each ended here.
 import { createEffect, createMemo, createProjection, refresh, Show } from "solid-js"
 import { Avatar, Button, call, changed, client, confirm, date, Errored, List, Loading, pickFiles, refreshAvatars, Row, Screen, Section, Spinner, toast, upload, visible } from "ui"
 import { Remove } from "./mine.tsx"
@@ -24,7 +25,14 @@ interface Passkey {
   from: string | null
 }
 
-const mineAnswer = createProjection(() => call("sign-in_devices").then((text): { passkeys: Passkey[] } => JSON.parse(text)))
+/** What the network's servers may ask a device of theirs for while nobody asks, as `sign-in_devices` answers it. */
+interface Grant {
+  id: string
+  name: string
+  added: string
+}
+
+const mineAnswer = createProjection(() => call("sign-in_devices").then((text): { passkeys: Passkey[]; grants?: Grant[] } => JSON.parse(text)))
 const mine = () => mineAnswer
 /// Whether this device holds its person's key, which it encrypts to their passkeys.
 const holdsAnswer = createProjection(() => call("encryption_key").then((text): { slot: string | null } => JSON.parse(text)))
@@ -215,6 +223,25 @@ function Waiting() {
   )
 }
 
+async function revoke(grant: Grant) {
+  if (!(await confirm({ heading: `Stop ${grant.name}?`, text: "Your servers won't ask your device for it again unless you ask.", action: "Stop", destructive: true }))) return
+  await call("sign-in_revoke_grant", { id: grant.id }).catch(toast)
+  refresh(mineAnswer)
+}
+
+/// What the person let their servers ask their devices for while they aren't asking, each ended by its trash.
+function Grants(props: { grants: Grant[] }) {
+  return (
+    <Show when={props.grants.length}>
+      <Section heading="Allowed While You're Away">
+        <List each={props.grants} keyed={(grant) => grant.id}>
+          {(grant) => <Row heading={grant().name} text={`Allowed ${date(grant().added)}`} end={<Remove name={grant().name} onPress={() => revoke(grant())} />} />}
+        </List>
+      </Section>
+    </Show>
+  )
+}
+
 // A button of its own for each screen that has it: one made here would be shared by all, outside any of them.
 const opening = () => <Button onPress={adding}>Add Passkey</Button>
 
@@ -230,6 +257,7 @@ export default function SignInAndSecurity(props: Shown) {
             <Picture />
             <Handle open={props.inputs.form === "username"} username={props.inputs.username} show={props.show} />
             <Waiting />
+            <Grants grants={all().grants ?? []} />
             <Show
               when={all().passkeys.length}
               fallback={

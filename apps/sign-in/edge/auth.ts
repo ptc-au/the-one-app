@@ -89,6 +89,16 @@ interface Device {
   createdAt: Date;
 }
 
+/** A grant, as it's kept (`grant`). */
+interface Grant {
+  id: string;
+  device: string;
+  tool: string;
+  arguments: string;
+  name: string;
+  createdAt: string;
+}
+
 /** A device's code, as Better Auth's device authorization keeps it, with what the device calls itself. */
 interface DeviceCode {
   id: string;
@@ -1301,6 +1311,9 @@ export interface Ask {
   /** The call its person's device signed that this ask is for (`signed.ts`), and who that person is, where it isn't `who`. */
   signed?: unknown;
   asker?: string;
+  /** With `grant`: the tool of the device's own, and what it's asked with, and what the grant is called. */
+  tool?: unknown;
+  arguments?: unknown;
 }
 
 /**
@@ -1316,7 +1329,11 @@ const PROVEN: Record<string, (about: Omit<Ask, "ask" | "who" | "building">) => [
   passkey: () => ["sign-in_add_passkey", {}],
   encrypt_for_passkeys: ({ passkey }) => ["sign-in_encrypt_for_passkeys", { passkey }],
   invite: () => ["sign-in_invite", {}],
+  grant: ({ device, tool, arguments: given }) => ["sign-in_grant", { device, tool, arguments: given }],
 };
+
+/** The asks done only for what a person's device signed, there being no server from before them to ask with none. */
+const ALWAYS_PROVEN = ["grant"];
 
 /** The sign-in page's requests of a passkey, by their path under `/sign-in/auth`, and their methods: those a phone's app makes for its own passkey sheet (`passkeyRequest`). */
 const PASSKEY_REQUESTS: Record<string, "GET" | "POST"> = {
@@ -1383,6 +1400,7 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
   if (proven && (ask !== "invite" || named)) {
     const [call, says] = proven(about);
     const [asker] = about.asker ? await adapter.findMany<User>({ model: "user", where: [{ field: "name", value: about.asker.replace(/^users\//, "") }] }) : [user];
+    if (about.signed === undefined && ALWAYS_PROVEN.includes(ask!)) return { error: "That isn't what you asked from a device of yours: nothing signed it." };
     if (about.signed === undefined) console.log(JSON.stringify({ telemetry: { name: "one.sign_in.unproven", attributes: { "one.ask": ask } } }));
     else {
       const why = asker ? await proves(about.signed, asker, call, says) : "Nobody asked it.";
@@ -1597,10 +1615,11 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
   }
 
   if (ask === "devices") {
-    const [devices, browsers, passkeys] = await Promise.all([
+    const [devices, browsers, passkeys, { results: grants }] = await Promise.all([
       adapter.findMany<Device>({ model: "device", where: mine }),
       internalAdapter.listSessions(user.id, { onlyActiveSessions: true }),
       adapter.findMany<Passkey>({ model: "passkey", where: mine }),
+      DB.prepare('select id, device, tool, arguments, name, "createdAt" from "grant" where "userId" = ? order by "createdAt"').bind(user.id).all<Grant>(),
     ]);
     // Whether an app is connected to the relay, which says when it was last seen otherwise.
     using presence = await env.NETWORK.presence(devices.filter(({ kind }) => kind === "app").map(({ id }) => id));
@@ -1630,7 +1649,28 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
         // The device whose Add Passkey made it, which lets it unlock with no code to check, where it holds the key.
         from: device ?? null,
       })),
+      // What their servers may ask their devices for while nobody asks (`grant`).
+      grants: grants.map(({ id, device, tool, arguments: given, name, createdAt }) => ({ id, device, tool, arguments: JSON.parse(given), name, added: createdAt })),
     };
+  }
+  // A grant lets the network's servers ask one of its person's apps for one tool of the device's own, with what it says
+  // of what it's asked with, while nobody asks, as a scheduled job does. Only their own device makes one (`PROVEN`).
+  if (ask === "grant") {
+    const [device] = await adapter.findMany<Device>({ model: "device", where: [...mine, { field: "id", value: String(about.device ?? "") }] });
+    if (!device || device.kind !== "app") return { error: "That isn't one of your devices." };
+    if (typeof about.tool !== "string" || !/^[a-z0-9-]+_[a-z0-9_]+$/.test(about.tool)) return { error: "A tool is named as the network names it, like load_now." };
+    const given = about.arguments ?? {};
+    if (typeof given !== "object" || Array.isArray(given)) return { error: "What it's asked with is an object." };
+    const id = bytesToHex(randomBytes(16));
+    const name = String(about.name ?? "").trim().slice(0, 100) || `${about.tool} on ${device.name}`;
+    await DB.prepare('insert into "grant" (id, "userId", device, tool, arguments, name, "createdAt") values (?, ?, ?, ?, ?, ?, ?)')
+      .bind(id, user.id, device.id, about.tool, JSON.stringify(given), name, new Date().toISOString())
+      .run();
+    return { id, name };
+  }
+  if (ask === "revoke_grant") {
+    const { meta } = await DB.prepare('delete from "grant" where id = ? and "userId" = ?').bind(String(about.id ?? ""), user.id).run();
+    return meta.changes ? { revoked: true } : { error: "That isn't one of your grants." };
   }
   if (ask === "remove_device") {
     const [device] = await adapter.findMany<Device>({ model: "device", where: [...mine, { field: "id", value: about.device! }] });

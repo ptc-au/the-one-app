@@ -624,6 +624,32 @@ defmodule SignIn do
         }
       },
       %{
+        name: "grant",
+        description:
+          "Lets the network's servers ask one of your devices for one of its own tools while nobody asks, as a scheduled job does: `tool` as the network names it (load_now), with each of `arguments` as it says, whatever else it's asked with. Anything else they ask a device for is done only for what you asked from a device of yours, which it checks. Only from a device of yours, never for an assistant or a server; `devices` lists them under `grants`, and `revoke_grant` ends one",
+        inputs: %{
+          type: "object",
+          properties: %{
+            device: %{type: "string", description: "The device's id, as `devices` lists it"},
+            tool: %{type: "string", description: "The device's tool, as the network names it, like load_now"},
+            arguments: %{type: "object", description: "What it's asked with that the grant holds it to, like {\"command\": \"pmset -g\"}, or {} for nothing"},
+            name: %{type: "string", description: "What it's called where you see it, like \"Server Load reads my Mac\""}
+          },
+          required: ["device", "tool", "arguments"]
+        },
+        outputs: %{type: "object", properties: %{id: %{type: "string"}, name: %{type: "string"}}, required: ["id", "name"]}
+      },
+      %{
+        name: "revoke_grant",
+        description: "Ends one of your grants: the network's servers no longer ask your device for it while nobody asks",
+        inputs: %{
+          type: "object",
+          properties: %{id: %{type: "string", description: "The grant's id, as `devices` lists it under `grants`"}},
+          required: ["id"]
+        },
+        outputs: %{type: "object", properties: %{revoked: %{type: "boolean"}}, required: ["revoked"]}
+      },
+      %{
         name: "remove_passkey",
         description: "Removes one of your passkeys",
         inputs: %{
@@ -989,6 +1015,13 @@ defmodule SignIn do
     %{removed: name}
   end
 
+  def call("grant", %{"device" => device, "tool" => tool, "arguments" => arguments} = inputs, call) do
+    asked = %{ask: "grant", who: person(call), device: device, tool: tool, arguments: arguments, name: inputs["name"]}
+    Map.take(ask(proven(asked, call)), ["id", "name"])
+  end
+
+  def call("revoke_grant", %{"id" => id}, call), do: %{revoked: ask(%{ask: "revoke_grant", who: person(call), id: id})["revoked"]}
+
   def call("remove_passkey", %{"passkey" => passkey}, call) do
     %{"removed" => name} = ask(%{ask: "remove_passkey", who: person(call), passkey: passkey})
     %{removed: name}
@@ -1218,7 +1251,7 @@ defmodule SignIn do
   # What's asked that changes something once isn't sent again if its connection is closed partway
   # (`OneCore.Edge.send!/1`): a code approved twice is refused the second time, a device or passkey removed twice
   # isn't there to remove, and an invitation or a passkey's link asked for twice is made twice.
-  @once ~w(approve deny remove_device remove_passkey remove_person invite owner passkey passkey_request phone_code)
+  @once ~w(approve grant deny remove_device remove_passkey remove_person invite owner passkey passkey_request phone_code)
 
   defp ask(what) do
     # A network being built acts as whoever a client says, who joined nowhere, so the edge makes them as it's asked.
