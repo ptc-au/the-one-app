@@ -62,13 +62,21 @@ fn keys(value: &Value) -> Vec<String> {
     value.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
 }
 
-/// Whether the servers an app's tool says open an artifact (`unlocked_on`) are all the network's: being on the
-/// network's list is being one of its servers, and each of them is handed the keys of what it should open by another
-/// that holds them (`Encryption.hand_over/2`). Nothing is sent to a server that isn't.
-fn chosen(unlocked_on: &Value) -> Result<()> {
+/// The keys of the network's servers, as its edge lists them (`Client::network_servers`), which no server can change:
+/// whatever a server says, nothing of its person's is encrypted to a server that isn't on it. `None` in a network being
+/// built, which has no edge.
+async fn network(client: &Client) -> Result<Option<Vec<String>>> {
+    client.network_servers().await.context("couldn't ask the network's edge which servers are its own")
+}
+
+/// Whether the servers an app's tool says open an artifact (`unlocked_on`) are all the network's, by its edge's list
+/// (`network`): being on it is being one of its servers, and each of them is handed the keys of what it should open by
+/// another that holds them (`Encryption.hand_over/2`). Nothing is sent to a server that isn't.
+fn chosen(unlocked_on: &Value, network: Option<&[String]>) -> Result<()> {
     let artifact = unlocked_on["artifact"].as_str().context("the tool didn't name the artifact")?;
-    let may: Vec<&str> = unlocked_on["may"].as_array().into_iter().flatten().filter_map(|server| server["key"].as_str()).collect();
-    if let Some(stranger) = keys(&unlocked_on["servers"]).into_iter().find(|server| !may.contains(&server.as_str())) {
+    let said: Vec<String> = unlocked_on["may"].as_array().into_iter().flatten().filter_map(|server| server["key"].as_str()).map(str::to_owned).collect();
+    let may = network.unwrap_or(&said);
+    if let Some(stranger) = keys(&unlocked_on["servers"]).into_iter().find(|server| !may.contains(server)) {
         bail!("{}… isn't one of the network's servers, and is said to open {artifact}, so nothing was sent.", &stranger[..8.min(stranger.len())])
     }
     Ok(())
@@ -81,7 +89,7 @@ async fn secret(client: &Client, app: &str, says: &Value, text: &str, subject: O
     if servers.is_empty() {
         bail!("No server opens what this is kept in yet. Choose one first, from a trusted device.")
     }
-    chosen(&unlocked_on)?;
+    chosen(&unlocked_on, network(client).await?.as_deref())?;
     let mut sealed = Map::new();
     for server in &servers {
         let to: PublicKey = server.parse().context("that isn't a server's key")?;
@@ -174,15 +182,15 @@ impl DeviceTools for Servers {
 
 /// Hands the keys of what's encrypted for this device's person to the servers that act for them and are waiting for
 /// them, and takes them from any that hold them and no longer do, in one `encryption_store`, as the sign-in page's
-/// `handOver` does with a passkey (`apps/sign-in/edge/page/page.tsx`). Only servers that published an X-Wing key are
-/// handed any. Gives the artifacts it handed over. A device that doesn't hold its person's key hands nothing.
+/// `handOver` does with a passkey (`apps/sign-in/edge/page/page.tsx`). Only servers the network's edge lists as its own
+/// (`network`), whatever a server says, and that published an X-Wing key, are handed any. Gives the artifacts it handed over. A device that doesn't hold its person's key hands nothing.
 pub async fn to_servers(client: &Client) -> Result<Value> {
     let holds = tool_for(client, HOLDS, json!({}), None).await?;
     if holds["slot"].is_null() {
         return Ok(json!({"artifacts": []}));
     }
     let (key, _owner) = opened(client, &holds, None).await?;
-    let x_wing = |server: &&Value| server["x_wing"].is_string();
+    let network = network(client).await?;
     let mut artifacts = Vec::new();
     for standing in holds["access"].as_array().into_iter().flatten() {
         let listed = |what: &str| standing[what].as_array().cloned().unwrap_or_default();
@@ -190,12 +198,7 @@ pub async fn to_servers(client: &Client) -> Result<Value> {
         if missing.is_empty() && extra.is_empty() {
             continue;
         }
-        let should: Vec<&Value> = servers
-            .iter()
-            .chain(&missing)
-            .filter(x_wing)
-            .filter(|server| !extra.iter().any(|other| other["key"] == server["key"]))
-            .collect();
+        let should = should(&servers, &missing, &extra, network.as_deref());
         if should.is_empty() {
             continue;
         }
@@ -208,6 +211,20 @@ pub async fn to_servers(client: &Client) -> Result<Value> {
         tool_for(client, "encryption_store", json!({"artifacts": artifacts}), None).await?;
     }
     Ok(json!({"artifacts": handed}))
+}
+
+/// Which servers an artifact's keys are handed to, of what a server said of it (`encryption_key`'s `access`): those that
+/// hold them and those `missing` them, but the `extra` ones that shouldn't, and only those the network's edge lists as
+/// its own (`network`, none in a network being built) that published an X-Wing key. Whatever a server says, nothing
+/// goes to a server that isn't on the edge's list. Checked with a hacked server as the opponent by `checks/hand_over.rs`.
+pub fn should<'a>(servers: &'a [Value], missing: &'a [Value], extra: &[Value], network: Option<&[String]>) -> Vec<&'a Value> {
+    servers
+        .iter()
+        .chain(missing)
+        .filter(|server| server["x_wing"].is_string())
+        .filter(|server| network.is_none_or(|network| network.iter().any(|own| server["key"] == own.as_str())))
+        .filter(|server| !extra.iter().any(|other| other["key"] == server["key"]))
+        .collect()
 }
 
 /// An artifact's keys for every epoch up to the one after `was`, each encrypted to one of `servers`, by the X-Wing key

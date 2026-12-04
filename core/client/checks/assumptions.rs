@@ -56,6 +56,12 @@ pub const ASSUMPTIONS: &[Assumption] = &[
         rules_out: "a hacked server having a Mac run one app's helper (Contacts') for a call its person signed for another app (iMessage)",
     },
     Assumption {
+        id: "edge-servers-list",
+        says: "The network's list of servers grows only by the edge's Sign-In, for an owner whose device signed `add_server` (`apps/sign-in/edge/auth.ts`), and the presigner, the only holder of the bucket's keys, refuses a server's write that adds to it (`core/edge/presigner`); both run on Cloudflare, not on a network's server.",
+        doc: "https://developers.cloudflare.com/workers/reference/security-model/",
+        rules_out: "a hacked server putting a server of its own on the network's list, and so being handed its people's keys (`encryption_client::should`)",
+    },
+    Assumption {
         id: "device-clock-timer",
         says: "A tokio interval fires on the device's own clock for as long as its runtime runs, whatever any server says.",
         doc: "https://docs.rs/tokio/latest/tokio/time/fn.interval.html",
