@@ -11,9 +11,10 @@ defmodule OneCore.Otlp do
   message it crashed on (`private/2`).
   """
   alias OneCore.{Hooks, Server, Servers}
-  alias OpenTelemetryAPIExperimental.{Counter, Histogram}
+  alias OpenTelemetryAPIExperimental.{Counter, Histogram, ObservableGauge}
   require Counter
   require Histogram
+  require ObservableGauge
 
   # How many exports are kept while the server has no key.
   @held 200
@@ -51,6 +52,14 @@ defmodule OneCore.Otlp do
       unit: :ms,
       description: "How long connecting to another server took, by the path it's on (direct or relay), or unreachable",
       advisory_params: %{explicit_bucket_boundaries: buckets()}
+    })
+
+    # Read as the SDK exports, each minute: where the relay runs, how many devices reach the network through it, which
+    # falls where the edge can't pass devices to it (4 Dec: stale tunnel connectors answered 502) though every server
+    # is up. A server the relay doesn't run on says 0.
+    ObservableGauge.create(:"one.relay.devices", fn _ -> [{map_size(Server.relay_devices()), %{}}] end, nil, %{
+      unit: "{device}",
+      description: "How many devices are connected to the network's relay where it runs here"
     })
 
     # An error is exported within a moment, by a handler of its own, as a server that crashes right after it logs
