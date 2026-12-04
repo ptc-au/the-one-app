@@ -438,7 +438,11 @@ async function forward(
   const timeout = typeof meta.timeout === "number" && Number.isInteger(meta.timeout) && meta.timeout >= 0 ? meta.timeout : undefined
   const forwardedMeta = { ...mcp, ...from, traceparent, ...(timeout !== undefined && { timeout }), ...(typeof subject === "string" && { subject }), ...(typeof app === "string" && { app }), ...(mode && { mode }), ...(session && { session }) };
   message = JSON.stringify({ ...call, params: { ...call.params, _meta: forwardedMeta } });
-  const forwarded = relayed(env, message, client?.hold, client?.signal);
+  // A notification, which has no answer (no `id`), as a device telling what it measured, is tried once and not held: it
+  // wakes no sleeping server (`fallback/decide.ts`), and a device keeps what it couldn't tell for next time
+  // (`core/client/src/telemetry.rs`).
+  const notification = !("id" in call);
+  const forwarded = notification ? relayed(env, message, 0, client?.signal, "notification") : relayed(env, message, client?.hold, client?.signal);
   // A request with a progress token from a client that takes a stream is told every second that it's still running,
   // as MCP's streamable HTTP has it: once it's run that long, it's answered with a stream of its progress and then
   // its answer, however long it runs. One answered sooner is answered as any other.
