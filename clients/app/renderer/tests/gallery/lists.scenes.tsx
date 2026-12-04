@@ -95,21 +95,21 @@ const Sections = () => (
   </>
 )
 
-/// A sidebar's sections that their headings open and close, as Slack's are, its unread channels bold with a count.
+/// A sidebar's sections that their headings open and close, as Slack's are.
 const Channels = () => {
   const [apps, setApps] = createSignal(true)
   return (
     <ListStyle value="sidebar">
       <Section heading="Channels">
         <List>
-          <Row heading="# feedback" unread badge={<Badge>3</Badge>} onPress={() => {}} />
+          <Row heading="# feedback" onPress={() => {}} />
           <Row heading="# general" current onPress={() => {}} />
         </List>
       </Section>
       <Section heading="Apps" expanded={apps()} onExpandedChange={setApps}>
         <List>
           <Row heading="# claims" onPress={() => {}} />
-          <Row heading="# vault" unread badge={<Badge>1</Badge>} onPress={() => {}} />
+          <Row heading="# vault" start={<Icon name="lock" />} text="Systems" onPress={() => {}} />
         </List>
       </Section>
     </ListStyle>

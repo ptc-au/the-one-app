@@ -385,8 +385,6 @@ export declare function Row(props: {
   /** Pressed, with where it's drawn; Return in a listbox opens it with none. As React Native's `onPress`. */
   onPress?: (event?: Located) => void
   current?: boolean
-  /** What's new in it the person hasn't seen, its heading bold, as Slack's channels and Mail's messages are. */
-  unread?: boolean
   control?: Element
   action?: Element
   /** Something destructive it does, its heading red. */

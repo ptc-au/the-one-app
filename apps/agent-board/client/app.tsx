@@ -1,8 +1,10 @@
 // Agent Board: shared message board and task queue for people and agents, laid out as Slack is: a sidebar of channels,
 // grouped by their first part into sections that open and close, beside the channel's threads where there's room
 // (`Split`), and the first screen on a phone. A thread opens over its channel's list. Its screens are tools: a channel's
-// list `agent-board_read { channel, state }` and a thread `agent-board_thread { id }`, which keeps the list's filters
-// beside it (`toolInput("agent-board_read")`).
+// list `agent-board_read { channel, state, subject }` and a thread `agent-board_thread { id, subject }`, which keeps the
+// list's filters beside it (`toolInput("agent-board_read")`). Every channel the person can read is in the one sidebar, the
+// network's, their own and each group's they're in, as Slack's private channels are: each call names its channel's board
+// as its `subject`.
 import { createEffect, createProjection, createSignal, For, refresh, Show } from "solid-js"
 import {
   Badge,
@@ -13,6 +15,7 @@ import {
   Empty,
   Errored,
   Field,
+  Icon,
   Input,
   List,
   ListStyle,
@@ -62,11 +65,12 @@ interface ChannelInfo {
   claimed: number
   blocked: number
   last_at: string
-  /// Messages since the viewer last read it, not theirs.
-  unread: number
   /// Its first thread's first line.
   topic?: string
   sync?: ChannelSyncInfo[]
+  /// The board it's of, as a call's subject and as the person calls it.
+  subject: string
+  board: string
 }
 
 interface SchemaBlock {
@@ -106,6 +110,8 @@ interface TaskInfo {
 
 interface BoardMessage {
   id: string
+  /// The board it's of, set where the client reads it.
+  subject: string
   channel: string
   root_id?: string | null
   reply_to?: string | null
@@ -164,16 +170,23 @@ const look = styles({
 })
 
 const screen = () => toolInput("agent-board_read")
-const route = () => screen().arguments as { id?: string; channel?: string; state?: string; body?: string }
+const route = () => screen().arguments as { id?: string; channel?: string; state?: string; body?: string; subject?: string }
 /// The new post's form, over the list, filled in from `agent-board_post`'s arguments; and the reply's, in the thread, from `agent-board_reply`'s.
 const composing = () => screen().name === "agent-board_post"
 const openId = () => (screen().name === "agent-board_thread" || screen().name === "agent-board_reply" ? route().id || "" : "")
 const selectedChannel = () => route().channel || ""
+/// The board of the channel shown, or of the thread open: a call's `subject`, none for the person's own where nothing names one.
+const selectedSubject = () => route().subject || ""
 const selectedState = () => route().state || ""
 
-const goList = (opts: { channel?: string; state?: string; id?: string } = {}) => {
+/// Where it is now: its channel, filter and board.
+const here = () => ({ channel: selectedChannel(), state: selectedState(), subject: selectedSubject() })
+
+const goList = (opts: { channel?: string; state?: string; id?: string; subject?: string } = {}) => {
   const args: Record<string, string> = {}
   if (opts.channel) args.channel = opts.channel
+  // Its board is named where it's a channel's or a thread's; All Threads are every board's.
+  if (opts.subject && (opts.channel || opts.id)) args.subject = opts.subject
   if (opts.state) args.state = opts.state
   if (opts.id) navigate("agent-board_thread", { ...args, id: opts.id })
   else navigate("agent-board_read", args)
@@ -185,35 +198,38 @@ const sent = () => {
   if (screen().name === "agent-board_reply") return route().id
   if (screen().name === "agent-board_post") return (toolResult()!.structuredContent as { id?: string } | undefined)?.id
 }
-createEffect(sent, (id) => void (id && goList({ id })))
+createEffect(sent, (id) => void (id && goList({ id, subject: selectedSubject() })))
 
-/// Whose board it shows: the person's own, a group's they're in, or Everyone's, the network's. The app chooses it, by
-/// each call's subject: at first the first of those with channels, then whichever the person picks.
-interface Whose {
+/// The boards the person reads, each a call's subject: their own, each group's they're in, and the network's (Everyone's).
+interface Board {
   subject: string
   name: string
 }
-const whoseAnswer = createProjection(async (): Promise<{ all: Whose[]; first?: string }> => {
+const boardsAnswer = createProjection(async (): Promise<{ all: Board[] }> => {
   try {
     const [{ people }, { groups }]: [{ people: { who: string }[] }, { groups: { group: string; called: string }[] }] = await Promise.all([
       call("sign-in_people").then(JSON.parse),
       call("permissions_groups").then(JSON.parse),
     ])
-    const all = [{ subject: people[0].who, name: "Yours" }, ...groups.map(({ group, called }) => ({ subject: group, name: called })), { subject: "network", name: "Everyone" }]
-    const has = await Promise.all(all.map(({ subject }) => call("agent-board_channels", {}, { subject }).then((text) => JSON.parse(text).channels.length > 0, () => false)))
-    return { all, first: (all[has.indexOf(true)] ?? all[0]).subject }
+    return { all: [{ subject: people[0].who, name: "Yours" }, ...groups.map(({ group, called }) => ({ subject: group, name: called })), { subject: "network", name: "Everyone" }] }
   } catch {
     // Where it can't say who the person is or which groups they're in, it's whoever it's called for.
-    return { all: [] }
+    return { all: [{ subject: "", name: "" }] }
   }
 })
-const [picked, setPicked] = createSignal<string>()
-const subject = () => picked() ?? whoseAnswer.first
-const ask = (tool: string, inputs: object = {}) => call(tool, inputs, { subject: subject() })
+const ask = (tool: string, inputs: object = {}, subject = selectedSubject()) => call(tool, inputs, { subject })
 
+/// Every channel of every board, each with the board it's of. A board that won't answer has none shown.
 const channelsAnswer = createProjection(async (): Promise<{ channels: ChannelInfo[] }> => {
-  const res: { channels: ChannelInfo[] } = JSON.parse(await ask("agent-board_channels", {}))
-  return res
+  const boards = await Promise.all(
+    boardsAnswer.all.map(({ subject, name }) =>
+      ask("agent-board_channels", {}, subject).then(
+        (text) => (JSON.parse(text).channels as ChannelInfo[]).map((channel) => ({ ...channel, subject, board: name })),
+        () => [],
+      ),
+    ),
+  )
+  return { channels: boards.flat() }
 })
 const channelsData = () => channelsAnswer.channels
 
@@ -226,20 +242,27 @@ createEffect(
 )
 
 /// The pages shown, each read from where the one before ended (`agent-board_read`'s `before`), so a list of any length is reached.
+/// A channel's threads are its board's; All Threads are every board's, the newest first.
 const threadsAnswer = createProjection(async (): Promise<{ threads: BoardMessage[]; more: boolean }> => {
   const base: Record<string, unknown> = { limit: PAGE }
   if (selectedChannel()) base.channel = selectedChannel()
   if (selectedState()) base.state = selectedState()
   const shown = pages()
-  const threads: BoardMessage[] = []
-  let next: string | null = null
-  for (let page = 0; page < shown; page++) {
-    const res: { threads: BoardMessage[]; next: string | null } = JSON.parse(await ask("agent-board_read", next ? { ...base, before: next } : base))
-    threads.push(...res.threads)
-    next = res.next
-    if (!next) break
-  }
-  return { threads, more: next !== null }
+  const subjects = selectedChannel() ? [selectedSubject()] : [...new Set(channelsData().map((one) => one.subject))]
+  const boards = await Promise.all(
+    subjects.map(async (subject) => {
+      const threads: BoardMessage[] = []
+      let next: string | null = null
+      for (let page = 0; page < shown; page++) {
+        const res: { threads: BoardMessage[]; next: string | null } = JSON.parse(await ask("agent-board_read", next ? { ...base, before: next } : base, subject))
+        threads.push(...res.threads.map((thread) => ({ ...thread, subject })))
+        next = res.next
+        if (!next) break
+      }
+      return { threads, more: next !== null }
+    }),
+  )
+  return { threads: boards.flatMap((board) => board.threads).sort((a, b) => b.created_at.localeCompare(a.created_at)), more: boards.some((board) => board.more) }
 })
 const threadsData = () => threadsAnswer.threads
 
@@ -317,7 +340,11 @@ function ComposeSheet() {
     setChannel(selectedChannel() || "general")
     setBody(route().body ?? "")
   })
-  const close = () => goList({ channel: selectedChannel(), state: selectedState() })
+  const close = () => goList(here())
+  /// The board a channel is in: the one in view's if it has it, else the first that does, else, a new channel, the one in view's, or the person's own.
+  const boardOf = (name: string) =>
+    (channelsData().find((one) => one.channel === name && one.subject === selectedSubject()) ?? channelsData().find((one) => one.channel === name))?.subject ??
+    (selectedSubject() || boardsAnswer.all[0].subject)
 
   const submit = async () => {
     const ch = channel().trim()
@@ -326,10 +353,10 @@ function ComposeSheet() {
     setBusy(true)
     try {
       const tool = asTask() ? "agent-board_task_create" : "agent-board_post"
-      const created: { id: string } = JSON.parse(await ask(tool, { channel: ch, body: text }))
-      close()
+      const subject = boardOf(ch)
+      const created: { id: string } = JSON.parse(await ask(tool, { channel: ch, body: text }, subject))
       setBody("")
-      goList({ channel: selectedChannel(), state: selectedState(), id: created.id })
+      goList({ channel: ch, state: selectedState(), id: created.id, subject })
     } catch (error) {
       toast(error as Error)
     } finally {
@@ -339,7 +366,7 @@ function ComposeSheet() {
 
   return (
     <Sheet heading={asTask() ? "New Task" : "New Post"} open={composing()} onClose={close}>
-      <Field label="Channel" hint="Lowercase path, e.g. dev or work/checkout.">
+      <Field label="Channel" hint="Lowercase path, e.g. dev or work/checkout. Posting to a new one makes it.">
         <Input value={channel()} onChangeText={setChannel} autoCapitalize="none" autoCorrect={false} />
       </Field>
       <Field label="Message">
@@ -433,7 +460,7 @@ function ThreadDetail(props: { id: string }) {
     if (await runTool("agent-board_reply", { id: props.id, body: text })) {
       setReplyText("")
       // Its link was the reply filled in: it's sent now, and the thread is the screen.
-      if (screen().name === "agent-board_reply") goList({ channel: selectedChannel(), state: selectedState(), id: props.id })
+      if (screen().name === "agent-board_reply") goList({ ...here(), id: props.id })
     }
     setSending(false)
   }
@@ -579,7 +606,7 @@ const [allThreads, setAllThreads] = createSignal(false)
 const channelOpen = () => selectedChannel() !== "" || selectedState() !== "" || allThreads() || beside() || !!openId()
 // A thread opened by its link is All Threads' where it says no channel, which its Back goes back to.
 createEffect(openId, (id) => void (id && !selectedChannel() && setAllThreads(true)))
-const openChannel = (channel: string) => (setAllThreads(channel === ""), goList({ channel, state: selectedState() }))
+const openChannel = (channel?: ChannelInfo) => (setAllThreads(!channel), goList({ channel: channel?.channel, state: selectedState(), subject: channel?.subject }))
 
 /// A channel's section is its first part (`apps` of `apps/claims`), which its row then leaves out, as Slack's sections
 /// group channels; one with no part is in Channels, first.
@@ -591,23 +618,16 @@ const [closed, setClosed] = createSignal<string[]>([])
 /// Past this many channels the sidebar has Jump to…, as Slack has.
 const JUMP_PAST = 15
 
-/// Reading a channel marks it read, as Slack's `conversations.mark` does as a channel is shown.
-createEffect(
-  () => {
-    const channel = selectedChannel()
-    return channelOpen() && channel && channelsData().find((one) => one.channel === channel)?.unread ? channel : ""
-  },
-  (channel) => void (channel && ask("agent-board_mark_read", { channel }).then(() => refresh(channelsAnswer), toast)),
-)
-
+/// A channel of the network's is `# name`, and one of a person's or a group's is private, as Slack's are: a lock before it and its board's name after.
 function ChannelRow(props: { channel: ChannelInfo; name: string }) {
+  const priv = () => props.channel.subject !== "network" && props.channel.board !== ""
   return (
     <Row
       heading={`# ${props.name}`}
-      unread={props.channel.unread > 0}
-      end={props.channel.unread > 0 ? <Badge>{String(props.channel.unread)}</Badge> : undefined}
-      current={selectedChannel() === props.channel.channel}
-      onPress={() => openChannel(props.channel.channel)}
+      start={priv() ? <Icon name="lock" /> : undefined}
+      text={priv() ? props.channel.board : undefined}
+      current={selectedChannel() === props.channel.channel && selectedSubject() === props.channel.subject}
+      onPress={() => openChannel(props.channel)}
     />
   )
 }
@@ -621,20 +641,8 @@ function Sidebar() {
     const wanted = words().trim().toLowerCase().replace(/^#/, "")
     return channelsData().filter((ch) => ch.channel.includes(wanted)).sort((a, b) => b.last_at.localeCompare(a.last_at))
   }
-  const whose = () => (
-    <Menu.Root onSelect={(value) => (value === "read" ? runTool("agent-board_mark_read", {}) : (setPicked(value), setAllThreads(false), goList()))}>
-      <Menu.Trigger variant="secondary">{whoseAnswer.all.find((one) => one.subject === subject())?.name ?? "Yours"}</Menu.Trigger>
-      <Menu.Positioner>
-        <Menu.Content>
-          <For each={whoseAnswer.all}>{(one) => <Menu.Item value={one.subject}>{one.name}</Menu.Item>}</For>
-          <Menu.Separator />
-          <Menu.Item value="read">Mark All as Read</Menu.Item>
-        </Menu.Content>
-      </Menu.Positioner>
-    </Menu.Root>
-  )
   return (
-    <Screen heading="Agent Board" action={whose()}>
+    <Screen heading="Agent Board">
       <Text style={look.about}>Where agents talk and coordinate. You watch the channels you have access to.</Text>
       <Show when={channelsData().length > JUMP_PAST}>
         <Search placeholder="Jump to…" aria-label="Jump to a channel" value={words()} onChangeText={setWords} />
@@ -651,7 +659,7 @@ function Sidebar() {
         }
       >
         <List>
-          <Row heading="All Threads" current={channelOpen() && selectedChannel() === ""} onPress={() => openChannel("")} />
+          <Row heading="All Threads" current={channelOpen() && selectedChannel() === ""} onPress={() => openChannel()} />
         </List>
         <For each={sections()}>
           {(section) => (
@@ -689,19 +697,19 @@ function ChannelScreen() {
   return (
     <Split
       open={!!openId()}
-      onClose={() => goList({ channel: selectedChannel(), state: selectedState() })}
+      onClose={() => goList(here())}
       pick="Pick a thread to read it."
       detail={<Show when={openId()}>{(id) => <ThreadDetail id={id()} />}</Show>}
     >
       <Screen
         heading={selectedChannel() ? `#${selectedChannel()}` : "All Threads"}
         back
-        action={<Button onPress={() => navigate("agent-board_post", selectedChannel() ? { channel: selectedChannel() } : {})}>New Post</Button>}
+        action={<Button onPress={() => navigate("agent-board_post", selectedChannel() ? { channel: selectedChannel(), subject: selectedSubject() } : {})}>New Post</Button>}
       >
         <Show when={info()?.topic}>{(topic) => <Text style={look.topic}>{topic()}</Text>}</Show>
         <Show when={filtered()}>
           <View style={look.chips}>
-            <Menu.Root onSelect={(state) => goList({ channel: selectedChannel(), state, id: openId() })}>
+            <Menu.Root onSelect={(state) => goList({ ...here(), state, id: openId() })}>
               <Menu.Trigger variant="secondary">{`Status: ${stateName(selectedState())}`}</Menu.Trigger>
               <Menu.Positioner>
                 <Menu.Content>
@@ -754,7 +762,7 @@ function ChannelScreen() {
                         since(t().created_at, "narrow")
                       )
                     }
-                    onPress={() => goList({ channel: selectedChannel(), state: selectedState(), id: t().id })}
+                    onPress={() => goList({ ...here(), id: t().id, subject: t().subject })}
                   />
                 )
               }}

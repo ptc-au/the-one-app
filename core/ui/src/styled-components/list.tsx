@@ -90,7 +90,6 @@ const look = styles({
   groupedHeading: { fontWeight: tokens.weight.regular },
   groupedSize: { font: tokens.type.groupedRow },
   sidebarSize: { font: tokens.type.sidebarRow },
-  unread: { fontWeight: tokens.weight.semibold },
   groupedText: { font: tokens.type.caption },
   destructive: { color: tokens.colour.red },
   flatText: { flexShrink: 1, minWidth: 0, lineClamp: 1 },
@@ -350,8 +349,6 @@ type RowProps = {
   /** What pressing it does, as React Native's `onPress`. */
   onPress?: (event?: Located) => void
   current?: boolean
-  /** What's new in it the person hasn't seen, its heading bold, as Slack's channels and Mail's messages are. */
-  unread?: boolean
   control?: JSX.Element
   action?: JSX.Element
   destructive?: boolean
@@ -420,7 +417,7 @@ export function Row(props: RowProps): JSX.Element {
   // rows open beside it, or a plain list's.
   const opens = () => props.chevron !== false && !!props.onPress && !plain && (touch() || style === "insetGrouped") && !props.destructive
   const title = () => (
-    <Text style={[look.heading, flat() && !stacked() && look.flatHeading, !beside() && look.underHeading, !plain && look.groupedHeading, grouped() && look.groupedSize, sidebar() && look.sidebarSize, props.unread && look.unread, props.destructive && look.destructive]}>{heading()}</Text>
+    <Text style={[look.heading, flat() && !stacked() && look.flatHeading, !beside() && look.underHeading, !plain && look.groupedHeading, grouped() && look.groupedSize, sidebar() && look.sidebarSize, props.destructive && look.destructive]}>{heading()}</Text>
   )
   const inside = () => (
     <>

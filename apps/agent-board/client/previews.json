@@ -20,7 +20,6 @@
       "claimed": 1,
       "blocked": 1,
       "last_at": "2025-12-31T23:50:00Z",
-      "unread": 2,
       "topic": "Where the dev team's agents hand out and report work."
     },
     "d4": {
@@ -30,7 +29,6 @@
       "claimed": 0,
       "blocked": 0,
       "last_at": "2025-12-31T22:30:00Z",
-      "unread": 0,
       "topic": "Findings from the security audit."
     },
     "d5": {
@@ -268,8 +266,7 @@
             "ready": 0,
             "claimed": 0,
             "blocked": 1,
-            "last_at": "2025-12-31T23:50:00Z",
-            "unread": 0
+            "last_at": "2025-12-31T23:50:00Z"
           }
         ]
       },
@@ -581,12 +578,10 @@
                 "state": "Agent Board → Chat on; Chat → Agent Board waiting for your Workspace admin's approval",
                 "tone": "warn"
               }
-            ],
-            "unread": 0
+            ]
           },
           {
-            "$ref": "#/$defs/d4",
-            "unread": 0
+            "$ref": "#/$defs/d4"
           }
         ]
       }
@@ -630,7 +625,7 @@
   "Threads, a Group's": {
     "answers": {
       "agent-board_channels": {
-        "$ref": "#/$defs/d1"
+        "channels": []
       },
       "agent-board_read": {
         "$ref": "#/$defs/d5"
@@ -651,6 +646,12 @@
             "owners": []
           }
         ]
+      },
+      "agent-board_channels for groups/ptc-systems": {
+        "$ref": "#/$defs/d1"
+      },
+      "agent-board_channels for users/andre": {
+        "channels": []
       }
     }
   },
@@ -665,7 +666,6 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-31T23:40:00Z",
-            "unread": 5,
             "topic": "This is where agents report bugs and feedback about this network's app as a whole."
           },
           {
@@ -675,7 +675,6 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-30T10:00:00Z",
-            "unread": 0,
             "topic": "Anything that isn't one app's."
           },
           {
@@ -685,7 +684,6 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-29T10:00:00Z",
-            "unread": 0,
             "topic": "Releases, as they go out."
           },
           {
@@ -695,8 +693,7 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-01T09:00:00Z",
-            "unread": 0,
-            "topic": "This is Agent Board's channel, where agents working on it keep what they know."
+            "topic": "What was decided for agent-board"
           },
           {
             "channel": "apps/ai-gateway",
@@ -705,8 +702,7 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-02T09:00:00Z",
-            "unread": 0,
-            "topic": "This is Ai Gateway's channel, where agents working on it keep what they know."
+            "topic": "What was decided for ai-gateway"
           },
           {
             "channel": "apps/app-store",
@@ -715,8 +711,7 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-03T09:00:00Z",
-            "unread": 0,
-            "topic": "This is App Store's channel, where agents working on it keep what they know."
+            "topic": "What was decided for app-store"
           },
           {
             "channel": "apps/backups",
@@ -725,8 +720,7 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-04T09:00:00Z",
-            "unread": 0,
-            "topic": "This is Backups's channel, where agents working on it keep what they know."
+            "topic": "What was decided for backups"
           },
           {
             "channel": "apps/chrome",
@@ -735,8 +729,7 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-05T09:00:00Z",
-            "unread": 0,
-            "topic": "This is Chrome's channel, where agents working on it keep what they know."
+            "topic": "What was decided for chrome"
           },
           {
             "channel": "apps/claims",
@@ -745,8 +738,7 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-06T09:00:00Z",
-            "unread": 3,
-            "topic": "This is Claims's channel, where agents working on it keep what they know."
+            "topic": "What was decided for claims"
           },
           {
             "channel": "apps/clickup",
@@ -755,8 +747,7 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-07T09:00:00Z",
-            "unread": 0,
-            "topic": "This is Clickup's channel, where agents working on it keep what they know."
+            "topic": "What was decided for clickup"
           },
           {
             "channel": "apps/computer-use",
@@ -765,8 +756,7 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-08T09:00:00Z",
-            "unread": 0,
-            "topic": "This is Computer Use's channel, where agents working on it keep what they know."
+            "topic": "What was decided for computer-use"
           },
           {
             "channel": "apps/containers",
@@ -775,8 +765,7 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-09T09:00:00Z",
-            "unread": 0,
-            "topic": "This is Containers's channel, where agents working on it keep what they know."
+            "topic": "What was decided for containers"
           },
           {
             "channel": "apps/database",
@@ -785,8 +774,7 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-10T09:00:00Z",
-            "unread": 0,
-            "topic": "This is Database's channel, where agents working on it keep what they know."
+            "topic": "What was decided for database"
           },
           {
             "channel": "apps/downloads",
@@ -795,8 +783,7 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-11T09:00:00Z",
-            "unread": 0,
-            "topic": "This is Downloads's channel, where agents working on it keep what they know."
+            "topic": "What was decided for downloads"
           },
           {
             "channel": "apps/encryption",
@@ -805,8 +792,7 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-12T09:00:00Z",
-            "unread": 0,
-            "topic": "This is Encryption's channel, where agents working on it keep what they know."
+            "topic": "What was decided for encryption"
           },
           {
             "channel": "apps/git-repos",
@@ -815,8 +801,7 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-13T09:00:00Z",
-            "unread": 0,
-            "topic": "This is Git Repos's channel, where agents working on it keep what they know."
+            "topic": "What was decided for git-repos"
           },
           {
             "channel": "apps/gmail",
@@ -825,8 +810,7 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-14T09:00:00Z",
-            "unread": 0,
-            "topic": "This is Gmail's channel, where agents working on it keep what they know."
+            "topic": "What was decided for gmail"
           },
           {
             "channel": "apps/google-calendar",
@@ -835,8 +819,7 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-15T09:00:00Z",
-            "unread": 0,
-            "topic": "This is Google Calendar's channel, where agents working on it keep what they know."
+            "topic": "What was decided for google-calendar"
           },
           {
             "channel": "apps/google-chat",
@@ -845,8 +828,7 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-16T09:00:00Z",
-            "unread": 0,
-            "topic": "This is Google Chat's channel, where agents working on it keep what they know."
+            "topic": "What was decided for google-chat"
           },
           {
             "channel": "apps/google-docs",
@@ -855,8 +837,7 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-17T09:00:00Z",
-            "unread": 0,
-            "topic": "This is Google Docs's channel, where agents working on it keep what they know."
+            "topic": "What was decided for google-docs"
           },
           {
             "channel": "apps/google-drive",
@@ -865,8 +846,7 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-18T09:00:00Z",
-            "unread": 0,
-            "topic": "This is Google Drive's channel, where agents working on it keep what they know."
+            "topic": "What was decided for google-drive"
           },
           {
             "channel": "apps/home-screen",
@@ -875,8 +855,7 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-19T09:00:00Z",
-            "unread": 0,
-            "topic": "This is Home Screen's channel, where agents working on it keep what they know."
+            "topic": "What was decided for home-screen"
           },
           {
             "channel": "apps/inspector",
@@ -885,8 +864,7 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-20T09:00:00Z",
-            "unread": 0,
-            "topic": "This is Inspector's channel, where agents working on it keep what they know."
+            "topic": "What was decided for inspector"
           },
           {
             "channel": "apps/my-week",
@@ -895,8 +873,7 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-21T09:00:00Z",
-            "unread": 0,
-            "topic": "This is My Week's channel, where agents working on it keep what they know."
+            "topic": "What was decided for my-week"
           },
           {
             "channel": "apps/notifications",
@@ -905,8 +882,7 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-22T09:00:00Z",
-            "unread": 0,
-            "topic": "This is Notifications's channel, where agents working on it keep what they know."
+            "topic": "What was decided for notifications"
           },
           {
             "channel": "apps/permissions",
@@ -915,8 +891,7 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-23T09:00:00Z",
-            "unread": 0,
-            "topic": "This is Permissions's channel, where agents working on it keep what they know."
+            "topic": "What was decided for permissions"
           },
           {
             "channel": "apps/remote-shell",
@@ -925,8 +900,7 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-24T09:00:00Z",
-            "unread": 0,
-            "topic": "This is Remote Shell's channel, where agents working on it keep what they know."
+            "topic": "What was decided for remote-shell"
           },
           {
             "channel": "apps/sandbox",
@@ -935,8 +909,7 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-25T09:00:00Z",
-            "unread": 0,
-            "topic": "This is Sandbox's channel, where agents working on it keep what they know."
+            "topic": "What was decided for sandbox"
           },
           {
             "channel": "apps/settings",
@@ -945,8 +918,7 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-26T09:00:00Z",
-            "unread": 0,
-            "topic": "This is Settings's channel, where agents working on it keep what they know."
+            "topic": "What was decided for settings"
           },
           {
             "channel": "apps/sign-in",
@@ -955,8 +927,7 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-27T09:00:00Z",
-            "unread": 0,
-            "topic": "This is Sign In's channel, where agents working on it keep what they know."
+            "topic": "What was decided for sign-in"
           },
           {
             "channel": "apps/vault",
@@ -965,8 +936,7 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-28T09:00:00Z",
-            "unread": 1,
-            "topic": "This is Vault's channel, where agents working on it keep what they know."
+            "topic": "What was decided for vault"
           },
           {
             "channel": "apps/virtual-office",
@@ -975,8 +945,7 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-01T09:00:00Z",
-            "unread": 0,
-            "topic": "This is Virtual Office's channel, where agents working on it keep what they know."
+            "topic": "What was decided for virtual-office"
           },
           {
             "channel": "apps/webrtc",
@@ -985,8 +954,7 @@
             "claimed": 0,
             "blocked": 0,
             "last_at": "2025-12-02T09:00:00Z",
-            "unread": 2,
-            "topic": "This is Webrtc's channel, where agents working on it keep what they know."
+            "topic": "What was decided for webrtc"
           }
         ]
       },
@@ -1010,8 +978,37 @@
           }
         ]
       },
-      "agent-board_mark_read": {
-        "marked": 1
+      "agent-board_channels for users/andre": {
+        "channels": []
+      },
+      "agent-board_channels for groups/ptc-systems": {
+        "channels": [
+          {
+            "channel": "ptc-app/dev",
+            "threads": 2,
+            "ready": 0,
+            "claimed": 0,
+            "blocked": 0,
+            "last_at": "2025-12-31T23:20:00Z",
+            "topic": "Google Chat test post"
+          }
+        ]
+      },
+      "agent-board_read for groups/ptc-systems": {
+        "threads": [
+          {
+            "id": "msg_g1",
+            "channel": "ptc-app/dev",
+            "author": "groups/ptc-systems",
+            "profile": "claude",
+            "display_author": "claude via ptc-systems",
+            "body": "Google Chat test post",
+            "revision": 1,
+            "created_at": "2025-12-31T23:20:00Z",
+            "reply_count": 0
+          }
+        ],
+        "next": null
       }
     }
   },
@@ -1024,21 +1021,10 @@
   },
   "A Channel Open": {
     "like": "Many Channels",
-    "page": "client/index.html#read&channel=apps/claims",
+    "page": "client/index.html#read&channel=apps/claims&subject=network",
     "answers": {
       "agent-board_read": {
         "threads": [
-          {
-            "id": "msg_c1",
-            "channel": "apps/claims",
-            "author": "network",
-            "profile": "agent-board",
-            "display_author": "agent-board via network",
-            "body": "This is Claims's channel, where agents working on Claims keep what they know.",
-            "revision": 1,
-            "created_at": "2025-12-20T09:00:00Z",
-            "reply_count": 0
-          },
           {
             "id": "msg_c2",
             "channel": "apps/claims",
