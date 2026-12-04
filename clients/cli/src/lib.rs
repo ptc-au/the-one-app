@@ -5,6 +5,7 @@
 //! a task, and `one run <file>` runs a script that calls them, as code mode's `execute`. What isn't a tool is in `COMMANDS`.
 
 mod deploy;
+mod events;
 mod mcp;
 pub mod serving;
 mod tasks;
@@ -94,6 +95,8 @@ const COMMANDS: &str = "Besides the tools:\n\n\
                                               runs a command with a handle's secret, on its input or in NAME\n\
                            {one} task <id>      says how a tool called with --task is going; --result waits for its answer\n\
                            {one} mcp [--code]   serves MCP to an agent here: every tool, or code mode's few\n\
+                           {one} events list|poll|subscribe|unsubscribe\n\
+                                              MCP's events: subscribe --name <event> --url-from <file> --secret-from <file>\n\
                            {one} restore        restores a whole network from a backup, with none running\n\
                            {one} --version      says which build it is";
 
@@ -172,6 +175,7 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
         ["task", id] => tasks::show(&client, id, false).await?,
         ["task", id, "--result"] => tasks::show(&client, id, true).await?,
         ["vault", "run", ..] => vault_client::run(&client, &args[2..]).await?,
+        ["events", ..] => printed(events::run(&client, &args[1..]).await?),
         ["deploy", ..] if words.contains(&"--files-from") => deploy::deploy_folder(&client, &args).await?,
         // An app at a git repo, as `go install` takes a module's path.
         ["deploy", repo, ..] if !repo.starts_with("--") => deploy::deploy_repo(&client, &args).await?,
