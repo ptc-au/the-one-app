@@ -7,7 +7,7 @@
 // itself (`open`), which is said in the network's telemetry.
 import { env } from "cloudflare:workers";
 
-type Opened = { value: string; hosts: string[]; unproven?: string } | { error: string };
+type Opened = { value: string; hosts: string[]; unproven?: string } | { error: string; unproven?: string };
 
 declare global {
   namespace Cloudflare {
@@ -15,8 +15,8 @@ declare global {
       /** Set only where the network is being built, on this machine (`core/edge/edge.js`). */
       BUILDING?: boolean;
       WHO: {
-        vaultOpened(artifact: string, field: string, sealed: string, signed: unknown): Promise<Opened>;
-        vaultSealed(artifact: string, field: string, value: string, hosts: string[]): Promise<string>;
+        vaultOpened(artifact: string, field: string, sealed: string, signed: unknown, moving?: boolean): Promise<Opened>;
+        vaultSealed(artifact: string, field: string, value: string, hosts: string[], made?: number): Promise<string>;
         typedOpened(sealed: string, signed: unknown, owner: string): Promise<{ value: string; unproven?: string } | null>;
         sealedTo(device: string, xWing: string, about: string, data: string): Promise<string>;
       };
@@ -24,8 +24,15 @@ declare global {
   }
 }
 
-/** Something a server asked that can't be done, said as it's answered. */
-class Refused extends Error {}
+/** Something a server asked that can't be done, said as it's answered, with why where it's that nobody asked for a secret. */
+class Refused extends Error {
+  constructor(
+    message: string,
+    readonly unproven?: string,
+  ) {
+    super(message);
+  }
+}
 
 /** Says in the network's telemetry what was done with a secret: which item and field, by which server, never its value. */
 function said(what: string, attributes: Record<string, string>) {
@@ -38,10 +45,11 @@ const owner = (artifact: string) => artifact.match(/^((?:users|groups)\/[^/]+|ne
 /**
  * Each of `fields`, opened: a secret one, `{sealed}`, by the edge, for what `signed` shows its owner asked; one that
  * isn't, `{value}`, as it is. With the websites each secret is for. A secret that wasn't asked for by its owner is
- * still opened while servers come to send what they're asked with (expand), and said (`one.vault.unproven`), and why
- * is in what's answered (`unproven`), so the Vault asks its owner to allow it while they're away.
+ * still opened while it's kept as waiting on its owner's answer (expand), and said (`one.vault.unproven`), or refused
+ * and said (`one.vault.refused`); either way why is in what's answered (`unproven`), so the Vault asks its owner to
+ * allow it.
  */
-async function opened(server: string, artifact: string, fields: Record<string, Given>, signed: unknown) {
+async function opened(server: string, artifact: string, fields: Record<string, Given>, signed: unknown, moving = false) {
   const values: Record<string, string> = {};
   const secret: Record<string, string[]> = {};
   let unproven: string | undefined;
@@ -54,8 +62,11 @@ async function opened(server: string, artifact: string, fields: Record<string, G
       // Another item of the same owner's may give one, as a client's secret does a sign-in's token request.
       const from = given.artifact ?? artifact;
       if (owner(from) !== owner(artifact)) throw new Refused(`${field} is another's.`);
-      const found = await env.WHO.vaultOpened(from, given.field ?? field, given.sealed, signed);
-      if ("error" in found) throw new Refused(found.error);
+      const found = await env.WHO.vaultOpened(from, given.field ?? field, given.sealed, signed, moving);
+      if ("error" in found) {
+        if (found.unproven) said("one.vault.refused", { "one.artifact": from, "one.field": given.field ?? field, "one.server": server, "one.problem": found.unproven });
+        throw new Refused(found.error, found.unproven);
+      }
       if (found.unproven) {
         said("one.vault.unproven", { "one.artifact": from, "one.field": given.field ?? field, "one.server": server, "one.problem": found.unproven });
         unproven = found.unproven;
@@ -74,10 +85,10 @@ const saying = <T extends object>(answer: T, unproven: string | undefined) => (u
 type Given = { value?: string; sealed?: string; artifact?: string; field?: string; secret?: boolean; hosts?: string[] };
 
 /** A value sealed for an item's field, as the Vault keeps it: with its length and the first 8 hex of its SHA-256, which tell it from another. */
-async function kept(artifact: string, field: string, value: string, hosts: string[]) {
+async function kept(artifact: string, field: string, value: string, hosts: string[], made?: number) {
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)));
   const sha256 = [...hash.slice(0, 4)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-  return { sealed: await env.WHO.vaultSealed(artifact, field, value, hosts), length: [...value].length, sha256 };
+  return { sealed: await env.WHO.vaultSealed(artifact, field, value, hosts, made), length: [...value].length, sha256 };
 }
 
 /** A site as it's named: its host, with its port if that isn't https's own. A secret goes only over https. */
@@ -220,7 +231,8 @@ async function token(server: string, asked: { artifact: string; url: string; for
   }
   const hosts = secret.refresh_token ?? asked.hosts;
   const sealed: Record<string, Awaited<ReturnType<typeof kept>>> = {};
-  for (const field of ["access_token", "refresh_token"]) if (typeof body[field] === "string") sealed[field] = await kept(artifact, field, body[field] as string, hosts);
+  // Made here just now, so the sign-in they're for moves them to its item with nobody's device asking (`vaultOpened`).
+  for (const field of ["access_token", "refresh_token"]) if (typeof body[field] === "string") sealed[field] = await kept(artifact, field, body[field] as string, hosts, Date.now());
   return saying({ status: 200, sealed, expires_in: body.expires_in ?? null, scope: body.scope ?? null, token_type: body.token_type ?? null, claims: claims(body.id_token) }, unproven);
 }
 
@@ -283,7 +295,7 @@ async function seal(server: string, asked: { artifact: string; fields: Record<st
       if (!typed) throw new Refused(`${field} wasn't sealed to this edge on a device.`);
       if (typed.unproven) said("one.vault.unproven", { "one.artifact": artifact, "one.field": field, "one.server": server, "one.problem": typed.unproven });
       value = typed.value;
-    } else if (typeof given?.sealed === "string") value = (await opened(server, artifact, { [field]: given }, asked.signed)).values[field];
+    } else if (typeof given?.sealed === "string") value = (await opened(server, artifact, { [field]: given }, asked.signed, true)).values[field];
     // A key made here, which no server ever holds, as an app's `Vault.encrypt/5` is: its bytes, in base64.
     else if (given?.random === 32) value = base64(crypto.getRandomValues(new Uint8Array(32)));
     else throw new Refused(`${field} is given as {value}, {typed}, {sealed} or {random: 32}.`);
@@ -351,7 +363,7 @@ export async function secrets(request: Request, what: string) {
     if (!owner(String(asked.artifact))) throw new Refused("That isn't a Vault item.");
     return Response.json(await ask(server, asked as never));
   } catch (error) {
-    if (error instanceof Refused) return Response.json({ error: error.message }, { status: 422 });
+    if (error instanceof Refused) return Response.json({ error: error.message, ...(error.unproven && { unproven: error.unproven }) }, { status: 422 });
     throw error;
   }
 }

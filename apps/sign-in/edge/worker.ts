@@ -213,12 +213,12 @@ export class Who extends WorkerEntrypoint {
    * The Vault's secrets, which are sealed to this edge's key, which no server holds (`signed.ts`), so the Vault's edge
    * opens one only for a call of its owner's or what they granted (`vaultOpened`), and servers never see it.
    */
-  vaultOpened(artifact: string, field: string, sealed: string, signed: unknown) {
-    return said(() => vaultOpened(artifact, field, sealed, signed), "Who/vaultOpened");
+  vaultOpened(artifact: string, field: string, sealed: string, signed: unknown, moving?: boolean) {
+    return said(() => vaultOpened(artifact, field, sealed, signed, moving), "Who/vaultOpened");
   }
 
-  vaultSealed(artifact: string, field: string, value: string, hosts: string[]) {
-    return said(() => vaultSealed(artifact, field, value, hosts), "Who/vaultSealed");
+  vaultSealed(artifact: string, field: string, value: string, hosts: string[], made?: number) {
+    return said(() => vaultSealed(artifact, field, value, hosts, made), "Who/vaultSealed");
   }
 
   /**

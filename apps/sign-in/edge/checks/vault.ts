@@ -2,7 +2,9 @@
 // item's fields as they're sealed to the edge, whatever a device of anyone's signed that passed through it, and the
 // edge's ear for anything it asks. `bun tooling/explore/explore.ts apps/sign-in/edge/checks/vault.ts`. The edge opens
 // Alice's secret, as one it was asked for (`vaultOpened` with no `unproven`), only for a call one of Alice's own devices
-// signed, or this edge for a browser or assistant of hers, in the last 15 minutes, or for the item she granted.
+// signed, or this edge for a browser or assistant of hers, in the last 15 minutes, or for the item she granted, and
+// keeps any other as waiting on her answer; and moves a sign-in's tokens it made to another item for anyone only in
+// their first 10 minutes.
 import { bytesToHex } from "@noble/hashes/utils.js";
 import type { Scenario } from "../../../../tooling/explore/explore.ts";
 import { network, type World } from "./qr.ts";
@@ -77,8 +79,31 @@ export const scenarios: Scenario<World>[] = [
       other: async (w) => vaultOpened(OTHER, "token", (w as Held).sealed[OTHER], undefined),
     },
     always: (r) => {
-      if (r.results.granted?.unproven || r.results.granted?.value !== "alice-secret") return `the granted item wasn't opened: ${JSON.stringify(r.results.granted)}`;
       if (!r.results.other?.unproven) return "an item no grant covers was opened as granted";
+      if (r.results.granted?.unproven || r.results.granted?.value !== "alice-secret") return `the granted item wasn't opened: ${JSON.stringify(r.results.granted)}`;
+      return null;
+    },
+  },
+  {
+    name: "a hacked server moves Alice's tokens to an item of hers",
+    world: network([], async (w) => {
+      const held = w as Held;
+      held.sealed = {
+        fresh: await vaultSealed(ITEM, "refresh_token", "fresh-token", ["oauth2.example"], Date.now()),
+        stale: await vaultSealed(ITEM, "refresh_token", "stale-token", ["oauth2.example"], Date.now() - 11 * 60_000),
+        kept: await vaultSealed(ITEM, "refresh_token", "kept-token", ["oauth2.example"]),
+      };
+    }),
+    requests: {
+      fresh: async (w) => vaultOpened(ITEM, "refresh_token", (w as Held).sealed.fresh, undefined, true),
+      stale: async (w) => vaultOpened(ITEM, "refresh_token", (w as Held).sealed.stale, undefined, true),
+      kept: async (w) => vaultOpened(ITEM, "refresh_token", (w as Held).sealed.kept, undefined, true),
+      // Used, not moved, it's Alice's call's to open, fresh or not.
+      used: async (w) => vaultOpened(ITEM, "refresh_token", (w as Held).sealed.fresh, undefined),
+    },
+    always: (r) => {
+      if (r.results.fresh?.value !== "fresh-token" || r.results.fresh.unproven) return `tokens the edge just made weren't moved: ${JSON.stringify(r.results.fresh)}`;
+      for (const name of ["stale", "kept", "used"]) if (!r.results[name]?.unproven) return `the edge opened ${name} tokens as asked for, for nobody's asking`;
       return null;
     },
   },

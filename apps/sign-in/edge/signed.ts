@@ -240,6 +240,8 @@ async function asking(signed: unknown, owner: string): Promise<string | null> {
     return "what was signed isn't a call";
   }
   if (!(Math.abs(Date.now() - Number(call.at)) <= FRESH)) return "it was signed too long ago";
+  // In a network being built, which its edge alone knows, one device acts as each of its people (`ONE_AS`).
+  if (env.BUILDING === true) return null;
   const people = owner.startsWith("users/") ? [owner] : owner === "network" ? await owners() : null;
   if (by === (await edgeKey()).public) return people === null || people.includes(String(call.who)) ? null : "it was signed for someone else";
   const { results } = await DB.prepare(`select "user".name from device join "user" on "user".id = device."userId" where device.id = ? and device.kind = 'app'`)
@@ -267,11 +269,14 @@ const vaultAbout = (artifact: string, field: string) => `one/vault/1/field\n${ar
 /** Whose a Vault item is, by its artifact (`<owner>/made/vault/<id>`). */
 export const vaultOwner = (artifact: string) => artifact.match(/^((?:users|groups)\/[^/]+|network)\/made\/vault\/[^/]+$/)?.[1] ?? null;
 
-/** A Vault item's field's value, for the websites `hosts` alone, encrypted to this edge, which alone opens it (`vaultOpened`). */
-export async function vaultSealed(artifact: string, field: string, value: string, hosts: string[]) {
+/**
+ * A Vault item's field's value, for the websites `hosts` alone, encrypted to this edge, which alone opens it
+ * (`vaultOpened`): `made` where this edge made it just now, as a sign-in's tokens, which says when.
+ */
+export async function vaultSealed(artifact: string, field: string, value: string, hosts: string[], made?: number) {
   const { published } = await edgeXWing();
   const recipientPublicKey = await xWing.kem.deserializePublicKey(unbase64(published).slice(0, X_WING_KEY).buffer);
-  const sealed = await xWing.seal({ recipientPublicKey, info: text(vaultAbout(artifact, field)) }, text(JSON.stringify({ value, hosts })));
+  const sealed = await xWing.seal({ recipientPublicKey, info: text(vaultAbout(artifact, field)) }, text(JSON.stringify({ value, hosts, ...(made && { made }) })));
   return base64(new Uint8Array([...X_WING, ...new Uint8Array(sealed.enc), ...new Uint8Array(sealed.ct)]));
 }
 
@@ -293,19 +298,40 @@ export async function environmentOpened(name: string, sealed: string) {
 }
 
 /**
- * A Vault item's field as `vaultSealed` sealed it, opened for a call of its owner's (`signed`, `asking`) or what one of
- * them granted (`granted`): its value and the websites it's for. Opened for neither, it says why in `unproven`, which
- * the Vault's edge reports, until no server asks so (expand, by `OneCore.Protocol`).
+ * Keeps the Vault item `artifact` as one used while nobody asks before its owner said whether it may be
+ * (`vaultWaiting`), which is opened for that until they answer once this edge refuses every other (contract, by
+ * `OneCore.Protocol`): what a job that runs once a day uses, too, is kept before then.
  */
-export async function vaultOpened(artifact: string, field: string, sealed: string, signed: unknown): Promise<{ value: string; hosts: string[]; unproven?: string } | { error: string }> {
+async function waiting(artifact: string) {
+  await DB.prepare(`insert into "vaultWaiting" (artifact, "since") values (?, ?) on conflict do nothing`).bind(artifact, new Date().toISOString()).run();
+}
+
+/** How long a sign-in's tokens this edge made are moved to their item for nobody's asking: its link's holder comes back with no device. */
+const MOVED = 10 * 60_000;
+
+/**
+ * A Vault item's field as `vaultSealed` sealed it, opened for a call of its owner's (`signed`, `asking`) or what one of
+ * them granted (`granted`): its value and the websites it's for. Opened for neither, it says why in `unproven`, so
+ * the Vault asks its owner to allow it, and is kept as waiting on their answer (`waiting`).
+ * `moving` opens one only to seal it again, which a sign-in's tokens this edge made in the last `MOVED` are for anyone.
+ */
+export async function vaultOpened(
+  artifact: string,
+  field: string,
+  sealed: string,
+  signed: unknown,
+  moving = false,
+): Promise<{ value: string; hosts: string[]; unproven?: string } | { error: string; unproven?: string }> {
   const owner = vaultOwner(artifact);
   if (!owner) return { error: "That isn't a Vault item." };
   const opened_ = await opened(sealed, vaultAbout(artifact, field));
   if (!opened_) return { error: `That isn't ${field} of that item, sealed to this edge.` };
-  const { value, hosts } = JSON.parse(new TextDecoder().decode(opened_)) as { value: string; hosts: string[] };
+  const { value, hosts, made } = JSON.parse(new TextDecoder().decode(opened_)) as { value: string; hosts: string[]; made?: number };
+  if (moving && typeof made === "number" && Date.now() - made <= MOVED) return { value, hosts };
   const why = signed === undefined || signed === null ? "nothing a device signed says it was asked" : await asking(signed, owner);
-  if (why && !(await granted(owner, artifact))) return { value, hosts, unproven: why };
-  return { value, hosts };
+  if (!why || (await granted(owner, artifact))) return { value, hosts };
+  await waiting(artifact);
+  return { value, hosts, unproven: why };
 }
 
 /**
