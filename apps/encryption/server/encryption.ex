@@ -784,7 +784,8 @@ defmodule Encryption do
   # which the server that held them would have handed over), and someone whose keys no server holds is told.
   def call("check", _inputs, call) do
     unpublished(call)
-    owners = [{call.subject, Artifact.list(index(call.subject))}]
+    names = Artifact.list(index(call.subject))
+    owners = [{call.subject, names}]
     owners = if call.subject == "network", do: owners ++ people(), else: owners
     access = Enum.flat_map(owners, fn {owner, names} -> checked(call, owner, names) end)
 
@@ -800,7 +801,7 @@ defmodule Encryption do
 
     # How many of what's handed over for them is encrypted with X-Wing and how many with X25519, as before it: once
     # no network has any X25519 left, which each network's alert rule `x25519 gone` says, the code that opens it goes.
-    wraps = wraps(call.subject)
+    wraps = wraps(call.subject, names)
     Logger.info("one.encryption.wraps", record?: true, attributes: %{"event.name" => "one.encryption.wraps", "one.encryption.x_wing" => wraps.x_wing, "one.encryption.x25519" => wraps.x25519})
     %{access: access, wraps: wraps}
   end
@@ -858,18 +859,19 @@ defmodule Encryption do
   @doc """
   How many of what's handed over for `owner` is encrypted with X-Wing (`x_wing`) and how many with X25519, as before
   it (`x25519`): their key's copies for their devices, a group's or the network's for its owners, and the keys of what's
-  encrypted for them, for each server. A passkey's is the sign-in page's, in the edge.
+  encrypted for them (`names`, the artifacts `index/1` lists, which the caller has listed), for each server. A passkey's
+  is the sign-in page's, in the edge.
   """
-  def wraps(owner) do
+  def wraps(owner, names) do
     key = key_of(owner)
-    names = for name <- Artifact.list(key), String.starts_with?(name, ["devices/", "owners/"]), do: name
+    copies = for name <- Artifact.list(key), String.starts_with?(name, ["devices/", "owners/"]), do: name
 
     held =
-      for {name, {:ok, data, _tag}} <- Enum.zip(names, Artifact.read_all(key, names)),
+      for {name, {:ok, data, _tag}} <- Enum.zip(copies, Artifact.read_all(key, copies)),
           do: if(String.starts_with?(name, "devices/"), do: JSON.decode!(data)["slot"], else: data)
 
     slots =
-      for name <- Artifact.list(index(owner)), {chosen, _tag} <- [chosen(%Artifact{prefix: name <> "/"})], {_server, slot} <- chosen["slots"], do: slot
+      for name <- names, {chosen, _tag} <- [chosen(%Artifact{prefix: name <> "/"})], {_server, slot} <- chosen["slots"], do: slot
 
     {x_wing, x25519} = Enum.split_with(held ++ slots, &Cipher.x_wing?(Base.decode64!(&1)))
     %{x_wing: length(x_wing), x25519: length(x25519)}
