@@ -291,7 +291,7 @@ defmodule OneCore.Hooks do
 
   # An app that couldn't answer said neither yes nor no, so what it was asked fails as what stopped it did:
   # UNAVAILABLE where its servers weren't answering, which whoever asked may ask again.
-  defp unanswered!(why, message), do: OneCore.Status.raise!(OneCore.Status.taken(why), message)
+  defp unanswered!(why, message), do: OneCore.Status.raise!(OneCore.Status.taken(OneCore.Status.passed(why)), message)
 
   @doc """
   Asks each app that collects `hook` for its part, for `asked`, all at once (`OneCore.Asks.each/3`), each under its own

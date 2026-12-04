@@ -504,12 +504,14 @@ defmodule OneCore.Apps.Calls do
 
   @doc """
   Makes a scheduled job's call, the `tool` of the app that `name` is for `at` with its `inputs`, as the clock: for
-  `subject`, asked by nobody, and never passed on. What went wrong is logged. Nobody is told it ran: a job that
-  changes what a screen shows says so itself (`OneCore.Call.changed/1`).
+  `subject`, asked by nobody, and never passed on. What went wrong is logged as an error where it did
+  (`OneCore.Apps.held/2`), and here as a warning, that a job failed, which the alert "scheduled jobs failing" counts
+  (a refused one is logged only here). Nobody is told it ran: a job that changes what a screen shows says so itself
+  (`OneCore.Call.changed/1`).
   """
   def fire(at, name, subject, job) do
     with {:error, why} <- call(name, job.tool, job.inputs, {nil, subject}, true),
-         do: Logger.error("#{name}'s scheduled #{job.tool} for #{subject} (installed for #{at}) failed: #{why}")
+         do: Logger.warning("#{name}'s scheduled #{job.tool} for #{subject} (installed for #{at}) failed: #{why}")
   end
 
   @doc """

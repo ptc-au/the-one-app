@@ -42,7 +42,6 @@ defmodule OneCore.Mcp do
   calls them, `call`, which calls them without one (`OneCore.CodeMode`), and `skills` (`OneCore.Skills`). `one search`
   says `cli`, for calls written as commands.
   """
-  require Logger
   require OpenTelemetry.Tracer, as: Tracer
 
   alias OneCore.{
@@ -170,15 +169,17 @@ defmodule OneCore.Mcp do
           end
         rescue
           error ->
-            Logger.error(OneCore.Redact.format(:error, error, __STACKTRACE__))
-            message = OneCore.Apps.fault(Exception.message(OneCore.Redact.redact(error)))
+            said = Exception.message(OneCore.Redact.redact(error))
+            OneCore.Status.logged(:error, error, __STACKTRACE__, said)
+            message = OneCore.Apps.fault(said)
             errored(id, -32603, message, Status.of(:error, error, message))
         catch
           # What exits, as a call that took too long does, is answered too: only a server that went away answers
           # nothing.
           :exit, why ->
-            Logger.error(OneCore.Redact.format(:exit, why, __STACKTRACE__))
-            message = OneCore.Apps.fault(Exception.format_exit(OneCore.Redact.redact(why)))
+            said = Exception.format_exit(OneCore.Redact.redact(why))
+            OneCore.Status.logged(:exit, why, __STACKTRACE__, said)
+            message = OneCore.Apps.fault(said)
             errored(id, -32603, message, Status.of(:exit, why, message))
         end
 

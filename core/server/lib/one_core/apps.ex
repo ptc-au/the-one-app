@@ -71,7 +71,8 @@ defmodule OneCore.Apps do
 
   @doc """
   Runs `fun`, and gives what it does, or `{:error, why}` with what it raised, as its caller is told it, in the
-  names `versions` wrote. A call it had another server run ends there with that server's answer.
+  names `versions` wrote. What it raised is logged here, once: unless it only passes on what another call answered
+  (`OneCore.Status.passed/1`), which was logged where it failed. A call it had another server run ends there with that server's answer.
   """
   def held(versions, fun) do
     fun.()
@@ -80,8 +81,9 @@ defmodule OneCore.Apps do
       outcome
 
     kind, reason ->
-      Logger.error(OneCore.Redact.format(kind, reason, __STACKTRACE__))
-      why = Enum.reduce(versions, why(kind, reason, __STACKTRACE__), &Version.own_names(&2, &1))
+      said = why(kind, reason, __STACKTRACE__)
+      OneCore.Status.logged(kind, reason, __STACKTRACE__, said)
+      why = Enum.reduce(versions, said, &Version.own_names(&2, &1))
       why = if said?(kind, reason), do: why, else: fault(why)
       # What kind of error it is, where what was raised says, goes with it to the answer (`OneCore.Status`).
       OneCore.Status.put(why, OneCore.Status.of(kind, reason, why))

@@ -116,7 +116,7 @@ defmodule OneCore.Call do
   Calls a tool of another app, installed for whoever this call runs for or for the network, as they would call it
   themselves: the same inputs are checked, the same hooks asked, and it runs as that app, with its own artifact.
   Gives its answer as it would reach a client over JSON, a file it answers as the file (`{:blob, kind, data}`), or
-  raises with what that app said.
+  raises with what that app said, which that app's call logged where it failed (`OneCore.Status.passed/1`).
 
   The tool is told this call's app called it, as its `caller`. A tool that another app called can call one in
   turn on behalf of that app, as OAuth's on-behalf-of flow does, with `on_behalf_of: call.caller`: then that
@@ -144,7 +144,7 @@ defmodule OneCore.Call do
         OneCore.JSON.normalize(result)
 
       {:forwarded, %{"isError" => true, "content" => [%{"text" => why} | _]}} ->
-        raise why
+        raise OneCore.Status.passed(why)
 
       {:forwarded, %{"content" => [%{"type" => "image", "mimeType" => kind, "data" => data}]}} ->
         {:blob, kind, Base.decode64!(data)}
@@ -159,7 +159,7 @@ defmodule OneCore.Call do
         decoded(text)
 
       {:error, why} ->
-        raise why
+        raise OneCore.Status.passed(why)
     end
   end
 

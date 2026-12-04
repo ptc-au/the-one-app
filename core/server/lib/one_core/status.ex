@@ -15,6 +15,8 @@ defmodule OneCore.Status do
   "MAC_ASLEEP", message: "The Mac that runs this is asleep"`.
   """
 
+  require Logger
+
   @codes %{
     ok: 0,
     cancelled: 1,
@@ -170,6 +172,25 @@ defmodule OneCore.Status do
       {^why, status} -> status
       _ -> nil
     end
+  end
+
+  @doc """
+  Says that `why`, what another call answered when it failed, is raised again by this process, and gives it. That
+  failure was logged where it failed (`logged/4`), so what raises it, or an error that says it, isn't logged again:
+  the call's trace has one line for it.
+  """
+  def passed(why) when is_binary(why) do
+    Process.put(:"$one_passed", Enum.take([why | Process.get(:"$one_passed", [])], 8))
+    why
+  end
+
+  @doc """
+  Logs what was raised, an error with its stack, unless it says a failure `passed/1` said this process passes on,
+  which is logged where it failed. `message` is what whoever asked is told of it.
+  """
+  def logged(kind, reason, stacktrace, message) do
+    passed = Process.delete(:"$one_passed") || []
+    unless Enum.any?(passed, &String.contains?(message, &1)), do: Logger.error(OneCore.Redact.format(kind, reason, stacktrace))
   end
 
   defp trace_id do
