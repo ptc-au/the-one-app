@@ -538,6 +538,11 @@ if [[ -z $dry ]]; then
   # each new worktree (most of a server's build, 17 Nov). A server's and a client's don't touch, so they build at once.
   [[ -d $kept ]] || { git worktree prune && git worktree add -q --detach "$kept" "$commit"; }
   git -C "$kept" checkout -q --detach -f "$commit"
+  # A program's builds are kept beside its source, ignored by git (`apps/<app>/server/bin/<name>/<kind>`): one whose
+  # source left main goes with it, or Cargo, which takes every folder there as a workspace member, finds no manifest.
+  for bin in "$kept"/apps/*/server/bin/*/; do
+    [[ -n $(git -C "$kept" ls-files -- "$bin") ]] || rm -rf -- "$bin"
+  done
   root=$kept && cd "$root"
   build=$(tooling/version)
   echo "$build, pid $$" >"$kept.lock"
