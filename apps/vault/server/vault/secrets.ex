@@ -42,11 +42,15 @@ defmodule Vault.Secrets do
   def field(name, %{"sealed" => sealed, "length" => length, "sha256" => sha256}),
     do: %{"name" => name, "secret" => true, "sealed" => sealed, "length" => length, "sha256" => sha256}
 
-  @doc "Each of `values` (by field), sealed to the edge for the item `artifact` and the websites `hosts`, in one ask."
+  @doc """
+  Each of `values` (by field), sealed to the edge for the item `artifact` and the websites `hosts`, in one ask: one
+  given as `:random_key` is an AES-256 key the edge makes, which no server holds (`crypted/6`).
+  """
   def sealed(_artifact, values, _hosts) when values == %{}, do: %{}
 
   def sealed(artifact, values, hosts) do
-    ask!("seal", %{artifact: artifact, fields: Map.new(values, fn {field, value} -> {field, %{value: value}} end), hosts: hosts})["sealed"]
+    fields = Map.new(values, fn {field, :random_key} -> {field, %{random: 32}}; {field, value} -> {field, %{value: value}} end)
+    ask!("seal", %{artifact: artifact, fields: fields, hosts: hosts})["sealed"]
   end
 
   @doc "Each of an item's sealed fields, sealed again for the websites `hosts`, as its person adds one: for `call`, which their device signed."
@@ -121,6 +125,16 @@ defmodule Vault.Secrets do
         {:ok, sealed} = OneCore.Iroh.seal(device, x_wing, about, value)
         {Base.encode64(sealed), nil}
     end
+  end
+
+  @doc """
+  `data` encrypted (`"encrypt"`) or opened (`"decrypt"`) with AES-256-GCM by the edge, with the item's field `field` as
+  its key and bound to `aad`, for `call`: `{data, unproven}`. What's encrypted is its 12-byte IV, its 16-byte tag, then it.
+  """
+  def crypted(call, artifact, what, %{"name" => field} = kept, data, aad) when what in ["encrypt", "decrypt"] do
+    key = if kept["sealed"], do: %{sealed: kept["sealed"]}, else: %{value: kept["value"], secret: true, hosts: []}
+    answer = ask!(what, %{artifact: artifact, field: field, key: key, data: Base.encode64(data), aad: aad, signed: signed(call)})
+    {Base.decode64!(answer["data"]), answer["unproven"]}
   end
 
   @doc "The first 8 hex of a value's SHA-256, to tell it from another, never the value."

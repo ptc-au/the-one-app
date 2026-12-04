@@ -821,6 +821,44 @@ defmodule Vault do
   defp opened(_call, _db, _found, kept), do: kept["value"]
 
   @doc """
+  `data` encrypted with AES-256-GCM, bound to `aad`, by the key that's the item `item`'s field `field`, for the app that
+  calls this, which has access to it: by the edge, which alone holds the key, and makes it where the item has none
+  (making the item, where it isn't there). Gives its 12-byte IV, its 16-byte tag, then it, which `decrypt/5` opens.
+  """
+  def encrypt(%Call{} = call, item, field, data, aad) do
+    Access.reach(call)
+    db = Store.reached(call)
+
+    Store.quietly("Encrypting with #{field}", fn ->
+      found = Store.find(call, db, item)
+
+      found =
+        if found && Items.field(found, field),
+          do: Access.may!(found, {:app, call.app_artifact}),
+          else: Items.write!(call, db, item, Items.kept_by(call, call.app_artifact, item), {:app, call.app_artifact}, &Items.put_fields(&1, db, [{field, :random_key, true}]))
+
+      crypted(call, db, found, "encrypt", field, data, aad)
+    end)
+  end
+
+  @doc "What `encrypt/5` gave, opened by the item `item`'s key `field` where it's bound to `aad`, for the app that calls this."
+  def decrypt(%Call{} = call, item, field, data, aad) do
+    db = Store.reached(call)
+
+    Store.quietly("Decrypting with #{field}", fn ->
+      found = Access.may!(Items.find!(call, db, item), {:app, call.app_artifact})
+      crypted(call, db, found, "decrypt", field, data, aad)
+    end)
+  end
+
+  defp crypted(call, db, found, what, field, data, aad) do
+    kept = Items.field(found, field) || raise "#{found["name"]} has no field named #{field}."
+    {data, unproven} = Items.away(call, db, found, fn -> Secrets.crypted(call, Store.artifact(db, found["id"]), what, kept, data, aad) end)
+    Items.away(call, db, found, unproven)
+    data
+  end
+
+  @doc """
   A JSON Web Token with `claims`, signed with RS256 by the item `item`'s field `field`, a private key, for the app that
   calls this, which has access to it, as a GitHub App's are: the edge signs it (`Vault.Secrets.jwt/4`), so the key
   goes nowhere.

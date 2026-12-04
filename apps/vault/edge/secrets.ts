@@ -2,8 +2,8 @@
 // secret is kept sealed to the edge's key, with the websites it's for (`Who.vaultSealed`), and only the edge opens it:
 // for a call its owner's device signed, or what one of them granted (`Who.vaultOpened`). A server asks for what it
 // needs done with one, signed with its own key (`OneCore.Edge.ask!/2`): a web request with it filled in (`fetch`), an
-// OAuth token request (`token`), a GitHub App's JSON Web Token (`jwt`), it sealed to a device (`open`), or a value
-// sealed (`seal`, `typed`). What it's given back has no secret in it but where a trusted app's code asks for the value
+// OAuth token request (`token`), a GitHub App's JSON Web Token (`jwt`), it sealed to a device (`open`), an app's data
+// encrypted or opened with it as a key (`encrypt`, `decrypt`), or a value sealed (`seal`, `typed`, or a key made here). What it's given back has no secret in it but where a trusted app's code asks for the value
 // itself (`open`), which is said in the network's telemetry.
 import { env } from "cloudflare:workers";
 
@@ -270,7 +270,7 @@ async function open(server: string, asked: { artifact: string; field: string; se
  * person typed it (`typed`, opened only for the call that carried it), or as it was sealed already (`sealed`), for
  * other websites now, or from another item of the same owner's, as a sign-in's tokens are for the item they're kept in.
  */
-async function seal(server: string, asked: { artifact: string; fields: Record<string, Given & { typed?: string }>; hosts: string[]; signed?: unknown }) {
+async function seal(server: string, asked: { artifact: string; fields: Record<string, Given & { typed?: string; random?: number }>; hosts: string[]; signed?: unknown }) {
   const artifact = asked.artifact;
   const whose = owner(artifact);
   if (!whose) throw new Refused("That isn't a Vault item.");
@@ -284,13 +284,59 @@ async function seal(server: string, asked: { artifact: string; fields: Record<st
       if (typed.unproven) said("one.vault.unproven", { "one.artifact": artifact, "one.field": field, "one.server": server, "one.problem": typed.unproven });
       value = typed.value;
     } else if (typeof given?.sealed === "string") value = (await opened(server, artifact, { [field]: given }, asked.signed)).values[field];
-    else throw new Refused(`${field} is given as {value}, {typed} or {sealed}.`);
+    // A key made here, which no server ever holds, as an app's `Vault.encrypt/5` is: its bytes, in base64.
+    else if (given?.random === 32) value = base64(crypto.getRandomValues(new Uint8Array(32)));
+    else throw new Refused(`${field} is given as {value}, {typed}, {sealed} or {random: 32}.`);
     sealed[field] = await kept(artifact, field, value, asked.hosts ?? []);
   }
   return { sealed };
 }
 
-const ASKS: Record<string, (server: string, asked: never) => Promise<unknown>> = { fetch: fetched, token, jwt, open, seal };
+/** An AES-256-GCM key, from an item's field: 32 bytes, in base64, as `seal` makes one with `{random: 32}`. */
+async function aes(values: Record<string, string>, field: string) {
+  const bytes = (() => {
+    try {
+      return unbase64(values[field]);
+    } catch {
+      return new Uint8Array();
+    }
+  })();
+  if (bytes.length !== 32) throw new Refused(`${field} isn't an AES-256 key.`);
+  return crypto.subtle.importKey("raw", bytes, "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+
+type Crypted = { artifact: string; field: string; key: Given; data: string; aad?: string; signed?: unknown };
+
+/**
+ * `data` (base64) encrypted with AES-256-GCM by the item's key `field`, with `aad` as what it's bound to: its 12-byte IV,
+ * its 16-byte tag, then it, in base64, as an app keeps what only its key opens, so the key goes nowhere.
+ */
+async function encrypt(server: string, asked: Crypted) {
+  const { values, unproven } = await opened(server, asked.artifact, { [asked.field]: asked.key }, asked.signed);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const additionalData = new TextEncoder().encode(asked.aad ?? "");
+  const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData }, await aes(values, asked.field), unbase64(asked.data)));
+  const at = sealed.length - 16;
+  return saying({ data: base64(new Uint8Array([...iv, ...sealed.subarray(at), ...sealed.subarray(0, at)])) }, unproven);
+}
+
+/** What `encrypt` gave, as `data`, opened by the item's key `field` where it's bound to `aad`. */
+async function decrypt(server: string, asked: Crypted) {
+  const { values, unproven } = await opened(server, asked.artifact, { [asked.field]: asked.key }, asked.signed);
+  const bytes = unbase64(asked.data);
+  if (bytes.length < 28) throw new Refused("That isn't what's encrypted with a key.");
+  const additionalData = new TextEncoder().encode(asked.aad ?? "");
+  const together = new Uint8Array([...bytes.subarray(28), ...bytes.subarray(12, 28)]);
+  let data: ArrayBuffer;
+  try {
+    data = await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.subarray(0, 12), additionalData }, await aes(values, asked.field), together);
+  } catch {
+    throw new Refused(`It doesn't open with ${asked.field}.`);
+  }
+  return saying({ data: base64(new Uint8Array(data)) }, unproven);
+}
+
+const ASKS: Record<string, (server: string, asked: never) => Promise<unknown>> = { fetch: fetched, token, jwt, open, seal, encrypt, decrypt };
 
 /** What a server of the network asks of the Vault's edge (`/vault/secrets/<what>`), signed with its key. */
 export async function secrets(request: Request, what: string) {
@@ -299,7 +345,7 @@ export async function secrets(request: Request, what: string) {
   if (!server) return env.NETWORK.unsigned(request.url, Object.fromEntries(request.headers));
   if (!(await env.NETWORK.servers()).includes(server)) return Response.json({ error: "Only a server of the network asks this" }, { status: 403 });
   const ask = ASKS[what];
-  if (!ask) return Response.json({ error: `The Vault's edge does fetch, token, jwt, open or seal, not ${what}.` }, { status: 404 });
+  if (!ask) return Response.json({ error: `The Vault's edge does fetch, token, jwt, open, seal, encrypt or decrypt, not ${what}.` }, { status: 404 });
   try {
     const asked = JSON.parse(body);
     if (!owner(String(asked.artifact))) throw new Refused("That isn't a Vault item.");
