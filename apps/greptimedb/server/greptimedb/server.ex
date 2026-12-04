@@ -45,13 +45,21 @@ defmodule GreptimeDB.Server do
   # How often it looks whether it's the active server, renews its hold, writes what it holds and has what's kept sent.
   @every 60_000
 
+  # What it holds, each field with the default of a process that has just started: a process an update carries on
+  # in this code (`code_change/3`) has the fields its code before lacked at these, as `:address` was lacking when the
+  # container came to run beside the active server, and crashed every call for it.
+  defstruct env: nil, held: %{}, address: nil, until: 0, minute: nil, ingest: nil, first: true
+
   @impl GenServer
   def init(_) do
     # So what it holds is kept as it's stopped (`terminate/2`).
     Process.flag(:trap_exit, true)
     send(self(), :minute)
-    {:ok, %{env: nil, held: %{}, address: nil, until: 0, minute: nil, ingest: nil, first: true}}
+    {:ok, %__MODULE__{}}
   end
+
+  @impl GenServer
+  def code_change(_old, state, _extra), do: {:ok, struct(__MODULE__, Map.delete(state, :__struct__))}
 
   @doc """
   Holds an OTLP export request of `signal`, `otlp` in base64, to be written within `@every`: export requests of one kind
