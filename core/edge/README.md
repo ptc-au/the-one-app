@@ -7,7 +7,17 @@ deploying attaches to the edge, and the first deploy gives the bucket the CORS r
 
     cd core/edge && bun install && bun run deploy https://<the network's address>
 
-Then, on the machine that's to be its first server, install `one` from the core's latest release, which lists each
+Then, on the machine that's to be its first server, make it a user of its own, with no sudo, so a server that's
+broken into reads nothing but what's its own (not its admin's keys or sessions), and a range of user IDs for the
+containers it runs with rootless Podman:
+
+    sudo useradd --system --create-home --home-dir /var/lib/one --shell /bin/bash one
+    sudo usermod --add-subuids 165536-231071 --add-subgids 165536-231071 one
+    sudo loginctl enable-linger one
+    sudo -iu one
+    export XDG_RUNTIME_DIR=/run/user/$(id -u)
+
+As that user, install `one` from the core's latest release, which lists each
 kind of machine's builds (`linux-x86_64`, `macos-aarch64`, `windows-x86_64`), give it the network's keys, the same
 three lines, in `~/.local/share/app.theone.client/server/env` (from the network's secrets manager), and make it the
 network's first server:
