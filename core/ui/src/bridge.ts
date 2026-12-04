@@ -14,13 +14,6 @@ const host = (globalThis as { host?: Host }).host
 const waiting = new Map<number, (response: { result?: unknown; error?: { code?: number; message: string; data?: unknown } }) => void>()
 const listeners = new Set<() => void>()
 const warned = new Set<() => void>()
-/** What listens for how the device is held (`deviceorientation`), and the last reading, which one that starts late is given. */
-const oriented = new Set<(event: Page.DeviceOrientation) => void>()
-let lastOriented: Page.DeviceOrientation | undefined
-const orient = (event: Page.DeviceOrientation) => {
-  lastOriented = event
-  for (const listener of oriented) listener(event)
-}
 /** Whether a change came while the page wasn't shown, which it's told of once it is (`changed`). */
 let missed = false
 const tell = () => {
@@ -54,7 +47,6 @@ let passing = { press: undefined as number | undefined, used: false }
   message(message: { id?: number; method?: string; result?: unknown; error?: { code?: number; message: string } }) {
     if (message.method === "notifications/one/changed") tell()
     else if (message.method === "notifications/one/memory_warning") for (const listener of warned) listener()
-    else if (message.method === "notifications/one/device_orientation") orient((message as { params: Page.DeviceOrientation }).params)
     else if (message.method === "ui/notifications/host-context-changed") dress((message as { params?: object }).params)
     else if (message.method === "ui/notifications/tool-result") setToolResult((message as { params?: Page.ToolResult }).params)
     else if (message.method === "ui/notifications/tool-input" && assistantTool) setShownCall({ name: assistantTool, arguments: (message as { params?: { arguments?: Record<string, unknown> } }).params?.arguments ?? {} })
@@ -448,25 +440,6 @@ export const changed: typeof Page.changed = (listener) => {
 export const memoryWarning: typeof Page.memoryWarning = (listener) => {
   warned.add(listener)
   return () => void warned.delete(listener)
-}
-/// `deviceorientation((tilt) => setLean(tilt.gamma ?? 0))`: how the device is held, as the web's `deviceorientation`
-/// event says it, as it changes: `beta` is how far its top is tipped back from flat (0 flat, 90 upright), `gamma` how far its
-/// right side is down (positive) or up, and `alpha` which way it faces, from where it was when this started, all in
-/// degrees. A device with no motion sensor, as a computer, and a host that doesn't tell, as an older build, is told
-/// once with every angle `null`, as Chrome tells a page on a computer. → the function that stops it, which lets the
-/// sensor go.
-export const deviceorientation: typeof Page.deviceorientation = (listener) => {
-  oriented.add(listener)
-  if (oriented.size > 1) {
-    if (lastOriented) listener(lastOriented)
-  } else {
-    lastOriented = undefined
-    void greeted.then(() => ask("one/device-orientation", { on: true })).catch(() => orient({ alpha: null, beta: null, gamma: null, absolute: false }))
-  }
-  return () => {
-    if (!oriented.delete(listener) || oriented.size) return
-    void greeted.then(() => ask("one/device-orientation", { on: false })).catch(() => {}) // A device with no sensor has none to let go.
-  }
 }
 /** What's open over the page (`covers`), which its host hears of, so its Back shuts it. */
 const over: { shut: () => void; layer: boolean }[] = []

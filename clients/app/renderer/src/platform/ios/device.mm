@@ -6,7 +6,6 @@
 
 #import <AVFoundation/AVFoundation.h>
 #import <AuthenticationServices/AuthenticationServices.h>
-#import <CoreMotion/CoreMotion.h>
 #import <PhotosUI/PhotosUI.h>
 #import <UIKit/UIKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -494,27 +493,6 @@ extern "C" bool device_haptic(const char* kind) {
   } else {
     return false;
   }
-  return true;
-}
-
-typedef void (*DeviceTilted)(double alpha, double beta, double gamma);
-
-// How the phone is held, as the web's `deviceorientation` event has it: CoreMotion's attitude from where it was (a reference
-// frame with no north, so no compass to calibrate), told to `tilted` sixty times a second, from a queue of its own, until it's
-// stopped. → whether there's a motion sensor (there's none in the simulator).
-extern "C" bool device_orientation(bool on, DeviceTilted tilted) {
-  static CMMotionManager* motion = [[CMMotionManager alloc] init];
-  if (!motion.deviceMotionAvailable) return false;
-  [motion stopDeviceMotionUpdates];
-  if (!on) return true;
-  motion.deviceMotionUpdateInterval = 1.0 / 60.0;
-  [motion startDeviceMotionUpdatesUsingReferenceFrame:CMAttitudeReferenceFrameXArbitraryZVertical
-                                              toQueue:[[NSOperationQueue alloc] init]
-                                          withHandler:^(CMDeviceMotion* data, NSError*) {
-                                            if (!data) return;
-                                            const double degrees = 180.0 / M_PI;
-                                            tilted(fmod(data.attitude.yaw * degrees + 360.0, 360.0), data.attitude.pitch * degrees, data.attitude.roll * degrees);
-                                          }];
   return true;
 }
 

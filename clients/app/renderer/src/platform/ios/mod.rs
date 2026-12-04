@@ -793,7 +793,6 @@ unsafe extern "C" {
     fn device_scans_code() -> bool;
     fn device_scan_code(view: *mut c_void, context: *mut c_void, read: extern "C" fn(*mut c_void, i64, *const c_char)) -> bool;
     fn device_haptic(kind: *const c_char) -> bool;
-    fn device_orientation(on: bool, tilted: extern "C" fn(f64, f64, f64)) -> bool;
     fn device_text_size() -> f64;
     fn device_status_bar(view: *mut c_void, context: *mut c_void, tapped: extern "C" fn(*mut c_void));
     fn device_passkey(view: *mut c_void, request: *const c_char, create: bool, context: *mut c_void, done: extern "C" fn(*mut c_void, *const c_char, *const c_char)) -> bool;
@@ -820,12 +819,6 @@ impl crate::view::Device for Device {
 
     fn haptic(&mut self, kind: &str) -> bool {
         unsafe { device_haptic(cstring(kind).as_ptr()) }
-    }
-
-    fn orientation(&mut self, tilted_to: Option<Box<dyn Fn([f64; 3]) + Send + Sync>>) -> bool {
-        let on = tilted_to.is_some();
-        *TILTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = tilted_to;
-        unsafe { device_orientation(on, tilted) }
     }
 
     fn scans(&self) -> bool {
@@ -895,15 +888,6 @@ type CodeRead = Box<dyn FnOnce(Result<Option<String>, i64>) + Send>;
 
 /// The code scanner closed (`device_scan_code`): `error` is why it couldn't read (7: the camera is refused), and
 /// `text` the code it read, null where it was cancelled.
-/// Who's told how the phone is held (`Device::orientation`), by CoreMotion's queue.
-static TILTED: std::sync::Mutex<Option<Box<dyn Fn([f64; 3]) + Send + Sync>>> = std::sync::Mutex::new(None);
-
-extern "C" fn tilted(alpha: f64, beta: f64, gamma: f64) {
-    if let Some(tell) = TILTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() {
-        tell([alpha, beta, gamma]);
-    }
-}
-
 extern "C" fn code_read(context: *mut c_void, error: i64, text: *const c_char) {
     let read = unsafe { Box::from_raw(context as *mut CodeRead) };
     read(if error != 0 { Err(error) } else if text.is_null() { Ok(None) } else { Ok(Some(unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned())) });

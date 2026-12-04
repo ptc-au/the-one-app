@@ -127,8 +127,6 @@ pub struct Screen {
     read_codes: Arc<std::sync::Mutex<Vec<(Value, Result<Option<String>, i64>)>>>,
     /// What a thread of its own answered a page's ask (`one/detect-text`, `one/resize-image`), by what asked, or why it couldn't.
     answers: Arc<std::sync::Mutex<Vec<(Value, Result<Value, String>)>>>,
-    /// How the device is held, its last reading `[alpha, beta, gamma]` in degrees, until it's told to the page (`one/device-orientation`).
-    tilt: Arc<std::sync::Mutex<Option<[f64; 3]>>>,
     /// Each frame's page, by the frame's node, and the pages asked for that haven't come (`frames`); what makes one,
     /// its host's; and whether this is a frame's page itself, and Tab took the keyboard out of it, back or on.
     frames: HashMap<Id, frames::Child>,
@@ -452,7 +450,6 @@ impl Screen {
             chosen_files: Arc::default(),
             read_codes: Arc::default(),
             answers: Arc::default(),
-            tilt: Arc::default(),
             scrolled: HashMap::new(),
             drag: None,
             trackpad: drag::Trackpad::default(),

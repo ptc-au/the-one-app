@@ -69,8 +69,6 @@ fn text_input(ours: &[&str], plugin: &[&str]) {
         println!("cargo::rustc-link-lib=framework=AuthenticationServices");
         println!("cargo::rustc-link-lib=framework=WebKit");
         println!("cargo::rustc-link-lib=framework=PhotosUI");
-        // How the phone is held (`device.mm`): CoreMotion's attitude.
-        println!("cargo::rustc-link-lib=framework=CoreMotion");
         // The picker of files (`device.mm`): the kinds a page accepts, as the system names them.
         println!("cargo::rustc-link-lib=framework=UniformTypeIdentifiers");
         println!("cargo::rustc-link-lib=icucore");

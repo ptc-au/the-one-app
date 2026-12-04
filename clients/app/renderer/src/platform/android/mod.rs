@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::Instant;
 
 use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
-use jni::sys::{jboolean, jdouble, jfloat, jint, jlong};
+use jni::sys::{jboolean, jfloat, jint, jlong};
 use jni::{JNIEnv, JavaVM};
 use raw_window_handle as rwh;
 use serde_json::{Value, json};
@@ -523,13 +523,6 @@ impl crate::view::Device for Device {
         started
     }
 
-    // The game rotation vector (`NativeHost.orientation`), which most phones have.
-    fn orientation(&mut self, tilted_to: Option<Box<dyn Fn([f64; 3]) + Send + Sync>>) -> bool {
-        let on = tilted_to.is_some();
-        *TILTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = tilted_to;
-        java(|env, host| env.call_static_method(<&JClass>::from(host.as_obj()), "orientation", "(Z)Z", &[JValue::Bool(u8::from(on))])?.z()).unwrap_or(false)
-    }
-
     // The system's Photo Picker where every kind is an image, else its document picker.
     fn open_files(&mut self, accept: &[String], multiple: bool, chosen: Box<dyn FnOnce(Vec<std::path::PathBuf>) + Send>) -> bool {
         let mut waiting = CHOOSING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -597,17 +590,6 @@ pub extern "system" fn Java_app_theone_renderer_NativeHost_nativePasskey(mut env
         (None, Some(credential)) => serde_json::from_str(&credential).map(Some).map_err(|error| error.to_string()),
         (None, None) => Ok(None),
     });
-}
-
-/// Who's told how the phone is held (`Device::orientation`).
-static TILTED: Mutex<Option<Box<dyn Fn([f64; 3]) + Send + Sync>>> = Mutex::new(None);
-
-/// The phone's rotation sensor read, as the web's `deviceorientation` angles in degrees.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_app_theone_renderer_NativeHost_nativeTilted(_: JNIEnv, _: JClass, alpha: jdouble, beta: jdouble, gamma: jdouble) {
-    if let Some(tell) = TILTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() {
-        tell([alpha, beta, gamma]);
-    }
 }
 
 /// What waits for the code scanner to close (`nativeCodeRead`).

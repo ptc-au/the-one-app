@@ -1,5 +1,5 @@
-import { createSignal, onCleanup } from "solid-js"
-import { Button, deviceorientation, Image, type Scenes, styles, Text, tokens, View } from "ui"
+import { createSignal } from "solid-js"
+import { Button, Image, type Scenes, styles, Text, tokens, View } from "ui"
 
 // A receipt, as the SVG a scan would be: a paper with lines on it, to blur, lean and put a band of light across.
 const receipt = `data:image/svg+xml,${encodeURIComponent(
@@ -24,7 +24,7 @@ const look = styles({
     animationFillMode: "both",
   },
   clip: { overflow: "hidden", height: 36, justifyContent: "center", alignItems: "center", paddingHorizontal: tokens.grid[3] },
-  // The paper: a receipt that leans as the phone is tilted, with a band of light across it that moves the other way.
+  // The paper: a receipt that leans as its buttons say, with a band of light across it that moves the other way.
   paper: (turn: number) => ({ position: "relative", width: 240, height: 320, overflow: "hidden", borderRadius: tokens.radius.medium, rotate: turn, transitionProperty: ["rotate"], transition: tokens.motion.smooth }),
   fill: { width: "100%", height: "100%" },
   small: { width: 120, height: 160 },
@@ -76,8 +76,6 @@ const Roll = () => {
 
 const Paper = () => {
   const [tilt, setTilt] = createSignal(0)
-  // A phone's tilt leans it and moves the band; a computer, which says every angle `null`, has the buttons.
-  onCleanup(deviceorientation((held) => held.gamma !== null && setTilt(Math.max(-1, Math.min(1, held.gamma / 20)))))
   return (
     <View style={look.page}>
       <View style={look.row}>
@@ -152,7 +150,7 @@ export default {
     render: () => <Roll />,
     motions: { "A new total": { from: { role: "button", name: "Add receipt" }, follow: { role: "status", name: "Total" }, gesture: { moves: [{ ms: 700 }] } } },
   },
-  // A receipt that leans a few degrees as the phone tilts, with a band of light across it moving the other way.
+  // A receipt that leans a few degrees, with a band of light across it moving the other way.
   "Effects/Paper": {
     render: () => <Paper />,
     taps: ["Tilt right"],

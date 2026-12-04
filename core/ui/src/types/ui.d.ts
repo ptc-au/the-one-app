@@ -756,20 +756,6 @@ export declare function changed(listener: () => void): () => void
  * let go of what it can make again, as iOS's `didReceiveMemoryWarning` tells an app. A browser never tells it. → the
  * function that stops it. */
 export declare function memoryWarning(listener: () => void): () => void
-/** How the device is held, as the web's `DeviceOrientationEvent` has it, in degrees: `beta` how far its top is tipped back
- * from flat (0 flat, 90 upright), `gamma` how far its right side is down (positive) or up, `alpha` which way it faces from
- * where it was when listening began (`absolute` is false: no north). Every angle is `null` where the device has no motion sensor. */
-export interface DeviceOrientation {
-  alpha: number | null
-  beta: number | null
-  gamma: number | null
-  absolute: boolean
-}
-/** `deviceorientation((tilt) => setLean(tilt.gamma ?? 0))`: runs `listener` as the device is held differently, about sixty
- * times a second while it moves, as the web's `deviceorientation` event does; a computer, which has no motion sensor (and a
- * host that doesn't tell), runs it once with every angle `null`, as Chrome on a computer does: an app then follows the
- * pointer or drifts instead. → the function that stops it, which lets the sensor go. */
-export declare function deviceorientation(listener: (event: DeviceOrientation) => void): () => void
 export declare function toast(text: string | Error, options?: { action?: { label: string; run: () => void } }): Promise<void>
 export declare function confirm(question: { heading: string; text?: string; action?: string; cancel?: string; destructive?: boolean }): Promise<boolean>
 /** `behind` only starts it, as a finger lands on its icon; `from` is where its icon or widget is drawn, with its corners'
