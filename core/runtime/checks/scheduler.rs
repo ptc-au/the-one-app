@@ -1,6 +1,7 @@
 //! A thread's processes, checked with Stateright in every interleaving the engine allows: messages arriving, steps
 //! ending, throwing or cut off, a new version of the app's code loaded mid-message, a process killed while its step
-//! waits, and a cancelled step's end still coming back. What decides is the real `Scheduler::step`; the engine is the
+//! waits, a cancelled step's end still coming back, and a process moving to another thread and back, its mail
+//! forwarded there meanwhile (as `node.rs` does). What decides is the real `Scheduler::step`; the engine is the
 //! environment, bound only by what our engine (`src/engine.rs`) does:
 //!
 //! - it runs a step only when the scheduler says `Run`, and tells it each running step's end at most once;
@@ -33,6 +34,9 @@ struct World {
     held: BTreeMap<Pid, u32>,
     dropped_code: BTreeSet<u32>,
     killed: BTreeSet<Pid>,
+    /// Processes on another thread: their mail and monitors.
+    away: BTreeMap<Pid, (std::collections::VecDeque<u8>, BTreeSet<Pid>)>,
+    moves: u8,
     downs: Vec<(Pid, Pid)>,
     fails: u8,
     loads: u32,
@@ -49,6 +53,8 @@ enum Act {
     Kill(Pid),
     Load,
     LateEnd(Step),
+    Leave(Pid),
+    Return(Pid),
 }
 
 struct Processes;
@@ -102,6 +108,13 @@ impl World {
                     }
                     self.downs.push((to, pid));
                 }
+                Action::Left { pid, mailbox, monitors, .. } => {
+                    if self.running.values().any(|(p, _)| *p == pid) {
+                        self.wrong = Some(format!("{pid} left mid-step"));
+                    }
+                    self.held.remove(&pid);
+                    self.away.insert(pid, (mailbox, monitors));
+                }
                 Action::Drop { code } => {
                     let in_use = self.held.values().any(|&c| c == code) || self.sched.current.values().any(|&c| c == code);
                     if in_use {
@@ -114,7 +127,7 @@ impl World {
     }
 
     fn quiet(&self) -> bool {
-        self.sched.ready.is_empty() && self.running.is_empty()
+        self.sched.ready.is_empty() && self.running.is_empty() && self.away.is_empty()
     }
 }
 
@@ -133,6 +146,8 @@ impl Model for Processes {
             held: BTreeMap::new(),
             dropped_code: BTreeSet::new(),
             killed: BTreeSet::new(),
+            away: BTreeMap::new(),
+            moves: 0,
             downs: vec![],
             fails: 0,
             loads: 0,
@@ -160,6 +175,12 @@ impl Model for Processes {
             if w.killed.is_empty() && w.sched.procs.contains_key(&pid) {
                 out.push(Act::Kill(pid));
             }
+            if w.moves < 1 && w.sched.procs.contains_key(&pid) {
+                out.push(Act::Leave(pid));
+            }
+            if w.away.contains_key(&pid) {
+                out.push(Act::Return(pid));
+            }
         }
         if !w.sched.ready.is_empty() {
             out.push(Act::Next);
@@ -185,8 +206,12 @@ impl Model for Processes {
                 let n = w.sent.entry(pid).or_default();
                 *n += 1;
                 let msg = *n;
-                let a = w.sched.step(Event::Deliver { to: pid, msg });
-                w.apply(a);
+                if let Some((mail, _)) = w.away.get_mut(&pid) {
+                    mail.push_back(msg);
+                } else {
+                    let a = w.sched.step(Event::Deliver { to: pid, msg });
+                    w.apply(a);
+                }
             }
             Act::Next => {
                 let a = w.sched.step(Event::Next);
@@ -219,6 +244,17 @@ impl Model for Processes {
                 if w.running.values().any(|(p, _)| *p == pid) {
                     w.wrong = Some(format!("{pid} was killed but its step goes on"));
                 }
+            }
+            Act::Leave(pid) => {
+                w.moves += 1;
+                let a = w.sched.step(Event::Leave { pid });
+                w.apply(a);
+            }
+            Act::Return(pid) => {
+                let (mailbox, monitors) = w.away.remove(&pid)?;
+                let a = w.sched.step(Event::Adopt { pid, app: 0, mailbox, monitors });
+                w.apply(a);
+                w.held.insert(pid, w.sched.current[&0]);
             }
             Act::Load => {
                 w.loads += 1;
@@ -255,6 +291,7 @@ impl Model for Processes {
                 w.loads > 0 && w.held.values().any(|&c| c == 2) && w.finished.values().any(|f| f.len() == 2)
             }),
             Property::sometimes("a process killed while its step waits", |_, w: &World| !w.cancelled.is_empty()),
+            Property::sometimes("a process moves away with mail and back", |_, w: &World| w.away.values().any(|(m, _)| !m.is_empty())),
         ]
     }
 }
