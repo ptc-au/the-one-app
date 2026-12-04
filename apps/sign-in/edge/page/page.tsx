@@ -20,7 +20,7 @@ import { Button, CodeTabs, Field, Icon, Image, Input, QrCode, render, Sheet, Sig
 import { createAuthClient } from "better-auth/client"
 import { deviceAuthorizationClient } from "better-auth/client/plugins"
 import { passkeyClient } from "@better-auth/passkey/client"
-import { check, code, forDevice, forPasskey, forServers, isXWing, NO_PRF, opened as openedKey, output, PRF, prfKey, unwrap, wrap } from "./passkey.ts"
+import { check, code, forDevice, forPasskey, forServers, isXWing, native, NO_PRF, opened as openedKey, output, PRF, prfKey, unwrap, wrap } from "./passkey.ts"
 
 /// The network's mark: its own logo, for a light page and a dark one, or the One App's (`icon` in `../worker.ts`).
 const mark = "/Logo.png"
@@ -609,6 +609,25 @@ async function respond(yes: boolean) {
   setStage({ stage: "approved", name, unlocked: await handedTo(device, name, xWing) })
 }
 
+/// Whether a phone's app signs in on this page, with its own passkeys (`native`), which it does until they couldn't.
+const [here, setHere] = createSignal(native)
+
+/// Signs the phone's app this page is in in with a passkey from its own sheet, and lets it in, as its person would where
+/// they compare its code, which here, on the device itself, there's no need to: with their key too, where the passkey
+/// unlocks it. Where the sheet couldn't, they sign in in the browser, or with a QR code.
+async function signInHere() {
+  try {
+    await withPasskey()
+  } catch (error) {
+    setHere(false)
+    throw error
+  }
+  await claim()
+  const now = stage()
+  if (now.stage === "failed") throw new Error(now.why)
+  if (now.stage === "comparing") await respond(true)
+}
+
 /// Lets a device just approved hold its person's key too, where the passkey just answered unlocks it and the device
 /// published an X-Wing key with its code, which an app too old to read X-Wing didn't. Whether it does.
 async function handedTo(device: string, name: string, xWing: string | null) {
@@ -651,7 +670,8 @@ function shows(): Shows {
   switch (flow.flow) {
     case "deviceInApp":
       if (how() === "away") return { heading: "Sign in on another device", button: shares ? "Share Link" : copied() ? "Copied" : "Copy Link", onSignIn: share, stop: "Back", onStop: () => setHow("passkey"), elsewhere: true }
-      return { heading: "Sign in", note: "Check this code where you sign in", code: shown, problem: why, button: withPasskeyButton, onSignIn: () => location.assign(link.href), stop: scanButton, onStop: () => setSheet(true), more: "Use Another Device", onMore: () => setHow("away") }
+      if (here()) return { heading: "Sign in", problem: why, button: withPasskeyButton, onSignIn: signInHere, stop: scanButton, onStop: () => setSheet(true), more: "Use Another Device", onMore: () => setHow("away") }
+      return { heading: "Sign in", note: "Check this code where you sign in", code: shown, problem: why, button: native ? "Sign In in Browser" : withPasskeyButton, onSignIn: () => location.assign(link.href), stop: scanButton, onStop: () => setSheet(true), more: "Use Another Device", onMore: () => setHow("away") }
     case "device":
       switch (now.stage) {
         case "checking":
