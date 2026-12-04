@@ -71,8 +71,17 @@ let passing = { press: undefined as number | undefined, used: false }
 ///
 /// A call that failed isn't: its server logged it, with its trace id (`RequestInfo`), which the error says, so the page
 /// that says it again at each part that throws it, and where nothing handles it, would make one failure many lines.
+/// An error is said once, whichever of these reaches it first: a rejection nothing handled is also what a boundary catches.
+const said = new WeakSet<object>()
+const first = (error: unknown) => {
+  if (typeof error !== "object" || error === null) return true
+  if (said.has(error)) return false
+  said.add(error)
+  return true
+}
 const logged = (message: unknown, file?: string, line?: number, stack?: string, error?: unknown) =>
   requestId((error as { status?: RpcStatus } | undefined)?.status) === undefined &&
+  first(error) &&
   host?.post({ jsonrpc: "2.0", method: "notifications/message", params: { level: "error", data: { message: String(message), file, line, stack } } })
 addEventListener("error", ({ message, filename, lineno, error }) => logged(message, filename, lineno, error?.stack, error))
 addEventListener("unhandledrejection", ({ reason }) => logged(reason?.message ?? reason, undefined, undefined, reason?.stack, reason))
