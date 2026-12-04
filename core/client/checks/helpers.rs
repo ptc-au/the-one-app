@@ -104,7 +104,7 @@ impl Model for Helpers {
                     Asked::Signed { call, .. } => Programs::default().allows("call", &sent, call),
                     _ => false,
                 };
-                let theirs = Theirs { who: "users/andre".into(), devices: BTreeSet::from([PERSON.to_owned()]), edge: None, grants: vec![] };
+                let theirs = Theirs { who: "users/andre".into(), devices: BTreeSet::from([PERSON.to_owned()]), edge: None, grants: vec![], servers: None };
                 let Verdict::Asked { claim, .. } = decide(NOW, ME, Some(&theirs), "mcp_call", &sent, &asked, allows) else { return Some(w) };
                 if !w.claims.insert(claim) {
                     return Some(w);

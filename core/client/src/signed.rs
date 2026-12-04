@@ -55,8 +55,9 @@ pub struct Grant {
     pub arguments: Map<String, Value>,
 }
 
-/// This device's person (`users/<name>`), their own apps, by their keys, and the grants they made, as the network's
-/// edge lists them, with the key it signs the calls of their browsers and assistants with (`edge`).
+/// This device's person (`users/<name>`), their own apps, by their keys, the grants they made, and the network's servers
+/// their keys are handed to, as the network's edge lists them, with the key it signs the calls of their browsers and
+/// assistants with (`edge`).
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct Theirs {
     #[serde(default)]
@@ -66,6 +67,10 @@ pub struct Theirs {
     pub edge: Option<String>,
     #[serde(default)]
     pub grants: Vec<Grant>,
+    /// The network's servers their keys are handed to, which only its owners put on the list the edge keeps
+    /// (`add_server`). None from an edge from before it listed them.
+    #[serde(default)]
+    pub servers: Option<Vec<String>>,
 }
 
 /// The app a call is of, as the network names its tools (`<app>_<tool>`): `imessage` for `imessage_search`.

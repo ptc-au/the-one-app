@@ -46,6 +46,7 @@ fn theirs() -> Theirs {
         devices: BTreeSet::from([PERSON.to_owned()]),
         edge: Some(EDGE.into()),
         grants: vec![Grant { id: "load".into(), device: ME.into(), tool: "load_now".into(), arguments: Default::default() }],
+        servers: None,
     }
 }
 

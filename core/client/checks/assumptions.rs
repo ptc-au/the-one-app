@@ -57,9 +57,9 @@ pub const ASSUMPTIONS: &[Assumption] = &[
     },
     Assumption {
         id: "edge-servers-list",
-        says: "The network's list of servers grows only by the edge's Sign-In, for an owner whose device signed `add_server` (`apps/sign-in/edge/auth.ts`), and the presigner, the only holder of the bucket's keys, refuses a server's write that adds to it (`core/edge/presigner`); both run on Cloudflare, not on a network's server.",
-        doc: "https://developers.cloudflare.com/workers/reference/security-model/",
-        rules_out: "a hacked server putting a server of its own on the network's list, and so being handed its people's keys (`encryption_client::should`)",
+        says: "The network's servers a person's keys are handed to are the ones the edge's Sign-In keeps in its database (`servers` in `apps/sign-in/edge/signed.ts`), which grows only for an owner whose device signed `add_server`, and which the device reads from the edge over TLS (`edge-tls`); Sign-In and its database run on Cloudflare, not on a network's server, which may hold the bucket's keys and so its list.",
+        doc: "https://developers.cloudflare.com/d1/reference/data-security/",
+        rules_out: "a hacked server putting a server of its own on the list a device hands its person's keys to (`encryption_client::should`)",
     },
     Assumption {
         id: "device-clock-timer",

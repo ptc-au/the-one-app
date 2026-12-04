@@ -867,11 +867,13 @@ impl Client {
         }
     }
 
-    /// The keys of the network's servers, as its edge lists them now, which no server can change (`addServer` in
-    /// `core/edge/presigner`): the only ones this device's person's keys are handed to. `None` in a network being built,
-    /// which has no edge, where its servers are taken at their word as everything else there is.
+    /// The keys of the network's servers that this device's person's keys are handed to, as its edge lists them now
+    /// (`/sign-in/mine`), which only an owner's signed `add_server` adds to and no server can change. `None` in a network
+    /// being built, which has no edge, where its servers are taken at their word as everything else there is.
     pub async fn network_servers(&self) -> Result<Option<Vec<String>>> {
-        Ok(self.servers(true).await?.map(|servers| servers.iter().map(|server| server.id.to_string()).collect()))
+        let Some(network) = self.link().network else { return Ok(None) };
+        let theirs = network.mine(&self.key).await?.context("the network's edge doesn't know this device")?;
+        theirs.servers.map(Some).context("the network's edge doesn't list its servers yet")
     }
 
     /// The servers acting for this client's user: the ones it kept, or with `now` the ones it's told when it asks.

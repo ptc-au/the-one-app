@@ -1,9 +1,10 @@
 //! A device handing its person's keys to the network's servers (`to_servers`), checked with Stateright with a server
 //! as the opponent: hacked, it answers what the device asks of it (`encryption_key`'s `access`) with any servers it
 //! likes, a stranger of its own among them, as holding an artifact's keys, missing them or holding them and shouldn't,
-//! as often as it likes, and asks the network's edge to put its stranger on the network's list. What the device does is
+//! as often as it likes, and puts its stranger on the bucket's list of servers, whose keys it may hold. What the device does is
 //! its real code (`should`); the list it checks against is the edge's (`Client::network_servers`), which grows only
-//! for an owner's signed `add_server` (`edge-servers-list` in `core/client/checks/assumptions.rs`).
+//! for an owner's signed `add_server`, whatever the bucket says (`edge-servers-list` in
+//! `core/client/checks/assumptions.rs`).
 //!
 //! Whatever the server says, the stranger is never handed a key, and a server of the network missing them is.
 //!
@@ -23,7 +24,7 @@ fn server(n: usize) -> Value {
 enum Action {
     /// The server answers with these, by bits over `SERVERS`: holding, missing and extra.
     Says(u8, u8, u8),
-    /// The server asks the edge to put its stranger on the network's list, with no owner's signed call.
+    /// The server puts its stranger on the bucket's list, with no owner's signed call: the edge's stays as it was.
     Lists,
 }
 
@@ -65,7 +66,7 @@ impl Model for HandOver {
         let mut w = w.clone();
         w.said += 1;
         match action {
-            // The edge puts a server on the list only for an owner's signed call, which the server holds none of.
+            // The edge's list grows only for an owner's signed call, which the server holds none of.
             Action::Lists => {}
             Action::Says(held, missing, extra) => {
                 let (held, missing, extra) = (of(held), of(missing), of(extra));
