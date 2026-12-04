@@ -15,7 +15,7 @@ defmodule OneCore.Sealed do
   end
 
   def get(%{"url" => url}, key, path) do
-    {:ok, blob, _tag} = OneCore.Bucket.read(url)
+    {:ok, blob, _tag} = with(:absent <- OneCore.Bucket.read(url), do: raise("the copy is gone"))
     [sealing, data] = String.split(blob, "|", parts: 2)
     if Base.decode64!(sealing) != key, do: raise("a copy was opened with a key that isn't its own")
     File.write!(path, data)
@@ -32,27 +32,22 @@ session = "users_alice_s"
 key = :crypto.hash(:sha256, "alice's browser")
 copy_key = fn name -> :crypto.mac(:hmac, :sha256, key, name) end
 
-world = fn plain, copies ->
+world = fn copies ->
   fn ->
     :fuse.install(:bucket_fuse, {{:standard, 5, 10_000}, {:reset, 60_000}})
     Explore.Bucket.start()
     Explore.jump(1_700_000_000_000)
-    if plain, do: Explore.Bucket.put(Chrome.Kept.plain_name(session), plain)
 
     for {name, data} <- copies,
         do: Explore.Bucket.put("chrome/browsers/#{session}/#{name}", Base.encode64(copy_key.("chrome/browsers/#{session}/#{name}")) <> "|" <> data)
   end
 end
 
-# What opening the browser would start from, as `Chrome.Kept.read/3` reads it, by what's there with no step: the plain profile, else the newest copy.
+# What opening the browser would start from, as `Chrome.Kept.read/3` reads it, by what's there with no step: the newest copy.
 kept = fn ->
-  plain = Explore.Bucket.get(Chrome.Kept.plain_name(session))
-  copies = Explore.Bucket.list_all("chrome/browsers/#{session}/")
-
-  cond do
-    plain -> plain
-    copies != [] -> copies |> List.last() |> Explore.Bucket.get() |> String.split("|", parts: 2) |> List.last()
-    true -> nil
+  case Explore.Bucket.list_all("chrome/browsers/#{session}/") do
+    [] -> nil
+    copies -> copies |> List.last() |> Explore.Bucket.get() |> String.split("|", parts: 2) |> List.last()
   end
 end
 
@@ -64,13 +59,12 @@ own_keys = fn ->
   end)
 end
 
-# A browser starts from what's kept, runs and changes its profile, and stops, keeping it.
+# A browser starts from what's kept, runs a while, changes its profile and stops, keeping it.
 browser = fn after_read ->
   fn _world ->
     Chrome.Kept.with_file(fn file ->
       got = Chrome.Kept.read(session, key, file)
       read = if got, do: File.read!(file)
-      # It runs a while.
       Explore.jump(60_000)
       File.write!(file, after_read)
       Chrome.Kept.put(session, key, file)
@@ -80,7 +74,7 @@ browser = fn after_read ->
   end
 end
 
-# A browser that was running already stops, keeping its profile as it's now.
+# Another browser's that was running stops, keeping its profile as it's then.
 stops = fn profile ->
   fn _world ->
     Chrome.Kept.with_file(fn file ->
@@ -90,80 +84,43 @@ stops = fn profile ->
   end
 end
 
-# Time passes, a step that goes before or after any other, even one that only reads the plain profile, as the name of a copy is made from the time the step before it ended.
-time = fn _world ->
-  Explore.step("time passes", {:write, Chrome.Kept.plain_name(session)})
-  Explore.jump(1_000)
-end
-
-job = fn _world -> Chrome.Kept.seal_plain(session, key) end
-
-raised = fn run -> Enum.find_value(run.results, fn {who, {:raised, why}} -> if(not (why =~ ~r/[Tt]he bucket/), do: "#{who} raised: #{why}"); _ -> nil end) end
-
-# What every run keeps: its profile is a profile that was kept or is, each copy is under its own key, and where it
-# said it kept one, that one is the newest.
-always = fn expect_new ->
-  fn run ->
-    cond do
-      raised.(run) -> raised.(run)
-      not own_keys.() -> "a copy isn't sealed under its own key"
-      kept.() not in ["old", "new"] -> "what's kept is #{inspect(kept.())}, which no one kept"
-      Enum.any?(run.results, &match?({^expect_new, {:ok, _}}, &1)) and kept.() != "new" -> "#{expect_new} kept its profile, and what's kept is #{inspect(kept.())}"
-      true -> nil
-    end
-  end
-end
+# A request that raised, but for the bucket not saying what it did, which is the network's to do, or a copy that was
+# removed between its listing and its reading (by a keep of a newer one): opening says so, and opens as it's asked again.
+raised = fn run -> Enum.find_value(run.results, fn {who, {:raised, why}} -> if(not (why =~ ~r/[Tt]he bucket|the copy is gone/), do: "#{who} raised: #{why}"); _ -> nil end) end
 
 Explore.main([
   %{
-    name: "a browser opens a plain kept profile as the job seals it",
-    world: world.("old", []),
-    requests: %{job: job, browser: browser.("new")},
+    # What's kept is never lost to another's stop: the browser starts from a profile that was kept, and what's kept
+    # after is one that was, each copy under its own key.
+    name: "a browser starts from what's kept as another's stop keeps a newer profile",
+    world: world.([{"1700000000000-aa", "old"}]),
+    requests: %{browser: browser.("new"), other: stops.("other")},
     crashes: 1,
     loses: 1,
     always: fn run ->
       read = case run.results[:browser] do {:ok, read} -> read; _ -> "old" end
-      cond do
-        read != "old" -> "the browser started from #{inspect(read)}, not the profile that was kept"
-        true -> always.(:browser).(run)
-      end
-    end
-  },
-  %{
-    name: "a browser that was running stops, keeping its profile, as the job seals the plain one it started from",
-    world: world.("old", []),
-    requests: %{job: job, browser: stops.("new"), time: time},
-    crashes: 1,
-    loses: 1,
-    always: always.(:browser)
-  },
-  %{
-    name: "two jobs seal a plain kept profile at once",
-    world: world.("old", []),
-    requests: %{one: job, two: job},
-    crashes: 1,
-    loses: 1,
-    always: fn run ->
+
       cond do
         raised.(run) -> raised.(run)
         not own_keys.() -> "a copy isn't sealed under its own key"
-        kept.() != "old" -> "what's kept is #{inspect(kept.())}, not the profile that was kept"
+        read not in ["old", "other"] -> "the browser started from #{inspect(read)}, which wasn't kept"
+        kept.() not in ["old", "new", "other"] -> "what's kept is #{inspect(kept.())}, which no one kept"
         true -> nil
       end
     end
   },
   %{
-    name: "the job seals a profile a browser stopped and kept meanwhile",
-    world: world.("old", [{"1700000000000-aa", "new"}]),
-    requests: %{job: job, browser: stops.("newer")},
+    name: "two browsers stop at once, each keeping its profile",
+    world: world.([{"1700000000000-aa", "old"}]),
+    requests: %{one: stops.("one"), two: stops.("two")},
     crashes: 1,
     loses: 1,
     always: fn run ->
       cond do
         raised.(run) -> raised.(run)
         not own_keys.() -> "a copy isn't sealed under its own key"
-        Enum.any?(run.results, &match?({:browser, {:ok, _}}, &1)) and kept.() != "newer" -> "the browser kept its profile, and what's kept is #{inspect(kept.())}"
-        kept.() not in ["new", "newer"] -> "what's kept is #{inspect(kept.())}, which no one kept"
+        kept.() not in ["old", "one", "two"] -> "what's kept is #{inspect(kept.())}, which no one kept"
+        Enum.any?(run.results, &match?({_, {:ok, _}}, &1)) and kept.() == "old" -> "a browser kept its profile, and what's kept is the one before"
         true -> nil
       end
     end

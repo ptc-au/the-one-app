@@ -29,10 +29,7 @@ defmodule Chrome do
   Gitleaks' rules (`Chrome.Secrets`).
   """
   @behaviour OneCore.App
-  alias OneCore.{Artifact, Asks, Call, Devices, Service}
-
-  # How long `seal` waits for each browser's (a profile is sent to the bucket) or person's, in milliseconds.
-  @seal 300_000
+  alias OneCore.{Artifact, Call, Devices, Service}
 
   @session %{type: "string", pattern: "^[a-z0-9][a-z0-9_.-]*$", description: "the browser, by the name `open` gave it"}
   @target %{type: "string", description: "the element: its ref from the snapshot, like e12, or a unique selector"}
@@ -176,11 +173,7 @@ defmodule Chrome do
 
   @impl true
   def requires,
-    do: %{"core" => ">= 0.48.73", "webrtc" => "to show a browser's screen live", "encryption" => "to keep what a browser's signed in to unreadable in the bucket", "database" => "to keep when `seal` last ran"}
-
-  # Until no profile kept before they were sealed is left (`seal`).
-  @impl true
-  def jobs, do: [%{tool: "seal", every: 600}]
+    do: %{"core" => ">= 0.48.73", "webrtc" => "to show a browser's screen live", "encryption" => "to keep what a browser's signed in to unreadable in the bucket"}
 
   @impl true
   def offers do
@@ -329,24 +322,6 @@ defmodule Chrome do
             ["link", "key"]
           ),
         outputs: %{type: "object", properties: %{session: @session, size: %{type: "integer", description: "What was sent, in bytes"}}, required: ["session", "size"]}
-      },
-      %{
-        name: "seal",
-        description:
-          "Seals the profiles that browsers on servers kept before kept profiles were sealed, each under a key of its own " <>
-            "that's kept encrypted for its person, and gives each running then the key it seals its profile under as " <>
-            "it stops. For whoever the call is for: for the network, for every person who has a browser on a server, " <>
-            "which the clock does. Where no server holds a person's key, theirs wait for it.",
-        inputs: %{type: "object", properties: %{}},
-        outputs: %{
-          type: "object",
-          properties: %{
-            failed: %{type: "object", description: "Why each one that couldn't be sealed couldn't, by its name"},
-            plain: %{type: "array", items: %{type: "string"}, description: "For the network: the browsers still kept plain"},
-            unowned: %{type: "array", items: %{type: "string"}, description: "For the network: the browsers kept plain that no record says whose they are"}
-          },
-          required: ["failed"]
-        }
       },
       %{
         name: "close",
@@ -611,44 +586,6 @@ defmodule Chrome do
   def call("send", %{"session" => session, "link" => link, "key" => key}, call) do
     record = running!(call, session)
     %{session: session, size: on_machine(call, record, :send_profile, [wall_key(call, session), link, key])}
-  end
-
-  # For the network, each person who has a browser is asked, as themselves.
-  def call("seal", _inputs, %Call{subject: "network"} = call) do
-    names = for "browsers/" <> name <- Artifact.list(call.own, "browsers/"), do: name
-    people = names |> Enum.map(&(&1 |> String.split("/") |> Enum.drop(-1) |> Enum.join("/"))) |> Enum.uniq()
-    {_answered, failed} = Asks.each(people, &Call.tool(%{call | subject: &1}, call.app, "seal", %{}), @seal)
-    # What's still plain, and which of it no browser's record says whose it is, as nothing could seal that.
-    plain = Chrome.Kept.plain()
-    %{failed: failed, plain: plain, unowned: plain -- Enum.map(names, &String.replace(&1, "/", "_"))}
-  end
-
-  # A person's browsers on servers that have a plain kept profile, or are running (and may have started before the
-  # service had their key), are sealed or handed their key. The key's artifact is opened here, in the call's own process,
-  # which is where a call is passed on to a server that holds the person's key.
-  def call("seal", _inputs, call) do
-    plain = Chrome.Kept.plain()
-    prefix = "browsers/#{call.subject}/"
-    sessions = for name <- Artifact.list(call.own, prefix), session = String.replace_prefix(name, prefix, ""), record(call, session)["server"], do: session
-    {asked, _failed} = Asks.each(sessions, &(wall_key(call, &1) in plain or on_machine(call, record(call, &1), :alive?, [wall_key(call, &1)])), @seal)
-
-    case for({session, true} <- asked, do: session) do
-      [] ->
-        %{failed: %{}}
-
-      work ->
-        profiles = Call.app(call, "encryption").encrypted(call, profile_keys(call))
-
-        {_done, failed} =
-          Asks.each(work, fn session ->
-            wall = wall_key(call, session)
-            key = key_of(profiles, session)
-            if wall in plain, do: Chrome.Kept.seal_plain(wall, Base.decode64!(key))
-            on_machine(call, record(call, session), :remember, [wall, key])
-          end, @seal)
-
-        %{failed: failed}
-    end
   end
 
   def call("screen", %{"session" => session} = inputs, call), do: walled_screen(call, running!(call, session), session, inputs)
@@ -1038,7 +975,8 @@ defmodule Chrome do
   # The keys whoever the call is for's browsers on servers seal their kept profiles under, one per browser, encrypted.
   defp profile_keys(call), do: Call.make(call, "profiles")
 
-  defp profile_key(call, session), do: key_of(Call.app(call, "encryption").encrypted(call, profile_keys(call)), session)
-
-  defp key_of(profiles, session), do: profiles |> Artifact.update(session, &(&1 || :crypto.strong_rand_bytes(32))) |> Base.encode64()
+  defp profile_key(call, session) do
+    profiles = Call.app(call, "encryption").encrypted(call, profile_keys(call))
+    profiles |> Artifact.update(session, &(&1 || :crypto.strong_rand_bytes(32))) |> Base.encode64()
+  end
 end

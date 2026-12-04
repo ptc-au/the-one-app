@@ -23,7 +23,7 @@ defmodule Chrome.Browser do
   @behaviour OneCore.Service
   require Logger
   alias Chrome.Kept
-  alias OneCore.{Bucket, Container, Sealed}
+  alias OneCore.{Container, Sealed}
 
   @image "server/browser"
   # What a browser may hold in memory, as a medium container's was.
@@ -282,14 +282,6 @@ defmodule Chrome.Browser do
   @impl GenServer
   def init(_) do
     Process.send_after(self(), :idle, :timer.minutes(10))
-    send(self(), :moved)
-    {:ok, nil}
-  end
-
-  # A service of the version before, whose browsers ran on its machine's disk, carries on as this one.
-  @impl GenServer
-  def code_change(_old, _state, _extra) do
-    send(self(), :moved)
     {:ok, nil}
   end
 
@@ -300,37 +292,5 @@ defmodule Chrome.Browser do
     {:noreply, state}
   end
 
-  # Browsers this service ran on its machine's disk, before each was a container, are kept in the bucket as stopped
-  # ones are, so each starts again from where it was; then what it downloaded for them goes. One that couldn't be kept
-  # stays on the disk, and is tried again as the service next starts.
-  def handle_info(:moved, state) do
-    folder = OneCore.Service.folder(self())
-    browsers = Path.join(folder, "browsers")
-    sessions = if File.dir?(browsers), do: File.ls!(browsers), else: []
-    kept = Enum.filter(sessions, &moved?(Path.join(browsers, &1), &1))
-    for session <- kept, do: File.rm_rf(Path.join(browsers, session))
-    if kept == sessions, do: for(old <- ~w(browsers chrome node fonts), do: File.rm_rf(Path.join(folder, old)))
-    {:noreply, state}
-  end
-
   def handle_info(_other, state), do: {:noreply, state}
-
-  defp moved?(browser, session) do
-    profile = Path.join(browser, "profile")
-    files = Enum.filter(["./Local State", "./Default", "./cookies.json"], &File.exists?(Path.join(profile, &1)))
-
-    files == [] or
-      with_file(fn file ->
-        case OneCore.Command.run(["tar", "-czf", file, "-C", profile, "--anchored", "--warning=no-file-changed", "--exclude=./Default/Cookies", "--exclude=./Default/Cache", "--exclude=./Default/Code Cache"] ++ files, 300) do
-          %{exit: code} when code in [0, 1] ->
-            Bucket.upload_file(Kept.plain_name(session), file)
-            Logger.info("#{session}, a browser of this machine's disk, is kept in the bucket")
-            true
-
-          %{stderr: why} ->
-            Logger.error("#{session}, a browser of this machine's disk, couldn't be kept: #{why}")
-            false
-        end
-      end)
-  end
 end
