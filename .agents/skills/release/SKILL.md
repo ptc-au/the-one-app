@@ -37,15 +37,12 @@ latest`: a change to One Core's Elixir alone is the code, `server-code`, built o
 ## Versions
 
 The platform (One Core's server, the UI library, the edge, the clients and what they say to each other) has one
-version, and each app one of its own, Semantic Versioning's. `tooling/version` says the platform's, and
-`tooling/version apps/<name>` an app's, from the Conventional Commits that touch that part's paths, as
-release-please's manifest mode does: a breaking change (`type!:` or a `BREAKING CHANGE:` footer) takes the next
-minor, a `feat` or a `fix` the next patch, and a commit touching two parts moves each. Before 1.0 a minor is
-breaking, as Cargo, npm and Hex read 0.x. A build is that version with its commit's count and hash as build
-metadata, `0.18.2+2974.febd37350abc`. Nothing decides a bump but how commits are marked and what they touch: `!`
-marks what breaks whoever uses the part the commit changes. A version names a release and refuses nothing: an app's
-`!` moves only that app, and the platform's whether parts talk is their protocol's. One that wasn't marked is marked by a commit after it
-that touches the same part, `fix!: <what broke>`, before it's released.
+version, Semantic Versioning's: `tooling/version` says it, from the Conventional Commits that touch the platform's
+paths, as release-please's manifest mode does: a breaking change (`type!:` or a `BREAKING CHANGE:` footer) takes the
+next minor, a `feat` or a `fix` the next patch. Before 1.0 a minor is breaking, as Cargo, npm and Hex read 0.x. A
+build is that version with its commit's count and hash as build metadata, `0.18.2+2974.febd37350abc`. An app's
+version is its commit. A version names a release and refuses nothing: whether parts talk is their protocol's. One
+that wasn't marked is marked by a commit after it, `fix!: <what broke>`, before it's released.
 
 Exactly two rules hold at runtime:
 
