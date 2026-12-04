@@ -23,7 +23,7 @@ Its words:
   offers to make one that has it. Another passkey of theirs unlocks it once a device that holds the key encrypts it
   to that passkey, when its person allows it there (`sign-in`'s `encrypt_for_passkeys`).
 - An artifact's keys are made from its owner's key, so they first reach servers from something that holds that key:
-  a device of the person's whose app is open, by itself, when a server that acts for them is waiting for the keys
+  a device of the person's whose app is open or that runs `one serve run`, by itself, when a server that acts for them is waiting for the keys
   (`check`, every 10 minutes, and as a call finds no server that opens them), as a password manager shares a new vault
   to your other devices; or their passkey, on the sign-in page: Unlock with Passkey (`sign-in`'s
   `unlock_with_passkey`). A group's or the network's keys come only from an owner's passkey. After that, a server that holds them hands them to

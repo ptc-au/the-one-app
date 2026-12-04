@@ -121,9 +121,12 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
     };
     // A server's machine answers what's asked of the device it is, as a computer's app does: Remote Shell's runner
     // and its meter.
+    let servers = Arc::new(encryption_client::Servers::default());
     let tools = if service == "server" {
         #[allow(unused_mut)]
         let mut tools = remote_shell_client::tools();
+        // Handing its person's keys to the servers waiting for them, as a computer's app does.
+        tools.push(servers.clone());
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         tools.extend::<[Arc<dyn client::DeviceTools>; 2]>([Arc::new(client::load::Load), Arc::new(client::ai_usage::Reader)]);
         tools
@@ -131,6 +134,7 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
         Vec::new()
     };
     let client = Client::open(client::home()?, service, resolvers(), tools).await?;
+    servers.set(&client);
     // A server's machine keeps its person's agent tools' files as its network says, as a computer's app does.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if service == "server" {
