@@ -40,7 +40,7 @@ mod login;
 #[cfg(not(mobile))]
 pub mod host;
 #[cfg(target_os = "macos")]
-mod app_shim;
+pub mod app_shim;
 mod hosts;
 mod exited;
 mod logo;

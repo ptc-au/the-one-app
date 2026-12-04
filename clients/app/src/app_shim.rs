@@ -145,6 +145,23 @@ pub fn run(entrypoint: String, subject: Option<String>, link: String) -> ExitCod
     event_loop.run(|_, _, flow| *flow = ControlFlow::Wait)
 }
 
+/// Compiles the pipelines its windows draw with and ends, as the One App runs each app's bundle once as it makes it
+/// (`ONE_WARM`, `shortcuts`): a Mac keeps what Metal compiled for each app by its bundle, so a bundle's first window
+/// waited for all of them, half a second of its first open (My Week's 507 ms, then 7 ms, 4 Dec).
+pub fn warm() -> ExitCode {
+    match renderer::render::context::Context::new() {
+        Ok(context) => {
+            context.prepare();
+            context.wait_compiled();
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("this Mac's GPU didn't say it's there: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// Opens `link` as the One App does a `one:` link (`hosts::again`): in its launcher, or in its app's own window.
 pub(crate) fn home_link(link: &str) -> bool {
     ::client::home().is_ok_and(|home| crate::hosts::again(&home, Some(link)))

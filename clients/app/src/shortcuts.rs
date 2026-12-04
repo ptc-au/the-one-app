@@ -571,6 +571,7 @@ mod device {
         if made {
             return Ok(());
         }
+        let new = !bundle.exists();
         let making = bundle.with_extension("making");
         let _ = std::fs::remove_dir_all(&making);
         std::fs::create_dir_all(making.join("Contents/MacOS"))?;
@@ -586,6 +587,14 @@ mod device {
         std::fs::rename(&making, bundle)?;
         // LaunchServices reads a bundle's LSEnvironment as it registers it, so it's told of the new one at once.
         register(bundle, "-f");
+        // A new one's program compiles what its windows draw with, which Metal keeps for its bundle through every build
+        // of it, before anyone opens it.
+        if new {
+            let warmed = std::process::Command::new(bundle.join("Contents/MacOS/one")).env("ONE_WARM", "1").status();
+            if !warmed.is_ok_and(|warmed| warmed.success()) {
+                eprintln!("{} didn't compile what it draws with: {warmed:?}", bundle.display());
+            }
+        }
         Ok(())
     }
 

@@ -5,6 +5,11 @@ use std::process::ExitCode;
 /// only argument.
 fn main() -> ExitCode {
     client::set_build(env!("ONE_BUILD"));
+    // An app's bundle on a Mac, run once as it's made, to compile what its windows draw with (`app::app_shim::warm`).
+    #[cfg(all(feature = "window", target_os = "macos"))]
+    if std::env::var_os("ONE_WARM").is_some() {
+        return app::app_shim::warm();
+    }
     // An app's own window, as the app's window or the system starts it (`app::host`).
     #[cfg(feature = "window")]
     if let (Some(entrypoint), 1) = (std::env::var("ONE_APP").ok(), std::env::args().len()) {
