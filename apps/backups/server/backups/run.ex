@@ -781,14 +781,20 @@ defmodule Backups.Run do
     kept = transaction(call, &query(&1, "select name, digest from backups", []))
 
     held =
-      Enum.reduce(kept, MapSet.new(), fn backup, held ->
+      kept
+      |> Enum.with_index(1)
+      |> Enum.reduce(MapSet.new(), fn {backup, number}, held ->
+        OneCore.Call.stage(call, "Pruning: reading backup #{number} of #{length(kept)}")
         list = fetch(opened, backup, Path.join(folder, "held"))
         held = list |> Backups.List.stream() |> Enum.reduce(held, &MapSet.put(&2, &1["object"]))
         File.rm(list)
         held
       end)
 
+    OneCore.Call.stage(call, "Pruning: removing what no backup holds")
     remove_unheld(call, opened, held, "")
+
+    OneCore.Call.stage(call, "Pruning: looking for blobs nothing records")
 
     orphans =
       Destination.list(opened, "objects/")
@@ -896,6 +902,7 @@ defmodule Backups.Run do
       end
 
     held = blobs |> Enum.map(& &1["object"]) |> Enum.uniq()
+    OneCore.Call.stage(call, "Checking: #{length(held)} objects to read back")
 
     # What an earlier check of this backup, cut short, read is kept (`checked`), so this one reads only the rest, and
     # its time counts from when the first began.
@@ -921,12 +928,14 @@ defmodule Backups.Run do
         {:exit, {object, :timeout}} -> raise "#{@storage} didn't give back #{object} within #{div(@reads_within, 60_000)} minutes"
       end)
       |> Stream.chunk_every(500)
-      |> Enum.flat_map(fn reads ->
+      |> Stream.with_index(1)
+      |> Enum.flat_map(fn {reads, chunk} ->
         transaction(call, fn db ->
           for {object, bytes, digest} <- reads,
               do: query(db, "insert or replace into checked (backup, object, bytes, digest, began) values (?, ?, ?, ?, ?)", [name, object, bytes, digest, began])
         end)
 
+        OneCore.Call.stage(call, "Checking: #{min(chunk * 500 + MapSet.size(already), length(held))} of #{length(held)} objects read back")
         reads
       end)
       |> Enum.concat(Enum.map(done, &{&1["object"], &1["bytes"], &1["digest"]}))
