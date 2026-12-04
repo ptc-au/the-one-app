@@ -256,7 +256,7 @@ defmodule SoftwareUpdate do
   end
 
   @impl true
-  def hooks, do: ["edge"]
+  def hooks, do: ["edge", "started"]
 
   @impl true
   def hook("edge", %{"build" => build} = about, call) do
@@ -265,9 +265,9 @@ defmodule SoftwareUpdate do
       # The edge asks again while a deploy runs (PTC, 2 Dec: 13 s after the first, for each of 41 builds), and a second
       # deploy of the build empties the folder the first runs in, so both failed, though the edge reached the build.
       # One runs at a time for a build, the name it's held under going when it ends, however it does; it says how it went.
-      # Nor while one this server started may still run, as one a restart left does, which says nothing: the network's
-      # update waits for it, until its end of time (`core/edge/checks/edge-deploys.ts`).
-      if :global.register_name({__MODULE__, :edge, build}, self()) == :yes and not deploying?() do
+      # Nor while one this server started may still run, as one a restart left does, which says how it went itself
+      # (`started`), and which the network's update waits for (`core/edge/checks/edge-deploys.ts`).
+      if :global.register_name({__MODULE__, :edge, build}, self()) == :yes and deploying() == nil do
         # A deploy that raises or exits says why it failed, as one that went back does: left unsaid, the update waits out its ten minutes.
         result =
           try do
@@ -285,14 +285,44 @@ defmodule SoftwareUpdate do
     :ok
   end
 
-  # Where a deploy this server started keeps its end of time (`until`, ms since 1970), by which `deploy.js` has stopped
-  # itself, as long as it may run: the folder outlives a restart, which leaves a deploy running.
+  # A deploy a restart of this server left running says how it went once it ends, as it would have had the server not
+  # restarted: in a burst of releases each one restarts the server that's deploying, and the next build's deploy waited
+  # for the unheard one's end of time (personal network, 4 Dec: up to 10 min a build).
+  def hook("started", _about, _call) do
+    with %{"build" => build, "until" => until, "pid" => pid} <- deploying() do
+      Task.start(fn ->
+        gone(pid, until)
+        OneCore.Release.edge_deployed(build, ended(build))
+      end)
+    end
+
+    nil
+  end
+
+  # Where a deploy this server started keeps what it is, `{"build", "until"}` (`until` its end of time, ms since 1970,
+  # by which `deploy.js` has stopped itself), and beside it what its wrapper writes: its process (`.pid`), what it said
+  # (`.said`) and, once it ended, its exit status (`.ended`). The folder outlives a restart, which leaves a deploy
+  # running, whose parent then is gone.
   defp marker, do: Path.join([OneCore.Server.home(), "edge", "deploying"])
 
-  defp deploying? do
-    case File.read(marker()) do
-      {:ok, until} -> String.to_integer(String.trim(until)) > System.os_time(:millisecond)
-      _ -> false
+  # The deploy this server started that may still run, or that ended unheard: `%{"build", "until", "pid"}`, or nil.
+  defp deploying do
+    with {:ok, text} <- File.read(marker()),
+         {:ok, %{"build" => _, "until" => until} = deploy} <- JSON.decode(text),
+         true <- until > System.os_time(:millisecond) or File.exists?(marker() <> ".ended"),
+         {:ok, pid} <- File.read(marker() <> ".pid") do
+      Map.put(deploy, "pid", String.trim(pid))
+    else
+      _ -> nil
+    end
+  end
+
+  # Waits for the deploy's wrapper `pid` to end, or for its end of time `until`. A process that isn't this one's child
+  # can only be looked at, not waited for (POSIX's `waitpid` is its parent's, which was this server before it restarted).
+  defp gone(pid, until) do
+    unless System.os_time(:millisecond) > until or elem(System.cmd("kill", ["-0", pid], stderr_to_stdout: true), 1) != 0 do
+      Process.sleep(1_000)
+      gone(pid, until)
     end
   end
 
@@ -312,7 +342,7 @@ defmodule SoftwareUpdate do
 
   # Deploys this server's build of the edge from a copy of its own, where Bun installs Wrangler, to the network's
   # address, stopping before `until`, when the network's update may start another (ms since 1970), as `deploy.js` is
-  # told: `:ok`, or `{:error, why}`, the error it said (`why/1`).
+  # told: `:ok`, or `{:error, why}`, the error it said (`ended/1`).
   defp deploy(build, until, token) do
     with ^build <- OneCore.Builds.build(),
          from when is_binary(from) <- OneCore.Release.edge(),
@@ -322,31 +352,49 @@ defmodule SoftwareUpdate do
       File.rm_rf!(folder)
       File.mkdir_p!(Path.dirname(folder))
       File.cp_r!(from, folder)
-      env = [{"CLOUDFLARE_API_TOKEN", token}]
-      if until, do: File.write!(marker(), "#{until}")
 
-      ended =
-        with %{exit: 0} <- OneCore.Command.run([bun, "install", "--frozen-lockfile"], 300, cd: folder),
-             %{exit: 0, stdout: said} <-
-               OneCore.Command.run([bun, "deploy.js", address | if(until, do: ["--until", "#{until}"], else: [])], 600, cd: folder, env: env) do
-          Logger.info(String.trim(said))
-          File.rm_rf(folder)
-          :ok
-        else
-          %{stdout: said, stderr: errors} ->
-            said = said <> errors
-            why = why(said)
-            # Its cause first, as a log keeps only the start of what it's given (1,020 characters).
-            Logger.error("The edge wasn't deployed: #{why}\n#{said}")
-            {:error, why}
-        end
+      case OneCore.Command.run([bun, "install", "--frozen-lockfile"], 300, cd: folder) do
+        %{exit: 0} ->
+          for file <- [".pid", ".said", ".ended"], do: File.rm(marker() <> file)
+          File.write!(marker(), JSON.encode!(%{"build" => build, "until" => until || System.os_time(:millisecond) + 600_000}))
+          # Its wrapper writes what it says and how it ended beside the marker, where a restart of this server, which
+          # leaves it running unheard, finds them (`started`).
+          wrapper = ~s(echo $$ > "$0.pid"; "$@" > "$0.said" 2>&1; echo $? > "$0.part"; mv "$0.part" "$0.ended")
+          deploy = [bun, "deploy.js", address | if(until, do: ["--until", "#{until}"], else: [])]
+          OneCore.Command.run(["sh", "-c", wrapper, marker() | deploy], 600, cd: folder, env: [{"CLOUDFLARE_API_TOKEN", token}])
+          ended(build)
 
-      File.rm(marker())
-      ended
+        %{stdout: said, stderr: errors} ->
+          {:error, why(said <> errors)}
+      end
     else
       {:error, why} -> {:error, why}
       nil -> {:error, "This server has no edge to deploy, or no address to deploy it to"}
       other -> {:error, "This server is on #{other}, not #{build}"}
     end
+  end
+
+  # How the deploy of `build` went, from what its wrapper left beside the marker, which goes: `:ok` where it exited 0,
+  # or `{:error, why}`, the error it said (`why/1`), as where it was stopped and left no exit status (`deploy.js` stops
+  # its whole process group at its end of time).
+  defp ended(build) do
+    said = with {:ok, text} <- File.read(marker() <> ".said"), do: text, else: (_ -> "")
+
+    result =
+      case File.read(marker() <> ".ended") do
+        {:ok, "0\n"} ->
+          Logger.info(String.trim(said))
+          File.rm_rf(Path.join([OneCore.Server.home(), "edge", build]))
+          :ok
+
+        _ ->
+          why = if String.trim(said) == "", do: "The deploy stopped, saying nothing", else: why(said)
+          # Its cause first, as a log keeps only the start of what it's given (1,020 characters).
+          Logger.error("The edge wasn't deployed: #{why}\n#{said}")
+          {:error, why}
+      end
+
+    for file <- ["", ".pid", ".said", ".ended"], do: File.rm(marker() <> file)
+    result
   end
 end

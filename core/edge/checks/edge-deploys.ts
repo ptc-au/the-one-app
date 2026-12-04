@@ -6,9 +6,12 @@
 // time (`--until`, which it stops a minute before). The servers' own update is checked in `update.ts`: here the
 // servers take each build at once, whenever the environment says, as one move. The environment publishes newer builds
 // as a deploy runs (PTC's every few minutes, 3 Dec), fails a deploy's check, restarts a server, which leaves its deploy
-// running but never says how it ended, and lets time pass to the updater's alarm or a deploy's end of time.
+// running, whose end the restarted server says as it finds it beside the deploy's marker (`software_update.ex`), and
+// lets time pass to the updater's alarm or a deploy's end of time, which stops it, saying so the same way.
 // After each step:
 // - no two deploys run at once, so none rolls back over another's (both networks, 3 Dec);
+// - no time passes while the update waits on a deploy that has ended, as one a restart left unheard held the next
+//   build's until its end of time (personal network, 4 Dec: up to 10 min a build in a burst of releases);
 // and once nothing more can happen, the edge is the newest build, or the update says why not.
 import type { Machine } from "../../../tooling/explore/states.ts";
 import { alarmAt, expire, initial, instructions, update, type Input, type Presence, type Reported, type State } from "../updater/rules.ts";
@@ -39,7 +42,7 @@ type World = {
   alarms: number;
 };
 
-type Setup = { name: string; builds: number; fails: number; restarts: number; alarms: number; clearsOnNewer?: boolean; unmarked?: boolean; outlives?: boolean };
+type Setup = { name: string; builds: number; fails: number; restarts: number; alarms: number; clearsOnNewer?: boolean; unmarked?: boolean; outlives?: boolean; unheard?: boolean };
 
 function machine(setup: Setup): Machine<World> {
   const presence = (world: World): Record<string, Presence> =>
@@ -62,11 +65,12 @@ function machine(setup: Setup): Machine<World> {
     return next;
   }
 
-  /** The deploy at `index` ended, saying so where its server hasn't restarted since it began. */
+  /** The deploy at `index` ended, saying so, as its restarted server does too, from what it left beside its marker. */
   function ended(world: World, index: number, went: string | null): World {
     const deploy = world.deploys[index];
     const next = { ...world, deploys: world.deploys.filter((_, at) => at !== index) };
-    if (deploy.orphan) return next;
+    // Before 4 Dec: one a restart left said nothing.
+    if (deploy.orphan && setup.unheard) return next;
     return tell(next, { reported: { key: deploy.server, edge_deployed: deploy.build, edge_went_back: went ? { build: deploy.build, why: went } : null } });
   }
 
@@ -120,8 +124,10 @@ function machine(setup: Setup): Machine<World> {
     const next = Math.min(alarm ?? Infinity, ...stops);
     if (next !== Infinity && world.alarms > 0) {
       const now = Math.max(world.now, next);
-      const deploys = world.deploys.filter((deploy) => setup.outlives || now < deploy.until - MARGIN);
-      let after: World = { ...world, now, alarms: world.alarms - 1, deploys };
+      let after: World = { ...world, now, alarms: world.alarms - 1 };
+      // Each deploy whose end of time is reached stops, which its server hears as it would any end (`ended/1`).
+      for (let index = after.deploys.length - 1; index >= 0; index--)
+        if (!setup.outlives && now >= after.deploys[index].until - MARGIN) after = ended(after, index, "it ran out of time");
       if (alarm !== null && alarm <= now) {
         const expired = expire(world.updater, world.reported, now);
         after = tell({ ...after, updater: expired.state }, expired.due ? { now: true } : expired.changed ? { expired: true } : { status: true });
@@ -133,7 +139,7 @@ function machine(setup: Setup): Machine<World> {
 
   return {
     name: setup.name,
-    breaks: setup.unmarked || setup.outlives,
+    breaks: setup.unmarked || setup.outlives || setup.unheard,
     init: [
       {
         updater: { ...initial(), build: BUILDS[0], serving: { "server-code": BUILDS[0] }, latest: { "server-code": BUILDS[0] }, edge: BUILDS[0] },
@@ -156,9 +162,12 @@ function machine(setup: Setup): Machine<World> {
       JSON.stringify(updater, (name, value) => (typeof value === "number" && ["until", "published", "told", "retry_at"].includes(name) ? value - now : value)),
       deploys.map(({ until, ...deploy }) => ({ ...deploy, left: until - now })),
     ],
-    always: (_before, _label, after) => {
+    always: (before, label, after) => {
       const running = after.deploys.filter((deploy) => alive(deploy, after.now));
       if (running.length > 1) return `${running.map((deploy) => `${deploy.server}'s of ${deploy.build}`).join(" and ")} deploy at once`;
+      const waiting = before.updater.edge_update;
+      if (label.endsWith(" s pass") && waiting?.status === "deploying" && !before.deploys.some((deploy) => deploy.build === waiting.build))
+        return `time passes while the update waits on ${waiting.build}'s deploy, which has ended`;
       return null;
     },
     end: (world) => {
@@ -180,4 +189,5 @@ export const machines: Machine<World>[] = [
   machine({ name: "the rule before: a newer build drops the deploy under way", builds: 3, fails: 0, restarts: 0, alarms: 3, clearsOnNewer: true, unmarked: true }),
   machine({ name: "a server that restarts with no marker of its deploy", builds: 2, fails: 0, restarts: 1, alarms: 4, unmarked: true }),
   machine({ name: "a deploy that doesn't stop at its end of time", builds: 3, fails: 0, restarts: 1, alarms: 4, outlives: true }),
+  machine({ name: "a restarted server that doesn't say how its deploy ended", builds: 3, fails: 0, restarts: 1, alarms: 4, unheard: true }),
 ];
