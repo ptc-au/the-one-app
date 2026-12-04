@@ -143,7 +143,7 @@ defmodule Encryption do
           {said, own?} = unopened(call, name, should, held)
           raise Call.Refused, message: said, code: :failed_precondition, reason: if(own?, do: "KEY_NOT_SET_UP", else: "NO_SERVER_OPENS_KEY")
         else
-          {:edge, keys} -> %{artifact | codec: Keys.codec(keys, name, keyed)}
+          {:edge, keys, epoch} -> %{artifact | codec: Encryption.Codec.of(keys, epoch, name, keyed)}
           {:ok, codec} -> %{artifact | codec: codec}
         end
     end

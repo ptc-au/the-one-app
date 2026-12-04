@@ -106,4 +106,15 @@ defmodule Database.Lease.Rules do
   def renewed({_number, nil}, _now, _server, _writing), do: :free
   def renewed({_number, %{server: server}}, _now, server, true), do: :writing
   def renewed(_renewal, _now, _server, _writing), do: :lost
+
+  @doc """
+  What a lease held open under the codec `was` does with a call that brings `codec`, which its call opened the
+  database's artifact with (`OneCore.Artifact`): `:brought`, where they're keys of the same artifact, as each call of
+  an encrypted database brings its own, handed to this server for it from the edge or a slot (`Encryption.Codec`),
+  so it runs the call under them and keeps them; and `:other` for another codec, which it closes for. A call runs
+  under the keys it brought, so never under keys a server let go of since (`Cipher.forget/1`), and the newest call's
+  are what the lease writes with once it's idle.
+  """
+  def keys({module, %{epoch: epoch}}, {module, %{epoch: held}}) when is_integer(epoch) and is_integer(held), do: :brought
+  def keys(_codec, _was), do: :other
 end

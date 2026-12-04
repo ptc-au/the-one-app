@@ -7,15 +7,14 @@ defmodule Encryption.Keys do
   takes them. One that wasn't reached then looks every few seconds while the artifact is in use. A server that
   holds none looks each time it's asked: it's about to ask another server anyway.
 
-  They're kept with the build of `Cipher` that opened them, `{cipher, keys}`, which is the codec an artifact opened
-  with them has, since what a build opens works only with that build (`OneCore.Nif`). Keys handed over anew are a
-  new reference, and the one before opens nothing more. So whatever held the
-  artifact open with the old one finds out, as a database does (`Database.Lease`): what a server had open before
-  it was taken off isn't what it carries on with when it's chosen again.
+  They're kept with the build of `Cipher` that opened them, `{cipher, keys}`, and the epoch they're of, which make the
+  codec an artifact opened with them has (`Encryption.Codec`), since what a build opens works only with that build
+  (`OneCore.Nif`). Keys handed over anew are a new reference, and the one before opens nothing more: a database
+  kept open under them carries on under the next call's (`Database.Lease`).
   """
   use GenServer
 
-  defstruct [:artifact, :server, :keys, :slot, :looked, :keyed]
+  defstruct [:artifact, :server, :keys, :epoch, :slot, :looked, :keyed]
 
   # How long this server goes without looking at what it was handed, in milliseconds: as long as it keeps that it
   # may reach something (`OneCore.Hooks`).
@@ -43,15 +42,9 @@ defmodule Encryption.Keys do
   def handle_call(:look, _from, state), do: {:reply, :ok, look(state, System.monotonic_time(:millisecond))}
 
   # Its blobs are encrypted by their names as its keys were made (`Encryption.keyed_name/1`): under a name its owner
-  # had before a rename, they're opened as if they were still there (`Encryption.Keyed`).
-  defp codec(%{keyed: keyed, artifact: artifact, keys: keys}), do: codec(keys, OneCore.Artifact.name(artifact), keyed)
-
-  @doc "The codec of the artifact `name` with its `keys`, made under the name `keyed` (`Encryption.keyed_name/1`)."
-  def codec(keys, name, keyed) do
-    owner = OneCore.User.owner(name)
-    was = OneCore.User.owner(keyed)
-    if was == owner, do: keys, else: {Encryption.Keyed, {keys, owner <> "/", was <> "/"}}
-  end
+  # had before a rename, they're opened as if they were still there (`Encryption.Codec`).
+  defp codec(%{keyed: keyed, artifact: artifact, keys: keys, epoch: epoch}),
+    do: Encryption.Codec.of(keys, epoch, OneCore.Artifact.name(artifact), keyed)
 
   defp look(%{server: server} = state, now) do
     name = state.keyed
@@ -61,12 +54,12 @@ defmodule Encryption.Keys do
       {%{"slots" => %{^server => slot}}, _tag} when slot == state.slot ->
         state
 
-      {%{"slots" => %{^server => slot}}, _tag} ->
+      {%{"slots" => %{^server => slot}} = chosen, _tag} ->
         state = forgotten(state)
 
         with {:ok, own} <- Cipher.key(OneCore.Server.key_file()),
              {:ok, keys} <- Cipher.open_keys(own, "one/encryption/1/keys\n#{name}\n#{server}", Base.decode64!(slot)) do
-          %{state | keys: {Cipher, keys}, slot: slot}
+          %{state | keys: {Cipher, keys}, epoch: chosen["epoch"], slot: slot}
         else
           {:error, _why} -> state
         end
@@ -87,8 +80,8 @@ defmodule Encryption.Keys do
   # that hold them still open with them, with the version they run, so they're let go of, not forgotten.
   @impl true
   def code_change(_vsn, state, _extra) do
-    # A process from before `keyed` was kept had the keys of the name it's under now.
-    state = Map.put_new_lazy(state, :keyed, fn -> Encryption.keyed_name(OneCore.Artifact.name(state.artifact)) end)
-    if match?(%{keys: {cipher, _keys}} when cipher != Cipher, state), do: {:ok, %{state | keys: nil, slot: nil}}, else: {:ok, state}
+    # A process from before `epoch` was kept looks again, as one whose keys another build opened does.
+    state = Map.put_new(state, :epoch, nil)
+    if match?(%{keys: {cipher, _keys}} when cipher != Cipher, state) or state.epoch == nil, do: {:ok, %{state | keys: nil, slot: nil}}, else: {:ok, state}
   end
 end

@@ -37,9 +37,10 @@ defmodule Database.Lease do
   in the log: so the log's fencing has one server make each call, once, and a server that takes the lease, or this
   one started again, finds it made, even while that call runs on. A call is never stopped by the lease moving.
 
-  A call says what wraps the artifact it has (`OneCore.Artifact`). If that isn't what this was opened with, the
-  database closes, and the call opens it again: an encrypted artifact's keys are given anew to a server that was
-  taken off it and chosen again, and what it had open is from before another server wrote.
+  A call says what wraps the artifact it has (`OneCore.Artifact`). An encrypted database's call brings its own keys,
+  which the edge or a server's slot hands it for that call (`Encryption.Codec`): it runs the call under them, and keeps
+  them while it's open (`Rules.keys/2`). If a call's codec isn't one of those, the database closes,
+  and the call opens it again under it.
 
   It's a `:gen_statem`, in one of these states:
 
@@ -244,12 +245,16 @@ defmodule Database.Lease do
   def handle_event({:call, from}, {:take_over, _server, _why}, _state, _data),
     do: {:keep_state_and_data, {:reply, from, :ok}}
 
-  # Anything else is asked with what wraps the artifact of the call that asks: once a write being logged is done.
-  def handle_event({:call, _from}, {codec, _ask}, :writing, %{artifact: %{codec: was}}) when codec != was,
-    do: {:keep_state_and_data, :postpone}
-
-  def handle_event({:call, from}, {codec, _ask}, _state, %{artifact: %{codec: was}}) when codec != was,
-    do: {:stop_and_reply, :normal, {:reply, from, :codec_changed}}
+  # Anything else is asked with the codec its call opened the artifact with (`Rules.keys/2`): the same artifact's keys
+  # are run under and kept from then on, and another codec closes it, once a write being logged is done, for the next
+  # call to open it under that.
+  def handle_event({:call, from}, {codec, ask}, state, %{artifact: %{codec: was} = artifact} = data) when codec != was do
+    case Rules.keys(codec, was) do
+      :brought -> {:keep_state, %{data | artifact: %{artifact | codec: codec}}, {:next_event, {:call, from}, {codec, ask}}}
+      :other when state == :writing -> {:keep_state_and_data, :postpone}
+      :other -> {:stop_and_reply, :normal, {:reply, from, :codec_changed}}
+    end
+  end
 
   # One it follows that isn't to keep the lease, as it isn't ready and this one is (`handed_on?/2`), is asked nothing:
   # this server takes the lease from it at once, where the log says it still holds it or handed it on, and runs the
@@ -791,41 +796,13 @@ defmodule Database.Lease do
   end
 
   # Where the lease goes, of the servers that may hold it, where it's at `holder` (`OneCore.Placement.place/3`).
-  # Said as what it's given or decides changes, as it's asked on every call a follower passes on.
+  # Said as what it's given or decides changes, as it's asked on every call a follower passes on. Any of them opens
+  # an encrypted database too, under the keys the call it runs brings, which the edge hands it (`Encryption.Edge`).
   defp placed(data, holder) do
-    servers = opening(data, OneCore.Apps.servers())
+    servers = OneCore.Apps.servers()
     ready = OneCore.Apps.standing(servers, holder)
     placed = OneCore.Placement.place(servers, ready, holder)
     if Process.put({:placed, holder}, {servers, ready, placed}) != {servers, ready, placed}, do: said(data, :place, [servers, ready, holder], placed), else: placed
-  end
-
-  # How long what's read of who holds an encrypted database's keys is kept, in milliseconds: as long as a server that
-  # holds none looks again at what it was handed (`Encryption.Keys`).
-  @keys_for 10_000
-
-  # Of `servers`, which may hold the lease, those that open the database. Where it's encrypted (it's open here under
-  # its keys' codec), only those its owner's passkey handed its keys, as `Encryption.chosen/1` reads them: another that
-  # acts for them, as the network's server does, can't open it, so it failed to, and handed the lease on, with errors.
-  defp opening(%{artifact: %{codec: nil}}, servers), do: servers
-
-  defp opening(%{artifact: artifact}, servers) do
-    now = System.monotonic_time(:millisecond)
-
-    held =
-      case Process.get({__MODULE__, :keys}) do
-        {at, held} when now - at < @keys_for ->
-          held
-
-        _ ->
-          held =
-            with {:ok, json, _tag} <- OneCore.Artifact.read(%{artifact | codec: nil}, "keys/chosen"),
-                 do: json |> JSON.decode!() |> Map.fetch!("slots") |> Map.keys()
-
-          Process.put({__MODULE__, :keys}, {now, held})
-          held
-      end
-
-    if is_list(held), do: Enum.filter(servers, &(&1 in held)), else: servers
   end
 
   # Writing the log's next entry is taking the lease. If another server wrote it first, the lease is theirs. A lease

@@ -22,20 +22,20 @@ defmodule Encryption.Edge do
   end
 
   @doc """
-  An artifact's keys for this call, as the edge hands them to this server for it, from its slot: `{:edge, keys}`, held
-  in the NIF and let go of with the call, or `:none` where it has no slot or won't.
+  An artifact's keys for this call, as the edge hands them to this server for it, from its slot: `{:edge, keys, epoch}`,
+  held in the NIF and let go of with the call, or `:none` where it has no slot or won't.
   """
   def keys(%Call{} = call, %Artifact{} = artifact, keyed) do
     server = Server.key()
 
     with %{"edge" => edge} <- machine(),
-         {%{"slots" => %{^edge => slot}}, _tag} <- Encryption.chosen(artifact),
+         {%{"slots" => %{^edge => slot}, "epoch" => epoch}, _tag} <- Encryption.chosen(artifact),
          {:ok, own} <- Cipher.key(Server.key_file()),
          {:ok, x_wing} <- Cipher.x_wing(own),
          signed = (Call.client(call) || %{})["signed"],
          {:ok, %{"sealed" => sealed}} <- ask("open", %{keyed: keyed, slot: slot, x_wing: x_wing, signed: signed}),
          {:ok, keys} <- Cipher.open_keys(own, about(keyed, server), Base.decode64!(sealed)) do
-      {:edge, {Cipher, keys}}
+      {:edge, {Cipher, keys}, epoch}
     else
       _ -> :none
     end
