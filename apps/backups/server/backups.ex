@@ -420,6 +420,7 @@ defmodule Backups do
     every = @schedules[setting(db, "every")]
     now = System.os_time(:millisecond)
     [%{"at" => last}] = query(db, "select max(at) as at from backups")
+    sizes = query(db, "select blobs, bytes from backups order by at desc limit 2")
     problem = List.first(query(db, "select at, kind, text from problem"))
     run = List.first(query(db, "select * from run"))
     added = List.first(query(db, "select value from settings where name = 'added'"))
@@ -429,6 +430,7 @@ defmodule Backups do
 
     %{
       last: last,
+      sizes: sizes,
       since: since,
       every: every || 0,
       overdue: overdue,
@@ -449,9 +451,17 @@ defmodule Backups do
   defp stand(call) do
     standing = transaction(call, &standing/1)
 
+    # How much the newest backup holds, and the one before it: a backup that holds far less than the one before
+    # (the alert rule "backup holds far less") is a backup that left out what a person made.
+    [newest, before] = Enum.take(standing.sizes ++ [nil, nil], 2)
+
     attributes =
       Map.reject(
         %{
+          "one.backup.blobs" => newest && newest["blobs"],
+          "one.backup.bytes" => newest && newest["bytes"],
+          "one.backup.blobs_before" => before && before["blobs"],
+          "one.backup.bytes_before" => before && before["bytes"],
           "one.backup.last" => standing.since,
           "one.backup.every" => standing.every,
           "one.outcome" => if(standing.needs, do: "failed", else: "ok"),
