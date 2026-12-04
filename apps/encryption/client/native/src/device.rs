@@ -42,6 +42,16 @@ async fn tool_for(client: &Client, name: &str, inputs: Value, subject: Option<&s
     if let Some(subject) = subject {
         params["_meta"]["subject"] = subject.into();
     }
+    asked(client, params).await
+}
+
+/// Calls a tool as the device's own check (`_meta.background`), which neither wakes the network's sleeping fallback
+/// server nor keeps it awake, and gives what it answered.
+async fn background(client: &Client, name: &str, inputs: Value) -> Result<Value> {
+    asked(client, json!({"name": name, "arguments": inputs, "_meta": {"background": true}})).await
+}
+
+async fn asked(client: &Client, params: Value) -> Result<Value> {
     let response = Box::pin(client.request("tools/call", params)).await?;
     let text = response["content"][0]["text"].as_str().unwrap_or_default();
     if response["isError"] == true {
@@ -184,8 +194,11 @@ impl DeviceTools for Servers {
 /// them, and takes them from any that hold them and no longer do, in one `encryption_store`, as the sign-in page's
 /// `handOver` does with a passkey (`apps/sign-in/edge/page/page.tsx`). Only servers the network's edge lists as its own
 /// (`network`), whatever a server says, and that published an X-Wing key, are handed any. Gives the artifacts it handed over. A device that doesn't hold its person's key hands nothing.
+/// It asks in the background: every `HAND_OVER` is the device's own clock, and a server asks it only during a call of its
+/// person's, which kept the server awake already (PTC, 5 Dec: three of a person's devices, each every 10 minutes, kept
+/// its server up all night).
 pub async fn to_servers(client: &Client) -> Result<Value> {
-    let holds = tool_for(client, HOLDS, json!({}), None).await?;
+    let holds = background(client, HOLDS, json!({})).await?;
     if holds["slot"].is_null() {
         return Ok(json!({"artifacts": []}));
     }
@@ -208,7 +221,7 @@ pub async fn to_servers(client: &Client) -> Result<Value> {
     }
     let handed: Vec<Value> = artifacts.iter().map(|artifact| artifact["artifact"].clone()).collect();
     if !artifacts.is_empty() {
-        tool_for(client, "encryption_store", json!({"artifacts": artifacts}), None).await?;
+        background(client, "encryption_store", json!({"artifacts": artifacts})).await?;
     }
     Ok(json!({"artifacts": handed}))
 }
