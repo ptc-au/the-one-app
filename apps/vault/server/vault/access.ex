@@ -26,21 +26,21 @@ defmodule Vault.Access do
 
   def may!(item, :agents) do
     if "agents" not in item["access"],
-      do: raise("#{item["name"]} isn't one agents may use. Ask its person, with vault_request.")
+      do: raise(OneCore.Call.Refused, "#{item["name"]} isn't one agents may use. Ask its person, with vault_request.")
 
     item
   end
 
   def may!(item, :commands) do
     if "commands" not in item["access"],
-      do: raise("#{item["name"]} isn't one agents may hand to a command. Its person switches on Commands for it, in the Vault on their device.")
+      do: raise(OneCore.Call.Refused, "#{item["name"]} isn't one agents may hand to a command. Its person switches on Commands for it, in the Vault on their device.")
 
     item
   end
 
   def may!(item, {:app, app}) do
     if app not in item["access"],
-      do: raise("#{item["name"]} isn't switched on for #{Path.basename(app)}. Its person switches it on, in the Vault.")
+      do: raise(OneCore.Call.Refused, "#{item["name"]} isn't switched on for #{Path.basename(app)}. Its person switches it on, in the Vault.")
 
     item
   end
@@ -54,7 +54,7 @@ defmodule Vault.Access do
   call says of itself alone (`SignIn.screen?/1`).
   """
   def person!(call, what) do
-    screen?(call) || raise "#{what} is its person's to do, in Vault on their device, where an agent's vault_request asks them."
+    screen?(call) || raise OneCore.Call.Refused, "#{what} is its person's to do, in Vault on their device, where an agent's vault_request asks them."
   end
 
   @doc "Whether the call is its person's own, made on a screen of theirs (`person!/2`), and not an agent's or an app's."
@@ -65,7 +65,7 @@ defmodule Vault.Access do
 
   @doc "Whoever an app is called by its name, as its person picks it: its artifact, or one of `@own`."
   def who!(_call, own) when own in @own, do: own
-  def who!(call, app), do: Apps.app(call.subject, app) || Apps.app("network", app) || raise("There's no app named #{app}.")
+  def who!(call, app), do: Apps.app(call.subject, app) || Apps.app("network", app) || raise(OneCore.Call.Refused, "There's no app named #{app}.")
 
   @doc """
   Gives `who` (one of `@own`, or an app's artifact) access to an item, or with `on` false takes it away, and keeps the

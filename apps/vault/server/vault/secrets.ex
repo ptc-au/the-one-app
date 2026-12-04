@@ -32,7 +32,7 @@ defmodule Vault.Secrets do
       %{status: 200, body: answer} -> JSON.decode!(answer)
       %{status: 422, body: answer} ->
         answer = JSON.decode!(answer)
-        if answer["unproven"], do: raise(Unproven, answer["unproven"]), else: raise(answer["error"])
+        if answer["unproven"], do: raise(Unproven, answer["unproven"]), else: raise(Call.Refused, answer["error"])
 
       %{status: status} -> raise "The network's edge couldn't do that with the Vault's secrets (#{status})."
     end
@@ -103,7 +103,7 @@ defmodule Vault.Secrets do
     %{jwt: answer["jwt"], unproven: answer["unproven"]}
   end
 
-  def jwt(_call, _artifact, %{"name" => field}, _claims), do: raise("#{field} isn't sealed to the edge yet. Look at it in the Vault, then try again.")
+  def jwt(_call, _artifact, %{"name" => field}, _claims), do: raise(Call.Refused, "#{field} isn't sealed to the edge yet. Look at it in the Vault, then try again.")
 
   @doc """
   A field's value: sealed by the edge to the device `{device, x_wing, about}`, which alone opens it, or, with `nil`, the

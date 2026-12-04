@@ -54,7 +54,7 @@ defmodule Vault.Store do
   # Someone's Vault is theirs alone: no relation tuple has anyone else ask for a user, the network's owner included.
   defp mine!(%Call{subject: subject, actor: actor} = call) do
     if String.starts_with?(subject, "users/") and actor not in [subject, nil],
-      do: raise("#{subject}'s Vault is theirs alone.")
+      do: raise(Call.Refused, "#{subject}'s Vault is theirs alone.")
 
     call
   end
@@ -165,7 +165,7 @@ defmodule Vault.Store do
         data -> data |> JSON.decode!() |> change.() |> Map.put("changed", now()) |> JSON.encode!()
       end)
 
-    if changed, do: JSON.decode!(changed), else: raise("There's no item named #{item["name"]} in the Vault.")
+    if changed, do: JSON.decode!(changed), else: raise(Call.Refused, "There's no item named #{item["name"]} in the Vault.")
   end
 
   @doc "The item named `name`, any case: the first whose record is there."
@@ -174,7 +174,7 @@ defmodule Vault.Store do
     Enum.find_value(ids, &record(call, db, &1))
   end
 
-  def find!(call, db, name), do: find(call, db, name) || raise("There's no item named #{name} in the Vault.")
+  def find!(call, db, name), do: find(call, db, name) || raise(Call.Refused, "There's no item named #{name} in the Vault.")
 
   @doc "Every item that's there."
   def everything(call, db) do
@@ -197,11 +197,11 @@ defmodule Vault.Store do
   what's sealed for it was sealed before it's made (a sign-in's tokens), or else a new one.
   """
   def create(call, db, name, record) do
-    if String.trim(name) == "", do: raise("An item has a name.")
+    if String.trim(name) == "", do: raise(Call.Refused, "An item has a name.")
     id = record["id"] || random(9)
 
     transaction(call, db, fn d ->
-      if taken(d, db, name, nil) != [], do: raise("There's an item named #{name} already.")
+      if taken(d, db, name, nil) != [], do: raise(Call.Refused, "There's an item named #{name} already.")
       query(d, "insert into artifacts (id, name) values (?, ?)", [id, name])
     end)
 
@@ -212,10 +212,10 @@ defmodule Vault.Store do
 
   @doc "Renames an item, once the name is free."
   def rename(call, db, item, to) do
-    if String.trim(to) == "", do: raise("An item has a name.")
+    if String.trim(to) == "", do: raise(Call.Refused, "An item has a name.")
 
     transaction(call, db, fn d ->
-      if taken(d, db, to, item["id"]) != [], do: raise("There's an item named #{to} already.")
+      if taken(d, db, to, item["id"]) != [], do: raise(Call.Refused, "There's an item named #{to} already.")
       query(d, "update artifacts set name = ? where id = ?", [to, item["id"]])
     end)
 
@@ -251,7 +251,7 @@ defmodule Vault.Store do
   def quietly(what, fun) do
     fun.()
   rescue
-    error in [RuntimeError, Vault.Secrets.Unproven] -> reraise error, __STACKTRACE__
+    error in [RuntimeError, Call.Refused, Vault.Secrets.Unproven] -> reraise error, __STACKTRACE__
     error -> raise "#{what} didn't work (#{inspect(error.__struct__)})."
   end
 end

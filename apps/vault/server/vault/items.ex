@@ -41,7 +41,7 @@ defmodule Vault.Items do
       cond do
         found -> Vault.Access.may!(found, by)
         made -> Store.create(call, db, name, made)
-        true -> raise "There's no item named #{name} in the Vault."
+        true -> raise OneCore.Call.Refused, "There's no item named #{name} in the Vault."
       end
 
     Store.change!(db, item, change)
@@ -91,7 +91,7 @@ defmodule Vault.Items do
   end
 
   @doc "The item named `name`, or raises."
-  def find!(call, db, name), do: Store.find(call, db, name) || raise("There's no item named #{name} in the Vault.")
+  def find!(call, db, name), do: Store.find(call, db, name) || raise(OneCore.Call.Refused, "There's no item named #{name} in the Vault.")
 
   @doc "An item's field by its name, as it's kept, or nil."
   def field(item, name), do: Enum.find(item["fields"], &(&1["name"] == name))
@@ -248,12 +248,12 @@ defmodule Vault.Items do
   """
   def status!(call, db, item, app, state, message \\ nil, action \\ nil) do
     if item["app"] != app,
-      do: raise("Only the app that keeps #{item["name"]} says how it is, and #{Path.basename(app)} doesn't.")
+      do: raise(OneCore.Call.Refused, "Only the app that keeps #{item["name"]} says how it is, and #{Path.basename(app)} doesn't.")
 
     said = said!(state, message, action, app_name(call, app))
     from = if item["status"], do: item["status"]["state"], else: "ready"
     to = if said, do: said["state"], else: "ready"
-    if to not in @status_moves[from], do: raise("An item doesn't go from #{from} to #{to}.")
+    if to not in @status_moves[from], do: raise(OneCore.Call.Refused, "An item doesn't go from #{from} to #{to}.")
     if item["status"] != said, do: Store.change!(db, item, &Map.put(&1, "status", said)), else: item
   end
 
@@ -270,21 +270,21 @@ defmodule Vault.Items do
         action = JSON.decode!(JSON.encode!(action))
 
         if not is_binary(action["label"]) or not is_binary(action["tool"]),
-          do: raise("An action has a label and a tool of the app's, with its inputs.")
+          do: raise(OneCore.Call.Refused, "An action has a label and a tool of the app's, with its inputs.")
 
         action = Map.take(action, ["label", "tool", "inputs"])
 
         %{"state" => "needs_action", "message" => message, "action" => action, "by" => app}
 
       _ ->
-        raise "An item is ready, busy with a message, or needs_action with why and an action."
+        raise OneCore.Call.Refused, "An item is ready, busy with a message, or needs_action with why and an action."
     end
   end
 
   def field!(name) do
     if is_binary(name) and name =~ ~r/^[A-Za-z0-9_]+$/,
       do: name,
-      else: raise("A field's name is letters, digits and _.")
+      else: raise(OneCore.Call.Refused, "A field's name is letters, digits and _.")
   end
 
   @doc """
@@ -295,7 +295,7 @@ defmodule Vault.Items do
     for site <- hosts do
       case is_binary(site) && Regex.run(~r{^(?:[a-z][a-z0-9+.-]*://)?([a-z0-9.-]+(?::\d+)?)(?:[/?#]|$)}, site) do
         [_, host] -> host
-        _ -> raise("A site is a host's name, like api.example.com.")
+        _ -> raise(OneCore.Call.Refused, "A site is a host's name, like api.example.com.")
       end
     end
   end

@@ -28,7 +28,7 @@ defmodule Vault.Requests do
 
   @doc "Asks for an item, for `app` (an artifact) or, with none, for agents. Gives its id."
   def create(call, db, title, fields, hosts, app, by, why) do
-    if fields == %{}, do: raise("A request names the fields it needs.")
+    if fields == %{}, do: raise(OneCore.Call.Refused, "A request names the fields it needs.")
     fields = for {name, about} <- fields, do: field(name, about)
     id = Store.random(9)
 
@@ -50,7 +50,7 @@ defmodule Vault.Requests do
 
     cond do
       value == nil -> %{name: Items.field!(name), secret: secret}
-      secret -> raise "#{name} is a secret, so you can't give its value: an agent never handles one. Leave it out, and its person types it."
+      secret -> raise OneCore.Call.Refused, "#{name} is a secret, so you can't give its value: an agent never handles one. Leave it out, and its person types it."
       true -> %{name: Items.field!(name), secret: false, value: to_string(value)}
     end
   end
@@ -89,7 +89,7 @@ defmodule Vault.Requests do
     request =
       case Store.transaction(call, db, &Store.query(&1, "select * from requests where id = ? and state = 'waiting'", [id]), latest: true) do
         [request] -> request
-        [] -> raise "That request isn't waiting any more."
+        [] -> raise OneCore.Call.Refused, "That request isn't waiting any more."
       end
 
     if inputs["decline"] == true do
@@ -99,7 +99,7 @@ defmodule Vault.Requests do
         cond do
           name = inputs["item"] -> Items.find!(call, db, name)
           is_map(inputs["values"]) -> new(call, db, request, inputs["values"])
-          true -> raise "Answer with one of your items, with values, or by declining."
+          true -> raise OneCore.Call.Refused, "Answer with one of your items, with values, or by declining."
         end
 
       allow!(call, db, request, item)
@@ -111,7 +111,7 @@ defmodule Vault.Requests do
   defp new(call, db, request, values) do
     wanted = JSON.decode!(request["fields"])
     missing = for %{"name" => name} <- wanted, values[name] in [nil, ""], do: name
-    if missing != [], do: raise("It needs #{Enum.join(missing, ", ")} too.")
+    if missing != [], do: raise(OneCore.Call.Refused, "It needs #{Enum.join(missing, ", ")} too.")
     name = free(call, db, request["title"], 1)
     hosts = JSON.decode!(request["hosts"])
     # One of a type its app registers is made as that type, the app's to say how it is; any other is a password.
@@ -135,11 +135,11 @@ defmodule Vault.Requests do
 
   # Moves a request from waiting, once (`@moves`).
   defp move!(call, db, id, to, item \\ nil) do
-    if to not in @moves["waiting"], do: raise("A request doesn't go from waiting to #{to}.")
+    if to not in @moves["waiting"], do: raise(OneCore.Call.Refused, "A request doesn't go from waiting to #{to}.")
 
     case Store.transaction(call, db, &Store.query(&1, "update requests set state = ?, item = ? where id = ? and state = 'waiting' returning id", [to, item, id])) do
       [_moved] -> Map.merge(%{state: to}, if(item, do: %{item: item}, else: %{}))
-      [] -> raise "That request isn't waiting any more."
+      [] -> raise OneCore.Call.Refused, "That request isn't waiting any more."
     end
   end
 

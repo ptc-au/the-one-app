@@ -16,6 +16,6 @@ defmodule Vault.Fetch do
   @doc false
   # A site as it's named: its host, with its port if that isn't its scheme's own. What's sent travels encrypted.
   def site!(%URI{scheme: "https", host: host, port: port}) when is_binary(host), do: if(port == 443, do: host, else: "#{host}:#{port}")
-  def site!(%URI{host: host}) when is_binary(host), do: raise("A request goes to an https address.")
-  def site!(_uri), do: raise("That isn't a web address.")
+  def site!(%URI{host: host}) when is_binary(host), do: raise(OneCore.Call.Refused, "A request goes to an https address.")
+  def site!(_uri), do: raise(OneCore.Call.Refused, "That isn't a web address.")
 end

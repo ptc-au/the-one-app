@@ -113,7 +113,7 @@ defmodule Vault.SignIns do
       sign_in =
         case Store.transaction(call, db, &Store.query(&1, "select * from sign_ins where state = ?", [state])) do
           [sign_in] -> kept(call, db, sign_in)
-          [] -> raise "This sign-in isn't waiting any more. Start it again."
+          [] -> raise Call.Refused, "This sign-in isn't waiting any more. Start it again."
         end
 
       # What its page shows when it can't finish: how it began, so it can start again (`again/3`), never only words.
@@ -126,7 +126,7 @@ defmodule Vault.SignIns do
         true -> returned(call, db, sign_in, inputs)
       end
     else
-      _ -> raise "This sign-in isn't one this network began."
+      _ -> raise Call.Refused, "This sign-in isn't one this network began."
     end
   end
 
@@ -142,7 +142,7 @@ defmodule Vault.SignIns do
           else: %{service: JSON.decode!(sign_in["service"])["name"], status: "started"}
 
       [sign_in] -> sign_in |> ending(JSON.decode!(sign_in["ending"])) |> Map.take([:service, :status, :account, :problem])
-      [] -> raise "This sign-in isn't waiting any more. Start it again."
+      [] -> raise Call.Refused, "This sign-in isn't waiting any more. Start it again."
     end
   end
 
@@ -174,7 +174,7 @@ defmodule Vault.SignIns do
           end
         end)
       rescue
-        error in RuntimeError -> %{"status" => "failed", "problem" => error.message}
+        error in [RuntimeError, Call.Refused] -> %{"status" => "failed", "problem" => error.message}
       end
 
     move!(call, db, sign_in, ending)
@@ -237,7 +237,7 @@ defmodule Vault.SignIns do
   # Moves a sign-in from started to how it ended (`@moves`), once: a second return finds the first's ending, which
   # is what it answers, never one it didn't write.
   defp move!(call, db, sign_in, %{"status" => to} = ending) do
-    if to not in @moves["started"], do: raise("A sign-in doesn't go from started to #{to}.")
+    if to not in @moves["started"], do: raise(Call.Refused, "A sign-in doesn't go from started to #{to}.")
 
     kept =
       Store.transaction(call, db, fn d ->
@@ -277,7 +277,7 @@ defmodule Vault.SignIns do
     %{service: service.name, status: "started", began: began, apps: apps, url: url}
   end
 
-  defp again(_call, _db, _sign_in), do: raise("Only a sign-in that didn't sign you in starts again.")
+  defp again(_call, _db, _sign_in), do: raise(Call.Refused, "Only a sign-in that didn't sign you in starts again.")
 
   # A sign-in's tokens go only to the service's own sites, where the app that asks says they go: its token address's
   # site, which its person chose (`start/7`), or a site under the same registrable domain (`Vault.PublicSuffix`), as
@@ -292,7 +292,7 @@ defmodule Vault.SignIns do
         site != Vault.Fetch.site!(token),
         host = hd(String.split(site, ":")),
         domain == nil or Vault.PublicSuffix.registrable(host) != domain do
-      raise "#{service.name}'s tokens go only to its own sites, or #{service.client}'s, and #{site} isn't one."
+      raise Call.Refused, "#{service.name}'s tokens go only to its own sites, or #{service.client}'s, and #{site} isn't one."
     end
   end
 
@@ -315,10 +315,10 @@ defmodule Vault.SignIns do
     client = Items.fields(found)
 
     client["client_id"] ||
-      raise "#{service.client} has no client_id. Keep the one #{service.name} gave you there."
+      raise Call.Refused, "#{service.client} has no client_id. Keep the one #{service.name} gave you there."
 
     if not Vault.Fetch.to?(service.token, found["hosts"]),
-      do: raise("#{service.client}'s sign-ins go only to its sites, and #{service.name}'s token address isn't one. Its person adds it, in the Vault.")
+      do: raise(Call.Refused, "#{service.client}'s sign-ins go only to its sites, and #{service.name}'s token address isn't one. Its person adds it, in the Vault.")
 
     own!(service, found["hosts"])
     %{"client_id" => client["client_id"], "authorize" => authorize!(call, db, service, found, client, app)}
@@ -333,7 +333,7 @@ defmodule Vault.SignIns do
     uri = URI.parse(authorize)
 
     if not (uri.scheme == "https" and is_binary(uri.host) and uri.userinfo == nil),
-      do: raise("#{service.client}'s sign-in page is an https address.")
+      do: raise(Call.Refused, "#{service.client}'s sign-in page is an https address.")
 
     if client["authorize"] == nil,
       do: Items.write!(call, db, found["name"], nil, {:app, app}, &Items.put_field(&1, db, "authorize", authorize, false))
@@ -380,7 +380,7 @@ defmodule Vault.SignIns do
 
   defp ours!(found, app, service) do
     if not (found["oauth"]["name"] == service and app in [found["app"] | found["access"]]),
-      do: raise("#{found["name"]} is in the Vault already, and no sign-in to #{service} for this app made it.")
+      do: raise(Call.Refused, "#{found["name"]} is in the Vault already, and no sign-in to #{service} for this app made it.")
   end
 
   # The item a sign-in's tokens become: its name, with any {{<claim>}} filled in from who the service says signed in.
@@ -406,7 +406,7 @@ defmodule Vault.SignIns do
   claimer is gone (`gone?/2`). No clock decides that: one that's off only asks sooner or later.
   """
   def renewed(call, db, item, had) do
-    Items.fields(item)["refresh_token"] || raise "#{item["name"]} has no way to renew its sign-in. Sign in again."
+    Items.fields(item)["refresh_token"] || raise Call.Refused, "#{item["name"]} has no way to renew its sign-in. Sign in again."
     mine = Store.random(9)
     claimer = %{"id" => mine, "at" => Store.now(), "server" => call.server, "process" => process()}
     claimed = Store.change!(db, item, &claim(&1, had, claimer, fn renewing -> gone?(call, renewing) end))
@@ -414,7 +414,7 @@ defmodule Vault.SignIns do
       Items.fields(claimed)["access_token"] != had["access_token"] -> claimed
       claimed["oauth"]["renewing"]["id"] == mine -> renew!(call, db, claimed, mine)
       claimed["oauth"]["expires"] > Store.now() -> claimed
-      true -> raise "#{item["name"]}'s sign-in is being renewed. Try again in a moment."
+      true -> raise Call.Refused, "#{item["name"]}'s sign-in is being renewed. Try again in a moment."
     end
   end
 
@@ -478,7 +478,7 @@ defmodule Vault.SignIns do
       try do
         renew(call, db, item)
       rescue
-        error in RuntimeError ->
+        error in [RuntimeError, Call.Refused] ->
           Store.change!(db, item, &let_go(&1, mine))
           reraise error, __STACKTRACE__
       end
@@ -522,7 +522,7 @@ defmodule Vault.SignIns do
         marked
 
       get_in(marked, ["status", "state"]) != "needs_action" ->
-        raise "#{item["name"]}'s sign-in is being renewed. Try again in a moment."
+        raise Call.Refused, "#{item["name"]}'s sign-in is being renewed. Try again in a moment."
 
       get_in(item, ["status", "state"]) != "needs_action" ->
         Call.changed(call)
@@ -534,10 +534,10 @@ defmodule Vault.SignIns do
           "accounts#item=#{URI.encode_www_form(item["name"])}&owner=#{URI.encode_www_form(call.subject)}"
         )
 
-        raise "#{item["name"]} needs signing in again. Its person does that in Vault, under Accounts."
+        raise Call.Refused, "#{item["name"]} needs signing in again. Its person does that in Vault, under Accounts."
 
       true ->
-        raise "#{item["name"]} needs signing in again. Its person does that in Vault, under Accounts."
+        raise Call.Refused, "#{item["name"]} needs signing in again. Its person does that in Vault, under Accounts."
     end
   end
 

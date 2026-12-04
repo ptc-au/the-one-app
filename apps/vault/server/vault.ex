@@ -798,7 +798,7 @@ defmodule Vault do
 
     Store.quietly("Reading #{field}", fn ->
       found = Access.may!(Items.find!(call, db, item), {:app, call.app_artifact})
-      opened(call, db, found, Items.field(found, field) || raise("#{found["name"]} has no field named #{field}."))
+      opened(call, db, found, Items.field(found, field) || raise(Call.Refused, "#{found["name"]} has no field named #{field}."))
     end)
   end
 
@@ -852,7 +852,7 @@ defmodule Vault do
   end
 
   defp crypted(call, db, found, what, field, data, aad) do
-    kept = Items.field(found, field) || raise "#{found["name"]} has no field named #{field}."
+    kept = Items.field(found, field) || raise Call.Refused, "#{found["name"]} has no field named #{field}."
     {data, unproven} = Items.away(call, db, found, fn -> Secrets.crypted(call, Store.artifact(db, found["id"]), what, kept, data, aad) end)
     Items.away(call, db, found, unproven)
     data
@@ -868,7 +868,7 @@ defmodule Vault do
 
     Store.quietly("Signing with #{field}", fn ->
       found = Access.may!(Items.find!(call, db, item), {:app, call.app_artifact})
-      kept = Items.field(found, field) || raise "#{found["name"]} has no field named #{field}."
+      kept = Items.field(found, field) || raise Call.Refused, "#{found["name"]} has no field named #{field}."
       %{jwt: jwt, unproven: unproven} = Items.away(call, db, found, fn -> Secrets.jwt(call, Store.artifact(db, found["id"]), kept, claims) end)
       Items.away(call, db, found, unproven)
       jwt
@@ -1039,10 +1039,10 @@ defmodule Vault do
   end
 
   def call(tool, _inputs, %Call{caller: caller}) when caller != nil and tool not in @apps,
-    do: raise("vault_#{tool} is its person's, not an app's. An app calls #{Enum.join(@apps, ", ")}.")
+    do: raise(Call.Refused, "vault_#{tool} is its person's, not an app's. An app calls #{Enum.join(@apps, ", ")}.")
 
   def call(tool, _inputs, %Call{caller: nil}) when tool in ~w(items sign_in state),
-    do: raise("vault_#{tool} is for an app's code, and acts for the app that calls it.")
+    do: raise(Call.Refused, "vault_#{tool} is for an app's code, and acts for the app that calls it.")
 
   def call("items", _inputs, call) do
     db = Store.own(call)
@@ -1120,7 +1120,7 @@ defmodule Vault do
         # Only a field that's there is replaced: one the item lacks is added whenever the item changed.
         found && is_integer(inputs["if_unmodified_since"]) && Items.field(found, field) &&
             found["changed"] > inputs["if_unmodified_since"] ->
-          raise "#{name} was changed in the Vault after #{inputs["if_unmodified_since"]}, so #{field} isn't replaced."
+          raise Call.Refused, "#{name} was changed in the Vault after #{inputs["if_unmodified_since"]}, so #{field} isn't replaced."
 
         true ->
           old = found && Items.field(found, field)
@@ -1147,7 +1147,7 @@ defmodule Vault do
       found = Store.find(call, db, name)
 
       if found && found["added"] == nil,
-        do: raise("#{found["name"]} is in the Vault already, made by its person. Save to a new item, or ask them, with request.")
+        do: raise(Call.Refused, "#{found["name"]} is in the Vault already, made by its person. Save to a new item, or ask them, with request.")
 
       new_hosts!(call, found, Map.get(inputs, "hosts", []))
 
@@ -1184,7 +1184,7 @@ defmodule Vault do
     Store.quietly("Making a handle", fn ->
       case inputs do
         %{"item" => name, "field" => field, "session" => _} ->
-          raise "A handle is of an item's field (#{name}, #{field}) or of what a browser shows, not both."
+          raise Call.Refused, "A handle is of an item's field (#{name}, #{field}) or of what a browser shows, not both."
 
         %{"item" => name, "field" => field} ->
           handle = Handles.create(call, db, {:item, name, field}, inputs["by"])
@@ -1197,7 +1197,7 @@ defmodule Vault do
           %{handle: handle, expires: Store.now() + Handles.lasts(), site: site, length: String.length(value), sha256: sha256(value)}
 
         _ ->
-          raise "Say what it's a handle to: an item and its field, or a browser's session with a target or a download."
+          raise Call.Refused, "Say what it's a handle to: an item and its field, or a browser's session with a target or a download."
       end
     end)
   end
@@ -1210,9 +1210,9 @@ defmodule Vault do
     to =
       cond do
         call.caller != nil and trusted?(call, call.caller) -> {:app, Items.app_name(call, call.caller)}
-        call.caller != nil -> raise "A handle's secret is handed only to a trusted app's code, which runs a command with it."
+        call.caller != nil -> raise Call.Refused, "A handle's secret is handed only to a trusted app's code, which runs a command with it."
         client["web"] == false and is_binary(client["device"]) -> {:device, client["device"], client["x_wing"], inputs["by"] || "a device"}
-        true -> raise "A handle is used on a device of yours (`one vault run`), or by Remote Shell or Containers: never over the web."
+        true -> raise Call.Refused, "A handle is used on a device of yours (`one vault run`), or by Remote Shell or Containers: never over the web."
       end
 
     db = Store.own(call)
@@ -1231,7 +1231,7 @@ defmodule Vault do
   def call("remove_field", %{"item" => name, "field" => field}, call) do
     db = Store.own(call)
     found = Items.find!(call, db, name)
-    old = Items.field(found, field) || raise("#{name} has no field named #{field}.")
+    old = Items.field(found, field) || raise(Call.Refused, "#{name} has no field named #{field}.")
     replaced!(call, found, old, "removed")
     Store.change!(db, found, &Map.update!(&1, "fields", fn fields -> Enum.reject(fields, fn kept -> kept["name"] == field end) end))
     %{item: name, field: field}
@@ -1239,7 +1239,7 @@ defmodule Vault do
 
   # An app's own code may only take its own access away.
   def call("access", %{"item" => name} = inputs, %Call{caller: caller} = call) when caller != nil do
-    if Map.get(inputs, "on", true), do: raise("An app is given access by its person, in the Vault, not by itself.")
+    if Map.get(inputs, "on", true), do: raise(Call.Refused, "An app is given access by its person, in the Vault, not by itself.")
     db = Store.own(call)
     Access.switch(call, db, Items.find!(call, db, name), caller, false)
     %{item: name, who: Items.app_name(call, caller), on: false}
@@ -1380,7 +1380,7 @@ defmodule Vault do
         Artifact.remove(Store.root(db), blob)
       end
 
-    if Enum.sort(Map.keys(sent["values"])) != Enum.sort(Map.keys(fields)), do: raise("The browser sent other fields than were asked for.")
+    if Enum.sort(Map.keys(sent["values"])) != Enum.sort(Map.keys(fields)), do: raise(Call.Refused, "The browser sent other fields than were asked for.")
     sent
   end
 

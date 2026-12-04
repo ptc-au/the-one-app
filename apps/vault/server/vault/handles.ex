@@ -43,7 +43,7 @@ defmodule Vault.Handles do
       case of do
         {:item, name, field} ->
           found = Access.may!(Items.find!(call, db, name), :commands)
-          if Items.fields(found)[field] == nil, do: raise("#{found["name"]} has no field named #{field}.")
+          if Items.fields(found)[field] == nil, do: raise(OneCore.Call.Refused, "#{found["name"]} has no field named #{field}.")
           {found["name"], field, nil, nil}
 
         {:site, site, value} ->
@@ -76,7 +76,7 @@ defmodule Vault.Handles do
 
         case {found, spent} do
           {[made], [_spent]} -> made
-          _ -> raise "That handle was used already, or its #{div(@lasts, 60)} minutes are over: make another."
+          _ -> raise OneCore.Call.Refused, "That handle was used already, or its #{div(@lasts, 60)} minutes are over: make another."
         end
       end)
 
@@ -86,7 +86,7 @@ defmodule Vault.Handles do
 
       %{"item" => name, "field" => field} ->
         found = Access.may!(Items.find!(call, db, name), :commands)
-        {:field, Store.artifact(db, found["id"]), Items.field(found, field) || raise("#{found["name"]} has no field named #{field}.")}
+        {:field, Store.artifact(db, found["id"]), Items.field(found, field) || raise(OneCore.Call.Refused, "#{found["name"]} has no field named #{field}.")}
     end
   end
 
