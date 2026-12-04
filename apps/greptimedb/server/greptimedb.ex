@@ -390,7 +390,7 @@ defmodule GreptimeDB do
   # Each of `names` sent, and removed once GreptimeDB took it: those sent.
   defp sent(call, names) do
     read = for name <- names, {:ok, data, _tag} <- [Artifact.read(call.own, name)], do: {name, data}
-    exports = for {name, data} <- read, do: {signal(name), Base.encode64(data)}
+    exports = for {name, data} <- read, do: %{"signal" => signal(name), "otlp" => Base.encode64(data)}
     answers = Service.call(call, Server, :write, [exports], server(call))
 
     for {{name, _data}, "ok"} <- Enum.zip(read, answers) do

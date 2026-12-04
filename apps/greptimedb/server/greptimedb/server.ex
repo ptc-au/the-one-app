@@ -57,14 +57,14 @@ defmodule GreptimeDB.Server do
   end
 
   @doc """
-  Sends OTLP export requests, each `{signal, otlp}` (`traces`, `metrics` or `logs`, and the request in base64), to
+  Sends OTLP export requests, each `%{"signal", "otlp"}` (`traces`, `metrics` or `logs`, and the request in base64), to
   GreptimeDB, in order, starting its container where it isn't up, and says how each went: `ok`, or what GreptimeDB
   answered. It logs nothing, since what it logged would be exported and sent here again.
   """
   def write(service, exports) do
     {address, env} = ready!(service)
 
-    for {signal, otlp} <- exports, signal in Map.keys(@headers) do
+    for %{"signal" => signal, "otlp" => otlp} <- exports, signal in Map.keys(@headers) do
       case Req.post(address <> "/v1/otlp/v1/#{signal}",
              headers: [{"content-type", "application/x-protobuf"} | @headers[signal]],
              body: Base.decode64!(otlp),
