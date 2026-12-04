@@ -217,6 +217,9 @@ defmodule OneCore.App do
     One whose answer changes with time, and not for a write, says `max_age: 40`, the seconds a client takes its
     answer as fresh, as HTTP's `Cache-Control: max-age`: a screen that reads it again after that is answered at once,
     and shown what the server then says.
+    One that changes something, but asked again with the same inputs does what it did and changes nothing more, says
+    `idempotent: true`, as MCP's `idempotentHint`: it's run again where asked again, with no idempotency key claimed
+    first (`OneCore.Writes`), a write to the bucket before each call.
     One whose answers hold what's kept encrypted (a Vault item's name and fields) says `no_store: true` too, as HTTP's
     `Cache-Control: no-store`: its answers say so (`_meta.noStore`), and no device keeps them, so it opens as fast
     as its server answers.

@@ -29,6 +29,7 @@ defmodule OneCore.Apps.Version.Shape do
           "description" => "a JSON Schema of the object the tool answers: %{type: \"object\", properties: ...}"
         },
         "read_only" => %{"type" => "boolean", "description" => "true for a tool that only reads"},
+        "idempotent" => %{"type" => "boolean", "description" => "true for a tool that does what it did when asked again, as MCP's idempotentHint"},
         "no_store" => %{"type" => "boolean", "description" => "true for a tool whose answers a device mustn't keep: what an encrypted item holds"},
         "max_age" => %{
           "type" => "number",
