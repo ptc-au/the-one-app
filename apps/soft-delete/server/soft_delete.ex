@@ -12,6 +12,7 @@ defmodule SoftDelete do
       active ─delete─► deleted ─30 days, or Delete Now─► purging ─► purged
       deleted ─Restore─► active, at its name, or beside it as notes-2 where something new is there since
       purging ─fails─► deleted, tried again the next day
+      purging ─cut short─► purging, carried on by the clock, whether its record says since when or not
 
   Active and purged are no record at all: a record says so only while the work of getting there is under way, and
   goes once it's done. An item lives for a month and any server may move it, while no process lives that long, so
@@ -203,7 +204,8 @@ defmodule SoftDelete do
 
   Events: `{:delete, record}`, `:moved` (everything of it is aside), `{:restore, as}` (each artifact's name and where it
   goes back to), `:purge` (30 days on, or Delete Now), `:erasing`, `{:fail, why, how}` (purging it failed: `:partly`
-  once some of it was erased, or `:whole`) and `:purged`.
+  once some of it was erased, or `:whole`), `{:resume, stale}` (a purge cut short, whose last step was before
+  `stale`, is carried on) and `:purged`.
   """
   def move(record, event)
   def move(nil, {:delete, record}), do: {:ok, Map.merge(record, %{"state" => "deleted", "moved" => false})}
@@ -219,6 +221,13 @@ defmodule SoftDelete do
     do: {:ok, record |> Map.put("state", "purging") |> Map.put("since", now())}
 
   def move(%{"state" => "purging"} = record, :erasing), do: {:ok, Map.put(record, "erasing", true)}
+
+  # Whichever server takes it over first wins, as the move is atomic. A record that never said since when is cut short.
+  def move(%{"state" => "purging"} = record, {:resume, stale}) do
+    if Map.get(record, "since", 0) < stale,
+      do: {:ok, Map.put(record, "since", now())},
+      else: {:error, "It's being deleted for good right now."}
+  end
 
   def move(%{"state" => "purging"} = record, {:fail, why, how}) when how in [:partly, :whole],
     do:
@@ -371,8 +380,10 @@ defmodule SoftDelete do
   # What the clock does with each item: purges one that's due, and finishes any work on one that was cut short. It
   # gives the names it purged, and whether it changed the item's record.
   defp expired(call, id, record, stale) do
+    since = Map.get(record, "since", 0)
+
     case record do
-      %{"state" => "active", "since" => since} when since < stale ->
+      %{"state" => "active"} when since < stale ->
         back(call, id)
         {[], true}
 
@@ -380,9 +391,9 @@ defmodule SoftDelete do
         gone(call, id, record)
         {[], true}
 
-      %{"state" => "purging", "since" => since} when since < stale ->
-        change(call, id, {:fail, "It was cut short.", if(record["erasing"], do: :partly, else: :whole)})
-        {[], true}
+      # A purge cut short, as by its server stopping, is carried on: erasing what's left, and what's gone is done.
+      %{"state" => "purging"} when since < stale ->
+        purged(purge(call, id, {:resume, stale}))
 
       %{"state" => "deleted", "moved" => false, "at" => at} when at < stale ->
         aside(call, id)
@@ -391,10 +402,7 @@ defmodule SoftDelete do
       %{"state" => "deleted", "at" => at} = record ->
         if at + @retention <= now() and Map.get(record, "retry", 0) <= now() do
           # A purge that failed says why in the record, and is tried again tomorrow.
-          case purge(call, id) do
-            {:error, _why} -> {[], true}
-            purged -> {purged, true}
-          end
+          purged(purge(call, id))
         else
           {[], false}
         end
@@ -408,6 +416,9 @@ defmodule SoftDelete do
       {[], true}
   end
 
+  defp purged({:error, _why}), do: {[], true}
+  defp purged(names), do: {names, true}
+
   # Purges an item, or raises why it couldn't.
   defp purge!(call, id) do
     case purge(call, id) do
@@ -418,8 +429,8 @@ defmodule SoftDelete do
 
   # Moves it to purging and erases what's aside, and then it's purged: its record goes. One that fails part way goes
   # back to deleted, saying why, and is tried again the next day.
-  defp purge(call, id) do
-    with {:ok, record} <- change(call, id, :purge) do
+  defp purge(call, id, event \\ :purge) do
+    with {:ok, record} <- change(call, id, event) do
       if not record["moved"], do: moved_aside(record, id)
       {:ok, record} = change(call, id, :erasing)
       erase(call, id, record)
