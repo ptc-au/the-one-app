@@ -24,7 +24,7 @@ done < <(grep -oE '(^|[^[:alnum:]_-])ps([[:space:]][^|;&]*)?' <<<"$command")
 
 # A wait loop holds a turn on a guess: run the command in the foreground, or in the background and let the harness
 # say when it ends (AGENTS.md).
-grep -qE '(^|[;&|({[:space:]])sleep[[:space:]]+[0-9.]+|(^|[;&|[:space:]])(until[[:space:]][^;]*|while[[:space:]]+(true|:))[[:space:]]*;[[:space:]]*do' <<<"$command" &&
+grep -qE '(^|[;&|({[:space:]])sleep[[:space:]]+[0-9.]+|(^|[;&|({])[[:space:]]*(until[[:space:]][^;]*|while[[:space:]]+(true|:))[[:space:]]*;[[:space:]]*do' <<<"$command" &&
   refuse "No wait loops or sleeps here: run the command in the foreground, or start it in the background and let your harness tell you when it ends."
 
 # Every worktree shares one stash, and a force-push erased two agents' commits once.
