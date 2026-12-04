@@ -30,6 +30,13 @@ defmodule GitHubSync.GitHub do
     request(call, "POST", "/app/installations/#{installation}/access_tokens", nil, {:bearer, jwt})["token"]
   end
 
+  @doc """
+  Points the app's webhook at `url`, as JSON, active (GitHub's "Update a webhook configuration for an app", as the app).
+  """
+  def hook(call, app_id, pem, url) do
+    request(call, "PATCH", "/app/hook/config", %{url: url, content_type: "json"}, {:bearer, jwt(app_id, pem)})
+  end
+
   # A JSON Web Token that says it's the app, signed with its key (RS256), as GitHub asks for: issued a minute ago, for
   # clocks that differ, and good for nine more.
   defp jwt(app_id, pem) do
