@@ -395,9 +395,9 @@ defmodule ComputerUse do
 
     case Enum.filter(screens, &(&1["name"] == name or "#{&1["app"]}/#{&1["name"]}" == name)) do
       [s] -> s
-      [] when failed == %{} -> raise "You have no screen called #{name}.\n\n`screens` lists yours."
-      [] -> raise "You have no screen called #{name}, and #{Enum.map_join(failed, ", ", fn {app, why} -> "#{app} couldn't list its screens: #{why}" end)}"
-      two -> raise "#{Enum.map_join(two, " and ", &"#{&1["app"]}/#{name}")} are both called #{name}: name one so"
+      [] when failed == %{} -> raise Call.Refused, "You have no screen called #{name}.\n\n`screens` lists yours."
+      [] -> raise Call.Refused, "You have no screen called #{name}, and #{Enum.map_join(failed, ", ", fn {app, why} -> "#{app} couldn't list its screens: #{why}" end)}"
+      two -> raise Call.Refused, "#{Enum.map_join(two, " and ", &"#{&1["app"]}/#{name}")} are both called #{name}: name one so"
     end
   end
 

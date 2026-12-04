@@ -637,6 +637,7 @@ defmodule SoftDelete do
     if not (name =~ @app or (name =~ @made and app_of(name) != "soft-delete")),
       do:
         raise(
+          Call.Refused,
           "#{name} isn't something an app made, or an app someone deployed, as its name says.\n\nusers/alice/made/git-repos/notes, users/alice/apps/notes"
         )
 

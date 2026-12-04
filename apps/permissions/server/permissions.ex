@@ -621,13 +621,13 @@ defmodule Permissions do
     case Regex.run(@made, artifact) do
       [_, from, app, id] ->
         cond do
-          User.owner(to) != to -> raise("#{to} isn't a user, a group or the network: users/<name>, groups/<name>, network")
-          from == to -> raise("#{artifact} is #{whose(to)} already.")
+          User.owner(to) != to -> raise(OneCore.Call.Refused, "#{to} isn't a user, a group or the network: users/<name>, groups/<name>, network")
+          from == to -> raise(OneCore.Call.Refused, "#{artifact} is #{whose(to)} already.")
           true -> "#{to}/made/#{app}/#{id}"
         end
 
       nil ->
-        raise("#{artifact} isn't something an app made for someone: users/alice/made/notes/7")
+        raise(OneCore.Call.Refused, "#{artifact} isn't something an app made for someone: users/alice/made/notes/7")
     end
   end
 
