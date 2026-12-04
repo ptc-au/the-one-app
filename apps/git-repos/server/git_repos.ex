@@ -460,7 +460,7 @@ defmodule GitRepos do
         # A repo restored while Git Repos wasn't installed wasn't heard of, so one marked removed is looked for.
         cond do
           stored == nil -> []
-          stored["purging"] || (stored["removed"] && OneCore.Bucket.size(name <> "/repo.json") == :absent) -> []
+          (stored["removed"] && OneCore.Bucket.size(name <> "/repo.json") == :absent) -> []
           true -> [listed(call, name, stored, command, called)]
         end
       end)
@@ -1004,11 +1004,7 @@ defmodule GitRepos do
 
       case to do
         "deleted" ->
-          Artifact.replace(index(), key, JSON.encode!(stored |> Map.put_new("removed", now()) |> Map.delete("purging")), tag)
-
-        # It's at its name again while it's purged, and not listed.
-        "purging" ->
-          Artifact.replace(index(), key, JSON.encode!(stored |> Map.put_new("removed", now()) |> Map.put("purging", true)), tag)
+          Artifact.replace(index(), key, JSON.encode!(stored |> Map.put_new("removed", now())), tag)
 
         "active" ->
           Artifact.replace(index(), key, JSON.encode!(Map.delete(stored, "removed")), tag)

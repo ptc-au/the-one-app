@@ -374,12 +374,8 @@ defmodule OneCore.App do
       OneCore.Call.run_hook(call, "moved", %{"artifact" => name, "to" => "deleted"})   # in soft-delete
       def hooks, do: ["soft-delete.moved"]                                               # in git-repos
 
-  - `soft-delete.moved` says each move of something an app made through soft delete (deleted, purging, active
-    again, purged), and soft delete waits for every app's answer. On `purging`, before anything of it is erased,
-    it's at its name again, so the app that made it reads it once more as it always does, as one does to revoke a
-    token it holds; `readable` is false only where something new was made at its name since. An app that raises
-    or doesn't answer within ten seconds holds that purge back a day, once: the next day it's purged whatever it
-    answers, so no app keeps something someone deleted for ever.
+  - `soft-delete.moved` says each move of something an app made through soft delete (deleted, active again,
+    purged), and soft delete waits for every app's answer.
 
   What another service sends an app, as Slack and GitHub send it, arrives at the app's webhook: an address at the
   network's edge, `/webhooks/<owner>/<app>/<token>`, which whoever holds it may ask with any method, and with nobody

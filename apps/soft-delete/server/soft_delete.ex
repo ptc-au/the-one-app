@@ -29,10 +29,8 @@ defmodule SoftDelete do
 
   Who deletes, restores and purges an item is whoever owns it, as the apps that validate `reach` say. Every move is
   told to every app that hooks into the hook this app offers, `soft-delete.moved`, so one that keeps a list of
-  what it made keeps it true. It's collected, so each move waits for their answers. Purging puts each artifact back at
-  its name first, and tells them it's `purging` before anything is erased, so the app that made it reads it once
-  more, as one does to revoke a token it holds. One that fails or doesn't answer holds the purge back a day, once: the
-  next day it's purged whatever they answer, so no app keeps an item for ever.
+  what it made keeps it true. It's collected, so each move waits for their answers. Purging erases what's aside, where
+  it is, and the apps are told it's `purged` once it has.
   """
   @behaviour OneCore.App
 
@@ -77,11 +75,9 @@ defmodule SoftDelete do
         description:
           "An artifact moved from one state of soft delete to another. It's about the `artifact`'s name and the state it " <>
             "moved `to`: `deleted` (with `item`, its id in Recently Deleted, and `agent`: true where an agent deleted it, " <>
-            "not its person on their screen or their own device's CLI, nor an app's own code), `purging`, `active` (restored) or `purged`. One restored beside something new at its " <>
-            "name says where, `as`. On `purging` it's at its name again, nothing of it erased yet, and `readable` says so " <>
-            "(false only where something new was made at its name since): the app that made it reads it, as one does " <>
-            "to revoke a token it holds. An app that keeps a list of what it made keeps it true from it. Each move " <>
-            "waits for the answers, and an app that fails or doesn't answer holds a purge back a day, once."
+            "not its person on their screen or their own device's CLI, nor an app's own code), `active` (restored) or " <>
+            "`purged`. One restored beside something new at its name says where, `as`. An app that keeps a list of what " <>
+            "it made keeps it true from it. Each move waits for the answers."
       }
     ]
   end
@@ -206,10 +202,8 @@ defmodule SoftDelete do
   `{:ok, record}` or `{:error, why}` for a move the table doesn't have.
 
   Events: `{:delete, record}`, `:moved` (everything of it is aside), `{:restore, as}` (each artifact's name and where it
-  goes back to), `:purge` (30 days on, or Delete Now), `{:back, names}` (the artifacts put back at their names while
-  their apps are told), `:erasing`, `{:fail, why, how}` (purging it failed: `:partly` once some of it was erased,
-  `:unheard` where an app failed its hook, so the next purge goes on whatever they answer, or `:whole`) and
-  `:purged`.
+  goes back to), `:purge` (30 days on, or Delete Now), `:erasing`, `{:fail, why, how}` (purging it failed: `:partly`
+  once some of it was erased, or `:whole`) and `:purged`.
   """
   def move(record, event)
   def move(nil, {:delete, record}), do: {:ok, Map.merge(record, %{"state" => "deleted", "moved" => false})}
@@ -224,17 +218,15 @@ defmodule SoftDelete do
   def move(%{"state" => "deleted"} = record, :purge),
     do: {:ok, record |> Map.put("state", "purging") |> Map.put("since", now())}
 
-  def move(%{"state" => "purging"} = record, {:back, names}), do: {:ok, Map.put(record, "back", names)}
   def move(%{"state" => "purging"} = record, :erasing), do: {:ok, Map.put(record, "erasing", true)}
 
-  def move(%{"state" => "purging"} = record, {:fail, why, how}) when how in [:partly, :unheard, :whole],
+  def move(%{"state" => "purging"} = record, {:fail, why, how}) when how in [:partly, :whole],
     do:
       {:ok,
        record
-       |> Map.drop(["back", "erasing"])
+       |> Map.delete("erasing")
        |> Map.merge(%{"state" => "deleted", "why" => why, "retry" => now() + @retry})
-       |> Map.update("partly", how == :partly, &(&1 or how == :partly))
-       |> Map.update("unheard", how == :unheard, &(&1 or how == :unheard))}
+       |> Map.update("partly", how == :partly, &(&1 or how == :partly))}
 
   def move(%{"state" => "purging"} = record, :purged), do: {:ok, %{record | "state" => "purged"}}
   def move(nil, _event), do: {:error, "That isn't in Recently Deleted. `soft-delete list` lists what is."}
@@ -389,7 +381,6 @@ defmodule SoftDelete do
         {[], true}
 
       %{"state" => "purging", "since" => since} when since < stale ->
-        put_aside(record, id)
         change(call, id, {:fail, "It was cut short.", if(record["erasing"], do: :partly, else: :whole)})
         {[], true}
 
@@ -425,53 +416,27 @@ defmodule SoftDelete do
     end
   end
 
-  # Moves it to purging, puts each artifact back at its name and tells the apps that hook `moved`, so the one that
-  # made it reads it once more, then erases it, and then it's purged: its record goes. One an app failed to answer for
-  # goes back to deleted the first time, and is purged the next day whatever they answer. One that fails part way goes
+  # Moves it to purging and erases what's aside, and then it's purged: its record goes. One that fails part way goes
   # back to deleted, saying why, and is tried again the next day.
   defp purge(call, id) do
     with {:ok, record} <- change(call, id, :purge) do
       if not record["moved"], do: moved_aside(record, id)
-      # Something new made at an artifact's name since keeps it: that one stays aside.
-      {:ok, record} = change(call, id, {:back, for(name <- record["artifacts"], not taken?(name), do: name)})
-
-      for {name, n} <- Enum.with_index(record["artifacts"]), name in record["back"],
-          do: Bucket.move(aside(record, id, n), name <> "/")
-
-      unheard = notify(call, record, "purging")
-
-      if unheard != %{} and !record["unheard"] do
-        put_aside(record, id)
-        why = Enum.map_join(unheard, "\n", fn {app, why} -> "#{app}: #{why}" end)
-        failed(call, id, "An app didn't answer as it was purged.\n#{why}", :unheard)
-      else
-        {:ok, record} = change(call, id, :erasing)
-        erase(call, id, record)
-      end
+      {:ok, record} = change(call, id, :erasing)
+      erase(call, id, record)
     end
   rescue
     error ->
       record = record(call, id)
 
-      if record["state"] == "purging" do
-        try do
-          put_aside(record, id)
-        rescue
-          again -> Logger.error("soft-delete couldn't put #{id} aside again: #{Exception.message(again)}")
-        end
-
-        failed(call, id, Exception.message(error), if(record["erasing"], do: :partly, else: :whole))
-      else
-        {:error, Exception.message(error)}
-      end
+      if record["state"] == "purging",
+        do: failed(call, id, Exception.message(error), if(record["erasing"], do: :partly, else: :whole)),
+        else: {:error, Exception.message(error)}
   end
 
-  # Erases each artifact of an item, where it is: at its name, put back, or aside.
+  # Erases each artifact of an item, where it's aside.
   defp erase(call, id, record) do
     blobs =
-      Enum.flat_map(Enum.with_index(record["artifacts"]), fn {name, n} ->
-        Bucket.list(if(name in record["back"], do: name <> "/", else: aside(record, id, n)))
-      end)
+      Enum.flat_map(Enum.with_index(record["artifacts"]), fn {_name, n} -> Bucket.list(aside(record, id, n)) end)
 
     erased =
       Enum.reduce_while(blobs, 0, fn blob, erased ->
@@ -483,7 +448,6 @@ defmodule SoftDelete do
 
     case erased do
       {_erased, why} ->
-        put_aside(record, id)
         failed(call, id, why, :partly)
 
       _ ->
@@ -494,14 +458,8 @@ defmodule SoftDelete do
     end
   end
 
-  # What of an item was put back at its names to be purged goes aside again, as it is while it's deleted.
-  defp put_aside(record, id) do
-    for {name, n} <- Enum.with_index(record["artifacts"]), name in (record["back"] || []),
-        do: Bucket.move(name <> "/", aside(record, id, n))
-  end
-
   defp failed(call, id, why, how) do
-    with {:ok, record} <- change(call, id, {:fail, why, how}), do: notify(call, record, "deleted")
+    change(call, id, {:fail, why, how})
     {:error, "It couldn't be deleted for good yet. It's tried again tomorrow.\n\n#{why}"}
   end
 
@@ -689,23 +647,15 @@ defmodule SoftDelete do
         {call.actor, call.subject}
       )
 
-  # Tells the apps that hook `moved` of each artifact's move, for its owner, and gives why each that couldn't answer
-  # couldn't, by its name.
+  # Tells the apps that hook `moved` of each artifact's move, for its owner.
   defp notify(call, record, to, extra \\ %{}) do
-    Enum.reduce(record["artifacts"], %{}, fn name, unheard ->
+    for name <- record["artifacts"] do
       about =
-        cond do
-          to == "active" and record["as"][name] != name -> %{"as" => record["as"][name]}
-          to == "purging" -> %{"readable" => name in record["back"]}
-          true -> %{}
-        end
+        if(to == "active" and record["as"][name] != name, do: %{"as" => record["as"][name]}, else: %{})
         |> Map.merge(extra)
 
-      {:ok, _parts, failed} =
-        Hooks.collect("#{call.app}.moved", Map.merge(about, %{"artifact" => name, "to" => to}), {call.actor, record["owner"]})
-
-      Map.merge(unheard, failed)
-    end)
+      Hooks.collect("#{call.app}.moved", Map.merge(about, %{"artifact" => name, "to" => to}), {call.actor, record["owner"]})
+    end
   end
 
   defp id, do: Base.encode16(:crypto.strong_rand_bytes(12), case: :lower)
