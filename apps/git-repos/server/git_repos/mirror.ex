@@ -57,6 +57,7 @@ defmodule GitRepos.Mirror do
     do: unwrap(GenServer.call(process, {:change, repo, pack, decide, OpenTelemetry.Ctx.get_current()}, :infinity))
 
   defp unwrap({:ok, result}), do: result
+  defp unwrap({:refused, why}), do: raise(OneCore.Call.Refused, why)
   defp unwrap({:error, why}), do: raise(why)
 
   @impl true
@@ -108,6 +109,7 @@ defmodule GitRepos.Mirror do
   defp answering(fun) do
     {:ok, fun.()}
   rescue
+    refused in OneCore.Call.Refused -> {:refused, Exception.message(refused)}
     error -> {:error, Exception.message(error)}
   end
 
@@ -136,7 +138,7 @@ defmodule GitRepos.Mirror do
   end
 
   defp attempt(_folder, repo, _state, _tag, _indexed, _stored, _decide, 0),
-    do: raise("#{Artifact.name(repo)} is being changed by too many at once. Try again.")
+    do: raise(OneCore.Call.Refused, "#{Artifact.name(repo)} is being changed by too many at once. Try again.")
 
   defp attempt(folder, repo, state, tag, indexed, stored, decide, tries) do
     case decide.(state, folder) do
@@ -168,7 +170,7 @@ defmodule GitRepos.Mirror do
   end
 
   defp absent!(repo) do
-    raise "There's no repo #{Artifact.name(repo)}.\n\n`repos list` lists the ones you may read, and its owner " <>
+    raise OneCore.Call.Refused, "There's no repo #{Artifact.name(repo)}.\n\n`repos list` lists the ones you may read, and its owner " <>
             "brings back one removed in the last 30 days from Recently Deleted."
   end
 

@@ -416,7 +416,7 @@ defmodule GitRepos do
 
   defp run("create", %{"name" => name}, call) do
     if not (name =~ ~r/^[a-z0-9][a-z0-9_-]{0,63}$/),
-      do: raise("A repo's name is lowercase letters, digits, - and _, starting with a letter or digit")
+      do: raise(Call.Refused, "A repo's name is lowercase letters, digits, - and _, starting with a letter or digit")
 
     repo = Call.make(call, name)
     now = System.system_time(:millisecond)
@@ -432,7 +432,7 @@ defmodule GitRepos do
     }
 
     if Artifact.write(repo, "repo.json", JSON.encode!(state)) == :exists,
-      do: raise("#{Artifact.name(repo)} is a repo already. Pick another name.")
+      do: raise(Call.Refused, "#{Artifact.name(repo)} is a repo already. Pick another name.")
 
     # One deleted at this name is listed as this one now, and one restored goes beside it.
     Artifact.update(index(), "index/" <> Artifact.name(repo), fn _ -> JSON.encode!(%{"pushed" => now}) end)
@@ -659,7 +659,7 @@ defmodule GitRepos do
         about = open!(state, pull_request)
 
         if not editor and about["by"] != by,
-          do: raise("Only whoever pushes to #{name}, or opened #{pull_request}, closes it.")
+          do: raise(Call.Refused, "Only whoever pushes to #{name}, or opened #{pull_request}, closes it.")
 
         tip = state["refs"]["refs/pull/#{pull_request}"]
         from = state["refs"]["refs/heads/#{about["into"]}"]
@@ -702,7 +702,7 @@ defmodule GitRepos do
           Wire.upload_pack(folder, path, body, inputs["protocol"], inputs["encoding"])
 
         _ ->
-          raise "#{path} isn't a request of git's smart HTTP protocol"
+          raise Call.Refused, "#{path} isn't a request of git's smart HTTP protocol"
       end
 
     response_for(call, type, result)
@@ -897,7 +897,7 @@ defmodule GitRepos do
         %{exit: 1, stdout: out} ->
           [_tree | files] = lines(out)
 
-          raise "It doesn't merge cleanly: #{Enum.join(files, ", ")} changed on both sides. Its author fetches, " <>
+          raise Call.Refused, "It doesn't merge cleanly: #{Enum.join(files, ", ")} changed on both sides. Its author fetches, " <>
                   "merges the branch it's for and pushes the pull_request again."
       end
 
@@ -924,8 +924,8 @@ defmodule GitRepos do
   defp open!(state, pull_request) do
     case state["pull_requests"][pull_request] do
       %{"state" => "open"} = about -> about
-      %{"state" => was} -> raise "#{pull_request} was #{was} already."
-      nil -> raise "There's no pull request #{pull_request}.\n\n`repos pull_requests` lists them."
+      %{"state" => was} -> raise Call.Refused, "#{pull_request} was #{was} already."
+      nil -> raise Call.Refused, "There's no pull request #{pull_request}.\n\n`repos pull_requests` lists them."
     end
   end
 
@@ -961,13 +961,13 @@ defmodule GitRepos do
 
   defp repo!(name) do
     if not (name =~ @repo),
-      do: raise("#{name} isn't a repo's name.\n\nA repo's name is as `repos list` gives them: users/alice/made/git-repos/notes, or alice/notes")
+      do: raise(Call.Refused, "#{name} isn't a repo's name.\n\nA repo's name is as `repos list` gives them: users/alice/made/git-repos/notes, or alice/notes")
   end
 
   # A ref asked for, which git checks; the default branch if none was.
   defp rev(state, inputs) do
     at = inputs["ref"] || state["head"]
-    if at =~ ~r/^[A-Za-z0-9._\/-]+$/ and not String.starts_with?(at, "-"), do: at, else: raise("#{at} isn't a ref")
+    if at =~ ~r/^[A-Za-z0-9._\/-]+$/ and not String.starts_with?(at, "-"), do: at, else: raise(Call.Refused, "#{at} isn't a ref")
   end
 
   defp body(call, %{"upload" => upload}) do
