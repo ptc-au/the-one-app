@@ -16,6 +16,9 @@ An app's own words are defined in that app's `SKILL.md`.
 - **Server**: a machine that runs a network's apps and answers its clients. A computer at home, a colleague's, or a
   cloud machine started when needed. A network has one or more, and each acts for the network, or for one user or group
   alone. It is an artifact, holding its key and how to reach it, and is a subject.
+- **Active server**: the one server of a network that runs its work at a time: its calls, its databases, its scheduled
+  jobs. The edge names it, with an epoch that goes up each time another becomes it, and keeps it while it's ready or
+  restarting onto an update; the others take over only once it's gone.
 - **Client**: what a user or their agent uses, on a phone, a computer or in a browser, or as the CLI or MCP. It asks a
   server, keeps what servers answered, and keeps secrets safe on its device.
 - **Presigner**: the only holder of the bucket's credentials. It hands a server the blobs of those it acts for, and

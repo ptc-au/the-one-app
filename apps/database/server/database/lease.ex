@@ -103,7 +103,8 @@ defmodule Database.Lease do
   A server looks at the log's next entry in the background every `@renew_every` while it has been asked for a
   transaction in the last `@renewed_while`, so one that lost the lease without knowing finds out soon, and passes its
   calls on. That's for speed only: a clock that runs fast, slow or jumps makes it look early or late, and nothing
-  it answers wrong.
+  it answers wrong. The network's active server looks once in each of the edge's epochs (`renew/1`): while the edge
+  names it, no other server takes a lease (`takes/1`).
   """
   @behaviour :gen_statem
   require Logger
