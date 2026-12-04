@@ -237,7 +237,7 @@ defmodule GoogleAccount do
   end
 
   def call("request", _inputs, %OneCore.Call{caller: nil}),
-    do: raise("google-account_request is for the Google apps' code. Each has its own tools.")
+    do: raise(OneCore.Call.Refused, "google-account_request is for the Google apps' code. Each has its own tools.")
 
   def call("accounts", _inputs, call) do
     accounts =
@@ -311,7 +311,9 @@ defmodule GoogleAccount do
 
     if response["status"] not in 200..299 do
       again(call, email, response)
-      raise trouble(call, email, response, Map.take(inputs, ["missing", "hint"]))
+      trouble = trouble(call, email, response, Map.take(inputs, ["missing", "hint"]))
+      # HTTP's client errors say what was asked is wrong, or not allowed, or needs signing in again: nothing failed.
+      if response["status"] in 400..499 and response["status"] not in [408, 429], do: raise(OneCore.Call.Refused, trouble), else: raise(trouble)
     end
 
     %{status: response["status"], headers: response["headers"], body: decoded(response["body"])}
@@ -327,7 +329,7 @@ defmodule GoogleAccount do
 
     if host in @service["hosts"] and host not in kept["hosts"] do
       state(call, email, :needs_action, "Sign in again", sign_in(email))
-      raise "#{email} isn't signed in for #{host} yet, which a Google app deployed since needs: google-account_sign_in with account #{email} gives the link to sign in again."
+      raise OneCore.Call.Refused, "#{email} isn't signed in for #{host} yet, which a Google app deployed since needs: google-account_sign_in with account #{email} gives the link to sign in again."
     end
   end
 
@@ -374,7 +376,7 @@ defmodule GoogleAccount do
                Enum.filter(emails, &String.contains?(String.downcase(&1), wanted)) do
           email when is_binary(email) -> email
           [email] -> email
-          _ -> raise "No one account matches \"#{name}\". They are: #{Enum.join(emails, ", ")}."
+          _ -> raise OneCore.Call.Refused, "No one account matches \"#{name}\". They are: #{Enum.join(emails, ", ")}."
         end
     end
   end
@@ -387,7 +389,7 @@ defmodule GoogleAccount do
   defp unfilled!(nil), do: nil
 
   defp unfilled!(body) do
-    if body =~ ~r/\{\{[A-Za-z0-9_]+\}\}/, do: raise("A body sent to Google can't say {{...}}: base64 it.")
+    if body =~ ~r/\{\{[A-Za-z0-9_]+\}\}/, do: raise(OneCore.Call.Refused, "A body sent to Google can't say {{...}}: base64 it.")
     body
   end
 
