@@ -39,8 +39,8 @@ defmodule Backups.Run do
   done, is kept as how far it got (`walked`), with what it adds to the backup's list kept among what the servers make
   again when it's missing (`Bucket.cache/1`): so the next one lists the bucket from where the cut-short one got to,
   and a backup finishes in about the time it takes uncut however often it's cut short. A timer has `due` called every
-  few minutes while a backup is under way (`Database.timer/5`), so one cut short carries on within minutes, not at the
-  next hour.
+  minute while a backup is under way or has failed (`Database.timer/5`), so one cut short carries on, and one that
+  failed is tried again, within minutes, not at the next hour.
 
   A backup is made where it began. Its database's lease may move to another server meanwhile (a server restarting,
   or another that couldn't reach it): a call's transaction then has the server holding it make the whole call again,
@@ -113,11 +113,12 @@ defmodule Backups.Run do
   def back_up(call, here \\ here()) do
     began = System.os_time(:millisecond)
 
-    # Its keys are read, and its timer set, before it's claimed: either may have the server that can do it make the
-    # whole call, and nothing's been done yet.
+    # Its timer is set, and its keys read, before it's claimed: either may have the server that can do it make the
+    # whole call, and nothing's been done yet. The timer is set first, so one that fails is tried again by it too
+    # (`Backups.call/3` `due`).
+    OneCore.Call.app(call, "database").timer(call, "due", %{}, div(began + @stale, 1000) + 60, div(@stale, 1000))
     OneCore.Call.stage(call, "Opening the network's storage")
     opened = failing(call, began, &Destination.open/0)
-    OneCore.Call.app(call, "database").timer(call, "due", %{}, div(began + @stale, 1000) + 60, div(@stale, 1000))
 
     seen = System.monotonic_time(:millisecond)
     started = transaction(call, &claim(&1, call.server, here, began, seen))

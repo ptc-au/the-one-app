@@ -350,7 +350,7 @@ defmodule Backups do
         name: "due",
         changes: ["status", "badge"],
         description:
-          "Backs up if its time has come, and carries on a backup cut short. The clock calls it every hour, and every few minutes while a backup is under way",
+          "Backs up if its time has come, carries on a backup cut short, and tries again one that failed. The clock calls it every hour, and every minute while a backup is under way or has failed",
         inputs: %{type: "object", properties: %{}},
         outputs: %{
           type: "object",
@@ -373,13 +373,18 @@ defmodule Backups do
     seconds = @schedules[every]
 
     # One with a backup under way or cut short is asked too, whatever the schedule: one under way says so, and one
-    # cut short carries on. The clock calls every hour on the hour, and a backup that took a while finished after it.
+    # cut short carries on. So is one that failed, as one that's due: its timer, which a backup sets as it begins,
+    # tries it again every minute until it's made. The clock calls every hour on the hour, and a backup that took a
+    # while finished after it.
     made =
-      if standing.run != nil or (seconds && System.os_time(:millisecond) - (standing.last || 0) >= seconds * 1000 - 600_000),
-        do: Run.now(call)
+      if standing.run != nil or standing.state == "failed" or
+           (seconds && System.os_time(:millisecond) - (standing.last || 0) >= seconds * 1000 - 600_000),
+         do: Run.now(call)
 
-    # Its timer goes once no backup is under way (`Backups.Run`).
-    if transaction(call, &query(&1, "select 1 from run")) == [],
+    # Its timer goes once no backup is under way or to be tried again (`Backups.Run`).
+    settled = transaction(call, &standing/1)
+
+    if settled.run == nil and settled.state != "failed",
       do: Call.app(call, "database").timer(call, "due", %{}, nil)
 
     stand(call)
