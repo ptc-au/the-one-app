@@ -50,6 +50,12 @@ pub const ASSUMPTIONS: &[Assumption] = &[
         rules_out: "a hacked server having a Mac run a program of its own as an app's helper (`mcp_call`), by naming its own build",
     },
     Assumption {
+        id: "codesign-identifier",
+        says: "A code requirement's `identifier` clause holds only for code whose signature carries that identifier, which is sealed by the signature, so only the team that signed it chose it: each app's helper is signed with its own (`app.theone.<app>`, `tooling/mac-helper`).",
+        doc: "https://developer.apple.com/library/archive/documentation/Security/Conceptual/CodeSigningGuide/RequirementLang/RequirementLang.html#//apple_ref/doc/uid/TP40005929-CH5-SW8",
+        rules_out: "a hacked server having a Mac run one app's helper (Contacts') for a call its person signed for another app (iMessage)",
+    },
+    Assumption {
         id: "device-clock-timer",
         says: "A tokio interval fires on the device's own clock for as long as its runtime runs, whatever any server says.",
         doc: "https://docs.rs/tokio/latest/tokio/time/fn.interval.html",

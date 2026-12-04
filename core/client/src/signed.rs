@@ -68,6 +68,11 @@ pub struct Theirs {
     pub grants: Vec<Grant>,
 }
 
+/// The app a call is of, as the network names its tools (`<app>_<tool>`): `imessage` for `imessage_search`.
+pub fn app(call: &Call) -> Option<&str> {
+    call.name.split_once('_').map(|(app, _)| app)
+}
+
 /// Why a request was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Refused {

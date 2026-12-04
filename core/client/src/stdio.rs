@@ -186,8 +186,9 @@ async fn write(stdin: &tokio::sync::Mutex<ChildStdin>, message: &Value) -> Resul
 /// An app's own MCP servers that run on this computer as programs of their own, over stdio, as the app's server says
 /// (`mcp_call`): a build the app publishes, a `.tar.gz` fetched from its `url` and checked by its `sha256`, of which
 /// `program` is the program to run, as an app's helper for a Mac is. The server names the build, so the computer runs
-/// only one its own developer signed, as the One App is (`signed_as_ours`): a hacked server can name an old helper of
-/// ours, and nothing of its own. Each is started as it's first called, and
+/// only one its own developer signed, as the One App is, as the helper of the app whose call its person signed
+/// (`signed_as_ours`): a hacked server can name an old helper of that app's, and nothing of its own or another app's,
+/// as Contacts' helper for a call of iMessage's. Each is started as it's first called, and
 /// stopped once it's gone unused for ten minutes. A server acting for this computer's person may run one, as it may
 /// run a command (Remote Shell): the computer is theirs.
 #[derive(Default)]
@@ -204,11 +205,20 @@ impl crate::DeviceTools for Programs {
     }
 
     fn call<'a>(&'a self, tool: &'a str, arguments: Value) -> futures_util::future::BoxFuture<'a, Result<Value>> {
+        self.call_for(tool, arguments, None)
+    }
+
+    fn call_for<'a>(&'a self, tool: &'a str, arguments: Value, signed: Option<crate::signed::Call>) -> futures_util::future::BoxFuture<'a, Result<Value>> {
         Box::pin(async move {
+            // The app whose call its person signed, whose helper alone it runs.
+            let app = signed.as_ref().and_then(crate::signed::app).map(str::to_owned);
             let answer = match tool {
                 "about" => Ok(json!({"name": crate::name(), "os": std::env::consts::OS})),
                 // The program's own result, whole, which says what it couldn't do itself (`isError`).
-                "call" => self.forward(&arguments).await,
+                "call" => match app {
+                    Some(app) => self.forward(&app, &arguments).await,
+                    None => Err(anyhow::anyhow!("an app's program runs only for a call its person signed")),
+                },
                 _ => Err(anyhow::anyhow!("this computer has no tool mcp_{tool}")),
             };
             let answer = answer.unwrap_or_else(|why| json!({"error": format!("{why:#}")}));
@@ -226,20 +236,22 @@ impl crate::DeviceTools for Programs {
 }
 
 impl Programs {
-    async fn forward(&self, arguments: &Value) -> Result<Value> {
+    async fn forward(&self, app: &str, arguments: &Value) -> Result<Value> {
         let server = &arguments["server"];
         let (Some(url), Some(sha), Some(program)) = (server["url"].as_str(), server["sha256"].as_str(), server["program"].as_str()) else {
             bail!("say the server's url, sha256 and program");
         };
         let tool = arguments["tool"].as_str().context("say which tool")?;
-        let running = self.started(url, sha, program).await?;
+        let running = self.started(app, url, sha, program).await?;
         running.call(tool, arguments["arguments"].clone()).await
     }
 
-    async fn started(&self, url: &str, sha: &str, program: &str) -> Result<Arc<Server>> {
+    async fn started(&self, app: &str, url: &str, sha: &str, program: &str) -> Result<Arc<Server>> {
+        // Kept by the app it's for, as it's checked to be its helper as it's unpacked.
+        let built = format!("{app}/{sha}");
         let mut running = self.running.lock().await;
         running.retain(|_, (_, used)| used.elapsed() < IDLE);
-        if let Some((server, used)) = running.get_mut(sha)
+        if let Some((server, used)) = running.get_mut(&built)
             && server.running().await
         {
             *used = std::time::Instant::now();
@@ -248,7 +260,10 @@ impl Programs {
         if !url.starts_with("https://") || sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
             bail!("a server's build is fetched over https and checked by its SHA-256");
         }
-        let folder = crate::home()?.join("mcp").join(sha);
+        if app.is_empty() || !app.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+            bail!("{app} isn't an app's name");
+        }
+        let folder = crate::home()?.join("mcp").join(app).join(sha);
         if !folder.exists() {
             let body = crate::web()?.get(url).send().await?.error_for_status()?.bytes().await?;
             let got = crate::hex(&<sha2::Sha256 as sha2::Digest>::digest(&body));
@@ -265,7 +280,7 @@ impl Programs {
             }
             std::fs::remove_file(writing.join("build.tar.gz"))?;
             // Checked as it's unpacked, before anything of it runs: `codesign` can't check an app whose program runs.
-            signed_as_ours(&writing, program).await?;
+            signed_as_ours(&writing, program, app).await?;
             std::fs::rename(&writing, &folder)?;
         }
         let path = folder.join(program);
@@ -273,32 +288,39 @@ impl Programs {
             bail!("{program} isn't in its build");
         }
         let server = Arc::new(Server::start(Command::new(&path), &folder.with_extension("log")).await?);
-        running.insert(sha.to_owned(), (server.clone(), std::time::Instant::now()));
+        running.insert(built, (server.clone(), std::time::Instant::now()));
         Ok(server)
     }
 }
 
 
 /// Whether `program` in the build unpacked at `folder` is an app (`<name>.app/...`) that the developer who signed this
-/// One App signed, with Apple's Developer ID, as macOS's `codesign` checks it, every file of it: an app's helper for a
-/// Mac is (`tooling/mac-helper`). On another system, or a One App nobody signed, no program is run.
-async fn signed_as_ours(folder: &std::path::Path, program: &str) -> Result<()> {
+/// One App signed, with Apple's Developer ID, as macOS's `codesign` checks it, every file of it, as the helper of `app`
+/// (its identifier `app.theone.<app>`): an app's helper for a Mac is (`tooling/mac-helper`). On another system, or a
+/// One App nobody signed, no program is run.
+async fn signed_as_ours(folder: &std::path::Path, program: &str, app: &str) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
         let bundle = program.split('/').next().filter(|first| first.ends_with(".app")).context("an app's program for a Mac is in an app it signed")?;
         let team = own_team().await.context("this One App isn't signed by a developer, so it runs no app's program")?;
-        let requirement = format!("=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \"{team}\"");
+        let requirement = format!("=identifier \"{}\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \"{team}\"", identifier(app));
         let checked = Command::new("codesign").args(["--verify", "--strict", "--deep", "-R", &requirement]).arg(folder.join(bundle)).output().await?;
         if !checked.status.success() {
-            bail!("{bundle} isn't signed by the One App's own developer, so it isn't run: {}", String::from_utf8_lossy(&checked.stderr).trim());
+            bail!("{bundle} isn't {app}'s helper, signed by the One App's own developer, so it isn't run: {}", String::from_utf8_lossy(&checked.stderr).trim());
         }
         Ok(())
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (folder, program);
+        let _ = (folder, program, app);
         bail!("an app's program runs only on a Mac, where its developer's signature is checked")
     }
+}
+
+/// The identifier an app's helper for a Mac is signed with (its `CFBundleIdentifier`, `tooling/mac-helper`), which no
+/// other app's helper has.
+pub fn identifier(app: &str) -> String {
+    format!("app.theone.{app}")
 }
 
 /// The team that signed this One App, as `codesign` says it (`TeamIdentifier`), or none.

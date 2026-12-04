@@ -98,6 +98,12 @@ path = "checks/watch.rs"
 name = "wakes"
 path = "checks/wakes.rs"
 
+# Which app's helper a Mac runs for what a server asks, with a hacked server as the opponent (`checks/helpers.rs`):
+# `cargo test -p client --test helpers`.
+[[test]]
+name = "helpers"
+path = "checks/helpers.rs"
+
 # What a device does with what a server asks of it, with a hacked server as the opponent (`checks/signed.rs`):
 # `cargo test -p client --test signed`.
 [[test]]

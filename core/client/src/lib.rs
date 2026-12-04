@@ -117,6 +117,12 @@ pub trait DeviceTools: Send + Sync {
     /// `CallToolResult`. An error is its result too, with `isError`.
     fn call<'a>(&'a self, tool: &'a str, arguments: Value) -> BoxFuture<'a, Result<Value>>;
 
+    /// `call`, for the call its person signed that it's done for (`signed`), none where a grant covers it or the
+    /// network, being built, has no edge: what an app's tools do for whichever app asked differs by it (`stdio::Programs`).
+    fn call_for<'a>(&'a self, tool: &'a str, arguments: Value, _signed: Option<signed::Call>) -> BoxFuture<'a, Result<Value>> {
+        self.call(tool, arguments)
+    }
+
     /// Whether `call`, which this device's person signed, asks for `tool` (without its app's name) with `arguments`:
     /// that it's a call of that tool with them (`signed::asks_for`). An app whose server asks its tools for something
     /// else a person called says here what it allows, which no server can change.

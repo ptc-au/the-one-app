@@ -599,8 +599,8 @@ impl Client {
             let refused = Status::new(code::PERMISSION_DENIED, "NOT_ASKED_BY_ITS_PERSON", format!("This device didn't do {name}: {}", refused.why()));
             json!({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32000, "message": refused.message, "data": refused}})
         };
-        let claim = match self.vouched(tools.as_ref(), tool, name, &arguments, &request["params"]["_meta"]["one/signed"]).await {
-            Ok(claim) => claim,
+        let (claim, signed) = match self.vouched(tools.as_ref(), tool, name, &arguments, &request["params"]["_meta"]["one/signed"]).await {
+            Ok(vouched) => vouched,
             Err(refused) => return refuse(refused),
         };
         // Its server says how long its caller waits (`_meta.timeout`, as gRPC propagates a deadline): what isn't done by
@@ -608,7 +608,7 @@ impl Client {
         let waits = request["params"]["_meta"]["timeout"].as_u64();
         let (tools, tool) = (tools.clone(), tool.to_owned());
         let called = async move {
-            let called = tools.call(&tool, arguments);
+            let called = tools.call_for(&tool, arguments, signed);
             let called = match waits {
                 Some(waits) => tokio::time::timeout(Duration::from_millis(waits), called).await.unwrap_or_else(|_| {
                     Err(anyhow::anyhow!("It wasn't done within the {} ms its caller waits, so it was dropped.", waits))
@@ -651,14 +651,19 @@ impl Client {
     }
 
     /// Whether this device does what a server asks it, `tool` of `tools` (`name` as the network names it) with
-    /// `arguments`, for whoever `signed` says asked (`crate::signed`), and what it claims to do it: what its person didn't
+    /// `arguments`, for whoever `signed` says asked (`crate::signed`), and what it claims to do it, with the call they
+    /// signed: what its person didn't
     /// ask for from a device of theirs, and no grant of theirs covers, is refused and said to Telemetry. A network being
     /// built has no edge to list its person's devices, so there it's done as its server asks.
-    async fn vouched(&self, tools: &dyn DeviceTools, tool: &str, name: &str, arguments: &Value, signed: &Value) -> Result<Option<String>, signed::Refused> {
-        if self.link().network.is_none() {
-            return Ok(None);
-        }
+    async fn vouched(&self, tools: &dyn DeviceTools, tool: &str, name: &str, arguments: &Value, signed: &Value) -> Result<(Option<String>, Option<signed::Call>), signed::Refused> {
         let asked = signed::asked(signed, verified);
+        let called = |asked| match asked {
+            signed::Asked::Signed { call, .. } => Some(call),
+            _ => None,
+        };
+        if self.link().network.is_none() {
+            return Ok((None, called(asked)));
+        }
         let (by, allows) = match &asked {
             signed::Asked::Signed { by, call } => (Some(by.as_str()), tools.allows(tool, arguments, call)),
             _ => (None, false),
@@ -666,8 +671,8 @@ impl Client {
         let theirs = self.theirs(by).await;
         let me = self.key.public().to_string();
         let refused = match signed::decide(auth::now(), &me, theirs.as_ref(), name, arguments, &asked, allows) {
-            signed::Verdict::Asked { claim, .. } => return Ok(Some(claim)),
-            signed::Verdict::Granted(_) | signed::Verdict::About => return Ok(None),
+            signed::Verdict::Asked { claim, .. } => return Ok((Some(claim), called(asked))),
+            signed::Verdict::Granted(_) | signed::Verdict::About => return Ok((None, None)),
             signed::Verdict::Refused(refused) => refused,
         };
         self.report(json!({"name": "one.client.unvouched", "attributes": {"one.tool": name, "one.why": refused.why()}}));
@@ -860,6 +865,13 @@ impl Client {
         if reach.open.as_ref().is_none_or(|open| Arc::ptr_eq(open, was)) {
             reach.open = Some(answered);
         }
+    }
+
+    /// The keys of the network's servers, as its edge lists them now, which no server can change (`addServer` in
+    /// `core/edge/presigner`): the only ones this device's person's keys are handed to. `None` in a network being built,
+    /// which has no edge, where its servers are taken at their word as everything else there is.
+    pub async fn network_servers(&self) -> Result<Option<Vec<String>>> {
+        Ok(self.servers(true).await?.map(|servers| servers.iter().map(|server| server.id.to_string()).collect()))
     }
 
     /// The servers acting for this client's user: the ones it kept, or with `now` the ones it's told when it asks.
