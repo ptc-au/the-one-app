@@ -4,6 +4,8 @@
 // theirs, so a hacked one can pass on, hold up or drop what they asked, and forge or replay nothing. A browser or an
 // assistant holds no key of its own, so this edge, which knows whose each is, signs their calls for them (`attest`),
 // saying whose and which it is, with a key no server holds.
+import { Aes256Gcm, CipherSuite, HkdfSha256 } from "@hpke/core";
+import { XWing } from "@hpke/hybridkem-x-wing";
 import { bytesToHex, hexToBytes, randomBytes } from "@noble/hashes/utils.js";
 import { env } from "cloudflare:workers";
 import { DB, secret } from "./auth.ts";
@@ -56,6 +58,53 @@ export const edgeKey = () =>
     const { x } = (await crypto.subtle.exportKey("jwk", key)) as JsonWebKey;
     return { key, public: bytesToHex(Uint8Array.from(atob(x!.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0))) };
   })());
+
+/** HPKE as the encryption app's `cipher` has it: X-Wing, HKDF-SHA256 and AES-256-GCM. */
+const kem = new XWing();
+const xWing = new CipherSuite({ kem, kdf: new HkdfSha256(), aead: new Aes256Gcm() });
+/** What's encrypted with X-Wing starts with: its HPKE suite's IDs (X-Wing, HKDF-SHA256, AES-256-GCM), then its encapsulated key. */
+const X_WING = [0x64, 0x7a, 0x00, 0x01, 0x00, 0x02];
+const ENCAPPED = 1120;
+const text = (what: string) => new TextEncoder().encode(what);
+const base64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
+const unbase64 = (what: string) => Uint8Array.from(atob(what), (char) => char.charCodeAt(0));
+
+/**
+ * This edge's X-Wing key, which a device encrypts what it sends it by way of a server to (`client::resolve`'s `edge`),
+ * so the server passes it on and reads nothing of it: from its database's secret, which no server holds, as its
+ * signing key is, and published as a machine publishes its own (`client::sealed::x_wing`), signed by that key.
+ */
+let opening: Promise<{ seed: Uint8Array; published: string }> | undefined;
+const edgeXWing = () =>
+  (opening ??= (async () => {
+    const base = await crypto.subtle.importKey("raw", text(await secret()), "HKDF", false, ["deriveBits"]);
+    const seed = new Uint8Array(await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(), info: text("one/edge-x-wing/1") }, base, 256));
+    const { publicKey } = await kem.generateKeyPairDerand(seed);
+    const key = new Uint8Array(await kem.serializePublicKey(publicKey));
+    const signature = new Uint8Array(await crypto.subtle.sign("Ed25519", (await edgeKey()).key, new Uint8Array([...text("one/encryption/2/x-wing\n"), ...key])));
+    return { seed, published: base64(new Uint8Array([...key, ...signature])) };
+  })());
+
+/** What a device encrypted to this edge (`edgeXWing`) for what `about` says, or null where it isn't that. */
+export async function opened(sealed: string, about: string): Promise<Uint8Array | null> {
+  try {
+    const bytes = unbase64(sealed);
+    if (bytes.length <= X_WING.length + ENCAPPED || !X_WING.every((byte, at) => bytes[at] === byte)) return null;
+    const recipientKey = await xWing.kem.deserializePrivateKey((await edgeXWing()).seed.slice().buffer);
+    const enc = bytes.slice(X_WING.length, X_WING.length + ENCAPPED);
+    return new Uint8Array(await xWing.open({ recipientKey, enc, info: text(about) }, bytes.slice(X_WING.length + ENCAPPED)));
+  } catch {
+    return null;
+  }
+}
+
+/** `data` encrypted with AES-256-GCM by the key `key` (base64) for what `about` says: its 12-byte nonce, then that. */
+export async function sealedWith(key: string, about: string, data: string) {
+  const aes = await crypto.subtle.importKey("raw", unbase64(key), "AES-GCM", false, ["encrypt"]);
+  const iv = randomBytes(12);
+  const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: text(about) }, aes, text(data)));
+  return base64(new Uint8Array([...iv, ...sealed]));
+}
 
 /** A tool call that the browser or assistant `device`, which is `who`'s (`users/<name>`), makes, signed by this edge for it. */
 export async function attest(who: string, device: string, name: string, args: Record<string, unknown>): Promise<Signed> {
@@ -169,6 +218,8 @@ export async function mine(device: string) {
     who: `users/${results[0].name}`,
     devices: results.map(({ id }) => id),
     edge: (await edgeKey()).public,
+    // What a device encrypts to this edge with, by way of a server (`edgeXWing`).
+    x_wing: (await edgeXWing()).published,
     grants: grants.results.map(({ arguments: given, ...grant }) => ({ ...grant, arguments: JSON.parse(given) })),
     // The servers its person's keys are handed to.
     servers: await servers(),

@@ -21,7 +21,7 @@ import Bowser from "bowser";
 import * as z from "zod";
 import { keepGoogle, keepNetwork, MOST, removeAll, setOwn } from "./pictures.ts";
 import { bound, traced } from "./traced.ts";
-import { addOwner, addServer, owners, proves, servers } from "./signed.ts";
+import { addOwner, addServer, opened, owners, proves, sealedWith, servers } from "./signed.ts";
 import type { AuthContext, BetterAuthOptions, BetterAuthPlugin, DBAdapter, GenericEndpointContext, User as AuthUser } from "better-auth";
 
 declare global {
@@ -1319,7 +1319,9 @@ export interface Ask {
   check?: boolean;
   /** With `picture`: the picture the person sets for themselves, as base64, or null to go back to Google's. */
   image?: unknown;
-  /** With `passkey_request`: the sign-in page's request (`PASSKEY_REQUESTS`), what it sends, as a GET's query or a POST's JSON, and the cookies it was given back. */
+  /** With `passkey_request`: `{ path, body, cookie, reply }` as JSON, encrypted to this edge by the device that asks, or as it was before, these: */
+  request?: unknown;
+  /** the sign-in page's request (`PASSKEY_REQUESTS`), what it sends, as a GET's query or a POST's JSON, and the cookies it was given back. */
   path?: unknown;
   body?: unknown;
   cookie?: unknown;
@@ -1786,7 +1788,23 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
   // Its query makes it a page of its own: a browser that has the sign-in page open already (Safari, from the app) loads it
   // afresh, where a link that differs only after `#` kept what that page was doing (21 Nov: Unlock with Passkey's error).
   if (ask === "passkey") return { link: `${origin}/sign-in/?passkey#passkey=${await invitation(adapter, user, 15 * 60 * 1000, about.device)}` };
-  if (ask === "passkey_request") return passkeyRequest(auth, origin, user, String(about.path ?? ""), about.body, String(about.cookie ?? ""));
+  // A phone's app sends its passkey's request encrypted to this edge (`request`, which its device encrypts: `edge` in
+  // `client::resolve`), with the key its answer is encrypted with (`reply`), so the server that passes both on reads
+  // and changes neither: not the session's cookies, the key a passkey's PRF output derives, nor the servers listed.
+  // One whose device doesn't encrypt it yet sends it as JSON; an app from before sends it as it is.
+  if (ask === "passkey_request") {
+    if (about.request === undefined) return passkeyRequest(auth, origin, user, String(about.path ?? ""), about.body, String(about.cookie ?? ""));
+    const sealed = await opened(String(about.request), "one/edge/1");
+    let asked: { path?: unknown; body?: unknown; cookie?: unknown; reply?: unknown };
+    try {
+      asked = JSON.parse(sealed ? new TextDecoder().decode(sealed) : String(about.request));
+    } catch {
+      return { error: "That isn't a passkey's request." };
+    }
+    if (typeof asked.reply !== "string" || !/^[A-Za-z0-9+/]{43}=$/.test(asked.reply)) return { error: "A passkey's request says the key its answer is encrypted with." };
+    const answer = await passkeyRequest(auth, origin, user, String(asked.path ?? ""), asked.body, String(asked.cookie ?? ""));
+    return "error" in answer ? answer : { sealed: await sealedWith(asked.reply, "one/sign-in/1/passkey-answer", JSON.stringify(answer)) };
+  }
   // A device that holds this person's key encrypted it to the passkey they confirmed there, whose PRF output derives
   // `prf_key`. It's kept only for that passkey, and only while that's its key: whatever else a device sends, as one
   // on a build that encrypted it to every passkey did, is never kept.
