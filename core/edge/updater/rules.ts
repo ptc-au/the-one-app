@@ -236,8 +236,6 @@ export function update(
   const reported: Record<string, Reported> = copy(wasReported);
   const heard: Heard = { presence, reported, actsFor, now, said: [] };
   const keep = new Set<string>();
-  // Kept by the edge before its update was its own (0.34.294), which held the servers' as `updating_edge`.
-  if ((state.network_update_status as string) === "updating_edge") finish(state, heard);
   // A server the relay no longer knows, which it forgot as it was gone too long, is forgotten here too.
   const forget = Object.keys(reported).filter((key) => !(key in presence));
   for (const key of forget) delete reported[key];
