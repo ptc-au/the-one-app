@@ -269,20 +269,20 @@ defmodule GoogleDrive do
         upload = inputs["upload"] ->
           case OneCore.Artifact.read(at.call.own, upload) do
             {:ok, bytes, _tag} -> bytes
-            :absent -> raise "Nothing was uploaded as #{upload}: send the file to the link the upload tool gives (the command's --upload-from does it) and give the name it answers, or give data in base64."
+            :absent -> raise OneCore.Call.Refused, "Nothing was uploaded as #{upload}: send the file to the link the upload tool gives (the command's --upload-from does it) and give the name it answers, or give data in base64."
           end
 
         data = inputs["data"] ->
           case Base.decode64(data, ignore: :whitespace) do
             {:ok, bytes} -> bytes
-            :error -> raise "data isn't base64."
+            :error -> raise OneCore.Call.Refused, "data isn't base64."
           end
 
         true ->
-          raise "Give upload, or data in base64: what to upload."
+          raise OneCore.Call.Refused, "Give upload, or data in base64: what to upload."
       end
 
-    type = inputs["type"] || metadata["mimeType"] || raise("Give type: the file's MIME type, like application/pdf.")
+    type = inputs["type"] || metadata["mimeType"] || raise(OneCore.Call.Refused, "Give type: the file's MIME type, like application/pdf.")
 
     started =
       request(at, "POST", @upload,
