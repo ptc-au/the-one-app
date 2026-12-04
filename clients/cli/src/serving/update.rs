@@ -238,11 +238,17 @@ const TAKES_OVER: u64 = 6404;
 ///
 /// Where the `one` changes with it, or the build is older than `TAKES_OVER`, the system starts both in the server's
 /// place: a program that ends to run a newer one ends what it started.
+///
+/// Where neither the `one` nor the code changes, as in a release of the UI library, the edge or the core's apps alone,
+/// the server running takes it in place, and nothing starts (`switch`).
 pub(super) async fn go(here: &Here, record: &mut Record, server: &mut Server, launch: &Launch, reports: &Reports) -> Result<()> {
     let mut going = None;
     *record = here.change(|record| going = record.go(now()))?;
     let Some(next) = going else { return Ok(()) };
     let current = record.current.clone().context("a build it's on")?;
+    if next.program == current.program && server.switches && here.same_code(&server.booted, &next.build)? {
+        return switch(here, record, server, launch, reports, &next).await;
+    }
     if next.program != current.program || count(&next.build) < TAKES_OVER {
         println!("Taking {} with one {} by restarting", next.build, next.program);
         stop(&mut server.child, &record.told(ServerDaemonStatus::Stopping)).await?;
@@ -291,8 +297,11 @@ pub(super) async fn go(here: &Here, record: &mut Record, server: &mut Server, la
                     (stopped - spawned - standby).as_millis()
                 );
             }
-            *record = taken(here, reports, &mut beside.as_mut().context("the build that took over")?.child, &next, true, spawned).await?;
-            *server = beside.context("the build that took over")?;
+            let mut beside = beside.context("the build that took over")?;
+            let ended;
+            (*record, ended) = taken(here, reports, &mut beside, &next, true).await?;
+            reports.started(&next.build, ended, spawned);
+            *server = beside;
             Ok(())
         }
         Takeover::Stayed => {
@@ -309,6 +318,35 @@ pub(super) async fn go(here: &Here, record: &mut Record, server: &mut Server, la
         }
         _ => didnt_start(here, reports, &next, true, &launch.program, spawned, why).await,
     }
+}
+
+/// Takes `next`, whose code is the build's the server running was started on (`Here::same_code`), in place: the
+/// server goes on as it is, nothing stopping and nothing asked of it lost, and serves `next`'s UI library and edge and
+/// takes the network's core apps to it (`OneCore.Release.switch/2`). It's on it once it says so at the network's edge,
+/// within `START`. One that doesn't is started again on it, as where the `one` changes with it.
+async fn switch(here: &Here, record: &mut Record, server: &mut Server, launch: &Launch, reports: &Reports, next: &Pair) -> Result<()> {
+    let began = Instant::now();
+    let root = here.build(&next.build).to_string_lossy().into_owned();
+    // It says the update is under way, as one that takes it beside does, and then that it's on it.
+    tell(&mut server.child, &record.told(ServerDaemonStatus::Running)).await;
+    tell(&mut server.child, &Told::Switch { switch: Switch { build: next.build.clone(), root } }).await;
+    let switched = within("say it's on it at the network's edge", async {
+        while let Some(heard) = server.said.recv().await {
+            if matches!(heard.said, Some(Said::Reported { ref build }) if *build == next.build) {
+                return Ok(());
+            }
+        }
+        bail!("it stopped before it was on it")
+    })
+    .await;
+    if let Err(why) = switched {
+        println!("It didn't take {} in place, so it's started on it: {why:#}", next.build);
+        stop(&mut server.child, &record.told(ServerDaemonStatus::Stopping)).await?;
+        return Err(again(here, &launch.program));
+    }
+    println!("Took {} in place in {} ms", next.build, began.elapsed().as_millis());
+    (*record, _) = taken(here, reports, server, next, true).await?;
+    Ok(())
 }
 
 /// The latest builds for this kind of machine, by what they are (`server-code`, `one`), each with a link to it, as the

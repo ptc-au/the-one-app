@@ -103,12 +103,59 @@ impl Here {
         Ok(self.build(build))
     }
 
-    /// Removes the builds and programs the record names as neither current, previous nor next, and the runtimes no
-    /// build kept is put together from. Only as the server starts, on current or next.
-    pub(super) fn prune(&self, record: &Record) -> Result<()> {
+    /// Whether the builds `a` and `b` put together here run the same code, so a server running `a` takes `b` in place
+    /// (`Told::Switch`): the same runtime, and One Core's compiled code and its release's files the same but for the
+    /// build's name, which `mix release` writes in them (its `.rel`, boot scripts and `sys.config`). Their UI library
+    /// and edge may differ.
+    pub(super) fn same_code(&self, a: &str, b: &str) -> Result<bool> {
+        let runtime = |build: &str| fs::read(self.build(build).join("runtime")).ok();
+        if runtime(a).is_none() || runtime(a) != runtime(b) {
+            return Ok(false);
+        }
+        // Each file's bytes with the build's name in them as `a`'s.
+        let code = |build: &str| -> Result<Vec<(usize, PathBuf, Vec<u8>)>> {
+            let folder = self.build(build);
+            let lib = fs::read_dir(folder.join("lib"))?
+                .filter_map(|entry| entry.ok())
+                .find(|entry| entry.file_name().to_string_lossy().starts_with("one_core-"))
+                .context("a build has One Core's code")?;
+            let mut files = Vec::new();
+            for (each_root, root) in [lib.path(), folder.join("releases").join(build)].into_iter().enumerate() {
+                let mut folders = vec![root.clone()];
+                while let Some(each) = folders.pop() {
+                    for entry in fs::read_dir(&each)? {
+                        let path = entry?.path();
+                        if path.is_dir() {
+                            folders.push(path);
+                        } else {
+                            let (bytes, mut named, mut at) = (fs::read(&path)?, Vec::new(), 0);
+                            while at < bytes.len() {
+                                if bytes[at..].starts_with(build.as_bytes()) {
+                                    named.extend_from_slice(a.as_bytes());
+                                    at += build.len();
+                                } else {
+                                    named.push(bytes[at]);
+                                    at += 1;
+                                }
+                            }
+                            files.push((each_root, path.strip_prefix(&root)?.to_owned(), named));
+                        }
+                    }
+                }
+            }
+            files.sort();
+            Ok(files)
+        };
+        Ok(code(a)? == code(b)?)
+    }
+
+    /// Removes the builds and programs the record names as neither current, previous nor next, nor `booted`, the build
+    /// the server running was started on, which it may have taken another in place of (`Told::Switch`), and the
+    /// runtimes no build kept is put together from. Only as the server starts or takes a build, on current or next.
+    pub(super) fn prune(&self, record: &Record, booted: &str) -> Result<()> {
         let pairs = [&record.current, &record.previous, &record.next];
         let named = |name: &str| {
-            pairs.iter().filter_map(|pair| pair.as_ref()).any(|pair| pair.build == name || pair.program == name)
+            name == booted || pairs.iter().filter_map(|pair| pair.as_ref()).any(|pair| pair.build == name || pair.program == name)
         };
         // Programs of the other kind are of a `one` no longer in place.
         for kept in fs::read_dir(self.folder.join("programs")).into_iter().flatten() {

@@ -168,6 +168,8 @@ type Server = {
   stopped?: boolean;
   /** When it hung, after which it never does or says anything again, until it restarts itself. */
   hung?: number;
+  /** Whether it was told to go on a build whose code is its own, which it takes in place, connected and answering. */
+  inPlace?: boolean;
 };
 
 type World = {
@@ -200,6 +202,8 @@ type Setup = {
   fails: number;
   alarms: number;
   answersLate?: boolean;
+  /** Whether each build a server's told to go on has the code of the one it runs, which it may then take in place. */
+  inPlace?: boolean;
   /** The most states to look at, where it's more than the model checker's own. */
   most?: number;
 };
@@ -272,7 +276,7 @@ function machine(setup: Setup): Machine<World> {
         if (server.doing === "latest") record = serve(record, world.now, { step: "stayed", why: "it didn't say the latest builds within 180 s" }).record;
         if (server.doing === "take") record = serve(record, world.now, { step: "checked" }).record;
         record = serve(record, world.now, { step: "ended_unasked", why: "The server stopped: exit status: 1" }).record;
-        const stopped = { ...server, record, doing: undefined, up: "stopped" as const, hung: undefined, stopped: true, told: undefined };
+        const stopped = { ...server, record, doing: undefined, up: "stopped" as const, hung: undefined, stopped: true, told: undefined, inPlace: undefined };
         const restarted = { ...world, servers: { ...world.servers, [key]: stopped } };
         out.push([`${key} restarts itself, as it stayed hung`, server.up === "running" ? tell(restarted, { seen: key }) : restarted]);
         continue;
@@ -316,6 +320,26 @@ function machine(setup: Setup): Machine<World> {
             const { record, status } = serve(server.record, world.now, { step: "go" });
             return says(world, key, { ...server, record, up: "going", answering: false, since: world.now, told: undefined }, status, lost);
           });
+        // Or, where the build it's told to go on has the code of the one it runs (`Here::same_code`), it takes it in
+        // place, connected and answering all the while (`switch` in `update.rs`): it says it's verifying, then that
+        // it's on the build, and then that it's running, as a build started on it says.
+        if (setup.inPlace && status === "checked" && server.record.next?.build === server.target && server.told === "go" && !server.inPlace)
+          add(`${key} goes, to take it in place`, (lost) => {
+            const { record, status } = serve(server.record, world.now, { step: "go" });
+            // Its `one serve` ends it within `START` either way, as it does a restart (`RESTARTING`).
+            return says(world, key, { ...server, record, inPlace: true, told: undefined, since: world.now }, status, lost);
+          });
+        if (server.inPlace) {
+          const { status } = serve(server.record, world.now, { step: "status" });
+          add(`${key} takes ${server.record.next!.build} in place`, (lost) => says(world, key, { ...server, build: server.record.next!.build, inPlace: undefined }, status, lost));
+          // One that doesn't say so within `START` is started again on it, as its `one serve` stops it: its restart
+          // ends within `RESTARTING` of its going all the same.
+          if (world.fails > 0)
+            out.push([
+              `${key} didn't take ${server.record.next!.build} in place, so it restarts on it`,
+              tell({ ...world, fails: world.fails - 1, servers: { ...world.servers, [key]: { ...server, inPlace: undefined, up: "restarting", answering: false } } }, { seen: key }),
+            ]);
+        }
         // Or what it says of it arrives after its connection closed.
         if (status === "checked" && server.record.next?.build === server.target && server.told === "go") {
           const { record, status } = serve(server.record, world.now, { step: "go" });
@@ -336,7 +360,7 @@ function machine(setup: Setup): Machine<World> {
       }
       if (server.up === "going") out.push([`${key}'s connection closes as it restarts`, tell({ ...world, servers: { ...world.servers, [key]: { ...server, up: "restarting" } } }, { seen: key })]);
       // Its program starts the pair its record says, a new build that says what it is before its connection opens.
-      const started = (record: Record): Server => ({ ...server, record, build: (record.server_update_status === "verifying" ? record.next : record.current)!.build, up: "connecting", answering: false, asked: undefined, doing: undefined });
+      const started = (record: Record): Server => ({ ...server, record, build: (record.server_update_status === "verifying" ? record.next : record.current)!.build, up: "connecting", answering: false, asked: undefined, doing: undefined, inPlace: undefined });
       if (server.up === "restarting") {
         // On the pair it's verifying.
         const { record, status } = serve(server.record, world.now, { step: "begun", subject: "network" });
@@ -350,7 +374,7 @@ function machine(setup: Setup): Machine<World> {
       }
       // The build it's verifying says it's running at the network's edge, which keeps it, before its connection opens
       // or after.
-      if ((server.up === "connecting" || server.up === "running") && !running(server)) {
+      if ((server.up === "connecting" || server.up === "running") && !running(server) && !server.inPlace) {
         const { record, status } = serve(server.record, world.now, { step: "started", verifying: true });
         add(`${key} says it's running on ${server.build}`, (lost) => says(world, key, { ...server, record, since: server.up === "running" ? undefined : server.since }, status, lost));
       }
@@ -359,7 +383,7 @@ function machine(setup: Setup): Machine<World> {
       // The environment stops a server, at any step, its machine with it, and it starts again later on the pair its record
       // says, as `one serve run` does.
       if (server.up !== "stopped" && !server.stopped && world.crashes > 0) {
-        const stopped = { ...world, crashes: world.crashes - 1, servers: { ...world.servers, [key]: { ...server, up: "stopped" as const, answering: false, stopped: true, told: undefined, doing: undefined, since: undefined } } };
+        const stopped = { ...world, crashes: world.crashes - 1, servers: { ...world.servers, [key]: { ...server, up: "stopped" as const, answering: false, stopped: true, told: undefined, doing: undefined, since: undefined, inPlace: undefined } } };
         out.push([`${key} stops`, tell(stopped, { seen: key })]);
       }
       if (server.up === "stopped") {
@@ -483,6 +507,10 @@ export const machines: Machine<World>[] = [
   machine({ name: "a newer build, and a report lost", actsFor: PTC, builds: 2, crashes: 0, loses: 1, fails: 0, alarms: 3 }),
   machine({ name: "a newer build, and an update failing", actsFor: PTC, builds: 2, crashes: 0, loses: 0, fails: 1, alarms: 3 }),
   machine({ name: "a newer build, and a server hanging at any step", actsFor: PTC, builds: 2, crashes: 0, hangs: true, loses: 0, fails: 0, alarms: 3, most: 50_000_000 }),
+  // Releases of the UI library, the edge or the core's apps alone, which a server may take in place or start on.
+  machine({ name: "a server taking builds in place, stopping", actsFor: { n: ["network"] }, builds: 2, crashes: 1, loses: 0, fails: 0, alarms: 3, inPlace: true }),
+  machine({ name: "servers taking builds in place, one failing to", actsFor: PTC, builds: 2, crashes: 0, loses: 0, fails: 1, alarms: 3, inPlace: true }),
+  machine({ name: "a server taking builds in place, a report lost", actsFor: { n: ["network"] }, builds: 2, crashes: 0, loses: 1, fails: 0, alarms: 3, inPlace: true }),
   machine({ name: "a server hanging, which the relay keeps as ready", actsFor: PTC, builds: 1, crashes: 0, hangs: true, keepsHung: true, loses: 0, fails: 0, alarms: 4 }),
   machine({ name: "Andre's two servers and a group's, one stopping", actsFor: { a: ["users/andre"], b: ["users/andre"], y: ["groups/systems"] }, builds: 1, crashes: 1, loses: 0, fails: 0, alarms: 4 }),
   machine({

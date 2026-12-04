@@ -132,7 +132,9 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
         let _ = server.child.kill().await;
         return didnt_start(here, reports, &pair, verifying, &program, spawned, why).await;
     }
-    record = taken(here, reports, &mut server.child, &pair, verifying, spawned).await?;
+    let ended;
+    (record, ended) = taken(here, reports, &mut server, &pair, verifying).await?;
+    reports.started(&pair.build, ended, spawned);
     system::ready(&key)?;
 
     let stopping = stopped();
@@ -191,10 +193,13 @@ pub(super) struct Launch {
     relays: relay::Relays,
 }
 
-/// A build of this server, started: the process and what it says.
+/// A build of this server, started: the process and what it says, the build it was started on, and whether it takes a
+/// build whose code is its own in place (`Said::Running`'s `switches`).
 pub(super) struct Server {
     pub child: Child,
     pub said: UnboundedReceiver<Heard>,
+    pub booted: String,
+    pub switches: bool,
 }
 
 impl Launch {
@@ -248,7 +253,7 @@ impl Launch {
             #[cfg(target_os = "linux")]
             self.relays.clone(),
         )?;
-        Ok(Server { child, said })
+        Ok(Server { child, said, booted: pair.build.clone(), switches: false })
     }
 }
 
@@ -272,7 +277,7 @@ impl Server {
                 last.push_back(heard.line.clone());
                 match heard.said {
                     Some(Said::Standby) if standby => return Ok(()),
-                    Some(Said::Running { .. }) => running = true,
+                    Some(Said::Running { switches, .. }) => (running, self.switches) = (true, switches),
                     Some(Said::Reported { build }) if build == pair.build => reported = true,
                     Some(Said::Waiting { .. }) => deadline = Instant::now() + START,
                     _ => {}
@@ -295,35 +300,23 @@ impl Server {
     }
 }
 
-/// The build of `pair`, started `spawned`, said it's running at the network's edge: its pair is kept, the build `verifying`
-/// says it's verifying or not, and it's told so, and the start reported. Gives the record as it is then.
-pub(super) async fn taken(
-    here: &Here,
-    reports: &Reports,
-    server: &mut Child,
-    pair: &Pair,
-    verifying: bool,
-    spawned: Instant,
-) -> Result<Record> {
+/// The server is on the build of `pair`, said at the network's edge, as one started on it or one that took it in place:
+/// its pair is kept, the build `verifying` says it's verifying or not, and it's told so, and an update reported. Gives
+/// the record as it is then, and why the run before ended, which a start reports (`Reports::started`).
+pub(super) async fn taken(here: &Here, reports: &Reports, server: &mut Server, pair: &Pair, verifying: bool) -> Result<(Record, Option<String>)> {
     let mut started = Started::default();
     let record = here.change(|record| started = record.started(pair, verifying))?;
-    let Started { ended: restarted, began, from } = started;
-    let from = from.unwrap_or_default();
+    let from = started.from.clone().unwrap_or_default();
     if verifying {
         println!("The server is on the build {} now, from {from}.", pair.build);
     }
-    here.prune(&record)?;
-    tell(server, &record.told(ServerDaemonStatus::Running)).await;
-    // A start says why the run before ended: what this program saw, or nothing where it saw nothing, as when it was
-    // killed or its machine lost power.
-    let why = restarted.unwrap_or_else(|| "It ended without saying why: killed, or its machine lost power".to_owned());
-    reports.report(json!({"name": "one.server.start", "took": spawned.elapsed().as_secs_f64() * 1000.0,
-        "attributes": {"one.server.build": pair.build, "one.server.restart.reason": why}}));
+    here.prune(&record, &server.booted)?;
+    tell(&mut server.child, &record.told(ServerDaemonStatus::Running)).await;
     if verifying {
-        reports.update(&from, &pair.build, began.map(since), None, "took");
+        reports.update(&from, &pair.build, started.began.map(since), None, "took");
     }
     reports.tell_meanwhile();
-    Ok(record)
+    Ok((record, started.ended))
 }
 
 /// The server on `pair` didn't start, for `why`: it's reported, and a pair being verified is gone back from, and the

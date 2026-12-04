@@ -10,7 +10,8 @@
 //!   (`system`). This program only ends, non-zero where it failed. A server runs on Linux only.
 //! - `server_update_status` (`ServerUpdateStatus`), while it's active: up to date, downloading the latest server
 //!   build and `one` together and checking the build starts (`prepare`), checked, verifying the pair once it's told
-//!   to go (`go`), which is starting both in the server's place, as every update restarts it, and up to date again,
+//!   to go (`go`), which is starting both in the server's place, or, where the build's code is the one running's and
+//!   `one` stays, the server taking it in place (`switch`), and up to date again,
 //!   kept or gone back. Its network's updater (`core/edge/updater/updater.ts`) decides when, one server at a time.
 //!   A build is started only by the `one` the record pairs it with.
 //!
@@ -71,7 +72,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::timeout;
 
-use client::serve::{Said, ServerDaemonStatus, ServerMembership, ServerUpdateStatus, Told};
+use client::serve::{Said, ServerDaemonStatus, ServerMembership, ServerUpdateStatus, Switch, Told};
 use client::{Client, target};
 
 /// The public half of the key the platform signs each build it publishes with, BUILD_SIGNING_KEY in `tooling/release`
@@ -137,6 +138,14 @@ impl Reports {
             record["error"] = json!(error);
         }
         self.report(record);
+    }
+
+    /// A start of the server on `build`, begun at `spawned`, saying why the run before ended, `ended`: what this program
+    /// saw, or nothing where it saw nothing, as when it was killed or its machine lost power.
+    fn started(&self, build: &str, ended: Option<String>, spawned: Instant) {
+        let why = ended.unwrap_or_else(|| "It ended without saying why: killed, or its machine lost power".to_owned());
+        self.report(json!({"name": "one.server.start", "took": spawned.elapsed().as_secs_f64() * 1000.0,
+            "attributes": {"one.server.build": build, "one.server.restart.reason": why}}));
     }
 
     /// Tells a server what's reported meanwhile, as asking any server anything has the client tell it what's kept,
