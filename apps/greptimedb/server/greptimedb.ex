@@ -2,31 +2,36 @@ defmodule GreptimeDB do
   @moduledoc """
   GreptimeDB: the network's telemetry, what its servers, clients and edge did, kept in GreptimeDB (`GreptimeDB.Server`),
   with its data in a bucket of its own, and read in SQL (`sql`): all of it by the network's owners, and by anyone else
-  as `GreptimeDB.Scope` lets them. Its service is on every network server that can run it, the Cloudflare fallback
-  among them, and one at a time runs GreptimeDB, the leader (`GreptimeDB.Leader`): the server holding the app's
-  database lease, which its job `elect` asks each minute. The leader saves GreptimeDB's metadata to the app's artifact
-  each minute, and a server elected after it starts from that, so it reads the bucket's data as the last one left it.
+  as `GreptimeDB.Scope` lets them. GreptimeDB runs in the one container the network has of it, on Cloudflare,
+  whichever server starts it, and only while it's used.
 
   Each server's OpenTelemetry SDK exports what it gathered once a minute (`OneCore.Otlp`, the hook `exported`), and
   each client what it gathered of itself (the hook `measured`), stamped with the device and person its request proved
-  it is. Both go to GreptimeDB as they are, OTLP over HTTP. The edge's spans (`edge/worker.ts`) are kept a minute at a
-  time in the app's own artifact, and sent on from there each minute (`edge/1`), so what the edge saw while no server
-  answered it arrives once one does. So does what the servers export while none runs GreptimeDB, as at a leader's
-  restart (a deploy): it's kept there the same way, and sent on once one does. Telemetry about that failing can't be
-  told through it, so a failure to keep it is dropped.
+  it is; the edge keeps its spans a minute at a time (`edge/worker.ts`). Each export is kept in the app's own artifact
+  as it is, OTLP, and sent on from there in a batch (`ingest/1`), oldest first: as a server has exported for
+  `@every` since its last batch, and before a query, so GreptimeDB's container runs a few minutes in ten while servers
+  run, and not at all while none does. A batch sent has the alert rules evaluated, so they're evaluated as telemetry
+  arrives, and not while none does.
   """
   @behaviour OneCore.App
-  alias GreptimeDB.{Leader, Record, Rules, Server}
+  alias GreptimeDB.{Record, Rules, Server}
   alias OneCore.{Artifact, Call, Service}
   alias OpenTelemetryAPIExperimental.Counter
   require Counter
 
-  # The blob of the app's artifact that says who the leader is, and GreptimeDB's metadata as it last saved it.
+  # The blob of the app's artifact a server before kept GreptimeDB's metadata in, where it ran it on its own disk.
   @metadata "metadata"
 
-  # How many of the blobs kept in the artifact are sent on at a time, and how many are kept at most (the newest).
-  @edge_batch 60
-  @kept 1000
+  # The blob that says which server sends the kept exports on, until when (`take/3`).
+  @sending "sending"
+
+  # How often a server that's exporting sends a batch, and how long one may take before another server may send, ms.
+  @every 10 * 60_000
+  @hold 5 * 60_000
+
+  # How many kept exports a batch sends at most, and how many are kept at most (the newest).
+  @batch 1000
+  @kept 5000
 
   # OTLP's export requests, by signal, as OpenTelemetry's exporters' protobuf modules name them.
   @messages %{
@@ -45,8 +50,8 @@ defmodule GreptimeDB do
   @impl true
   def requires,
     do: %{
-      "core" => ">= 0.48.58",
-      "database" => "to run GreptimeDB on one server at a time, and keep its alert rules"
+      "core" => ">= 0.50.4",
+      "database" => "to keep its alert rules"
     }
 
   @impl true
@@ -57,11 +62,6 @@ defmodule GreptimeDB do
       "GREPTIMEDB_SECRET_ACCESS_KEY" => "to keep GreptimeDB's data in its bucket"
     }
   end
-
-  # The server holding the app's database lease is elected each minute, so GreptimeDB runs where the lease is; and the
-  # alert rules are evaluated each minute, as Prometheus's are.
-  @impl true
-  def jobs, do: [%{tool: "elect", every: 60}, %{tool: "evaluate", every: 60}]
 
   @alert %{
     type: "object",
@@ -254,23 +254,19 @@ defmodule GreptimeDB do
       },
       %{
         name: "evaluate",
-        description: "Evaluates the alert rules once, as its scheduled job does each minute",
+        description: "Evaluates the alert rules once, as a batch of telemetry sent to GreptimeDB does",
         inputs: %{type: "object", properties: %{}},
         outputs: %{type: "object", properties: %{rules: %{type: "integer"}, judged: %{type: "integer"}}}
-      },
-      %{
-        name: "elect",
-        description:
-          "Has GreptimeDB run on this server, as the one that runs it for the network, where it doesn't already. Its scheduled job calls it each minute on the server holding the app's database lease",
-        inputs: %{type: "object", properties: %{}},
-        outputs: %{type: "object", properties: %{}}
       }
     ]
   end
 
   @impl true
   # What this server's SDK exported, which is told on a server acting for the network.
-  def hook("exported", %{"signal" => signal, "otlp" => otlp}, call), do: write(call, signal, otlp)
+  def hook("exported", %{"signal" => signal, "otlp" => otlp}, call) do
+    keep(call, signal, Base.decode64!(otlp))
+    due(call)
+  end
 
   # What a client exported of itself, as from the device and person its request proved it is, whatever it says of
   # itself.
@@ -279,7 +275,7 @@ defmodule GreptimeDB do
 
     for %{"signal" => signal, "otlp" => otlp} <- exports,
         is_map_key(@messages, signal),
-        do: write(call, signal, Base.encode64(stamp(signal, Base.decode64!(otlp), proved)))
+        do: keep(call, signal, stamp(signal, Base.decode64!(otlp), proved))
 
     :ok
   end
@@ -298,13 +294,8 @@ defmodule GreptimeDB do
         %{"apps" => apps, "me" => OneCore.User.owner(call.actor || "")}
       end
 
-    server = leader(call) || raise(Call.Refused, "GreptimeDB isn't running on any server just now")
-    Service.call(call, Server, :query, [sql, reader], server)
-  end
-
-  def call("elect", _inputs, call) do
-    Service.call(call, Server, :elect)
-    %{}
+    ingest(call)
+    Service.call(call, Server, :query, [sql, reader], server(call))
   end
 
   def call("alert_rules", _inputs, call), do: %{rules: Rules.list(call)}
@@ -318,15 +309,11 @@ defmodule GreptimeDB do
     %{candidates: Rules.candidates(call, since, inputs["limit"] || 200)}
   end
 
-  # Nothing to evaluate against while GreptimeDB runs nowhere: the alerts stay as they were. The edge is told who's
-  # subscribed to them either way, for its own alert where no server answers.
+  # The edge is told who's subscribed to the alerts too, for its own alert where no server answers.
   def call("evaluate", _inputs, call) do
     Rules.subscribed(call)
-
-    case leader(call) do
-      nil -> %{rules: 0, judged: 0}
-      server -> Rules.evaluate(call, &Service.call(call, Server, :query, [&1, nil], server))
-    end
+    server = server(call)
+    Rules.evaluate(call, &Service.call(call, Server, :query, [&1, nil], server))
   end
 
   def call("record", %{"records" => records}, _call) do
@@ -353,54 +340,90 @@ defmodule GreptimeDB do
   end
 
   @doc """
-  The server `me` elected leader at `now` (`GreptimeDB.Leader.elect/3`), giving the blob it named: who leads, the
-  metadata saved last and until when the leader waits, what `GreptimeDB.Server` starts from. Called by it.
+  Sends the exports kept in the app's artifact on to GreptimeDB, oldest first, up to `@batch`, and removes each once
+  it's there; then has the alert rules evaluated. One server at a time sends (`take/3`), so none is sent twice; one
+  that finds another sending sends nothing. The newest `@kept` are kept, so a GreptimeDB that never comes back doesn't
+  fill the bucket. Called before a query, and by `due/1`.
   """
-  def elect(call, me, now), do: change(call, &Leader.elect(&1, me, now))
+  def ingest(call) do
+    me = Service.server()
+    {taken, _now} = Artifact.get_and_update(call.own, @sending, &sending(&1, me))
 
-  @doc """
-  Whether the server `me` is the leader still at `now`, or the first, renewing its lease (`GreptimeDB.Leader.resume/3`).
-  Called by `GreptimeDB.Server`.
-  """
-  def resume(call, me, now), do: change(call, &Leader.resume(&1, me, now))
+    if taken do
+      try do
+        migrate(call)
+        {old, names} = call.own |> Artifact.list("otlp/") |> Enum.sort() |> then(&Enum.split(&1, -@kept))
+        for name <- old, do: Artifact.remove(call.own, name)
+        sent = names |> Enum.take(@batch) |> Enum.chunk_every(50) |> Enum.flat_map(&sent(call, &1))
+        if sent != [], do: call("evaluate", %{}, call)
+      after
+        Artifact.get_and_update(call.own, @sending, &{nil, released(&1 && JSON.decode!(&1), me)})
+      end
+    end
 
-  @doc """
-  The blob, where the server `me`, starting again at `now`, is the leader still, or the first, and otherwise `false`
-  (`GreptimeDB.Leader.resumed/3`). Called by `GreptimeDB.Server`.
-  """
-  def resumed(call, me, now), do: change(call, &Leader.resumed(&1, me, now))
+    :ok
+  end
 
-  @doc """
-  GreptimeDB's metadata, `snapshot`, saved by the server `me` at `now` where it's still the leader: `kept`, or `lost`
-  (`GreptimeDB.Leader.save/4`). Called by `GreptimeDB.Server`.
-  """
-  def save(call, me, snapshot, now), do: change(call, &Leader.save(&1, me, snapshot, now))
-
-  # The blob `metadata` changed by `change` (`OneCore.Artifact.get_and_update/3`), as JSON, giving what it gives.
-  defp change(call, change) do
-    {get, _now} =
-      Artifact.get_and_update(call.own, @metadata, fn data ->
-        was = data && JSON.decode!(data)
-        {get, now} = change.(was)
-        {get, if(now == was, do: data, else: JSON.encode!(now))}
-      end)
-
-    get
+  # `take/3` of the blob as it's kept, JSON.
+  defp sending(data, me) do
+    case take(data && JSON.decode!(data), me, System.os_time(:millisecond)) do
+      {true, now} -> {true, JSON.encode!(now)}
+      {false, _was} -> {false, data}
+    end
   end
 
   @doc """
-  Sends the minutes kept in the app's artifact on to GreptimeDB, oldest first, and removes each once it's there: the
-  edge's, and what servers exported while none ran it. The newest `@kept` are kept, so a GreptimeDB that never comes
-  back doesn't fill the bucket. Called by `GreptimeDB.Server` each minute.
+  Whether `me` sends the kept exports at `now` (ms since the epoch), and the blob that says so, for
+  `OneCore.Artifact.get_and_update/3`: not while another holds it, until its `until`, which a server that stopped
+  partway lets run out.
   """
-  def edge(call) do
-    {old, names} = call.own |> Artifact.list("otlp/") |> Enum.sort() |> then(&Enum.split(&1, -@kept))
-    for name <- old, do: Artifact.remove(call.own, name)
+  def take(%{"by" => by, "until" => until} = was, me, now) when by != me and until > now, do: {false, was}
+  def take(_was, me, now), do: {true, %{"by" => me, "until" => now + @hold}}
 
-    for name <- Enum.take(names, @edge_batch),
-        {:ok, data, _tag} <- [Artifact.read(call.own, name)],
-        Service.call(call, Server, :write, [signal(name), Base.encode64(data)], Service.server()) == "ok",
-        do: Artifact.remove(call.own, name)
+  @doc "The blob, as JSON, once `me` is done sending: gone where it's still `me`'s, else as it is."
+  def released(%{"by" => me}, me), do: nil
+  def released(was, _me), do: was && JSON.encode!(was)
+
+  # Each of `names` sent, and removed once GreptimeDB took it: those sent.
+  defp sent(call, names) do
+    read = for name <- names, {:ok, data, _tag} <- [Artifact.read(call.own, name)], do: {name, data}
+    exports = for {name, data} <- read, do: {signal(name), Base.encode64(data)}
+    answers = Service.call(call, Server, :write, [exports], server(call))
+
+    for {{name, _data}, "ok"} <- Enum.zip(read, answers) do
+      Artifact.remove(call.own, name)
+      name
+    end
+  end
+
+  # The snapshot of GreptimeDB's metadata a server before kept in the blob `metadata`, put in GreptimeDB's bucket as
+  # its container keeps it (`image/entrypoint.sh`), where the bucket has none yet, and the blob removed, once.
+  defp migrate(call) do
+    with false <- :persistent_term.get({__MODULE__, :migrated}, false),
+         {:ok, data, _tag} <- Artifact.read(call.own, @metadata) do
+      if snapshot = JSON.decode!(data)["snapshot"] do
+        bucket = bucket(call)
+        sign = [access_key_id: bucket["access_key_id"], secret_access_key: bucket["secret_access_key"], service: :s3, region: "auto"]
+        url = bucket["bucket"] <> "/snapshot/metadata.fb"
+
+        if Req.head!(url, aws_sigv4: sign, retry: false).status == 404,
+          do: %{status: 200} = Req.put!(url, body: Base.decode64!(snapshot), aws_sigv4: sign, retry: false)
+      end
+
+      Artifact.remove(call.own, @metadata)
+    end
+
+    :persistent_term.put({__MODULE__, :migrated}, true)
+  end
+
+  # A batch sent in a task of its own, where this server's last was `@every` ago or more.
+  defp due(call) do
+    now = System.os_time(:millisecond)
+
+    if now - :persistent_term.get({__MODULE__, :sent}, 0) >= @every do
+      :persistent_term.put({__MODULE__, :sent}, now)
+      Task.start(fn -> ingest(call) end)
+    end
 
     :ok
   end
@@ -408,23 +431,11 @@ defmodule GreptimeDB do
   # The signal a kept blob is of, its extension.
   defp signal(name), do: name |> Path.extname() |> String.trim_leading(".")
 
-  # Sends one export to GreptimeDB, on the leader, and keeps it in the app's artifact (`edge/1` sends it on) where
-  # there's none yet or it's starting. Anything else that fails is dropped, and counted (`greptimedb.exports.dropped`,
-  # by signal and why), not logged: what's exported of a failure here would come back here.
-  defp write(call, signal, otlp) do
-    sent = if server = leader(call), do: Service.call(call, Server, :write, [signal, otlp], server)
-
-    cond do
-      sent in [nil, "starting"] -> keep(call, signal, otlp)
-      sent != "ok" -> dropped(signal, "refused")
-      true -> :ok
-    end
-
-    :ok
-  rescue
-    _ -> dropped(signal, "raised")
-  catch
-    :exit, _ -> dropped(signal, "exited")
+  # A server running GreptimeDB's service, which starts its container: this one, where it does.
+  defp server(call) do
+    here = Service.server()
+    servers = Service.servers(call, Server)
+    if here in servers, do: here, else: List.first(servers) || raise(Call.Refused, "No server runs GreptimeDB's service just now")
   end
 
   defp dropped(signal, why) do
@@ -436,9 +447,10 @@ defmodule GreptimeDB do
     :ok
   end
 
-  # `otlp/<day>/<hour>/<time>-<server>-<bytes>.<signal>`, named as the edge's minutes are, so they're sent in order.
-  defp keep(call, signal, otlp) do
-    data = Base.decode64!(otlp)
+  # One export kept, as `otlp/<day>/<hour>/<time>-<server>-<bytes>.<signal>`, named as the edge's minutes are, so
+  # they're sent in order. One that isn't is dropped, and counted (`greptimedb.exports.dropped`, by signal and why),
+  # not logged: what's exported of a failure here would come back here.
+  defp keep(call, signal, data) do
     now = DateTime.utc_now()
     iso = DateTime.to_iso8601(now)
     time = DateTime.to_unix(now, :nanosecond)
@@ -447,21 +459,11 @@ defmodule GreptimeDB do
       "otlp/#{String.slice(iso, 0, 10)}/#{String.slice(iso, 11, 2)}/#{time}-#{String.slice(Service.server(), 0, 8)}-#{byte_size(data)}.#{signal}"
 
     Artifact.write(call.own, name, data)
-  end
-
-  # The server running GreptimeDB, as only it knows: this one, or the first of the others to say it is. Nil where
-  # none does, as while none runs it.
-  defp leader(call) do
-    here = Service.server()
-    {mine, others} = Enum.split_with(Service.servers(call, Server), &(&1 == here))
-
-    Enum.find(mine ++ others, fn server ->
-      try do
-        Service.call(call, Server, :running?, [], server)
-      rescue
-        _ in Call.Refused -> false
-      end
-    end)
+    :ok
+  rescue
+    _ -> dropped(signal, "raised")
+  catch
+    :exit, _ -> dropped(signal, "exited")
   end
 
   # An export request with `attributes` on each of its resources, in place of any it said of the same names.

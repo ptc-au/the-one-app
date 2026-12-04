@@ -1,0 +1,87 @@
+#!/bin/bash
+# GreptimeDB's container's one process (`Dockerfile`): GreptimeDB standalone, whose data is in its bucket, and whose
+# metadata (its tables, their regions), which it keeps on disk, is kept in the bucket too, as `snapshot/metadata.fb`,
+# made by GreptimeDB's own `greptime cli meta snapshot`: restored as it starts, as its disk is new each time; saved
+# once it answers, each minute, and as it's stopped (SIGTERM, as Podman and Cloudflare stop a container), from a copy
+# of it, as GreptimeDB holds the lock on its own, and put in the bucket whole, in place of the one before, by one
+# request (S3's PutObject). What's lost with a container killed outright is what was written since the last save and
+# flush, a minute or two. Its users are `one`, which writes, and `reader`, read-only, whose passwords it's given
+# (`ONE_PASSWORD`, `READER_PASSWORD`), with its bucket and keys (`GREPTIMEDB_BUCKET`,
+# `https://<account>.r2.cloudflarestorage.com/<name>`, `GREPTIMEDB_ACCESS_KEY_ID`, `GREPTIMEDB_SECRET_ACCESS_KEY`).
+set -euo pipefail
+: "${GREPTIMEDB_BUCKET:?}" "${GREPTIMEDB_ACCESS_KEY_ID:?}" "${GREPTIMEDB_SECRET_ACCESS_KEY:?}" "${ONE_PASSWORD:?}" "${READER_PASSWORD:?}"
+export GREPTIMEDB_STANDALONE__STORAGE__BUCKET=${GREPTIMEDB_BUCKET##*/}
+export GREPTIMEDB_STANDALONE__STORAGE__ENDPOINT=${GREPTIMEDB_BUCKET%/*}
+export GREPTIMEDB_STANDALONE__STORAGE__ACCESS_KEY_ID=$GREPTIMEDB_ACCESS_KEY_ID
+export GREPTIMEDB_STANDALONE__STORAGE__SECRET_ACCESS_KEY=$GREPTIMEDB_SECRET_ACCESS_KEY
+greptime=/greptime/bin/greptime
+data=/data
+snapshots=/snapshots
+mkdir -p "$data" "$snapshots"
+(umask 077 && printf 'one=%s\nreader:ro=%s\n' "$ONE_PASSWORD" "$READER_PASSWORD" >/users)
+
+# A request to the bucket, signed with its keys (S3's Signature Version 4, as R2 takes it), saying its HTTP status.
+s3() {
+  curl -s -o "${OUT:-/dev/null}" -w '%{http_code}' --aws-sigv4 "aws:amz:${GREPTIMEDB_REGION:-auto}:s3" \
+    --user "$GREPTIMEDB_ACCESS_KEY_ID:$GREPTIMEDB_SECRET_ACCESS_KEY" "$@"
+}
+
+# GreptimeDB's own snapshot tool on metadata at `$2` (raft-engine, as standalone keeps it): `save` writes
+# `metadata.metadata.fb` in `$snapshots`, which `restore` reads by its whole name.
+snapshot() {
+  local name=metadata
+  if [ "$1" = restore ]; then name=metadata.metadata.fb; fi
+  (cd "$snapshots" && "$greptime" cli meta snapshot "$1" --backend raft-engine-store --store-addrs "raftengine://$2" --file-path "$name")
+}
+
+# Restored where the bucket has one. Where it has none, it starts with none only where the bucket has no data either:
+# one started with no metadata would make tables that take the bucket's data of others for their own, by the same
+# numbers. A bucket it couldn't read stops the start.
+case $(OUT=$snapshots/metadata.metadata.fb s3 "$GREPTIMEDB_BUCKET/snapshot/metadata.fb") in
+  200) snapshot restore "$data/metadata" ;;
+  404)
+    listed=$(OUT=/dev/stdout s3 "$GREPTIMEDB_BUCKET?list-type=2&prefix=data/&max-keys=1")
+    case "$listed" in
+      *"<KeyCount>0</KeyCount>"*200) echo "A new bucket: GreptimeDB starts with no metadata" ;;
+      *) echo "The bucket has data but no snapshot of GreptimeDB's metadata, so it doesn't start: $listed" >&2; exit 1 ;;
+    esac
+    ;;
+  *) echo "The bucket didn't give GreptimeDB's snapshot" >&2; exit 1 ;;
+esac
+
+save() {
+  rm -rf "$data/metadata_copy" "$snapshots/metadata.metadata.fb"
+  cp -r "$data/metadata" "$data/metadata_copy" && rm -f "$data/metadata_copy/LOCK"
+  if snapshot save "$data/metadata_copy" >/dev/null 2>&1; then
+    status=$(s3 -T "$snapshots/metadata.metadata.fb" "$GREPTIMEDB_BUCKET/snapshot/metadata.fb")
+    if [ "$status" != 200 ]; then echo "The bucket didn't keep GreptimeDB's snapshot: $status" >&2; fi
+  else
+    echo "GreptimeDB's snapshot wasn't made" >&2
+  fi
+}
+
+"$greptime" standalone start -c /config.toml --user-provider=static_user_provider:file:/users &
+child=$!
+stopping=
+stop() { stopping=1; save; kill -TERM "$child"; }
+trap stop TERM INT
+
+# Waits `$1` seconds, or until it's told to stop: bash runs a trap as soon as a `wait` is interrupted, and only once
+# any other command has ended.
+pause() {
+  sleep "$1" &
+  wait $! || true
+}
+
+# Saved once it answers, and each minute after, while it runs.
+until curl -sf -o /dev/null "http://127.0.0.1:4000/health"; do
+  kill -0 "$child" 2>/dev/null || exit 1
+  pause 1
+done
+curl -sf -o /dev/null -u "one:$ONE_PASSWORD" --data-urlencode "sql=ALTER DATABASE public SET 'ttl'='${TTL:-14d}'" "http://127.0.0.1:4000/v1/sql" || true
+save
+while kill -0 "$child" 2>/dev/null && [ -z "$stopping" ]; do
+  pause 60
+  if [ -z "$stopping" ]; then save; fi
+done
+wait "$child" || true

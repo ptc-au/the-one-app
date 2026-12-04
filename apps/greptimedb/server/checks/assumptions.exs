@@ -1,32 +1,32 @@
-# What GreptimeDB's leader and the process it runs rely on from outside their own code, each with the doc that states
-# it, beside the bucket's and the blob's conditional writes (`core/server/checks/assumptions.exs`). `heartbeat.exs` and
-# `leader.exs` check against these and nothing more; anything not here is the environment's nondeterministic choice, as
-# how long GreptimeDB takes to shut down once told, and the code has to be right without it.
+# What GreptimeDB's container (`image/entrypoint.sh`) and the servers that send it the network's telemetry rely on from
+# outside their own code, each with the doc that states it, beside the bucket's and the blob's conditional writes
+# (`core/server/checks/assumptions.exs`) and the network's one container (`core/edge/fallback/apps.ts`). Anything not
+# here is the environment's nondeterministic choice, as how long GreptimeDB takes to open its tables, and the code has
+# to be right without it.
 [
   %{
-    id: "sigkill",
-    says: "The signals SIGKILL and SIGSTOP cannot be caught, blocked, or ignored.",
-    doc: "https://man7.org/linux/man-pages/man7/signal.7.html",
-    rules_out:
-      "GreptimeDB writing to the bucket after the shell beside it killed it, however long its own shutdown would take " <>
-        "(not a request it had already sent, which the bucket may still apply)"
-  },
-  %{
-    id: "systemd-scope",
+    id: "cloudflare-sigterm",
     says:
-      "systemd-run --scope creates a transient .scope unit, in which the command is run directly by systemd-run, its " <>
-        "processes moved to the scope's own control group; stopping a unit kills the processes of that unit's control " <>
-        "group (KillMode=), not another unit's.",
-    doc: "https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html",
-    rules_out:
-      "a `systemctl restart` of `one`'s own unit killing GreptimeDB, where its server runs under systemd " <>
-        "(`INVOCATION_ID`, https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)"
+      "When a container instance is going to be shut down, it is sent a SIGTERM signal, and then a SIGKILL signal " <>
+        "after 15 minutes. You should perform any necessary cleanup to ensure a graceful shutdown in this time.",
+    doc: "https://developers.cloudflare.com/containers/platform-details/architecture/",
+    rules_out: "GreptimeDB's container stopped for being idle without saving its metadata to its bucket first"
   },
   %{
-    id: "file-mtime",
-    says: "Touching a file sets its last modification time to the current time, which stat %Y gives in seconds since the epoch.",
-    doc: "https://man7.org/linux/man-pages/man1/stat.1.html",
-    rules_out: "the shell beside GreptimeDB reading its heartbeat as other than when its runtime last touched it"
+    id: "durable-object-one",
+    says:
+      "Each Durable Object has a globally-unique name, which allows you to send requests to a specific object from " <>
+        "anywhere in the world.",
+    doc: "https://developers.cloudflare.com/durable-objects/",
+    rules_out: "two GreptimeDB containers writing to the same bucket, as each is the one Durable Object of its name's"
+  },
+  %{
+    id: "s3-put-whole",
+    says:
+      "Amazon S3 never adds partial objects; if you receive a success response, Amazon S3 added the entire object to " <>
+        "the bucket.",
+    doc: "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html",
+    rules_out: "a snapshot of GreptimeDB's metadata read back half written, where a save was cut off"
   },
   %{
     id: "auto-flush",
@@ -38,7 +38,7 @@
       "https://github.com/GreptimeTeam/greptimedb/blob/v1.3.2/config/standalone.example.toml, " <>
         "https://github.com/GreptimeTeam/greptimedb/blob/v1.3.2/src/mito2/src/worker/handle_flush.rs (flush_periodically)",
     rules_out:
-      "a table's new data staying only in the leader's write-ahead log, on its own disk, for more than about two " <>
-        "minutes, so the leader needn't flush every table itself (`GreptimeDB.Server`)"
+      "a table's new data staying only in the container's write-ahead log, on its disk, for more than about two " <>
+        "minutes, so nobody flushes every table itself"
   }
 ]

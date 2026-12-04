@@ -8,15 +8,14 @@ metadata:
   category: Developer tools
 ---
 
-The network's telemetry is in GreptimeDB, run by one network server at a time: its service (`GreptimeDB.Server`) is on
-every network server that can run it, the Cloudflare fallback too, and the one holding the app's database lease runs
-GreptimeDB (its job `elect`, each minute), unless it's the fallback, which never does, so the first server back after
-an outage takes it up at once; what's exported while every other server is off is lost. That one saves GreptimeDB's metadata to the app's artifact each minute, so
-whichever server runs it next reads the same data; what's lost when it moves is what was written since the last
-minute's save, and what's exported while none runs it (about 3 minutes for a server that stopped without warning).
+The network's telemetry is in GreptimeDB, which runs in the one container the network has of it, on Cloudflare,
+whichever server starts it, and only while it's used: there's one, so nothing decides which server runs it. Every
+export is kept in the app's artifact first, and sent to GreptimeDB in a batch every 10 minutes while servers run, and
+before every query (`sql`), so a query sees everything kept until then; it waits a minute or so where GreptimeDB's
+container is starting. It keeps its metadata in its bucket beside its data, saved each minute and as it stops.
 Its data is in a bucket of its own, named in each server's environment (its env file, which its secrets manager
 writes): the bucket's S3 address, `GREPTIMEDB_BUCKET` (`https://<account>.r2.cloudflarestorage.com/<name>`), and
-`GREPTIMEDB_ACCESS_KEY_ID` and `GREPTIMEDB_SECRET_ACCESS_KEY`, keys for that bucket alone. Until they're there, `services` says GreptimeDB lacks it. Every server sends what its OpenTelemetry SDK gathered once a minute, each device what it gathered
+`GREPTIMEDB_ACCESS_KEY_ID` and `GREPTIMEDB_SECRET_ACCESS_KEY`, keys for that bucket alone. Every server sends what its OpenTelemetry SDK gathered once a minute, each device what it gathered
 of itself (stamped `one.device` and `one.for`, as its request proved), and the edge a span for each request it handled,
 a minute at a time, even one that never reached a server, with what its Workers logged and threw. It's kept 14 days. It holds names, sizes, durations and
 outcomes, never what anyone wrote, was given or answered. Nothing of it is open outside that machine: it's read
@@ -75,8 +74,7 @@ what's there.
   and `greptime_value`, each a minute's change. `one_tool_duration_milliseconds` (how long each tool took),
   `one_database_lease_moves_total`, `gen_ai_client_token_usage` (`gen_ai_token_type` `input` or `output`, by
   `gen_ai_request_model`) and `gen_ai_client_cost` (US dollars, where the endpoint says, as OpenRouter does).
-  `greptimedb_memory_bytes` and `greptimedb_disk_bytes` are GreptimeDB's own resident memory and data on disk, measured
-  each minute. Every server also says how it is, each minute, with `host_name` for which: `process_runtime_beam_memory_usage_bytes`
+  Every server also says how it is, each minute, with `host_name` for which: `process_runtime_beam_memory_usage_bytes`
   (by `process_runtime_beam_memory_type`: `total`, `processes`, `system`, `binary`, `ets`, `code`, `atom`),
   `process_runtime_beam_process_count`, `process_runtime_beam_run_queue_length` and
   `process_runtime_beam_scheduler_utilization_ratio` (0 to 1, since the last minute); and, on a Linux machine,
@@ -173,13 +171,10 @@ When and where each app's version started (a restart, an update, a deploy), newe
     SELECT timestamp, "resource_attributes" AS server, log_attributes FROM opentelemetry_logs
     WHERE body LIKE '%: version %' AND timestamp > now() - INTERVAL '1 day' ORDER BY timestamp DESC LIMIT 20
 
-How much telemetry costs, in rows a minute and what GreptimeDB holds:
+How much telemetry costs, in rows a minute:
 
     SELECT date_bin(INTERVAL '1 hour', timestamp) AS hour, count(*) / 60.0 AS spans_a_minute
     FROM opentelemetry_traces WHERE timestamp > now() - INTERVAL '1 day' GROUP BY hour ORDER BY hour
-
-    SELECT date_bin(INTERVAL '1 day', greptime_timestamp) AS day, max(greptime_value) / 1e6 AS disk_mb
-    FROM greptimedb_disk_bytes_sum GROUP BY day ORDER BY day
 
 What AI used and cost, per model per day:
 
@@ -195,8 +190,8 @@ What AI used and cost, per model per day:
 
 Alert rules work as Prometheus's do: a rule (`set_alert_rule`) is one SELECT whose rows are what's wrong now, the
 threshold in the query, each row an alert by its columns but `value` and `detail` (keep those to names, never a time or a
-count; `detail` is text the judge and the event carry, as what the last error said). Each minute
-the job `evaluate` runs every rule. A row that has shown for `for` seconds is a candidate, which is judged once per
+count; `detail` is text the judge and the event carry, as what the last error said). Each batch
+of telemetry sent to GreptimeDB runs every rule (`evaluate`). A row that has shown for `for` seconds is a candidate, which is judged once per
 incident: dropped if it reads like an alert already firing, else a decision model (Jev, through AI Gateway's `decisions`)
 answers narrow yes/no questions about it (a crash loop? backups? a build or release? one user's own?) and code combines
 the probabilities (`alert_candidates` keeps each answer; `alert_judge` says the model, `set_alert_judge`
@@ -217,8 +212,8 @@ candidates broadly and cheaply, and leave the judging to the judge: put what's n
 
 Everything is kept: every span, metric and log line a server or client gathers. A span, with its metrics and logs, costs
 about 500 bytes on disk, and PTC's servers make 125 to 250 spans a minute (60 to 180 MB a day, so 1 to 2.5 GB over the
-14 days kept), which one server's disk holds, so nothing is sampled. When the rows a minute (the question above)
-or `greptimedb_disk_bytes` say the 14 days won't fit, each server's SDK takes OpenTelemetry's standard sampler
+14 days kept), which its bucket holds, so nothing is sampled. When the rows a minute (the question above) say
+that costs too much, each server's SDK takes OpenTelemetry's standard sampler
 settings from its environment, the same on every server of a network, so the rate is the network's:
 `OTEL_TRACES_SAMPLER=parentbased_traceidratio` and `OTEL_TRACES_SAMPLER_ARG=0.25` keeps a quarter of traces, whole, and
 follows the decision of a caller's trace (`traceparent`), so a trace from a client or another server is kept or dropped
