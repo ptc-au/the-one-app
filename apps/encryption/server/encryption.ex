@@ -115,19 +115,42 @@ defmodule Encryption do
     known_once(name, call.server)
     keyed = keyed_name(name)
 
-    case Encryption.Edge.keys(call, artifact, keyed) do
+    # Where the edge holds none yet, a device of its owner's that's up hands them over for their call first.
+    keys =
+      with :none <- Encryption.Edge.keys(call, artifact, keyed),
+           true <- from_device(call, User.owner(name)),
+           do: Encryption.Edge.keys(call, artifact, keyed)
+
+    case keys do
       {:edge, keys, epoch} ->
         # Which artifacts a server opens for nobody's call, by the call's span, as the edge will refuse those a grant
         # doesn't cover: what a grant should cover first.
         if (Call.client(call) || %{})["signed"] == nil, do: Tracer.set_attribute("one.encryption.unsigned", name)
         %{artifact | codec: Encryption.Codec.of(keys, epoch, name, keyed)}
 
-      :none ->
+      _none ->
         # Nothing failed where its key isn't set up: it can't run until a passkey or a device hands it over.
         {said, own?} = unopened(call, artifact)
         raise Call.Refused, message: said, code: :failed_precondition, reason: if(own?, do: "KEY_NOT_SET_UP", else: "NO_SERVER_OPENS_KEY")
     end
   end
+
+  @doc false
+  # Has a device of `owner`'s that holds their key and whose app is up hand the keys of what's encrypted for them to
+  # the network's edge (`encryption_servers` on the device, `client/native/src/device.rs`), as their passkey does on
+  # the sign-in page: one device at a time, until one has. Whether one did. A device does it only for a call its person
+  # signed (`client::signed`), and as its app starts. Only a person's devices hold a key, so a group's or the network's
+  # waits for an owner's passkey.
+  def from_device(%Call{} = call, "users/" <> _ = owner) do
+    up = Server.devices()
+    holders = for "devices/" <> device <- Artifact.list(key_of(owner)), device in up, do: device
+    signed = (Call.client(call) || %{})["signed"]
+
+    holders != [] and signed != nil and
+      Enum.any?(holders, &match?({:ok, %{"artifacts" => [_ | _]}}, OneCore.Devices.ask(&1, "encryption", "servers", %{}, signed)))
+  end
+
+  def from_device(_call, _owner), do: false
 
   # Why the edge didn't hand an encrypted artifact's keys for a call: it holds none of them yet, as nobody's passkey
   # or device handed them, or it didn't hand them for this call. Where it's their own key that's not set up, what they
@@ -462,6 +485,29 @@ defmodule Encryption do
         }
       },
       %{
+        name: "reencrypt",
+        description: """
+        Encrypts again with the newest keys each blob of what's encrypted for you that's encrypted with an older
+        epoch's, so keys a server held before a device took them off at a new epoch open none of it. A device of
+        yours does it as it takes servers' keys off; it's done for your call alone, as the edge hands the keys for it.
+        """,
+        inputs: %{type: "object", properties: %{}},
+        outputs: %{
+          type: "object",
+          properties: %{
+            artifacts: %{
+              type: "array",
+              items: %{
+                type: "object",
+                properties: %{artifact: %{type: "string"}, epoch: %{type: "integer"}, blobs: %{type: "integer", description: "How many blobs it encrypted again"}},
+                required: ["artifact", "epoch", "blobs"]
+              }
+            }
+          },
+          required: ["artifacts"]
+        }
+      },
+      %{
         name: "check",
         description: """
         Says in the network's telemetry how what's encrypted for you stands, as the clock does every 10 minutes: a
@@ -609,6 +655,16 @@ defmodule Encryption do
     }
   end
 
+  def call("reencrypt", _inputs, call) do
+    artifacts =
+      for name <- Artifact.list(index(call.subject)), owner!(call, name), {%{"epoch" => epoch}, _tag} <- [chosen(%Artifact{prefix: name <> "/"})] do
+        artifact = encrypted(call, %Artifact{prefix: name <> "/"})
+        %{artifact: name, epoch: epoch, blobs: Enum.count(Artifact.list(artifact), &reencrypted(artifact, &1, epoch))}
+      end
+
+    %{artifacts: artifacts}
+  end
+
   # Each artifact as a record of the network's telemetry (`OneCore.Otlp`), saying what's missing.
   # The network's, as the clock checks it, is every person's too.
   def call("check", _inputs, call) do
@@ -632,6 +688,20 @@ defmodule Encryption do
     wraps = wraps(call.subject, names)
     Logger.info("one.encryption.wraps", record?: true, attributes: %{"event.name" => "one.encryption.wraps", "one.encryption.x_wing" => wraps.x_wing, "one.encryption.x25519" => wraps.x25519})
     %{access: access, wraps: wraps}
+  end
+
+  # Whether the blob `name` of `artifact` was encrypted with an epoch's keys older than `epoch`, as its first bytes say
+  # (`cipher::encrypt`), and is now encrypted again with the newest, where nobody wrote it meanwhile: what was written
+  # since is encrypted with the newest already, and one removed meanwhile isn't written back. Its keys are never one.
+  defp reencrypted(_artifact, "keys/" <> _, _epoch), do: false
+
+  defp reencrypted(artifact, name, epoch) do
+    with {:ok, <<_format, was::32, _::binary>>, tag} when was < epoch <- Artifact.read(%{artifact | codec: nil}, name),
+         {:ok, data, ^tag} <- Artifact.read(artifact, name) do
+      Artifact.replace(artifact, name, data, tag) == :ok
+    else
+      _ -> false
+    end
   end
 
   # Everyone with something encrypted for them, with what: listed once, as the bucket's dearest request is a list.
