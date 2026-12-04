@@ -12,7 +12,7 @@
 // and handed to it as it starts (`ONE_IDENTITY`), which it then takes the network's latest build from, and its apps as
 // the network's servers compiled them (`OneCore.Apps.Version.Compile`).
 //
-// Its container runs where its Durable Object is, so the object is made where the network's bucket is (`here`): every
+// Its container runs where its Durable Object is, so the object is made where the network's bucket is (`object`): every
 // call a server answers asks the bucket, which a container on another continent waited a round trip for each time
 // (San Jose to Oceania, 27 Nov: calls took 4 to 15 times as long as on the network's other servers).
 //
@@ -71,17 +71,18 @@ const PKCS8 = hex.decode("302e020100300506032b657004220420");
 const PLACES = ["wnam", "enam", "sam", "weur", "eeur", "apac", "oc", "afr", "me"] as const;
 
 /**
- * The server's Durable Object, made where the network's bucket is, as the edge says (`Network.location`): only its first
- * call is placed by the hint, and none is given where the bucket's place is none of those, as where it's up to Cloudflare.
+ * The Durable Object `name` (the server's, or the one that warms its image), made where the network's bucket is, as the
+ * edge says (`Network.location`): only its first call is placed by the hint, and none is given where the bucket's place
+ * is none of those, as where it's up to Cloudflare.
  */
-async function here(env: FallbackEnv) {
+async function object(env: FallbackEnv, name: "server" | "warm" = "server") {
   const place = (await env.NETWORK.location())?.toLowerCase();
-  return env.FALLBACK.getByName("server", { locationHint: PLACES.find((one) => one === place) });
+  return env.FALLBACK.getByName(name, { locationHint: PLACES.find((one) => one === place) });
 }
 
 export default {
   async scheduled(_controller, env) {
-    await (await here(env)).look();
+    await (await object(env)).look();
   },
 } satisfies ExportedHandler<FallbackEnv>;
 
@@ -139,6 +140,23 @@ export class Fallback extends DurableObject<FallbackEnv> {
       // that fails before the server is up is read here (`image/entrypoint.sh`).
       if (mine && !here[mine]?.server_ready) console.log(JSON.stringify({ fallback: "starting", said: await this.said(`tail -n 10 ${HOME}/../start.log`) }));
     }
+    // An image's first start in a place takes Cloudflare 5 to 10 s, and every start after it, on any of the place's
+    // machines, 0.1 s (PTC, 4 Dec: 4.9 s for a 2 MB image, 7.4 s for this one's 141 MB, then 64 to 87 ms), and a deploy
+    // gives the server a new image with each release. So each one it's given is started once at once, by an object of
+    // its own, where the server's first start after a release took 6 to 10 s while calls waited.
+    const image = container.images.server;
+    if (image !== (await storage.get<string>("warmed"))) {
+      await storage.put("warmed", image);
+      this.ctx.waitUntil((await object(this.env, "warm")).warm(image));
+    }
+  }
+
+  /** Starts `image` with nothing run in it, and waits till it has ended, so its place has it for the server's start. */
+  async warm(image: string) {
+    const started = Date.now();
+    this.container.start({ image, instance: INSTANCE, entrypoint: ["true"] });
+    await this.container.monitor();
+    console.log(JSON.stringify({ fallback: "warmed", ms: Date.now() - started }));
   }
 
   /** What `command` printed in its container, or `null` where it failed. */
