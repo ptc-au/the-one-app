@@ -299,6 +299,7 @@ async fn open(home: std::path::PathBuf) -> anyhow::Result<Arc<Client>> {
         tools.push(servers.clone());
         let client = Client::open(home, "app", cli::resolvers(), tools).await?;
         servers.set(&client);
+        remote_shell_client::set(&client);
         // The files its person's agent tools read, kept as their network says.
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         ::client::agent_files::keep(client.clone());

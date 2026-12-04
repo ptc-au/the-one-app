@@ -136,32 +136,22 @@ async fn opened(client: &Client, holds: &Value, subject: Option<&str>) -> Result
     Ok((key, owner))
 }
 
-/// What a server acting for this device's person asks it (`encryption_servers`, `Encryption.from_device/2`) for a call
-/// of theirs that reads what they encrypted, which no server it acts for holds the keys of: to hand the keys of what's
-/// encrypted for its person to the servers that act for them and are waiting for them, as their passkey does on the
-/// sign-in page. It also does that every `HAND_OVER` by itself while its app runs, so a new encrypted artifact, or a
-/// server new to their list, reaches its servers with no step of theirs (`set`).
+/// What a server asks this device (`encryption_servers`, `Encryption.from_device/2`) for a call of its person's that
+/// reads what they encrypted, whose keys the network's edge doesn't hold yet: to hand the keys of what's encrypted for
+/// its person to the edge, as their passkey does on the sign-in page. It also does that once by itself as its app
+/// starts (`set`), which takes servers' keys off at a new epoch where they still hold them.
 #[derive(Default)]
 pub struct Servers(OnceLock<Weak<Client>>);
 
-/// How often a device hands its person's keys over by itself. It's the device's own clock, not a server's ask: a
-/// server that could ask for it whenever it liked, as a grant would let it, could have it handed to any server a
-/// hacked one listed.
-const HAND_OVER: std::time::Duration = std::time::Duration::from_secs(600);
-
 impl Servers {
-    /// Answers with `client` from now on, and hands over every `HAND_OVER` for as long as it's open.
+    /// Answers with `client` from now on, and hands over once now.
     pub fn set(&self, client: &Arc<Client>) {
         let _ = self.0.set(Arc::downgrade(client));
         let client = Arc::downgrade(client);
         tokio::spawn(async move {
-            let mut every = tokio::time::interval(HAND_OVER);
-            loop {
-                every.tick().await;
-                let Some(client) = client.upgrade() else { return };
-                if let Err(why) = to_servers(&client).await {
-                    client.report(json!({"name": "one.encryption.hand_over", "error": format!("{why:#}")}));
-                }
+            let Some(client) = client.upgrade() else { return };
+            if let Err(why) = to_servers(&client).await {
+                client.report(json!({"name": "one.encryption.hand_over", "error": format!("{why:#}")}));
             }
         });
     }
@@ -194,9 +184,8 @@ impl DeviceTools for Servers {
 /// them, and takes them from any that hold them and no longer do, in one `encryption_store`, as the sign-in page's
 /// `handOver` does with a passkey (`apps/sign-in/edge/page/page.tsx`). Only servers the network's edge lists as its own
 /// (`network`), whatever a server says, and that published an X-Wing key, are handed any. Gives the artifacts it handed over. A device that doesn't hold its person's key hands nothing.
-/// It asks in the background: every `HAND_OVER` is the device's own clock, and a server asks it only during a call of its
-/// person's, which kept the server awake already (PTC, 5 Dec: three of a person's devices, each every 10 minutes, kept
-/// its server up all night).
+/// It asks in the background: as its app starts, and a server asks it only during a call of its person's, which kept the
+/// server awake already (PTC, 5 Dec: three of a person's devices, each every 10 minutes, kept its server up all night).
 pub async fn to_servers(client: &Client) -> Result<Value> {
     let holds = background(client, HOLDS, json!({})).await?;
     if holds["slot"].is_null() {
@@ -222,6 +211,9 @@ pub async fn to_servers(client: &Client) -> Result<Value> {
     let handed: Vec<Value> = artifacts.iter().map(|artifact| artifact["artifact"].clone()).collect();
     if !artifacts.is_empty() {
         background(client, "encryption_store", json!({"artifacts": artifacts})).await?;
+        // What was encrypted with an epoch before the one just handed over is encrypted again with it, so keys a
+        // machine taken off held open none of it.
+        background(client, "encryption_reencrypt", json!({})).await?;
     }
     Ok(json!({"artifacts": handed}))
 }

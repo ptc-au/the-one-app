@@ -139,6 +139,7 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
     };
     let client = Client::open(client::home()?, service, resolvers(), tools).await?;
     servers.set(&client);
+    remote_shell_client::set(&client);
     // A server's machine keeps its person's agent tools' files as its network says, as a computer's app does.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if service == "server" {

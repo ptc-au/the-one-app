@@ -9122,6 +9122,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "client",
+ "data-encoding",
  "dirs",
  "flate2",
  "futures-util",

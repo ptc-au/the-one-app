@@ -11,11 +11,12 @@
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use client::DeviceTools;
+use client::{Client, DeviceTools};
+use data_encoding::BASE64;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
@@ -30,6 +31,37 @@ pub fn tools() -> Vec<Arc<dyn DeviceTools>> {
 /// This device's runner.
 pub struct Runner;
 
+/// The client the runner's program opened, whose device key opens a secret the Vault sealed to this device (`set`).
+static CLIENT: OnceLock<Weak<Client>> = OnceLock::new();
+
+/// Opens a secret the Vault sealed to this device from now on, with `client`'s key, as the program opens it.
+pub fn set(client: &Arc<Client>) {
+    let _ = CLIENT.set(Arc::downgrade(client));
+}
+
+/// What this device is, as Remote Shell's server lists it: its name, its system, and the X-Wing key the Vault seals a
+/// command's secrets to it with (`secret`), once its program has opened its client.
+fn about() -> Value {
+    let x_wing = CLIENT.get().and_then(Weak::upgrade).map(|client| client::sealed::x_wing(client.device_key()));
+    json!({"name": client::name(), "os": std::env::consts::OS, "x_wing": x_wing})
+}
+
+/// A command's secret as Remote Shell's server gives it: `{sealed, handle}`, sealed by the Vault to this device for
+/// that handle alone, which only this device opens (as `one vault run` does), or, from a server before it sealed them,
+/// the value itself.
+fn secret(given: &Value) -> Result<String> {
+    if let Some(value) = given.as_str() {
+        return Ok(value.to_owned());
+    }
+    let (Some(sealed), Some(handle)) = (given["sealed"].as_str(), given["handle"].as_str()) else {
+        bail!("a secret is given sealed, with its handle")
+    };
+    let client = CLIENT.get().and_then(Weak::upgrade).context("this device's program hasn't opened its client yet")?;
+    let sealed = BASE64.decode(sealed.as_bytes()).context("a sealed secret is base64")?;
+    let opened = client::sealed::open(client.device_key(), &format!("one/vault/1/handle\n{handle}"), &sealed)?;
+    String::from_utf8(opened).context("a secret is text")
+}
+
 impl DeviceTools for Runner {
     fn app(&self) -> &'static str {
         "remote-shell"
@@ -38,7 +70,7 @@ impl DeviceTools for Runner {
     fn call<'a>(&'a self, tool: &'a str, arguments: Value) -> BoxFuture<'a, Result<Value>> {
         Box::pin(async move {
             let answer = match tool {
-                "about" => Ok(json!({"name": client::name(), "os": std::env::consts::OS})),
+                "about" => Ok(about()),
                 "run" => run(&arguments).await,
                 "send_file" => send_file(&arguments).await,
                 "receive_file" => receive_file(&arguments).await,
@@ -147,8 +179,8 @@ async fn run(arguments: &Value) -> Result<Value> {
         .as_object()
         .into_iter()
         .flatten()
-        .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned())))
-        .collect();
+        .map(|(name, given)| Ok((name.clone(), secret(given)?)))
+        .collect::<Result<_>>()?;
     let (exit, stdout, stderr) = shell(command, &dir, timeout, &secrets).await?;
     let conceal = |mut said: String| {
         for (_, value) in secrets.iter().filter(|(_, value)| !value.is_empty()) {
