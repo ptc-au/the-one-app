@@ -133,7 +133,7 @@ defmodule AppStore do
 
   def call(name, %{"app" => app}, call) when name in ["app", "details"] do
     case Enum.find(marketplace(call).apps, &(&1.app == app)) do
-      nil -> raise "#{app} isn't in the Marketplace. `marketplace` lists what is."
+      nil -> raise Call.Refused, "#{app} isn't in the Marketplace. `marketplace` lists what is."
       listed -> %{app: listed}
     end
   end
