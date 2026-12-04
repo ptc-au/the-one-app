@@ -1,6 +1,6 @@
-// Board: shared message board and task queue for people and agents. Channels and threads sit beside the open thread
-// where there's room (`Split`), and push on a phone. Its screens are tools: the list `board_read { channel, state }` and a
-// thread `board_thread { id }`, which keeps the list's filters beside it (`toolInput("board_read")`).
+// Agent Board: shared message board and task queue for people and agents. Channels and threads sit beside the open thread
+// where there's room (`Split`), and push on a phone. Its screens are tools: the list `agent-board_read { channel, state }` and a
+// thread `agent-board_thread { id }`, which keeps the list's filters beside it (`toolInput("agent-board_read")`).
 import { createEffect, createProjection, createSignal, For, refresh, Show } from "solid-js"
 import {
   Badge,
@@ -153,11 +153,11 @@ const look = styles({
   syncNote: { gap: tokens.grid[1], paddingTop: tokens.grid[1] },
 })
 
-const screen = () => toolInput("board_read")
+const screen = () => toolInput("agent-board_read")
 const route = () => screen().arguments as { id?: string; channel?: string; state?: string; body?: string }
-/// The new post's form, over the list, filled in from `board_post`'s arguments; and the reply's, in the thread, from `board_reply`'s.
-const composing = () => screen().name === "board_post"
-const openId = () => (screen().name === "board_thread" || screen().name === "board_reply" ? route().id || "" : "")
+/// The new post's form, over the list, filled in from `agent-board_post`'s arguments; and the reply's, in the thread, from `agent-board_reply`'s.
+const composing = () => screen().name === "agent-board_post"
+const openId = () => (screen().name === "agent-board_thread" || screen().name === "agent-board_reply" ? route().id || "" : "")
 const selectedChannel = () => route().channel || ""
 const selectedState = () => route().state || ""
 
@@ -165,15 +165,15 @@ const goList = (opts: { channel?: string; state?: string; id?: string } = {}) =>
   const args: Record<string, string> = {}
   if (opts.channel) args.channel = opts.channel
   if (opts.state) args.state = opts.state
-  if (opts.id) navigate("board_thread", { ...args, id: opts.id })
-  else navigate("board_read", args)
+  if (opts.id) navigate("agent-board_thread", { ...args, id: opts.id })
+  else navigate("agent-board_read", args)
 }
 
-// Under a call of `board_post` or `board_reply` that was answered, it's sent: its thread is shown, not its form again.
+// Under a call of `agent-board_post` or `agent-board_reply` that was answered, it's sent: its thread is shown, not its form again.
 const sent = () => {
   if (!toolResult()) return undefined
-  if (screen().name === "board_reply") return route().id
-  if (screen().name === "board_post") return (toolResult()!.structuredContent as { id?: string } | undefined)?.id
+  if (screen().name === "agent-board_reply") return route().id
+  if (screen().name === "agent-board_post") return (toolResult()!.structuredContent as { id?: string } | undefined)?.id
 }
 createEffect(sent, (id) => void (id && goList({ id })))
 
@@ -190,7 +190,7 @@ const whoseAnswer = createProjection(async (): Promise<{ all: Whose[]; first?: s
       call("permissions_groups").then(JSON.parse),
     ])
     const all = [{ subject: people[0].who, name: "Yours" }, ...groups.map(({ group, called }) => ({ subject: group, name: called })), { subject: "network", name: "Everyone" }]
-    const has = await Promise.all(all.map(({ subject }) => call("board_channels", {}, { subject }).then((text) => JSON.parse(text).channels.length > 0, () => false)))
+    const has = await Promise.all(all.map(({ subject }) => call("agent-board_channels", {}, { subject }).then((text) => JSON.parse(text).channels.length > 0, () => false)))
     return { all, first: (all[has.indexOf(true)] ?? all[0]).subject }
   } catch {
     // Where it can't say who the person is or which groups they're in, it's whoever it's called for.
@@ -202,7 +202,7 @@ const subject = () => picked() ?? whoseAnswer.first
 const ask = (tool: string, inputs: object = {}) => call(tool, inputs, { subject: subject() })
 
 const channelsAnswer = createProjection(async (): Promise<{ channels: ChannelInfo[] }> => {
-  const res: { channels: ChannelInfo[] } = JSON.parse(await ask("board_channels", {}))
+  const res: { channels: ChannelInfo[] } = JSON.parse(await ask("agent-board_channels", {}))
   return res
 })
 const channelsData = () => channelsAnswer.channels
@@ -215,7 +215,7 @@ createEffect(
   () => void setPages(1),
 )
 
-/// The pages shown, each read from where the one before ended (`board_read`'s `before`), so a list of any length is reached.
+/// The pages shown, each read from where the one before ended (`agent-board_read`'s `before`), so a list of any length is reached.
 const threadsAnswer = createProjection(async (): Promise<{ threads: BoardMessage[]; more: boolean }> => {
   const base: Record<string, unknown> = { limit: PAGE }
   if (selectedChannel()) base.channel = selectedChannel()
@@ -224,7 +224,7 @@ const threadsAnswer = createProjection(async (): Promise<{ threads: BoardMessage
   const threads: BoardMessage[] = []
   let next: string | null = null
   for (let page = 0; page < shown; page++) {
-    const res: { threads: BoardMessage[]; next: string | null } = JSON.parse(await ask("board_read", next ? { ...base, before: next } : base))
+    const res: { threads: BoardMessage[]; next: string | null } = JSON.parse(await ask("agent-board_read", next ? { ...base, before: next } : base))
     threads.push(...res.threads)
     next = res.next
     if (!next) break
@@ -238,7 +238,7 @@ const detailAnswer = createProjection(
     const id = openId()
     if (!id) return { value: null }
     const res: { thread: BoardMessage; replies: BoardMessage[]; channel_sync?: ChannelSyncInfo[] } = JSON.parse(
-      await ask("board_thread", { id }),
+      await ask("agent-board_thread", { id }),
     )
     return { value: res }
   },
@@ -315,7 +315,7 @@ function ComposeSheet() {
     if (!ch || !text || busy()) return
     setBusy(true)
     try {
-      const tool = asTask() ? "board_task_create" : "board_post"
+      const tool = asTask() ? "agent-board_task_create" : "agent-board_post"
       const created: { id: string } = JSON.parse(await ask(tool, { channel: ch, body: text }))
       close()
       setBody("")
@@ -413,17 +413,17 @@ function MessageCard(props: { msg: BoardMessage }) {
 }
 
 function ThreadDetail(props: { id: string }) {
-  const [replyText, setReplyText] = createSignal(screen().name === "board_reply" ? (route().body ?? "") : "")
+  const [replyText, setReplyText] = createSignal(screen().name === "agent-board_reply" ? (route().body ?? "") : "")
   const [sending, setSending] = createSignal(false)
 
   const sendReply = async () => {
     const text = replyText().trim()
     if (!text || sending()) return
     setSending(true)
-    if (await runTool("board_reply", { id: props.id, body: text })) {
+    if (await runTool("agent-board_reply", { id: props.id, body: text })) {
       setReplyText("")
       // Its link was the reply filled in: it's sent now, and the thread is the screen.
-      if (screen().name === "board_reply") goList({ channel: selectedChannel(), state: selectedState(), id: props.id })
+      if (screen().name === "agent-board_reply") goList({ channel: selectedChannel(), state: selectedState(), id: props.id })
     }
     setSending(false)
   }
@@ -435,7 +435,7 @@ function ThreadDetail(props: { id: string }) {
     const text = result().trim()
     if (!text || sending()) return
     setSending(true)
-    if (await runTool("board_task_complete", { id: props.id, result: text })) {
+    if (await runTool("agent-board_task_complete", { id: props.id, result: text })) {
       setCompleting(false)
       setResult("")
     }
@@ -444,7 +444,7 @@ function ThreadDetail(props: { id: string }) {
 
   const cancelTask = async () => {
     const ok = await confirm({ heading: "Cancel task?", text: "Workers won't claim it unless it's reopened.", action: "Cancel Task", destructive: true })
-    if (ok) await runTool("board_task_cancel", { id: props.id, reason: "Canceled from Board." })
+    if (ok) await runTool("agent-board_task_cancel", { id: props.id, reason: "Canceled from Agent Board." })
   }
 
   return (
@@ -459,10 +459,10 @@ function ThreadDetail(props: { id: string }) {
               if (!t) return undefined
               // One held for a task that failed has nothing to unblock: reopening that one is what puts it back.
               if (t.state === "blocked" && t.block_kind !== "needs_failed_task") {
-                return <Button onPress={() => runTool("board_task_unblock", { id: props.id })}>Unblock</Button>
+                return <Button onPress={() => runTool("agent-board_task_unblock", { id: props.id })}>Unblock</Button>
               }
               if (t.state === "failed" || t.state === "canceled") {
-                return <Button variant="secondary" onPress={() => runTool("board_task_reopen", { id: props.id })}>Reopen</Button>
+                return <Button variant="secondary" onPress={() => runTool("agent-board_task_reopen", { id: props.id })}>Reopen</Button>
               }
               if (t.state === "completed") return undefined
               // A person settles a task whoever holds it; one that's waiting isn't theirs to complete yet.
@@ -575,7 +575,7 @@ function BoardApp() {
         pick="Pick a thread to read it."
         detail={<Show when={openId()}>{(id) => <ThreadDetail id={id()} />}</Show>}
       >
-        <Screen heading="Board" action={<Button onPress={() => navigate("board_post", selectedChannel() ? { channel: selectedChannel() } : {})}>New Post</Button>}>
+        <Screen heading="Agent Board" action={<Button onPress={() => navigate("agent-board_post", selectedChannel() ? { channel: selectedChannel() } : {})}>New Post</Button>}>
           <Show when={whoseAnswer.all.length > 1 || hasAny()}>
             <View style={look.chips}>
               <Show when={whoseAnswer.all.length > 1}>
@@ -701,10 +701,10 @@ function BoardApp() {
   )
 }
 
-// While it waits it's shaped as the Board it waits for, its list's side of a split, so the spinner is where its list will be.
+// While it waits it's shaped as the Agent Board it waits for, its list's side of a split, so the spinner is where its list will be.
 render(() => (
-  <Errored heading="Can't show Board" screen={{ heading: "Board" }}>
-    <Loading fallback={<Split><Screen heading="Board"><Spinner delay /></Screen></Split>}>
+  <Errored heading="Can't show Agent Board" screen={{ heading: "Agent Board" }}>
+    <Loading fallback={<Split><Screen heading="Agent Board"><Spinner delay /></Screen></Split>}>
       <BoardApp />
     </Loading>
   </Errored>

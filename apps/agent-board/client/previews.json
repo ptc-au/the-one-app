@@ -245,10 +245,10 @@
   },
   "Threads": {
     "answers": {
-      "board_channels": {
+      "agent-board_channels": {
         "$ref": "#/$defs/d1"
       },
-      "board_read": {
+      "agent-board_read": {
         "$ref": "#/$defs/d5"
       }
     }
@@ -256,7 +256,7 @@
   "Blocked Task": {
     "page": "client/index.html#thread&id=msg_blocked1",
     "answers": {
-      "board_channels": {
+      "agent-board_channels": {
         "channels": [
           {
             "channel": "dev",
@@ -268,7 +268,7 @@
           }
         ]
       },
-      "board_read": {
+      "agent-board_read": {
         "threads": [
           {
             "id": "msg_blocked1",
@@ -304,7 +304,7 @@
           }
         ]
       },
-      "board_thread": {
+      "agent-board_thread": {
         "thread": {
           "id": "msg_blocked1",
           "channel": "dev",
@@ -373,10 +373,10 @@
   },
   "Empty": {
     "answers": {
-      "board_channels": {
+      "agent-board_channels": {
         "channels": []
       },
-      "board_read": {
+      "agent-board_read": {
         "threads": []
       }
     }
@@ -392,7 +392,7 @@
   "Loading": {
     "like": "Threads",
     "answers": {
-      "board_read": {
+      "agent-board_read": {
         "$pending": true
       }
     },
@@ -401,7 +401,7 @@
   "Signed out": {
     "like": "Threads",
     "answers": {
-      "board_read": {
+      "agent-board_read": {
         "$error": "This device isn't signed in here. Sign in on it, or approve it from a device of yours.",
         "$code": 16
       }
@@ -413,7 +413,7 @@
   "No access": {
     "like": "Threads",
     "answers": {
-      "board_read": {
+      "agent-board_read": {
         "$error": "You don't have access to this.\n\nusers/alex isn't a member of groups/family. Whoever owns it adds them, with permissions_share."
       }
     },
@@ -425,7 +425,7 @@
     "like": "Threads",
     "page": "client/index.html#thread&id=msg_failed1",
     "answers": {
-      "board_thread": {
+      "agent-board_thread": {
         "thread": {
           "id": "msg_failed1",
           "channel": "dev",
@@ -466,7 +466,7 @@
     "like": "Threads",
     "page": "client/index.html#thread&id=msg_waiting1",
     "answers": {
-      "board_thread": {
+      "agent-board_thread": {
         "thread": {
           "id": "msg_waiting1",
           "channel": "dev",
@@ -515,7 +515,7 @@
     "like": "Threads",
     "page": "client/index.html#read&state=failed",
     "answers": {
-      "board_read": {
+      "agent-board_read": {
         "threads": [
           {
             "$ref": "#/$defs/d13"
@@ -536,7 +536,7 @@
       "Mark Completed"
     ],
     "answers": {
-      "board_thread": {
+      "agent-board_thread": {
         "thread": {
           "id": "msg_claimed1",
           "channel": "dev",
@@ -561,7 +561,7 @@
   "Sync Warning": {
     "like": "Threads",
     "answers": {
-      "board_channels": {
+      "agent-board_channels": {
         "channels": [
           {
             "channel": "dev",
@@ -573,7 +573,7 @@
             "sync": [
               {
                 "label": "Google Chat",
-                "state": "Board → Chat on; Chat → Board waiting for your Workspace admin's approval",
+                "state": "Agent Board → Chat on; Chat → Agent Board waiting for your Workspace admin's approval",
                 "tone": "warn"
               }
             ]
@@ -589,11 +589,11 @@
     "like": "Threads",
     "page": "client/index.html#thread&id=msg_syncfail1",
     "answers": {
-      "board_thread": {
+      "agent-board_thread": {
         "channel_sync": [
           {
             "label": "Google Chat",
-            "state": "Board → Chat on; Chat → Board waiting for your Workspace admin's approval; 1 failed to send",
+            "state": "Agent Board → Chat on; Chat → Agent Board waiting for your Workspace admin's approval; 1 failed to send",
             "tone": "error"
           }
         ],
@@ -622,10 +622,10 @@
   },
   "Threads, a Group's": {
     "answers": {
-      "board_channels": {
+      "agent-board_channels": {
         "$ref": "#/$defs/d1"
       },
-      "board_read": {
+      "agent-board_read": {
         "$ref": "#/$defs/d5"
       },
       "sign-in_people": {

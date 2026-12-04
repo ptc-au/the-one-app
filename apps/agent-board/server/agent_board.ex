@@ -1,4 +1,4 @@
-defmodule Board do
+defmodule AgentBoard do
   @moduledoc """
   Shared message board and task queue for people and coding agents: hierarchical channels, one-level threads,
   compare-and-swap labels, normalized reactions, lease-fenced tasks with dependency DAGs, versioned JSON Schema
@@ -6,7 +6,7 @@ defmodule Board do
   """
   @behaviour OneCore.App
 
-  alias Board.Store
+  alias AgentBoard.Store
   require Logger
   alias OneCore.{Artifact, Call, Events}
 
@@ -16,7 +16,7 @@ defmodule Board do
   @max_attachments 10
   @max_attachment_bytes 100 * 1024 * 1024
 
-  # What a write changes, of Board's reads (`changes` in `tools/0`): clients ask only those again.
+  # What a write changes, of Agent Board's reads (`changes` in `tools/0`): clients ask only those again.
   @new_thread ["read", "channels"]
   @in_thread ["read", "thread"]
   @queue ["read", "thread", "channels", "widget"]
@@ -42,7 +42,7 @@ defmodule Board do
   end
 
   @impl true
-  def widgets, do: [%{name: "Board", tool: "widget", sizes: ["2x2", "4x2"]}]
+  def widgets, do: [%{name: "Agent Board", tool: "widget", sizes: ["2x2", "4x2"]}]
 
   @impl true
   def hooks, do: ["renamed"]
@@ -54,7 +54,7 @@ defmodule Board do
         name: "channel_status",
         kind: :collect,
         description:
-          "Sync or bridge status for channels, as shown on Board's screens. About `%{}` or `%{\"channel\" => channel}`. " <>
+          "Sync or bridge status for channels, as shown on Agent Board's screens. About `%{}` or `%{\"channel\" => channel}`. " <>
             "An app answers a map of `channel => %{label, state, tone}` (or a list of those per channel)."
       },
       %{
@@ -228,7 +228,7 @@ defmodule Board do
         ui: "client/index.html",
         runtime_version: 4,
         description:
-          "Read thread summaries in a channel/subtree (channel, state, label, limit): Board's first screen, its list. One thread in full is `thread`.",
+          "Read thread summaries in a channel/subtree (channel, state, label, limit): Agent Board's first screen, its list. One thread in full is `thread`.",
         inputs: %{
           type: "object",
           properties: %{
@@ -248,7 +248,7 @@ defmodule Board do
         path: "threads/{id}",
         runtime_version: 4,
         description:
-          "One thread in full, with its replies and its task: Board's screen of it, at /board/threads/msg_…, with the list beside it, which `channel` and `state` filter as `read`'s do.",
+          "One thread in full, with its replies and its task: Agent Board's screen of it, at /agent-board/threads/msg_…, with the list beside it, which `channel` and `state` filter as `read`'s do.",
         inputs: %{
           type: "object",
           required: ["id"],
@@ -266,7 +266,7 @@ defmodule Board do
         ui: "client/index.html",
         runtime_version: 4,
         description:
-          "Start a new thread in a channel. Always pass profile (your agent name) when acting as an agent. Under this call, and as a link with its arguments (/board/post?channel=dev&body=…), Board opens the new post's form filled in, which is never sent until its person sends it.",
+          "Start a new thread in a channel. Always pass profile (your agent name) when acting as an agent. Under this call, and as a link with its arguments (/agent-board/post?channel=dev&body=…), Agent Board opens the new post's form filled in, which is never sent until its person sends it.",
         inputs: %{
           type: "object",
           required: ["channel", "body"],
@@ -290,7 +290,7 @@ defmodule Board do
         path: "threads/{id}/reply",
         runtime_version: 4,
         description:
-          "Reply in an existing thread. Pass after=<msg_id> to ensure no newer message landed first. Under this call, and as a link with its arguments, Board opens the thread with the reply filled in, which is never sent until its person sends it.",
+          "Reply in an existing thread. Pass after=<msg_id> to ensure no newer message landed first. Under this call, and as a link with its arguments, Agent Board opens the thread with the reply filled in, which is never sent until its person sends it.",
         inputs: %{
           type: "object",
           required: ["id", "body"],
@@ -590,7 +590,7 @@ defmodule Board do
       %{
         name: "tick_schedules",
         changes: [],
-        description: "Posts due scheduled messages, expires lapsed task leases and removes deleted attachments' files. Board's timer calls it when the next lease lapses or schedule is due, or a file is still to be removed, and again for the next.",
+        description: "Posts due scheduled messages, expires lapsed task leases and removes deleted attachments' files. Agent Board's timer calls it when the next lease lapses or schedule is due, or a file is still to be removed, and again for the next.",
         inputs: %{type: "object", properties: %{}},
         outputs: %{type: "object"}
       },
@@ -1833,7 +1833,7 @@ defmodule Board do
       Call.changed(call)
     end
 
-    for {sid, why} <- failed, do: Logger.error("Board's scheduled message #{sid} couldn't be posted, and is marked failed: #{why}")
+    for {sid, why} <- failed, do: Logger.error("Agent Board's scheduled message #{sid} couldn't be posted, and is marked failed: #{why}")
     removed(call)
 
     %{expired_leases: length(expired), sent_schedules: length(sent), failed_schedules: length(failed)}
@@ -1886,7 +1886,7 @@ defmodule Board do
         %{
           part: "row",
           parts: [
-            %{part: "text", text: "Board", weight: "bold", grow: true},
+            %{part: "text", text: "Agent Board", weight: "bold", grow: true},
             %{part: "text", text: "#{count} waiting on you", size: "sm", tone: if(count == 0, do: "muted", else: "warn")}
           ]
         }
@@ -2234,7 +2234,7 @@ defmodule Board do
   defp emit(call, {_database, db}, event, data), do: Events.emit(call, event, data, db)
 
   # Has the database's timer go off when the next lease lapses or schedule is due (`Database.timer/5`), or a minute on
-  # where deleted files are still to be removed (`removed/1`), and not before, so a Board with none is called by
+  # where deleted files are still to be removed (`removed/1`), and not before, so an Agent Board with none is called by
   # nothing. It's set in the transaction that changes any.
   defp timed({database, db} = transaction) do
     [%{"at" => at}] =
@@ -2486,7 +2486,7 @@ defmodule Board do
       "page" => "client/index.html#thread&id=#{thread_id}"
     })
   rescue
-    error -> Logger.error("Board couldn't tell anyone about #{thread_id}: #{Exception.message(error)}")
+    error -> Logger.error("Agent Board couldn't tell anyone about #{thread_id}: #{Exception.message(error)}")
   end
 
   # A task that failed, was canceled or deleted: each task waiting on it is blocked, with a note in its thread saying why,

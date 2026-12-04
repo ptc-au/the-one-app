@@ -1,6 +1,6 @@
-defmodule Board.Store do
+defmodule AgentBoard.Store do
   @moduledoc """
-  Board's SQLite schema and pure data helpers: channel/label/profile validation, reaction normalization, fenced
+  Agent Board's SQLite schema and pure data helpers: channel/label/profile validation, reaction normalization, fenced
   structured-data schema block parsing and validation (`ExJsonSchema`), and lease hashing.
   """
 
@@ -185,7 +185,7 @@ defmodule Board.Store do
 
   def validate_label_key(key) when is_binary(key) do
     cond do
-      String.starts_with?(key, "board.") -> {:error, "Labels under board. are reserved."}
+      String.starts_with?(key, "agent-board.") -> {:error, "Labels under agent-board. are reserved."}
       Regex.match?(@label_key_re, key) -> :ok
       true -> {:error, "Label key #{inspect(key)} must be lowercase letters, digits, _, . or - (max 64 chars)."}
     end

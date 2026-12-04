@@ -1,4 +1,4 @@
-# What Board's tasks, leases and schedules rely on from outside their own code, each with the doc that states it,
+# What Agent Board's tasks, leases and schedules rely on from outside their own code, each with the doc that states it,
 # beside the database's (`apps/database/server/checks/assumptions.exs`) and the bucket's (`core/server/checks/assumptions.exs`).
 # Its checks keep to these and nothing more; anything not here is the environment's nondeterministic choice, and the code
 # has to be right without it.

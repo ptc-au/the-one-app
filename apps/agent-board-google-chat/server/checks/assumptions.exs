@@ -1,5 +1,5 @@
-# What Board Google Chat Sync relies on from outside its own code, each with the doc that states it, beside Board's
-# (`apps/board/server/checks/assumptions.exs`) and a database's (`apps/database/server/checks/assumptions.exs`). Its checks
+# What Agent Board Google Chat Sync relies on from outside its own code, each with the doc that states it, beside Agent Board's
+# (`apps/agent-board/server/checks/assumptions.exs`) and a database's (`apps/database/server/checks/assumptions.exs`). Its checks
 # keep to these and nothing more; anything not here is the environment's nondeterministic choice, and the code has
 # to be right without it.
 [

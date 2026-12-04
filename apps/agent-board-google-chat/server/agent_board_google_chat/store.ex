@@ -1,7 +1,7 @@
-defmodule BoardGoogleChat.Store do
+defmodule AgentBoardGoogleChat.Store do
   @moduledoc """
-  Board Google Chat Sync's SQLite schema: which Board channel is mirrored in which Google Chat space, each Google Chat
-  thread and message made for a Board thread or message, and the outbound queue for messages waiting to be sent or
+  Agent Board Google Chat Sync's SQLite schema: which Agent Board channel is mirrored in which Google Chat space, each Google Chat
+  thread and message made for an Agent Board thread or message, and the outbound queue for messages waiting to be sent or
   retried so nothing is lost when Google Chat is unreachable.
   """
 

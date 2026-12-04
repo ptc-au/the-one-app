@@ -1,17 +1,17 @@
-defmodule BoardGoogleChat do
+defmodule AgentBoardGoogleChat do
   @moduledoc """
-  Board Google Chat Sync: a Board channel mirrored in a Google Chat space, both ways, through the network's Chat app
+  Agent Board Google Chat Sync: an Agent Board channel mirrored in a Google Chat space, both ways, through the network's Chat app
   (Google Chat App), so nothing it does in Google Chat shows as a person. `map` says which channel is which space and
   starts watching the space for whoever it's installed for; where Workspace admin approval for reading is still pending,
-  it maps one way (Board → Chat) and says so. From then on each message or task posted in either is mirrored in the
+  it maps one way (Agent Board → Chat) and says so. From then on each message or task posted in either is mirrored in the
   other, and edits and deletions follow. Messages over Google Chat's 4,096-character limit are split across replies in
   the same thread. Outbound sends are kept in an outbox and retried with backoff until sent or clearly failed, and
-  failed messages are marked on Board.
+  failed messages are marked on Agent Board.
   """
   @behaviour OneCore.App
   require Logger
   alias OneCore.Call
-  alias BoardGoogleChat.{Outbox, Store}
+  alias AgentBoardGoogleChat.{Outbox, Store}
 
   @space ~r{\Aspaces/[A-Za-z0-9_-]+\z}
   @channel ~r{\A[a-z0-9_-]+(?:/[a-z0-9_-]+)*\z}
@@ -26,7 +26,7 @@ defmodule BoardGoogleChat do
     %{
       "core" => ">= 0.35.10",
       "database" => "to keep which channel is mirrored in which space and the outbound retry queue",
-      "board" => "to read and write each mirrored channel",
+      "agent-board" => "to read and write each mirrored channel",
       "google-chat-app" => "to send, edit and delete in a space as the network's Chat app, and to watch it"
     }
   end
@@ -34,11 +34,11 @@ defmodule BoardGoogleChat do
   @impl true
   def hooks do
     [
-      "board.message_posted",
-      "board.message_edited",
-      "board.message_deleted",
-      "board.channel_status",
-      "board.message_status",
+      "agent-board.message_posted",
+      "agent-board.message_edited",
+      "agent-board.message_deleted",
+      "agent-board.channel_status",
+      "agent-board.message_status",
       "google-chat-app.message_created",
       "google-chat-app.message_updated",
       "google-chat-app.message_deleted",
@@ -55,14 +55,14 @@ defmodule BoardGoogleChat do
       type: "object",
       properties: %{
         space: %{type: "string", description: "The space, as Google Chat names it: spaces/..."},
-        channel: %{type: "string", description: "The Board channel, such as dev or work/checkout"},
+        channel: %{type: "string", description: "The Agent Board channel, such as dev or work/checkout"},
         created_at: %{type: "string", description: "When it was mapped, as ISO 8601"},
-        watching: %{type: "boolean", description: "Whether Chat → Board is currently active (space watched)"},
+        watching: %{type: "boolean", description: "Whether Chat → Agent Board is currently active (space watched)"},
         state: %{type: "string", description: "The mapping's current state in words, both directions"},
         expires: nullable.(%{type: "string", description: "When the Chat subscription expires, if watched"}),
         last_event_at: nullable.(%{type: "string", description: "When Google last sent an event for this space"}),
-        pending: %{type: "integer", description: "Board messages waiting to be retried to Chat"},
-        failed: %{type: "integer", description: "Board messages that failed to reach Chat"},
+        pending: %{type: "integer", description: "Agent Board messages waiting to be retried to Chat"},
+        failed: %{type: "integer", description: "Agent Board messages that failed to reach Chat"},
         last_error: nullable.(%{type: "string", description: "Why the last outbound message failed, if any"})
       },
       required: ["space", "channel", "created_at", "watching", "state"]
@@ -72,13 +72,13 @@ defmodule BoardGoogleChat do
       %{
         name: "map",
         description:
-          "Mirrors a Board channel in a Google Chat space, both ways, and watches the space for its messages. If Workspace admin approval for reading is still pending, maps one way (Board → Chat) and says so",
+          "Mirrors an Agent Board channel in a Google Chat space, both ways, and watches the space for its messages. If Workspace admin approval for reading is still pending, maps one way (Agent Board → Chat) and says so",
         inputs: %{
           type: "object",
           required: ["space", "channel"],
           properties: %{
             space: %{type: "string", description: "The space, as Google Chat names it: spaces/..."},
-            channel: %{type: "string", description: "The Board channel, such as dev or work/checkout"},
+            channel: %{type: "string", description: "The Agent Board channel, such as dev or work/checkout"},
             watch: %{type: "boolean", description: "Whether to watch the space for its messages. True unless said"}
           }
         },
@@ -95,7 +95,7 @@ defmodule BoardGoogleChat do
           type: "object",
           properties: %{
             space: %{type: "string", description: "The space to stop mirroring, as Google Chat names it: spaces/..."},
-            channel: %{type: "string", description: "The Board channel to stop mirroring"}
+            channel: %{type: "string", description: "The Agent Board channel to stop mirroring"}
           }
         },
         outputs: %{
@@ -111,7 +111,7 @@ defmodule BoardGoogleChat do
       %{
         name: "mappings",
         read_only: true,
-        description: "Which Board channels are mirrored in which Google Chat spaces, and each one's live sync state",
+        description: "Which Agent Board channels are mirrored in which Google Chat spaces, and each one's live sync state",
         inputs: %{type: "object", properties: %{}},
         outputs: %{
           type: "object",
@@ -122,7 +122,7 @@ defmodule BoardGoogleChat do
       %{
         name: "retry_outbox",
         description:
-          "Retries Board messages queued to reach Google Chat. Called by the database timer on backoff, or manually with force: true to retry failed messages too",
+          "Retries Agent Board messages queued to reach Google Chat. Called by the database timer on backoff, or manually with force: true to retry failed messages too",
         inputs: %{
           type: "object",
           properties: %{
@@ -279,8 +279,8 @@ defmodule BoardGoogleChat do
     {:ok, %{space: space, channel: channel, unmapped: true}}
   end
 
-  # Watches the space for Chat → Board. Where Workspace admin approval for reading is still pending, falls back to
-  # one-way mapping (Board → Chat) and records why so `map`, `mappings` and Board's screen say so in words.
+  # Watches the space for Chat → Agent Board. Where Workspace admin approval for reading is still pending, falls back to
+  # one-way mapping (Agent Board → Chat) and records why so `map`, `mappings` and Agent Board's screen say so in words.
   defp try_watch(call, space) do
     try do
       Call.tool(call, "google-chat-app", "watch_space", %{"space" => space})
@@ -373,11 +373,11 @@ defmodule BoardGoogleChat do
   defp describe_state(watching, expired?, watch_state, pending, failed) do
     inbound =
       cond do
-        watching -> "Chat → Board on"
-        expired? -> "Chat → Board paused (subscription expired)"
-        watch_state == "waiting_for_admin_approval" -> "Chat → Board waiting for your Workspace admin's approval"
-        watch_state == "unwatched" -> "Chat → Board off (not watching)"
-        true -> "Chat → Board off (not watching — run map again once your Workspace admin approves the Chat app)"
+        watching -> "Chat → Agent Board on"
+        expired? -> "Chat → Agent Board paused (subscription expired)"
+        watch_state == "waiting_for_admin_approval" -> "Chat → Agent Board waiting for your Workspace admin's approval"
+        watch_state == "unwatched" -> "Chat → Agent Board off (not watching)"
+        true -> "Chat → Agent Board off (not watching — run map again once your Workspace admin approves the Chat app)"
       end
 
     suffix =
@@ -394,13 +394,13 @@ defmodule BoardGoogleChat do
         true -> "ok"
       end
 
-    {"Board → Chat on; #{inbound}#{suffix}", tone}
+    {"Agent Board → Chat on; #{inbound}#{suffix}", tone}
   end
 
-  # --- Board status hooks (shown on Board's screens) ---
+  # --- Agent Board status hooks (shown on Agent Board's screens) ---
 
   @impl true
-  def hook("board.channel_status", about, call) do
+  def hook("agent-board.channel_status", about, call) do
     wanted = about["channel"]
 
     for m <- list_mappings(call), wanted == nil or m.channel == wanted, into: %{} do
@@ -408,7 +408,7 @@ defmodule BoardGoogleChat do
     end
   end
 
-  def hook("board.message_status", %{"ids" => ids}, call) when is_list(ids) and ids != [] do
+  def hook("agent-board.message_status", %{"ids" => ids}, call) when is_list(ids) and ids != [] do
     placeholders = Enum.map_join(ids, ", ", fn _ -> "?" end)
 
     Store.transaction(call, fn db ->
@@ -430,7 +430,7 @@ defmodule BoardGoogleChat do
     end)
   end
 
-  def hook("board.message_status", _about, _call), do: %{}
+  def hook("agent-board.message_status", _about, _call), do: %{}
 
   # --- Google Chat to the board ---
 
@@ -465,9 +465,9 @@ defmodule BoardGoogleChat do
       nil ->
         :ok
 
-      # Deleted on Board first: a server that stops between them leaves the link, so the event sent again finds it.
+      # Deleted on Agent Board first: a server that stops between them leaves the link, so the event sent again finds it.
       link ->
-        Call.tool(call, "board", "delete", %{"id" => link.board_message_id})
+        Call.tool(call, "agent-board", "delete", %{"id" => link.board_message_id})
         forget(call, link.board_message_id)
         :ok
     end
@@ -481,19 +481,19 @@ defmodule BoardGoogleChat do
 
   # A message's hooks may come in any order, from two servers: each change is kept by its revision, and a deletion
   # stays as a tombstone (`deleted` status), so nothing told late brings back what came after it.
-  def hook("board.message_posted", about, call) do
+  def hook("agent-board.message_posted", about, call) do
     told(call, about, 1)
     :ok
   end
 
   # An edit with nothing kept of its message yet came first: it's posted as it now is. One that doesn't say whether
   # its message is to be mirrored isn't.
-  def hook("board.message_edited", about, call) do
+  def hook("agent-board.message_edited", about, call) do
     told(call, about, about["revision"])
     :ok
   end
 
-  def hook("board.message_deleted", about, call) do
+  def hook("agent-board.message_deleted", about, call) do
     id = about["id"]
 
     Store.transaction(call, fn db ->
@@ -532,9 +532,9 @@ defmodule BoardGoogleChat do
 
     posted =
       if state.root do
-        Call.tool(call, "board", "reply", %{"id" => state.root, "body" => text, "profile" => profile, "no_sync" => true})
+        Call.tool(call, "agent-board", "reply", %{"id" => state.root, "body" => text, "profile" => profile, "no_sync" => true})
       else
-        Call.tool(call, "board", "post", %{
+        Call.tool(call, "agent-board", "post", %{
           "channel" => state.channel,
           "body" => text,
           "profile" => profile,
@@ -562,7 +562,7 @@ defmodule BoardGoogleChat do
   end
 
   defp edit_from_chat(call, link, text) do
-    Call.tool(call, "board", "edit", %{"id" => link.board_message_id, "body" => text})
+    Call.tool(call, "agent-board", "edit", %{"id" => link.board_message_id, "body" => text})
     :ok
   end
 
@@ -574,7 +574,7 @@ defmodule BoardGoogleChat do
         :ok
 
       link ->
-        Call.tool(call, "board", "react", %{
+        Call.tool(call, "agent-board", "react", %{
           "id" => link.board_message_id,
           "emoji" => about["emoji"],
           "remove" => remove,
@@ -586,7 +586,7 @@ defmodule BoardGoogleChat do
     end
   end
 
-  # What Board says of a message posted or edited at `revision`, kept where it's newer than what's kept.
+  # What Agent Board says of a message posted or edited at `revision`, kept where it's newer than what's kept.
   defp told(call, %{"id" => id} = about, revision) do
     root = about["root_id"] || id
     text = chat_text(about["profile"], about["display_author"], about["body"])
@@ -634,7 +634,7 @@ defmodule BoardGoogleChat do
     timed(db)
   end
 
-  # What Board now says of a row, due now where it's pending.
+  # What Agent Board now says of a row, due now where it's pending.
   defp due(db, id, set, values) do
     Store.query(
       db,
@@ -650,7 +650,7 @@ defmodule BoardGoogleChat do
 
   # Brings Chat closer to the outbox, a row at a time, until none is due, and says how many steps Chat took. Each row
   # is claimed by moving it on a minute in the transaction that reads it, so another delivery passes it by, and one
-  # that stops mid-send leaves it to the timer. A send of it twice still makes one message (`BoardGoogleChat.Outbox`).
+  # that stops mid-send leaves it to the timer. A send of it twice still makes one message (`AgentBoardGoogleChat.Outbox`).
   defp deliver(call, done \\ 0) do
     case Store.transaction(call, &claim(&1, Store.now_sec())) do
       nil ->
@@ -771,7 +771,7 @@ defmodule BoardGoogleChat do
     attempts = row.attempts + 1
 
     if permanent or attempts > length(@backoff) do
-      Logger.warning("board-google-chat: couldn't send #{row.id} to #{row.space}: #{short_error(why)}")
+      Logger.warning("agent-board-google-chat: couldn't send #{row.id} to #{row.space}: #{short_error(why)}")
       failed(db, row, short_error(why))
     else
       Store.query(
@@ -782,7 +782,7 @@ defmodule BoardGoogleChat do
     end
   end
 
-  # What Chat now holds of a row's first part; it's looked at again at once, and goes once Chat holds what Board says.
+  # What Chat now holds of a row's first part; it's looked at again at once, and goes once Chat holds what Agent Board says.
   defp sent(db, id, text, now) do
     Store.query(
       db,
@@ -791,7 +791,7 @@ defmodule BoardGoogleChat do
     )
   end
 
-  # What Board deleted stays, done, so a hook told late, of its post or an edit, brings nothing back.
+  # What Agent Board deleted stays, done, so a hook told late, of its post or an edit, brings nothing back.
   defp tombstone(db, id),
     do: Store.query(db, "update outbox set status = 'deleted', next_attempt_at = null, last_error = null, updated_at = ? where board_message_id = ?", [Store.now_iso(), id])
 
