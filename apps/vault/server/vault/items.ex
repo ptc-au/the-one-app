@@ -90,13 +90,8 @@ defmodule Vault.Items do
     }
   end
 
-  @doc "The item named `name`, or nil."
-  def find(call, db, name), do: Store.find(call, db, name)
-
-  def find!(call, db, name), do: find(call, db, name) || raise("There's no item named #{name} in the Vault.")
-
-  @doc "Every item."
-  def all(call, db), do: Store.everything(call, db)
+  @doc "The item named `name`, or raises."
+  def find!(call, db, name), do: Store.find(call, db, name) || raise("There's no item named #{name} in the Vault.")
 
   @doc "An item's field by its name, as it's kept, or nil."
   def field(item, name), do: Enum.find(item["fields"], &(&1["name"] == name))

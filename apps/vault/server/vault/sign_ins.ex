@@ -58,7 +58,7 @@ defmodule Vault.SignIns do
     Store.quietly("Starting the sign-in", fn ->
       {state, verifier} = {"#{Base.url_encode64(call.subject, padding: false)}.#{Store.random(24)}", Store.random(48)}
       service = %{service | authorize: client(call, db, service, app)["authorize"]}
-      if not String.contains?(item, "{{"), do: ours!(Items.find(call, db, item), app, service.name)
+      if not String.contains?(item, "{{"), do: ours!(Store.find(call, db, item), app, service.name)
 
       Store.transaction(call, db, fn d ->
         Store.query(d, "delete from sign_ins where at < ?", [Store.now() - @kept])
@@ -186,7 +186,7 @@ defmodule Vault.SignIns do
     tokens = exchange(call, db, service, sign_in["app"], code, sign_in["verifier"], address() <> "/vault/callback")
     name = signed_in(sign_in["item"], service, tokens)
     app = sign_in["app"]
-    ours!(Items.find(call, db, name), app, service["name"])
+    ours!(Store.find(call, db, name), app, service["name"])
     account = claims(tokens["id_token"])["email"]
     ending = Map.merge(%{"status" => "ok", "item" => name}, if(is_binary(account), do: %{"account" => account}, else: %{}))
 
@@ -214,7 +214,7 @@ defmodule Vault.SignIns do
   # and writes it now. One that didn't keep them may still be finishing, and ends as before: failed, or waiting too long.
   defp kept(call, db, %{"ended" => nil, "kept" => kept} = sign_in) when is_binary(kept) do
     ending = JSON.decode!(kept)
-    item = Items.find(call, db, ending["item"])
+    item = Store.find(call, db, ending["item"])
 
     if item && get_in(item, ["oauth", "sign_in"]) == sign_in["state"] do
       move!(call, db, sign_in, ending)
@@ -293,7 +293,7 @@ defmodule Vault.SignIns do
   # sign-in is for (`oauth_client`, `oauth_token`), as a workplace registers one OAuth client for all its staff and its
   # owners give the app it: the app sends its secret, only where it says, and the Vault never has it.
   defp client(call, db, service, app) do
-    case Items.find(call, db, service.client) do
+    case Store.find(call, db, service.client) do
       nil -> Call.tool(call, Items.app_name(call, app), "oauth_client", %{})
       found -> described(call, db, service, found, app)
     end
@@ -588,7 +588,7 @@ defmodule Vault.SignIns do
 
   # A token request with the client of `service`: its person's own, or the network's, which the app `app` sends (`client/4`).
   defp tokens(call, db, service, app, params) do
-    case Items.find(call, db, service["client"]) do
+    case Store.find(call, db, service["client"]) do
       nil ->
         case Call.tool(call, Items.app_name(call, app), "oauth_token", %{"params" => params}) do
           %{"tokens" => tokens} -> {:ok, tokens}

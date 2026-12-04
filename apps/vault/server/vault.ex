@@ -838,7 +838,7 @@ defmodule Vault do
     db = Store.reached(call)
 
     Store.quietly("Deleting #{item}", fn ->
-      if found = Items.find(call, db, item), do: delete!(call, db, Access.may!(found, {:app, call.app_artifact}))
+      if found = Store.find(call, db, item), do: delete!(call, db, Access.may!(found, {:app, call.app_artifact}))
       :ok
     end)
   end
@@ -930,7 +930,7 @@ defmodule Vault do
   def items(%Call{} = call) do
     if Call.reaches?(call, Store.theirs(call), "editor") do
       db = Store.reached(call)
-      used_by(db, Items.all(call, db), call.app_artifact)
+      used_by(db, Store.everything(call, db), call.app_artifact)
     else
       []
     end
@@ -981,7 +981,7 @@ defmodule Vault do
 
   def call("items", _inputs, call) do
     db = Store.own(call)
-    %{items: used_by(db, Items.all(call, db), call.caller)}
+    %{items: used_by(db, Store.everything(call, db), call.caller)}
   end
 
   def call("state", %{"item" => name, "state" => state} = inputs, call) do
@@ -1032,7 +1032,7 @@ defmodule Vault do
       for({name, version} <- running, is_map_key(version.requires, "vault"), do: %{name: name, title: version.title || name, icon: OneCore.Apps.Icons.address(version.icon)})
       |> Enum.sort_by(&String.downcase(&1.title))
 
-    items = for item <- Enum.sort_by(Items.all(call, db), &String.downcase(&1["name"])), do: Items.listed(item, db, names, types, running)
+    items = for item <- Enum.sort_by(Store.everything(call, db), &String.downcase(&1["name"])), do: Items.listed(item, db, names, types, running)
     %{items: items, requests: Requests.all(call, db, names), handles: Handles.all(call, db), apps: use_it, types: Enum.map(types, &Map.delete(&1, :artifact))}
   end
 
@@ -1045,7 +1045,7 @@ defmodule Vault do
       value = Store.encryption(call).secret(call, value)
       hosts = Map.get(inputs, "hosts", [])
       secret = Map.get(inputs, "secret", true)
-      found = Items.find(call, db, name)
+      found = Store.find(call, db, name)
       new_hosts!(call, found, hosts)
 
       cond do
@@ -1079,7 +1079,7 @@ defmodule Vault do
     secret = Map.new(fields, fn {field, about} -> {Items.field!(field), Map.get(about, "secret", true)} end)
 
     Store.quietly("Saving from the browser", fn ->
-      found = Items.find(call, db, name)
+      found = Store.find(call, db, name)
 
       if found && found["added"] == nil,
         do: raise("#{found["name"]} is in the Vault already, made by its person. Save to a new item, or ask them, with request.")
