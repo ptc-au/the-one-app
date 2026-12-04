@@ -333,8 +333,8 @@ async function released(/** @type {Record<string, {build: string, sha256: string
  * The apps' container images, each by its name in the fallback's Worker (`app-<id>`, as `OneCore.Container.image/1`
  * names it) and its reference in `registry`, where it's pushed the first time. The network's servers built each as its
  * app was deployed and kept it in the network's bucket as an OCI archive, `containers/<id>.tar`
- * (`OneCore.Container.Image`): the bucket is the account's that lets the network's address in (its CORS rules, above),
- * which the token reads by Cloudflare's API. None where there's no such bucket.
+ * (`OneCore.Container.Image`): the bucket `BUCKET` names, as the server's environment has it, which the token reads by
+ * Cloudflare's API. None where there's none.
  */
 async function appImages(/** @type {Registry} */ registry) {
   const api = `https://api.cloudflare.com/client/v4/accounts/${zone.account.id}/r2/buckets`;
@@ -344,13 +344,10 @@ async function appImages(/** @type {Registry} */ registry) {
     if (!answer.ok) throw Object.assign(new Error(`Cloudflare's R2 API refused ${path}: ${answer.status} ${await answer.text()}`), { status: answer.status });
     return answer;
   };
-  let bucket;
-  for (const { name } of (await (await asked("")).json()).result.buckets) {
-    const cors = await fetch(`${api}/${name}/cors`, { headers, keepalive: false });
-    if (cors.ok && (await cors.json()).result?.rules?.some((/** @type {any} */ rule) => rule.allowed?.origins?.includes(at.origin))) bucket = name;
-    if (bucket) break;
-  }
-  if (!bucket) return console.log(`No bucket of the account lets ${at.origin} in, so no app's container is on Cloudflare`), {};
+  // The network's bucket, as the deploying server's environment names it (`OneCore.Bucket.S3`): the account may have
+  // others that let the network's address in (PTC's, 4 Dec: an older app's, listed first, so none was found).
+  const bucket = process.env.BUCKET && new URL(process.env.BUCKET).pathname.slice(1);
+  if (!bucket) return console.log(`No app's container is on Cloudflare, as there's no BUCKET in the environment to read them from`), {};
   /** @type {Record<string, {image: string}>} */
   const images = {};
   let cursor = "";
