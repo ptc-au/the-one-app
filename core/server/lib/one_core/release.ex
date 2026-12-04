@@ -285,6 +285,15 @@ defmodule OneCore.Release do
   end
 
   @doc """
+  Says to the program keeping this server running whether this server is the network's active one, as the edge last
+  said (`OneCore.Servers.active/0`), which has it start again on a newer `one` while it isn't.
+  """
+  def active(active?) do
+    if served?(), do: say(%{"active" => active?})
+    :ok
+  end
+
+  @doc """
   Says to the program keeping this server running that the network's edge took what it said it is
   (`OneCore.Servers.say/0`), as `build`: what it waits for to keep a build it started or loaded.
   """

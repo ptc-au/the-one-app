@@ -249,6 +249,7 @@ defmodule OneCore.Servers do
 
       _older ->
         :persistent_term.put({__MODULE__, :active}, said)
+        OneCore.Release.active(key == Server.key())
         Registry.dispatch(OneCore.Waiting, :active, fn waiting -> for {process, _} <- waiting, do: send(process, {:active, said}) end)
     end
   end

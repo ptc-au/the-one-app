@@ -141,6 +141,10 @@ pub enum Said {
     Go,
     /// The network's edge took what it said it is, as this build.
     Reported { build: String },
+    /// Whether it's the network's active server now, said as the edge says that moved (`OneCore.Servers.active?/0`): a
+    /// server that isn't has nothing to lose by the program keeping it running starting again on a newer `one`.
+    /// Said by a build that knows it, so one that says nothing is taken to be.
+    Active(bool),
     /// The latest builds for the kind of machine it was asked, by what they are (`server-code`, `one`), each with a
     /// link to download it by, as it read them from the network's bucket.
     Latest { builds: serde_json::Map<String, serde_json::Value> },
