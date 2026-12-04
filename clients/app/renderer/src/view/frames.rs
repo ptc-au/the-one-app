@@ -59,10 +59,24 @@ impl Screen {
         self.again = true;
     }
 
-    /// Frame `id`'s page starts again, as its app's page was updated.
-    pub fn reload_frame(&mut self, id: Id) {
-        self.frames.remove(&id);
-        self.sync_frames();
+    /// The frame that shows its host's page `number` (`Screen::number`), its own or one in a frame's page, starts its
+    /// page again, as its app's page was updated.
+    pub fn reload_frame(&mut self, number: u64) {
+        match self.frames.iter().find(|(_, child)| child.screen.number == number).map(|(id, _)| *id) {
+            Some(id) => {
+                self.frames.remove(&id);
+                self.sync_frames();
+            }
+            None => self.frames.values_mut().for_each(|child| child.screen.reload_frame(number)),
+        }
+    }
+
+    /// It, or the page in one of its frames, or in theirs, that's its host's page `number` (`Screen::number`).
+    pub fn page_mut(&mut self, number: u64) -> Option<&mut Screen> {
+        if self.number == number {
+            return Some(self);
+        }
+        self.frames.values_mut().find_map(|child| child.screen.page_mut(number))
     }
 
     /// The screen of frame `id`'s page, for what its host tells it.

@@ -170,6 +170,9 @@ pub struct Screen {
     pub text_size: Option<f32>,
     /// Whose own tokens it draws with, as its page's styles gave them (`tokens::load_page`).
     pub page: u32,
+    /// Which of its host's pages it is, as its host numbers them, by which what's answered to a page reaches it
+    /// (`Windows::with_page`): a window's page and its new version's, starting beside it, are both answered at once.
+    pub number: u64,
     /// What its window says above it, on a computer: the app's icon and name.
     pub title: Option<Title>,
     /// Its app's icon, drawn in the middle of its window while its page has drawn nothing, once its window says it's
@@ -407,6 +410,7 @@ impl Screen {
             pressure: Default::default(),
             text_size: None,
             page: 0,
+            number: 0,
             title: None,
             splash: None,
             splashed: false,

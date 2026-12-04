@@ -397,7 +397,7 @@ async fn window(started: Instant, entrypoint: &str, subject: Option<&str>, link:
     // Its title bar, which its page keeps clear, as its host context's `safeAreaInsets` tells it. A panel has none.
     let top = if launcher || menu_bar { 0.0 } else { BAR.0 as f32 };
     let insets = renderer::geometry::Edges { top, right: 0.0, bottom: 0.0, left: 0.0 };
-    let framing = window.clone();
+    let (framing, number) = (window.clone(), begun.number);
     let screen = move || {
         begun.screen(state, insets).map(|mut screen| {
             Opening::step(&view, "screen made");
@@ -406,7 +406,7 @@ async fn window(started: Instant, entrypoint: &str, subject: Option<&str>, link:
             // first frame (pointer: coarse), as the page is told (`deviceCapabilities`).
             screen.touch = Native::phone();
             screen.page = tokens_page;
-            screen.make_frame = trusted.then(|| frames(framing));
+            screen.make_frame = trusted.then(|| frames(framing, number));
             // An app's icon in the middle of its window while its page loads, as a phone's launch screen shows it.
             screen.splash = if launcher || menu_bar { None } else { icon.clone() };
             if (launcher || menu_bar) && !Native::phone() {
@@ -716,7 +716,7 @@ fn open_window(view: &str, options: WindowOptions, on_event: impl FnMut(Event) +
 async fn start_page(view: &str, entrypoint: &str, subject: Option<&str>, module: &Url, page: Url, tables: &[Table], to: &UnboundedSender<Value>, asked: &Arc<Mutex<HashMap<String, Asked>>>) -> anyhow::Result<(Started, u32, Option<String>)> {
     let tokens_page = load(tables)?;
     Opening::step(view, "tables loaded");
-    let begun = self::started(entrypoint, subject, to.clone(), asked.clone(), module, page);
+    let begun = self::started(entrypoint, subject, to.clone(), asked.clone(), module, page, next_page());
     Opening::step(view, "JS thread started");
     let (start_to, start) = tokio::sync::oneshot::channel();
     asked.lock().expect("nothing panics holding it").insert("start".into(), Asked::Start(start_to));
@@ -786,19 +786,19 @@ fn load(tables: &[Table]) -> anyhow::Result<u32> {
     Ok(page)
 }
 
-/// What makes the pages a window's frames show, each another app's page in a sandbox of its own (`frame`): only a
-/// trusted app's page shows one, as on the DOM (`one/frame` in page/bridge.js).
-fn frames(window: Arc<OnceLock<WindowId>>) -> renderer::MakeFrame {
+/// What makes the pages the frames of a window's page, page `parent` (`next_page`), show, each another app's page in
+/// a sandbox of its own (`frame`): only a trusted app's page shows one, as on the DOM (`one/frame` in page/bridge.js).
+fn frames(window: Arc<OnceLock<WindowId>>, parent: u64) -> renderer::MakeFrame {
     Box::new(move |node, src, subject| {
         let (frames, src, subject) = (window.clone(), src.to_owned(), subject.map(str::to_owned));
         crate::spawn(async move {
-            if let Err(error) = frame(frames.clone(), node, &src, subject.as_deref()).await {
+            if let Err(error) = frame(frames.clone(), parent, node, &src, subject.as_deref()).await {
                 eprintln!("{src} isn't drawn in its frame: {error:#}");
                 // The page it's in can't be drawn here without it: it opens in a web view instead.
                 if let Ok(native) = Native::get() {
                     native.run(move |windows| {
                         if let Some(id) = frames.get() {
-                            windows.with(*id, |screen| screen.mismatched = Some(format!("its frame's page, {src}, isn't drawn natively: {error:#}")));
+                            windows.with_page(*id, parent, |screen| screen.mismatched = Some(format!("its frame's page, {src}, isn't drawn natively: {error:#}")));
                         }
                     })
                 }
@@ -808,9 +808,9 @@ fn frames(window: Arc<OnceLock<WindowId>>) -> renderer::MakeFrame {
 }
 
 /// An app's window loads its page again in place, on its app's new version, as a browser's tab reloads (`stale`): the
-/// new page starts over the window's channel, `to`, beside the one it shows, and takes its place in the same window
-/// (`Windows::reload`), whose frame stays on screen until the new page has started. What the page before asked that's
-/// still unanswered is forgotten, so nothing meant for it reaches the new one. → whether its window was open.
+/// new page starts over the window's channel, `to`, beside the one it shows, which keeps running until the new one
+/// takes its place in the same window (`Windows::reload`). What either asks is answered to it alone, by its number
+/// (`Windows::with_page`). → whether its window was open.
 async fn reloaded(window: Arc<OnceLock<WindowId>>, entrypoint: String, subject: Option<String>, link: String, menu_bar: bool, to: UnboundedSender<Value>, asked: Arc<Mutex<HashMap<String, Asked>>>) -> anyhow::Result<bool> {
     let view = format!("{}|{entrypoint}", subject.as_deref().unwrap_or_default());
     Opening::begin(&view, Instant::now());
@@ -819,7 +819,7 @@ async fn reloaded(window: Arc<OnceLock<WindowId>>, entrypoint: String, subject: 
         anyhow::bail!("its new version is no page this host draws")
     };
     let tokens_page = load(&tables)?;
-    let begun = started(&entrypoint, subject.as_deref(), to.clone(), asked.clone(), &module, page);
+    let begun = started(&entrypoint, subject.as_deref(), to.clone(), asked.clone(), &module, page, next_page());
     let number = begun.number;
     let (start_to, start) = tokio::sync::oneshot::channel();
     asked.lock().expect("nothing panics holding it").insert("start".into(), Asked::Start(start_to));
@@ -835,37 +835,32 @@ async fn reloaded(window: Arc<OnceLock<WindowId>>, entrypoint: String, subject: 
         let screen = begun.screen(state, Default::default()).map(|mut screen| {
             screen.theme = theme(chosen.as_deref());
             screen.page = tokens_page;
-            screen.make_frame = trusted.then(|| frames(window.clone()));
+            screen.make_frame = trusted.then(|| frames(window.clone(), number));
             screen
         });
-        let outcome = screen.map(|screen| {
-            // What the page before asked is no one's now: its answers go nowhere.
-            let ours = |key: &str| key == "start" || key.get(1..).and_then(|rest| rest.split('.').next()) == Some(number.to_string().as_str());
-            asked.lock().expect("nothing panics holding it").retain(|key, _| ours(key));
-            windows.reload(id, screen)
-        });
-        let _ = reloaded_to.send(outcome);
+        let _ = reloaded_to.send(screen.map(|screen| windows.reload(id, screen)));
     });
     reloaded.await?
 }
 
-/// Starts the page that frame `node` of `window`'s page shows, `src` (`<app>/<page>[#<fragment>]`), for `subject`, and
-/// hands it to that page's screen: its own app's, in a sandbox of its own, calling with that app's permissions, as its
+/// Starts the page that frame `node` of `window`'s page, page `parent`, shows, `src` (`<app>/<page>[#<fragment>]`), for
+/// `subject`, and hands it to that page's screen: its own app's, in a sandbox of its own, calling with that app's permissions, as its
 /// own window's page would, and drawn in the frame's box.
-async fn frame(window: Arc<OnceLock<WindowId>>, node: renderer::tree::Id, src: &str, subject: Option<&str>) -> anyhow::Result<()> {
+async fn frame(window: Arc<OnceLock<WindowId>>, parent: u64, node: renderer::tree::Id, src: &str, subject: Option<&str>) -> anyhow::Result<()> {
     let entrypoint = src.split_once('#').map_or(src, |(page, _)| page);
     let Some(Page { page, module, trusted, tables, .. }) = probe(entrypoint, subject).await? else {
         anyhow::bail!("it's no page of an app's this host draws")
     };
     let tokens_page = load(&tables)?;
-    let started = start(entrypoint, subject, src, false, Place::Frame(window.clone(), node), &module, page)?;
+    let number = next_page();
+    let started = start(entrypoint, subject, src, false, Place::Frame(window.clone(), number), &module, page, number)?;
     let view = format!("{}|{entrypoint}", subject.unwrap_or_default());
     let fragment = src.split_once('#').map(|(_, fragment)| fragment.to_owned());
     let state = State { chosen: None, trusted, entrypoint: entrypoint.to_owned(), subject: subject.map(str::to_owned), view, page: 0, next: 0, launcher: false, menu_bar: false, framed: true, place: fragment.clone().unwrap_or_default(), fragment, sheet: None, unopened: None, signing_in: false, behind: false, window: window.clone() };
     let src = src.to_owned();
     Native::get()?.run(move |windows| {
         let Some(id) = window.get() else { return };
-        windows.with(*id, |parent| match started.screen(state, Default::default()) {
+        windows.with_page(*id, parent, |parent| match started.screen(state, Default::default()) {
             Ok(mut screen) => {
                 screen.page = tokens_page;
                 parent.framed(node, &src, screen)

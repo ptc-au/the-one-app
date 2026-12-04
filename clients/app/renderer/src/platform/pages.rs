@@ -7,18 +7,66 @@ impl Windows {
         self.windows.values().any(|window| (!window.panel || window.visible) && window.screen.as_ref().is_ok_and(Screen::typed))
     }
 
-    /// Window `id` shows `page`, a new version of its page, in that one's place (`Screen::reload`), as a browser's tab
-    /// loads again: its frame stays on screen until the new page has heard back from what it first asked, or has waited
-    /// long enough, as a new window shows (`open`), and it says it's drawn again then (`Drawn`). → whether it's open.
-    pub fn reload(&mut self, id: WindowId, page: Screen) -> bool {
+    /// Window `id` shows `page`, a new version of its page, in that one's place, as a browser's tab loads again: the new
+    /// page starts beside the one it shows (`Screen::beside`), which keeps running, drawn and taking what its person
+    /// does, until the new one has heard back from what it first asked, or has waited as long as a new window waits to
+    /// show (`SHOWN_WITHIN`), and then takes its place on the next frame (`swap`), which says it's drawn (`Drawn`). A
+    /// version newer still, given meanwhile, starts in its place. → whether it's open.
+    pub fn reload(&mut self, id: WindowId, mut page: Screen) -> bool {
         let Some(window) = self.windows.get_mut(&id) else { return false };
-        let Ok(screen) = &mut window.screen else { return false };
+        let Ok(screen) = &window.screen else { return false };
+        screen.beside(&mut page);
+        window.incoming = Some((page, now()));
+        window.dirty = true;
+        true
+    }
+
+    /// Window `id`'s new page takes the place of the one it shows, if it's ready to (`swaps`), so the next frame is
+    /// the new page's, as a new window's first is: what the person did that still waited for the page before goes with
+    /// it.
+    pub(super) fn swap(&mut self, id: WindowId) {
+        let Some(window) = self.windows.get_mut(&id) else { return };
+        let Some((page, since_asked)) = &window.incoming else { return };
+        let in_use = window.screen.as_ref().is_ok_and(Screen::in_use);
+        if !swaps(page.starting(), since(*since_asked), in_use) {
+            return;
+        }
+        let (page, _) = window.incoming.take().expect("there's one");
+        let Ok(screen) = &mut window.screen else { return };
         screen.reload(page);
         window.waiting.clear();
         window.opened = now();
-        (window.drawn, window.live, window.looked, window.reloading, window.dirty) = (false, false, false, true, true);
+        (window.drawn, window.live, window.looked, window.dirty) = (false, false, false, true);
         window.looking = window.opened;
-        true
+    }
+
+    /// Does `f` to whichever of window `id`'s pages, or of the pages in their frames, is its host's page `number`
+    /// (`Screen::number`): the one it shows, or its new version's, starting beside it (`reload`). A page gone, as the
+    /// one before a new version took its place, is nothing's.
+    pub fn with_page<R>(&mut self, id: WindowId, number: u64, f: impl FnOnce(&mut Screen) -> R) -> Option<R> {
+        let window = self.windows.get_mut(&id)?;
+        let shown = window.screen.as_mut().is_ok_and(|screen| screen.page_mut(number).is_some());
+        let incoming = window.incoming.as_mut().is_some_and(|(page, _)| page.page_mut(number).is_some());
+        let page = match whose(shown, incoming) {
+            Whose::Shown => window.screen.as_mut().ok()?.page_mut(number),
+            Whose::Incoming => window.incoming.as_mut()?.0.page_mut(number),
+            Whose::Gone => None,
+        }?;
+        window.dirty = true;
+        Some(f(page))
+    }
+
+    /// Does `f` to each of window `id`'s pages: the one it shows and its new version's, while one is starting beside
+    /// it (`reload`), as what's said to every page of the window (its theme, that it's idle) is said to both.
+    pub fn with_each(&mut self, id: WindowId, mut f: impl FnMut(&mut Screen)) {
+        let Some(window) = self.windows.get_mut(&id) else { return };
+        window.dirty = true;
+        if let Ok(screen) = &mut window.screen {
+            f(screen);
+        }
+        if let Some((incoming, _)) = &mut window.incoming {
+            f(incoming);
+        }
     }
 
     /// Does `f` to window `id`'s screen, if it's open, and draws what it changed.

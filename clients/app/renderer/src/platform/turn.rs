@@ -10,7 +10,8 @@ impl Windows {
     /// enough, or a renderer has drawn nothing for a while (`Renderer::idle`).
     pub fn due(&self) -> Option<std::time::Duration> {
         let screens = self.windows.values().filter_map(|window| window.screen.as_ref().ok()?.due());
-        let showing = self.windows.values().filter(|window| !window.shown || matches!(window.cover, Cover::Over(_)) || window.reloading).map(|window| (if window.picture.is_some() { SHOWN_WITHIN } else { QUIET }).saturating_sub(since(window.opened)));
+        let showing = self.windows.values().filter(|window| !window.shown || matches!(window.cover, Cover::Over(_))).map(|window| (if window.picture.is_some() { SHOWN_WITHIN } else { QUIET }).saturating_sub(since(window.opened)));
+        let incoming = self.windows.values().filter_map(|window| window.incoming.as_ref()).map(|(_, since_asked)| SHOWN_WITHIN.saturating_sub(since(*since_asked)));
         let splash = self.windows.values().filter(|window| window.screen.as_ref().is_ok_and(|screen| screen.splash.is_some() && !screen.splashed)).map(|window| SPLASH.saturating_sub(since(window.opened)));
         let blank = self.windows.values().filter(|window| !window.looked && (!window.panel || window.visible)).map(|window| BLANK.saturating_sub(since(window.looking)));
         let unseen = (!self.seen() && !self.unseen_told).then(|| BLANK.saturating_sub(since(self.unseen)));
@@ -19,7 +20,7 @@ impl Windows {
         let check = self.check.as_ref().map(conformance::Check::due).into_iter().chain(self.recording.as_ref().map(|recording| recording.until.saturating_duration_since(now()))).min();
         let idle = self.renderers().filter_map(Renderer::idle_in);
         let hang = self.renderers().filter_map(Renderer::hang_in);
-        screens.chain(showing).chain(splash).chain(blank).chain(unseen).chain(frame).chain(check).chain(idle).chain(hang).min()
+        screens.chain(showing).chain(incoming).chain(splash).chain(blank).chain(unseen).chain(frame).chain(check).chain(idle).chain(hang).min()
     }
 
     /// Whether nothing's wanted of a window on screen, or one is on screen and has drawn a frame (`expect`).
@@ -253,6 +254,11 @@ impl Windows {
                 window.dirty = true;
             }
         }
+        // A window's new page that has waited long enough takes the place of the one it shows (`swap`).
+        let incoming: Vec<WindowId> = self.windows.iter().filter(|(_, window)| window.incoming.is_some()).map(|(id, _)| *id).collect();
+        for id in incoming {
+            self.swap(id);
+        }
         // A window whose page's module didn't run says only that its app didn't open.
         for window in self.windows.values_mut() {
             if let Some(why) = window.screen.as_ref().ok().and_then(Screen::didnt_start).map(str::to_owned) {
@@ -387,11 +393,6 @@ impl Windows {
                     window.came_on_screen();
                     self.display.show(&window.parts[0].native);
                 }
-            }
-            // Its page loading again in its place (`reload`) is drawn as a new window shows, the frame before staying
-            // on screen until then.
-            if window.reloading && starting {
-                continue;
             }
             // A panel put away is painted as its page changes, never shown, so its text is shaped and its glyphs and
             // pictures are in the atlas, and drawn once, so its surfaces have had a frame, by the time it's summoned,
@@ -606,7 +607,6 @@ impl Windows {
             }
             if !window.drawn {
                 window.drawn = true;
-                window.reloading = false;
                 eprintln!("{} drew its first frame {} ms after it opened, its page {}", window.title, since(window.opened).as_millis(), if window.pending { "still to come" } else if matches!(window.cover, Cover::Over(_)) { "covered" } else { "shown" });
                 (window.on_event)(Event::Drawn);
             }

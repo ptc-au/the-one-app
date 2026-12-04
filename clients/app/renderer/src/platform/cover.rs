@@ -1,8 +1,8 @@
 use super::*;
 
 /// How long a window's snapshot covers its page while its page hasn't heard back from what it first asked, so the page
-/// shows with what it asked for, or as it is, as its page turns out to need.
-pub(super) const SHOWN_WITHIN: std::time::Duration = std::time::Duration::from_millis(1000);
+/// shows with what it asked for, or as it is, as its page turns out to need: as long as a new version's page waits.
+pub(super) use super::handover::SHOWN_WITHIN;
 /// How long a window with no snapshot shows its bare canvas while its page starts, before the page shows as it is,
 /// its own loading state, so a quick page shows no spinner (Andre, 20 Nov), and how long what covers a page takes to
 /// fade into it.

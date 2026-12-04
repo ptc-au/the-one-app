@@ -110,10 +110,10 @@ impl Screen {
         }
     }
 
-    /// Shows `page`, a new version of its app's page made for the same window, in its page's place, as a browser's tab
-    /// loads again: what's the window's stays (its room and insets, its title, theme and buttons, what it says over its
-    /// page, the device and its clipboard, and what wakes it), and what was the page's goes with it.
-    pub fn reload(&mut self, mut page: Screen) {
+    /// Readies `page`, a new version of its app's page made for the same window, to start beside it until it takes its
+    /// place (`reload`): laid out in its room and drawn as its window is, and woken as it is, so it runs and answers
+    /// while this one still shows.
+    pub fn beside(&self, page: &mut Screen) {
         page.room = self.room;
         page.insets = self.insets;
         page.theme = self.theme;
@@ -122,24 +122,31 @@ impl Screen {
         page.reduced_transparency = self.reduced_transparency;
         page.pressure = self.pressure;
         page.text_size = self.text_size;
-        page.title = self.title.take();
-        page.window_buttons = std::mem::take(&mut self.window_buttons);
         page.full_screen = self.full_screen;
-        page.panel = self.panel.take();
-        page.notice = self.notice.take();
         page.visible = self.visible;
         page.active = self.active;
         page.touch = self.touch;
         page.see_through = self.see_through;
         page.rail = self.rail;
         page.hz = self.hz;
+        if let Some(wake) = &self.wake {
+            page.on_post(wake.clone());
+        }
+    }
+
+    /// Shows `page`, a new version of its app's page made for the same window, in its page's place, as a browser's tab
+    /// loads again: what's the window's stays (its room and insets, its title, theme and buttons, what it says over its
+    /// page, the device and its clipboard, and what wakes it), and what was the page's goes with it.
+    pub fn reload(&mut self, mut page: Screen) {
+        self.beside(&mut page);
+        page.title = self.title.take();
+        page.window_buttons = std::mem::take(&mut self.window_buttons);
+        page.panel = self.panel.take();
+        page.notice = self.notice.take();
         page.shortcut = self.shortcut.take();
         page.make_frame = page.make_frame.or_else(|| self.make_frame.take());
         page.clipboard = std::mem::replace(&mut self.clipboard, Box::new(editing::Memory::default()));
         page.device = std::mem::replace(&mut self.device, Box::new(()));
-        if let Some(wake) = self.wake.take() {
-            page.on_post(wake);
-        }
         *self = page;
     }
 

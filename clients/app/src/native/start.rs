@@ -2,11 +2,11 @@
 
 use super::*;
 
-/// Where a page is drawn: in its own window, or in a frame, by its node, of a window's page.
+/// Where a page is drawn: in its own window, or in a frame of a window's page, as page `number` (`next_page`).
 #[derive(Clone)]
 pub(super) enum Place {
     Window(Arc<OnceLock<WindowId>>),
-    Frame(Arc<OnceLock<WindowId>>, renderer::tree::Id),
+    Frame(Arc<OnceLock<WindowId>>, u64),
 }
 
 /// A page whose JS has started, on its thread, and its channel to its app's window, with what it's asked over it.
@@ -19,19 +19,24 @@ pub(super) struct Started {
     pub(super) number: u64,
 }
 
-/// Starts `entrypoint`'s page, its `module`, at `link`, for `subject`, drawn at `place`: its channel to its app's
-/// window, and its JS on a thread of its own, its files each asked for over that as the sandbox imports it.
-pub(super) fn start(entrypoint: &str, subject: Option<&str>, link: &str, launcher: bool, place: Place, module: &Url, page: Url) -> anyhow::Result<Started> {
+/// Starts `entrypoint`'s page, its `module`, at `link`, for `subject`, drawn in a frame of a window's page: its
+/// channel to its app's window, and its JS on a thread of its own, its files each asked for over that as the sandbox
+/// imports it. It's page `number` (`next_page`), as the frame's `place` says.
+pub(super) fn start(entrypoint: &str, subject: Option<&str>, link: &str, launcher: bool, place: Place, module: &Url, page: Url, number: u64) -> anyhow::Result<Started> {
     let native = Native::get()?;
     let asked: Arc<Mutex<HashMap<String, Asked>>> = Arc::default();
     let to = channel(entrypoint, subject, link, launcher, false, asked.clone(), native, place)?;
-    Ok(started(entrypoint, subject, to, asked, module, page))
+    Ok(started(entrypoint, subject, to, asked, module, page, number))
 }
 
-/// Starts a page, its `module`, on a thread of its own, over its window's channel `to`, its files each asked for over
-/// that as the sandbox imports it.
-pub(super) fn started(entrypoint: &str, subject: Option<&str>, to: UnboundedSender<Value>, asked: Arc<Mutex<HashMap<String, Asked>>>, module: &Url, page: Url) -> Started {
-    let number = STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+/// The number of the next page started on this device (`STARTED`).
+pub(super) fn next_page() -> u64 {
+    STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Starts a page, page `number` (`next_page`), its `module`, on a thread of its own, over its window's channel `to`,
+/// its files each asked for over that as the sandbox imports it.
+pub(super) fn started(entrypoint: &str, subject: Option<&str>, to: UnboundedSender<Value>, asked: Arc<Mutex<HashMap<String, Asked>>>, module: &Url, page: Url, number: u64) -> Started {
     let Ok(home) = crate::app().shell.home() else {
         return Started { js: Err(anyhow::anyhow!("the client has no home folder")), to, asked, page, number };
     };
@@ -79,6 +84,7 @@ impl Started {
         let asked_by_app: renderer::Asked = Box::new(move |message, appearance| respond(message, appearance, &state, &respond_to, &respond_asked, &respond_page));
         let mut screen = Screen::new(js?, Some(asked_by_app));
         screen.insets = insets;
+        screen.number = number;
         let next_picture = std::cell::Cell::new(0u64);
         screen.fetch = Some(Box::new(move |src: &str| {
             let Ok(address) = page.join(src) else { return };

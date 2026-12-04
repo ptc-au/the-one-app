@@ -128,7 +128,7 @@ impl Windows {
                 live: false,
                 looked: false,
                 looking: opened,
-                reloading: false,
+                incoming: None,
                 missed: 0,
                 unshown: false,
                 text_input: Default::default(),
@@ -171,8 +171,12 @@ impl Windows {
                 window.dirty = true;
             }
             screen.unused();
+            if let Some((page, _)) = &mut window.incoming {
+                page.pump();
+            }
             window.timing.applied(started.elapsed());
         }
+        self.swap(id);
         self.catch_up(id);
     }
 

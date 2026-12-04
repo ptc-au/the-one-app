@@ -64,6 +64,7 @@ pub(crate) mod rail;
 mod conformance;
 mod snapshot;
 mod cover;
+mod handover;
 #[cfg(feature = "fake")]
 mod headless;
 mod input;
@@ -76,6 +77,7 @@ mod touch;
 mod turn;
 mod window;
 use cover::{BLANK, FADES_IN, QUIET, SHOWN_WITHIN, SPLASH, Cover, covered, whole};
+use handover::{Whose, swaps, whose};
 use window::fit;
 pub(crate) use input::Input;
 mod frame_clock;
@@ -387,8 +389,10 @@ struct Window {
     looking: web_time::Instant,
     /// What it painted isn't on the screen yet: painted while it wasn't shown, or not drawn since.
     unshown: bool,
-    /// Its page is loading again in its place (`reload`), until it's drawn.
-    reloading: bool,
+    /// Its app's new version's page, starting beside the page it shows, and since when: the page it shows keeps running
+    /// and taking what its person does until the new one has heard back from what it first asked, or has waited long
+    /// enough, then the new one takes its place on the next frame (`Windows::swap`).
+    incoming: Option<(Screen, web_time::Instant)>,
     /// How many frames running it had nothing to draw on (`Window::missed`).
     missed: u32,
     /// What its text input plugin was last told.

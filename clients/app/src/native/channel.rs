@@ -426,16 +426,18 @@ pub(super) fn channel(
     place: Place,
 ) -> anyhow::Result<UnboundedSender<Value>> {
     let view = format!("{}|{entrypoint}", subject.unwrap_or_default());
-    let (window, framed) = match &place {
+    // A frame's page's channel is its alone, by its number; a window's is each page it shows in turn.
+    let (window, number) = match &place {
         Place::Window(window) => (window.clone(), None),
-        Place::Frame(window, node) => (window.clone(), Some(*node)),
+        Place::Frame(window, number) => (window.clone(), Some(*number)),
     };
+    let framed = number.is_some();
     let (ours, theirs) = tokio::io::duplex(1 << 16);
     crate::spawn(crate::hosts::talk(theirs));
     let (to, mut out) = unbounded_channel::<Value>();
     // A page in a frame, or a menu bar extra's, isn't its app's window, which a link to its app opens beside it.
-    let _ = to.send(json!({"hello": {"entrypoint": entrypoint, "subject": subject, "link": link, "frame": framed.is_some() || menu_bar}}));
-    if framed.is_some() {
+    let _ = to.send(json!({"hello": {"entrypoint": entrypoint, "subject": subject, "link": link, "frame": framed || menu_bar}}));
+    if framed {
         super::framed_in(&window, &to);
     }
     let (read, mut write) = tokio::io::split(ours);
@@ -469,11 +471,11 @@ pub(super) fn channel(
                     return computer::reload_native();
                 }
                 // A frame's page starts again in it.
-                if let Some(node) = framed {
+                if let Some(number) = number {
                     let window = window.clone();
                     return native.run(move |windows| {
                         if let Some(id) = window.get() {
-                            windows.with(*id, |screen| screen.reload_frame(node));
+                            windows.with_each(*id, |screen| screen.reload_frame(number));
                         }
                     });
                 }
@@ -498,16 +500,28 @@ pub(super) fn channel(
                 });
             }
         };
-        // The window this is, once the native thread has opened it, a job running after the one that opened it; or the
-        // page in its frame, once it's there.
-        let on = |job: Box<dyn FnOnce(&mut Screen) + Send>| {
+        // What's said to the page: the window's every page, once the native thread has opened it, a job running after
+        // the one that opened it, both while its new version's starts beside the one it shows (`Windows::reload`); or
+        // the page in its frame, once it's there.
+        let on = |job: Box<dyn Fn(&mut Screen) + Send>| {
             let window = window.clone();
             native.run(move |windows| {
                 if let Some(id) = window.get() {
-                    windows.with(*id, |screen| match framed {
-                        Some(node) => drop(screen.frame_mut(node).map(job)),
-                        None => job(screen),
-                    });
+                    match number {
+                        Some(number) => drop(windows.with_page(*id, number, job)),
+                        None => windows.with_each(*id, job),
+                    }
+                }
+            })
+        };
+        // What's answered to the page that asked, by the number its ask's id says (`<kind><page>.<n>`), and to no
+        // other: the window's page or its new version's, or a frame's.
+        let reply = |asked: &str, job: Box<dyn FnOnce(&mut Screen) + Send>| {
+            let window = window.clone();
+            let Some(number) = asked.get(1..).and_then(|rest| rest.split('.').next()?.parse::<u64>().ok()) else { return };
+            native.run(move |windows| {
+                if let Some(id) = window.get() {
+                    windows.with_page(*id, number, job);
                 }
             })
         };
@@ -524,14 +538,14 @@ pub(super) fn channel(
                         let theme = if screen.dark() { "dark" } else { "light" };
                         screen.message(&json!({"jsonrpc": "2.0", "method": "ui/notifications/host-context-changed", "params": {"theme": theme}}));
                     })),
-                    "idle" => on(Box::new(move |screen| screen.message(&json!({"jsonrpc": "2.0", "method": "ui/notifications/host-context-changed", "params": {"idle": payload}})))),
+                    "idle" => on(Box::new(move |screen| screen.message(&json!({"jsonrpc": "2.0", "method": "ui/notifications/host-context-changed", "params": {"idle": payload.clone()}})))),
                     "changed" if payload.as_str() == Some(view.as_str()) => {
                         on(Box::new(move |screen| screen.message(&json!({"jsonrpc": "2.0", "method": "notifications/one/changed"}))))
                     }
                     // Behind its servers, the launcher says Update Required in the Home Screen's place.
                     "state" if launcher && payload["connection"] == "behind" => computer::behind(),
                     // Over its page, while its network doesn't answer, as over an app on a phone (DESIGN.md).
-                    "state" if framed.is_none() => on(Box::new(move |screen| {
+                    "state" if !framed => on(Box::new(move |screen| {
                         screen.notice = payload["banner"]
                             .as_str()
                             .map(|text| renderer::Notice { text: text.into(), action: None })
@@ -550,7 +564,7 @@ pub(super) fn channel(
                     }
                     // Its window comes forward (the launcher's by `summon`), and its page is told the place the link names,
                     // as a page's `hashchange`.
-                    "open" if launcher || framed.is_none() => {
+                    "open" if launcher || !framed => {
                         if launcher {
                             computer::summon();
                         }
@@ -562,7 +576,7 @@ pub(super) fn channel(
                                     windows.activate(*id);
                                 }
                                 if let Some(fragment) = fragment {
-                                    windows.with(*id, |screen| screen.message(&json!({"jsonrpc": "2.0", "method": "ui/notifications/host-context-changed", "params": {"link": fragment}})));
+                                    windows.with_each(*id, |screen| screen.message(&json!({"jsonrpc": "2.0", "method": "ui/notifications/host-context-changed", "params": {"link": fragment}})));
                                 }
                             }
                         });
@@ -571,9 +585,9 @@ pub(super) fn channel(
                 }
                 continue;
             }
-            let Some(id) = message["id"].as_str() else { continue };
-            let Some(waiting) = asked.lock().expect("nothing panics holding it").remove(id) else { continue };
-            Opening::answered(&view, id);
+            let Some(key) = message["id"].as_str() else { continue };
+            let Some(waiting) = asked.lock().expect("nothing panics holding it").remove(key) else { continue };
+            Opening::answered(&view, key);
             let result = match message.get("error") {
                 Some(error) => Err(error.clone()),
                 None => Ok(message["result"].clone()),
@@ -588,7 +602,7 @@ pub(super) fn channel(
                 Asked::Start(answer) => drop(answer.send(result.unwrap_or_default())),
                 Asked::Picture(src) => {
                     let data = result.ok().and_then(|file| Some(format!("data:{};base64,{}", file["kind"].as_str()?, file["body"].as_str()?)));
-                    on(Box::new(move |screen| screen.fetched(&src, data)));
+                    reply(key, Box::new(move |screen| screen.fetched(&src, data)));
                 }
                 Asked::Sound(id) => {
                     let played = result
@@ -599,7 +613,7 @@ pub(super) fn channel(
                         Ok(()) => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
                         Err(error) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": error}}),
                     };
-                    on(Box::new(move |screen| screen.message(&answer)));
+                    reply(key, Box::new(move |screen| screen.message(&answer)));
                 }
                 Asked::Message(id) => {
                     let answer = match result {
@@ -608,12 +622,12 @@ pub(super) fn channel(
                         Err(error) if error.is_object() => json!({"jsonrpc": "2.0", "id": id, "error": error}),
                         Err(error) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": error.as_str().map_or_else(|| error.to_string(), str::to_owned)}}),
                     };
-                    on(Box::new(move |screen| screen.message(&answer)));
+                    reply(key, Box::new(move |screen| screen.message(&answer)));
                 }
             }
         }
         // Told to end, or the One App is: the window closes, which a frame's page leaves to the window it's in.
-        if framed.is_some() {
+        if framed {
             return;
         }
         let window = window.clone();
