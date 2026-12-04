@@ -166,8 +166,11 @@ async fn round(client: &Client, wakes: &mut Wakes, state: &Path) -> Result<()> {
             if let Some(cursor) = wakes.cursors.get(key) {
                 params["cursor"] = json!(cursor);
             }
+            // Asked in the background (`rpc::background`): an event happens only on a server that's awake for a call
+            // or a timer of its own, and a poll asks again every `EVERY`.
+            params["_meta"] = json!({"background": true});
             if let Some(subject) = subject {
-                params["_meta"] = json!({"subject": subject});
+                params["_meta"]["subject"] = json!(subject);
             }
             let polled = client.request("events/poll", params).await.with_context(|| format!("events/poll {name}"))?;
             for occurrence in polled["events"].as_array().into_iter().flatten() {

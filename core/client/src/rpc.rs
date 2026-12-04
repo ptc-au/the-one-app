@@ -153,6 +153,13 @@ fn unreached(why: &anyhow::Error) -> bool {
     why.downcast_ref::<Status>().is_some_and(|status| status.details.iter().any(|detail| detail["reason"] == "NETWORK_UNREACHABLE"))
 }
 
+/// Whether `request` is asked in the background (`_meta.background`), as a device's own checks every so often and a page's
+/// refresh on a timer are: it neither wakes the network's sleeping fallback server (`held`) nor keeps it awake
+/// (`OneCore.Servers.called/0`), as what it asks about changes only through calls that do.
+pub(crate) fn background(request: &Value) -> bool {
+    request["params"]["_meta"]["background"] == true
+}
+
 /// How long a request waits for its server's answer before it's asked of another server too, the first answer of the
 /// two being its answer, as gRPC's hedging policy and "The Tail at Scale" hedge what's safe to ask twice: a read, and
 /// a write by its idempotency key (`idempotent`). Most are answered within a second, and a server that's connected but
@@ -291,9 +298,13 @@ impl Client {
                     Ok(open) => open,
                     // No server answers over iroh, as when the machine they run on is off or its network dropped: the
                     // edge holds the request and wakes the network's fallback, which answers it. Not one for a server it
-                    // names, which nothing else answers. The device's relay connection says nothing here, as the relay
-                    // is run by one of those servers (`Client::offline`).
-                    Err(why) if unreached(&why) && said.as_ref().is_none_or(|request| !request["params"]["_meta"]["server"].is_string()) => {
+                    // names, which nothing else answers, nor one asked in the background (`background`), which nobody
+                    // waits on, so a sleeping fallback isn't woken for it. The device's relay connection says nothing
+                    // here, as the relay is run by one of those servers (`Client::offline`).
+                    Err(why)
+                        if unreached(&why)
+                            && said.as_ref().is_none_or(|request| !request["params"]["_meta"]["server"].is_string() && !background(request)) =>
+                    {
                         *reached.lock().expect("no ask panics") = "edge";
                         let held = said.as_ref().map_or_else(|| message.to_vec(), |request| request.to_string().into_bytes());
                         return self.held(&held).await;

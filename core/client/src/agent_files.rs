@@ -118,7 +118,8 @@ async fn ask<T: for<'de> Deserialize<'de> + Clone>(client: &Client, tool: &str, 
         Some((hash, _)) => json!({"have": hash}),
         None => json!({}),
     };
-    let result = client.request("tools/call", json!({"name": tool, "arguments": arguments})).await?;
+    // Asked in the background (`rpc::background`): what it asks about changes only through calls that wake the network.
+    let result = client.request("tools/call", json!({"name": tool, "arguments": arguments, "_meta": {"background": true}})).await?;
     if result["isError"] == true {
         bail!("{tool}: {}", result["content"][0]["text"].as_str().unwrap_or("it refused"));
     }

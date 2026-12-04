@@ -481,7 +481,8 @@ defmodule OneCore.Mcp do
   end
 
   defp result("tools/call", %{"name" => name} = params, from, principal, forwarded) do
-    OneCore.Servers.called()
+    # One asked in the background, as a device's check every minute is, doesn't keep a sleeping fallback awake.
+    if meta(params)["background"] != true, do: OneCore.Servers.called()
 
     with {:ok, principal, params} <- whose(name, params, principal, forwarded),
          {:ok, caller} <- caller(name, meta(params), principal, from) do
