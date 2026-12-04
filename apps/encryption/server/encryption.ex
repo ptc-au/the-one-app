@@ -145,16 +145,18 @@ defmodule Encryption do
   @doc false
   # Has a device of `owner`'s that holds their key and whose app is up hand the keys of what's encrypted for them to
   # the servers that act for them and are waiting (`encryption_servers` on the device, `client/native/src/device.rs`),
-  # as their passkey does on the sign-in page: one device at a time, until one has. Whether one did. This server
-  # publishes its X-Wing key first if it hasn't, as one is handed nothing otherwise. Only a person's devices hold a
-  # key, so a group's or the network's waits for an owner's passkey.
+  # as their passkey does on the sign-in page: one device at a time, until one has. Whether one did. A device does it
+  # only for a call its person signed (`client::signed`), and by itself every 10 minutes. This server publishes its
+  # X-Wing key first if it hasn't, as one is handed nothing otherwise. Only a person's devices hold a key, so a group's
+  # or the network's waits for an owner's passkey.
   def from_device(%Call{} = call, "users/" <> _ = owner) do
     up = Server.devices()
     holders = for "devices/" <> device <- Artifact.list(key_of(owner)), device in up, do: device
+    signed = (Call.client(call) || %{})["signed"]
 
-    if holders != [] do
+    if holders != [] and signed != nil do
       publish(call.server)
-      Enum.any?(holders, &match?({:ok, %{"artifacts" => [_ | _]}}, OneCore.Devices.ask(&1, "encryption", "servers", %{})))
+      Enum.any?(holders, &match?({:ok, %{"artifacts" => [_ | _]}}, OneCore.Devices.ask(&1, "encryption", "servers", %{}, signed)))
     else
       false
     end
@@ -798,13 +800,13 @@ defmodule Encryption do
   end
 
   # Hands what's encrypted for `owner` to every server that acts for them from one that holds it, and gives how it
-  # stands. What no such server holds a device of theirs that holds their key hands over, and where none does, they're
-  # told to use their passkey (`tell/3`), as the network's owners are of the network's.
+  # stands. What no such server holds a device of theirs that holds their key hands over by itself, every 10 minutes
+  # (`client/native/src/device.rs`), and where none has, they're told to use their passkey (`tell/3`), as the network's
+  # owners are of the network's.
   defp checked(call, owner) do
     for name <- Artifact.list(index(owner)), do: hand_over(call, name)
     access = access(owner)
     stranded? = Enum.any?(access, fn artifact -> artifact.missing != [] and artifact.servers -- artifact.extra == [] end)
-    access = if stranded? and from_device(call, owner), do: access(owner), else: access
     missing = Enum.uniq(for artifact <- access, server <- artifact.missing, do: server.key)
     if owner == "network" or (stranded? and missing != []), do: tell(call, owner, missing)
     access
