@@ -25,9 +25,24 @@ use crate::Client;
 
 impl Client {
     /// Asks the server for `method`, which only reads, and keeps its answer. A list of files is answered once it's
-    /// whole (`keep_whole`).
+    /// whole (`keep_whole`). Where what's kept says its ETag (`_meta.etag`), it's asked with it (`ifNoneMatch`, as
+    /// HTTP's `If-None-Match`), and a server that answers it isn't modified is answered with what's kept: a `one`
+    /// command asked for the whole of PTC's tools each time it ran, 780 KB, a second over a relay.
     pub async fn fresh(&self, method: &str, params: &Value) -> Result<Value> {
-        let response = self.request(method, params.clone()).await?;
+        let kept = self.cached(method, params);
+        let etag = kept.as_ref().and_then(|kept| kept["_meta"]["etag"].as_str());
+        let asked = match etag {
+            Some(etag) => {
+                let mut asked = params.clone();
+                asked["_meta"]["ifNoneMatch"] = json!(etag);
+                asked
+            }
+            None => params.clone(),
+        };
+        let response = self.request(method, asked).await?;
+        if let Some(kept) = kept.filter(|_| response["_meta"]["notModified"] == true) {
+            return Ok(kept);
+        }
         if method == "resources/list" {
             return Ok(self.keep_whole(params, response).await);
         }

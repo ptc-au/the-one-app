@@ -391,10 +391,12 @@ impl Client {
         }
         match response {
             Ok(response) => {
-                // What a device fills in of each tool's inputs is what the latest list of them says.
+                // What a device fills in of each tool's inputs is what the latest list of them says: one that isn't
+                // modified (`Client::fresh`) is what's kept.
                 if lists
                     && let Ok(listed) = serde_json::from_slice::<Value>(&response)
                     && listed["result"]["tools"].is_array()
+                    && listed["result"]["_meta"]["notModified"] != true
                 {
                     let known = resolve::listed(&listed["result"], &self.formats());
                     *self.listed.lock().expect("no ask panics") = Some(Arc::new(known));
