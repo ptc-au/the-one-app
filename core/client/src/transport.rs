@@ -70,6 +70,9 @@ pub async fn endpoint(key: SecretKey, network: Option<&Network>, port: u16) -> R
         // over it for 15 s, and the connection once nothing did for 30 s, QUIC's usual idle timeout. Ours were 1 s,
         // 2 s and 4 s, and a Mac too busy to read its sockets that often (2 Dec, load 27) dropped a server that
         // answered in 227 ms. A call whose server stopped answering is asked of another meanwhile (`rpc::HEDGE`).
+        // The relay's WebSocket is pinged both ways every 15 to 20 s (iroh-relay's `PING_INTERVAL`), so neither is
+        // idle long enough for a network that silently drops a flow idle for 25 s (Andre's home router over IPv6,
+        // 4 Dec, which no doc says and none rules out) to drop it.
         .transport_config(
             QuicTransportConfig::builder()
                 // The Android emulator's network drops a batch of UDP datagrams sent as one (GSO) without an error, so
