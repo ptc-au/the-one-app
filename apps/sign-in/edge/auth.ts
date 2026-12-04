@@ -43,6 +43,7 @@ declare global {
         servers(): Promise<string[]>;
         admits(key: string, token: string | null): Promise<{ until?: number } | null>;
         owners(): Promise<string[]>;
+        addServer(key: string): Promise<void>;
         notify(message: string): Promise<void>;
         forward(message: string): Promise<{ answer: string } | null>;
         presence(keys: string[]): Promise<Record<string, { connected: boolean; last_seen?: number } | null>>;
@@ -664,6 +665,12 @@ const devices = () => ({
       const { passkey, user } = await usedJustNow(ctx);
       // Their key is sealed to their passkeys by the username it was made under, which a rename doesn't change.
       return ctx.json({ owner: `users/${(user as User).keyed ?? user.name}`, who: who(user), key: passkey.encryptedKey || null, prf_key: passkey.prfKey || null });
+    }),
+    // The network's servers, as this edge lists them, which no server changes (`addServer`): the only ones a passkey
+    // hands its person's keys to (`hand-over.ts`), whatever a server says is waiting for them.
+    passkeyServers: createAuthEndpoint("/passkey/servers", { method: "POST" }, async (ctx) => {
+      if (!(await getAuthoritativeSessionFromCtx(ctx))) throw new APIError("FORBIDDEN", { message: "Sign in again with your passkey." });
+      return ctx.json({ servers: await env.NETWORK.servers() });
     }),
   },
   async onRequest(request: Request) {
@@ -1311,6 +1318,8 @@ export interface Ask {
   /** The call its person's device signed that this ask is for (`signed.ts`), and who that person is, where it isn't `who`. */
   signed?: unknown;
   asker?: string;
+  /** With `add_server`: the key of the server an owner puts on the network's list. */
+  server?: unknown;
   /** With `grant`: the tool of the device's own, and what it's asked with, and what the grant is called. */
   tool?: unknown;
   arguments?: unknown;
@@ -1332,6 +1341,7 @@ const PROVEN: Record<string, (about: Omit<Ask, "ask" | "who" | "building">) => [
   invite: ({ device }) => ["sign-in_invite", {}, device],
   // The device it's for is what the call says, from whichever of theirs made it.
   grant: ({ device, tool, arguments: given }) => ["sign-in_grant", { device, tool, arguments: given }],
+  add_server: ({ server }) => ["add_server", { key: server }],
 };
 
 /** The sign-in page's requests of a passkey, by their path under `/sign-in/auth`, and their methods: those a phone's app makes for its own passkey sheet (`passkeyRequest`). */
@@ -1342,6 +1352,7 @@ const PASSKEY_REQUESTS: Record<string, "GET" | "POST"> = {
   "/passkey/verify-registration": "POST",
   "/passkey/prf-key": "POST",
   "/passkey/encrypted-key": "POST",
+  "/passkey/servers": "POST",
   "/passkey/another": "POST",
   "/sign-out": "POST",
 };
@@ -1402,6 +1413,7 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
     const why = asker ? await proves(about.signed, asker, call, says, typeof device === "string" ? device : undefined) : "Nobody asked it.";
     if (why) return { error: `That isn't what you asked from a device of yours: ${why}` };
     if (ask === "invite" && !(await env.NETWORK.owners()).includes(who(asker!))) return { error: "Only the network's owners invite someone who's in again." };
+    if (ask === "add_server" && !(await env.NETWORK.owners()).includes(who(asker!))) return { error: "Only the network's owners add a server to it." };
   }
   // Every day: each person who joined with Google is asked about there, and taken out where Google refuses their
   // account (`googleSays`), but the network's owners, which their own owners are told of instead.
@@ -1437,6 +1449,11 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
     return { mine: [...mine.values()].map((code) => ({ device: code.clientId, name: code.name, command: code.command ?? null, code: code.userCode })) };
   }
   // With `who`, someone who has joined, as a way back; otherwise someone new, who nobody names.
+  // An owner puts a server on the network's list, which only this edge changes, for what their device signed.
+  if (ask === "add_server") {
+    await env.NETWORK.addServer(String(about.server ?? ""));
+    return { server: about.server };
+  }
   if (ask === "invite") return named ? reinvite(adapter, origin, named, user, about.again === true) : invite(adapter, origin, about.email);
   // The network's first owner is invited only until they've joined, so a link to join as them isn't made after.
   if (ask === "owner") return inviteOwner(adapter, origin, named, user);

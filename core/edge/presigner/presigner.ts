@@ -137,6 +137,28 @@ export class Network extends WorkerEntrypoint<Env> {
   }
 
   /**
+   * Puts the server whose key is `key` on the network's list, which Sign-In asks for an owner of the network whose
+   * device signed it (`add_server`). A server alone can't change the list: being on it is being given its people's
+   * keys (`encryption`), so a hacked server that could would have them handed to one of its own.
+   */
+  async addServer(key: string): Promise<void> {
+    if (!isKey(key)) throw new Error("That isn't a server's key.");
+    const at = blob(this.env, `${NETWORK}servers`);
+    for (;;) {
+      const got = await bucket(this.env).fetch(at);
+      if (!got.ok && got.status !== 404) throw new Error(`The bucket answered ${got.status} for ${NETWORK}servers`);
+      const was: string[] | null = got.ok ? await got.json() : null;
+      if (was?.includes(key)) return;
+      // Said before it's written, as a server's write of it is (`write`).
+      await changes(this.env).hold(was === null ? "absent" : "any");
+      const condition: Record<string, string> = was === null ? { "if-none-match": "*" } : { "if-match": got.headers.get("etag")! };
+      const wrote = await bucket(this.env).fetch(at, { method: "PUT", body: JSON.stringify([...(was ?? []), key]), headers: condition });
+      if (wrote.ok) return;
+      if (wrote.status !== 412) throw new Error(`The bucket answered ${wrote.status} for ${NETWORK}servers`);
+    }
+  }
+
+  /**
    * Passes a call to one of the network's servers and gives its answer, or `null` where none answered. It's a span of
    * its own, under the part's, which the server's is under in turn (W3C's Trace Context), from here to the answer: the
    * call lives on past it while its connections close, which isn't the call's.
