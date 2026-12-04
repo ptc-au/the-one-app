@@ -18,6 +18,9 @@ pub mod agent_files;
 pub mod ai_usage;
 mod auth;
 mod cache;
+/// Wake-ups: the events this device's person subscribed it to, sent to destinations on this computer.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub mod events;
 /// How busy a computer or server is, which a phone isn't asked.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod load;
@@ -36,6 +39,7 @@ pub mod system;
 mod telemetry;
 pub use telemetry::report_unopened;
 mod transport;
+pub mod wakes;
 pub mod watched;
 
 use std::io::{ErrorKind, Write};
@@ -57,6 +61,7 @@ pub use cache::{Changed, Subscription};
 pub use state::{State, Connection};
 pub use auth::{Network, DeviceAuthorization, NotApproved};
 pub use poll::{Heard, heard};
+pub use wakes::{Arrived, Limits, Wake, Wakes};
 pub use transport::{ALPN, LIMIT, CONNECT, THERE, REFUSED, STOPPED, endpoint, address, relay, RequestError, Reached, Unreached, notify};
 pub use rpc::{RpcError, progress_token, request_id, progress, progress_message};
 use auth::{NetworkConfig, sessions};

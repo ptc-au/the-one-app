@@ -128,7 +128,11 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
         // Handing its person's keys to the servers waiting for them, as a computer's app does.
         tools.push(servers.clone());
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        tools.extend::<[Arc<dyn client::DeviceTools>; 2]>([Arc::new(client::load::Load), Arc::new(client::ai_usage::Reader)]);
+        tools.extend::<[Arc<dyn client::DeviceTools>; 3]>([
+            Arc::new(client::load::Load),
+            Arc::new(client::ai_usage::Reader),
+            Arc::new(client::events::Device { home: client::home()? }),
+        ]);
         tools
     } else {
         Vec::new()
@@ -139,6 +143,11 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if service == "server" {
         client::agent_files::keep(client.clone());
+    }
+    // And sends the wake-ups its person subscribed it to, as a computer's app does.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    if service == "server" {
+        client::events::send(client.clone());
     }
     // A server runs whether or not its device is signed in, as a new network's first server's isn't until its owner
     // has joined: the network knows a server by its own key. So is one made for whoever `ONE_SUBJECT` names, as one

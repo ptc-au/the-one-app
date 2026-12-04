@@ -289,6 +289,9 @@ async fn open(home: std::path::PathBuf) -> anyhow::Result<Arc<Client>> {
         // The AI plans signed in on this computer.
         #[cfg(not(mobile))]
         tools.push(Arc::new(::client::ai_usage::Reader));
+        // The events its person subscribed it to, which its network lists and switches off and on.
+        #[cfg(not(mobile))]
+        tools.push(Arc::new(::client::events::Device { home: home.clone() }));
         // A native window's inspector, which is this program's own.
         tools.push(Arc::new(native::Inspector));
         // Handing its person's keys to the servers waiting for them, with the client it opens.
@@ -299,6 +302,9 @@ async fn open(home: std::path::PathBuf) -> anyhow::Result<Arc<Client>> {
         // The files its person's agent tools read, kept as their network says.
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         ::client::agent_files::keep(client.clone());
+        // The wake-ups its person subscribed it to, sent to destinations on this computer.
+        #[cfg(not(mobile))]
+        ::client::events::send(client.clone());
         Ok(client)
     };
     CLIENT.get_or_try_init(open).await.cloned()

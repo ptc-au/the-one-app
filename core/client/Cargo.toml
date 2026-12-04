@@ -10,6 +10,7 @@ anyhow.workspace = true
 data-encoding = "2"
 # A machine's X-Wing key, derived from its own (RFC 5869), as Encryption derives it (`sealed`).
 hkdf = "0.13"
+hmac = "0.13"
 dirs = "7"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 # What this device is called, which its person is shown before they let it in.
@@ -90,3 +91,9 @@ path = "checks/poll.rs"
 [[test]]
 name = "watch"
 path = "checks/watch.rs"
+
+# A device's wake-ups, checked in every interleaving of events, rounds, sends, refusals, stops and the clock
+# (`checks/wakes.rs`): `cargo test -p client --test wakes`.
+[[test]]
+name = "wakes"
+path = "checks/wakes.rs"
