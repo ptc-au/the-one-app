@@ -123,11 +123,11 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
     let spawned = Instant::now();
     let mut server = match launch.start(here, &pair, &record, false) {
         Ok(server) => server,
-        Err(error) => return didnt_start(here, reports, &pair, verifying, &program, spawned, format!("{error:#}")).await,
+        Err(error) => return didnt_start(here, reports, &pair, verifying, &launch, spawned, format!("{error:#}")).await,
     };
     if let Err(why) = server.started(&pair, false).await {
         let _ = server.child.kill().await;
-        return didnt_start(here, reports, &pair, verifying, &program, spawned, why).await;
+        return didnt_start(here, reports, &pair, verifying, &launch, spawned, why).await;
     }
     let ended;
     (record, ended) = taken(here, reports, &mut server, &pair, verifying).await?;
@@ -144,7 +144,7 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
                     go(here, &mut record, &mut server, &launch, reports).await?;
                     // The build that took over is told who's connected to the relay, which the one before was.
                     #[cfg(target_os = "linux")]
-                    tell(&mut server.child, &launch.relays.devices()).await;
+                    tell(&mut server.child, &launch.relays.devices().await).await;
                 }
                 Some(_) => {}
                 None => {
@@ -199,6 +199,14 @@ pub(super) struct Server {
 }
 
 impl Launch {
+    /// Runs the `one` in place now in this program's place (`again`), once the relay it runs has stopped, as `exec`
+    /// keeps what this started.
+    pub(super) async fn again(&self) -> anyhow::Error {
+        #[cfg(target_os = "linux")]
+        self.relays.stop().await;
+        again(&self.program)
+    }
+
     /// Starts the build of `pair`, told what it is as `record` says, and on `standby` beside the build it takes over
     /// from (`OneCore.Release.take_over/0`).
     pub(super) fn start(&self, here: &Here, pair: &Pair, record: &Record, standby: bool) -> Result<Server> {
@@ -319,7 +327,7 @@ pub(super) async fn didnt_start(
     reports: &Reports,
     pair: &Pair,
     verifying: bool,
-    program: &Path,
+    launch: &Launch,
     spawned: Instant,
     why: String,
 ) -> Result<()> {
@@ -338,7 +346,7 @@ pub(super) async fn didnt_start(
     }
     ensure!(verifying, failed);
     reports.client.close().await;
-    Err(again(program))
+    Err(launch.again().await)
 }
 
 /// Reads what the server says, on its output and its errors, as it comes, whatever this is doing meanwhile: a

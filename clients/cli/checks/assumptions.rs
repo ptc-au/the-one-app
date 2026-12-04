@@ -42,6 +42,18 @@ pub const ASSUMPTIONS: &[Assumption] = &[
         doc: "https://man7.org/linux/man-pages/man2/adjtimex.2.html",
         rules_out: "a Linux server starting on a clock that boot read from a hardware clock hours off, before the machine's time service set it (`synchronised`)",
     },
+    Assumption {
+        id: "exec-keeps-children",
+        says: "execve() keeps the process's PID, and with it its children, which go on running under the new program; only file descriptors marked close-on-exec are closed.",
+        doc: "https://man7.org/linux/man-pages/man2/execve.2.html",
+        rules_out: "nothing: what this program started outlives its running another `one` in its place (`again`), so it stops the relay's connector first (`Launch::again`), as one left would pass the relay's tunnel on to a port whose listener closed with the exec",
+    },
+    Assumption {
+        id: "tunnel-replicas",
+        says: "Cloudflare sends each request on a tunnel to one of its connected replicas, the closest, whatever that replica's origin does with it.",
+        doc: "https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/tunnel-availability/",
+        rules_out: "nothing: a connector left running for a relay that's gone is sent devices' connections as any other is, each answered 502, so only one runs at a time (`Relays`)",
+    },
 ];
 
 // Not assumed, so the code is right without it:

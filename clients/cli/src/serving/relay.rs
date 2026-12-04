@@ -10,15 +10,19 @@ use client::relay::Relay;
 use client::serve::RelayRun;
 use iroh::SecretKey;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 /// How long it waits before starting the connector again where it ended, as the server did (`OneCore.Tunnel`).
 const AGAIN: Duration = Duration::from_secs(5);
 
-/// The relay this program runs for its server, if it does, and where what's connected to it is told the server.
+/// The relay this program runs for its server, if it does, and where what's connected to it is told the server. Each
+/// build's server says what to run on its own output, so what one says waits for the last to be done
+/// (`tokio::sync::Mutex`), where two said at once as one build took over from another, each started a relay, and the
+/// connector of the first was left running (PTC, 4 Dec).
 #[derive(Clone)]
 pub(super) struct Relays {
-    running: Arc<std::sync::Mutex<Option<Running>>>,
+    running: Arc<tokio::sync::Mutex<Option<Running>>>,
     told: UnboundedSender<Told>,
     address: String,
     key: SecretKey,
@@ -26,9 +30,12 @@ pub(super) struct Relays {
     token: Option<String>,
 }
 
+/// The relay running, its connector, which stops once `stop` is sent or dropped, and what tells the server who's
+/// connected.
 struct Running {
     run: RelayRun,
     relay: Relay,
+    stop: oneshot::Sender<()>,
     connector: JoinHandle<()>,
     watcher: JoinHandle<()>,
 }
@@ -48,31 +55,41 @@ impl Relays {
 
     /// A build of the server said to run the relay, or to stop it (`Said::Relay`).
     pub(super) async fn said(&self, run: Option<RelayRun>) {
-        let runs = self.running.lock().expect("no relay panics").as_ref().map(|running| running.run.clone());
+        let mut running = self.running.lock().await;
         match run {
-            Some(run) if runs.as_ref() != Some(&run) => {
-                self.stop();
-                if let Err(error) = self.start(run).await {
-                    eprintln!("Couldn't run the network's relay: {error:#}");
+            Some(run) if running.as_ref().map(|running| &running.run) != Some(&run) => {
+                self.stop_running(&mut running).await;
+                match self.start(run).await {
+                    Ok(started) => *running = Some(started),
+                    Err(error) => eprintln!("Couldn't run the network's relay: {error:#}"),
                 }
             }
             Some(_) => {}
-            None => self.stop(),
+            None => self.stop_running(&mut running).await,
         }
     }
 
     /// What's told a build as it starts: the devices connected to the relay where it runs here.
-    pub(super) fn devices(&self) -> Told {
-        let runs = self.running.lock().expect("no relay panics").as_ref().map(|running| running.relay.runs()).unwrap_or_default();
+    pub(super) async fn devices(&self) -> Told {
+        let runs = self.running.lock().await.as_ref().map(|running| running.relay.runs()).unwrap_or_default();
         Told::RelayDevices { relay_devices: runs }
     }
 
-    async fn start(&self, run: RelayRun) -> Result<()> {
+    /// Stops the relay and its connector, where it runs, before this program runs another `one` in its place: what it
+    /// started goes on through `exec` (POSIX `execve`), so a connector left running would pass the relay's tunnel on
+    /// to a port nothing listens on any more, and Cloudflare would send devices there as to any other replica (4 Dec:
+    /// 11 of PTC's 12 connectors were, so nearly every device's connection to the relay failed with 502).
+    pub(super) async fn stop(&self) {
+        self.stop_running(&mut *self.running.lock().await).await;
+    }
+
+    async fn start(&self, run: RelayRun) -> Result<Running> {
         let token = self.token.clone().context("the server's environment has no RELAY_TOKEN")?;
         let network = client::Network { address: self.address.clone(), token: run.token.clone() };
         let (relay, port) = client::relay::start(network, self.key.clone(), 0).await?;
         println!("This program runs the network's relay, on port {port}");
-        let connector = tokio::spawn(connect(run.cloudflared.clone(), token, port));
+        let (stop, stopped) = oneshot::channel();
+        let connector = tokio::spawn(connect(run.cloudflared.clone(), token, port, stopped));
         let (changed, told, devices) = (relay.changed.clone(), self.told.clone(), relay.devices.clone());
         let watcher = tokio::spawn(async move {
             loop {
@@ -82,18 +99,17 @@ impl Relays {
                 changed.notified().await;
             }
         });
-        *self.running.lock().expect("no relay panics") = Some(Running { run, relay, connector, watcher });
-        Ok(())
+        Ok(Running { run, relay, stop, connector, watcher })
     }
 
-    fn stop(&self) {
-        if let Some(running) = self.running.lock().expect("no relay panics").take() {
+    async fn stop_running(&self, running: &mut Option<Running>) {
+        if let Some(Running { relay, stop, connector, watcher, .. }) = running.take() {
             println!("This program no longer runs the network's relay");
             let _ = self.told.send(Told::RelayDevices { relay_devices: vec![] });
-            let Running { relay, connector, watcher, .. } = running;
-            // The connector's `cloudflared` is killed as its task, aborted, drops it.
-            connector.abort();
             watcher.abort();
+            // The connector ends its `cloudflared` and waits for it to have ended.
+            drop(stop);
+            let _ = connector.await;
             tokio::spawn(async move {
                 let _ = relay.server.shutdown().await;
             });
@@ -101,9 +117,9 @@ impl Relays {
     }
 }
 
-/// Runs the relay tunnel's connector, `cloudflared`, passing it to the relay on `port`, as long as it's wanted: one
-/// that ends is started again in `AGAIN`.
-async fn connect(cloudflared: String, token: String, port: u16) {
+/// Runs the relay tunnel's connector, `cloudflared`, passing it to the relay on `port`, until `stopped` is sent or
+/// dropped, when it ends it and waits for it to have ended: one that ends by itself is started again in `AGAIN`.
+async fn connect(cloudflared: String, token: String, port: u16, mut stopped: oneshot::Receiver<()>) {
     loop {
         let started = Command::new(&cloudflared)
             .args(["tunnel", "--no-autoupdate", "--loglevel", "warn", "--grace-period", "5s", "run", "--url"])
@@ -114,12 +130,18 @@ async fn connect(cloudflared: String, token: String, port: u16) {
             .kill_on_drop(true)
             .spawn();
         match started {
-            Ok(mut connector) => {
-                let ended = connector.wait().await;
-                eprintln!("cloudflared for the relay's tunnel ended ({ended:?}), so it's started again in {} s", AGAIN.as_secs());
-            }
+            Ok(mut connector) => tokio::select! {
+                ended = connector.wait() => eprintln!("cloudflared for the relay's tunnel ended ({ended:?}), so it's started again in {} s", AGAIN.as_secs()),
+                _ = &mut stopped => {
+                    let _ = connector.kill().await;
+                    return;
+                }
+            },
             Err(error) => eprintln!("Couldn't run cloudflared for the relay's tunnel, so it's tried again in {} s: {error}", AGAIN.as_secs()),
         }
-        tokio::time::sleep(AGAIN).await;
+        tokio::select! {
+            () = tokio::time::sleep(AGAIN) => {}
+            _ = &mut stopped => return,
+        }
     }
 }

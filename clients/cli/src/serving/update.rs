@@ -260,7 +260,7 @@ pub(super) async fn go(here: &Here, record: &mut Record, server: &mut Server, la
         println!("Taking {} with one {} by restarting", next.build, next.program);
         stop(&mut server.child, &record.told(ServerDaemonStatus::Stopping)).await?;
         here.put_program(&next.program, &launch.program)?;
-        return Err(again(&launch.program));
+        return Err(launch.again().await);
     }
     println!("Taking {} beside {}", next.build, current.build);
     // The one running says the update is under way.
@@ -321,7 +321,7 @@ pub(super) async fn go(here: &Here, record: &mut Record, server: &mut Server, la
             tell(&mut server.child, &record.told(ServerDaemonStatus::Running)).await;
             Ok(())
         }
-        _ => didnt_start(here, reports, &next, true, &launch.program, spawned, why).await,
+        _ => didnt_start(here, reports, &next, true, launch, spawned, why).await,
     }
 }
 
@@ -347,7 +347,7 @@ async fn switch(here: &Here, record: &mut Record, server: &mut Server, launch: &
     if let Err(why) = switched {
         println!("It didn't take {} in place, so it's started on it: {why:#}", next.build);
         stop(&mut server.child, &record.told(ServerDaemonStatus::Stopping)).await?;
-        return Err(again(&launch.program));
+        return Err(launch.again().await);
     }
     println!("Took {} in place in {} ms", next.build, began.elapsed().as_millis());
     (*record, _) = taken(here, reports, server, next, true).await?;
