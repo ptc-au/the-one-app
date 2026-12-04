@@ -90,9 +90,10 @@ defmodule OneCore.Application do
           OneCore.Bucket.Prefetch.done()
 
           # What its apps need of its environment and it lacks is said now, once, rather than by the first call that needs it.
+          # It's a state the network's owners haven't changed yet, not a failure of this start, so it's a warning.
           for {app, missing} <- Apps.missing_environment(),
               do:
-                Logger.error(
+                Logger.warning(
                   "#{app} needs #{Enum.map_join(missing, ", ", fn {variable, why} -> "#{variable} (#{why})" end)} in this server's environment, " <>
                     "which the network's owners add to its servers' env file"
                 )
