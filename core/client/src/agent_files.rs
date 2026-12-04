@@ -20,10 +20,10 @@ use std::{env, fs, io};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
-use serde_json::json;
-use tokio::sync::Notify;
+use serde_json::{Value, json};
+use tokio::sync::{Notify, broadcast};
 
-use crate::{Client, Subscription};
+use crate::{Changed, Client, Subscription};
 
 /// How long it waits between writing, which is also how long a file deleted on the device is gone, and between asking
 /// again after a network that couldn't be reached.
@@ -78,6 +78,7 @@ pub fn keep(client: Arc<Client>) {
             let told = told.clone();
             move || told.notify_one()
         });
+        let mut notices = client.notifications();
         let (mut instructions, mut apps): (Held<Instructions>, Held<Apps>) = (None, None);
         let mut said = HashSet::new();
         let mut asking = true;
@@ -104,10 +105,38 @@ pub fn keep(client: Arc<Client>) {
                 Ok(Err(why)) => say(&client, &mut said, "one.agent_files.writing", None, &why.to_string(), true),
                 Err(why) => say(&client, &mut said, "one.agent_files.writing", None, &why.to_string(), true),
             }
-            // The view says when what it read changed.
-            asking = tokio::time::timeout(EVERY, told.notified()).await.is_ok() || asking;
+            tokio::select! {
+                // The view says when what it read changed, once the notice below has it asked again.
+                () = told.notified() => asking = true,
+                () = tokio::time::sleep(EVERY) => {}
+                heard = notices.recv() => for changed in changes(heard, &mut notices) {
+                    view.refresh(&changed).await;
+                },
+            }
         }
     });
+}
+
+/// What the servers said changed, from the notice just heard and any waiting behind it, each once: as the app's windows
+/// are, only the views that read it are asked again. A notice missed, as one dropped for a slow reader, may have said
+/// anything.
+fn changes(heard: Result<(String, Value), broadcast::error::RecvError>, notices: &mut broadcast::Receiver<(String, Value)>) -> HashSet<Changed> {
+    let mut changes = HashSet::new();
+    let mut hear = |heard: Result<(String, Value), broadcast::error::RecvError>| match heard {
+        Ok((_, message)) if message["method"] == "notifications/one/changed" => {
+            changes.insert(Changed::of(&message["params"]));
+        }
+        Ok(_) => {}
+        Err(broadcast::error::RecvError::Lagged(_)) => {
+            changes.insert(Changed::Anything);
+        }
+        Err(broadcast::error::RecvError::Closed) => {}
+    };
+    hear(heard);
+    while let Ok(heard) = notices.try_recv() {
+        hear(Ok(heard));
+    }
+    changes
 }
 
 /// Reports a problem once, not every minute.
