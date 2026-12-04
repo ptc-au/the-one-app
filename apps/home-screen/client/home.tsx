@@ -13,7 +13,7 @@
 // carried onto any owner's pages. Where it is, what's open over it and the editing are one state machine (machine.ts),
 // whose snapshot is one signal here. It's written on the UI library's primitives, so a native host draws it as the DOM does.
 import { createEffect, createMemo, createProjection, createSignal, onCleanup, refresh, Show } from "solid-js"
-import { Button, call, client, connection, covers, Errored, haptic, keydown, Loading, mutation, PresentationContext, Problem, render, Screen, Spinner, Stepper, styles, tokens, type Element, View, viewport } from "ui"
+import { Button, call, connection, covers, Errored, haptic, keydown, Loading, mutation, PresentationContext, Problem, render, Screen, Spinner, Stepper, styles, tokens, type Element, View, viewport } from "ui"
 import { looks } from "./looks.ts"
 import { home, state, at, editing, launcher, windowWidth, device } from "./store.ts"
 import { answered, json, type Owner, owners } from "./owners.ts"
@@ -36,9 +36,6 @@ import { VaultStep, vaultStep } from "./vault.tsx"
 
 /// The once-only tips whoever's looking has seen (`tips`), or nothing where they can't be asked.
 const tips = createProjection(() => json<{ seen?: string[] }>("home-screen_tips").catch((): { seen?: string[] } => ({})))
-/// The runtime version this device's renderer draws: Welcome's pictures need 6 (CSS's own values and keyframes that
-/// end), which a device on an older build doesn't draw, so it isn't shown there until it's updated; nor is the Vault's.
-const drawn = createMemo(() => client().then(({ runtimeVersion }) => runtimeVersion ?? 0, () => 0))
 /// Whether onboarding's shown again, from its first step, as they chose (`showOnboarding`), until they've gone on from
 /// its last.
 const [replaying, setReplaying] = createSignal(false)
@@ -57,12 +54,12 @@ const assisted = () => devices.failed || devices.devices.some((device) => device
 /// again, as they chose to see onboarding again (`again`): on every device it's for, done or not, showing it done (an
 /// AI connected, the Vault unlocked here) with Continue.
 const steps = [
-  { tip: "welcome", name: "Welcome", Step: Welcome, here: () => drawn() >= 6, again: () => drawn() >= 6 },
-  { tip: "get-app", name: "Get the App", Step: GetApp, here: () => drawn() >= 6 && !!device().web && !offered.failed, again: () => drawn() >= 6 && !!device().web },
-  { tip: "connect-ai", name: "Connect your AI", Step: ConnectAI, here: () => drawn() >= 6 && !assisted(), again: () => drawn() >= 6 },
-  { tip: "shortcut", name: "Open from anywhere", Step: OpenFromAnywhere, here: () => drawn() >= 6 && !!shortcut(), again: () => drawn() >= 6 && !!shortcut() },
-  { tip: "vault", name: "Passkey", Step: (size: StepProps) => <VaultStep kind="set-up" {...size} />, here: () => drawn() >= 6 && vaultNeed() === "set-up", again: () => drawn() >= 6 && vaultNeed() === "set-up" },
-  { tip: "vault-unlock", name: "Vault", Step: (size: StepProps) => <VaultStep kind="unlock" {...size} />, here: () => drawn() >= 6 && vaultNeed() === "unlock", again: () => drawn() >= 6 && vaultNeed() !== "set-up" && vaultNeed() !== null },
+  { tip: "welcome", name: "Welcome", Step: Welcome, here: () => true, again: () => true },
+  { tip: "get-app", name: "Get the App", Step: GetApp, here: () => !!device().web && !offered.failed, again: () => !!device().web },
+  { tip: "connect-ai", name: "Connect your AI", Step: ConnectAI, here: () => !assisted(), again: () => true },
+  { tip: "shortcut", name: "Open from anywhere", Step: OpenFromAnywhere, here: () => !!shortcut(), again: () => !!shortcut() },
+  { tip: "vault", name: "Passkey", Step: (size: StepProps) => <VaultStep kind="set-up" {...size} />, here: () => vaultNeed() === "set-up", again: () => vaultNeed() === "set-up" },
+  { tip: "vault-unlock", name: "Vault", Step: (size: StepProps) => <VaultStep kind="unlock" {...size} />, here: () => vaultNeed() === "unlock", again: () => vaultNeed() !== "set-up" && vaultNeed() !== null },
 ]
 type StepProps = { width: number; height: number; onContinue: () => void; progress?: Element }
 type Step = (typeof steps)[number]
