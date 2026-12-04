@@ -183,7 +183,7 @@ defmodule GoogleSlides do
 
   defp id(given) do
     given = String.trim(given)
-    if given == "", do: raise("Give presentationId: the presentation's id or address.")
+    if given == "", do: raise(OneCore.Call.Refused, "Give presentationId: the presentation's id or address.")
 
     case Regex.run(~r/\/d\/([a-zA-Z0-9_-]+)/, given) do
       [_all, id] -> id
