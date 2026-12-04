@@ -573,9 +573,17 @@ defmodule OneCore.Mcp do
     end
   end
 
-  # A sharing link's holder is told of the tools they may call, and of nothing else that's in the network.
+  # A sharing link's holder is told of the tools they may call, and of nothing else that's in the network. The listing
+  # says its ETag, and one asked with the ETag it has (`ifNoneMatch`, as HTTP's `If-None-Match`) is answered that it's
+  # not modified, with no tools: PTC's is 780 KB, which a `one` command asked for each time it ran, a second over a
+  # relay.
   defp result("tools/list", params, _from, principal, _forwarded) do
-    {:ok, %{tools: listed(principal, mode(params))}}
+    tools = listed(principal, mode(params))
+    etag = Base.url_encode64(:crypto.hash(:sha256, :erlang.term_to_binary(tools, [:deterministic])), padding: false)
+
+    if meta(params)["ifNoneMatch"] == etag,
+      do: {:ok, %{tools: [], _meta: %{etag: etag, notModified: true}}},
+      else: {:ok, %{tools: tools, _meta: %{etag: etag}}}
   end
 
   defp result("skills/list", _params, _from, principal, _forwarded),
