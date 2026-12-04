@@ -90,7 +90,12 @@ defmodule OneCore.Edge do
   end
 
   defp measured(began, attributes),
-    do: Histogram.record(:"http.client.request.duration", (System.monotonic_time(:microsecond) - began) / 1_000_000, attributes)
+    do:
+      Histogram.record(
+        :"http.client.request.duration",
+        (System.monotonic_time(:microsecond) - began) / 1_000_000,
+        attributes
+      )
 
   @doc """
   Req's adapter for what's sent to the edge (`send!/1`), which sends a request whose connection was closed partway
@@ -187,16 +192,6 @@ defmodule OneCore.Edge do
     at = Integer.to_string(now())
     signature = sign("one/ask/1\n#{path}\n#{at}\n#{body}")
     [{"one-key", key()}, {"one-at", at}, {"one-signature", signature}, {"one-token", token()}]
-  end
-
-  @doc """
-  A presigned path of `piece`'s `path` there, as S3's presigned URLs are, which whoever has it adds its own paths to:
-  `<piece>/<key>/<at>/<signature><path>`, this server's signature of `<piece><path>` as an ask with no body, good for
-  as long as an ask is (`core/edge/containers.ts`).
-  """
-  def presigned(piece, path) do
-    at = Integer.to_string(now())
-    "#{piece}/#{key()}/#{at}/#{sign("one/ask/1\n#{piece}#{path}\n#{at}\n")}#{path}"
   end
 
   @doc "This server's token: the list of servers it's on."

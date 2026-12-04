@@ -137,13 +137,10 @@ defmodule GreptimeDB.Server do
   # Its hold taken or renewed, and GreptimeDB started or kept up, where the hold is this server's. One that can't
   # renew it stops GreptimeDB as it runs out, before another may take it.
   defp taken(service, who, me, epoch, state) do
-    %{"took" => took, "until" => until, "new" => new} = OneCore.Service.app(service, who, :take, [epoch])
+    %{"took" => took, "until" => until} = OneCore.Service.app(service, who, :take, [epoch])
 
     cond do
       took ->
-        # The network's container on Cloudflare GreptimeDB ran in before, stopped once, before this one starts.
-        if new, do: OneCore.Container.stop(service, @image, network: true)
-
         address =
           OneCore.Container.start(service, @image,
             env: GenServer.call(service, :env, 30_000),

@@ -321,19 +321,18 @@ defmodule GreptimeDB do
   @doc """
   Takes or renews this server's hold on running GreptimeDB, as the network's active server in `epoch`
   (`GreptimeDB.Hold.take/4`), kept as `hold.json` in GreptimeDB's bucket, where its container reads it too
-  (`image/entrypoint.sh`): whether it took it, until when, and whether there was no hold before, as on a network whose
-  GreptimeDB ran on Cloudflare. Called by `GreptimeDB.Server`.
+  (`image/entrypoint.sh`): whether it took it, and until when. Called by `GreptimeDB.Server`.
   """
   def take(call, epoch) do
     me = Service.server()
 
-    {took, now, new} =
-      hold(bucket(call), fn was ->
-        {took, now} = GreptimeDB.Hold.take(was, me, epoch, System.os_time(:millisecond))
-        {{took, now, was == nil}, now}
-      end)
+    {took, now} =
+      hold(
+        bucket(call),
+        &with({took, now} <- GreptimeDB.Hold.take(&1, me, epoch, System.os_time(:millisecond)), do: {{took, now}, now})
+      )
 
-    %{"took" => took, "until" => now["until"], "new" => new}
+    %{"took" => took, "until" => now["until"]}
   end
 
   @doc "Lets this server's hold go, once its GreptimeDB has stopped (`GreptimeDB.Hold.released/2`). Called by `GreptimeDB.Server`."
