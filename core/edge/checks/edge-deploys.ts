@@ -11,13 +11,15 @@
 // whatever it likes of itself at any time (any build, published or not, up to date or not), as a server's reports
 // reach the updater (`relay/relay.ts`). The environment also publishes newer builds as a deploy runs (PTC's every few
 // minutes, 3 Dec), fails a deploy's check, stops the deployer's Container unheard (a new version of the deployer, which
-// the deploy deploys last), and lets time pass to the updater's alarm or a deploy's end of time, which stops it.
+// the deploy deploys last, or Cloudflare having no Container to start, 4 Dec), and lets time pass to the updater's alarm or a deploy's end of time, which stops it.
 // After each step:
 // - no two deploys run at once, nor does the next stop one under way, so none rolls back over another's (both
 //   networks, 3 Dec);
 // - the edge is only ever a build the core published, and never goes back to one older than it was;
 // - no time passes while the update waits on a deploy that has ended;
-// and once nothing more can happen, the edge is the newest build, or the update says why not.
+// - a deploy that failed is started again when its time comes;
+// and once nothing more can happen, the edge is the newest build: a deploy that failed is tried again by the update's
+// own alarm, with no person, however many times the environment fails one.
 import type { Machine } from "../../../tooling/explore/states.ts";
 import { alarmAt, expire, initial, update, type Input, type Presence, type Reported, type State } from "../updater/rules.ts";
 
@@ -165,15 +167,17 @@ function machine(setup: Setup): Machine<World> {
       const waiting = before.updater.edge_update;
       if (label.endsWith(" s pass") && waiting?.status === "deploying" && before.deploy?.build !== waiting.build)
         return `time passes while the update waits on ${waiting.build}'s deploy, which has ended`;
+      const failed = before.updater.edge_update;
+      const retried = after.updater.edge_update;
+      if (label.endsWith(" s pass") && failed?.status === "failed" && failed.retry_at! <= after.now && retried?.status === "failed" && retried.build === after.updater.build && after.updater.network_update_status === "up_to_date" && after.live !== after.updater.build)
+        return `time passed to ${failed.build}'s retry, and no deploy started`;
       return null;
     },
     end: (world) => {
       // An end the environment's own limits made, with the alarm still due, isn't the update's.
       if (world.alarms === 0 && alarmAt(world.updater) !== null) return null;
       const newest = BUILDS[world.published];
-      // A deploy that failed, or ran out of time, is tried again with Update Now or the next build, and said.
-      const said = world.updater.edge_update?.build === newest && world.updater.edge_update.status === "failed";
-      return world.live === newest || said ? null : `it ends with the edge on ${world.live}, not ${newest}`;
+      return world.live === newest ? null : `it ends with the edge on ${world.live}, not ${newest}`;
     },
   };
 }
@@ -182,6 +186,7 @@ export const machines: Machine<World>[] = [
   machine({ name: "newer builds as a deploy runs", builds: 3, fails: 0, crashes: 0, lies: 0, alarms: 4 }),
   machine({ name: "a newer build, and a deploy failing its check", builds: 2, fails: 1, crashes: 0, lies: 0, alarms: 4 }),
   machine({ name: "a newer build, and the deployer's Container stopping", builds: 2, fails: 0, crashes: 1, lies: 0, alarms: 4 }),
+  machine({ name: "the deployer's Container stopping again and again", builds: 2, fails: 1, crashes: 3, lies: 0, alarms: 8 }),
   machine({ name: "a hacked server saying any build, as newer builds come", builds: 3, fails: 0, crashes: 0, lies: 2, alarms: 4 }),
   machine({ name: "a hacked server, a failed check and a stopped Container", builds: 2, fails: 1, crashes: 1, lies: 2, alarms: 4 }),
   // What it was before 4 Dec: a newer build dropped the deploy under way.

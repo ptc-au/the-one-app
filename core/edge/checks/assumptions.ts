@@ -86,4 +86,10 @@ export const assumptions = [
     doc: "https://developers.cloudflare.com/containers/platform-details/durable-object-methods/, https://developers.cloudflare.com/durable-objects/api/alarms/",
     rulesOut: "an edge deploy still running when the network's update, at its `until`, has the next start (`checks/edge-deploys.ts` takes a deploy as stopped by then)",
   },
+  {
+    id: "container-max-instances",
+    says: "A Container's start that would take its application past `max_instances` fails, and says so only to `monitor()`, as `start()` returns before the Container is up; a Container that's being stopped is still one of them until it's stopped. Seen on 4 Dec, both networks: six deploys' starts, each within 2 s of the Container of the deploy before being destroyed, with `max_instances` 1, failed with \"There is no container instance that can be provided to this Durable Object, try again later\", and the deployer, finding its Container not running 15 s later, said it \"stopped without saying how it went\".",
+    doc: "https://developers.cloudflare.com/workers/wrangler/configuration/#containers, https://developers.cloudflare.com/containers/platform-details/durable-object-methods/",
+    rulesOut: "a deploy starting right after another's failing for want of an instance: the deployer has one more than a deploy needs (`max_instances` 2), and one that still fails is said as `monitor` says it and tried again by the update's own alarm (`checks/edge-deploys.ts`: the Container stopping again and again)",
+  },
 ];

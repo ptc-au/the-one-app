@@ -13,9 +13,10 @@ network at its address, deploys that build of itself (`core/edge/deployer/`): th
 `one builds`, which never holds the servers'. Its deployer takes the edge from the core's release of that build only
 as the platform signed it, and deploys it in a Cloudflare Container of its own, with the network's Cloudflare token, a
 secret of the deployer's Worker alone: no server of the network holds a token that can change the edge. The deploy
-checks Cloudflare says the edge is live as that build and rolls every Worker back if not. It's tried once a build, and
-Update Now tries again: `edge_update` says `needs_setup` where the deployer has no token, or isn't deployed yet, and
-`failed`, with why, where the deploy went back. One deploys at a time, whatever build it is: a newer build's waits
+checks Cloudflare says the edge is live as that build and rolls every Worker back if not. `edge_update` says `needs_setup`
+where the deployer has no token, or isn't deployed yet (Update Now tries again), and `failed`, with why, where the
+deploy went back, ran out of time or its Container stopped: it's tried again by itself, after 1 min, then 5, then every
+15, with `retry_at` saying when. One deploys at a time, whatever build it is: a newer build's waits
 until the one under way ends, or its time is up, by which it's stopped, rolled back or not.
 
 A network's first deploy, or one the deployer can't make (a new image for the fallback server, which needs Docker),

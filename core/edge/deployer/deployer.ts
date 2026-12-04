@@ -52,6 +52,8 @@ export class EdgeDeploy extends DurableObject<DeployerEnv> {
     if (!asked.started) {
       // One left from a deploy before, whose time is up, is stopped: two at once undo each other.
       if (container.running) await container.destroy("A new deploy starts");
+      // It returns before the Container is up, and a Container Cloudflare can't start says so only to `monitor`, which
+      // the next look asks (`stopped`).
       container.start({
         entrypoint: ["bun", "-e", run],
         env: { BUILD: asked.build, UNTIL: String(asked.until), ADDRESS: this.env.ADDRESS, RELEASES, RELEASE_KEY, BUCKET: asked.bucket, CLOUDFLARE_API_TOKEN: this.env.CLOUDFLARE_API_TOKEN },
@@ -64,7 +66,7 @@ export class EdgeDeploy extends DurableObject<DeployerEnv> {
       const said = await (await container.getTcpPort(8080).fetch("http://deployer/")).json<{ ended: boolean; why?: string }>();
       if (said.ended) return this.ended(asked, said.why === undefined ? {} : { why: said.why });
     } catch (error) {
-      if (!container.running) return this.ended(asked, { why: `its Container stopped without saying how it went: ${error}` });
+      if (!container.running) return this.ended(asked, { why: `its Container stopped without saying how it went: ${await stopped(container, error)}` });
     }
     if (Date.now() >= asked.until - STOP) {
       await container.destroy("Its time is up");
@@ -78,6 +80,14 @@ export class EdgeDeploy extends DurableObject<DeployerEnv> {
     await this.ctx.storage.delete("asked");
     await here(this.env.PRESENCE, (presence) => presence.updated({ edge_deploy: { build: asked.build, ...how } }));
   }
+}
+
+/** How a Container that isn't running stopped, or didn't start, as `monitor` says it, which settles at once for one that has; `error` is the look's, where it exited with code 0. */
+async function stopped(container: Container, error: unknown) {
+  return container.monitor().then(
+    () => `it exited with code 0 (${error})`,
+    (reason: Error & { exitCode?: number }) => `${reason?.message ?? reason}${reason?.exitCode === undefined ? "" : ` (exit code ${reason.exitCode})`}`,
+  );
 }
 
 export default {

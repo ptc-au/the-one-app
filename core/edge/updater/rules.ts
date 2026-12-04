@@ -39,7 +39,9 @@
 //     (none) ──the servers are up to date on a build the edge is older than──► deploying
 //     deploying ──the deploy ended, live──► deployed, until the edge says it runs the build, or a newer build
 //     deploying ──the deployer can't, as it has no token──► needs_setup, said once
-//     deploying ──the deploy went back, or its time is up──► failed, said once
+//     deploying ──the deploy went back, or its time is up, or its Container stopped──► failed, said once, and tried again
+//                 after `RETRIES`, by the alarm, with no person: a deploy fails for what no new build mends (Cloudflare had
+//                 no Container to start, 4 Dec)
 //     needs_setup, failed or deployed ──a newer build──► (none), and servers first
 //
 // A server that's asleep or gone as an update begins, or goes while it's under way, is skipped (but one that stopped
@@ -167,6 +169,10 @@ interface EdgeUpdate {
   why?: string;
   /** While it's deploying, when it's taken as failed, in ms since 1970. */
   until?: number;
+  /** How many deploys of this build failed, which the next try waits longer for (`RETRIES`). */
+  tries?: number;
+  /** Once it failed, when it's tried again (`RETRIES`), in ms since 1970. */
+  retry_at?: number;
 }
 
 /** How long every server has to prepare, and a server that restarts to be back, as `serving.rs`'s `START`, and more. */
@@ -179,7 +185,7 @@ export const ANSWER = 60_000;
  * given the end of it, and stops a minute before (`deploy.js`'s `MARGIN`), so the next deploy never overlaps it.
  */
 export const DEPLOYING_EDGE = 10 * 60_000;
-/** How long a server that went back waits before it tries again, after its first time, its second, and every time after. */
+/** How long a server that went back, or an edge deploy that failed, waits before it tries again, after its first time, its second, and every time after. */
 const RETRIES = [1, 5, 15].map((minutes) => minutes * 60_000);
 /** Who a server of the network acts for: everyone. */
 const NETWORK = "network";
@@ -299,7 +305,7 @@ export function expire(was: State, reported: Record<string, Reported>, now: numb
     // One whose end was never said, as where the deployer restarted meanwhile, may still have deployed it.
     if (state.edge && !newer(edge.build, state.edge)) state.edge_update = null;
     else {
-      Object.assign(edge, { status: "failed", why: `it wasn't deployed within ${DEPLOYING_EDGE / 60_000} min`, until: undefined });
+      failed(edge, `it wasn't deployed within ${DEPLOYING_EDGE / 60_000} min`, now);
       out.push(edgeSaid(edge, now));
     }
   }
@@ -321,8 +327,9 @@ export function expire(was: State, reported: Record<string, Reported>, now: numb
     if (late.length) out.push(said(state, statusOf(state, reported), now));
   }
   // Only one behind due to try again is asked as Update Now: a deadline under way isn't, or a server that's the last
-  // for someone would restart as if a person asked it to (`now`).
-  const due = state.network_update_status === "up_to_date" && (alarmAt(state) ?? Infinity) <= now;
+  // for someone would restart as if a person asked it to (`now`). Nor is the edge's deploy that's due to try again: the
+  // step that follows starts it (`updateEdge`), keeping how many times it tried, which Update Now forgets.
+  const due = state.network_update_status === "up_to_date" && (state.went_back ?? []).some(({ retry_at }) => retry_at !== undefined && retry_at <= now);
   return { state, said: out, due, changed: !same(state, was) };
 }
 
@@ -520,7 +527,8 @@ function updateEdge(state: State, { now, said }: Heard, ended: { build: string; 
   if (edge?.status === "deploying" && ended?.build === edge.build) {
     if (ended.why === undefined) Object.assign(edge, { status: "deployed", until: undefined });
     else {
-      Object.assign(edge, { status: ended.setup ? "needs_setup" : "failed", why: ended.why, until: undefined });
+      if (ended.setup) Object.assign(edge, { status: "needs_setup", why: ended.why, until: undefined });
+      else failed(edge, ended.why, now);
       said.push(edgeSaid(edge, now));
     }
   }
@@ -533,11 +541,18 @@ function updateEdge(state: State, { now, said }: Heard, ended: { build: string; 
     state.edge_update = null;
     return undefined;
   }
-  // A newer build starts it afresh, once the servers are on it.
+  // A newer build starts it afresh, once the servers are on it, and so does a deploy that failed once it's due to try again.
   if (state.edge_update && state.edge_update.build !== build) state.edge_update = null;
-  if (state.edge_update || state.network_update_status !== "up_to_date" || state.build !== build) return undefined;
-  state.edge_update = { build, status: "deploying", until: now + DEPLOYING_EDGE };
+  const retry = state.edge_update?.status === "failed" && (state.edge_update.retry_at ?? Infinity) <= now;
+  if ((state.edge_update && !retry) || state.network_update_status !== "up_to_date" || state.build !== build) return undefined;
+  state.edge_update = { build, status: "deploying", until: now + DEPLOYING_EDGE, ...(state.edge_update?.tries && { tries: state.edge_update.tries }) };
   return { build, until: state.edge_update.until! };
+}
+
+/** The deploy of `edge` failed, as `why` says: it's tried again after `RETRIES`, longer each time. */
+function failed(edge: EdgeUpdate, why: string | undefined, now: number) {
+  const tries = (edge.tries ?? 0) + 1;
+  Object.assign(edge, { status: "failed", why, until: undefined, tries, retry_at: now + RETRIES[Math.min(tries, RETRIES.length) - 1] });
 }
 
 /** Takes `server` out of the update, saying why, as behind: the rest go on without it, and it tries again (`RETRIES`). */
@@ -582,7 +597,7 @@ export function statusOf(state: State, reported: Record<string, Reported>) {
     went_back: (state.went_back ?? []).map(({ server, why, retry_at }) => ({ server, name: name(server), why, retry_at: retry_at ?? null })),
     skipped: state.skipped.map(name),
     edge: state.edge ?? null,
-    edge_update: state.edge_update ? { status: state.edge_update.status, build: state.edge_update.build, why: state.edge_update.why ?? null, until: state.edge_update.until ?? null } : null,
+    edge_update: state.edge_update ? { status: state.edge_update.status, build: state.edge_update.build, why: state.edge_update.why ?? null, until: state.edge_update.until ?? null, retry_at: state.edge_update.retry_at ?? null } : null,
     servers: instructions(state, reported),
     timings: {
       ...state.timings,
@@ -604,6 +619,7 @@ export function alarmAt(state: State): number | null {
     ...unprepared.filter((server) => !server.begun).map((server) => (server.told ?? state.told!) + ANSWER),
     state.restarting?.until ?? Infinity,
     state.edge_update?.until ?? Infinity,
+    state.edge_update?.retry_at ?? Infinity,
     ...retries,
   );
   return at === Infinity ? null : at;
