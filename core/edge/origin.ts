@@ -7,7 +7,7 @@
 //
 // Where no replica is connected, Cloudflare answers 530 (its error 1033): the network's fallback server is starting,
 // or none is on, and a call is held for one, tried again every `AGAIN`, until its time is up. Each time any request
-// finds none, `Presence` is told (`unserved`), which is what wakes the fallback server (`fallback/decide.ts`), and how
+// finds none (530, 502 or 503, `reached`), `Presence` is told (`unserved`), which is what wakes the fallback server (`fallback/decide.ts`), and how
 // long held calls have found none is how a server that went without a word is taken as gone.
 import { hex } from "./ask.ts";
 import type { Request } from "./fallback/decide.ts";
@@ -46,11 +46,14 @@ export function step(parent: string | undefined, name: string, start: number, at
 }
 
 /**
- * `answer` from one of the network's tunnels to `request`, having told `Presence` where it found no server (530), which
- * wakes the network's fallback server for whatever a client asked (`fallback/decide.ts`).
+ * `answer` from one of the network's tunnels to `request`, having told `Presence` where it found no server to take it,
+ * which wakes the network's fallback server for whatever a client asked (`fallback/decide.ts`): none connected (530),
+ * the replica reached couldn't reach its server (502), as Cloudflare's is for a minute after a server went
+ * (`tunnel-silent`), or the server reached is stopping or stepped aside (503). On 530 alone, calls the fallback's own
+ * stop left with a replica were held and failed for a minute before one woke it (PTC, 4 Dec).
  */
 export async function reached(env: Env, request: Request, answer: Response): Promise<Response> {
-  if (answer.status === 530) await here(env.PRESENCE, (presence) => presence.unserved(request)).catch(() => {});
+  if (answer.status === 530 || answer.status === 502 || answer.status === 503) await here(env.PRESENCE, (presence) => presence.unserved(request)).catch(() => {});
   return answer;
 }
 
