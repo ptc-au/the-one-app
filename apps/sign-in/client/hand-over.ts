@@ -127,10 +127,13 @@ async function handOver(asks: Asks, key: Uint8Array<ArrayBuffer>, owner: string,
       store.device = { key: device, name: asked.name, ...(await forDevice(key, owner, device, asked.x_wing)) }
     }
     // What's encrypted is encrypted with X-Wing, so a server that hasn't published its key isn't handed any (`missing` has none).
+    // Only the servers the network's edge lists as its own are, whatever a server says, so a hacked one can't have them
+    // handed to one of its own.
+    const { servers: network } = await asks.ask<{ servers: string[] }>("/passkey/servers", {})
     store.artifacts = await Promise.all(
       held.access.flatMap(({ artifact, epoch, servers, missing, extra }) => {
         if (!missing.length && !extra.length) return []
-        const should = [...servers, ...missing].filter((server) => server.x_wing && !extra.some((other) => other.key === server.key))
+        const should = [...servers, ...missing].filter((server) => server.x_wing && network.includes(server.key) && !extra.some((other) => other.key === server.key))
         return should.length ? [forServers(opened, artifact, epoch, should as { key: string; x_wing: string }[])] : []
       }),
     )
