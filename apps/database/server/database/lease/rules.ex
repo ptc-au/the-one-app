@@ -28,16 +28,16 @@ defmodule Database.Lease.Rules do
   anyway where none of the others ran the call (`:unrun`), unless it's stopping. `takes` is `true`, or why it doesn't
   (`Database.Lease`'s `takes/1`): `:not_up`, as it isn't ready, or `:stopping`, as it's stopping and hands on what it
   holds, so takes nothing, whatever it's still running (`OneCore.Application.prep_stop/1`).
-  `failed` is its `failed?/1`, and `lost_to` the server that last took the lease from this one. `why` is `:unready`
+  `failed` is its `failed?/1`. `why` is `:unready`
   where it didn't pass the call, as the holder isn't ready (`OneCore.Placement`).
   """
-  def taken(entries, holder, why, server, takes, failed, lost_to) do
+  def taken(entries, holder, why, server, takes, failed) do
     case List.last(entries) do
       _free when not is_nil(holder) and entries == [] ->
         cond do
           takes != true -> takes
           failed -> :failed
-          why == :relayed and lost_to == holder -> :connected
+          why == :relayed -> :connected
           true -> :take
         end
 

@@ -2,7 +2,7 @@
 #
 # 1. Two servers that each think they may write the log's next entry, the one holding the lease committing a
 #    transaction or handing it on as it stops, and one that couldn't reach it taking the lease over, for every reason
-#    and state `Rules.taken/7` is given (`givens`), in every interleaving of the calls the bucket
+#    and state `Rules.taken/6` is given (`givens`), in every interleaving of the calls the bucket
 #    could take, with the internet losing one and a server stopping partway. It runs `Database.Log` and
 #    `Database.Lease.Rules` on One Core's own `Artifact` and `Bucket`, over the model checker's bucket
 #    (`tooling/explore`).
@@ -43,13 +43,13 @@ Explore.require(
 
 alias Database.{Log, Lease.Rules}
 
-# What `Rules.taken/7` is given from outside the log is the environment's choice, and the scenarios give it each
+# What `Rules.taken/6` is given from outside the log is the environment's choice, and the scenarios give it each
 # combination: why the server it follows didn't run a call (`Database.transaction/3`, `Database.Lease`'s `taken/4`),
 # whether this server takes (`takes/1`: it may not be up, the relay may say it isn't ready, or it may be stopping,
-# when it must take nothing, whatever the call), whether its copy just failed, and whether that server is the one that last took the lease from it (`lost_to`).
+# when it must take nothing, whatever the call), and whether its copy just failed.
 whys = [:unanswered, :alone, :relayed, :cannot_run, :unready, :unrun]
 takes = [true, :not_up, :stopping]
-givens = for why <- whys, takes <- takes, failed <- [false, true], lost_to <- [nil, "h1"], do: {why, takes, failed, lost_to}
+givens = for why <- whys, takes <- takes, failed <- [false, true], do: {why, takes, failed}
 
 # `elixir apps/database/server/checks/lease.exs trace-validation [hours] [command]` is trace validation: it runs what
 # live servers said each rule was given and decided instead (`database lease <rule>`, `Database.Lease`'s `said/4`), read
@@ -88,7 +88,10 @@ trace_validation = fn hours, command ->
   checked = %{why: whys, takes: takes}
 
   found =
-    Enum.flat_map(said, fn %{rule: rule, given: given, decided: decided} = e ->
+    # A rule said by a build from before it changed what it's given isn't this rule.
+    said
+    |> Enum.filter(&function_exported?(Rules, &1.rule, length(&1.given)))
+    |> Enum.flat_map(fn %{rule: rule, given: given, decided: decided} = e ->
       args = Enum.map(given, fn list when is_list(list) -> Enum.map(list, plain) ; one -> plain.(one) end)
       did = inspect(unreached.(apply(Rules, rule, args)))
       at = "#{DateTime.from_unix!(e.at, :millisecond)} #{e.server} #{e.app} trace #{e.trace}"
@@ -165,11 +168,11 @@ holder = fn wrote -> fn _world -> Log.write(artifact, 2, wrote) end end
 # entry where `taken` says so, and reads that entry again: it holds the lease where the log names it. Only entry 2 is
 # read (`Log.since/2` reads it first, then 32 more at once, which are none here), so the model checker has one step for
 # each.
-taker = fn {why, takes, failed, lost_to} -> fn _world ->
+taker = fn {why, takes, failed} -> fn _world ->
   entries = List.wrap(Log.entry(artifact, 2))
   number = 2 + length(entries)
 
-  case Rules.taken(entries, "h1", why, "h2", takes, failed, lost_to) do
+  case Rules.taken(entries, "h1", why, "h2", takes, failed) do
     :take ->
       Log.write(artifact, number, %{server: "h2"})
       with :hold <- Rules.found(Log.entry(artifact, number), "h2", true), do: {:hold, number}
@@ -201,6 +204,8 @@ results =
         run.results[:h1] == {:ok, :ok} and entry.(2) != wrote -> "h1's entry 2 was answered as logged and isn't: #{inspect(entry.(2))}"
         match?({:ok, {:hold, _}}, run.results[:h2]) and entry.(elem(elem(run.results[:h2], 1), 1)) != %{server: "h2"} -> "h2 holds the lease the log doesn't give it"
         elem(given, 1) == :stopping and match?({:ok, {:hold, _}}, run.results[:h2]) -> "h2 is stopping and took the lease"
+        # As the network's Cloudflare fallback, just woken, took every lease from its home server (personal, 4 Dec).
+        elem(given, 0) == :relayed and match?({:ok, {:hold, 2}}, run.results[:h2]) -> "h2 took the lease h1 held, which answers the relay"
         true -> nil
       end
     end
@@ -228,8 +233,8 @@ reads = fn marked ->
     end
   end
 
-  h2 = fn {why, takes, failed, lost_to} -> fn _world ->
-    with :take <- Rules.taken(List.wrap(Log.entry(artifact, 3)), "h1", why, "h2", takes, failed, lost_to),
+  h2 = fn {why, takes, failed} -> fn _world ->
+    with :take <- Rules.taken(List.wrap(Log.entry(artifact, 3)), "h1", why, "h2", takes, failed),
          :ok <- Log.write(artifact, 3, %{server: "h2"}),
          :hold <- Rules.found(Log.entry(artifact, 3), "h2", true),
          :ok <- Log.write(artifact, 4, %{server: "h2", size: 1, pages: [{1, "h2's write"}]}) do
@@ -335,8 +340,8 @@ call = fn caller ->
   entries = List.wrap(Log.entry(artifact, 2))
 
   took =
-    case Rules.taken(entries, nil, :alone, "h2", takes, false, nil) do
-      :not_up -> if status.(caller) == "running", do: Rules.taken(entries, nil, :unrun, "h2", takes, false, nil), else: :refused
+    case Rules.taken(entries, nil, :alone, "h2", takes, false) do
+      :not_up -> if status.(caller) == "running", do: Rules.taken(entries, nil, :unrun, "h2", takes, false), else: :refused
       other -> other
     end
 

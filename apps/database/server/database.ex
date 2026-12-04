@@ -115,8 +115,8 @@ defmodule Database do
   #
   # How long the holder kept it is said as a number of the app's (Telemetry's `one.database.lease.wait`):
   # `not_answered` where it kept it `@waited` or more without running it, as one that's stuck does, which is warned
-  # of, `gone` where it said at once that it wouldn't, and `connected` where the relay still reached it after it
-  # took the lease from this one, and nothing else could be asked.
+  # of, `gone` where it said at once that it wouldn't, and `connected` where the relay still reached it, and nothing
+  # else could be asked.
   defp taken_over(call, lease, server) do
     began = System.monotonic_time(:millisecond)
     # A call another server passed here to run, as one whose own copy failed passes its own (`:failed`), or as one
@@ -169,7 +169,7 @@ defmodule Database do
         :connected ->
           ready = OneCore.Servers.presence(server)
           unasked = if ready["server_ready"] == false, do: " (it wasn't asked: the relay says it's #{ready["server_ready_reason"]})"
-          Logger.warning("#{app}'s database: #{holder} took its lease from this server and answers the network's relay, but didn't answer this server within #{waited} ms#{unasked}, and no other server could be asked, so this server doesn't take it back")
+          Logger.warning("#{app}'s database: #{holder} holds its lease and answers the network's relay, but didn't answer this server within #{waited} ms#{unasked}, and no other server could be asked, so this server doesn't take it back")
           unreachable(call)
 
         # This server is stopping, and hands on what it holds, or isn't one of its network's yet, or the relay says it

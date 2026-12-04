@@ -92,11 +92,13 @@ defmodule Database.Lease do
   A lease belongs to whichever server the others reach, whatever its machine, as a lease in Chubby or etcd lasts only
   while its holder answers: a holder frozen, asleep, or behind a firewall that keeps the others out, though it still
   reaches the bucket, is taken over from once a server that can't reach it finds that another can't either, or that
-  there's no other to ask (`Database.transaction/3`). One that couldn't reach a holder that took the lease from it, and
-  found no other server to ask, doesn't take it back while the relay at the network's address still reaches that one
-  (`OneCore.Servers.answers?/2`): it's the one out of reach, as a laptop that has just woken is, and taking the lease
-  back would have it move back and forth. A holder that answers neither has lost it, however recently the relay last
-  saw it: being connected there isn't answering.
+  there's no other to ask (`Database.transaction/3`). One that couldn't reach the holder, and found no other server to
+  ask, doesn't take the lease while the relay at the network's address still reaches that one
+  (`OneCore.Servers.answers?/2`): it's the one out of reach, as a laptop that has just woken is, or a server that has
+  just started on Cloudflare, and taking the lease would have it move back and forth (personal network, 4 Dec: the
+  Cloudflare fallback, woken by each release, took every lease from its home server, which took them back seconds
+  later). A holder that answers neither has lost it, however recently the relay last saw it: being connected there
+  isn't answering.
 
   A server looks at the log's next entry in the background every `@renew_every` while it has been asked for a
   transaction in the last `@renewed_while`, so one that lost the lease without knowing finds out soon, and passes its
@@ -137,8 +139,7 @@ defmodule Database.Lease do
 
   # What it keeps besides its state. `db` is the copy while it's open, with the build of `Sqlite` that opened it,
   # `{sqlite, db}`, which is the build it's used with (`OneCore.Nif`), `number` the log's last entry it read or
-  # wrote, `logged` the pages logged since the last snapshot and `pages` the copy's size; `lost_to` the server that
-  # last took the lease from this one; `renewing` the look
+  # wrote, `logged` the pages logged since the last snapshot and `pages` the copy's size; `renewing` the look
   # at the log under way in the background, `unreached` why the last look couldn't read the bucket, `used` when by its
   # monotonic clock it last ran a transaction, and `ticking` whether it looks again every `@renew_every`; `reader` the
   # copy's second connection, which only reads, `checked` the server it follows that it read the log for, as that one
@@ -155,7 +156,6 @@ defmodule Database.Lease do
     :writing,
     :looking,
     :failed,
-    :lost_to,
     :taking,
     :renewing,
     :unreached,
@@ -215,7 +215,7 @@ defmodule Database.Lease do
         {:next_state, :unreached, %{data | unreached: why, taking: nil}, [{:state_timeout, @renew_every, :look} | told(data, :unreached)]}
 
       {answer, {state, looked}} ->
-        kept = Map.take(looked, [:number, :db, :reader, :logged, :failed, :lost_to])
+        kept = Map.take(looked, [:number, :db, :reader, :logged, :failed])
         moved({state, Map.merge(%{data | unreached: nil, taking: nil}, kept)}, told(data, answer))
     end
   end
@@ -227,7 +227,7 @@ defmodule Database.Lease do
   def handle_event(:state_timeout, :unreached, :looking, data),
     do: {:next_state, :unreached, %{data | unreached: "the bucket hasn't answered for #{@renew_within} ms", taking: nil}, told(data, :unreached)}
 
-  def handle_event(:state_timeout, :look, :unreached, data), do: {:keep_state, in_task(data, looks(data, false))}
+  def handle_event(:state_timeout, :look, :unreached, data), do: {:keep_state, in_task(data, looks(data))}
 
   # The server this one follows didn't run a call passed on to it, `why` (`taken/4`): the log is read in a process of
   # its own, as it is to look at it, and the call is answered once it's read, or refused once the bucket hasn't answered
@@ -588,13 +588,13 @@ defmodule Database.Lease do
     Logger.info("#{data.artifact.prefix}: lost its lease, #{what}")
     {writing, data} = abandon(data)
     data = close(data)
-    looking(data, actions ++ if(writing, do: next(writing), else: []), looks(data, true))
+    looking(data, actions ++ if(writing, do: next(writing), else: []), looks(data))
   end
 
   # Reads the log in a process of its own, by `look/2` or as `read` does, which is given what to call once the bucket
   # has answered its first read.
   defp looking(data, actions \\ [], read \\ nil),
-    do: {:next_state, :looking, in_task(data, read || looks(data, false)), [{:state_timeout, @renew_within, :unreached} | actions]}
+    do: {:next_state, :looking, in_task(data, read || looks(data)), [{:state_timeout, @renew_within, :unreached} | actions]}
 
   defp in_task(data, read) do
     lease = self()
@@ -611,15 +611,8 @@ defmodule Database.Lease do
     %{data | looking: task}
   end
 
-  # Looks at the log (`look/2`), for `data`. One that `lost` the lease notes who it lost it to.
-  defp looks(data, lost) do
-    fn reached ->
-      case look(data, reached) do
-        {{:following, holder}, data} when lost -> {:ok, {{:following, holder}, %{data | lost_to: holder}}}
-        looked -> {:ok, looked}
-      end
-    end
-  end
+  # Looks at the log (`look/2`), for `data`.
+  defp looks(data), do: fn reached -> {:ok, look(data, reached)} end
 
   # A take-over waiting on the log being read is answered `answer`.
   defp told(%{taking: nil}, _answer), do: []
@@ -725,9 +718,9 @@ defmodule Database.Lease do
     kept = {{:following, server}, data}
 
     {takes, failed} = {takes(data), failed?(data)}
-    given = [Enum.with_index(entries, &entry(&1, data.number - length(entries) + &2 + 1)), server, why, data.server, takes, failed, data.lost_to]
+    given = [Enum.with_index(entries, &entry(&1, data.number - length(entries) + &2 + 1)), server, why, data.server, takes, failed]
 
-    case said(data, :taken, given, Rules.taken(entries, server, why, data.server, takes, failed, data.lost_to)) do
+    case said(data, :taken, given, Rules.taken(entries, server, why, data.server, takes, failed)) do
       :take when entries == [] and not is_nil(server) ->
         if why == :unready,
           do: Logger.info("#{data.artifact.prefix}: #{server}, which holds its lease, isn't ready, so this server takes it"),
