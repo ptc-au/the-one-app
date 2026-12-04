@@ -36,6 +36,8 @@ defmodule OneCore.Application do
       OneCore.Call.State.table()
       # What everyone has deployed (`OneCore.Apps.Deploy.deployed/0`), which this process keeps too.
       Deploy.table()
+      # What the clock found of everyone's alarms (`OneCore.Jobs.none?/1`), which this process keeps too.
+      OneCore.Jobs.table()
 
       # What it starts once it answers by its key at the network's edge, after `Servers.Report` and its apps: where it's
       # started beside the build it takes over from, which still does (`OneCore.Release.take_over/0`), only once that

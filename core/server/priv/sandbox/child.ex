@@ -196,7 +196,9 @@ end
 defmodule OneCore.Jobs do
   @moduledoc false
   # The server's clock is told of an alarm written here as its op says so (`OneCore.Sandbox`), not by the app.
-  def armed(_at), do: :ok
+  def armed(_key), do: :ok
+  # It doesn't know whether the server's clock found any, so every list is asked for.
+  def none?(_prefix), do: false
 end
 
 defmodule OneCore.Bucket do

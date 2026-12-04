@@ -15,6 +15,7 @@ Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2
 # The server's clock, which `Database.Timers` tells of each alarm it writes.
 defmodule OneCore.Jobs do
   def armed(_key), do: :ok
+  def none?(_prefix), do: false
 end
 
 # What `Database.Timers` asks of its database, as the model checker's fake answers it.

@@ -35,6 +35,28 @@ defmodule OneCore.Jobs do
   """
   def run(call), do: Task.Supervisor.start_child(OneCore.Jobs.Running, call)
 
+  @doc "Where the alarms `known` are kept for `none?/1`, which the application's process keeps."
+  def table, do: :ets.new(__MODULE__, [:named_table, :public, read_concurrency: true])
+
+  @doc """
+  Whether this server, the network's active one, knows there's no alarm under `prefix` (`<whose>/alarms/<for>/<app>/`):
+  it listed whose it is since it became the active one, and none was written there since. Where it doesn't know, it
+  isn't so, and the bucket is listed. A database that has no timer and no alarm so needs no list to leave it so
+  (`Database.Timers.reconcile/2`).
+  """
+  def none?(prefix) do
+    active = Servers.active?() == true and Servers.here?("network")
+
+    with true <- active,
+         [{:known, {epoch, alarms}}] <- :ets.lookup(__MODULE__, :known),
+         true <- epoch == Servers.active()["epoch"],
+         {:ok, keys} <- Map.fetch(alarms, whose(prefix)) do
+      not Enum.any?(keys, &String.starts_with?(&1, prefix))
+    else
+      _ -> false
+    end
+  end
+
   @doc """
   Waits for the calls of jobs and timers this server is making (`run/1`) to end, those started meanwhile too, until
   `until` by the monotonic clock, in milliseconds, as a server stopping does once it has answered what it took
@@ -80,13 +102,13 @@ defmodule OneCore.Jobs do
   def handle_continue(:reload, clock), do: {:noreply, schedule_next(%{clock | at: 0})}
 
   @impl true
-  def handle_cast(:reload, clock), do: {:noreply, schedule_next(%{clock | at: 0, known: nil})}
+  def handle_cast(:reload, clock), do: {:noreply, schedule_next(kept(%{clock | at: 0, known: nil}))}
 
   def handle_cast({:armed, key}, %{known: {epoch, alarms}} = clock) do
     whose = whose(key)
     alarms = Map.update(alarms, whose, MapSet.new([key]), &MapSet.put(&1, key))
     Servers.alarm(next(alarms, System.os_time(:second)))
-    {:noreply, %{clock | known: {epoch, alarms}}}
+    {:noreply, kept(%{clock | known: {epoch, alarms}})}
   end
 
   def handle_cast({:armed, _key}, clock), do: {:noreply, clock}
@@ -117,8 +139,12 @@ defmodule OneCore.Jobs do
     next = Enum.min([(div(now, @alarms) + 1) * @alarms | next])
     timer = Process.send_after(self(), :due, max(next * 1000 - System.os_time(:millisecond), 0) + :rand.uniform(@spread))
 
-    %{clock | timer: timer}
+    kept(%{clock | timer: timer})
   end
+
+  # `known` is kept in `table/0` too, for what's asked of it from other processes.
+  defp kept(%{known: nil} = clock), do: tap(clock, fn _ -> :ets.delete(__MODULE__, :known) end)
+  defp kept(%{known: known} = clock), do: tap(clock, fn _ -> :ets.insert(__MODULE__, {:known, known}) end)
 
   # Which apps run here is read from the bucket, through the edge, which may not answer for a while
   # (`OneCore.Edge.Unreachable`): then nothing is asked this time, and what was due since `at` is asked for at the

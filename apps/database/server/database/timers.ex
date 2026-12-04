@@ -15,6 +15,9 @@ defmodule Database.Timers do
     in `epoch` that it's removing them, so a transaction whose alarm was written before it is run again, writing
     another (`R2's DeleteObject takes no condition`, `core/server/checks/assumptions.exs`).
 
+  `reconcile/2` lists the alarms unless the network's active server knows there are none (`OneCore.Jobs.none?/1`): where
+  it wrongly thinks so, an alarm that's early is left until it fires, and one at the first timer is written again.
+
   Checked in every interleaving with a server stopping and the bucket losing a call: `apps/database/server/checks/timers.exs`.
   """
 
@@ -133,7 +136,9 @@ defmodule Database.Timers do
   `transaction/4` takes it: a schedule's call does this once what's due was made.
   """
   def reconcile(transact, prefix) do
-    alarms = for key <- OneCore.Bucket.list(prefix), do: {key, due(prefix, key)}
+    # Where the clock knows there's none, none is listed.
+    keys = if OneCore.Jobs.none?(prefix), do: [], else: OneCore.Bucket.list(prefix)
+    alarms = for key <- keys, do: {key, due(prefix, key)}
 
     {first, early} =
       transact.(fn db ->
