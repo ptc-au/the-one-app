@@ -25,15 +25,6 @@ pub async fn run(client: Arc<Client>) -> Result<()> {
     // It answers its servers what's asked of this machine as a device (`client::DeviceTools`) while it runs.
     let watching = client.clone();
     tokio::spawn(async move { watching.watch(true).await });
-    // The server goes on as it is when a newer `one` is put in place beside it, and runs it from its next start.
-    if keyed(&here) {
-        let taking = client.clone();
-        tokio::spawn(async move {
-            loop {
-                keep_taking(&taking).await;
-            }
-        });
-    }
     let reports = Reports { client: client.clone(), server: here.key()? };
     let ran = serve(&client, &here, &reports).await;
     client.close().await;
@@ -136,8 +127,16 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
 
     let stopping = stopped();
     tokio::pin!(stopping);
+    // The server goes on as it is when a newer `one` is put in place beside it (`keep_taking`), and runs it from its
+    // next start, or from now while it isn't the network's active server, which it says it is only once it knows
+    // (`Said::Active`): a client's newer build reaches it as it does an app, without waiting for an update of its own
+    // (5 Dec: a standby server's `ptc` ran the build it started as for a day).
+    let taking = keep_taking(client);
+    tokio::pin!(taking);
+    let (mut newer, mut active) = (false, true);
     loop {
         tokio::select! {
+            _ = &mut taking, if !newer => newer = true,
             heard = server.said.recv() => match heard {
                 Some(Heard { said: Some(Said::Prepare), .. }) => prepare(here, &mut record, &mut server.child, &mut server.said, &program, reports).await?,
                 Some(Heard { said: Some(Said::Go), .. }) => {
@@ -146,6 +145,7 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
                     #[cfg(target_os = "linux")]
                     tell(&mut server.child, &launch.relays.devices().await).await;
                 }
+                Some(Heard { said: Some(Said::Active(now)), .. }) => active = now,
                 Some(_) => {}
                 None => {
                     let why = format!("The server stopped: {}", server.child.wait().await?);
@@ -165,6 +165,15 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
                 let told = here.read()?.told(ServerDaemonStatus::Stopping);
                 return tokio::join!(stop(&mut server.child, &told), client.close()).0
             }
+        }
+        if newer && !active {
+            let why = "It started again on a newer one, as it isn't the network's active server";
+            println!("{why}.");
+            here.change(|record| record.ended = Some(why.to_owned()))?;
+            reports.report(json!({"name": "one.server.stop", "attributes": {"one.server.stop.reason": why}}));
+            let told = here.read()?.told(ServerDaemonStatus::Stopping);
+            stop(&mut server.child, &told).await?;
+            return Err(launch.again().await);
         }
     }
 }
