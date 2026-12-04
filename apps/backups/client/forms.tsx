@@ -9,8 +9,8 @@ const given = () => asked().arguments as Record<string, string | undefined>
 
 /** Backups' form for the tool, filled in from what it was given. */
 const inputs = () => {
-  const { destination, backup, blobs } = given()
-  return toolResult() ? { destination } : { destination, restore: backup ?? "", blobs }
+  const { backup, blobs } = given()
+  return toolResult() ? {} : { restore: backup ?? "", blobs }
 }
 // Drawn as Settings draws a section (`Drawn` in its page), in its grouped lists.
 const Section = createMemo(() => component("backups", "backups").then((module) => module.default))

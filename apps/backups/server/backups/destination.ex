@@ -18,11 +18,10 @@ defmodule Backups.Destination do
     %{values | bucket: String.trim(path || "", "/")} |> Map.put(:endpoint, "#{scheme}://#{host}")
   end
 
-  @doc "A destination ready to reach: the network's bucket and its keys, read from the server's environment once."
-  def open(_call, destination) do
+  @doc "The network's bucket ready to reach, its keys read from the server's environment once."
+  def open do
     %{endpoint: endpoint, bucket: bucket, access_key_id: id, secret_access_key: secret} = network()
-    destination = Map.merge(destination, %{"endpoint" => endpoint, "bucket" => bucket})
-    %{destination: destination, sign: [access_key_id: id, secret_access_key: secret, service: :s3, region: "auto"]}
+    %{endpoint: endpoint, bucket: bucket, sign: [access_key_id: id, secret_access_key: secret, service: :s3, region: "auto"]}
   end
 
   def put(opened, name, data), do: s3(opened, :put, name, body: data) |> ok(name)
@@ -151,8 +150,8 @@ defmodule Backups.Destination do
   end
 
   # A request to the bucket, for one of its objects or, with no name, the bucket itself.
-  defp s3(%{destination: destination, sign: sign} = opened, method, name, options \\ []) do
-    [bucket | _] = String.split(destination["bucket"], "/")
+  defp s3(%{endpoint: endpoint, bucket: bucket, sign: sign} = opened, method, name, options \\ []) do
+    [bucket | _] = String.split(bucket, "/")
 
     path =
       if name,
@@ -165,14 +164,14 @@ defmodule Backups.Destination do
     # takes them all for a while as it starts, so a request waits for one rather than fail after Req's 5 s: on PTC on
     # 4 Dec that failed a backup.
     Req.request!(
-      [method: method, url: "#{destination["endpoint"]}/#{bucket}#{path}", aws_sigv4: sign, decode_body: false, receive_timeout: 120_000, pool_timeout: :infinity, retry: :transient] ++
+      [method: method, url: "#{endpoint}/#{bucket}#{path}", aws_sigv4: sign, decode_body: false, receive_timeout: 120_000, pool_timeout: :infinity, retry: :transient] ++
         options
     )
   end
 
-  # The folder in the bucket the destination is, as the start of its objects' names.
-  defp folder(%{destination: destination}) do
-    case String.split(destination["bucket"], "/", parts: 2) do
+  # The folder in the bucket backups are, as the start of its objects' names.
+  defp folder(%{bucket: bucket}) do
+    case String.split(bucket, "/", parts: 2) do
       [_bucket, folder] -> String.trim(folder, "/") <> "/"
       [_bucket] -> ""
     end

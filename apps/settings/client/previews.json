@@ -1975,41 +1975,37 @@
       "backups"
     ],
     "answers": {
-      "backups_destinations": {
-        "destinations": [
+      "backups_status": {
+        "where": "example.r2.cloudflarestorage.com/home-backups",
+        "size": 18400000000,
+        "last": {
+          "at": 1767218400000
+        },
+        "state": "backed_up",
+        "backups": [
           {
-            "name": "Network Storage",
-            "where": "example.r2.cloudflarestorage.com/home-backups",
-            "size": 18400000000,
-            "last": {
-              "at": 1767218400000
-            },
-            "state": "backed_up",
-            "backups": [
-              {
-                "name": "b3",
-                "at": 1767218400000,
-                "bytes": 2400000000,
-                "sent_bytes": 200000000,
-                "took": 95000
-              },
-              {
-                "name": "b2",
-                "at": 1767132000000,
-                "bytes": 2400000000,
-                "sent_bytes": 200000000,
-                "took": 95000
-              },
-              {
-                "name": "b1",
-                "at": 1767045600000,
-                "bytes": 2400000000,
-                "sent_bytes": 200000000,
-                "took": 95000
-              }
-            ]
+            "name": "b3",
+            "at": 1767218400000,
+            "bytes": 2400000000,
+            "sent_bytes": 200000000,
+            "took": 95000
+          },
+          {
+            "name": "b2",
+            "at": 1767132000000,
+            "bytes": 2400000000,
+            "sent_bytes": 200000000,
+            "took": 95000
+          },
+          {
+            "name": "b1",
+            "at": 1767045600000,
+            "bytes": 2400000000,
+            "sent_bytes": 200000000,
+            "took": 95000
           }
         ],
+        "overdue": false,
         "every": "day",
         "retention": "Keeps hourly backups for a day, daily for a month and weekly for a year."
       }

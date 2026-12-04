@@ -1,5 +1,5 @@
 # A restore never brings back part of something that was being erased: `elixir apps/backups/server/checks/restore.exs`.
-# It runs the real `Backups.Run` backing up to a destination, a folder here, while the real `SoftDelete` purges an item, in every interleaving
+# It runs the real `Backups.Run` backing up to the storage, a folder here, while the real `SoftDelete` purges an item, in every interleaving
 # the bucket could take their calls (`tooling/explore`), then restores what the backup holds of it, and
 # checks each artifact of the item came back whole or not at all. And a backup cut short at any step is carried on by
 # its server from the last page of the bucket's listing it got through, and finishes whole.
@@ -26,19 +26,19 @@ end
 
 # The network's storage, as a folder: what `Backups.Destination` is to a bucket of S3-compatible storage.
 defmodule Backups.Destination do
-  def open(_call, destination), do: %{destination: destination}
-  def put(%{destination: %{"folder" => folder}}, name, data), do: write(folder, name, data)
-  def put_file(%{destination: %{"folder" => folder}}, name, path), do: write(folder, name, File.read!(path))
-  def get(%{destination: %{"folder" => folder}}, name), do: with({:ok, data} <- File.read(Path.join(folder, name)), do: data)
-  def get_file(%{destination: %{"folder" => folder}}, name, path), do: if(File.cp(Path.join(folder, name), path) == :ok, do: :ok)
-  def remove(%{destination: %{"folder" => folder}}, name), do: File.rm(Path.join(folder, name)) && :ok
+  def open, do: %{folder: System.fetch_env!("RESTORE_CHECK_FOLDER")}
+  def put(%{folder: folder}, name, data), do: write(folder, name, data)
+  def put_file(%{folder: folder}, name, path), do: write(folder, name, File.read!(path))
+  def get(%{folder: folder}, name), do: with({:ok, data} <- File.read(Path.join(folder, name)), do: data)
+  def get_file(%{folder: folder}, name, path), do: if(File.cp(Path.join(folder, name), path) == :ok, do: :ok)
+  def remove(%{folder: folder}, name), do: File.rm(Path.join(folder, name)) && :ok
 
-  def digest(%{destination: %{"folder" => folder}}, name) do
+  def digest(%{folder: folder}, name) do
     file = Path.join(folder, name)
     if File.exists?(file), do: {File.stat!(file).size, Backups.Run.digest_file(file)}
   end
 
-  def list(%{destination: %{"folder" => folder}}, prefix) do
+  def list(%{folder: folder}, prefix) do
     for file <- Path.wildcard(Path.join(folder, "**")),
         File.regular?(file),
         name = Path.relative_to(file, folder),
@@ -101,7 +101,7 @@ blobs = %{"text" => "Buy milk", "title" => "Shopping"}
 soft_delete = %{app: "soft-delete", own: struct(OneCore.Artifact, prefix: "network/own/soft-delete/"), actor: "users/alice", subject: "users/alice"}
 backups = %{app: "backups", actor: nil, subject: "network", server: "s1", forwarded: false}
 folder = Path.join(System.tmp_dir!(), "restore-check-#{System.pid()}")
-disk = %{"id" => "d1", "name" => "Disk", "folder" => folder}
+System.put_env("RESTORE_CHECK_FOLDER", folder)
 
 # Alice deleted her note: it's aside, waiting to be purged.
 world = fn ->
@@ -125,7 +125,7 @@ end
 
 requests = %{
   purge: fn _ -> SoftDelete.call("purge", %{"item" => "i1"}, soft_delete) end,
-  backup: fn _ -> Backups.Run.back_up(backups, disk) end
+  backup: fn _ -> Backups.Run.back_up(backups) end
 }
 
 Explore.main([
@@ -134,7 +134,7 @@ Explore.main([
     world: world,
     requests: requests,
     always: fn run ->
-      restored = with {:ok, %{}} <- run.results.backup, do: Backups.Run.restore(backups, disk, nil, "users/alice/")
+      restored = with {:ok, %{}} <- run.results.backup, do: Backups.Run.restore(nil, "users/alice/")
 
       cond do
         not match?({:ok, _}, run.results.purge) -> "the purge failed: #{inspect(run.results.purge)}"
@@ -153,7 +153,7 @@ Explore.main([
     crashes: 1,
     loses: 1,
     always: fn run ->
-      if match?({:ok, %{}}, run.results.backup), do: Backups.Run.restore(backups, disk, nil, "users/alice/")
+      if match?({:ok, %{}}, run.results.backup), do: Backups.Run.restore(nil, "users/alice/")
 
       cond do
         run.results.backup != :cut and not match?({_, _}, run.results.backup) -> "the backup ended #{inspect(run.results.backup)}"
@@ -184,7 +184,7 @@ Explore.main([
       Listings.start()
       # Starting again takes a while.
       Explore.jump(60_000)
-      carried = if run.results.backup == :cut, do: Backups.Run.back_up(backups, disk), else: elem(run.results.backup, 1)
+      carried = if run.results.backup == :cut, do: Backups.Run.back_up(backups), else: elem(run.results.backup, 1)
       kept = with %{name: name} <- carried, do: for(blob <- JSON.decode!(File.read!(Path.join([folder, "backups", name])))["blobs"], do: blob["key"])
       # What an app is changing is left out of a backup (`Backups.Run`).
       {:ok, changing, _} = OneCore.Hooks.collect("backups.changing", %{}, {nil, "network"})
@@ -206,13 +206,13 @@ Explore.main([
     name: "a check cut short at any step is carried on, and reads the backup whole",
     world: fn ->
       world.()
-      %{} = Backups.Run.back_up(backups, disk)
+      %{} = Backups.Run.back_up(backups)
     end,
-    requests: %{check: fn _ -> Backups.Run.check(backups, disk) end},
+    requests: %{check: fn _ -> Backups.Run.check(backups) end},
     crashes: 1,
     always: fn run ->
-      checked = if run.results.check == :cut, do: Backups.Run.check(backups, disk), else: elem(run.results.check, 1)
-      objects = Backups.transaction(backups, &Backups.query(&1, "select count(*) as n from objects where destination = 'd1'", []))
+      checked = if run.results.check == :cut, do: Backups.Run.check(backups), else: elem(run.results.check, 1)
+      objects = Backups.transaction(backups, &Backups.query(&1, "select count(*) as n from objects", []))
       left = Backups.transaction(backups, &Backups.query(&1, "select count(*) as n from checked", []))
       bytes = folder |> Path.join("objects/**") |> Path.wildcard() |> Enum.reject(&File.dir?/1) |> Enum.sum_by(&File.stat!(&1).size)
 

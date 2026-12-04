@@ -17,13 +17,13 @@ network's: an owner of it uses these tools for the network (`ONE_SUBJECT=network
   there, like a Vault item, is encrypted in the backup too, and the rest isn't. Whoever can reach the storage
   restores from it; no key is needed. What's in Recently Deleted as a backup begins or ends isn't in it, since it may
   be moving or being erased a blob at a time, and a restore would bring back part of it.
-- `destinations` says where backups go, when it last finished, how long it took, how big it is, its backups, and
-  what's wrong if anything is. It says how often backups are made and which are kept.
+- `status` says when the last backup finished, how long it took, how big the backups are, the backups, and what's
+  wrong if anything is. It says how often backups are made and which are kept.
 - `now` backs up at once and answers with what was sent. `schedule` sets how often it happens by itself: every
   `hour`, `day` (the usual) or `week`, or `never`. Every backup is kept for a day, then one a day for a week, one
   a week for a month and one a month for a year.
 - `check` reads the newest backup back whole and compares every object with what was sent. A problem it
-  finds, or a backup that failed, shows on the destination in `destinations`.
+  finds, or a backup that failed, shows in `status`.
 - `restore` brings back what a backup holds that's gone from the network, by how its names start: `users/alice/`
   for a person, `users/alice/own/notes/` for what one app keeps for them (and `users/alice/made/notes/` for
   what it made them), or one blob's whole name. It changes nothing that's there, so it can't put a database back

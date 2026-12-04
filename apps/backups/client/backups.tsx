@@ -1,15 +1,13 @@
-// Backups: where backups go, saying when it was last backed up and how big it is, or what's wrong; how often they're
-// made and which are kept. It opens beside the list with its backups, Restore and Check. Backups are the network's, so
-// every call is for the network.
+// Backups: when the network was last backed up and how big the backups are, or what's wrong; how often they're made and
+// which are kept; its backups, Restore and Check. Backups are the network's, so every call is for the network.
 import { createProjection, createSignal, Match, refresh, Show, Switch } from "solid-js"
-import { Button, call, changed, date, Empty, Errored, Field, Input, List, Loading, plural, Problem, RadioGroup, Row, Screen, Section, Select, Sheet, since, size, Spinner, Split, Status, styles, Text, toast, tokens } from "ui"
+import { Button, call, changed, date, Errored, Field, Input, List, Loading, plural, Problem, RadioGroup, Row, Screen, Section, Select, Sheet, since, size, Spinner, Status, styles, Text, toast, tokens } from "ui"
 
 const look = styles({
   note: { color: tokens.colour.secondaryLabel },
-  warns: { color: tokens.colour.red },
 })
 
-/** A backup made to a destination. */
+/** A backup made. */
 interface Backup {
   name: string
   at: number
@@ -18,31 +16,26 @@ interface Backup {
   took: number
 }
 
-/** Where backups go, as `backups_destinations` answers it. */
-interface Destination {
-  name: string
+/** How backups stand, as `backups_status` answers it. */
+interface Standing {
   where: string
   size: number
   last?: { at: number }
-  /** No backup has finished there within its schedule and a day. */
+  /** No backup has finished within its schedule and a day. */
   overdue: boolean
   state: "never" | "backing_up" | "backed_up" | "failed" | "changed" | "interrupted"
   running?: { at: number; machine?: string }
   problem?: { kind: string; text: string }
   backups: Backup[]
-}
-
-/** What `backups_destinations` answers: the destinations, how often backups are made and which are kept. */
-interface All {
-  destinations: Destination[]
+  /** How often backups are made, and which are kept. */
   every: string
   retention: string
 }
 
 const network = { subject: "network" }
-const backupsAnswer = createProjection(() => call("backups_destinations", {}, network).then((text): All => JSON.parse(text)))
-const backups = () => backupsAnswer
-changed(() => refresh(backupsAnswer))
+const statusAnswer = createProjection(() => call("backups_status", {}, network).then((text): Standing => JSON.parse(text)))
+const status = () => statusAnswer
+changed(() => refresh(statusAnswer))
 
 /// When a backup was made: its day (`date`, never broken across lines) and time, "Dec 28, 2025, 2:30 PM".
 const when = (at: number) => `${date(at)}, ${time.format(at)}`
@@ -52,29 +45,8 @@ const took = (ms: number) => (ms < 1000 ? `${ms} ms` : ms < 60_000 ? `${Math.rou
 const short = (who?: string) => String(who ?? "").replace(/^(users|groups)\//, "")
 
 const time = new Intl.DateTimeFormat(undefined, { timeStyle: "short" })
-/// A destination's grey line, by its state: what's under way or wrong, or when it was last backed up and how big it is.
-const ABOUT: Record<Destination["state"], (destination: Destination) => string> = {
-  never: () => "Not backed up yet",
-  backing_up: () => "Backing up…",
-  backed_up: (destination) => `Backed up ${since(destination.last!.at)} · ${size(destination.size)}`,
-  failed: () => "Couldn't back up",
-  changed: () => "Changed since it was sent",
-  interrupted: () => "Last backup cut short",
-}
-/// Whether it needs someone, matching `Backups.needs?/2` for the badge: its last backup failed, what's there was
-/// changed, or none finished within its schedule and a day while not backing up now.
-const needs = (destination: Destination) =>
-  destination.state === "failed" || destination.state === "changed" || (destination.overdue && destination.state !== "backing_up")
 /// When it was last backed up, as a sentence.
-const lastBackup = (destination: Destination) => (destination.last ? `The last backup was ${since(destination.last.at)}.` : "It hasn't been backed up yet.")
-const about = (destination: Destination) => {
-  if (destination.state === "failed") return `Couldn't complete the backup · ${destination.last ? `last ${since(destination.last.at)}` : "never backed up"}`
-  if (destination.state === "changed") return ABOUT.changed(destination)
-  if (destination.overdue && destination.state !== "backing_up") return `Backup overdue · ${destination.last ? `last ${since(destination.last.at)}` : "never backed up"}`
-  return ABOUT[destination.state](destination)
-}
-/// Whether its grey line is a warning.
-const warns = (destination: Destination) => needs(destination) || destination.state === "interrupted"
+const lastBackup = (standing: Standing) => (standing.last ? `The last backup was ${since(standing.last.at)}.` : "It hasn't been backed up yet.")
 
 /// Does something, says why if it couldn't, and shows everything as it is after. → whether it was done.
 async function doing<T>(does: () => Promise<T>): Promise<T | true | false> {
@@ -85,15 +57,14 @@ async function doing<T>(does: () => Promise<T>): Promise<T | true | false> {
     toast(error as Error)
     return false
   } finally {
-    refresh(backupsAnswer)
+    refresh(statusAnswer)
   }
 }
 
-/// What's open, as the section's screen says it (`settings_section`'s own arguments): a destination beside the list,
-/// `destination`; the form to restore from the one open, `restore` (the backup, or nothing for the newest). Each is a
-/// step Back goes back from. The form is filled in with what its tool would be given, where it's said: `blobs`.
+/// What's open, as the section's screen says it (`settings_section`'s own arguments): the form to restore from, `restore`
+/// (the backup, or nothing for the newest), a step Back goes back from. The form is filled in with what its tool would
+/// be given, where it's said: `blobs`.
 interface Open {
-  destination?: string
   restore?: string
   blobs?: string
 }
@@ -117,61 +88,62 @@ const schedules = [
     { value: "never", label: "Manually" },
 ]
 
-/// A destination, opened: what's wrong with it, where it is, its backups, Restore and Check.
-function Opened(props: { destination: Destination; show: Shown["show"] }) {
-  const destination = () => props.destination
+/// Backups' own screen: what's wrong with them, where they go, the backups, Restore and Check.
+function Standings(props: { standing: Standing; show: Shown["show"] }) {
+  const standing = () => props.standing
   const check = press("check", async () => {
-    const [checked] = JSON.parse(await call("backups_check", { destination: destination().name }, network)).checks as { backup: string | null; objects?: number }[]
-    toast(checked.backup ? `Read back ${checked.objects} objects. Every one is as it was sent.` : "There's no backup here yet.")
+    const checked = JSON.parse(await call("backups_check", {}, network)) as { backup: string | null; objects?: number }
+    toast(checked.backup ? `Read back ${checked.objects} objects. Every one is as it was sent.` : "There's no backup yet.")
   })
-  const now = () => <Button variant="secondary" loading={working() === "now"} onPress={press("now", () => call("backups_now", { destination: destination().name }, network))}>Back Up Now</Button>
-  const on = () => (destination().running?.machine ? ` on ${destination().running!.machine}` : "")
+  const on = () => (standing().running?.machine ? ` on ${standing().running!.machine}` : "")
   return (
-    <Screen heading={destination().name} back>
+    <>
       <Switch>
-        <Match when={destination().state === "backing_up"}>
-          <Status heading="Backing up…" text={`Since ${time.format(destination().running!.at)}${on()}.`} />
+        <Match when={standing().state === "backing_up"}>
+          <Status heading="Backing up…" text={`Since ${time.format(standing().running!.at)}${on()}.`} />
         </Match>
-        <Match when={destination().state === "failed"}>
-          <Problem heading="Backups couldn't complete the backup" text={[lastBackup(destination()), destination().problem?.text].filter(Boolean).join(" ")} action={now()} />
+        <Match when={standing().state === "failed"}>
+          <Problem heading="Backups couldn't complete the backup" text={[lastBackup(standing()), standing().problem?.text].filter(Boolean).join(" ")} />
         </Match>
-        <Match when={destination().state === "changed"}>
-          <Problem heading={`What's at ${destination().name} was changed`} text="Part of the newest backup isn't there as it was sent. Back up now to send it again." action={now()} />
+        <Match when={standing().state === "changed"}>
+          <Problem heading="What's in the storage was changed" text="Part of the newest backup isn't there as it was sent. Back up now to send it again." />
         </Match>
-        <Match when={destination().overdue && destination().state !== "backing_up"}>
-          <Problem heading="Backup overdue" text={lastBackup(destination())} action={now()} />
+        <Match when={standing().overdue && standing().state !== "backing_up"}>
+          <Problem heading="Backup overdue" text={lastBackup(standing())} />
         </Match>
-        <Match when={destination().state === "interrupted"}>
-          <Problem warn heading="The last backup was cut short" text={`It stopped${on()} before it finished, at ${time.format(destination().running!.at)}. Backing up again sends only what it didn't.`} action={now()} />
+        <Match when={standing().state === "interrupted"}>
+          <Problem warn heading="The last backup was cut short" text={`It stopped${on()} before it finished, at ${time.format(standing().running!.at)}. Backing up again sends only what it didn't.`} />
+        </Match>
+        <Match when={standing().state === "never"}>
+          <Status heading="Not backed up yet" text="Back up now to make the first backup." />
         </Match>
       </Switch>
       <List>
-        <Row heading="Bucket" text={destination().where} />
-        <Row heading="Size" end={size(destination().size)} />
+        <Row heading="Last Backup" end={standing().last ? since(standing().last!.at) : "Never"} />
+        <Row heading="Bucket" text={standing().where} />
+        <Row heading="Size" end={size(standing().size)} />
       </List>
-      <Show when={destination().backups.length}>
+      <Show when={standing().backups.length}>
         <Section heading="Backups">
-          <List each={destination().backups} keyed={(backup) => backup.name}>
-            {(backup) => <Row heading={when(backup().at)} text={`${size(backup().bytes)} · ${size(backup().sent_bytes)} sent · ${took(backup().took)}`} onPress={() => props.show({ destination: destination().name, restore: backup().name })} />}
+          <List each={standing().backups} keyed={(backup) => backup.name}>
+            {(backup) => <Row heading={when(backup().at)} text={`${size(backup().bytes)} · ${size(backup().sent_bytes)} sent · ${took(backup().took)}`} onPress={() => props.show({ restore: backup().name })} />}
           </List>
         </Section>
-      </Show>
-      <Show when={destination().backups.length}>
         <List>
-          <Row heading="Restore…" onPress={() => props.show({ destination: destination().name, restore: "" })} />
+          <Row heading="Restore…" onPress={() => props.show({ restore: "" })} />
           <Row heading="Check" end={working() === "check" ? <Spinner /> : undefined} onPress={working() === "check" ? undefined : check} />
         </List>
       </Show>
-    </Screen>
+    </>
   )
 }
 
 /// Brings back what a backup holds that's gone: someone's data, what one app keeps for them, or one file. What's
 /// there now stays as it is.
-function RestoreSheet(props: { destination?: Destination; from?: string; blobs?: string; show: Shown["show"] }) {
+function RestoreSheet(props: { standing: Standing; from?: string; blobs?: string; show: Shown["show"] }) {
   return (
-    <Sheet heading="Restore" open={!!props.destination && props.from !== undefined} onClose={() => props.show({ destination: props.destination?.name })}>
-      <Show when={props.destination}>{(destination) => <Restore destination={destination()} from={props.from || undefined} blobs={props.blobs} show={props.show} />}</Show>
+    <Sheet heading="Restore" open={props.from !== undefined} onClose={() => props.show()}>
+      <Restore standing={props.standing} from={props.from || undefined} blobs={props.blobs} show={props.show} />
     </Sheet>
   )
 }
@@ -186,7 +158,7 @@ function named(blobs = "") {
   return { what: blobs ? "file" : "whose", file: blobs }
 }
 
-function Restore(props: { destination: Destination; from?: string; blobs?: string; show: Shown["show"] }) {
+function Restore(props: { standing: Standing; from?: string; blobs?: string; show: Shown["show"] }) {
   const [what, setWhat] = createSignal(() => named(props.blobs).what)
   const [backup, setBackup] = createSignal<string | undefined>(props.from)
   const [whose, setWhose] = createSignal<string | undefined>(() => named(props.blobs).whose)
@@ -209,7 +181,7 @@ function Restore(props: { destination: Destination; from?: string; blobs?: strin
     return { owners, apps }
   })
   const choices = () => choicesAnswer
-  const backupsOf = () => props.destination.backups.map((backup) => ({ value: backup.name, label: when(backup.at) }))
+  const backupsOf = () => props.standing.backups.map((backup) => ({ value: backup.name, label: when(backup.at) }))
   const restore = async () => {
     // What a select has chosen until someone picks another is its first.
     const owner = whose() ?? choices().owners[0]?.value
@@ -219,19 +191,19 @@ function Restore(props: { destination: Destination; from?: string; blobs?: strin
     setWorking("restore")
     const result = await doing(async () => {
       let restored = 0
-      for (const one of blobs) restored += JSON.parse(await call("backups_restore", { destination: props.destination.name, backup: backup() ?? props.destination.backups[0]?.name, blobs: one }, network)).restored.length
+      for (const one of blobs) restored += JSON.parse(await call("backups_restore", { backup: backup() ?? props.standing.backups[0]?.name, blobs: one }, network)).restored.length
       return restored ? `Brought back ${plural(restored, "file")}.` : "Nothing was gone, so nothing changed."
     })
     setWorking()
     if (result) {
       toast(String(result))
-      props.show({ destination: props.destination.name })
+      props.show()
     }
   }
   return (
     <>
       <Field label="From">
-        <Select.Root items={backupsOf()} value={backup() ?? props.destination.backups[0]?.name} onValueChange={setBackup} />
+        <Select.Root items={backupsOf()} value={backup() ?? props.standing.backups[0]?.name} onValueChange={setBackup} />
       </Field>
       <Field label="What">
         <RadioGroup value={what()} onValueChange={setWhat} options={[{ value: "whose", label: "Someone's Data" }, { value: "app", label: "One App's Data" }, { value: "file", label: "One File" }]} />
@@ -263,30 +235,21 @@ function Restore(props: { destination: Destination; from?: string; blobs?: strin
   )
 }
 
-function Backups(props: { all: All } & Shown) {
-  const destinations = () => props.all.destinations
-  const opened = () => destinations().find((destination) => destination.name === props.inputs.destination)
+function Backups(props: { standing: Standing } & Shown) {
   const now = press("now", () => call("backups_now", {}, network))
-  const backingUp = () => destinations().some((destination) => destination.state === "backing_up")
-  const schedule = (every: string) => every !== props.all.every && doing(() => call("backups_schedule", { every }, network))
+  const schedule = (every: string) => every !== props.standing.every && doing(() => call("backups_schedule", { every }, network))
   return (
     <>
-      <Split open={!!opened()} onClose={() => props.show()} pick="Pick a destination to see its backups." detail={<Show when={opened()}><Opened destination={opened()!} show={props.show} /></Show>}>
-        <Screen heading="Backups" back action={<Show when={destinations().length}><Button loading={working() === "now" || backingUp()} onPress={now}>Back Up Now</Button></Show>}>
-          <Show when={destinations().length} fallback={<Empty>Nothing is backed up yet.</Empty>}>
-            <List each={destinations()} keyed={(destination) => destination.name}>
-              {(destination) => <Row heading={destination().name} text={<Text style={[warns(destination()) && look.warns]}>{about(destination())}</Text>} current={props.inputs.destination === destination().name} onPress={() => props.show({ destination: destination().name })} />}
-            </List>
-            <Section heading="Schedule">
-              <List>
-                <Row heading="Back Up" end={<Select.Root aria-label="Back Up" items={schedules} value={props.all.every} onValueChange={schedule} />} />
-              </List>
-              <Text style={look.note}>{props.all.retention}</Text>
-            </Section>
-          </Show>
-        </Screen>
-      </Split>
-      <RestoreSheet destination={opened()} from={props.inputs.restore} blobs={props.inputs.blobs} show={props.show} />
+      <Screen heading="Backups" back action={<Button loading={working() === "now" || props.standing.state === "backing_up"} onPress={now}>Back Up Now</Button>}>
+        <Standings standing={props.standing} show={props.show} />
+        <Section heading="Schedule">
+          <List>
+            <Row heading="Back Up" end={<Select.Root aria-label="Back Up" items={schedules} value={props.standing.every} onValueChange={schedule} />} />
+          </List>
+          <Text style={look.note}>{props.standing.retention}</Text>
+        </Section>
+      </Screen>
+      <RestoreSheet standing={props.standing} from={props.inputs.restore} blobs={props.inputs.blobs} show={props.show} />
     </>
   )
 }
@@ -296,7 +259,7 @@ export default function BackupsSection(props: Shown) {
   return (
   <Errored heading="Can't show backups" screen={{ heading: "Backups", back: true }}>
     <Loading fallback={<Screen heading="Backups" back><Spinner delay /></Screen>}>
-      <Backups all={backups()} inputs={props.inputs} show={props.show} />
+      <Backups standing={status()} inputs={props.inputs} show={props.show} />
     </Loading>
   </Errored>
 )

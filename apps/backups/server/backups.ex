@@ -1,12 +1,12 @@
 defmodule Backups do
   @moduledoc """
   Backups: copies of the whole bucket, every user's and group's blobs as they are, to the network's own S3-compatible
-  storage, whose bucket and keys are in its servers' environment (`Backups.Destination.network/0`). A blob that's encrypted in the bucket is encrypted in a backup too. Whoever can
-  reach the destination restores, with `one restore` and no network running (`apps/backups/client/native/src/lib.rs`,
+  storage, whose bucket and keys are in its servers' environment (`Backups.Destination.open/0`). A blob that's encrypted in the bucket is encrypted in a backup too. Whoever can
+  reach the storage restores, with `one restore` and no network running (`apps/backups/client/native/src/lib.rs`,
   which says what a destination holds).
 
   What's kept here, in the app's database for the network, is which blobs each backup holds, and which of the
-  destination's objects holds what, so a blob that's there already isn't sent again (`Backups.Run`).
+  storage's objects holds what, so a blob that's there already isn't sent again (`Backups.Run`).
   """
   @behaviour OneCore.App
   alias Backups.Run
@@ -82,7 +82,57 @@ defmodule Backups do
     """
     create table checked (destination text not null, backup text not null, object text not null, bytes integer not null,
       digest text, began integer not null, primary key (destination, object))
+    """,
+    # Backups goes to one bucket, so nothing it keeps is keyed by where: each table is made again without that column,
+    # and those that held a row for each place hold one row, `id` 1.
     """
+    create table backups_ (name text primary key, at integer not null, took integer not null, blobs integer not null,
+      bytes integer not null, sent integer not null, sent_bytes integer not null, stored integer not null,
+      digest text not null)
+    """,
+    "insert into backups_ select name, at, took, blobs, bytes, sent, sent_bytes, stored, digest from backups",
+    "drop table backups",
+    "alter table backups_ rename to backups",
+    "create table objects_ (object text primary key, sha256 text not null, stored integer not null)",
+    "insert into objects_ select object, sha256, stored from objects",
+    "drop table objects",
+    "alter table objects_ rename to objects",
+    "create index objects_by_content on objects (sha256)",
+    "create table problem (id integer primary key check (id = 1), at integer not null, kind text not null, text text not null)",
+    "insert into problem select 1, at, kind, text from problems",
+    "drop table problems",
+    "create table run (id integer primary key check (id = 1), server text not null, at integer not null, beat integer not null, beats integer not null default 0, boot text, process text)",
+    "insert into run select 1, server, at, beat, beats, boot, process from runs",
+    "drop table runs",
+    "create table told_ (id integer primary key check (id = 1), at integer not null)",
+    "insert into told_ select 1, at from told",
+    "drop table told",
+    "alter table told_ rename to told",
+    "create table listed_ (key text primary key, tag text not null, object text not null, size integer not null, sha256 text not null)",
+    "insert into listed_ select key, tag, object, size, sha256 from listed",
+    "drop table listed",
+    "alter table listed_ rename to listed",
+    "create table watched_ (server text primary key, boot text not null, beats integer not null, at integer not null)",
+    "insert into watched_ select server, boot, beats, at from watched",
+    "drop table watched",
+    "alter table watched_ rename to watched",
+    """
+    create table walked_ (pass text not null, last text not null, part text, listed integer not null, sent integer not null,
+      sent_bytes integer not null, began integer not null, primary key (pass, last))
+    """,
+    "insert into walked_ select pass, last, part, listed, sent, sent_bytes, began from walked",
+    "drop table walked",
+    "alter table walked_ rename to walked",
+    """
+    create table checked_ (backup text not null, object text primary key, bytes integer not null, digest text,
+      began integer not null)
+    """,
+    "insert into checked_ select backup, object, bytes, digest, began from checked",
+    "drop table checked",
+    "alter table checked_ rename to checked",
+    # When the network's storage was first there, which the row of its place had as `added`.
+    "insert or ignore into settings (name, value) select 'added', cast(added as text) from destinations",
+    "drop table destinations"
   ]
 
   # How often each schedule backs up, in seconds.
@@ -143,8 +193,6 @@ defmodule Backups do
 
   @impl true
   def tools do
-    destination = %{type: "string", description: "The destination's name, as `destinations` lists it"}
-
     backup = %{
       type: "object",
       properties: %{
@@ -159,108 +207,87 @@ defmodule Backups do
       required: ~w(name at took blobs bytes sent sent_bytes)
     }
 
-    # A backup just made, at a destination, how many older ones went by the rule of what's kept, and how many objects
-    # that no backup holds were removed, from a backup that was cut short.
+    # A backup just made, how many older ones went by the rule of what's kept, and how many objects that no backup
+    # holds were removed, from a backup that was cut short.
     made = %{
       backup
-      | properties: Map.merge(backup.properties, %{destination: destination, gone: %{type: "integer"}, orphans: %{type: "integer"}}),
-        required: ["destination", "gone", "orphans" | backup.required]
+      | properties: Map.merge(backup.properties, %{gone: %{type: "integer"}, orphans: %{type: "integer"}}),
+        required: ["gone", "orphans" | backup.required]
     }
 
     [
       %{
-        name: "destinations",
+        name: "status",
         read_only: true,
         description:
-          "Where backups go, each with when it last finished, how big it is, how long it took, its backups and what's wrong if anything is; how often they're made; and which are kept",
+          "How backups stand: when the last finished, how big they are, how long it took, the backups and what's wrong if anything is; how often they're made; and which are kept",
         inputs: %{type: "object", properties: %{}},
         outputs: %{
           type: "object",
           properties: %{
             every: %{type: "string", enum: ["hour", "day", "week", "never"], description: "How often backups are made"},
             retention: %{type: "string", description: "Which backups are kept"},
-            destinations: %{
-              type: "array",
-              items: %{
-                type: "object",
-                properties: %{
-                  name: %{type: "string"},
-                  where: %{type: "string", description: "Its storage and bucket"},
-                  size: %{type: "integer", description: "How much it holds, in bytes"},
-                  last: %{anyOf: [backup, %{type: "null"}], description: "The newest backup"},
-                  backups: %{type: "array", items: backup, description: "Newest first"},
-                  overdue: %{
-                    type: "boolean",
-                    description: "No backup has finished there within its schedule and a day"
-                  },
-                  state: %{
-                    type: "string",
-                    enum: ~w(never backing_up backed_up failed changed interrupted),
-                    description:
-                      "never backed up; backing up now; backed up; the last backup failed; what's there was changed since it was sent; or the last backup was cut short, as by its server restarting"
-                  },
-                  running: %{
-                    type: ["object", "null"],
-                    description: "The backup under way, or the one cut short: when it began, and the machine running it",
-                    properties: %{at: %{type: "integer"}, machine: %{type: ["string", "null"]}}
-                  },
-                  problem: %{
-                    type: ["object", "null"],
-                    description: "What's wrong, if anything",
-                    properties: %{
-                      at: %{type: "integer"},
-                      kind: %{type: "string", enum: ["backup", "check"]},
-                      text: %{type: "string"}
-                    }
-                  }
-                },
-                required: ~w(name where size last backups overdue state running problem)
-              }
+            where: %{type: "string", description: "Its storage and bucket"},
+            size: %{type: "integer", description: "How much it holds, in bytes"},
+            last: %{anyOf: [backup, %{type: "null"}], description: "The newest backup"},
+            backups: %{type: "array", items: backup, description: "Newest first"},
+            overdue: %{type: "boolean", description: "No backup has finished within its schedule and a day"},
+            state: %{
+              type: "string",
+              enum: ~w(never backing_up backed_up failed changed interrupted),
+              description:
+                "never backed up; backing up now; backed up; the last backup failed; what's there was changed since it was sent; or the last backup was cut short, as by its server restarting"
+            },
+            running: %{
+              type: ["object", "null"],
+              description: "The backup under way, or the one cut short: when it began, and the machine running it",
+              properties: %{at: %{type: "integer"}, machine: %{type: ["string", "null"]}}
+            },
+            problem: %{
+              type: ["object", "null"],
+              description: "What's wrong, if anything",
+              properties: %{at: %{type: "integer"}, kind: %{type: "string", enum: ["backup", "check"]}, text: %{type: "string"}}
             }
           },
-          required: ["every", "retention", "destinations"]
+          required: ~w(every retention where size last backups overdue state running problem)
         }
       },
       %{
         name: "badge",
         read_only: true,
         description:
-          "How many destinations need you, the red count on Backups in Settings: their last backup failed, or none finished within their schedule and a day",
+          "1 when backups need you, the red count on Backups in Settings: the last backup failed, or none finished within its schedule and a day",
         inputs: %{type: "object", properties: %{}},
         outputs: %{type: "object", properties: %{count: %{type: "integer"}}, required: ["count"]}
       },
       %{
         name: "now",
-        changes: ["destinations", "badge"],
+        changes: ["status", "badge"],
         task_support: :optional,
         description:
-          "Backs up now, to one destination or to each, and answers when it's done with what was sent. A destination that's being backed up to already isn't backed up to again: it's said under `running`, with its progress",
-        inputs: %{type: "object", properties: %{destination: destination}},
+          "Backs up now, and answers when it's done with what was sent. A backup that's under way already isn't made again: it's said under `running`, with its progress",
+        inputs: %{type: "object", properties: %{}},
         outputs: %{
           type: "object",
           properties: %{
-            backups: %{type: "array", items: made},
+            backup: %{anyOf: [made, %{type: "null"}], description: "The backup made, or null where one is under way"},
             running: %{
-              type: "array",
-              description: "Destinations a backup is under way to, begun before this call, which carries on",
-              items: %{
-                type: "object",
-                properties: %{
-                  destination: destination,
-                  at: %{type: "integer", description: "When it began"},
-                  machine: %{type: ["string", "null"], description: "The machine running it"},
-                  blobs: %{type: "integer", description: "How many blobs it has listed so far"}
-                },
-                required: ~w(destination at machine blobs)
-              }
+              type: ["object", "null"],
+              description: "The backup under way, begun before this call, which carries on",
+              properties: %{
+                at: %{type: "integer", description: "When it began"},
+                machine: %{type: ["string", "null"], description: "The machine running it"},
+                blobs: %{type: "integer", description: "How many blobs it has listed so far"}
+              },
+              required: ~w(at machine blobs)
             }
           },
-          required: ["backups", "running"]
+          required: ["backup", "running"]
         }
       },
       %{
         name: "schedule",
-        changes: ["destinations", "badge"],
+        changes: ["status", "badge"],
         description: "Sets how often backups are made: every hour, day or week, or never but when asked",
         inputs: %{
           type: "object",
@@ -271,31 +298,20 @@ defmodule Backups do
       },
       %{
         name: "check",
-        changes: ["destinations", "badge"],
+        changes: ["status", "badge"],
         task_support: :optional,
-        description:
-          "Reads the newest backup at a destination, or at each, back whole, and compares every object with what was sent",
-        inputs: %{type: "object", properties: %{destination: destination}},
+        description: "Reads the newest backup back whole and compares every object with what was sent",
+        inputs: %{type: "object", properties: %{}},
         outputs: %{
           type: "object",
+          description: "A backup that isn't as it was sent fails the call",
           properties: %{
-            checks: %{
-              type: "array",
-              description: "Each destination's newest backup, read back whole: one that isn't as it was sent fails the call",
-              items: %{
-                type: "object",
-                properties: %{
-                  destination: destination,
-                  backup: %{type: ["string", "null"], description: "The backup read back, or null where there's none yet"},
-                  objects: %{type: "integer"},
-                  bytes: %{type: "integer"},
-                  took: %{type: "integer", description: "In milliseconds"}
-                },
-                required: ["destination", "backup"]
-              }
-            }
+            backup: %{type: ["string", "null"], description: "The backup read back, or null where there's none yet"},
+            objects: %{type: "integer"},
+            bytes: %{type: "integer"},
+            took: %{type: "integer", description: "In milliseconds"}
           },
-          required: ["checks"]
+          required: ["backup"]
         }
       },
       %{
@@ -309,15 +325,14 @@ defmodule Backups do
         inputs: %{
           type: "object",
           properties: %{
-            destination: destination,
-            backup: %{type: "string", description: "Which backup, as `destinations` lists them. The newest if left out"},
+            backup: %{type: "string", description: "Which backup, as `status` lists them. The newest if left out"},
             blobs: %{
               type: "string",
               description:
                 "What to bring back, by how its blobs' names start: users/alice/ for a person, users/alice/own/notes/ for what one app keeps for them, or one blob's whole name"
             }
           },
-          required: ["destination", "blobs"]
+          required: ["blobs"]
         },
         outputs: %{
           type: "object",
@@ -333,18 +348,18 @@ defmodule Backups do
       },
       %{
         name: "due",
-        changes: ["destinations", "badge"],
+        changes: ["status", "badge"],
         description:
-          "Backs up to each destination whose time has come, and carries on each backup cut short. The clock calls it every hour, and every few minutes while a backup is under way",
+          "Backs up if its time has come, and carries on a backup cut short. The clock calls it every hour, and every few minutes while a backup is under way",
         inputs: %{type: "object", properties: %{}},
         outputs: %{
           type: "object",
           properties: %{
-            backups: %{type: "array", items: made},
-            failed: %{type: "array", items: destination, description: "Where it couldn't back up, which destinations says why"},
-            running: %{type: "array", items: destination, description: "Where a backup is under way already"}
+            backup: %{anyOf: [made, %{type: "null"}], description: "The backup made, or null where none was due, or it failed or is under way"},
+            failed: %{type: "boolean", description: "It couldn't back up, which status says why"},
+            running: %{type: "boolean", description: "A backup is under way already"}
           },
-          required: ["backups", "failed", "running"]
+          required: ["backup", "failed", "running"]
         }
       }
     ]
@@ -354,48 +369,33 @@ defmodule Backups do
   def call("due", _inputs, call) do
     if call.actor, do: owner!(call)
 
-    {destinations, every, last, runs} =
-      transaction(call, fn db ->
-        {destinations(db), setting(db, "every"),
-         Map.new(query(db, "select destination, max(at) as at from backups group by destination"), &{&1["destination"], &1["at"]}),
-         MapSet.new(query(db, "select destination from runs"), & &1["destination"])}
-      end)
-
-    now = System.os_time(:millisecond)
+    {standing, every} = transaction(call, &{standing(&1), setting(&1, "every")})
     seconds = @schedules[every]
 
     # One with a backup under way or cut short is asked too, whatever the schedule: one under way says so, and one
     # cut short carries on. The clock calls every hour on the hour, and a backup that took a while finished after it.
-    due =
-      for destination <- destinations,
-          MapSet.member?(runs, destination["id"]) or (seconds && now - (last[destination["id"]] || 0) >= seconds * 1000 - 600_000),
-          do: destination
-
     made =
-      Enum.zip_with(due, Run.each(call, due), fn
-        destination, :running -> {:running, destination["name"]}
-        destination, {:failed, _why} -> {:failed, destination["name"]}
-        _destination, backup -> backup
-      end)
+      if standing.run != nil or (seconds && System.os_time(:millisecond) - (standing.last || 0) >= seconds * 1000 - 600_000),
+        do: Run.now(call)
 
     # Its timer goes once no backup is under way (`Backups.Run`).
-    if transaction(call, &query(&1, "select 1 from runs")) == [],
+    if transaction(call, &query(&1, "select 1 from run")) == [],
       do: Call.app(call, "database").timer(call, "due", %{}, nil)
 
     stand(call)
 
     %{
-      backups: for(%{} = backup <- made, do: backup),
-      failed: for({:failed, name} <- made, do: name),
-      running: for({:running, name} <- made, do: name)
+      backup: if(is_map(made), do: made),
+      failed: match?({:failed, _why}, made),
+      running: made == :running
     }
   end
 
   # Settings asks for whoever opens it: the count is for the network's owners, who alone see Backups.
   def call("badge", _inputs, call) do
     count =
-      if Call.owns?(%{call | subject: "network"}),
-        do: transaction(call, &standing/1) |> Enum.count(& &1.needs),
+      if Call.owns?(%{call | subject: "network"}) and transaction(call, &standing/1).needs,
+        do: 1,
         else: 0
 
     %{count: count}
@@ -406,90 +406,78 @@ defmodule Backups do
     owned(tool, inputs, call)
   end
 
-  # How each destination stands: when it was last backed up (when it was added, if never), how often it's to be, its
-  # state, its problem, whether it's overdue, and whether it needs someone: the same rule the row and the badge use.
+  # How backups stand: when the last was made (when the storage was first there, if never), how often they're to be,
+  # the state, the problem, whether it's overdue, the backup under way, and whether it needs someone: the same rule
+  # the page and the badge use.
   defp standing(db) do
     every = @schedules[setting(db, "every")]
     now = System.os_time(:millisecond)
-    finished = Map.new(query(db, "select destination, max(at) as at from backups group by destination"), &{&1["destination"], &1["at"]})
-    problems = Map.new(query(db, "select * from problems"), &{&1["destination"], &1})
-    runs = Map.new(query(db, "select * from runs"), &{&1["destination"], &1})
-    told = Map.new(query(db, "select * from told"), &{&1["destination"], &1["at"]})
+    [%{"at" => last}] = query(db, "select max(at) as at from backups")
+    problem = List.first(query(db, "select at, kind, text from problem"))
+    run = List.first(query(db, "select * from run"))
+    added = List.first(query(db, "select value from settings where name = 'added'"))
+    since = last || (added && String.to_integer(added["value"]))
+    overdue = every != nil and since != nil and now - since > every * 1000 + @overdue
+    state = state(run, problem, last, now)
 
-    for destination <- destinations(db) do
-      id = destination["id"]
-      since = finished[id] || destination["added"]
-      overdue = every != nil and now - since > every * 1000 + @overdue
-      problem = problems[id]
-      listed = if finished[id], do: [:some], else: []
-      state = state(runs[id], problem, listed, now)
-
-      %{
-        id: id,
-        name: destination["name"],
-        last: finished[id],
-        since: since,
-        every: every || 0,
-        overdue: overdue,
-        state: state,
-        problem: problem && problem["text"],
-        needs: needs?(state, overdue),
-        told: told[id]
-      }
-    end
+    %{
+      last: last,
+      since: since,
+      every: every || 0,
+      overdue: overdue,
+      state: state,
+      problem: problem,
+      run: run,
+      needs: needs?(state, overdue),
+      told: with(%{} = told <- List.first(query(db, "select at from told")), do: told["at"])
+    }
   end
 
-  # Whether a destination needs someone, used by both `badge` and the rows: failed, changed since it was sent, or
-  # overdue while not backing up now.
+  # Whether backups need someone, used by both `badge` and the page: failed, changed since it was sent, or overdue
+  # while not backing up now.
   defp needs?(state, overdue), do: state in ["failed", "changed"] or (overdue and state != "backing_up")
 
-  # Says how each destination stands: in a record of its telemetry (`OneCore.Otlp`), and where a person hears of it,
-  # to the network's owner, told once when it starts to need them, and again only after it's backed up.
+  # Says how backups stand: in a record of its telemetry (`OneCore.Otlp`), and where a person hears of it, to the
+  # network's owner, told once when it starts to need them, and again only after it's backed up.
   defp stand(call) do
     standing = transaction(call, &standing/1)
 
-    records =
-      for destination <- standing do
+    attributes =
+      Map.reject(
         %{
-          "name" => "one.backup",
-          "attributes" =>
-            Map.reject(
-              %{
-                "one.destination" => destination.name,
-                "one.backup.last" => destination.since,
-                "one.backup.every" => destination.every,
-                "one.outcome" => if(destination.needs, do: "failed", else: "ok"),
-                "one.problem" => destination.problem
-              },
-              fn {_name, value} -> value in [nil, false] end
-            )
-        }
-      end
+          "one.backup.last" => standing.since,
+          "one.backup.every" => standing.every,
+          "one.outcome" => if(standing.needs, do: "failed", else: "ok"),
+          "one.problem" => standing.problem && standing.problem["text"]
+        },
+        fn {_name, value} -> value in [nil, false] end
+      )
 
-    for %{"name" => name, "attributes" => attributes} <- records,
-        do: Logger.info(name, record?: true, attributes: Map.put(attributes, "event.name", name))
+    Logger.info("one.backup", record?: true, attributes: Map.put(attributes, "event.name", "one.backup"))
 
-    for %{needs: true, told: nil} = destination <- standing do
-      tell(call, destination)
-      transaction(call, &query(&1, "insert or replace into told (destination, at) values (?, ?)", [destination.id, System.os_time(:millisecond)]))
+    cond do
+      standing.needs and standing.told == nil ->
+        tell(call, standing)
+        transaction(call, &query(&1, "insert or replace into told (id, at) values (1, ?)", [System.os_time(:millisecond)]))
+
+      not standing.needs and standing.told != nil ->
+        transaction(call, &query(&1, "delete from told"))
+
+      true ->
+        :ok
     end
-
-    for %{needs: false, told: told} = destination <- standing, told != nil,
-        do: transaction(call, &query(&1, "delete from told where destination = ?", [destination.id]))
-
-    :ok
   end
 
-  # Tells the network's owner that `destination` couldn't be backed up, as Time Machine does: its first owner, whom
-  # the network keeps, since a call the clock makes as nobody can't list who else owns it.
-  defp tell(call, destination) do
+  # Tells the network's owner that it couldn't be backed up, as Time Machine does: its first owner, whom the network
+  # keeps, since a call the clock makes as nobody can't list who else owns it.
+  defp tell(call, standing) do
     when_last =
-      case destination.last do
-        nil -> "#{destination.name} hasn't been backed up yet."
-        at -> "The last backup to #{destination.name} was #{ago(System.os_time(:millisecond) - at)}."
+      case standing.last do
+        nil -> "The network hasn't been backed up yet."
+        at -> "The last backup was #{ago(System.os_time(:millisecond) - at)}."
       end
 
-    title = if destination.problem, do: "Backups couldn't complete the backup", else: "Backup overdue"
+    title = if standing.problem, do: "Backups couldn't complete the backup", else: "Backup overdue"
 
     if owner = OneCore.User.first_owner() do
       Call.app(call, "notifications").send(call, %{
@@ -505,12 +493,12 @@ defmodule Backups do
   defp ago(ms) when ms < 2 * 86_400_000, do: "#{div(ms, 3_600_000)} hours ago"
   defp ago(ms), do: "#{div(ms, 86_400_000)} days ago"
 
-  # A destination's state, from the backup under way there (`runs`), what's wrong with it and its backups.
-  defp state(%{"beat" => beat}, _problem, _listed, now), do: if(now - beat < Run.stale(), do: "backing_up", else: "interrupted")
-  defp state(nil, %{"kind" => "check"}, _listed, _now), do: "changed"
-  defp state(nil, %{}, _listed, _now), do: "failed"
-  defp state(nil, nil, [], _now), do: "never"
-  defp state(nil, nil, _listed, _now), do: "backed_up"
+  # The state, from the backup under way (`run`), what's wrong and when the last backup was made.
+  defp state(%{"beat" => beat}, _problem, _last, now), do: if(now - beat < Run.stale(), do: "backing_up", else: "interrupted")
+  defp state(nil, %{"kind" => "check"}, _last, _now), do: "changed"
+  defp state(nil, %{}, _last, _now), do: "failed"
+  defp state(nil, nil, nil, _now), do: "never"
+  defp state(nil, nil, _last, _now), do: "backed_up"
 
   defp owner!(call) do
     cond do
@@ -520,72 +508,38 @@ defmodule Backups do
     end
   end
 
-  defp owned("destinations", _inputs, call) do
-    {destinations, every, problems, backups, runs, standing} =
+  defp owned("status", _inputs, call) do
+    {standing, every, backups, size} =
       transaction(call, fn db ->
-        {destinations(db), setting(db, "every"), Map.new(query(db, "select * from problems"), &{&1["destination"], &1}),
-         query(
-           db,
-           "select destination, name, at, took, blobs, bytes, sent, sent_bytes from backups order by destination, at desc"
-         ), Map.new(query(db, "select * from runs"), &{&1["destination"], &1}), Map.new(standing(db), &{&1.id, &1})}
+        {standing(db), setting(db, "every"),
+         query(db, "select name, at, took, blobs, bytes, sent, sent_bytes from backups order by at desc"),
+         query(db, "select (select coalesce(sum(stored), 0) from objects) + (select coalesce(sum(stored), 0) from backups) as size")}
       end)
-
-    now = System.os_time(:millisecond)
-
-    sizes = sizes(call)
-    backups = Enum.group_by(backups, & &1["destination"])
 
     %{
       every: every,
       retention: @retention,
-      destinations:
-        for destination <- destinations do
-          listed = backups[destination["id"]] || []
-
-          %{
-            name: destination["name"],
-            where: where(),
-            size: sizes[destination["id"]] || 0,
-            last: List.first(listed),
-            backups: for(backup <- listed, do: Map.drop(backup, ["destination"])),
-            overdue: standing[destination["id"]].overdue,
-            state: state(runs[destination["id"]], problems[destination["id"]], listed, now),
-            running: with(%{} = run <- runs[destination["id"]], do: %{at: run["at"], machine: Service.name(run["server"])}),
-            problem: problems[destination["id"]] && Map.take(problems[destination["id"]], ["at", "kind", "text"])
-          }
-        end
+      where: where(),
+      size: hd(size)["size"],
+      last: List.first(backups),
+      backups: backups,
+      overdue: standing.overdue,
+      state: standing.state,
+      running: with(%{} = run <- standing.run, do: %{at: run["at"], machine: Service.name(run["server"])}),
+      problem: standing.problem
     }
   end
 
-  defp owned("now", inputs, call) do
-    destinations = transaction(call, fn db -> if inputs["destination"], do: named(db, inputs["destination"]), else: destinations(db) end)
-    if destinations == [], do: raise("There's nowhere to back up to yet: add a destination first.")
+  defp owned("now", _inputs, call) do
     try do
-      made = Enum.zip(destinations, Run.each(call, destinations))
-
-      case for({_destination, {:failed, why}} <- made, do: why) do
-        [] ->
-          %{
-            backups: for({_destination, %{} = backup} <- made, do: backup),
-            running: for({destination, :running} <- made, do: running(call, destination))
-          }
-
-        failed ->
-          raise Enum.join(failed, "\n")
+      case Run.now(call) do
+        {:failed, why} -> raise why
+        :running -> %{backup: nil, running: running(call)}
+        backup -> %{backup: backup, running: nil}
       end
     after
       stand(call)
     end
-  end
-
-  # A backup under way to `destination`: when it began, where, and how many blobs it has listed so far, which a backup
-  # cut short and the one that takes its place keep (`Run`).
-  defp running(call, destination) do
-    transaction(call, fn db ->
-      [%{"at" => at, "server" => server}] = query(db, "select at, server from runs where destination = ?", [destination["id"]])
-      [%{"blobs" => blobs}] = query(db, "select coalesce(max(listed), 0) as blobs from walked where destination = ?", [destination["id"]])
-      %{destination: destination["name"], at: at, machine: Service.name(server), blobs: blobs}
-    end)
   end
 
   defp owned("schedule", %{"every" => every}, call) do
@@ -596,32 +550,18 @@ defmodule Backups do
     %{every: every}
   end
 
-  defp owned("check", inputs, call) do
-    destinations = transaction(call, fn db -> if inputs["destination"], do: named(db, inputs["destination"]), else: destinations(db) end)
-    %{checks: each(destinations, &Run.check(call, &1))}
-  end
+  defp owned("check", _inputs, call), do: Run.check(call)
 
-  defp owned("restore", %{"destination" => name, "blobs" => blobs} = inputs, call) do
-    [destination] = transaction(call, &named(&1, name))
-    Run.restore(call, destination, inputs["backup"], blobs)
-  end
+  defp owned("restore", %{"blobs" => blobs} = inputs, _call), do: Run.restore(inputs["backup"], blobs)
 
-  # Does `fun` to each destination, and gives what each gave. One that failed doesn't keep the rest from being done,
-  # and what failed is raised after.
-  defp each(destinations, fun) do
-    results =
-      for destination <- destinations do
-        try do
-          {:ok, fun.(destination)}
-        rescue
-          failed -> {:failed, Exception.message(failed)}
-        end
-      end
-
-    case for({:failed, why} <- results, do: why) do
-      [] -> for {:ok, result} <- results, do: result
-      failed -> raise Enum.join(failed, "\n")
-    end
+  # The backup under way: when it began, where, and how many blobs it has listed so far, which a backup cut short and
+  # the one that takes its place keep (`Run`).
+  defp running(call) do
+    transaction(call, fn db ->
+      [%{"at" => at, "server" => server}] = query(db, "select at, server from run")
+      [%{"blobs" => blobs}] = query(db, "select coalesce(max(listed), 0) as blobs from walked")
+      %{at: at, machine: Service.name(server), blobs: blobs}
+    end)
   end
 
   @doc false
@@ -632,19 +572,6 @@ defmodule Backups do
     end
   end
 
-  # How many bytes each destination holds: its objects, and its lists of blobs.
-  defp sizes(call) do
-    transaction(call, fn db ->
-      rows =
-        query(db, "select destination, sum(stored) as size from objects group by destination") ++
-          query(db, "select destination, sum(stored) as size from backups group by destination")
-
-      Enum.reduce(rows, %{}, fn %{"destination" => destination, "size" => size}, sizes ->
-        Map.update(sizes, destination, size, &(&1 + size))
-      end)
-    end)
-  end
-
   @doc """
   Runs `fun` in a transaction on the app's database, with what `query/3` takes as the database.
   """
@@ -652,7 +579,7 @@ defmodule Backups do
     database = Call.app(call, "database")
 
     database.transaction(call, @schema, fn db ->
-      network(database, db)
+      added(database, db)
       fun.({database, db})
     end)
   end
@@ -660,21 +587,12 @@ defmodule Backups do
   @doc false
   def query({database, db}, sql, values \\ []), do: database.query(db, sql, values)
 
-  # The network's own destination is there wherever a server's environment has its bucket. It's looked for first, so a
-  # transaction that only reads, as `badge`, writes nothing: one that wrote, even nothing, waited behind every write
-  # of a backup under way (`Database.transaction/4`), 4 to 10 s of Settings' badge on 4 Dec.
-  defp network(database, db) do
-    if System.get_env("BACKUPS_BUCKET") && database.query(db, "select 1 from destinations limit 1") == [] do
-      database.query(db, "insert into destinations (id, name, added) values ('network', 'Network Storage', ?)", [System.os_time(:millisecond)])
-    end
-  end
-
-  defp destinations(db), do: query(db, "select * from destinations order by added")
-
-  defp named(db, name) do
-    case query(db, "select * from destinations where name = ?", [name]) do
-      [] -> raise "There's no destination called #{name}.\n\n`destinations` lists them."
-      found -> found
+  # When the network's storage was first there is kept wherever a server's environment has its bucket. It's looked for
+  # first, so a transaction that only reads, as `badge`, writes nothing: one that wrote, even nothing, waited behind
+  # every write of a backup under way (`Database.transaction/4`), 4 to 10 s of Settings' badge on 4 Dec.
+  defp added(database, db) do
+    if System.get_env("BACKUPS_BUCKET") && database.query(db, "select 1 from settings where name = 'added'", []) == [] do
+      database.query(db, "insert into settings (name, value) values ('added', ?)", [Integer.to_string(System.os_time(:millisecond))])
     end
   end
 

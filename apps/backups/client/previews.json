@@ -1,160 +1,132 @@
 {
-  "Destinations": {
+  "Backups": {
     "answers": {
-      "backups_destinations": {
-        "destinations": [
+      "backups_status": {
+        "where": "example.r2.cloudflarestorage.com/home-backups",
+        "size": 18400000000,
+        "last": {
+          "at": 1767218400000
+        },
+        "state": "backed_up",
+        "backups": [
           {
-            "name": "Network Storage",
-            "where": "example.r2.cloudflarestorage.com/home-backups",
-            "size": 18400000000,
-            "last": {
-              "at": 1767218400000
-            },
-            "state": "backed_up",
-            "backups": [
-              {
-                "name": "b3",
-                "at": 1767218400000,
-                "bytes": 2400000000,
-                "sent_bytes": 200000000,
-                "took": 95000
-              },
-              {
-                "name": "b2",
-                "at": 1767132000000,
-                "bytes": 2400000000,
-                "sent_bytes": 200000000,
-                "took": 95000
-              },
-              {
-                "name": "b1",
-                "at": 1767045600000,
-                "bytes": 2400000000,
-                "sent_bytes": 200000000,
-                "took": 95000
-              }
-            ],
-            "overdue": false
+            "name": "b3",
+            "at": 1767218400000,
+            "bytes": 2400000000,
+            "sent_bytes": 200000000,
+            "took": 95000
+          },
+          {
+            "name": "b2",
+            "at": 1767132000000,
+            "bytes": 2400000000,
+            "sent_bytes": 200000000,
+            "took": 95000
+          },
+          {
+            "name": "b1",
+            "at": 1767045600000,
+            "bytes": 2400000000,
+            "sent_bytes": 200000000,
+            "took": 95000
           }
         ],
+        "overdue": false,
         "every": "day",
         "retention": "Keeps hourly backups for a day, daily for a month and weekly for a year."
       }
     },
     "component": "backups"
   },
-  "Destination Open": {
-    "like": "Destinations",
-    "taps": [
-      "Network Storage"
-    ]
-  },
-  "Failed Destination": {
-    "like": "Destinations",
-    "taps": [
-      "Network Storage"
-    ],
+  "Failed": {
+    "like": "Backups",
     "answers": {
-      "backups_destinations": {
-        "destinations": [
+      "backups_status": {
+        "where": "example.r2.cloudflarestorage.com/home-backups",
+        "size": 18400000000,
+        "last": {
+          "at": 1767218400000
+        },
+        "state": "failed",
+        "backups": [
           {
-            "name": "Network Storage",
-            "where": "example.r2.cloudflarestorage.com/home-backups",
-            "size": 18400000000,
-            "last": {
-              "at": 1767218400000
-            },
-            "state": "failed",
-            "backups": [
-              {
-                "name": "b3",
-                "at": 1767218400000,
-                "bytes": 2400000000,
-                "sent_bytes": 200000000,
-                "took": 95000
-              },
-              {
-                "name": "b2",
-                "at": 1767132000000,
-                "bytes": 2400000000,
-                "sent_bytes": 200000000,
-                "took": 95000
-              },
-              {
-                "name": "b1",
-                "at": 1767045600000,
-                "bytes": 2400000000,
-                "sent_bytes": 200000000,
-                "took": 95000
-              }
-            ],
-            "overdue": false,
-            "problem": {
-              "kind": "backup",
-              "text": "The bucket didn't answer."
-            }
+            "name": "b3",
+            "at": 1767218400000,
+            "bytes": 2400000000,
+            "sent_bytes": 200000000,
+            "took": 95000
+          },
+          {
+            "name": "b2",
+            "at": 1767132000000,
+            "bytes": 2400000000,
+            "sent_bytes": 200000000,
+            "took": 95000
+          },
+          {
+            "name": "b1",
+            "at": 1767045600000,
+            "bytes": 2400000000,
+            "sent_bytes": 200000000,
+            "took": 95000
           }
         ],
+        "overdue": false,
+        "problem": {
+          "kind": "backup",
+          "text": "The bucket didn't answer."
+        },
         "every": "day",
         "retention": "Keeps hourly backups for a day, daily for a month and weekly for a year."
       }
     }
   },
-  "Overdue Destination": {
-    "like": "Destinations",
-    "taps": [
-      "Network Storage"
-    ],
+  "Cut Short": {
+    "like": "Backups",
     "answers": {
-      "backups_destinations": {
-        "destinations": [
+      "backups_status": {
+        "where": "example.r2.cloudflarestorage.com/home-backups",
+        "size": 18400000000,
+        "last": {
+          "at": 1767218400000
+        },
+        "state": "interrupted",
+        "backups": [
           {
-            "name": "Network Storage",
-            "where": "example.r2.cloudflarestorage.com/home-backups",
-            "size": 18400000000,
-            "last": {
-              "at": 1767218400000
-            },
-            "state": "interrupted",
-            "backups": [
-              {
-                "name": "b3",
-                "at": 1767218400000,
-                "bytes": 2400000000,
-                "sent_bytes": 200000000,
-                "took": 95000
-              },
-              {
-                "name": "b2",
-                "at": 1767132000000,
-                "bytes": 2400000000,
-                "sent_bytes": 200000000,
-                "took": 95000
-              },
-              {
-                "name": "b1",
-                "at": 1767045600000,
-                "bytes": 2400000000,
-                "sent_bytes": 200000000,
-                "took": 95000
-              }
-            ],
-            "overdue": true,
-            "running": {
-              "at": 1767214800000,
-              "machine": "linux"
-            }
+            "name": "b3",
+            "at": 1767218400000,
+            "bytes": 2400000000,
+            "sent_bytes": 200000000,
+            "took": 95000
+          },
+          {
+            "name": "b2",
+            "at": 1767132000000,
+            "bytes": 2400000000,
+            "sent_bytes": 200000000,
+            "took": 95000
+          },
+          {
+            "name": "b1",
+            "at": 1767045600000,
+            "bytes": 2400000000,
+            "sent_bytes": 200000000,
+            "took": 95000
           }
         ],
+        "overdue": true,
+        "running": {
+          "at": 1767214800000,
+          "machine": "linux"
+        },
         "every": "day",
         "retention": "Keeps hourly backups for a day, daily for a month and weekly for a year."
       }
     }
   },
   "Restore Sheet": {
-    "like": "Destinations",
+    "like": "Backups",
     "taps": [
-      "Network Storage",
       "Restore…"
     ],
     "answers": {
@@ -193,8 +165,12 @@
   },
   "Nothing Backed Up": {
     "answers": {
-      "backups_destinations": {
-        "destinations": [],
+      "backups_status": {
+        "where": "example.r2.cloudflarestorage.com/home-backups",
+        "size": 0,
+        "state": "never",
+        "backups": [],
+        "overdue": false,
         "every": "never",
         "retention": "Keeps hourly backups for a day, daily for a month and weekly for a year."
       }
@@ -203,7 +179,7 @@
   },
   "Can't Show Backups": {
     "answers": {
-      "backups_destinations": {
+      "backups_status": {
         "$error": "Backups isn't answering right now."
       }
     },
@@ -212,29 +188,19 @@
       "Backups isn't answering right now."
     ]
   },
-  "A Narrow Backup List": {
-    "like": "Destination Open",
-    "size": [
-      160,
-      700
-    ],
-    "taps": [
-      "Network Storage"
-    ]
-  },
   "Loading": {
-    "like": "Destinations",
+    "like": "Backups",
     "answers": {
-      "backups_destinations": {
+      "backups_status": {
         "$pending": true
       }
     },
     "wait": 1000
   },
   "Signed out": {
-    "like": "Destinations",
+    "like": "Backups",
     "answers": {
-      "backups_destinations": {
+      "backups_status": {
         "$error": "This device isn't signed in here. Sign in on it, or approve it from a device of yours.",
         "$code": 16
       }
@@ -244,9 +210,9 @@
     ]
   },
   "No access": {
-    "like": "Destinations",
+    "like": "Backups",
     "answers": {
-      "backups_destinations": {
+      "backups_status": {
         "$error": "You don't have access to this.\n\nusers/alex isn't a member of groups/family. Whoever owns it adds them, with permissions_share."
       }
     },
