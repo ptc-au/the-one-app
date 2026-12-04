@@ -282,8 +282,8 @@ defmodule Backups.Run do
 
     # The logs and snapshots are read last, once everything else is (`@moduledoc`): they're listed again, for their own pass.
     log? = &(&1 =~ ~r{/(log|snapshot)/\d+$})
-    other = walk(call, opened, began, previous, "other", &(not log?.(&1)), %{listed: 0, sent: 0, sent_bytes: 0, began: began})
-    log = walk(call, opened, began, previous, "log", log?, other)
+    other = walk(call, opened, began, previous, changing, "other", &(not log?.(&1)), %{listed: 0, sent: 0, sent_bytes: 0, began: began})
+    log = walk(call, opened, began, previous, changing, "log", log?, other)
 
     # What an app was changing as it began, or is as it ends, may be held in part, so it's left out.
     changing = changing ++ changing(call)
@@ -449,8 +449,9 @@ defmodule Backups.Run do
   # what's made again when it's missing, and the page as done, by its last key, in `walked`, as the backup that `began`
   # then while it's the one under way. A blob removed since it was listed isn't there to back up. Gives `state` with
   # how many blobs were listed and sent, bytes sent, when the first backup that got this far began, and the parts of
-  # the list in order.
-  defp walk(call, opened, began, previous, pass, phase, state) do
+  # the list in order. What an app is `changing` isn't read: the list leaves it out (`write_list/5`), so no backup's has it
+  # to match, and each backup would read all of it again.
+  defp walk(call, opened, began, previous, changing, pass, phase, state) do
     walked = transaction(call, &query(&1, "select * from walked where pass = ? order by last", [pass]))
 
     {start, state} =
@@ -466,7 +467,7 @@ defmodule Backups.Run do
         Bucket.stream_tagged("", start)
         |> Stream.reject(&(&1 == []))
         |> Enum.reduce({cursor, state, for(%{"part" => part} <- Enum.reverse(walked), part, do: part), batch()}, fn listed, {cursor, state, parts, batch} ->
-          page = for {key, _tag} = blob <- listed, phase.(key) and not String.starts_with?(key, [call.own.prefix | Bucket.remade()]), do: blob
+          page = for {key, _tag} = blob <- listed, phase.(key) and not String.starts_with?(key, [call.own.prefix | changing ++ Bucket.remade()]), do: blob
           {entries, read, sent, cursor} = if page == [], do: {[], [], [], cursor}, else: back_up_page(call, opened, page, cursor, phase, state, batch.known)
           state = %{state | listed: state.listed + length(entries), sent: state.sent + length(sent), sent_bytes: state.sent_bytes + Enum.sum_by(sent, & &1.stored)}
 
