@@ -7,21 +7,96 @@ use super::*;
 /// and the server's `one serve run` each take the same build at once, which on Windows one couldn't write while the
 /// other held it (os error 32). A network's own app takes its network's own build (`networks_build`), as its name and
 /// icon are in it, and otherwise it's the platform's.
-pub(super) async fn fetched_program(client: &Client, one: &Value, program: &Path) -> Result<PathBuf> {
+pub(super) async fn fetched_program(client: &Client, one: &Value, program: &Path) -> Result<Fetched> {
     let build = one["build"].as_str().context("a build says which it is")?;
     ensure!(count(build) >= count(client::build()), "The network's build of one, {build}, is older than this one, {}.", client::build());
     let program = program.canonicalize()?;
+    let staging = Staging::start(&program)?;
     let new = match networks_own(&program) {
         true => networks_build(client, build, &program).await?,
         false => unpacked(one, &program).await?,
     };
     let started = checked(one, &new, &program).await;
     if !started.as_ref().is_ok_and(|started| started.as_deref() == Some(build)) {
-        remove(&new);
         started?;
         bail!("The build {build} of one doesn't start here.")
     }
-    Ok(new)
+    Ok(Fetched { new, _staging: staging })
+}
+
+/// A build `fetched_program` put beside the program it replaces, which goes with this, as what's put in place or moved
+/// away is no longer there to remove: so whatever a fetch stages is gone however it ends, an error between the
+/// download and the swap included. It's the path of the build.
+pub(super) struct Fetched {
+    new: PathBuf,
+    _staging: Staging,
+}
+
+impl std::ops::Deref for Fetched {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.new
+    }
+}
+
+impl AsRef<Path> for Fetched {
+    fn as_ref(&self) -> &Path {
+        &self.new
+    }
+}
+
+/// What a fetch stages beside the program it replaces, each under the pid of the process that fetches
+/// (`<folder>`, `<before>`, `<after>`): the download and its unpacked program (`one.<pid>.new.gz`, `one.<pid>.new`)
+/// beside the program, and the build to swap in beside what's installed (`.<name>.<pid>.new`, `beside`).
+fn staged(program: &Path) -> Result<[(PathBuf, String, &'static str); 3]> {
+    let folder = program.parent().context("a program is in a folder")?.to_owned();
+    let stem = program.file_stem().context("a program has a name")?.to_string_lossy();
+    let installed = installed(program)?;
+    let name = installed.file_name().context("what's installed has a name")?.to_string_lossy().into_owned();
+    let beside = installed.parent().context("what's installed is in a folder")?.to_owned();
+    Ok([(folder.clone(), format!("{stem}."), ".new.gz"), (folder, format!("{stem}."), ".new"), (beside, format!(".{name}."), ".new")])
+}
+
+/// Removes what a fetch staged when it ends, and, where no other fetch is under way, what those that were killed left
+/// behind, as the app, a server's `one serve run` and every agent's `one mcp` are each killed in the middle of one now
+/// and then (a restart for an update, a closed laptop). Every fetch holds `fetch.lock` shared in the client's home
+/// while it stages, so a fetch that gets it exclusive is alone: nothing it removes is another's, and whatever the OS
+/// holds a killed process's lock by is released with it, which a pid read from a name couldn't say (pids are reused).
+struct Staging {
+    _lock: fs::File,
+    paths: Vec<PathBuf>,
+}
+
+impl Staging {
+    fn start(program: &Path) -> Result<Self> {
+        let lock = fs::File::create(client::home()?.join("fetch.lock"))?;
+        let staged = staged(program)?;
+        match lock.try_lock() {
+            Ok(()) => {
+                for (folder, before, after) in &staged {
+                    for entry in fs::read_dir(folder)?.flatten() {
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        let pid = name.strip_prefix(before.as_str()).and_then(|rest| rest.strip_suffix(after));
+                        if pid.is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|byte| byte.is_ascii_digit())) {
+                            remove(&entry.path());
+                        }
+                    }
+                }
+                lock.unlock()?;
+            }
+            Err(fs::TryLockError::WouldBlock) => {}
+            Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+        }
+        lock.lock_shared()?;
+        let paths = staged.iter().map(|(folder, before, after)| folder.join(format!("{before}{}{after}", std::process::id()))).collect();
+        Ok(Staging { _lock: lock, paths })
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        self.paths.iter().for_each(|path| remove(path));
+    }
 }
 
 /// The platform's build `one`, downloaded beside `program` and unpacked (`one.<pid>.new`).
@@ -266,10 +341,7 @@ async fn networks_build(client: &Client, build: &str, program: &Path) -> Result<
     }
     let _ = fs::remove_file(&image);
     let _ = fs::remove_dir(&volume);
-    if let Err(error) = taken {
-        remove(&new);
-        return Err(error.context(format!("This app couldn't take the network's app from {name}")));
-    }
+    taken.with_context(|| format!("This app couldn't take the network's app from {name}"))?;
     Ok(new)
 }
 

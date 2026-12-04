@@ -65,6 +65,7 @@ impl Here {
         let program = &program.canonicalize()?;
         let new = beside(program)?;
         copied(&self.program(build), &new)
+            .inspect_err(|_| remove(&new))
             .with_context(|| format!("The build {build} of one, which the server's record pairs with its build, isn't kept here"))?;
         #[cfg(target_os = "macos")]
         if bundle_of(program).is_some() {
@@ -74,7 +75,7 @@ impl Here {
                 return Err(error.context(format!("The build {build} of one kept here can't run in this app")));
             }
         }
-        put(&new, program)
+        put(&new, program).inspect_err(|_| remove(&new))
     }
 
     /// The kept `one` of the build `build`, of the kind this one is: a program, or a network's whole app on a Mac.

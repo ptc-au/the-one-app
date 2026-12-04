@@ -130,7 +130,6 @@ pub async fn take_program(client: &Client) -> Result<Option<String>> {
         }
     })?;
     if !taken? {
-        remove(&new);
         return Ok(None);
     }
     Ok(Some(latest.to_owned()))
