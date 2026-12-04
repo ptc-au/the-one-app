@@ -1317,18 +1317,20 @@ export interface Ask {
 }
 
 /**
- * The asks that let someone or something act as a person, by the tool call of theirs each is for and what that call
- * says the same of: each is done only for a call one of their devices signed (`proves`), so a server alone can't ask it.
- * Inviting someone already in again is the network's owners' to ask, the asker's.
+ * The asks that let someone or something act as a person, by the tool call of theirs each is for, what that call
+ * says the same of, and the device that asks, where one does, which must be what signed it: each is done only for a
+ * call one of their devices signed (`proves`), so a server alone can't ask it. Inviting someone already in again is the
+ * network's owners' to ask, the asker's.
  */
-const PROVEN: Record<string, (about: Omit<Ask, "ask" | "who" | "building">) => [string, Record<string, unknown>]> = {
-  approve: ({ code }) => ["sign-in_approve", { code }],
-  scanned: ({ code }) => ["sign-in_scanned", { code }],
-  browser: () => ["sign-in_browser", {}],
-  phone_code: () => ["sign-in_phone_code", {}],
-  passkey: () => ["sign-in_add_passkey", {}],
-  encrypt_for_passkeys: ({ passkey }) => ["sign-in_encrypt_for_passkeys", { passkey }],
-  invite: () => ["sign-in_invite", {}],
+const PROVEN: Record<string, (about: Omit<Ask, "ask" | "who" | "building">) => [string, Record<string, unknown>, unknown?]> = {
+  approve: ({ code, device }) => ["sign-in_approve", { code }, device],
+  scanned: ({ code, device }) => ["sign-in_scanned", { code }, device],
+  browser: ({ device }) => ["sign-in_browser", {}, device],
+  phone_code: ({ device }) => ["sign-in_phone_code", {}, device],
+  passkey: ({ device }) => ["sign-in_add_passkey", {}, device],
+  encrypt_for_passkeys: ({ passkey, device }) => ["sign-in_encrypt_for_passkeys", { passkey }, device],
+  invite: ({ device }) => ["sign-in_invite", {}, device],
+  // The device it's for is what the call says, from whichever of theirs made it.
   grant: ({ device, tool, arguments: given }) => ["sign-in_grant", { device, tool, arguments: given }],
 };
 
@@ -1394,10 +1396,10 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
   // What lets someone act as a person is done only for what their own device signed.
   const proven = PROVEN[ask ?? ""];
   if (proven && (ask !== "invite" || named)) {
-    const [call, says] = proven(about);
+    const [call, says, device] = proven(about);
     const [asker] = about.asker ? await adapter.findMany<User>({ model: "user", where: [{ field: "name", value: about.asker.replace(/^users\//, "") }] }) : [user];
     if (about.signed === undefined) return { error: "That isn't what you asked from a device of yours: nothing signed it." };
-    const why = asker ? await proves(about.signed, asker, call, says, typeof about.device === "string" ? about.device : undefined) : "Nobody asked it.";
+    const why = asker ? await proves(about.signed, asker, call, says, typeof device === "string" ? device : undefined) : "Nobody asked it.";
     if (why) return { error: `That isn't what you asked from a device of yours: ${why}` };
     if (ask === "invite" && !(await env.NETWORK.owners()).includes(who(asker!))) return { error: "Only the network's owners invite someone who's in again." };
   }
