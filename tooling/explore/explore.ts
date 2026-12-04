@@ -15,8 +15,8 @@
 // It shares each scenario's interleavings among as many worker threads as the machine has cores, or `EXPLORE_THREADS`.
 // `EXPLORE_SIMULATE=<runs>` runs a quick pass instead, as TLC's `-simulate num=<runs>` does: that many interleavings of
 // each scenario, each choice made at random, on one thread. It prints its seed; `EXPLORE_SEED=<seed>` runs the same
-// interleavings again. A pass says only that no run violated an invariant: every interleaving is what runs before a
-// release.
+// interleavings again. A pass says only that no run violated an invariant: every interleaving is what whoever changes
+// the code runs before pushing it.
 //
 // Each checks file exports `scenarios`. It exits 1 if any invariant was violated, printing its counterexample, or if
 // a pure module of the area the checks are in (`impure`) does I/O.
