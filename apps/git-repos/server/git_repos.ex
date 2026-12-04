@@ -383,8 +383,7 @@ defmodule GitRepos do
     with [_, name] <- Regex.run(~r/^[a-z][a-z0-9+.-]*::(.+)$/, source),
          true <- name =~ @repo,
          repo = reach!(call, name),
-         {:ok, _json, _tag} <- Artifact.read(repo, "repo.json") do
-      {folder, _state} = Mirror.sync(Mirror.of(call, repo), repo)
+         {folder, _state} <- Mirror.found(Mirror.of(call, repo), repo) do
       %{"bundle" => Base.encode64(Mirror.git!(folder, ["bundle", "create", "--quiet", "-", "--all"]))}
     else
       _ -> nil

@@ -42,7 +42,10 @@ defmodule GitRepos.Mirror do
   end
 
   @doc "Brings the mirror up to date with the bucket. Gives its folder and `repo.json` as it is."
-  def sync(process, repo), do: unwrap(GenServer.call(process, {:sync, repo, OpenTelemetry.Ctx.get_current()}, :infinity))
+  def sync(process, repo), do: found(process, repo) || absent!(repo)
+
+  @doc "`sync/2`, or `nil` where there's no such repo."
+  def found(process, repo), do: unwrap(GenServer.call(process, {:sync, repo, OpenTelemetry.Ctx.get_current()}, :infinity))
 
   @doc """
   Changes the repo. `pack`, a file of a pack a push brought, or `nil`, is indexed into the mirror first.
@@ -66,9 +69,13 @@ defmodule GitRepos.Mirror do
 
     {:reply,
      answering(fn ->
-       {state, _tag} = read!(repo)
-       reconcile(folder, repo, state)
-       {folder, state}
+       with {:ok, json, _tag} <- Artifact.read(repo, "repo.json") do
+         state = JSON.decode!(json)
+         reconcile(folder, repo, state)
+         {folder, state}
+       else
+         :absent -> nil
+       end
      end), folder}
   end
 
@@ -156,10 +163,13 @@ defmodule GitRepos.Mirror do
   def read!(repo) do
     case Artifact.read(repo, "repo.json") do
       {:ok, json, tag} -> {JSON.decode!(json), tag}
-      :absent ->
-        raise "There's no repo #{Artifact.name(repo)}.\n\n`repos list` lists the ones you may read, and its owner " <>
-                "brings back one removed in the last 30 days from Recently Deleted."
+      :absent -> absent!(repo)
     end
+  end
+
+  defp absent!(repo) do
+    raise "There's no repo #{Artifact.name(repo)}.\n\n`repos list` lists the ones you may read, and its owner " <>
+            "brings back one removed in the last 30 days from Recently Deleted."
   end
 
   # The mirror's packs become the ones `repo.json` names, and its refs and HEAD what it says.
