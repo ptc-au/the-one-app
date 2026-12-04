@@ -366,7 +366,26 @@ export async function keysOpened(keyed: string, slot: string, server: string, pu
   if (!keys) return { error: "Those aren't an artifact's keys, encrypted to this edge for it." };
   const why = signed === undefined || signed === null ? "nothing a device signed says it was asked" : await asking(signed, owner!);
   const sealed = await sealedTo(server, published, keysAbout(keyed, server), keys);
-  return why ? { sealed, unproven: why } : { sealed };
+  return why && !(await keysGranted(owner!, keyed)) ? { sealed, unproven: why } : { sealed };
+}
+
+/**
+ * Whether what `owner`'s people granted covers the keys of the artifact `keyed` while nobody asks: a Vault's own
+ * database (`<owner>/made/vault/items`), which a job that uses one of its items reads that item from, where they
+ * granted the use of one of them (`granted`), or one waits for their answer (`waiting`).
+ */
+async function keysGranted(owner: string, keyed: string) {
+  if (keyed !== `${owner}/made/vault/items`) return false;
+  const people = owner.startsWith("users/") ? [owner] : owner === "network" ? await owners() : [];
+  if (!people.length) return false;
+  const names = people.map((person) => person.replace(/^users\//, ""));
+  const found = await DB.prepare(
+    `select 1 from "grant" join "user" on "user".id = "grant"."userId" where "grant".tool = 'vault_use' and json_extract("grant".arguments, '$.item') like ? and "user".name in (${names.map(() => "?").join(", ")})
+     union all select 1 from "vaultWaiting" where artifact like ? limit 1`,
+  )
+    .bind(`${owner}/made/vault/%`, ...names, `${owner}/made/vault/%`)
+    .first();
+  return found !== null;
 }
 
 /** What a device encrypts a secret its person typed to a machine for, as the encryption app's `cipher::for_secret` says. */
