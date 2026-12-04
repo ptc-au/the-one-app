@@ -250,10 +250,12 @@ defmodule Encryption do
   those as a person reads it (`problems`). An artifact is known once a server that should hold its keys ran a call of it (`Encryption.Keys`),
   and `named` are more, as the apps that keep them name them before then (`encrypted/1`).
   """
-  def access(owner, named \\ []) do
-    # Each artifact's blobs are read at once, and every artifact at once: a bucket that's far away, as R2 is from a
-    # server in Australia, takes a round trip for each (2 s for one artifact, read one by one, on 23 Nov).
-    Enum.uniq(Artifact.list(index(owner)) ++ named)
+  def access(owner, named \\ []), do: standings(owner, Artifact.list(index(owner)) ++ named)
+
+  # Each artifact's blobs are read at once, and every artifact at once: a bucket that's far away, as R2 is from a
+  # server in Australia, takes a round trip for each (2 s for one artifact, read one by one, on 23 Nov).
+  defp standings(owner, names) do
+    Enum.uniq(names)
     |> Task.async_stream(&standing(owner, &1), max_concurrency: 16, timeout: :infinity)
     |> Enum.map(fn {:ok, standing} -> standing end)
   end
@@ -779,8 +781,9 @@ defmodule Encryption do
   # which the server that held them would have handed over), and someone whose keys no server holds is told.
   def call("check", _inputs, call) do
     unpublished(call)
-    owners = if call.subject == "network", do: ["network" | people()], else: [call.subject]
-    access = Enum.flat_map(owners, &checked(call, &1))
+    owners = [{call.subject, Artifact.list(index(call.subject))}]
+    owners = if call.subject == "network", do: owners ++ people(), else: owners
+    access = Enum.flat_map(owners, fn {owner, names} -> checked(call, owner, names) end)
 
     records =
       for artifact <- access do
@@ -803,21 +806,22 @@ defmodule Encryption do
   # stands. What no such server holds a device of theirs that holds their key hands over by itself, every 10 minutes
   # (`client/native/src/device.rs`), and where none has, they're told to use their passkey (`tell/3`), as the network's
   # owners are of the network's.
-  defp checked(call, owner) do
-    for name <- Artifact.list(index(owner)), do: hand_over(call, name)
-    access = access(owner)
+  defp checked(call, owner, names) do
+    for name <- names, do: hand_over(call, name)
+    access = standings(owner, names)
     stranded? = Enum.any?(access, fn artifact -> artifact.missing != [] and artifact.servers -- artifact.extra == [] end)
     missing = Enum.uniq(for artifact <- access, server <- artifact.missing, do: server.key)
     if owner == "network" or (stranded? and missing != []), do: tell(call, owner, missing)
     access
   end
 
-  # Everyone with something encrypted for them.
+  # Everyone with something encrypted for them, with what: listed once, as the bucket's dearest request is a list.
   defp people do
     for "users/" <> _ = folder <- OneCore.Bucket.folders("users/"),
         owner = String.trim_trailing(folder, "/"),
-        Artifact.list(index(owner)) != [],
-        do: owner
+        names = Artifact.list(index(owner)),
+        names != [],
+        do: {owner, names}
   end
 
   # What the sign-in page encrypted with a passkey: each part is checked against the key it says it's of, by the key's
