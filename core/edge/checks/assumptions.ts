@@ -39,6 +39,12 @@ export const assumptions = [
     rulesOut: "requests finding no server without the fallback hearing of it (`checks/fallback.ts`: any a client makes that finds none sets `unserved`)",
   },
   {
+    id: "tunnel-502",
+    says: "A tunnel's replica that can't reach its origin service, as one whose server closed its port, answers 502 Bad Gateway, and Cloudflare goes on sending it requests until its cloudflared disconnects, which a stopping one does only after its grace period.",
+    doc: "https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/troubleshoot-tunnels/common-errors/#502-bad-gateway",
+    rulesOut: "a call reaching a stopping server's replica after its origin closed being lost: the edge holds and tries it again as it does one finding none (`forward` in `origin.ts`), since a server's origin never answers 502 itself, so nothing ran",
+  },
+  {
     id: "container-clock",
     says: "In the fallback's Cloudflare Container, a Firecracker microVM with its own kernel, no time service runs and no systemd booted it, so the kernel may never say its clock is synchronised (`adjtimex` keeps TIME_ERROR) and `time-sync.target` is never reached: the server starts there without waiting for either (`synchronised` in `clients/cli/src/serving.rs`), as it does for anything else only a booted host gives. Missing on 3 Dec: the server waited for the clock until it was stopped, every time.",
     doc: "https://www.freedesktop.org/software/systemd/man/latest/systemd.special.html#time-sync.target, https://developers.cloudflare.com/containers/concepts/architecture/, https://github.com/firecracker-microvm/firecracker/blob/main/FAQ.md",

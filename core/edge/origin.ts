@@ -81,7 +81,7 @@ function stamped(env: Env, message: string) {
 
 /**
  * Passes an outsider's `message` to one of the network's servers and gives its answer, holding it for up to `hold`
- * milliseconds where none is connected, or the one it reached was stopping. `signal` is its caller's, whose going
+ * milliseconds where none is connected, or the one it reached was stopping or gone. `signal` is its caller's, whose going
  * the server hears as the request's (`origin.rs`), and stops it waiting.
  */
 export async function forward(env: Env, message: string, hold = HOLD, signal?: AbortSignal, request: Request = "call"): Promise<Forwarded> {
@@ -98,8 +98,10 @@ export async function forward(env: Env, message: string, hold = HOLD, signal?: A
         step(parent, "origin call", start, { "one.tries": tries, "one.bytes": answered.length });
         return { answer: answered };
       }
-      // 530: no server is connected. 503: the one reached is stopping, or stepped aside.
-      if (answer.status !== 530 && answer.status !== 503) return { why: `The network's servers answered ${answer.status}: ${(await answer.text()).slice(0, 200)}` };
+      // 530: no server is connected. 503: the one reached is stopping, or stepped aside. 502: the replica reached
+      // couldn't reach its server, as a stopping server's cloudflared is still sent requests in its grace period after
+      // its origin closed (`tunnel-502`); a server's origin never answers 502 itself (`origin.rs`).
+      if (answer.status !== 530 && answer.status !== 503 && answer.status !== 502) return { why: `The network's servers answered ${answer.status}: ${(await answer.text()).slice(0, 200)}` };
       why = STARTING;
     } catch (error) {
       if (signal?.aborted) return { why: "Whoever asked went away" };
