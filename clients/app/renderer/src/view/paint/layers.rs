@@ -9,6 +9,9 @@ impl Painter<'_> {
     /// their boxes.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::view) fn paint_layer(&mut self, taffy_node: NodeId, id: Id, offset: Point<f32>, transform: Transform, look: &Look, mask: ContentMask<f32>, opacity: f32) {
+        if self.lives_in(id) {
+            return self.paint_live(taffy_node, id, offset, transform, mask, opacity);
+        }
         let Ok(laid) = self.layout.taffy.layout(taffy_node).copied() else { return };
         let laid_out = Bounds { origin: point(offset.x + laid.location.x, offset.y + laid.location.y), size: Size { width: laid.size.width, height: laid.size.height } };
         let key = LayerKey { size: laid_out.size, device: self.scale };
@@ -66,6 +69,12 @@ impl Painter<'_> {
             None => opacity,
         };
         self.draw_layer(id, by, grown, opacity, mask);
+    }
+
+    /// Whether node `id`, drawn from a picture of what's in it, is a part of its own (`Live`) as something in it only its
+    /// keyframes move: its picture is painted again each frame that moves it, so the frame paints it again alone.
+    fn lives_in(&self, id: Id) -> bool {
+        self.live.is_none() && self.recording.is_none() && self.filtering.is_none() && self.livable.iter().any(|moving| self.moving.contains(moving) && std::iter::successors(self.tree.parent(*moving), |at| self.tree.parent(*at)).any(|at| at == id))
     }
 
     /// Whether something in node `id` is moving.
@@ -159,12 +168,23 @@ impl Painter<'_> {
         }
         let Some(leaf) = self.layout.taffy.get_node_context(taffy_node) else { return };
         let (id, text, mut look) = (leaf.id, leaf.text, leaf.look.clone());
+        // Moved only by its keyframes, painted straight into the window or a surface, it's a part of its own, which a frame
+        // where nothing else changes paints again alone (`Screen::repaint`).
+        if self.live.is_none() && self.recording.is_none() && self.filtering.is_none() && self.livable.contains(&id) {
+            return self.paint_live(taffy_node, id, offset, transform, mask, opacity);
+        }
+        // Moving and painted otherwise, in what's kept or as what lays it out again, it holds every frame to painting it
+        // all.
+        self.held |= self.moving.contains(&id) && (self.live.is_none() || !self.livable.contains(&id));
         let words = matches!(self.tree.nodes[&id].kind, Kind::Text | Kind::RawText);
         // Blurred (`filter: blur()`), it's a group drawn as one into a picture and blurred as it's drawn, as CSS's `filter`
         // is, where nothing's turned (a picture is drawn upright). In a layer being drawn it's drawn from each frame, as
         // a text is, which is how it comes here again.
         let blurred = look.blur != (0.0, 0.0) && id != 0 && self.turn == TransformationMatrix::unit();
         if blurred && self.recording.is_none() && self.filtering != Some(id) {
+            if self.lives_in(id) {
+                return self.paint_live(taffy_node, id, offset, transform, mask, opacity);
+            }
             return self.paint_blurred(taffy_node, id, offset, transform, mask, opacity * look.opacity, &look);
         }
         // What's blurred has its fade with it, in the picture's.
@@ -328,7 +348,7 @@ impl Painter<'_> {
                         child_offset = point(child_offset.x - by.x, child_offset.y - by.y);
                         if (most.x > 0.0 || most.y > 0.0) && transform.scale == 1.0 && self.turn == TransformationMatrix::unit() && (self.recording.is_none() || crate::mutants::mutant("surface-in-layer")) && self.room() {
                             let (at, area, tiles) = self.tiles_shown(child_mask, child_offset);
-                            surface = Some((std::mem::take(&mut *self.scene), child_mask, at, area, std::mem::replace(&mut self.shows, tiles)));
+                            surface = Some((std::mem::take(&mut *self.scene), std::mem::take(&mut self.segments), child_mask, at, area, std::mem::replace(&mut self.shows, tiles)));
                             child_mask = ContentMask::from(Bounds { origin: point(-1.0e6, -1.0e6), size: Size { width: 2.0e6, height: 2.0e6 } });
                         }
                     }
@@ -339,7 +359,8 @@ impl Painter<'_> {
                 // What a layer is drawn of is a stacking context however it rests (its look's fade and move are its
                 // layer's, not drawn here), so what's positioned in it is in its picture, never drawn outside it,
                 // unfaded, as a faded group's absolute parts were.
-                let context = stacks(id, &look, self.layout.leaf(taffy_node).fixed, self.layered) || self.recording == Some(id);
+                // So is a part painted on its own (`Live`): what's positioned in it moves with it.
+                let context = stacks(id, &look, self.layout.leaf(taffy_node).fixed, self.layered) || self.recording == Some(id) || self.live == Some(id);
                 let outer = context.then(|| std::mem::take(&mut self.stacked));
                 for (at, child, z) in painted_children(self.layout, taffy_node) {
                     let leaf = self.layout.leaf(child);
@@ -367,7 +388,7 @@ impl Painter<'_> {
                     }
                     self.stacked = outer;
                 }
-                if let Some((outer, clip, at, area, shows)) = surface {
+                if let Some((outer, segments, clip, at, area, shows)) = surface {
                     // What's in it that's drawn after its stacking context's flow, outside it, isn't in the surface: it's
                     // drawn where it is, cut to what it's in.
                     for ((_, path), stacked) in &mut self.stacked {
@@ -376,8 +397,10 @@ impl Painter<'_> {
                         }
                     }
                     let content = std::mem::replace(&mut *self.scene, outer);
+                    let mut parts = std::mem::replace(&mut self.segments, segments);
+                    parts.push(Segment::Still(content));
                     self.shows = shows;
-                    self.surface(id, content, clip, at, area);
+                    self.surface(id, parts, clip, at, area);
                 }
             }
         }
@@ -432,37 +455,78 @@ impl Painter<'_> {
     /// cut to `clip`: its tiles in its own device pixels, from `at` in the window's (`tiles_shown`), those that show
     /// (`area`) drawn where it's scrolled to, so a frame that scrolls it draws again only the tiles that came in. What's
     /// a surface in it (a layer, a box that scrolls) is drawn over them where it comes (`Scene::runs`), not into them,
-    /// so one moving, fading or scrolling draws none of them again. One that blurs what's behind it is drawn in what
-    /// it's in.
-    fn surface(&mut self, id: Id, content: Scene, clip: ContentMask<f32>, at: [f32; 2], area: [f32; 4]) {
+    /// so one moving, fading or scrolling draws none of them again; and so is a part of it painted on its own (`Live`),
+    /// which goes on in what it's in cut to `clip`. One that blurs what's behind it is drawn in what it's in.
+    fn surface(&mut self, id: Id, content: Vec<Segment>, clip: ContentMask<f32>, at: [f32; 2], area: [f32; 4]) {
         let mask = clip.scale_to(self.scale);
-        if !content.backdrops.is_empty() {
-            return self.scene.splice(&content, 1.0, [0.0, 0.0], 1.0, mask);
+        let blurs = content.iter().any(|part| matches!(part, Segment::Still(still) if !still.backdrops.is_empty()));
+        if !blurs {
+            self.surfaces.drawn.insert(id, Surfaced::Painted);
         }
-        // Cut to a box of its own pixels, inside everywhere it was painted (cut to nothing), so what that cuts it to is
-        // the same wherever it's scrolled.
-        let own = Bounds { origin: point(ScaledPixels(-5.0e5), ScaledPixels(-5.0e5)), size: Size { width: ScaledPixels(1.0e6), height: ScaledPixels(1.0e6) } };
-        let mut unscrolled = Scene::default();
-        unscrolled.splice(&content, 1.0, [-at[0], -at[1]], 1.0, own.into());
-        unscrolled.sort();
-        self.surfaces.drawn.insert(id, Surfaced::Painted);
-        for (at_run, (run, over)) in unscrolled.runs().into_iter().enumerate() {
-            let tiles = tiled(&std::sync::Arc::new(run), [0.0, 0.0], area, picture(id, at_run));
-            self.surfaces.bytes += tile_bytes(&tiles);
-            self.scene.raster(&tiles, 1.0, at, 1.0, mask, [0.0; 2]);
-            for mut raster in over {
-                raster.bounds.origin.x.0 += at[0];
-                raster.bounds.origin.y.0 += at[1];
-                raster.content_mask.bounds.origin.x.0 += at[0];
-                raster.content_mask.bounds.origin.y.0 += at[1];
-                raster.content_mask = raster.content_mask.intersect(&mask);
-                self.scene.insert_primitive(raster);
+        let mut at_run = 0;
+        for part in content {
+            let content = match part {
+                Segment::Still(content) => content,
+                Segment::Live(mut live) => {
+                    live.clip = Some(live.clip.map_or(clip, |within| within.intersect(&clip)));
+                    self.cut(live);
+                    continue;
+                }
+            };
+            if blurs {
+                self.scene.splice(&content, 1.0, [0.0, 0.0], 1.0, mask);
+                continue;
+            }
+            // Cut to a box of its own pixels, inside everywhere it was painted (cut to nothing), so what that cuts it to is
+            // the same wherever it's scrolled.
+            let own = Bounds { origin: point(ScaledPixels(-5.0e5), ScaledPixels(-5.0e5)), size: Size { width: ScaledPixels(1.0e6), height: ScaledPixels(1.0e6) } };
+            let mut unscrolled = Scene::default();
+            unscrolled.splice(&content, 1.0, [-at[0], -at[1]], 1.0, own.into());
+            unscrolled.sort();
+            for (run, over) in unscrolled.runs() {
+                let tiles = tiled(&std::sync::Arc::new(run), [0.0, 0.0], area, picture(id, at_run));
+                at_run += 1;
+                self.surfaces.bytes += tile_bytes(&tiles);
+                self.scene.raster(&tiles, 1.0, at, 1.0, mask, [0.0; 2]);
+                for mut raster in over {
+                    raster.bounds.origin.x.0 += at[0];
+                    raster.bounds.origin.y.0 += at[1];
+                    raster.content_mask.bounds.origin.x.0 += at[0];
+                    raster.content_mask.bounds.origin.y.0 += at[1];
+                    raster.content_mask = raster.content_mask.intersect(&mask);
+                    self.scene.insert_primitive(raster);
+                }
+            }
+            for tile in &content.tiles {
+                if !self.scene.tiles.iter().any(|kept| kept.id == tile.id) {
+                    self.scene.tiles.push(tile.clone());
+                }
             }
         }
-        for tile in &content.tiles {
-            if !self.scene.tiles.iter().any(|kept| kept.id == tile.id) {
-                self.scene.tiles.push(tile.clone());
-            }
-        }
+    }
+
+    /// Paints node `id`, which only its keyframes move, as a part of its own (`Live`), after what's painted so far.
+    fn paint_live(&mut self, taffy_node: NodeId, id: Id, offset: Point<f32>, transform: Transform, mask: ContentMask<f32>, opacity: f32) {
+        let mut live = Live { id, taffy_node, offset, transform, mask, opacity, turn: self.turn, path: self.path.clone(), shows: self.shows, clip: None, scene: Scene::default() };
+        self.repaint(&mut live);
+        self.cut(live);
+    }
+
+    /// Paints `live` again, as it was painted in what it's in.
+    pub(in crate::view) fn repaint(&mut self, live: &mut Live) {
+        let (turn, shows) = (std::mem::replace(&mut self.turn, live.turn), std::mem::replace(&mut self.shows, live.shows));
+        let path = std::mem::replace(&mut self.path, live.path.clone());
+        let outer = std::mem::take(&mut *self.scene);
+        self.live = Some(live.id);
+        self.paint_node(live.taffy_node, live.offset, live.transform, live.mask, live.opacity);
+        self.live = None;
+        live.scene = std::mem::replace(&mut *self.scene, outer);
+        (self.turn, self.shows, self.path) = (turn, shows, path);
+    }
+
+    /// Ends what's painted so far as a part, and puts `live` after it.
+    fn cut(&mut self, live: Live) {
+        self.segments.push(Segment::Still(std::mem::take(&mut *self.scene)));
+        self.segments.push(Segment::Live(live));
     }
 }

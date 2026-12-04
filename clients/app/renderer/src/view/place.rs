@@ -48,9 +48,29 @@ pub(super) struct Placer<'a> {
     pub(super) turn: TransformationMatrix,
     pub(super) stacked: std::collections::BTreeMap<(i32, Vec<u32>), Deferred>,
     pub(super) path: Vec<u32>,
+    /// The nodes painted as parts of their own (`Live`), each placed as a stacking context and marked with where its
+    /// places are in what's placed (`Mark`), and the one being placed so.
+    pub(super) lives: &'a HashSet<Id>,
+    pub(super) marks: HashMap<Id, Mark>,
+    pub(super) marking: Option<Id>,
+}
+
+/// Where a press moves the window, where in that it doesn't, and a panel's panes of the system's glass, as a frame placed
+/// them (`Placing`).
+pub(super) type Regions<'a> = (&'a mut [(Id, Bounds<f32>)], &'a mut [Bounds<f32>], &'a mut [crate::platform::Glass]);
+
+/// Where a part painted on its own (`Live`) was placed from, and where what it placed is in each of `Placing`'s lists,
+/// as how many each held before it and after: so a frame that paints only it places only it again (`Placer::again`).
+#[derive(Clone)]
+pub(super) struct Mark {
+    deferred: Deferred,
+    path: Vec<u32>,
+    before: [usize; 6],
+    after: [usize; 6],
 }
 
 /// What's positioned, or says its `zIndex`, kept to be placed after its stacking context's flow, as paint draws it.
+#[derive(Clone, Copy)]
 pub(super) struct Deferred {
     taffy_node: NodeId,
     offset: Point<f32>,
@@ -198,13 +218,13 @@ pub(super) fn turned(turn: TransformationMatrix, bounds: Bounds<f32>) -> Bounds<
 
 impl Placer<'_> {
     /// Places the tree from `root`, laid out in the window. → where it all is.
-    pub(super) fn place(mut self, root: NodeId) -> Placing {
+    pub(super) fn place(mut self, root: NodeId) -> (Placing, HashMap<Id, Mark>) {
         // A whole panel is on the system's glass.
         if let Some(panel) = self.panel.filter(|panel| panel.whole) {
             self.out.glass.push(crate::platform::Glass { bounds: self.window, radius: panel.corner, opacity: 1.0 });
         }
         self.place_node(root, point(0.0, 0.0), Transform::NONE, ContentMask::from(self.window), 1.0, None, true, false);
-        self.out
+        (self.out, self.marks)
     }
 
     /// `bounds` grown by half the window's size on each side, as near it as an `IntersectionObserver`'s margin of 50%.
@@ -214,10 +234,58 @@ impl Placer<'_> {
     }
 
     fn place_deferred(&mut self, deferred: Deferred) {
+        let id = self.layout.taffy.get_node_context(deferred.taffy_node).map(|leaf| leaf.id);
+        let live = id.filter(|id| self.marking.is_none() && self.lives.contains(id));
+        let before = self.counts();
+        self.marking = self.marking.or(live);
         let (near, turn) = (self.near, self.turn);
         (self.near, self.turn) = (deferred.near, deferred.turn);
         self.place_node(deferred.taffy_node, deferred.offset, deferred.transform, deferred.mask, deferred.opacity, deferred.parent, deferred.pointer, deferred.inert);
         (self.near, self.turn) = (near, turn);
+        if let Some(live) = live {
+            self.marking = None;
+            self.marks.insert(live, Mark { deferred, path: self.path.clone(), before, after: self.counts() });
+        }
+    }
+
+    /// How many each of what's placed's lists holds so far.
+    fn counts(&self) -> [usize; 6] {
+        let out = &self.out;
+        [out.placed.len(), out.tab_order.len(), out.drag_regions.len(), out.kept_regions.len(), out.glass.len(), out.framed.len()]
+    }
+
+    /// Places again only the parts painted on their own (`Live`), from where each was placed (`marks`), into what was
+    /// placed (`placed`, the window's `regions` where each one's are, and `rects`), as the frame that placed them all had
+    /// them. → what else they placed (what's near the window, where each frame's page is), or nothing where one placed
+    /// more or less than it did (a pane of glass fading), which places them all.
+    pub(super) fn again(mut self, marks: &HashMap<Id, Mark>, placed: &mut [(Id, Placed)], rects: &mut Rects, regions: Regions) -> Option<Placing> {
+        let mut redone = Vec::new();
+        for (id, mark) in marks {
+            self.out = Placing::default();
+            self.path = mark.path.clone();
+            self.marking = Some(*id);
+            let (near, turn) = (self.near, self.turn);
+            (self.near, self.turn) = (mark.deferred.near, mark.deferred.turn);
+            let deferred = mark.deferred;
+            self.place_node(deferred.taffy_node, deferred.offset, deferred.transform, deferred.mask, deferred.opacity, deferred.parent, deferred.pointer, deferred.inert);
+            (self.near, self.turn) = (near, turn);
+            let counts = [self.out.placed.len(), self.out.tab_order.len(), self.out.drag_regions.len(), self.out.kept_regions.len(), self.out.glass.len(), self.out.framed.len()];
+            if (0..6).any(|at| counts[at] != mark.after[at] - mark.before[at]) {
+                return None;
+            }
+            redone.push((mark.clone(), std::mem::take(&mut self.out)));
+        }
+        let mut again = Placing::default();
+        for (mark, out) in redone {
+            placed[mark.before[0]..mark.after[0]].clone_from_slice(&out.placed);
+            regions.0[mark.before[2]..mark.after[2]].clone_from_slice(&out.drag_regions);
+            regions.1[mark.before[3]..mark.after[3]].clone_from_slice(&out.kept_regions);
+            regions.2[mark.before[4]..mark.after[4]].clone_from_slice(&out.glass);
+            rects.extend(out.rects);
+            again.intersections.extend(out.intersections);
+            again.framed.extend(out.framed);
+        }
+        Some(again)
     }
 
     /// Places `node`, with its parent's top left at `offset` in its layout, drawn through `transform` and turned as what
@@ -325,7 +393,8 @@ impl Placer<'_> {
                     }
                 }
                 self.out.placed.push((id, placed));
-                let context = stacks(id, look, leaf.fixed, self.layered);
+                // A part painted on its own is one, as paint draws it (`Painter::paint_node`).
+                let context = stacks(id, look, leaf.fixed, self.layered) || self.marking == Some(id);
                 let outer = context.then(|| std::mem::take(&mut self.stacked));
                 // What scrolls is near as far as it'd be scrolled into view, however tight what it's in clips: its box
                 // and what it's in, each grown by the margin. What only clips cuts what's near to it.

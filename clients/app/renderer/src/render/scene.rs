@@ -13,6 +13,18 @@ use crate::geometry::{Bounds, ContentMask, Corners, Edges, Hsla, ScaledPixels};
 
 pub(crate) type DrawOrder = u32;
 
+thread_local! {
+    /// How many things this thread has drawn into a scene (`Scene::counted`), painted or copied from another, which is
+    /// what a frame that paints again costs (`placed`).
+    static PLACED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many things this thread has drawn into a scene so far, painted or copied from another (`Scene::counted`): what a
+/// frame recorded is how many more there are after it.
+pub(crate) fn placed() -> u64 {
+    PLACED.get()
+}
+
 #[derive(Default, Clone)]
 pub struct Scene {
     primitive_bounds: BoundsTree<ScaledPixels>,
@@ -102,12 +114,19 @@ impl Scene {
     }
 
     pub(crate) fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
-        self.place(primitive.into(), None);
+        self.counted(primitive.into(), None);
+    }
+
+    /// Places `primitive` (`place`), counted as drawn into a scene (`placed`).
+    fn counted(&mut self, primitive: Primitive, order: Option<DrawOrder>) {
+        if self.place(primitive, order) {
+            PLACED.set(PLACED.get() + 1);
+        }
     }
 
     /// Draws `primitive` over what it holds: at `order` where it's said (what it's moved from was in order already),
     /// else after what it overlaps.
-    fn place(&mut self, mut primitive: Primitive, order: Option<DrawOrder>) {
+    fn place(&mut self, mut primitive: Primitive, order: Option<DrawOrder>) -> bool {
         // What it's cut to has its edges on whole device pixels, half up, as browsers snap a clip: a pixel is in it where
         // its middle is, and an edge through a row of middles (a list's at 674.5) kept or cut that row by how the GPU's
         // arithmetic rounded, otherwise wherever it's moved (a generated scene, `animation.js --generated 1 --from 1`).
@@ -119,7 +138,7 @@ impl Scene {
         mask.bounds = Bounds { origin: crate::geometry::Point { x: left, y: top }, size: crate::geometry::Size { width: ScaledPixels(right.0 - left.0), height: ScaledPixels(bottom.0 - top.0) } };
         let clipped_bounds = primitive.bounds().intersect(&primitive.content_mask().bounds);
         if clipped_bounds.is_empty() || primitive.shows_nothing() {
-            return;
+            return false;
         }
         let order = order.unwrap_or_else(|| self.primitive_bounds.insert(clipped_bounds));
         match &mut primitive {
@@ -152,6 +171,7 @@ impl Scene {
                 self.rasters.push(raster.clone());
             }
         }
+        true
     }
 
     /// Draws raster `id`'s image (`Renderer::picture`) over `bounds`, `opacity` as opaque, over what's drawn there.
@@ -308,11 +328,34 @@ impl Scene {
         let empty = [self.shadows.len(), self.quads.len(), self.underlines.len(), self.monochrome_sprites.len(), self.polychrome_sprites.len(), self.backdrops.len(), self.rasters.len()].iter().all(|len| *len == 0);
         let last = all.last().map(|(order, _)| *order);
         for (order, primitive) in all {
-            self.place(primitive, empty.then_some(order));
+            self.counted(primitive, empty.then_some(order));
         }
         if let Some(last) = last.filter(|_| empty) {
             let everywhere = Bounds { origin: crate::geometry::Point { x: ScaledPixels(-1.0e9), y: ScaledPixels(-1.0e9) }, size: crate::geometry::Size { width: ScaledPixels(2.0e9), height: ScaledPixels(2.0e9) } };
             self.primitive_bounds.insert_at(everywhere, last);
+        }
+    }
+
+    /// Draws what `other` holds after what this scene holds, each thing after what it overlaps, in the order it was
+    /// drawn there: a frame put together from the parts it kept (`view::Segment`) orders what it draws as the same frame
+    /// painted whole does, so where nothing changed it's drawn the same, and so has no damage.
+    pub(crate) fn append(&mut self, other: &Scene) {
+        let mut all: Vec<(DrawOrder, Primitive)> = Vec::new();
+        all.extend(other.shadows.iter().map(|one| (one.order, one.clone().into())));
+        all.extend(other.quads.iter().map(|one| (one.order, one.clone().into())));
+        all.extend(other.underlines.iter().map(|one| (one.order, one.clone().into())));
+        all.extend(other.monochrome_sprites.iter().map(|one| (one.order, one.clone().into())));
+        all.extend(other.polychrome_sprites.iter().map(|one| (one.order, one.clone().into())));
+        all.extend(other.backdrops.iter().map(|one| (one.order, one.clone().into())));
+        all.extend(other.rasters.iter().map(|one| (one.order, one.clone().into())));
+        all.sort_by_key(|(order, _)| *order);
+        for (_, primitive) in all {
+            self.place(primitive, None);
+        }
+        for tile in &other.tiles {
+            if !self.tiles.iter().any(|kept| kept.id == tile.id) {
+                self.tiles.push(tile.clone());
+            }
         }
     }
 

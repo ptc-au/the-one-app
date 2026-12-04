@@ -172,6 +172,57 @@ pub(super) enum Part {
     Sublayer(Sublayer),
 }
 
+/// Part of what a window draws, kept from the frame that painted it, in order (`Screen::segments`), as a compositor
+/// keeps its layers' pictures: what nothing changes in, as it was painted, or a node its keyframes only turn, move, grow or
+/// fade (a spinner), painted again alone each frame it moves, everything else drawn as it was kept
+/// (`Screen::repaint`).
+pub(super) enum Segment {
+    Still(Scene),
+    Live(Live),
+}
+
+/// A node painted on its own in its window's scene (`Segment::Live`): what it was painted with, as `paint` takes it,
+/// how what it's in was turned, where it is among what's positioned (`Painter::path`), what of the window was painted
+/// (`Painter::shows`), what the surfaces it's in cut it to, and what it drew.
+pub(super) struct Live {
+    pub(super) id: Id,
+    pub(super) taffy_node: NodeId,
+    pub(super) offset: Point<f32>,
+    pub(super) transform: Transform,
+    pub(super) mask: ContentMask<f32>,
+    pub(super) opacity: f32,
+    pub(super) turn: TransformationMatrix,
+    pub(super) path: Vec<u32>,
+    pub(super) shows: Bounds<f32>,
+    pub(super) clip: Option<ContentMask<f32>>,
+    pub(super) scene: Scene,
+}
+
+impl Live {
+    /// What it drew, cut to the surfaces it's in, at `scale` device pixels a point.
+    pub(super) fn drawn(&self, scale: f32) -> std::borrow::Cow<'_, Scene> {
+        match self.clip {
+            None => std::borrow::Cow::Borrowed(&self.scene),
+            Some(clip) => {
+                let mut cut = Scene::default();
+                cut.splice(&self.scene, 1.0, [0.0, 0.0], 1.0, clip.scale_to(scale));
+                std::borrow::Cow::Owned(cut)
+            }
+        }
+    }
+}
+
+/// The window's scene from what it keeps (`Segment`), each part over the ones before, at `scale` device pixels a point.
+pub(super) fn put_together(segments: &[Segment], scale: f32, scene: &mut Scene) {
+    scene.clear();
+    for segment in segments {
+        match segment {
+            Segment::Still(still) => scene.append(still),
+            Segment::Live(live) => scene.append(&live.drawn(scale)),
+        }
+    }
+}
+
 /// What's positioned, or says its `zIndex`, in a stacking context, kept to be drawn after what's in its flow, as CSS
 /// draws it (`Painter::stacked`): where it'd have been drawn, as `paint` takes it, and how what it's in was turned.
 pub(super) struct Stacked {
@@ -329,6 +380,14 @@ pub(super) struct Painter<'a> {
     pub(super) grouping: bool,
     /// The parts of the layer being drawn so far, before its scene now.
     pub(super) parts: Vec<Part>,
+    /// What only its keyframes move this frame (`Transitions::paint_only`), each painted as a part of its own (`Live`), and
+    /// the one being painted so; and the window's parts so far (or the surface's being painted), before its scene now.
+    pub(super) livable: &'a HashSet<Id>,
+    pub(super) live: Option<Id>,
+    pub(super) segments: Vec<Segment>,
+    /// Something moving was painted other than as a part of its own, or as what's laid out again, so the next frame
+    /// that moves it paints everything.
+    pub(super) held: bool,
     pub(super) tree: &'a Tree,
     pub(super) layout: &'a mut Retained,
     /// What's styled again this frame (`Screen::paint`): what changed, what's moving, what's in or around either

@@ -302,6 +302,15 @@ pub struct Screen {
     /// surfaces the frame painted last drew from.
     layers: HashMap<Id, Layer>,
     surfaces: Surfaces,
+    /// What the frame painted last drew, in parts (`Segment`), which a frame where only what its keyframes move moves puts
+    /// together again with those painted again (`repaint`).
+    segments: Vec<Segment>,
+    /// Something moving was painted in a part that's kept as it was (`Painter::held`).
+    held: bool,
+    /// What was moving as the frame painted last painted it all.
+    moved: HashSet<Id>,
+    /// Where each part painted on its own was placed (`place::Mark`), which a frame that paints only them places again.
+    marks: HashMap<Id, place::Mark>,
     /// The tree as Taffy lays it out, kept from frame to frame (`Retained`), the states its styles were last resolved
     /// in, and the frame it's on.
     layout: Retained,
@@ -382,6 +391,9 @@ pub(crate) struct Cost {
     paint: Duration,
     painted: u32,
     surfaces_painted: u32,
+    /// The things its frames drew into a scene, painted or copied (`scene::placed`): all a frame draws, or only its parts
+    /// painted on their own where only they moved (`Segment`).
+    recorded: u32,
 }
 
 impl Screen {
@@ -472,6 +484,10 @@ impl Screen {
             dragged_over: None,
             placed: Vec::new(),
             layers: HashMap::new(),
+            segments: Vec::new(),
+            held: false,
+            moved: HashSet::new(),
+            marks: HashMap::new(),
             surfaces: Surfaces::default(),
             animating: false,
             hz: 60.0,

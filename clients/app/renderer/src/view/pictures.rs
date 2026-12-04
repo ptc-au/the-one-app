@@ -262,6 +262,15 @@ impl Pictures {
         self.blank = std::mem::take(&mut self.drawing_blank);
     }
 
+    /// After a frame that painted only its parts painted on their own (`view::Segment`): what it looked up is added to
+    /// what the frame before did, whose pictures it still draws, and as many drawn empty as the more of the two.
+    pub(super) fn drawn_in_part(&mut self) {
+        self.looked_up.extend(std::mem::take(&mut self.looking_up));
+        self.ready.clear();
+        self.failed.retain(|_, failed| failed.again != Again::Due);
+        self.blank = self.blank.max(std::mem::take(&mut self.drawing_blank));
+    }
+
     /// Forgets each picture its atlas let go of (`Atlas::trim`): it's decoded again, at the size it's drawn, as it's next
     /// drawn, as it was the first time, so a frame that shows it again isn't held up by it, and no copy larger than
     /// what's drawn is kept for it.

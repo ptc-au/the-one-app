@@ -2,6 +2,67 @@
 
 use super::*;
 
+/// The painter of a frame of `$screen`'s, as `$plan` says, painting into `$scene`.
+macro_rules! painter {
+    ($screen:ident, $plan:expr, $text:expr, $atlas:expr, $scene:expr, $stretched:expr, $handles:expr) => {
+        Painter {
+                tree: &$screen.tree,
+                layout: &mut $screen.layout,
+                changed: &$plan.changed,
+                moving: &$plan.moving,
+                below: &$plan.below,
+                everything: $plan.everything,
+                frame: $screen.frame,
+                gone: Vec::new(),
+                text: $text,
+                atlas: $atlas,
+                scene: $scene,
+                scale: $plan.scale,
+                conditions: $plan.conditions,
+                states: &$screen.states,
+                scrolled: &mut $screen.scrolled,
+                stretched: $stretched,
+                fields: &$screen.editing.fields,
+                drawn: &mut $screen.editing.drawn,
+                texts: &mut $screen.editing.texts,
+                selected: $screen.editing.selected.map(|selected| (selected.id, selected.range())),
+                caret: $plan.caret,
+                handles: $handles,
+                pictures: &mut $screen.pictures,
+                fetched: &$screen.fetched,
+                wanted: Vec::new(),
+                time: $plan.now,
+                since: $screen.changed.take().unwrap_or($plan.now).min($plan.now),
+                transitions: &mut $screen.transitions,
+                animating: false,
+                softened: false,
+                window: $plan.window,
+                shows: $plan.window,
+                turn: TransformationMatrix::unit(),
+                stacked: Default::default(),
+                path: Vec::new(),
+                glass: $screen.panel.is_some(),
+                fill: $screen.panel.filter(|panel| panel.fill).map(|_| colour_token("card", $plan.conditions)),
+                frames: &$screen.frames,
+                #[cfg(not(target_arch = "wasm32"))]
+                videos: &mut $screen.videos,
+                layers: &mut $screen.layers,
+                layered: &$plan.layered,
+                surfaces: Surfaces::default(),
+                unseen: !$screen.visible,
+                afresh: $screen.afresh,
+                recording: None,
+                filtering: None,
+                grouping: false,
+                parts: Vec::new(),
+                livable: &$plan.livable,
+                live: None,
+                segments: Vec::new(),
+                held: false,
+            }
+    };
+}
+
 impl Screen {
     /// The conditions its tokens' values vary by, as its window is now.
     pub(super) fn conditions(&self) -> Conditions {
@@ -58,6 +119,12 @@ impl Screen {
                 scenes.push(scene);
             }
         }
+        for segment in &self.segments {
+            scenes.push(match segment {
+                Segment::Still(scene) => scene,
+                Segment::Live(live) => &live.scene,
+            });
+        }
         pictures.extend(&self.pictures.looked_up);
         for child in self.frames.values() {
             scenes.push(&child.scene);
@@ -70,6 +137,7 @@ impl Screen {
     pub fn gpu_lost(&mut self) {
         self.pictures.forget();
         self.layers.clear();
+        self.segments.clear();
         self.seen = None;
         for child in self.frames.values_mut() {
             child.screen.gpu_lost();
@@ -107,6 +175,7 @@ impl Screen {
         // again as it's next drawn.
         if std::mem::replace(&mut self.evictions, atlas.evictions()) != self.evictions {
             self.pictures.evicted(atlas);
+            self.segments.clear();
         }
         self.tell_room(size);
         self.paint_frames(at, scale, text, atlas);
@@ -119,13 +188,19 @@ impl Screen {
         // A frame that changes nothing paints nothing: the scene drawn last is kept.
         let now = at.map_or_else(|| self.js.clock().now(), |at| crate::platform::time_at(self.js.clock(), at));
         let Some(plan) = self.plan(now, size, scale) else { return false };
-        scene.clear();
-        let drawn = self.draw(&plan, text, atlas, scene);
+        // Where only what its keyframes move moves, only it is painted again (`repaint`).
+        let placed = crate::render::scene::placed();
+        let drawn = if plan.partial { self.repaint(&plan, text, atlas, scene) } else { self.draw(&plan, text, atlas, scene) };
+        self.cost.recorded += (crate::render::scene::placed() - placed) as u32;
         let modal = drawn.modal;
         let intersections = self.keep(drawn, &plan);
         self.painted = (plan.window.size, scale);
         self.painted_at = Some(at.unwrap_or_else(crate::platform::now));
-        self.pictures.drawn();
+        if plan.partial {
+            self.pictures.drawn_in_part();
+        } else {
+            self.pictures.drawn();
+        }
         self.tell_settled();
         scene.finish();
         self.settle_focus(modal);
@@ -221,7 +296,8 @@ impl Screen {
             frames: self.frames.iter().map(|(id, child)| (*id, child.screen.frame)).collect(),
         };
         // What changed since (`changed`), as a node held by a finger that's moved, is drawn, though nothing else did.
-        if !self.animating && self.changed.is_none() && self.tree.unchanged() && self.seen.as_ref() == Some(&seen) && self.stale_lists().is_empty() {
+        let unchanged = self.changed.is_none() && self.tree.unchanged() && self.seen.as_ref() == Some(&seen) && self.stale_lists().is_empty();
+        if unchanged && !self.animating {
             return None;
         }
         // What's kept of what only moves, grows or fades is drawn again where what it draws from changed: anything
@@ -289,69 +365,26 @@ impl Screen {
             self.layers.clear();
         }
         self.frame += 1;
-        Some(Plan { conditions, window, scale, now, caret, everything, changed, moving, below, layered, scrolled })
+        // What goes through keyframes that only turn, move, grow or fade it (a spinner) is painted as a part of its own
+        // (`Live`). Where nothing else changed and everything moving is in one of them, as the frame before painted them,
+        // only they're painted again, and the rest of the frame is drawn from the parts it kept (`repaint`).
+        let livable = self.transitions.paint_only();
+        let lives: Vec<Id> = self.segments.iter().filter_map(|segment| if let Segment::Live(live) = segment { Some(live.id) } else { None }).collect();
+        let partial = unchanged && !lives.is_empty() && !self.held && moving.is_subset(&self.moved) && dissolving.is_empty() && self.transitions.behind().is_empty();
+        Some(Plan { conditions, window, scale, now, caret, everything, changed, moving, below, layered, livable, scrolled, partial })
     }
 
     /// Styles, lays out and paints the tree into `scene`, as `plan` says, and the window's own title and notice
     /// over it. → what the painter found as it drew.
     fn draw(&mut self, plan: &Plan, text: &mut TextSystem, atlas: &Atlas, scene: &mut Scene) -> Drawing {
-        let Plan { conditions, window, scale, now, caret, everything, ref changed, ref moving, ref below, ref layered, .. } = *plan;
+        let Plan { conditions, window, scale, .. } = *plan;
+        scene.clear();
         let splashing = self.splashing();
         let line = self.line();
         let stretched = self.stretched();
         let handles = self.handles_on();
         let notice_at = self.notice_at();
-        let mut painter = Painter {
-            tree: &self.tree,
-            layout: &mut self.layout,
-            changed,
-            moving,
-            below,
-            everything,
-            frame: self.frame,
-            gone: Vec::new(),
-            text,
-            atlas,
-            scene,
-            scale,
-            conditions,
-            states: &self.states,
-            scrolled: &mut self.scrolled,
-            stretched,
-            fields: &self.editing.fields,
-            drawn: &mut self.editing.drawn,
-            texts: &mut self.editing.texts,
-            selected: self.editing.selected.map(|selected| (selected.id, selected.range())),
-            caret,
-            handles,
-            pictures: &mut self.pictures,
-            fetched: &self.fetched,
-            wanted: Vec::new(),
-            time: now,
-            since: self.changed.take().unwrap_or(now).min(now),
-            transitions: &mut self.transitions,
-            animating: false,
-            softened: false,
-            window,
-            shows: window,
-            turn: TransformationMatrix::unit(),
-            stacked: Default::default(),
-            path: Vec::new(),
-            glass: self.panel.is_some(),
-            fill: self.panel.filter(|panel| panel.fill).map(|_| colour_token("card", conditions)),
-            frames: &self.frames,
-            #[cfg(not(target_arch = "wasm32"))]
-            videos: &mut self.videos,
-            layers: &mut self.layers,
-            layered,
-            surfaces: Surfaces::default(),
-            unseen: !self.visible,
-            afresh: self.afresh,
-            recording: None,
-            filtering: None,
-            grouping: false,
-            parts: Vec::new(),
-        };
+        let mut painter = painter!(self, plan, text, atlas, scene, stretched, handles);
         // The window, as a page's body: its root's background and text, scrolling what's taller than it.
         let (body, background) = Text::root(conditions);
         // A panel has no background of its own: what its page draws is over the system's glass, or the host's fill.
@@ -423,26 +456,9 @@ impl Screen {
                 painter.layers.retain(|id, _| painter.surfaces.drawn.contains_key(id));
                 self.surfaces = std::mem::take(&mut painter.surfaces);
                 self.cost.surfaces_painted += self.surfaces.drawn.values().filter(|surfaced| **surfaced != Surfaced::Kept).count() as u32;
-                let placer = Placer {
-                    tree: painter.tree,
-                    layout: painter.layout,
-                    text: painter.text,
-                    transitions: painter.transitions,
-                    time: now,
-                    scrolled: painter.scrolled,
-                    stretched: &painter.stretched,
-                    drawn: painter.drawn,
-                    layered,
-                    window,
-                    scale,
-                    panel: self.panel,
-                    out: Placing::default(),
-                    near: Bounds { origin: point(-window.size.width / 2.0, -window.size.height / 2.0), size: Size { width: window.size.width * 2.0, height: window.size.height * 2.0 } },
-                    turn: TransformationMatrix::unit(),
-                    stacked: Default::default(),
-                    path: Vec::new(),
-                };
-                placer.place(root)
+                let (placed, marks) = place(&mut painter, root, plan, self.panel);
+                self.marks = marks;
+                placed
             }
         };
         // The window's title, over its page.
@@ -512,14 +528,75 @@ impl Screen {
         self.chrome.tip = self.tip.filter(|_| self.rail && !self.layer).map(|tip| painter.tip(tip, self.insets.right, line, self.chrome.pressing_tip));
         let Placing { placed, rects, tab_order, intersections, drag_regions, kept_regions, glass, modal, framed } = placing;
         (self.chrome.glass, self.chrome.drag_regions, self.chrome.kept_regions) = (glass, drag_regions, kept_regions);
-        Drawing { placed, tab_order, rects, animating: painter.animating, softened: painter.softened, modal, wanted: painter.wanted, intersections, framed }
+        // Cut where something moves on its own (`Segment`), it's kept in parts to draw again without what didn't move.
+        let mut segments = std::mem::take(&mut painter.segments);
+        if !segments.is_empty() {
+            segments.push(Segment::Still(std::mem::take(&mut *painter.scene)));
+            put_together(&segments, scale, painter.scene);
+        }
+        self.segments = segments;
+        self.held = painter.held;
+        self.moved = plan.moving.clone();
+        Drawing { placing: Some(Places { placed, tab_order, rects }), animating: painter.animating, softened: painter.softened, modal, wanted: painter.wanted, intersections, framed }
+    }
+
+    /// Draws a frame where only what its keyframes move moved, each a part painted the frame before (`Live`), as a
+    /// compositor draws one that only moves its layers: each of them styled and painted again where it is now, the rest
+    /// of the window drawn as it was kept (`segments`), and what's placed for the pointer and the window placed again.
+    /// Nothing is laid out again. → what the painter found as it drew.
+    fn repaint(&mut self, plan: &Plan, text: &mut TextSystem, atlas: &Atlas, scene: &mut Scene) -> Drawing {
+        let mut segments = std::mem::take(&mut self.segments);
+        let (stretched, handles) = (self.stretched(), self.handles_on());
+        let mut painter = painter!(self, plan, text, atlas, scene, stretched, handles);
+        // What follows a timeline is styled again after what leads it, as `draw` styles it.
+        let restyle = |painter: &mut Painter, ids: Vec<Id>| {
+            for id in ids {
+                if let Some(kept) = painter.layout.kept.get(&id) {
+                    let (inherited, state) = (kept.inherited, kept.state);
+                    painter.restyle(id, inherited, state, false);
+                }
+            }
+        };
+        restyle(&mut painter, plan.moving.iter().copied().collect());
+        let behind = painter.transitions.behind();
+        restyle(&mut painter, behind);
+        // Mutant: what moves drawn as the frame before painted it, the rest kept too, so it stands still.
+        for segment in segments.iter_mut().filter(|_| !crate::mutants::mutant("live-kept")) {
+            if let Segment::Live(live) = segment {
+                painter.repaint(live);
+            }
+        }
+        put_together(&segments, plan.scale, painter.scene);
+        // A surface in what's kept is drawn from what it painted before; one in a part painted again, as it was then.
+        for surfaced in self.surfaces.drawn.values_mut() {
+            *surfaced = Surfaced::Kept;
+        }
+        let repainted = std::mem::take(&mut painter.surfaces.drawn);
+        self.cost.surfaces_painted += repainted.values().filter(|surfaced| **surfaced != Surfaced::Kept).count() as u32;
+        self.surfaces.drawn.extend(repainted);
+        // Only they're placed again, where each was placed; all of it where one placed more or less than it did.
+        let lives: HashSet<Id> = segments.iter().filter_map(|segment| if let Segment::Live(live) = segment { Some(live.id) } else { None }).collect();
+        let again = lives.iter().all(|id| self.marks.contains_key(id)).then(|| placer(&mut painter, plan, self.panel, &lives).again(&self.marks, &mut self.placed, &mut self.rects, (&mut self.chrome.drag_regions, &mut self.chrome.kept_regions, &mut self.chrome.glass))).flatten();
+        let (placing, modal, intersections, framed) = match again {
+            Some(again) => (None, None, again.intersections, again.framed),
+            None => {
+                let root = painter.layout.kept[&0].node;
+                let (Placing { placed, rects, tab_order, intersections, drag_regions, kept_regions, glass, modal, framed }, marks) = place(&mut painter, root, plan, self.panel);
+                (self.chrome.glass, self.chrome.drag_regions, self.chrome.kept_regions, self.marks) = (glass, drag_regions, kept_regions, marks);
+                (Some(Places { placed, tab_order, rects }), modal, intersections, framed)
+            }
+        };
+        let drawing = Drawing { placing, animating: painter.animating, softened: painter.softened, modal, wanted: painter.wanted, intersections, framed };
+        self.held = painter.held;
+        self.segments = segments;
+        drawing
     }
 
     /// Keeps what the frame drew, for the pointer, the keyboard, the inspector and the window: where each frame's page
     /// is, the pictures to fetch, what's under the pointer and Tab's order. → where each node listening for
     /// `intersection` is near the window.
     fn keep(&mut self, drawn: Drawing, plan: &Plan) -> Vec<(Id, bool)> {
-        let Drawing { placed, mut tab_order, rects, animating, softened, modal, wanted, intersections, framed } = drawn;
+        let Drawing { placing, animating, softened, modal, wanted, intersections, framed } = drawn;
         // Each frame's page is drawn in the room it had now from the next frame, if that's changed.
         for (id, rect) in framed {
             if let Some(child) = self.frames.get_mut(&id) {
@@ -565,27 +642,31 @@ impl Screen {
             self.again = true;
         }
         self.going = self.tree.going().collect();
-        self.placed = placed;
-        // A modal dialog holds the keyboard: Tab goes only to what's in it, and it has the keyboard as it appears.
-        // What's inert, or in what is, Tab passes over.
-        if let Some(modal) = modal {
-            tab_order.retain(|id| self.within(*id, modal));
-        }
-        tab_order.retain(|id| !self.tree.inert(*id));
-        // In the tree's order, as the DOM's Tab goes, however it was drawn (what's positioned is drawn after its flow).
-        let reached: HashSet<Id> = tab_order.drain(..).collect();
-        tab_order.extend(self.tree.preorder(0).filter(|id| reached.contains(id)));
-        // The window's own notice action comes first, as it's first in it, unless a modal holds the keyboard.
-        if modal.is_none() && self.chrome.action.is_some() {
-            tab_order.insert(0, NOTICE_ACTION);
-        }
-        self.focus.tab_order = tab_order;
-        // Mutant: where each node was drawn the frame before, as the inspector says it, a frame stale.
-        let stale = std::mem::replace(&mut self.rects, rects);
-        if crate::mutants::mutant("stale-rect") {
-            let now = std::mem::replace(&mut self.rects, stale);
-            for (id, rect) in now {
-                self.rects.entry(id).or_insert(rect);
+        // A frame that placed only its parts painted on their own (`repaint`) placed them where they were: the rest is
+        // where it was, and Tab's order as it was.
+        if let Some(Places { placed, mut tab_order, rects }) = placing {
+            self.placed = placed;
+            // A modal dialog holds the keyboard: Tab goes only to what's in it, and it has the keyboard as it appears.
+            // What's inert, or in what is, Tab passes over.
+            if let Some(modal) = modal {
+                tab_order.retain(|id| self.within(*id, modal));
+            }
+            tab_order.retain(|id| !self.tree.inert(*id));
+            // In the tree's order, as the DOM's Tab goes, however it was drawn (what's positioned is drawn after its flow).
+            let reached: HashSet<Id> = tab_order.drain(..).collect();
+            tab_order.extend(self.tree.preorder(0).filter(|id| reached.contains(id)));
+            // The window's own notice action comes first, as it's first in it, unless a modal holds the keyboard.
+            if modal.is_none() && self.chrome.action.is_some() {
+                tab_order.insert(0, NOTICE_ACTION);
+            }
+            self.focus.tab_order = tab_order;
+            // Mutant: where each node was drawn the frame before, as the inspector says it, a frame stale.
+            let stale = std::mem::replace(&mut self.rects, rects);
+            if crate::mutants::mutant("stale-rect") {
+                let now = std::mem::replace(&mut self.rects, stale);
+                for (id, rect) in now {
+                    self.rects.entry(id).or_insert(rect);
+                }
             }
         }
         // A frame that drew a layer carried along from its picture, moved by a fraction of a pixel or grown, is followed
@@ -674,6 +755,40 @@ impl Screen {
     /// Whether what it did as it painted (a dialog taking the keyboard) changed it, so it's painted again.
     pub fn take_again(&mut self) -> bool {
         std::mem::take(&mut self.again) || self.animating
+    }
+}
+
+/// Where what `painter` painted from `root` is, for the pointer, Tab and the window, from the layout as painted, and
+/// where each part it painted on its own was placed (`Mark`).
+fn place(painter: &mut Painter, root: NodeId, plan: &Plan, panel: Option<Panel>) -> (Placing, HashMap<Id, Mark>) {
+    let lives: HashSet<Id> = painter.segments.iter().filter_map(|segment| if let Segment::Live(live) = segment { Some(live.id) } else { None }).collect();
+    placer(painter, plan, panel, &lives).place(root)
+}
+
+/// What places what `painter` painted, its parts painted on their own (`lives`) each marked.
+fn placer<'a>(painter: &'a mut Painter, plan: &'a Plan, panel: Option<Panel>, lives: &'a HashSet<Id>) -> Placer<'a> {
+    let window = plan.window;
+    Placer {
+        tree: painter.tree,
+        layout: painter.layout,
+        text: painter.text,
+        transitions: painter.transitions,
+        time: plan.now,
+        scrolled: painter.scrolled,
+        stretched: &painter.stretched,
+        drawn: painter.drawn,
+        layered: &plan.layered,
+        window,
+        scale: plan.scale,
+        panel,
+        out: Placing::default(),
+        near: Bounds { origin: point(-window.size.width / 2.0, -window.size.height / 2.0), size: Size { width: window.size.width * 2.0, height: window.size.height * 2.0 } },
+        turn: TransformationMatrix::unit(),
+        stacked: Default::default(),
+        path: Vec::new(),
+        lives,
+        marks: HashMap::new(),
+        marking: None,
     }
 }
 
@@ -798,23 +913,32 @@ struct Plan {
     moving: HashSet<Id>,
     below: HashSet<Id>,
     layered: HashSet<Id>,
+    /// What only its keyframes move, each painted as a part of its own (`Live`).
+    livable: HashSet<Id>,
     /// Something scrolled since the frame before.
     scrolled: bool,
+    /// Only what its keyframes move changed, each in a part painted the frame before, so only they're painted again.
+    partial: bool,
 }
 
 /// What the painter found as it drew a frame (`Screen::draw`): what takes the pointer and the
 /// keyboard, where each node is, whether anything moves by itself, the topmost modal, the pictures it wants fetched,
 /// what's near the window and where each frame's page is.
 struct Drawing {
-    placed: Vec<(Id, Placed)>,
-    tab_order: Vec<Id>,
-    rects: Rects,
+    placing: Option<Places>,
     animating: bool,
     softened: bool,
     modal: Option<Id>,
     wanted: Vec<String>,
     intersections: Vec<(Id, bool)>,
     framed: Vec<(Id, Bounds<f32>)>,
+}
+
+/// What takes the pointer, Tab's order as drawn and where each node is, as a frame placed them all (`Placing`).
+struct Places {
+    placed: Vec<(Id, Placed)>,
+    tab_order: Vec<Id>,
+    rects: Rects,
 }
 
 #[derive(PartialEq)]

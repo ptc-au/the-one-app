@@ -879,6 +879,15 @@ impl Transitions {
         ids
     }
 
+    /// The nodes going through keyframes that turn, move, grow or fade them and nothing else (a spinner), with nothing
+    /// else of theirs moving: each is painted again alone, the rest of its window kept as it was drawn
+    /// (`view::Segment`).
+    pub fn paint_only(&self) -> HashSet<Id> {
+        let drawn = |property: &str| matches!(property, "rotate" | "translateX" | "translateY" | "scale" | "opacity");
+        let looped = self.animated.iter().filter(|id| self.started.get(id).is_some_and(|(_, animation)| animation.frames.iter().all(|(_, style)| style.keys().all(|property| drawn(property)))));
+        looped.filter(|id| !self.moving.keys().any(|(moving, _)| moving == *id)).copied().collect()
+    }
+
     /// Node `id` cross-dissolving to where it rests at `now`, where it does (`Dissolve`): where it was drawn from there,
     /// in pixels along and down, which fades out as it fades in where it rests, and how far it's faded in.
     pub fn dissolving(&self, id: Id, now: f64) -> Option<(Point<f32>, f32)> {

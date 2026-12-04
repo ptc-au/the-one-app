@@ -497,6 +497,7 @@ impl Screen {
             "layout_ms": ms(cost.layout),
             "paint_ms": ms(cost.paint),
             "painted": cost.painted,
+            "recorded": cost.recorded,
             "draw_ms": ms(renderer.drawing()),
             "draw_wait_ms": ms(renderer.waited()),
             "draws": renderer.draws(),

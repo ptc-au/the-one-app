@@ -57,6 +57,7 @@ const MUTANTS = {
   // From the reports and look-issues.
   "jumped-forgotten": { bug: "a style changed while it had no transition forgotten, so a transition named later moves from before it (a row let go snapped into its place)", plays: [animation("clients/app/renderer/tests/gallery", "Reordered by hand on a computer")] },
   "held-redraw": { bug: "what the finger holds still drawn again each third frame (L86)", plays: [animation("clients/app/renderer/tests/gallery", "Card dragged along")] },
+  "live-kept": { bug: "a frame where only a spinner moves drawn wholly from what the frame before kept, the spinner too", plays: [checks("clients/app/renderer/tests/gallery", "Careless/On a computer"), checks("clients/app/renderer/tests/gallery", "States/Loading on a computer")] },
   "surface-dropped": { bug: "a moving surface dropped and what's in it painted again each third frame", plays: [animation("clients/app/renderer/tests/gallery", "Card dragged along")] },
   "surface-in-layer": { bug: "a scroll in a layer being drawn made a surface, its rows shown past its box once the page had scrolled", plays: [animation("clients/app/renderer/tests/gallery", "Lists in cards about to move")] },
   "unlatched": { bug: "a finger's moves scrolling whatever came under where it landed, a card's list taking a page's fling (23 Nov)", plays: [animation("clients/app/renderer/tests/gallery", "Lists in cards about to move")] },
