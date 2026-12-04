@@ -81,9 +81,9 @@ export const assumptions = [
     rulesOut: "two network servers each told they're the network's active server in the same epoch (`checks/active.ts` takes each look as one step on one `Presence`)",
   },
   {
-    id: "server-clock",
-    says: "A network's server waits for its clock to be synchronised before it starts (`synchronised` in `clients/cli/src/serving.rs`, systemd's `time-sync.target`), and NTP keeps it within a second or so of true time, as Cloudflare keeps its own; so a server's clock and the edge's are apart by far less than the minute `deploy.js` stops before the `until` the network's update gives it (`MARGIN`).",
-    doc: "https://www.freedesktop.org/software/systemd/man/latest/systemd.special.html#time-sync.target, https://developers.cloudflare.com/workers/reference/security-model/#step-1-disallow-timers-and-multi-threading",
-    rulesOut: "an edge deploy still running when the network's update, at its `until`, has another server start the next (`checks/edge-deploys.ts` takes a deploy as stopped by then)",
+    id: "container-destroyed",
+    says: "A Durable Object's Container stops when the object destroys it (`ctx.container.destroy()`), and the object's alarm runs at least once after the time it's set for: so the network's deployer stops a deploy by its `until`, less `STOP`, by Cloudflare's clock, whatever the Container's own says to `deploy.js`.",
+    doc: "https://developers.cloudflare.com/containers/platform-details/durable-object-methods/, https://developers.cloudflare.com/durable-objects/api/alarms/",
+    rulesOut: "an edge deploy still running when the network's update, at its `until`, has the next start (`checks/edge-deploys.ts` takes a deploy as stopped by then)",
   },
 ];

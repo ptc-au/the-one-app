@@ -9,9 +9,17 @@
 // told something, and its alarm only marks what didn't finish in time, and when one behind tries again: a server that
 // hears nothing new from it has nothing to do.
 import { DurableObject } from "cloudflare:workers";
+import type { EdgeDeploy } from "../deployer/deployer.ts";
 import { changes } from "../presigner/presigner.ts";
 import { here } from "../relay/common.ts";
 import { digest, expire, hidden, initial, pseudonymous, said, statusOf, update, type ActsFor, type Input, type Presence, type Reported, type Said, type State } from "./rules.ts";
+
+declare global {
+  interface Env {
+    /** The network's deployer (`deployer/deployer.ts`), which `deploy.js` binds once it's deployed. */
+    DEPLOYER?: DurableObjectNamespace<EdgeDeploy>;
+  }
+}
 
 export class NetworkUpdater extends DurableObject<Env> {
   async update(input: Input, presence: Record<string, Presence | null>): Promise<{ status: object; broadcast?: string }> {
@@ -22,6 +30,8 @@ export class NetworkUpdater extends DurableObject<Env> {
     await this.ctx.storage.put("state", decided.state);
     if (decided.alarm !== null) await this.ctx.storage.setAlarm(decided.alarm);
     else await this.ctx.storage.deleteAlarm();
+    // The edge deploys itself, from its deployer, which says how it went (`edge_deploy`) as it ends.
+    if (decided.deploy) await this.deploy(decided.deploy);
     // A step that moved nothing, nor told anyone anything, isn't said: the next that does says what it was given whole.
     if (decided.broadcast)
       step(decided.said, decided.state, decided.reported, now, "update", {
@@ -55,6 +65,13 @@ export class NetworkUpdater extends DurableObject<Env> {
     });
     say(expired.said);
     await here(this.env.PRESENCE, (presence) => presence.updated(expired.due ? { now: true } : expired.changed ? { expired: true } : { status: true }));
+  }
+
+  /** Has the deployer deploy the edge of `build` by `until`, or says at once that it can't, as where it isn't deployed yet. */
+  async deploy({ build, until }: { build: string; until: number }) {
+    if (this.env.DEPLOYER) return this.env.DEPLOYER.getByName("edge").deploy({ build, until, bucket: this.env.BUCKET });
+    const why = "the network has no deployer yet: its owner deploys the edge once from where releases are made (`bun edge.js deploy`)";
+    this.ctx.waitUntil(here(this.env.PRESENCE, (presence) => presence.updated({ edge_deploy: { build, why, setup: true } })));
   }
 
   async reported(): Promise<Record<string, Reported>> {

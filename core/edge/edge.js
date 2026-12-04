@@ -58,15 +58,16 @@ async function networkRepo(/** @type {URL} */ at) {
   return null;
 }
 const repo = at && (await networkRepo(at));
-// A network's servers deploy its edge, one deploy at a time, as its update tells one after each server release
-// (`updater/rules.ts`): one by hand beside theirs rolled one back over the other (both networks, 3 Dec). So a deploy by
-// hand is for a network whose servers don't, as one with none yet does its first, which this machine's client of it
-// says (`one builds`).
+// A network's edge deploys itself, one deploy at a time, as its update says after each server release
+// (`updater/rules.ts`, `deployer/`): one by hand beside its own rolled one back over the other (both networks, 3 Dec).
+// So a deploy by hand, as a network's first is, or one whose deployer can't (a new image for the fallback server, which
+// needs Docker), is refused while the edge's own is under way, which this machine's client of it says (`one builds`).
 if (repo) {
   const home = await $`${root}/tooling/client-home ${repo}`.quiet().nothrow();
   const builds = home.exitCode ? null : await $`one builds`.env({ ...process.env, ONE_HOME: home.text().trim() }).quiet().nothrow();
-  if (builds?.exitCode === 0 && JSON.parse(builds.text()).servers?.some((/** @type {{deploys_edge?: boolean}} */ server) => server.deploys_edge))
-    throw new Error(`${at.host}'s servers deploy its edge themselves, once they're on a newer build, so nothing was deployed: release the servers, or \`one update\` (Update Now) has them try again`);
+  const deploying = builds?.exitCode === 0 ? JSON.parse(builds.text()).edge_update : null;
+  if (deploying?.status === "deploying")
+    throw new Error(`${at.host}'s edge is deploying ${deploying.build} itself until ${new Date(deploying.until).toISOString()}, so nothing was deployed: deploy once it's ended`);
 }
 // Each network's edge is in its own Cloudflare account, which only its own token reaches: `CLOUDFLARE_API_TOKEN`
 // resolved from that network's repo `.env.schema` via `varlock`, or set in the environment.
@@ -265,6 +266,11 @@ const { containers: _, ...bundled } = fallback;
 const exports = Object.fromEntries(Object.entries(fallback.exports).map(([name, { container: __, ...rest }]) => [name, rest]));
 await Bun.write(`${built}/fallback.jsonc`, JSON.stringify({ ...bundled, exports }, null, 2));
 const fallbackConfig = relative(here, `${built}/fallback.jsonc`);
+// The network's deployer (`deployer/`), which the edge deploys itself from, only deployed.
+const deployerWorker = (await import(`${here}/deployer/wrangler.jsonc`)).default;
+const deployer = tailed({ ...deployerWorker, main: relative(built, `${here}/deployer/${deployerWorker.main}`) });
+await Bun.write(`${built}/deployer.jsonc`, JSON.stringify(deployer, null, 2));
+const deployerConfig = relative(here, `${built}/deployer.jsonc`);
 
 const wrangler = (...args) => Bun.spawn(["bun", "x", "wrangler", ...args], { cwd: here, env: process.env, stdio: ["inherit", "inherit", "inherit"] }).exited;
 // A part's D1 databases are made what they should be by their migrations (`migrations_dir`), as Wrangler applies
@@ -289,13 +295,14 @@ const bundle = async (/** @type {string} */ out, /** @type {string} */ config, /
     if (kind !== "edge") cpSync(resolve(from, worker.assets.directory), `${at}/assets`, { recursive: true });
     shipped.assets = { ...worker.assets, directory: kind === "edge" ? "../../web" : "assets" };
   }
-  // Its containers' image, as its build context, which `deploy.js` pushes to the account's registry and names.
-  if (worker.containers) {
+  // Its containers' image, as its build context, which `deploy.js` pushes to the account's registry and names, where
+  // it's built from a Dockerfile: an image that's published already is named as it is.
+  if (worker.containers?.[0].images?.server?.dockerfile) {
     const [{ images }] = worker.containers;
     cpSync(dirname(resolve(from, images.server.dockerfile)), `${at}/image`, { recursive: true });
     shipped.containers = worker.containers.map((container) => ({ ...container, images: { server: { dockerfile: "image/Dockerfile" } } }));
     shipped.exports = worker.exports;
-  }
+  } else if (worker.containers) shipped.containers = worker.containers;
   const d1 = [];
   shipped.d1_databases = worker.d1_databases?.map((database) => {
     if (!database.migrations_dir) return database;
@@ -344,7 +351,7 @@ const ship = async (/** @type {string} */ config, /** @type {any} */ worker, /**
   for (const file of [...new Glob("**/*").scanSync(`${at}/bundle`)].sort()) hash.update(file).update(await Bun.file(`${at}/bundle/${file}`).bytes());
   // Its image is tagged by what it's built from, so it's built and pushed again only where that changed.
   let image;
-  if (shipped.containers) {
+  if (shipped.containers?.[0].images) {
     const built = new Bun.CryptoHasher("sha256");
     for (const file of [...new Glob("**/*").scanSync(`${at}/image`)].sort()) built.update(file).update(await Bun.file(`${at}/image/${file}`).bytes());
     image = built.digest("hex").slice(0, 24);
@@ -358,7 +365,7 @@ const ship = async (/** @type {string} */ config, /** @type {any} */ worker, /**
     await Bun.write(`${at}/bare.jsonc`, JSON.stringify({ ...bare, services: [], durable_objects: { ...shipped.durable_objects, bindings } }, null, 2));
   }
 };
-for (const worker of [...all, [fallbackConfig, fallback, "fallback", built]]) await ship(...worker);
+for (const worker of [...all, [fallbackConfig, fallback, "fallback", built], [deployerConfig, deployer, "deployer", built]]) await ship(...worker);
 await Bun.write(`${out}/workers.json`, JSON.stringify({ version, releases: RELEASES, workers: listed }, null, 2));
 if (what === "build") process.exit(0);
 

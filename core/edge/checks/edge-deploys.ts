@@ -1,78 +1,76 @@
 // The edge's own update in every interleaving: `bun tooling/explore/states.ts core/edge/checks/edge-deploys.ts`.
 //
-// It runs the real decisions (`updater/rules.ts`) with two servers that deploy the edge, each told as
-// `OneCore.Release.instructed/2` tells it, once for each time it's asked, and each deploy as `deploy.js` does it: it
-// reads what's live, deploys its build, and then either says it ended or rolls back to what it read, unless it's out of
-// time (`--until`, which it stops a minute before). The servers' own update is checked in `update.ts`: here the
-// servers take each build at once, whenever the environment says, as one move. The environment publishes newer builds
-// as a deploy runs (PTC's every few minutes, 3 Dec), fails a deploy's check, restarts a server, which leaves its deploy
-// running, whose end the restarted server says as it finds it beside the deploy's marker (`software_update.ex`), and
-// lets time pass to the updater's alarm or a deploy's end of time, which stops it, saying so the same way.
+// It runs the real decisions (`updater/rules.ts`) with the network's deployer (`deployer/deployer.ts`), which starts a
+// deploy each time the update gives one (`deploy`), stopping one left running first, and each deploy as `run.js` and
+// `deploy.js` do it: it refuses a build that isn't the core's release's latest, as the platform signed it, reads what's
+// live, deploys its build, and then either says it ended or rolls back to what it read, unless it's out of time
+// (`--until`, which it stops a minute before). The servers' own update is checked in `update.ts`: here the servers take
+// each build at once, whenever the environment says, as one move.
+//
+// The opponent is a hacked server, holding every token a server has, none of which can write the edge: it says
+// whatever it likes of itself at any time (any build, published or not, up to date or not), as a server's reports
+// reach the updater (`relay/relay.ts`). The environment also publishes newer builds as a deploy runs (PTC's every few
+// minutes, 3 Dec), fails a deploy's check, stops the deployer's Container unheard (a new version of the deployer, which
+// the deploy deploys last), and lets time pass to the updater's alarm or a deploy's end of time, which stops it.
 // After each step:
-// - no two deploys run at once, so none rolls back over another's (both networks, 3 Dec);
-// - no time passes while the update waits on a deploy that has ended, as one a restart left unheard held the next
-//   build's until its end of time (personal network, 4 Dec: up to 10 min a build in a burst of releases);
+// - no two deploys run at once, nor does the next stop one under way, so none rolls back over another's (both
+//   networks, 3 Dec);
+// - the edge is only ever a build the core published, and never goes back to one older than it was;
+// - no time passes while the update waits on a deploy that has ended;
 // and once nothing more can happen, the edge is the newest build, or the update says why not.
 import type { Machine } from "../../../tooling/explore/states.ts";
-import { alarmAt, expire, initial, instructions, update, type Input, type Presence, type Reported, type State } from "../updater/rules.ts";
+import { alarmAt, expire, initial, update, type Input, type Presence, type Reported, type State } from "../updater/rules.ts";
 
 /** How long before its `until` a deploy stops, as `deploy.js`'s `MARGIN`. */
 const MARGIN = 60_000;
 const START = 1_000_000;
+/** The builds the core publishes, and one it never does, which only a hacked server says it runs. */
 const BUILDS = ["0.1.0+100.a", "0.1.0+101.b", "0.1.0+102.c"];
+const FORGED = "0.1.0+999.z";
 const KEYS = ["a", "b"];
+/** The hacked server. */
+const HACKED = "b";
 
-/** A deploy, as `deploy.js` runs it: its server, its build, what was live as it began, how far it is, and its end of time. */
-type Deploy = { server: string; build: string; before?: string; step: "begun" | "deployed"; until: number; orphan?: boolean };
+const count = (build: string) => Number(build.split("+")[1].split(".")[0]);
+
+/** A deploy in the deployer's Container: its build, what was live as it began, how far it is, and its end of time. */
+type Deploy = { build: string; before?: string; step: "begun" | "deployed"; until: number };
 
 type World = {
   updater: State;
   reported: Record<string, Reported>;
   /** The build each server runs. */
   builds: Record<string, string>;
-  /** Whether each server was told to deploy the last time it heard, as `OneCore.Release.instructed/2` keeps it. */
-  asked: Record<string, boolean>;
-  deploys: Deploy[];
+  deploy: Deploy | null;
+  /** A deploy the next stopped under way, which `always` refuses. */
+  stopped?: string;
   /** The edge's build, as Cloudflare has it live. */
   live: string;
   now: number;
   published: number;
   fails: number;
-  restarts: number;
+  crashes: number;
+  lies: number;
   alarms: number;
 };
 
-type Setup = { name: string; builds: number; fails: number; restarts: number; alarms: number; clearsOnNewer?: boolean; unmarked?: boolean; outlives?: boolean; unheard?: boolean };
+type Setup = { name: string; builds: number; fails: number; crashes: number; lies: number; alarms: number; clearsOnNewer?: boolean; outlives?: boolean };
 
 function machine(setup: Setup): Machine<World> {
   const presence = (world: World): Record<string, Presence> =>
     Object.fromEntries(KEYS.map((key) => [key, { connected: true, server_membership: "active", server_ready: true, version: world.builds[key] }]));
 
-  /** The updater given `input`, and each server told what it's to do, as the relay tells them all. */
+  /** The updater given `input`, and the deploy it gives started, as the deployer does: one still running is stopped first. */
   function tell(world: World, input: Input): World {
     const decided = update(world.updater, world.reported, input, presence(world), undefined, world.live, world.now);
-    const next = { ...world, updater: decided.state, reported: decided.reported, asked: { ...world.asked }, deploys: [...world.deploys] };
-    const told = instructions(decided.state, decided.reported);
-    for (const key of KEYS) {
-      const asked = told[key] === "deploy_edge";
-      // Once for each time it's asked, and not while a deploy it started may still run, as one a restart left does,
-      // which its marker says until that deploy's end of time (`software_update.ex`).
-      const marked = !setup.unmarked && next.deploys.some((deploy) => deploy.server === key && world.now < deploy.until);
-      if (asked && !world.asked[key] && !marked)
-        next.deploys.push({ server: key, build: world.builds[key], step: "begun", until: decided.state.edge_update!.until! });
-      next.asked[key] = asked;
-    }
-    return next;
+    const next: World = { ...world, updater: decided.state, reported: decided.reported };
+    if (!decided.deploy) return next;
+    const stopped = world.deploy && alive(world.deploy, world.now) ? world.deploy.build : world.stopped;
+    return { ...next, stopped, deploy: { build: decided.deploy.build, step: "begun", until: decided.deploy.until } };
   }
 
-  /** The deploy at `index` ended, saying so, as its restarted server does too, from what it left beside its marker. */
-  function ended(world: World, index: number, went: string | null): World {
-    const deploy = world.deploys[index];
-    const next = { ...world, deploys: world.deploys.filter((_, at) => at !== index) };
-    // Before 4 Dec: one a restart left said nothing.
-    if (deploy.orphan && setup.unheard) return next;
-    return tell(next, { reported: { key: deploy.server, edge_deployed: deploy.build, edge_went_back: went ? { build: deploy.build, why: went } : null } });
-  }
+  /** The deploy ended, as the deployer hears and says, `went` saying why it didn't deploy. */
+  const ended = (world: World, went: string | null): World => tell({ ...world, deploy: null }, { edge_deploy: { build: world.deploy!.build, ...(went !== null && { why: went }) } });
 
   /** Whether a deploy may still act at `now`: `deploy.js` kills itself a minute before its end of time. */
   const alive = (deploy: Deploy, now: number) => setup.outlives || now < deploy.until - MARGIN;
@@ -94,42 +92,40 @@ function machine(setup: Setup): Machine<World> {
       const reported = Object.fromEntries(KEYS.map((key) => [key, { ...world.reported[key], version: build, server_update_status: "up_to_date" as const }]));
       out.push([`the servers take ${build}`, tell({ ...world, builds, updater, reported }, { status: true })]);
     }
-    world.deploys.forEach((deploy, index) => {
-      if (!alive(deploy, world.now)) return;
-      const replace = (changed: Partial<Deploy>) => world.deploys.map((each, at) => (at === index ? { ...each, ...changed } : each));
+    // The hacked server says it runs any build, up to date: one the core published, or one it never did.
+    if (world.lies > 0)
+      for (const version of [...BUILDS.slice(0, setup.builds), FORGED])
+        out.push([
+          `${HACKED} says it's up to date on ${version}`,
+          tell({ ...world, lies: world.lies - 1, builds: { ...world.builds, [HACKED]: version } }, { reported: { key: HACKED, version, server_update_status: "up_to_date" } }),
+        ]);
+    const deploy = world.deploy;
+    if (deploy && alive(deploy, world.now)) {
       if (deploy.step === "begun") {
-        // It reads what's live and refuses an older build than that (`deploy.js`), or deploys its own.
-        if (Number(deploy.build.split("+")[1].split(".")[0]) < Number(world.live.split("+")[1].split(".")[0]))
-          out.push([`${deploy.server}'s deploy of ${deploy.build} refuses, ${world.live} is live`, ended(world, index, "newer is live")]);
-        else out.push([`${deploy.server} deploys ${deploy.build}`, { ...world, live: deploy.build, deploys: replace({ step: "deployed", before: world.live }) }]);
+        // It takes only the core's latest release, as the platform signed it (`run.js`), and refuses an older build
+        // than what's live (`deploy.js`).
+        if (deploy.build !== BUILDS[world.published]) out.push([`the deploy of ${deploy.build} refuses, as the release is ${BUILDS[world.published]}`, ended(world, "not the release")]);
+        else if (count(deploy.build) < count(world.live)) out.push([`the deploy of ${deploy.build} refuses, ${world.live} is live`, ended(world, "newer is live")]);
+        else out.push([`the deployer deploys ${deploy.build}`, { ...world, live: deploy.build, deploy: { ...deploy, step: "deployed", before: world.live } }]);
       } else {
-        out.push([`${deploy.server}'s deploy of ${deploy.build} is live`, ended(world, index, null)]);
+        out.push([`the deploy of ${deploy.build} is live`, ended(world, null)]);
         if (world.fails > 0)
-          out.push([
-            `${deploy.server}'s deploy of ${deploy.build} fails its check and rolls back to ${deploy.before}`,
-            ended({ ...world, fails: world.fails - 1, live: deploy.before! }, index, "its check failed"),
-          ]);
+          out.push([`the deploy of ${deploy.build} fails its check and rolls back to ${deploy.before}`, ended({ ...world, fails: world.fails - 1, live: deploy.before! }, "its check failed")]);
       }
-    });
-    if (world.restarts > 0)
-      for (const key of KEYS)
-        if (world.deploys.some((deploy) => deploy.server === key && !deploy.orphan))
-          out.push([
-            `${key} restarts, its deploy running on unheard`,
-            { ...world, restarts: world.restarts - 1, asked: { ...world.asked, [key]: false }, deploys: world.deploys.map((deploy) => (deploy.server === key ? { ...deploy, orphan: true } : deploy)) },
-          ]);
-    // Time passes to whatever's next: the updater's alarm, or a deploy's end of time, which kills it.
+      // Its Container stops unheard, as a new version of the deployer stops it: the deployer finds it gone.
+      if (world.crashes > 0) out.push([`the deployer's Container stops`, ended({ ...world, crashes: world.crashes - 1 }, "its Container stopped")]);
+    }
+    // Time passes to whatever's next: the updater's alarm, or a deploy's end of time, which kills it, as the deployer
+    // then finds it ended.
     const alarm = alarmAt(world.updater);
-    const stops = world.deploys.filter((deploy) => alive(deploy, world.now) && !setup.outlives).map((deploy) => deploy.until - MARGIN);
+    const stops = deploy && alive(deploy, world.now) && !setup.outlives ? [deploy.until - MARGIN] : [];
     const next = Math.min(alarm ?? Infinity, ...stops);
     if (next !== Infinity && world.alarms > 0) {
       const now = Math.max(world.now, next);
       let after: World = { ...world, now, alarms: world.alarms - 1 };
-      // Each deploy whose end of time is reached stops, which its server hears as it would any end (`ended/1`).
-      for (let index = after.deploys.length - 1; index >= 0; index--)
-        if (!setup.outlives && now >= after.deploys[index].until - MARGIN) after = ended(after, index, "it ran out of time");
+      if (after.deploy && !setup.outlives && now >= after.deploy.until - MARGIN) after = ended(after, "it ran out of time");
       if (alarm !== null && alarm <= now) {
-        const expired = expire(world.updater, world.reported, now);
+        const expired = expire(after.updater, after.reported, now);
         after = tell({ ...after, updater: expired.state }, expired.due ? { now: true } : expired.changed ? { expired: true } : { status: true });
       }
       out.push([`${(now - world.now) / 1000} s pass`, after]);
@@ -139,34 +135,35 @@ function machine(setup: Setup): Machine<World> {
 
   return {
     name: setup.name,
-    breaks: setup.unmarked || setup.outlives || setup.unheard,
+    breaks: setup.outlives || setup.clearsOnNewer,
     init: [
       {
         updater: { ...initial(), build: BUILDS[0], serving: { "server-code": BUILDS[0] }, latest: { "server-code": BUILDS[0] }, edge: BUILDS[0] },
-        reported: Object.fromEntries(KEYS.map((key) => [key, { version: BUILDS[0], installed: true, name: key, server_update_status: "up_to_date", deploys_edge: true }])),
+        reported: Object.fromEntries(KEYS.map((key) => [key, { version: BUILDS[0], installed: true, name: key, server_update_status: "up_to_date" }])),
         builds: Object.fromEntries(KEYS.map((key) => [key, BUILDS[0]])),
-        asked: Object.fromEntries(KEYS.map((key) => [key, false])),
-        deploys: [],
+        deploy: null,
         live: BUILDS[0],
         now: START,
         published: 0,
         fails: setup.fails,
-        restarts: setup.restarts,
+        crashes: setup.crashes,
+        lies: setup.lies,
         alarms: setup.alarms,
       },
     ],
     moves,
     // The decisions read the time only against now, so each time is kept as how far it is from now.
-    key: ({ now, updater: { timings, ...updater }, deploys, ...rest }) => [
+    key: ({ now, updater: { timings, ...updater }, deploy, ...rest }) => [
       rest,
       JSON.stringify(updater, (name, value) => (typeof value === "number" && ["until", "published", "told", "retry_at"].includes(name) ? value - now : value)),
-      deploys.map(({ until, ...deploy }) => ({ ...deploy, left: until - now })),
+      deploy && { ...deploy, until: deploy.until - now },
     ],
     always: (before, label, after) => {
-      const running = after.deploys.filter((deploy) => alive(deploy, after.now));
-      if (running.length > 1) return `${running.map((deploy) => `${deploy.server}'s of ${deploy.build}`).join(" and ")} deploy at once`;
+      if (after.stopped) return `the deploy of ${after.stopped} was stopped under way by the next`;
+      if (!BUILDS.slice(0, after.published + 1).includes(after.live)) return `the edge is ${after.live}, which the core never published`;
+      if (count(after.live) < count(before.live) && !label.includes("rolls back")) return `the edge went back from ${before.live} to ${after.live}`;
       const waiting = before.updater.edge_update;
-      if (label.endsWith(" s pass") && waiting?.status === "deploying" && !before.deploys.some((deploy) => deploy.build === waiting.build))
+      if (label.endsWith(" s pass") && waiting?.status === "deploying" && before.deploy?.build !== waiting.build)
         return `time passes while the update waits on ${waiting.build}'s deploy, which has ended`;
       return null;
     },
@@ -182,12 +179,12 @@ function machine(setup: Setup): Machine<World> {
 }
 
 export const machines: Machine<World>[] = [
-  machine({ name: "newer builds as a deploy runs", builds: 3, fails: 0, restarts: 0, alarms: 4 }),
-  machine({ name: "a newer build, and a deploy failing its check", builds: 2, fails: 1, restarts: 0, alarms: 4 }),
-  machine({ name: "a newer build, and a server restarting as it deploys", builds: 2, fails: 0, restarts: 1, alarms: 4 }),
-  // What it was before 4 Dec: a newer build dropped the deploy under way, and a server had no marker.
-  machine({ name: "the rule before: a newer build drops the deploy under way", builds: 3, fails: 0, restarts: 0, alarms: 3, clearsOnNewer: true, unmarked: true }),
-  machine({ name: "a server that restarts with no marker of its deploy", builds: 2, fails: 0, restarts: 1, alarms: 4, unmarked: true }),
-  machine({ name: "a deploy that doesn't stop at its end of time", builds: 3, fails: 0, restarts: 1, alarms: 4, outlives: true }),
-  machine({ name: "a restarted server that doesn't say how its deploy ended", builds: 3, fails: 0, restarts: 1, alarms: 4, unheard: true }),
+  machine({ name: "newer builds as a deploy runs", builds: 3, fails: 0, crashes: 0, lies: 0, alarms: 4 }),
+  machine({ name: "a newer build, and a deploy failing its check", builds: 2, fails: 1, crashes: 0, lies: 0, alarms: 4 }),
+  machine({ name: "a newer build, and the deployer's Container stopping", builds: 2, fails: 0, crashes: 1, lies: 0, alarms: 4 }),
+  machine({ name: "a hacked server saying any build, as newer builds come", builds: 3, fails: 0, crashes: 0, lies: 2, alarms: 4 }),
+  machine({ name: "a hacked server, a failed check and a stopped Container", builds: 2, fails: 1, crashes: 1, lies: 2, alarms: 4 }),
+  // What it was before 4 Dec: a newer build dropped the deploy under way.
+  machine({ name: "the rule before: a newer build drops the deploy under way", builds: 3, fails: 0, crashes: 0, lies: 0, alarms: 3, clearsOnNewer: true }),
+  machine({ name: "a deploy that doesn't stop at its end of time", builds: 3, fails: 0, crashes: 0, lies: 0, alarms: 4, outlives: true }),
 ];

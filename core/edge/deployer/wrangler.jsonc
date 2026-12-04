@@ -1,0 +1,22 @@
+{
+  // The network's deployer (`deployer.ts`): the edge deploys itself from here, in a Container of its own, with the
+  // network's Cloudflare token, a secret of this Worker alone, which no server of the network holds.
+  "name": "network-deployer",
+  "main": "deployer.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "observability": { "enabled": true },
+  // What it runs in the Container (`run.js`), as text it's started with.
+  "rules": [{ "type": "Text", "globs": ["**/*run.js"], "fallthrough": true }],
+  // Bun's own image, as it's published, which the deploy installs Wrangler into: `deploy.js` needs nothing else. 2 vCPU
+  // and 6 GiB, as the deploy unpacks the core's release for the fallback server's image, a few hundred MB.
+  "containers": [{ "class_name": "EdgeDeploy", "image": "docker.io/oven/bun:1.4.4", "max_instances": 1, "instance_type": "standard-2" }],
+  "durable_objects": {
+    "bindings": [
+      { "name": "DEPLOY", "class_name": "EdgeDeploy" },
+      // The edge's, which hears how a deploy went.
+      { "name": "PRESENCE", "class_name": "Presence", "script_name": "network-edge" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["EdgeDeploy"] }]
+}

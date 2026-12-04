@@ -4,19 +4,19 @@
 //     bun install --frozen-lockfile && bun deploy.js https://<the network's address> [--allow-downgrade] [--until <ms>]
 //
 // with the network's Cloudflare token in CLOUDFLARE_API_TOKEN, and in FALLBACK_ENVIRONMENT the names of what of its own
-// environment the fallback server is given as its own (below). It needs nothing of the repo: each Worker is bundled
-// already (`workers/<name>/`), as Wrangler bundles it, and is deployed as it is, with the web client's files
-// (`web/`). A network's servers each have the edge of the build they run (`server-code`'s `edge/`), and one deploys
-// it as the network's update asks (`core/edge/updater/updater.ts`).
+// environment the fallback server is given as its own (below), where it's deployed by hand. It needs nothing of the
+// repo: each Worker is bundled already (`workers/<name>/`), as Wrangler bundles it, and is deployed as it is, with the
+// web client's files (`web/`). The core's release of each build has its edge (`server-code`'s `edge/`), which the
+// network's deployer deploys as the network's update asks (`deployer/`, `updater/rules.ts`), no server of the network.
 //
 // It never replaces a newer build with an older one, as a server refuses to go back: it reads the build the edge says
 // it is first, and where that's newer than this build it says both and deploys nothing. `--allow-downgrade` goes back
 // on purpose.
 //
-// A network's servers deploy it one at a time, as the network's update tells one, which gives it when it may start
+// A network's edge deploys itself one deploy at a time, as the network's update says, which gives it when it may start
 // the next (`--until`, in ms since 1970, `updater/rules.ts`): this stops whatever it's doing a minute before, Wrangler
 // and all, rolled back or not, so no two deploys ever run at once, as a rollback to what was live as one began undid
-// the other's (3 Dec). Its server may restart meanwhile, which leaves it running, so it's this that stops it.
+// the other's (3 Dec).
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -38,7 +38,7 @@ const untilAt = flags.indexOf("--until");
 const until = untilAt < 0 ? Infinity : Number(flags[untilAt + 1]);
 const unknown = flags.filter((flag, at) => flag !== "--allow-downgrade" && (untilAt < 0 || (at !== untilAt && at !== untilAt + 1)));
 if (unknown.length || Number.isNaN(until)) throw new Error(`${usage}: not ${flags.join(" ")}`);
-/** How long before `until` it stops: the most a server's clock and the edge's are apart (`checks/assumptions.ts`), and its stopping takes. */
+/** How long before `until` it stops, by its own clock: what its stopping takes, which the deployer stops it after anyway (`container-destroyed` in `checks/assumptions.ts`). */
 const MARGIN = 60_000;
 if (until !== Infinity) {
   const left = until - MARGIN - Date.now();
@@ -168,6 +168,10 @@ const edge = built.workers.find(({ kind }) => kind === "edge");
 const edgeConfig = await Bun.file(`${here}/${config(edge.name)}`).json();
 const fallbackName = built.workers.find(({ kind }) => kind === "fallback")?.name;
 const containers = fallbackName && (await live(fallbackName)) ? [{ binding: "CONTAINERS", service: fallbackName, entrypoint: "Apps" }] : [];
+// And its update reaches the network's deployer (`deployer/`), which it deploys itself from: deployed first where it
+// isn't there yet (a deploy by hand), as Cloudflare refuses a binding to it before, and otherwise last (below).
+const deployerWorker = built.workers.find(({ kind }) => kind === "deployer");
+const deployer = deployerWorker ? [{ name: "DEPLOYER", class_name: "EdgeDeploy", script_name: deployerWorker.name }] : [];
 await Bun.write(
   `${here}/${config(edge.name, "deployed.jsonc")}`,
   JSON.stringify(
@@ -176,6 +180,7 @@ await Bun.write(
       vars: { ...edgeConfig.vars, ORIGIN: `https://${network.host}`, RELAY_ORIGIN: `https://${relay.host}` },
       routes: [{ pattern: at.hostname, custom_domain: true }],
       services: [...(edgeConfig.services ?? []), ...containers],
+      durable_objects: { ...edgeConfig.durable_objects, bindings: [...edgeConfig.durable_objects.bindings, ...deployer] },
     },
     null,
     2,
@@ -207,6 +212,9 @@ const deploy = async (/** @type {string} */ name, /** @type {string} */ file, /*
     ...(existsSync(kept) ? parseEnv(await Bun.file(kept).text()) : {}),
     ...(["edge", "fallback"].includes(kind) ? { TUNNEL_TOKEN: network.token, RELAY_TOKEN: relay.token } : {}),
     ...(kind === "fallback" ? environment : {}),
+    // The deployer deploys with the token this deploy has, which it's given each time it's deployed: a new token, kept
+    // where the network's releases are made, reaches it by `wrangler secret put` on its own.
+    ...(kind === "deployer" ? { CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_API_TOKEN } : {}),
   };
   const any = Object.keys(secrets).length > 0;
   if (any) await Bun.write(given, JSON.stringify(secrets), { mode: 0o600 });
@@ -214,7 +222,7 @@ const deploy = async (/** @type {string} */ name, /** @type {string} */ file, /*
   rmSync(given, { force: true });
   // The fallback server is the edge's spare: one that doesn't deploy leaves the rest deployed (`fallback`, which says
   // why), where it rolled back the whole edge (personal network, 4 Dec: Cloudflare refused its apps' containers).
-  if (failed && kind === "fallback") throw new Error(`${name} didn't deploy`);
+  if (failed && (kind === "fallback" || kind === "deployer")) throw new Error(`${name} didn't deploy`);
   if (failed) await back(`${name} didn't deploy`);
   deployed.push(name);
 };
@@ -222,9 +230,11 @@ const deploy = async (/** @type {string} */ name, /** @type {string} */ file, /*
 // The edge and the parts are bound to each other, and Cloudflare refuses a binding to a Worker that isn't
 // there yet, so on an account that has no edge yet it's deployed first without its bindings to the others or its address.
 if (!before[edge.name]) await deploy(edge.name, "bare.jsonc");
+if (deployerWorker && !before[deployerWorker.name]) await deployDeployer();
 for (const worker of built.workers) {
   const { name, kind, tag, d1 } = worker;
   if (kind === "edge") await deploy(name, "deployed.jsonc");
+  else if (kind === "deployer") continue;
   else if (kind === "fallback") await fallback(worker).catch((error) => console.log(`The fallback server isn't deployed: ${error.message}`));
   else await deploy(name, "wrangler.jsonc", "--tag", tag);
   // A part's D1 databases are made what they should be by their migrations, as Wrangler applies them, just after it's
@@ -442,6 +452,18 @@ if (!why) {
 }
 if (why) await back(`The edge at ${at.host} didn't deploy as ${built.version}: ${why}`);
 console.log(`The edge at ${at.host} is ${built.version}`);
+
+// The network's deployer last, once the edge is live, where it changed: this deploy may be running in its Container,
+// which a new version of it may stop, and then the edge says it's on its build all the same.
+if (deployerWorker && before[deployerWorker.name] && before[deployerWorker.name].tag !== deployerWorker.tag)
+  await deployDeployer().catch((/** @type {Error} */ error) => console.log(`The network's deployer isn't deployed: ${error.message}`));
+
+/** Deploys the network's deployer, with the network's address. */
+async function deployDeployer() {
+  const shipped = await Bun.file(`${here}/${config(deployerWorker.name)}`).json();
+  await Bun.write(`${here}/${config(deployerWorker.name, "deployed.jsonc")}`, JSON.stringify({ ...shipped, vars: { ...shipped.vars, ADDRESS: at.origin } }, null, 2));
+  await deploy(deployerWorker.name, "deployed.jsonc", "--tag", deployerWorker.tag);
+}
 
 /** Rolls each Worker deployed here back to the version it ran before, and ends saying `failed`. */
 async function back(/** @type {string} */ failed) {
