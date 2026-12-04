@@ -90,6 +90,7 @@ defmodule OneCore.Apps.Lifecycle do
          # (`Deploy.rebuild/0`), which the same server does next, so neither races the other.
          true <- Servers.claims?("network/rebuild", OneCore.Builds.build()),
          {:ok, files} <- Git.files(copy, commit, "apps") do
+      move_renamed()
       from = %{"source" => @core, "ref" => nil, "commit" => commit}
       folders = Enum.group_by(files, &hd(Path.split(elem(&1, 0))), fn {path, data} -> {Path.relative_to(path, hd(Path.split(path))), data} end)
 
@@ -107,6 +108,27 @@ defmodule OneCore.Apps.Lifecycle do
       false -> :ok
       {:error, why} -> {:error, why}
     end
+  end
+
+  # Board is Agent Board, and Board Google Chat Sync Agent Board Google Chat Sync: what each kept for everyone, its
+  # database and files (`<whose>/own/<app>/`) and its database's alarms (`<whose>/alarms/<for>/<app>/`), goes to the new
+  # name before the new app is first deployed, so it starts on it. It's done before deploying, under the same claim, as
+  # nothing else writes everyone's blobs: only a network's server may (`core/edge/presigner/presigner.ts`), and no app
+  # reaches another's own data. Moving one again finds nothing at the old name.
+  @renamed %{"board" => "agent-board", "board-google-chat" => "agent-board-google-chat"}
+
+  defp move_renamed do
+    whose = [@network | Bucket.folders("users/") ++ Bucket.folders("groups/")] |> Enum.map(&String.trim_trailing(&1, "/"))
+
+    for who <- whose,
+        {old, new} <- @renamed,
+        prefix <- ["#{who}/own/#{old}/" | for(at <- Bucket.folders("#{who}/alarms/"), do: "#{at}#{old}/")],
+        Bucket.list(prefix) != [] do
+      Bucket.move(prefix, String.replace_suffix(prefix, "/#{old}/", "/#{new}/"))
+      Logger.info("Moved #{prefix} to #{new}")
+    end
+
+    :ok
   end
 
   # Whether the network's core app `name` is behind the core at `commit`, as `update_core_apps/0` says.
