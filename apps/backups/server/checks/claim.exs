@@ -2,8 +2,9 @@
 # `elixir apps/backups/server/checks/claim.exs`.
 #
 # A backup under way on one server says so (`Backups.Run.beaten/3`) as another server, whose clock runs at any rate,
-# tries twice to claim the destination (`claim/5`), the second time a minute on by its own clock: the minute stands
-# for any time, since no doc bounds how one server's clock runs from another's. It runs the real `Backups.Run` over
+# tries twice to claim the destination (`claim/6`), the second time a minute on by its own clock: the minute stands
+# for any time, since no doc bounds how one server's clock runs from another's. And s1, started again, claims it once
+# more: the backup it began in its run before is cut short for sure, so it takes it over at once. It runs the real `Backups.Run` over
 # the model checker's SQLite fake for its database (`tooling/explore`). After each interleaving, the second took
 # over only from a backup that said nothing between its two looks, and a backup taken over says it's under way no more.
 root = Path.expand("../../../..", __DIR__)
@@ -27,15 +28,15 @@ call = %{app: "backups", subject: "network"}
 
 world = fn ->
   Explore.Database.start()
-  # s1's backup, which began at 1 by its clock, is under way.
-  Backups.transaction(call, &Backups.query(&1, "insert into runs (destination, server, at, beat, beats) values ('d1', 's1', 1, 1, 0)", []))
+  # s1's backup, which began at 1 by its clock in its run b1, is under way.
+  Backups.transaction(call, &Backups.query(&1, "insert into runs (destination, server, boot, at, beat, beats) values ('d1', 's1', 'b1', 1, 1, 0)", []))
 end
 
 # s1's backup says it's under way twice, as it does every 15 s.
 live = fn _world -> for _ <- 1..2, do: Backups.transaction(call, &Backups.Run.beaten(&1, "d1", 1)) end
 
 # s2 looks at the destination, then again a minute on by its own clock.
-second = fn _world -> for seen <- [0, 60_000], do: Backups.transaction(call, &Backups.Run.claim(&1, "d1", "s2", 2, seen)) end
+second = fn _world -> for seen <- [0, 60_000], do: Backups.transaction(call, &Backups.Run.claim(&1, "d1", "s2", "b2", 2, seen)) end
 
 Explore.main([
   %{
@@ -61,6 +62,14 @@ Explore.main([
         true ->
           nil
       end
+    end
+  },
+  %{
+    name: "the server a backup began on started again, and claims it once",
+    world: world,
+    requests: %{s1: fn _world -> Backups.transaction(call, &Backups.Run.claim(&1, "d1", "s1", "b3", 3, 0)) end},
+    always: fn run ->
+      if run.results[:s1] != {:ok, true}, do: "s1, started again, didn't take over the backup it began before: #{inspect(run.results[:s1])}"
     end
   }
 ])

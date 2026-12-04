@@ -64,7 +64,17 @@ defmodule Backups do
     "alter table destinations drop column region",
     "alter table destinations drop column item",
     # An object is sent as the blob is, so its digest is its sha256: no second one is kept.
-    "alter table objects drop column digest"
+    "alter table objects drop column digest",
+    # Which run of its server the backup under way began in (`Backups.Run.boot/0`).
+    "alter table runs add column boot text",
+    # How far the backup under way has listed the bucket in each pass, a page a row, by the page's last key, with the
+    # part of its list the page made (kept in the bucket, `Bucket.cache/1`), and how many blobs it had listed and sent
+    # then, so one cut short is carried on from there.
+    """
+    create table walked (destination text not null, pass text not null, last text not null, part text,
+      listed integer not null, sent integer not null, sent_bytes integer not null, began integer not null,
+      primary key (destination, pass, last))
+    """
   ]
 
   # How often each schedule backs up, in seconds.
@@ -231,7 +241,7 @@ defmodule Backups do
                   destination: destination,
                   at: %{type: "integer", description: "When it began"},
                   machine: %{type: ["string", "null"], description: "The machine running it"},
-                  blobs: %{type: "integer", description: "How many blobs it has read so far"}
+                  blobs: %{type: "integer", description: "How many blobs it has listed so far"}
                 },
                 required: ~w(destination at machine blobs)
               }
@@ -560,12 +570,12 @@ defmodule Backups do
     end
   end
 
-  # A backup under way to `destination`: when it began, where, and how many blobs it has read so far, which a backup
+  # A backup under way to `destination`: when it began, where, and how many blobs it has listed so far, which a backup
   # cut short and the one that takes its place keep (`Run`).
   defp running(call, destination) do
     transaction(call, fn db ->
       [%{"at" => at, "server" => server}] = query(db, "select at, server from runs where destination = ?", [destination["id"]])
-      [%{"blobs" => blobs}] = query(db, "select count(*) as blobs from listed where destination = ?", [destination["id"]])
+      [%{"blobs" => blobs}] = query(db, "select coalesce(max(listed), 0) as blobs from walked where destination = ?", [destination["id"]])
       %{destination: destination["name"], at: at, machine: Service.name(server), blobs: blobs}
     end)
   end

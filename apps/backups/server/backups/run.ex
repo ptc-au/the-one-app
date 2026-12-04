@@ -32,9 +32,14 @@ defmodule Backups.Run do
   by its server restarting, and the next backup takes its place, sending only what the cut-short one didn't. No
   server's clock is compared with another's, as none bounds how far they run apart: a clock that's fast or slow only
   has a backup taken over early or late, and then the one taken over finds it isn't the backup under way at its next
-  transaction or `beat`, and stops. Each blob read is kept in `listed` as it's sent, so
-  the next one reads only what the cut-short one didn't either. A timer has `due` called every few minutes while a
-  backup is under way (`Database.timer/5`), so one cut short carries on within minutes, not at the next hour.
+  transaction or `beat`, and stops. A backup's process runs where it began, so one whose server has started again since
+  is cut short for sure, and the server it began on takes its place at once. Each blob read is kept in `listed` as
+  it's sent, so the next one reads only what the cut-short one didn't either, and each page of the listing, once it's
+  done, is kept as how far it got (`walked`), with what it adds to the backup's list kept among what the servers make
+  again when it's missing (`Bucket.cache/1`): so the next one lists the bucket from where the cut-short one got to,
+  and a backup finishes in about the time it takes uncut however often it's cut short. A timer has `due` called every
+  few minutes while a backup is under way (`Database.timer/5`), so one cut short carries on within minutes, not at the
+  next hour.
 
   A backup is made where it began. Its database's lease may move to another server meanwhile (a server restarting,
   or another that couldn't reach it): a call's transaction then has the server holding it make the whole call again,
@@ -139,7 +144,7 @@ defmodule Backups.Run do
   Backs up to `destination` now, and says what was sent and how long it took, or `:running` when a backup there is
   under way already. A failure is kept as its problem.
   """
-  def back_up(call, destination) do
+  def back_up(call, destination, boot \\ boot()) do
     began = System.os_time(:millisecond)
 
     # Its keys are read, and its timer set, before it's claimed: either may have the server that can do it make the
@@ -149,30 +154,35 @@ defmodule Backups.Run do
     OneCore.Call.app(call, "database").timer(call, "due", %{}, div(began + @stale, 1000) + 60, div(@stale, 1000))
 
     seen = System.monotonic_time(:millisecond)
-    started = transaction(call, &claim(&1, destination["id"], call.server, began, seen))
+    started = transaction(call, &claim(&1, destination["id"], call.server, boot, began, seen))
     if started, do: run(%{call | forwarded: true}, opened, began), else: :running
   end
 
   @doc """
-  In a transaction, claims the destination `id` for the backup that began `at` on `server`, where none is under way,
-  or the one that is was seen by this server not to count a beat (`beaten/3`) for `@stale`, by this server's own
-  monotonic clock, which says `seen`, since this server started: otherwise it notes how many it has counted when, and
-  says no.
+  This run of this server, from when it started: a backup that began in another run of it was cut short when that one
+  ended, since a backup is made in its server's process.
   """
-  def claim(db, id, server, at, seen) do
-    boot = System.pid()
+  def boot, do: "#{System.pid()}-#{:erlang.system_info(:start_time) + :erlang.time_offset()}"
 
-    case query(db, "select beats from runs where destination = ?", [id]) do
+  @doc """
+  In a transaction, claims the destination `id` for the backup that began `at` on `server`, in its run `boot`, where
+  none is under way, or the one that is began on this server in another of its runs, or was seen by this server not to
+  count a beat (`beaten/3`) for `@stale`, by this server's own monotonic clock, which says `seen`, since this server
+  started: otherwise it notes how many it has counted when, and says no.
+  """
+  def claim(db, id, server, boot, at, seen) do
+    case query(db, "select beats, server, boot from runs where destination = ?", [id]) do
       [] ->
-        query(db, "insert into runs (destination, server, at, beat, beats) values (?, ?, ?, ?, 0)", [id, server, at, at])
+        query(db, "insert into runs (destination, server, boot, at, beat, beats) values (?, ?, ?, ?, ?, 0)", [id, server, boot, at, at])
         true
+
+      [%{"server" => ^server, "boot" => began_in}] when began_in != boot ->
+        took(db, id, server, boot, at)
 
       [%{"beats" => beats}] ->
         case query(db, "select beats, at from watched where destination = ? and server = ? and boot = ?", [id, server, boot]) do
           [%{"beats" => ^beats, "at" => since}] when seen - since >= @stale ->
-            query(db, "update runs set server = ?, at = ?, beat = ?, beats = 0 where destination = ?", [server, at, at, id])
-            query(db, "delete from watched where destination = ?", [id])
-            true
+            took(db, id, server, boot, at)
 
           [%{"beats" => ^beats}] ->
             false
@@ -182,6 +192,12 @@ defmodule Backups.Run do
             false
         end
     end
+  end
+
+  defp took(db, id, server, boot, at) do
+    query(db, "update runs set server = ?, boot = ?, at = ?, beat = ?, beats = 0 where destination = ?", [server, boot, at, at, id])
+    query(db, "delete from watched where destination = ?", [id])
+    true
   end
 
   # Does `fun`, and keeps what it raised as the destination's problem, raising it again.
@@ -215,17 +231,18 @@ defmodule Backups.Run do
 
       # The logs and snapshots are read last, once everything else is (`@moduledoc`): they're listed again, for their own pass.
       log? = &(&1 =~ ~r{/(log|snapshot)/\d+$})
-      other = walk(call, opened, began, previous, Path.join(folder, "other"), &(not log?.(&1)), %{listed: 0, sent: 0, sent_bytes: 0})
-      log = walk(call, opened, began, previous, Path.join(folder, "log"), log?, other)
+      other = walk(call, opened, began, previous, "other", &(not log?.(&1)), %{listed: 0, sent: 0, sent_bytes: 0, began: began})
+      log = walk(call, opened, began, previous, "log", log?, other)
 
       # What an app was changing as it began, or is as it ends, may be held in part, so it's left out.
       changing = changing ++ changing(call)
       list = Path.join(folder, "list")
-      {blobs, bytes} = write_list(list, began, [other.file, log.file], changing)
+      {blobs, bytes} = write_list(call, id, list, began, other.parts ++ log.parts, changing)
 
       name = String.pad_leading(Integer.to_string(began), 16, "0")
       Destination.put_file(opened, "backups/" <> name, list)
-      took = System.os_time(:millisecond) - began
+      # From when the first of the backups that carried on from each other began.
+      took = System.os_time(:millisecond) - log.began
       {sent, sent_bytes} = {log.sent, log.sent_bytes}
 
       transaction(call, fn db ->
@@ -237,8 +254,11 @@ defmodule Backups.Run do
           [destination["id"], name, began, took, blobs, bytes, sent, sent_bytes, File.stat!(list).size, digest_file(list)]
         )
 
-        for table <- ~w(problems listed), do: query(db, "delete from #{table} where destination = ?", [id])
+        for table <- ~w(problems listed walked), do: query(db, "delete from #{table} where destination = ?", [id])
       end)
+
+      # What the walks kept of the list, the cut-short ones' too.
+      for key <- Bucket.list(parts(id)), do: Bucket.remove(key)
 
       # The run holds `runs` until it has pruned, as restic holds its lock: a backup started meanwhile would send
       # objects that no backup in `backups` holds yet, which pruning removes.
@@ -367,50 +387,91 @@ defmodule Backups.Run do
   end
 
   # Lists the bucket's blobs that `phase` says are this pass's, a page at a time as the bucket gives them, in its order,
-  # and reads from the last backup's list at `previous` alongside, in the same order, what it held of each by its key
-  # and tag, as a merge of two sorted lists does. A list made by a backup holds its blobs in the order the bucket gave
-  # them, so each is found as it's reached; one that isn't in that order only has what it holds out of it read again.
-  # What the destination doesn't have is read from the bucket and sent, a few at once. Each blob is written to the file
-  # at `file`, a line of JSON each, as the backup that `began` then while it's the one under way. A blob removed since
-  # it was listed isn't there to back up. Gives `state` with how many blobs were listed and sent, and bytes sent.
-  defp walk(call, opened, began, previous, file, phase, state) do
+  # from after the last page a backup cut short got through, and reads from the last backup's list at `previous`
+  # alongside, in the same order, what it held of each by its key and tag, as a merge of two sorted lists does. A list
+  # made by a backup holds its blobs in the order the bucket gave them, so each is found as it's reached; one that isn't
+  # in that order only has what it holds out of it read again. What the destination doesn't have is read from the
+  # bucket and sent, a few at once. What each page adds to the list, a line of JSON a blob, is kept in the bucket among
+  # what's made again when it's missing, and the page as done, by its last key, in `walked`, as the backup that `began`
+  # then while it's the one under way. A blob removed since it was listed isn't there to back up. Gives `state` with
+  # how many blobs were listed and sent, bytes sent, when the first backup that got this far began, and the parts of
+  # the list in order.
+  defp walk(call, opened, began, previous, pass, phase, state) do
     id = opened.destination["id"]
+    walked = transaction(call, &query(&1, "select * from walked where destination = ? and pass = ? order by last", [id, pass]))
+
+    {start, state} =
+      case List.last(walked) do
+        nil -> {nil, state}
+        last -> {last["last"], %{listed: last["listed"], sent: last["sent"], sent_bytes: last["sent_bytes"], began: last["began"]}}
+      end
+
     cursor = %{list: previous && Backups.List.open(previous), head: if(previous, do: nil, else: :done)}
 
     try do
-      File.open!(file, [:write, :binary], fn out ->
-        {_cursor, state} =
-          Bucket.stream_tagged("")
-          |> Stream.concat()
-          |> Stream.filter(fn {key, _tag} -> phase.(key) and not String.starts_with?(key, Bucket.cache("")) end)
-          |> Stream.chunk_every(@page)
-          |> Enum.reduce({cursor, state}, fn page, {cursor, state} ->
-            {matched, cursor} = matched(cursor, page, phase)
-            kept = kept(call, id, page, matched)
-            changed = for {key, _tag} <- page, not is_map_key(kept, key), do: key
+      {_cursor, state, parts} =
+        Bucket.stream_tagged("", start)
+        |> Stream.reject(&(&1 == []))
+        |> Enum.reduce({cursor, state, for(%{"part" => part} <- Enum.reverse(walked), part, do: part)}, fn listed, {cursor, state, parts} ->
+          page = for {key, _tag} = blob <- listed, phase.(key) and not String.starts_with?(key, Bucket.cache("")), do: blob
+          {entries, sent, cursor} = if page == [], do: {[], [], cursor}, else: back_up_page(call, opened, began, page, cursor, phase, state)
+          state = %{state | listed: state.listed + length(entries), sent: state.sent + length(sent), sent_bytes: state.sent_bytes + Enum.sum_by(sent, & &1.stored)}
 
-            {read, sent} =
-              changed
-              |> Enum.chunk_every(@together)
-              |> Enum.reduce({[], []}, fn keys, {read, sent} ->
-                OneCore.Call.stage(call, "Backing up to #{opened.destination["name"]}: #{state.listed + length(read)} blobs listed")
-                {entries, new} = read(call, opened, began, keys)
-                {entries ++ read, new ++ sent}
-              end)
+          {last, _tag} = List.last(listed)
 
-            entries = Enum.sort_by(Map.values(kept) ++ read, & &1.key)
-            for entry <- entries, do: IO.binwrite(out, [JSON.encode!(entry), ?\n])
+          # Named by the backup that made it and the page, which no other backup makes.
+          part =
+            if entries != [] do
+              part = parts(id) <> "#{began}-#{pass}-" <> Base.encode16(:crypto.hash(:sha256, last), case: :lower)
+              :ok = Bucket.write(part, Enum.map(entries, &[JSON.encode!(&1), ?\n]) |> IO.iodata_to_binary())
+              part
+            end
 
-            {cursor,
-             %{state | listed: state.listed + length(entries), sent: state.sent + length(sent), sent_bytes: state.sent_bytes + Enum.sum_by(sent, & &1.stored)}}
+          transaction(call, fn db ->
+            claimed!(db, id, began)
+
+            query(db, "insert into walked (destination, pass, last, part, listed, sent, sent_bytes, began) values (?, ?, ?, ?, ?, ?, ?, ?)", [
+              id,
+              pass,
+              last,
+              part,
+              state.listed,
+              state.sent,
+              state.sent_bytes,
+              state.began
+            ])
           end)
 
-        Map.put(state, :file, file)
-      end)
+          {cursor, state, if(part, do: [part | parts], else: parts)}
+        end)
+
+      Map.put(state, :parts, Enum.reverse(parts))
     after
       if cursor.list, do: Backups.List.close(cursor.list)
     end
   end
+
+  # Backs up the blobs of `page`: those with the same tag as the last backup or a backup cut short (`kept/4`) aren't
+  # read again. Gives the page's blobs as the list holds them, by key, the objects sent, and the cursor after them.
+  defp back_up_page(call, opened, began, page, cursor, phase, state) do
+    {matched, cursor} = matched(cursor, page, phase)
+    kept = kept(call, opened.destination["id"], page, matched)
+    changed = for {key, _tag} <- page, not is_map_key(kept, key), do: key
+
+    {read, sent} =
+      changed
+      |> Enum.chunk_every(@together)
+      |> Enum.reduce({[], []}, fn keys, {read, sent} ->
+        OneCore.Call.stage(call, "Backing up to #{opened.destination["name"]}: #{state.listed + length(read)} blobs listed")
+        {entries, new} = read(call, opened, began, keys)
+        {entries ++ read, new ++ sent}
+      end)
+
+    {Enum.sort_by(Map.values(kept) ++ read, & &1.key), sent, cursor}
+  end
+
+  # Where the parts of the list of the backup under way to `id` are kept.
+  defp parts(id), do: Bucket.cache("backups/#{id}/")
 
   # Of the last backup's blobs, those of `page`'s keys, as `cursor` reaches them, and the cursor after them.
   defp matched(cursor, page, phase) do
@@ -528,18 +589,29 @@ defmodule Backups.Run do
   end
 
   # Writes the list of blobs of the backup that `began` at `path`, as JSON as `one restore` reads it, from the lines of
-  # JSON in each of `parts`, leaving out the blobs under `changing`. Gives how many blobs it holds and their bytes.
-  defp write_list(path, began, parts, changing) do
+  # JSON in each of `parts`, read from the bucket, leaving out the blobs under `changing`. Gives how many blobs it holds
+  # and their bytes. A part that's gone, as what's made again when it's missing may be, has the next backup to `id`
+  # list the bucket again from the start.
+  defp write_list(call, id, path, began, parts, changing) do
     File.open!(path, [:write, :binary], fn out ->
       IO.binwrite(out, ~s({"at":#{began},"blobs":[))
 
       {blobs, bytes} =
         parts
-        |> Stream.flat_map(&File.stream!/1)
+        |> Stream.flat_map(fn part ->
+          case Bucket.read(part) do
+            {:ok, lines, _tag} ->
+              String.split(lines, "\n", trim: true)
+
+            :absent ->
+              transaction(call, &query(&1, "delete from walked where destination = ?", [id]))
+              raise "Part of the backup's list was removed from the bucket, so the next backup lists the bucket again."
+          end
+        end)
         |> Stream.map(&{&1, JSON.decode!(&1)})
         |> Stream.reject(fn {_line, %{"key" => key}} -> String.starts_with?(key, changing) end)
         |> Enum.reduce({0, 0}, fn {line, %{"size" => size}}, {blobs, bytes} ->
-          IO.binwrite(out, [if(blobs > 0, do: ",", else: ""), String.trim_trailing(line, "\n")])
+          IO.binwrite(out, [if(blobs > 0, do: ",", else: ""), line])
           {blobs + 1, bytes + size}
         end)
 

@@ -1,7 +1,8 @@
 # A restore never brings back part of something that was being erased: `elixir apps/backups/server/checks/restore.exs`.
 # It runs the real `Backups.Run` backing up to a destination, a folder here, while the real `SoftDelete` purges an item, in every interleaving
 # the bucket could take their calls (`tooling/explore`), then restores what the backup holds of it, and
-# checks each artifact of the item came back whole or not at all.
+# checks each artifact of the item came back whole or not at all. And a backup cut short at any step is carried on by
+# its server, started again, from the last page of the bucket's listing it got through, and finishes whole.
 root = Path.expand("../../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}])
 
@@ -62,6 +63,26 @@ defmodule OneCore.Hooks do
   def collect("backups.changing" = hook, about, principal) do
     call = %{app: "soft-delete", own: struct(OneCore.Artifact, prefix: "network/own/soft-delete/"), actor: elem(principal, 0), subject: elem(principal, 1)}
     {:ok, %{"soft-delete" => SoftDelete.hook(hook, about, call)}, %{}}
+  end
+end
+
+# The model checker's bucket, keeping where each listing of the bucket started after.
+defmodule Listings do
+  def started, do: for({_at, start} <- :ets.tab2list(__MODULE__) |> Enum.sort(), do: start)
+
+  def start do
+    if :ets.whereis(__MODULE__) == :undefined, do: :ets.new(__MODULE__, [:named_table, :public, :ordered_set]), else: :ets.delete_all_objects(__MODULE__)
+    Application.put_env(:one_core, :bucket, {__MODULE__, nil})
+  end
+
+  def list_tagged_page(where, prefix, next, start_after) do
+    if next == nil, do: :ets.insert(__MODULE__, {System.unique_integer([:monotonic]), start_after})
+    Explore.Bucket.list_tagged_page(where, prefix, next, start_after)
+  end
+
+  for {name, arity} <- [read: 2, read_all: 2, download_file: 3, write: 4, upload_file: 4, replace: 5, writer: 2, list: 2, folders: 2, remove: 2, size: 2, link: 4] do
+    arguments = Macro.generate_arguments(arity, __MODULE__)
+    defdelegate unquote(name)(unquote_splicing(arguments)), to: Explore.Bucket
   end
 end
 
@@ -136,6 +157,44 @@ Explore.main([
       cond do
         run.results.backup != :cut and not match?({_, _}, run.results.backup) -> "the backup ended #{inspect(run.results.backup)}"
         (part = parts.()) != [] -> "the restore brought back part of it: #{Enum.join(part, ", ")}"
+        true -> nil
+      end
+    end
+  },
+  %{
+    # The server a backup began on stops at any step and starts again (a backup cut short in a server's process is gone
+    # with it), and backs up again. It takes the backup over at once, lists the bucket on from the last page the one cut
+    # short got through in each pass, and finishes with every blob. Cut short again and again, each one carries on from
+    # the last, so a backup finishes in about the time it takes uncut plus each start again, however often that is.
+    name: "a backup cut short at any step is carried on by its server, started again, and finishes whole",
+    world: fn ->
+      world.()
+      # More pages, a database's log and snapshot among them, for its second pass.
+      for key <- ~w(users/alice/made/notes/1/text users/alice/made/notes/2/text users/alice/own/notes/log/1 users/alice/own/notes/snapshot/1),
+          do: Explore.Bucket.put(key, key)
+
+      Listings.start()
+    end,
+    requests: Map.take(requests, [:backup]),
+    crashes: 1,
+    always: fn run ->
+      walked = Backups.transaction(backups, &Backups.query(&1, "select pass, max(last) as last from walked group by pass", []))
+      got_to = Map.new(walked, &{&1["pass"], &1["last"]})
+      Listings.start()
+      # Starting again takes a while.
+      Explore.jump(60_000)
+      carried = if run.results.backup == :cut, do: Backups.Run.back_up(backups, disk, "started again"), else: elem(run.results.backup, 1)
+      kept = with %{name: name} <- carried, do: for(blob <- JSON.decode!(File.read!(Path.join([folder, "backups", name])))["blobs"], do: blob["key"])
+      # What an app is changing is left out of a backup (`Backups.Run`).
+      {:ok, changing, _} = OneCore.Hooks.collect("backups.changing", %{}, {nil, "network"})
+      changing = changing |> Map.values() |> List.flatten()
+      blobs = for blob <- Explore.Bucket.list_all(""), not String.starts_with?(blob, ["cache/" | changing]), do: blob
+
+      cond do
+        not is_map(carried) -> "the backup wasn't carried on: #{inspect(carried)}"
+        run.results.backup == :cut and Listings.started() != [got_to["other"], got_to["log"]] -> "it listed from #{inspect(Listings.started())}, not from where the one cut short got to, #{inspect(got_to)}"
+        kept != blobs -> "the backup holds #{inspect(kept)}, not every blob, #{inspect(blobs)}"
+        Explore.Bucket.list_all("cache/") != [] -> "the parts of its list are still there: #{inspect(Explore.Bucket.list_all("cache/"))}"
         true -> nil
       end
     end
