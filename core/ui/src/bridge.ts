@@ -431,7 +431,6 @@ export const changed: typeof Page.changed = (listener) => {
   listeners.add(listener)
   return () => void listeners.delete(listener)
 }
-}
 /** What's open over the page (`covers`), which its host hears of, so its Back shuts it. */
 const over: { shut: () => void; layer: boolean }[] = []
 /// What the device's Back shuts: the last opened of what's drawn over the page (a sheet, a menu, a dialog), which is above
