@@ -222,19 +222,19 @@ impl DeviceAuthorization {
     }
 
     /// Waits for this device's person to answer, asking the network's authorization server as often as it allows,
-    /// and at once when told it's approved (`Client::approved`), and again after an ask that wasn't answered, as a
-    /// phone that's offline for a moment asks: `Ok` once they approved it, or why it isn't, if they stopped it or its
-    /// code ended first.
+    /// and at once when told it's approved or its person is back (`Client::approved`, `Client::reconnect`), and again
+    /// after an ask that wasn't answered, as a phone that's offline for a moment asks: `Ok` once they approved it, or
+    /// why it isn't, if they stopped it or its code ended first. A code that ended isn't asked about again until it's
+    /// told, as nobody is there to see it was replaced: a device left showing one asked all night (2 to 5 Dec).
     async fn wait_for_approval(&self, told: &tokio::sync::Notify) -> Result<(), NotApproved> {
         let mut interval = self.interval;
         loop {
-            tokio::select! {
-                _ = sleep(interval) => {}
-                // Told it's approved (`Client::approved`).
-                _ = told.notified() => {}
-            }
-            if Instant::now() > self.expires {
-                return Err(NotApproved::Expired);
+            let told_now = tokio::select! {
+                _ = sleep(interval) => false,
+                _ = told.notified() => true,
+            };
+            if !told_now && Instant::now() > self.expires {
+                told.notified().await;
             }
             let ask = serde_urlencoded::to_string([
                 ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),

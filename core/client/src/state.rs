@@ -282,6 +282,8 @@ impl Client {
         if self.state.borrow().connection() == Connection::Offline {
             self.again.notify_one();
         }
+        // A device that shows a code asks whether its person approved it, which a code that ended waits for.
+        self.approval.notify_one();
     }
 
     /// Has a device that shows a code ask now whether its person approved it, as it would when told so by a push, rather

@@ -19,8 +19,8 @@ pub enum Heard {
 }
 
 /// The longest a device waits between asks while its code is still pending: RFC 8628 §3.5 has a device wait at least the
-/// `interval` the edge gave and lets it wait longer, as a code left for hours is asked about 120 times an hour, not 720.
-const PENDING_AT_MOST: Duration = Duration::from_secs(30);
+/// `interval` the edge gave and lets it wait longer, as a code left for its half hour is asked about 15 times, not 360.
+const PENDING_AT_MOST: Duration = Duration::from_secs(5 * 60);
 
 /// What a device that waits `interval` between asks does with an answer: whether the edge agreed and what it said, or
 /// none, as where a phone was offline for a moment, which it asks again. A code still pending is asked about half again
