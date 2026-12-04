@@ -85,8 +85,24 @@ defmodule OneCore.Apps.Git do
          do: {:ok, String.split(out, "\n", trim: true)}
   end
 
-  @doc "Whether a copy has `commit` in its history."
-  def has?(copy, commit), do: match?({:ok, _}, git(copy, ["cat-file", "-e", "--end-of-options", "#{commit}^{commit}"]))
+  @doc """
+  Which of `commits` a copy has in its history, in one run of git: a run for each takes 0.3 s where it hasn't the
+  commit, and one a blob-less clone hasn't it fetches from the remote first, which has none of it either.
+  """
+  def present(_copy, []), do: MapSet.new()
+
+  def present(copy, commits) do
+    wants = copy <> ".wants"
+    File.write!(wants, Enum.map(commits, &[&1, "\n"]))
+
+    try do
+      with {:ok, out} <- git(copy, ["cat-file", "--batch-check=%(objectname) %(objecttype)"], true, in: wants, env: [{"GIT_NO_LAZY_FETCH", "1"}]) do
+        for line <- String.split(out, "\n", trim: true), [commit, "commit"] <- [String.split(line, " ")], into: MapSet.new(), do: commit
+      end
+    after
+      File.rm(wants)
+    end
+  end
 
   @doc "The tree of `path` at `commit`, which is the same for two commits only where its files are."
   def tree(copy, commit, path), do: git(copy, ["rev-parse", "--verify", "--quiet", "--end-of-options", "#{commit}:#{path}"])
@@ -119,16 +135,18 @@ defmodule OneCore.Apps.Git do
 
   # Each run of git is a span of the call's trace, named for its command, so a deploy's trace says where its fetch's
   # time goes.
-  defp git(folder, args, trim \\ true) do
+  defp git(folder, args, trim \\ true, options \\ []) do
     Tracer.with_span "git #{hd(args -- @untrusted)}" do
-      run(folder, args, trim)
+      run(folder, args, trim, options)
     end
   end
 
-  defp run(folder, args, trim) do
+  defp run(folder, args, trim, options) do
     with {:ok, git} <- Programs.path(:git) do
+      options = Keyword.update(options, :env, [{"GIT_TERMINAL_PROMPT", "0"}], &[{"GIT_TERMINAL_PROMPT", "0"} | &1])
+
       # An archive is its output alone; anything else is said with what git says.
-      case Command.run([git | @bytes] ++ ["-C", folder | args], @timeout, env: [{"GIT_TERMINAL_PROMPT", "0"}]) do
+      case Command.run([git | @bytes] ++ ["-C", folder | args], @timeout, options) do
         %{exit: 0, stdout: out} -> {:ok, if(trim, do: String.trim(out), else: out)}
         %{stdout: out, stderr: errors} -> {:error, "git #{hd(args -- @untrusted)} said: #{String.trim(out <> errors)}"}
       end

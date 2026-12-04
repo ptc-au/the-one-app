@@ -221,15 +221,19 @@ defmodule OneCore.Apps.Lifecycle do
 
   # The app a repo's app is a fork of, by its artifact, as GitHub has a fork: an app of another
   # repo, itself no fork, at the same folder of a repo whose history this one's shares, by their first commit, or for
-  # one deployed before that was kept, by its commit being in this one's history. `nil` for none.
+  # one deployed before that was kept, by its commit being in this one's history, which git is asked of all at once.
+  # `nil` for none.
   defp fork(copy, roots, repo, path) do
-    Enum.find_value(Deploy.deployed(), fn
-      %{repo: theirs, from: %{"commit" => commit} = from} = app when theirs not in [nil, repo] ->
-        shared = from["fork"] == nil and if(from["root"], do: from["root"] in roots, else: Git.has?(copy, commit))
-        if shared and (from["path"] || folder(copy, commit, Path.basename(app.app))) == path, do: app.app
+    apps =
+      for %{repo: theirs, from: %{"commit" => _} = from} = app <- Deploy.deployed(),
+          theirs not in [nil, repo] and from["fork"] == nil and from["path"] in [nil, path],
+          do: app
 
-      _app ->
-        nil
+    present = Git.present(copy, for(%{from: from} <- apps, from["root"] == nil, do: from["commit"]))
+
+    Enum.find_value(apps, fn %{from: %{"commit" => commit} = from} = app ->
+      shared = if from["root"], do: from["root"] in roots, else: commit in present
+      if shared and (from["path"] || folder(copy, commit, Path.basename(app.app))) == path, do: app.app
     end)
   end
 
