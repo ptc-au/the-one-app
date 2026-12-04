@@ -277,15 +277,15 @@ const own = () => security.owner.startsWith("users/")
 /// Whether this device can hold the key: a browser can't, so `vault_security` names no device for it.
 const holder = () => security.device != null
 
-/// Unlock with Passkey, every step of a Vault's readiness: the network's sign-in page, in the device's browser, makes
-/// its person's key if there's none, lets this device hold it, and hands it to the servers waiting for it, once the
-/// passkey's used there (`sign-in`'s `unlock_with_passkey`). A group's or the network's Vault is handed to its
-/// servers by the key of whoever owns it. Coming back, the Vault shows what changed.
+/// Unlock with Passkey, every step of a Vault's readiness: the passkey makes its person's key if there's none, lets
+/// this device hold it, and hands it to the servers waiting for it, in the phone's own passkey sheet, or on the
+/// network's sign-in page in the device's browser (`sign-in`'s `with-passkey`). A group's or the network's Vault is
+/// handed to its servers by the key of whoever owns it. The Vault shows what changed as it's told, or as it comes back.
 async function unlockWithPasskey() {
   try {
     if (own() && holder()) await call("encryption_ask", {})
-    const link = await call("sign-in_unlock_with_passkey", own() ? { device: security.device ?? undefined } : { scope: whose() })
-    await opening(JSON.parse(link).link)
+    const { unlockWithPasskey } = await component("sign-in", "with-passkey")
+    await unlockWithPasskey(own() ? { device: security.device ?? undefined } : { scope: whose() })
   } catch (error) {
     toast(error as Error)
   }

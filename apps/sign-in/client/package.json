@@ -5,7 +5,8 @@
     "./people": "./people.tsx",
     "./ai": "./ai.tsx",
     "./show-code": "./show-code.tsx",
-    "./unlock-code": "./unlock-code.tsx"
+    "./unlock-code": "./unlock-code.tsx",
+    "./with-passkey": "./with-passkey.ts"
   },
   "dependencies": {
     "@hpke/chacha20poly1305": "1.8.0",

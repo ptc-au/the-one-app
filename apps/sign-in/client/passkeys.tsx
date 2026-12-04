@@ -4,11 +4,13 @@
 // key, which it says the next time it's used, gets the key encrypted to it by a device that holds it, here, once its
 // person says it may. Whoever uses it has their key from then on, so a passkey nobody here allowed never does. Above
 // them are the servers waiting for a key that a passkey hands over, their person's own or a group's or the
-// network's they own, each with Use Passkey, which opens the sign-in page to do it (`unlock_with_passkey`).
+// network's they own, each with Use Passkey. A phone's own passkey sheet makes and uses them here, and the sign-in
+// page in the device's browser elsewhere (`with-passkey.ts`).
 import { createEffect, createMemo, createProjection, refresh, Show } from "solid-js"
-import { Avatar, Button, call, changed, client, confirm, date, Errored, List, Loading, open, pickFiles, refreshAvatars, Row, Screen, Section, Spinner, toast, upload, visible } from "ui"
+import { Avatar, Button, call, changed, client, confirm, date, Errored, List, Loading, pickFiles, refreshAvatars, Row, Screen, Section, Spinner, toast, upload, visible } from "ui"
 import { Remove } from "./mine.tsx"
 import { Username } from "./username.tsx"
+import { addPasskey, unlockWithPasskey } from "./with-passkey.ts"
 
 /** A passkey, as `sign-in_devices` answers it. */
 interface Passkey {
@@ -175,14 +177,16 @@ async function remove(passkey: Passkey) {
   refresh(mineAnswer)
 }
 
-/// Opens a link in the device's browser, from a tool that makes it.
-const opens = (tool: string, inputs?: object) => async () => {
+/// Adds a passkey, or uses one to hand the key over, and looks at them again where it was done here.
+const passkey = (done: () => Promise<boolean>) => async () => {
   try {
-    await open(JSON.parse(await call(tool, inputs)).link)
+    if (await done()) again()
   } catch (error) {
     toast(error as Error)
   }
 }
+const adding = passkey(() => addPasskey())
+const unlocking = passkey(() => unlockWithPasskey())
 
 /// Whose key servers wait for, as a row says it.
 const whose = (scope?: string) => (scope === undefined ? "your" : scope === "network" ? "the network's" : `${scope.split("/").pop()}'s`)
@@ -203,7 +207,7 @@ function Waiting() {
           <Row
             heading={`${listed(servers())} ${servers().length === 1 ? "is" : "are"} waiting for ${keys()}`}
             text={`Your passkey hands ${waitingFor()!.length === 1 ? "it" : "them"} over.`}
-            action={<Button variant="secondary" onPress={opens("sign-in_unlock_with_passkey")}>Use Passkey</Button>}
+            action={<Button variant="secondary" onPress={unlocking}>Use Passkey</Button>}
           />
         </List>
       </Section>
@@ -212,7 +216,7 @@ function Waiting() {
 }
 
 // A button of its own for each screen that has it: one made here would be shared by all, outside any of them.
-const opening = () => <Button onPress={opens("sign-in_add_passkey")}>Add Passkey</Button>
+const opening = () => <Button onPress={adding}>Add Passkey</Button>
 
 // The devices are read by `<Show>`, outside the `<Screen>`, which keeps what's thrown inside it to itself and draws nothing.
 /// Sign In & Security, as Settings draws it: a section of its own, which Back leaves on a phone.
@@ -230,7 +234,7 @@ export default function SignInAndSecurity(props: Shown) {
               when={all().passkeys.length}
               fallback={
                 <List>
-                  <Row heading="No passkey" text="Add one to sign in on a new device, and to unlock your key there." action={<Button variant="secondary" onPress={opens("sign-in_add_passkey")}>Add Passkey</Button>} />
+                  <Row heading="No passkey" text="Add one to sign in on a new device, and to unlock your key there." action={<Button variant="secondary" onPress={adding}>Add Passkey</Button>} />
                 </List>
               }
             >
@@ -250,7 +254,7 @@ export default function SignInAndSecurity(props: Shown) {
                   set() || allows() ? (
                     <>
                       {set() ? (
-                        <Button variant="secondary" onPress={opens("sign-in_unlock_with_passkey")}>Set Up</Button>
+                        <Button variant="secondary" onPress={unlocking}>Set Up</Button>
                       ) : (
                         <Button variant="secondary" onPress={() => allow(passkey())}>Allow</Button>
                       )}

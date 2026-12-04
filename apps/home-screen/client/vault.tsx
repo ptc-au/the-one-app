@@ -8,7 +8,7 @@
 // it and hands it to every server waiting for it, with one passkey. Coming back, the picture shows it done, the lock
 // shut on the Vault or opened off it, and the button goes on. Later goes on without it: Vault in Settings still asks.
 import { createEffect, createMemo, createProjection, createSignal, For, isPending, onCleanup, refresh, Show } from "solid-js"
-import { Button, call, changed, client, component, defineVars, Icon, illustration, Image, Loading, open as opening, Pressable, safeArea, ScrollView, Sheet, styles, Text, toast, tokens, type Element, View, visible } from "ui"
+import { Button, call, changed, client, component, defineVars, Icon, illustration, Image, Loading, Pressable, safeArea, ScrollView, Sheet, styles, Text, toast, tokens, type Element, View, visible } from "ui"
 import { Box, circle, Panel, type Part, rect, Shape, Words } from "./art.tsx"
 import { amazon, google, microsoft, stripe } from "./slides.tsx"
 import { network } from "./welcome.tsx"
@@ -289,9 +289,10 @@ export function VaultStep(props: { kind: VaultStepKind; width: number; height: n
         : `${google() ? "Google got you in. " : ""}Your passkey is how you'll get in from now on, and the only thing that opens your Vault.`
       : `Your Vault holds your saved passwords and accounts. ${google() ? "Google signed you in" : "You signed in"}, but only your passkey can unlock it on this device.`
 
-  // Vault's own Unlock with Passkey (accounts.tsx): this device asks for the key, then the sign-in page, in the device's
-  // browser, makes it if there's none, lets this device hold it and hands it to the servers waiting for it. The ask and
-  // the link are asked at once, and the page reads who's asking only once its passkey is used.
+  // Vault's own Unlock with Passkey (accounts.tsx): this device asks for the key, then the passkey makes it if there's
+  // none, lets this device hold it and hands it to the servers waiting for it, in the phone's own passkey sheet or on
+  // the sign-in page in the device's browser (`sign-in`'s `with-passkey`). Who's asking is read only once the passkey
+  // is used, after the ask.
   const [starting, setStarting] = createSignal(false)
   const [asked, setAsked] = createSignal(false)
   const unlock = async () => {
@@ -300,11 +301,9 @@ export function VaultStep(props: { kind: VaultStepKind; width: number; height: n
       const { device } = security
       // Someone who joined with Google has no passkey yet: Add Passkey's link makes one, and goes on to make their key
       // and let this device hold it (`unlock` in its link, `apps/sign-in/edge/page/page.tsx`).
-      const passkeys = setUp() ? (await json<{ passkeys: unknown[] }>("sign-in_devices")).passkeys.length : 1
-      const asking = device ? call("encryption_ask", {}) : undefined
-      const [, { link }] = await Promise.all([asking, passkeys ? json<{ link: string }>("sign-in_unlock_with_passkey", device ? { device } : {}) : json<{ link: string }>("sign-in_add_passkey").then(({ link }) => ({ link: `${link}&unlock=${device ?? ""}` }))])
+      const [passkeys, { addPasskey, unlockWithPasskey }] = await Promise.all([setUp() ? json<{ passkeys: unknown[] }>("sign-in_devices").then((mine) => mine.passkeys.length) : 1, component("sign-in", "with-passkey"), device && call("encryption_ask", {})])
       setAsked(true)
-      await opening(link)
+      await (passkeys ? unlockWithPasskey(device ? { device } : {}) : addPasskey({ unlock: device ?? "" }))
     } catch (error) {
       toast(error as Error)
     } finally {
