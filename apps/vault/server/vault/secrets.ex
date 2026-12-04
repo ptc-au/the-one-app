@@ -10,6 +10,11 @@ defmodule Vault.Secrets do
   """
   alias OneCore.{Call, Edge}
 
+  defmodule Unproven do
+    @moduledoc "What the edge refused to open a secret for: no call its person's device signed, and no grant of theirs. Its message says why."
+    defexception [:message]
+  end
+
   @doc "What the call that asks shows of its person's asking: what their device signed, which the edge checks."
   def signed(%Call{} = call), do: (Call.client(call) || %{})["signed"]
 
@@ -25,7 +30,10 @@ defmodule Vault.Secrets do
 
     case Edge.ask!([method: :post, url: address <> path, body: json, headers: [{"content-type", "application/json"}], resend: false, decode_body: false], path) do
       %{status: 200, body: answer} -> JSON.decode!(answer)
-      %{status: 422, body: answer} -> raise JSON.decode!(answer)["error"]
+      %{status: 422, body: answer} ->
+        answer = JSON.decode!(answer)
+        if answer["unproven"], do: raise(Unproven, answer["unproven"]), else: raise(answer["error"])
+
       %{status: status} -> raise "The network's edge couldn't do that with the Vault's secrets (#{status})."
     end
   end

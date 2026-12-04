@@ -200,10 +200,18 @@ defmodule Vault.Items do
 
   @doc """
   What a use of an item's secret that nobody asked for, as a scheduled job's, says of it: where the edge opened it
-  for no call its person's device signed and no grant of theirs (`unproven`), its person is asked to allow it while
+  for no call its person's device signed and no grant of theirs (`unproven`), or refused to (`use` raised), its person is asked to allow it while
   they're away, by a grant in Sign In & Security (`vault_use`), on the item and once in a notification; where it was
   granted, that's done. A call its person asked for says nothing of a grant.
   """
+  def away(call, db, item, use) when is_function(use, 0) do
+    use.()
+  rescue
+    refused in Secrets.Unproven ->
+      away(call, db, item, refused.message)
+      reraise Secrets.Unproven, [message: "#{item["name"]} is used while its person is away only once they allow it, on it in Vault (#{refused.message})."], __STACKTRACE__
+  end
+
   def away(call, db, item, unproven) do
     asking? = get_in(item, ["status", "action", "tool"]) == "grant"
 

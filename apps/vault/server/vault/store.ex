@@ -251,7 +251,7 @@ defmodule Vault.Store do
   def quietly(what, fun) do
     fun.()
   rescue
-    error in RuntimeError -> reraise error, __STACKTRACE__
+    error in [RuntimeError, Vault.Secrets.Unproven] -> reraise error, __STACKTRACE__
     error -> raise "#{what} didn't work (#{inspect(error.__struct__)})."
   end
 end

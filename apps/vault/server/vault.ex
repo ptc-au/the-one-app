@@ -813,7 +813,7 @@ defmodule Vault do
   end
 
   defp opened(call, db, found, %{"sealed" => _} = kept) do
-    {value, unproven} = Secrets.open(call, Store.artifact(db, found["id"]), kept, nil)
+    {value, unproven} = Items.away(call, db, found, fn -> Secrets.open(call, Store.artifact(db, found["id"]), kept, nil) end)
     Items.away(call, db, found, unproven)
     value
   end
@@ -831,7 +831,7 @@ defmodule Vault do
     Store.quietly("Signing with #{field}", fn ->
       found = Access.may!(Items.find!(call, db, item), {:app, call.app_artifact})
       kept = Items.field(found, field) || raise "#{found["name"]} has no field named #{field}."
-      %{jwt: jwt, unproven: unproven} = Secrets.jwt(call, Store.artifact(db, found["id"]), kept, claims)
+      %{jwt: jwt, unproven: unproven} = Items.away(call, db, found, fn -> Secrets.jwt(call, Store.artifact(db, found["id"]), kept, claims) end)
       Items.away(call, db, found, unproven)
       jwt
     end)
@@ -1305,12 +1305,14 @@ defmodule Vault do
       ended? = oauth != nil and oauth["expires"] <= Store.now() + 60
       artifact = Store.artifact(db, item["id"])
       used = if ended?, do: renewed.(item), else: item
-      response = Secrets.fetch(call, artifact, used, request)
-
       response =
-        if oauth != nil and response.status == 401 and not ended?,
-          do: Secrets.fetch(call, artifact, renewed.(used), request),
-          else: response
+        Items.away(call, db, item, fn ->
+          response = Secrets.fetch(call, artifact, used, request)
+
+          if oauth != nil and response.status == 401 and not ended?,
+            do: Secrets.fetch(call, artifact, renewed.(used), request),
+            else: response
+        end)
 
       Items.away(call, db, item, response.unproven)
       Map.delete(response, :unproven)
