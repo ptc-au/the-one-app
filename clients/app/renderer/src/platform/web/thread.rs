@@ -120,6 +120,16 @@ impl Thread {
 
     pub fn fire(&mut self) {}
 
+    /// Nothing: a browser freezes its hidden page itself, all of it, telling its document `freeze` and `resume`
+    /// (Chrome's Page Lifecycle API), and can't tell when its person is away.
+    pub fn freeze(&mut self) {}
+
+    pub fn resume(&mut self) {}
+
+    pub fn frozen(&self) -> bool {
+        false
+    }
+
     /// A frame's page is told the display showed a frame, as it asked: what asked for one runs.
     pub fn frame(&mut self, time: f64) {
         if let Some(node) = self.frame {

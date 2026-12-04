@@ -46,6 +46,8 @@ impl Screen {
             return;
         }
         self.visible = visible;
+        // Resumed before it's told, so it hears it; frozen only after, as it's told first (`lifecycle`).
+        self.lifecycle();
         for child in self.frames.values_mut() {
             child.screen.shown(visible);
         }
@@ -63,10 +65,72 @@ impl Screen {
     /// Its page, and each frame's, is told whether it's seen (`hostContext.visible`, as the DOM's `visibilityState`
     /// says it): not while it's put away, or its app is in the background, where it keeps what it shows and the keyboard.
     pub fn seen(&mut self, seen: bool) {
+        self.backgrounded = !seen;
+        self.lifecycle();
         for child in self.frames.values_mut() {
             child.screen.seen(seen);
         }
         self.message(&json!({"jsonrpc": "2.0", "method": "ui/notifications/host-context-changed", "params": {"visible": seen}}));
+    }
+
+    /// Its page's lifecycle (`crate::lifecycle`) as what it depends on is now: frozen, with its frames' pages, once it's
+    /// been hidden long enough or its person is away, unless something keeps it awake, and resumed as that changes. A
+    /// frame's page is its window's: frozen and resumed with it.
+    pub(crate) fn lifecycle(&mut self) {
+        if self.nested {
+            return;
+        }
+        let now = crate::lifecycle::Now {
+            at: self.js.clock().now().max(0.0) as u64,
+            seen: self.menu_bar || (self.visible && !self.backgrounded),
+            focused: self.active,
+            idle: self.idle,
+            touched: self.touched,
+            awake: self.awake(),
+        };
+        match self.lifecycle.step(now) {
+            Some(crate::lifecycle::Do::Freeze) => self.freeze(true),
+            Some(crate::lifecycle::Do::Resume) => self.freeze(false),
+            None => {}
+        }
+    }
+
+    /// Where its page is in its lifecycle, and when, on its clock, it's next frozen if nothing changes first.
+    pub fn lifecycle_state(&self) -> (crate::lifecycle::State, Option<u64>) {
+        (self.lifecycle.state, self.lifecycle.due())
+    }
+
+    /// Freezes its page and its frames' pages, or resumes them.
+    fn freeze(&mut self, freeze: bool) {
+        eprintln!("{} its page", if freeze { "froze" } else { "resumed" });
+        if freeze {
+            self.js.freeze();
+        } else {
+            self.js.resume();
+        }
+        for child in self.frames.values_mut() {
+            child.screen.freeze(freeze);
+        }
+    }
+
+    /// Whether something keeps its page awake, as Chrome keeps a tab with a live WebRTC connection: a call (a voice), or
+    /// a live video, its own or a frame's page's.
+    fn awake(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        let own = !self.voices.is_empty() || !self.videos.is_empty();
+        #[cfg(target_arch = "wasm32")]
+        let own = false;
+        own || self.frames.values().any(|child| child.screen.awake())
+    }
+
+    /// It was touched, by its person or an agent's inspector: it isn't away for `AWAY` from now, whatever the device's
+    /// idle time says.
+    pub(crate) fn here(&mut self) {
+        if self.nested {
+            return;
+        }
+        self.touched = Some(self.js.clock().now().max(0.0) as u64);
+        self.lifecycle();
     }
 
     /// The window button last pressed, once, for its window to do.
@@ -83,6 +147,10 @@ impl Screen {
     /// was being composed in it.
     pub fn activate(&mut self, active: bool) {
         self.active = active;
+        if active {
+            self.here();
+        }
+        self.lifecycle();
         self.editing.blink = self.js.clock().now();
         if let Some(id) = self.focus.focused.filter(|id| !active && self.editing.fields.contains_key(id)) {
             self.edit(id, Field::finish_composition);
@@ -124,6 +192,10 @@ impl Screen {
         page.text_size = self.text_size;
         page.full_screen = self.full_screen;
         page.visible = self.visible;
+        page.backgrounded = self.backgrounded;
+        page.idle = self.idle;
+        page.touched = self.touched;
+        page.menu_bar = self.menu_bar;
         page.active = self.active;
         page.touch = self.touch;
         page.see_through = self.see_through;

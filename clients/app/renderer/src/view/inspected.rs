@@ -33,6 +33,8 @@ impl Screen {
     /// each node was drawn as the last frame laid it out, so it's asked once a frame has been drawn after what changed
     /// last. `reply` is told once, at once but for `settle`.
     pub fn inspect(&mut self, request: Request, reply: Reply) {
+        // An agent driving it is using it, as its person would be, though the device's idle time says nobody is.
+        self.here();
         if request.op == "settle" {
             let deadline = Duration::from_secs_f64(request.f64("deadline").unwrap_or(5000.0).max(0.0) / 1000.0);
             let started = Instant::now();

@@ -202,6 +202,16 @@ pub struct Screen {
     chrome: Chrome,
     /// Whether its window is on screen, as its page is told (its host context's `visible`): a panel put away isn't.
     visible: bool,
+    /// Whether its app is in the background, as a phone's is (`seen`).
+    backgrounded: bool,
+    /// Whether its device says its person is away (its host context's `idle`), and when, on its clock, its page was last
+    /// touched (`crate::lifecycle`).
+    idle: bool,
+    touched: Option<u64>,
+    /// A menu bar extra's page, seen while its icon is, its panel put away or not (`crate::lifecycle`).
+    pub menu_bar: bool,
+    /// Where its page is in its lifecycle: frozen while it's long hidden or its person is away (`crate::lifecycle`).
+    lifecycle: crate::lifecycle::Lifecycle,
     /// What the window keeps for itself at each of its page's edges: a computer's title bar, its traffic lights or
     /// caption buttons, and its title; a phone's status bar, notch and home indicator. The host sets it as the
     /// window opens and as it changes, and the page is told it as an MCP App is, its host context's `safeAreaInsets`,
@@ -424,6 +434,11 @@ impl Screen {
             tip: None,
             tipped: false,
             visible: true,
+            backgrounded: false,
+            idle: false,
+            touched: None,
+            menu_bar: false,
+            lifecycle: crate::lifecycle::Lifecycle::default(),
             insets: Edges::default(),
             title_bar: [0; 2],
             room: Size::default(),

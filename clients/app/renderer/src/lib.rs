@@ -14,6 +14,7 @@ pub mod inspect;
 #[cfg(not(target_arch = "wasm32"))]
 mod intl;
 pub mod js;
+pub mod lifecycle;
 pub mod motion;
 pub mod mutants;
 pub mod platform;

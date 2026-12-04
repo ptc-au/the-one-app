@@ -55,7 +55,18 @@ impl Screen {
             self.told_height = self.told_height.filter(|_| self.inline == (mode == "inline"));
             self.inline = mode == "inline";
         }
+        // Whether its person is away from the device, as its host says, or back: told before it's frozen, and after it's
+        // resumed (`lifecycle`).
+        let idle = [&message["params"]["idle"], &message["result"]["hostContext"]["idle"]].into_iter().find_map(Value::as_bool);
+        if idle == Some(false) {
+            self.idle = false;
+            self.lifecycle();
+        }
         self.js.send("message", message);
+        if idle == Some(true) {
+            self.idle = true;
+            self.lifecycle();
+        }
         if asked.is_some() {
             self.heard = self.js.sent();
         }
@@ -99,7 +110,9 @@ impl Screen {
         // For a test, a picture decoded is there at its time on its clock (`Pictures::due`).
         let pictures = self.pictures.due().map(|ms| Duration::from_secs_f64(ms / 1000.0));
         let hover = self.hover_after.map(|at| Duration::from_secs_f64((at - self.js.clock().now()).max(0.0) / 1000.0));
-        settle.into_iter().chain(self.blinks()).chain(self.finger_hold()).chain(frames).chain(pictures).chain(hover).min()
+        // Frozen as it's been hidden long enough (`crate::lifecycle`), on its clock, which no time passes on while paused.
+        let freeze = self.lifecycle.due().filter(|_| !self.js.clock().paused()).map(|at| Duration::from_secs_f64((at as f64 - self.js.clock().now()).max(0.0) / 1000.0));
+        settle.into_iter().chain(self.blinks()).chain(self.finger_hold()).chain(frames).chain(pictures).chain(hover).chain(freeze).min()
     }
 
     /// Whether its page, or a frame's in it, asked for the display's next frame (`requestAnimationFrame`).
@@ -124,6 +137,8 @@ impl Screen {
             child.screen.fire();
         }
         self.pump();
+        // Hidden long enough, it's frozen now.
+        self.lifecycle();
         self.tell_settled();
         if self.hover_after.is_some_and(|at| at <= self.js.clock().now()) {
             self.hover_after = None;
@@ -420,6 +435,8 @@ impl Screen {
             self.sync_videos();
             #[cfg(not(target_arch = "wasm32"))]
             self.sync_voices();
+            // A call that ended, or a live video, lets it sleep again, or one that began keeps it awake.
+            self.lifecycle();
         }
         // The inspector's answers wait for what they did to have run.
         if !self.replies.is_empty() && !self.busy() {

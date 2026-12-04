@@ -238,6 +238,13 @@ impl Sandbox {
         self.settle();
     }
 
+    /// Tells its global the event `name`, as a browser tells a page's document `freeze` and `resume`.
+    fn dispatch(&self, name: &str) {
+        let told = block_on(self.context.with(|ctx| run(&ctx, ctx.eval::<(), _>(format!("dispatchEvent(new Event({name:?}))")))));
+        self.threw.borrow_mut().extend(told.err());
+        self.settle();
+    }
+
     /// When its next timer is due, on its clock, if it has one.
     fn due(&self) -> Option<f64> {
         let due: f64 = block_on(self.context.with(|ctx| -> rquickjs::Result<f64> {
@@ -398,6 +405,8 @@ pub struct Thread {
     random: u64,
     held: Vec<Call>,
     until: f64,
+    /// What's sent it while it's frozen (`freeze`), which it runs once it's resumed.
+    frozen: crate::lifecycle::Held<Call>,
 }
 
 enum Call {
@@ -411,6 +420,10 @@ enum Call {
     Batch(Vec<Call>),
     /// Collects what its JS no longer holds, now, as a heap snapshot does first (`Thread::collect`).
     Collect,
+    /// Tells it `freeze`, then fires none of its timers until it's resumed (`crate::lifecycle`).
+    Freeze,
+    /// Tells it `resume`, and fires its timers again.
+    Resume,
 }
 
 impl Call {
@@ -429,6 +442,8 @@ impl Call {
             Call::Fire => {}
             Call::Collect => memory.store(sandbox.collect(), Ordering::Relaxed),
             Call::Batch(calls) => calls.into_iter().for_each(|call| call.run(sandbox, memory)),
+            Call::Freeze => sandbox.dispatch("freeze"),
+            Call::Resume => sandbox.dispatch("resume"),
         }
     }
 }
@@ -525,6 +540,8 @@ impl Thread {
             let (mut threw, mut ran, mut collect, mut spent) = (Vec::new(), 0, true, Duration::ZERO);
             // How many turns in a row have thrown, and whether this one ran anything: one that only collected says nothing.
             let (mut failing, mut worked) = (0, false);
+            // Frozen, none of its timers fire (`Call::Freeze`).
+            let mut frozen = false;
             *on.turn.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now());
             loop {
                 // A timer due as the turn starts runs now, its clock paused or not, and those it sets that are due by
@@ -536,7 +553,7 @@ impl Thread {
                 let firing = crate::platform::on_cpu();
                 let turn = time.now();
                 // One that throws runs again next turn, never in a loop here: one that can't clear itself spins nothing.
-                while sandbox.due().is_some_and(|due| due <= turn) {
+                while !frozen && sandbox.due().is_some_and(|due| due <= turn) {
                     (collect, worked) = (true, true);
                     sandbox.fire();
                     threw.extend(sandbox.threw());
@@ -561,7 +578,7 @@ impl Thread {
                         posts.crashed = Some(why);
                     });
                 }
-                let (due, timers, framing) = (sandbox.due(), sandbox.timers(), sandbox.framing());
+                let (due, timers, framing) = (sandbox.due().filter(|_| !frozen), sandbox.timers(), sandbox.framing() && !frozen);
                 let now = time.now();
                 // It's started once what its module posted as it ran is here too, so its window shows that.
                 on.post(|posts| {
@@ -608,13 +625,18 @@ impl Thread {
                 for call in first.into_iter().chain(std::iter::from_fn(|| (!apart()).then(|| queue.try_recv().ok()).flatten())) {
                     ran += call.len();
                     worked |= !matches!(call, Call::Fire | Call::Collect);
+                    frozen = match call {
+                        Call::Freeze => true,
+                        Call::Resume => false,
+                        _ => frozen,
+                    };
                     call.run(&sandbox, &on.memory);
                 }
                 threw.extend(sandbox.threw());
                 spent += crate::platform::on_cpu().saturating_sub(running);
             }
         })?;
-        Ok(Thread { calls, shared, clock, sent: 0, posted: 0, taken: 0, told: 0, random: 0, held: Vec::new(), until: 0.0 })
+        Ok(Thread { calls, shared, clock, sent: 0, posted: 0, taken: 0, told: 0, random: 0, held: Vec::new(), until: 0.0, frozen: crate::lifecycle::Held::default() })
     }
 
     /// Tells the UI library what the person did (`ui.event`), or a message from its client (`ui.message`), for its
@@ -652,7 +674,7 @@ impl Thread {
 
     /// Whether it asked for a frame, as its last turn left it.
     pub fn framing(&self) -> bool {
-        self.shared.posts().framing
+        !self.frozen.frozen && self.shared.posts().framing
     }
 
     /// Whether, and how, it's adversarial, the same each time for the same seed, as GPUI's randomized executor is: its
@@ -665,8 +687,46 @@ impl Thread {
         *self.shared.split.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = seed.wrapping_mul(0x9FB2_1C65_1E98_DF25) | u64::from(seed != 0);
     }
 
+    /// Freezes its page (`crate::lifecycle`): it's told `freeze`, after what it was sent before, and what it's sent from
+    /// now on waits until it's resumed, so it runs nothing and asks nothing.
+    pub fn freeze(&mut self) {
+        if !self.frozen.frozen {
+            self.release();
+            self.post(Call::Freeze);
+            self.frozen.freeze();
+        }
+    }
+
+    /// Resumes its page: it's told `resume`, then what it was sent while frozen, in order.
+    pub fn resume(&mut self) {
+        if self.frozen.frozen {
+            let held = self.frozen.resume();
+            self.release();
+            self.post(Call::Resume);
+            for call in held {
+                self.deliver(call);
+            }
+        }
+    }
+
+    /// Whether its page is frozen.
+    pub fn frozen(&self) -> bool {
+        self.frozen.frozen
+    }
+
     fn call(&mut self, call: Call) {
+        // Frozen, it has no frames and no timers: what asked for them is asked again as it's resumed.
+        if self.frozen.frozen && matches!(call, Call::Frame(_) | Call::Fire) {
+            return;
+        }
         self.sent += 1;
+        if let Some(call) = self.frozen.send(call) {
+            self.deliver(call);
+        }
+    }
+
+    /// Has its thread run `call`, now or once it's free (`seed`).
+    fn deliver(&mut self, call: Call) {
         let now = self.clock.now();
         if self.held.is_empty() && roll(&mut self.random, 4) == 1 {
             self.until = now + 10.0 + roll(&mut self.random, 110) as f64;
@@ -771,7 +831,7 @@ impl Thread {
     /// (`seed`), which it runs, with its timers, once it's free. A page whose thread has ended has none.
     pub fn due(&self) -> Option<f64> {
         let posts = self.shared.posts();
-        if posts.ended {
+        if posts.ended || self.frozen.frozen {
             return None;
         }
         let due = posts.due;

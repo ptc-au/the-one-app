@@ -31,6 +31,11 @@ declare function addEventListener(type: "error", listener: (event: ErrorEvent) =
 declare function addEventListener(type: "unhandledrejection", listener: (event: PromiseRejectionEvent) => void, options?: boolean | AddEventListenerOptions): void
 declare function removeEventListener(type: "error", listener: (event: ErrorEvent) => void, options?: boolean | EventListenerOptions): void
 declare function removeEventListener(type: "unhandledrejection", listener: (event: PromiseRejectionEvent) => void, options?: boolean | EventListenerOptions): void
+/** Told as the page is frozen, then nothing of it runs (no timer fires and nothing it's sent reaches it) until it's
+ * told `resume`, then what came meanwhile: its window was hidden a while, or its person is away, as Chrome's Page
+ * Lifecycle API has it. A page in a call stays awake. */
+declare function addEventListener(type: "freeze" | "resume", listener: (event: Event) => void, options?: boolean | AddEventListenerOptions): void
+declare function removeEventListener(type: "freeze" | "resume", listener: (event: Event) => void, options?: boolean | EventListenerOptions): void
 declare function dispatchEvent(event: Event): boolean
 declare var onunhandledrejection: ((event: PromiseRejectionEvent) => void) | null
 /** Calls `callback` before the host draws its next frame, with the time, on the clock events' `timeStamp`s are on. What

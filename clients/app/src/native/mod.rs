@@ -409,6 +409,7 @@ async fn window(started: Instant, entrypoint: &str, subject: Option<&str>, link:
             screen.make_frame = trusted.then(|| frames(framing, number));
             // An app's icon in the middle of its window while its page loads, as a phone's launch screen shows it.
             screen.splash = if launcher || menu_bar { None } else { icon.clone() };
+            screen.menu_bar = menu_bar;
             if (launcher || menu_bar) && !Native::phone() {
                 // Its glass is the system's, under its page, where there's one; Linux has none, so it's a
                 // popover's colour (DESIGN.md, Launcher). A menu bar extra's page is the whole panel, as a page in

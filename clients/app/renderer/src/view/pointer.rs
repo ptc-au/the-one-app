@@ -134,6 +134,7 @@ impl Screen {
     }
 
     pub fn pointer_moved(&mut self, at: Point<f32>) {
+        self.here();
         self.frame_moved(at);
         #[cfg(not(target_arch = "wasm32"))]
         self.video_moved(at);
@@ -207,6 +208,7 @@ impl Screen {
     /// selection); the middle one in an input pastes the primary selection there, as on Linux; the secondary is a
     /// `contextmenu` too.
     pub fn pointer_down(&mut self, at: Point<f32>, button: u8, shift: bool) {
+        self.here();
         // The window's own buttons are the window's, not its page's.
         if let Some((kind, _)) = self.chrome.buttons.iter().find(|(_, bounds)| bounds.contains(&at)) {
             self.chrome.pressing_button = (button == 0).then_some(*kind);
@@ -357,6 +359,7 @@ impl Screen {
     /// (`wheel`), and the innermost thing there that can still scroll that way does, telling its app if it listens.
     /// → what scrolled.
     pub fn scroll(&mut self, at: Point<f32>, delta: Point<f32>, phase: Option<Phase>, notches: Option<Point<f32>>) -> Option<Id> {
+        self.here();
         // A frame's page scrolls first, and what it can't, this one does, as a browser chains them.
         if let Some(frame) = self.frame_scroll(at, delta, Some((phase, notches))) {
             return Some(frame);

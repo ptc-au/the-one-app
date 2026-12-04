@@ -89,6 +89,7 @@ impl Screen {
     /// Escape closing what's open, ⌘K) — unless a modal layer is open, which the page keeps every key for itself. → what
     /// had the keyboard.
     pub fn key(&mut self, key: &Key) -> Option<Id> {
+        self.here();
         let focused = self.focus.focused;
         // The key of the shortcut that just summoned it, still held or pressed again at once, is the shortcut's, not
         // the page's: it types nothing and presses nothing (`summoned`).

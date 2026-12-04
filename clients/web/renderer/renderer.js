@@ -193,6 +193,9 @@
     })
     // Its page is gone, and its microphone with it.
     addEventListener("pagehide", () => calls.ended())
+    // The browser freezes and resumes its page as it tells its document, which the page hears on its global, as a
+    // native host's page does (`renderer::lifecycle`).
+    for (const name of ["freeze", "resume"]) document.addEventListener(name, () => dispatchEvent(new Event(name)))
     // The canvas as the DOM says it is: its CSS size, and how many device pixels go to a CSS pixel (the display's and
     // the zoom), which is what it's drawn at, and what happens on it. A canvas is as many device pixels as that, not as
     // `devicePixelContentBoxSize` says: Chromium's DevTools device mode sets a ratio and leaves that box in CSS pixels, so
