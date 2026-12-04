@@ -22,7 +22,7 @@ pub async fn run(client: &Client, args: &[String]) -> Result<String> {
     }
     let mut names = Vec::new();
     let (mut url, mut secret, mut cursor, mut ttl, mut id) = (None, None, None, Value::Null, None);
-    let mut given = args[1..].iter();
+    let mut given = args.get(1..).unwrap_or_default().iter();
     while let Some(flag) = given.next() {
         let value = given.next().with_context(|| format!("{flag} takes a value"))?;
         match flag.as_str() {
