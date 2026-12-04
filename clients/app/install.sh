@@ -21,6 +21,6 @@ for name in "$command" "git-remote-$command"; do
 done
 echo "Installed $("$lib/$command" --version)."
 case ":$PATH:" in
-*":$bin:"*) echo "\`$command sign-in check\` signs this computer in." ;;
-*) echo "Add $bin to your PATH, then \`$command sign-in check\` signs this computer in." ;;
+*":$bin:"*) echo "\`$command sign-in devices\` signs this computer in." ;;
+*) echo "Add $bin to your PATH, then \`$command sign-in devices\` signs this computer in." ;;
 esac

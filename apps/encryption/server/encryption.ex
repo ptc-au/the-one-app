@@ -156,14 +156,42 @@ defmodule Encryption do
   def from_device(_call, _owner), do: false
 
   # A job of someone's own that no server that acts for them can open the key for waits until their passkey hands it
-  # over, and they're told to use it, once while it waits (`Sign-In`'s `check`). Whoever is there to read a call's
-  # answer needs no notification.
+  # over, and they're told to use it (`tell/3`). Whoever is there to read a call's answer needs no notification.
   defp waiting(%Call{subject: "users/" <> _} = call, should, held) do
-    if Call.client(call) == nil and Enum.all?(held, &(&1 not in should)),
-      do: Call.tool(call, "sign-in", "check", %{"waiting" => for(server <- should, do: %{"key" => server, "name" => Servers.name(server)})})
+    if Call.client(call) == nil and Enum.all?(held, &(&1 not in should)), do: tell(call, call.subject, should)
   end
 
   defp waiting(_call, _should, _held), do: nil
+
+  # Whoever's key servers wait for is told once while each waits, and again if it waits again after the key was handed
+  # over (`store`), by a notification that opens Sign In & Security, where their passkey hands it over: a person of
+  # their own, and the network's owners, as the edge reads them (`network/owners`, which Permissions keeps), of the
+  # network's.
+  defp tell(call, owner, waiting) do
+    key = key_of(owner)
+    told = with {:ok, told, _tag} <- Artifact.read(key, "told"), do: JSON.decode!(told), else: (:absent -> [])
+    new = waiting -- told
+
+    if new != [] do
+      names = Enum.map_join(new, ", ", &(Servers.name(&1) || String.slice(&1, 0, 8)))
+      are = if length(new) == 1, do: "is", else: "are"
+      {whose, to} = if owner == "network", do: {"the network's", owners()}, else: {"your", [owner]}
+      text = "Open Sign In & Security and use your passkey."
+
+      for to <- to,
+          do: Call.tool(call, "notifications", "send", %{"title" => "#{names} #{are} waiting for #{whose} key", "text" => text, "to" => to, "app" => "sign-in", "section" => "passkeys"})
+    end
+
+    # Kept as it changes, in one step: every server of a network checks at the same 10 minutes.
+    Artifact.update(key, "told", fn _was -> JSON.encode!(waiting) end)
+  end
+
+  defp owners do
+    case OneCore.Bucket.read("network/owners") do
+      {:ok, owners, _tag} -> JSON.decode!(owners)
+      _ -> []
+    end
+  end
 
   # Why nothing opens an encrypted artifact for a call: which servers that act for whose it is lack its keys, and which
   # hold them but don't act for them, so can't run the call. Where no server has someone's own key, their passkey is what
@@ -591,7 +619,7 @@ defmodule Encryption do
         your key, or one that doesn't holds it, and `one.encryption.wraps`, how many of what's handed over is encrypted
         with X-Wing and how many with X25519, as before it. Servers holding keys encrypted with X25519 are handed them
         again with X-Wing. For the network, its
-        owners are notified once when a server starts waiting (`sign-in`'s `check`). Answers as `key`'s `access`.
+        owners are notified once when a server starts waiting. Answers as `key`'s `access`.
         """,
         inputs: %{type: "object", properties: %{}},
         outputs: %{
@@ -755,9 +783,7 @@ defmodule Encryption do
     # no network has any X25519 left, the code that opens it goes.
     wraps = wraps(call.subject)
     Logger.info("one.encryption.wraps", record?: true, attributes: %{"event.name" => "one.encryption.wraps", "one.encryption.x_wing" => wraps.x_wing, "one.encryption.x25519" => wraps.x25519})
-    # The network's owners are told once when a server starts waiting for its key, by Sign-In, whose Sign In & Security
-    # hands it over, so its notification opens there.
-    if call.subject == "network", do: Call.tool(call, "sign-in", "check", %{})
+    if call.subject == "network", do: tell(call, "network", Enum.uniq(for artifact <- access, server <- artifact.missing, do: server.key))
     %{access: access, wraps: wraps}
   end
 
@@ -785,7 +811,7 @@ defmodule Encryption do
 
     artifacts = Enum.map(inputs["artifacts"] || [], &choose(call, &1))
     # What they were told is waiting for their key is forgotten once it's handed over, so a server that waits again is told of.
-    if String.starts_with?(call.subject, "users/"), do: Call.tool(call, "sign-in", "check", %{})
+    if String.starts_with?(call.subject, "users/"), do: Artifact.remove(key_of(call.subject), "told")
     %{device: device, wrapped: wrapped == true, artifacts: artifacts}
   end
 

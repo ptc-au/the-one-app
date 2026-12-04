@@ -41,8 +41,8 @@ Its words:
   other should. `key`'s `access` says, for each artifact encrypted for someone, its `epoch`, which servers hold it,
   which are waiting for it (`missing`) and which hold it and no longer act for them (`extra`), and it keeps a
   `one.encryption.access` record in the network's telemetry, `incomplete` while that's so (`check`, every 10 minutes). Sign In & Security shows a row for each key servers are
-  waiting for, with Use Passkey, and the network's owners are notified once when a server starts waiting
-  (`sign-in`'s `check`, which `check` calls). A job of someone's own that no server can open the key for is refused, not
+  waiting for, with Use Passkey, and the network's owners are notified once when a server starts waiting (`check`),
+  by a notification that opens it. A job of someone's own that no server can open the key for is refused, not
   failed, and they are notified the same way, once; it runs again once a device of theirs or their passkey hands the key over. A call that no
   server can open says which are waiting.
 - A server given the network's keys adds itself (an owner takes one off with `remove_server`):
