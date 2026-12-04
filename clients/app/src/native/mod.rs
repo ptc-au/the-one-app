@@ -561,6 +561,9 @@ fn events(kind: &Kind, to: &UnboundedSender<Value>, entrypoint: &str, subject: O
                 }
                 put_away = false;
                 visible(&shown, &to, !frozen);
+                // A panel summoned holds the keyboard until it is put away.
+                #[cfg(not(mobile))]
+                crate::updater::focus(&opening_view, true);
                 crate::memory::changed();
             }
             Event::Live => Opening::live(&opening_view),
@@ -584,6 +587,8 @@ fn events(kind: &Kind, to: &UnboundedSender<Value>, entrypoint: &str, subject: O
             Event::PutAway | Event::Hidden(true) => {
                 put_away = true;
                 visible(&shown, &to, false);
+                #[cfg(not(mobile))]
+                crate::updater::focus(&opening_view, false);
                 crate::memory::changed();
             }
             Event::Hidden(false) => {
@@ -599,9 +604,18 @@ fn events(kind: &Kind, to: &UnboundedSender<Value>, entrypoint: &str, subject: O
             }
             // Its person is using something else, so a new build waiting for what they typed to be sent looks
             // again (`updater::ready`), as a web view's window does as its frames say they're done typing.
-            Event::Unfocused => crate::spawn(crate::updater::ready()),
-            Event::Focused if app_window => crate::hosts::fronted(&entrypoint, subject.as_deref()),
-            Event::Focused => {}
+            Event::Unfocused => {
+                #[cfg(not(mobile))]
+                crate::updater::focus(&opening_view, false);
+                crate::spawn(crate::updater::ready())
+            }
+            Event::Focused => {
+                #[cfg(not(mobile))]
+                crate::updater::focus(&opening_view, true);
+                if app_window {
+                    crate::hosts::fronted(&entrypoint, subject.as_deref())
+                }
+            }
             Event::Quit => {
                 #[cfg(not(mobile))]
                 computer::quit();
@@ -609,6 +623,8 @@ fn events(kind: &Kind, to: &UnboundedSender<Value>, entrypoint: &str, subject: O
             // Closed before it was done, the recovery key wasn't seen or used. The launcher's closed as nothing of the
             // app's asked opens again.
             Event::Closed => {
+                #[cfg(not(mobile))]
+                crate::updater::focus(&opening_view, false);
                 crate::memory::changed();
                 if let Some(id) = shown.get().copied().filter(|_| launcher) {
                     launcher_closed(id);

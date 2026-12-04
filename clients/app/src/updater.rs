@@ -12,7 +12,7 @@
 //! A computer's app takes a newer build of itself (on a device that's also a server, beside its server, which runs it
 //! from its next start, or by its server as it restarts on one that changed what it runs, `cli::serving`), and starts
 //! again on it (`computer::restart`), its app windows opening again where they were, once its person is away from it or
-//! none of its windows is on screen (`ready`). A newer page it loads in place,
+//! is in something else, none of its windows holding the keyboard (`ready`). A newer page it loads in place,
 //! as a browser reloads a tab, keeping the program and its connections to its servers (`computer::page`): starting
 //! again for each one cost every call 1.1 to 1.3 s while it connected again, as the network's edge was deployed every
 //! few minutes (3 Dec). A phone's app reloads a newer page once it's off screen. An iPhone's own builds come
@@ -33,6 +33,10 @@ use serde_json::{Value, json};
 /// The windows whose page says they hold something typed, by their label (`hosts::command`): `main`, the Home
 /// Screen's, and each app's.
 static EDITING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// The windows of this app that hold the keyboard, by their label: its person is in the app while one does
+/// (`focus`).
+#[cfg(not(mobile))]
+static FOCUSED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 /// A newer build or page is in place, to start again on, or reload, once nothing typed is in the way.
 static DUE: AtomicBool = AtomicBool::new(false);
 /// What's due is a newer build of this program, which it starts again on, not only a page.
@@ -300,6 +304,18 @@ pub fn editing(label: &str, editing: bool) {
     crate::spawn(ready());
 }
 
+/// Window `label` took the keyboard, or lost it, or was put away or closed: its person is in the app, or isn't. What's
+/// due looks again once they aren't.
+#[cfg(not(mobile))]
+pub fn focus(label: &str, focused: bool) {
+    let mut windows = FOCUSED.lock().expect("nothing panics holding it");
+    let changed = if focused { windows.insert(label.to_owned()) } else { windows.remove(label) };
+    drop(windows);
+    if changed && !focused {
+        crate::spawn(ready());
+    }
+}
+
 /// Window `label` closed, or went off screen: what it held is no longer in the way.
 pub fn gone(label: &str) {
     EDITING.lock().expect("nothing panics holding it").remove(label);
@@ -323,11 +339,12 @@ pub async fn ready() {
         return;
     }
     // A computer's person never sees it update, as Chrome, Slack and VS Code don't start again under them: what's due
-    // waits while they're at it with one of its windows on screen, until they're away (`computer::idle`), its windows
-    // are put away, or it next starts. Each build started it again while its person worked, its windows closing and
-    // opening, three times in half an hour (4 Dec).
+    // waits while they're in the app, one of its windows holding the keyboard, until they're away (`computer::idle`),
+    // they're in something else, or it next starts. Each build started it again while its person worked in it, its
+    // windows closing and opening, three times in half an hour (4 Dec). Waiting while any window was on screen waited
+    // all day, as one always is (Andre's Mac, 4 Dec: 7057 taken at 15:12, started at 16:52).
     #[cfg(not(mobile))]
-    if !crate::computer::idle() && crate::views().is_ok_and(|views| views.on_screen()) {
+    if !crate::computer::idle() && !FOCUSED.lock().expect("nothing panics holding it").is_empty() {
         if !WAITING.swap(true, Ordering::Relaxed) {
             report("one.client.update.waiting", json!({"one.in_use": true}));
         }
