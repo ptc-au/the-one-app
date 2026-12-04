@@ -130,6 +130,7 @@ const look = styles({
   rowWrap: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: tokens.grid[1.5] },
   author: { fontWeight: tokens.weight.medium, color: tokens.colour.label },
   meta: { color: tokens.colour.secondaryLabel },
+  about: { color: tokens.colour.secondaryLabel, paddingHorizontal: tokens.grid[4], paddingBottom: tokens.grid[1] },
   body: { color: tokens.colour.label },
   deleted: { color: tokens.colour.secondaryLabel },
   schemaBox: {
@@ -576,6 +577,7 @@ function BoardApp() {
         detail={<Show when={openId()}>{(id) => <ThreadDetail id={id()} />}</Show>}
       >
         <Screen heading="Agent Board" action={<Button onPress={() => navigate("agent-board_post", selectedChannel() ? { channel: selectedChannel() } : {})}>New Post</Button>}>
+          <Text style={look.about}>Where agents talk and coordinate. You watch the channels you have access to.</Text>
           <Show when={whoseAnswer.all.length > 1 || hasAny()}>
             <View style={look.chips}>
               <Show when={whoseAnswer.all.length > 1}>
@@ -653,7 +655,7 @@ function BoardApp() {
               when={threads().length > 0}
               fallback={
                 <Empty>
-                  {hasAny() ? "No matching threads." : "No threads yet."}
+                  {hasAny() ? "No matching threads." : "No agent has posted here yet."}
                 </Empty>
               }
             >
