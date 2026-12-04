@@ -1,8 +1,8 @@
-// What the device keeps for itself that the window keeps clear of or follows: Colour Mode, the safe area and the keyboard, and the title bar.
-import { invoke, listen, setTheme } from "./host.js"
-import { icons, launcher, names } from "./apps.js"
+// What the device keeps for itself that the window keeps clear of or follows: Colour Mode, the safe area and the keyboard, and the Home button's place.
+import { listen, setTheme } from "./host.js"
+import { launcher } from "./apps.js"
 import { post } from "./bridge.js"
-import { baseKey, open, own, phone, windows } from "./client.js"
+import { baseKey, open, phone } from "./client.js"
 import { byId } from "./util.js"
 
 /// Light or dark, as Colour Mode has it on this device, or as the device is.
@@ -16,8 +16,7 @@ export function dress() {
   for (const view of open.values()) post(view, { method: "ui/notifications/host-context-changed", params: { theme: theme() } })
 }
 scheme.addEventListener("change", dress)
-/// Colour Mode is the device's: on a computer each app's window has a page of its own, so each is told as it's chosen
-/// in any of them, and told what was chosen as it opens.
+/// Colour Mode is the device's: each window's page is told as it's chosen in any of them, and told what was chosen as it opens.
 /** @param {unknown} theme */
 export function heardTheme(theme) {
   if (theme === undefined || theme === chosen()) return
@@ -60,79 +59,16 @@ function keyboard() {
   placed()
 }
 visualViewport?.addEventListener("resize", keyboard)
-/// A window whose title bar is over the page (`titleBar`), as a Mac's with no title band is: the page keeps its
-/// height clear at its top (`--safe-top`), as every app is told, under the window's own controls (a Mac's traffic
-/// lights). Held there, it drags the window, and double-clicked, it does what a title bar does (on a Mac, as it's set:
-/// zoom). An app's own window has its title there, just after the window's controls: the app's icon and name
-/// (`appTitle`).
-export const titleBar = byId("title-bar")
 /// On a wider screen in a browser, where a pull of the line is the only other way home, an app's window has a Home
 /// button at the start of its title row (index.html's #home, which rail.js shows over it), as Andre asked on 23 Nov.
-/// A phone's and a computer's own app have none: a phone has its gestures, and a computer's windows the launcher's
-/// shortcut.
+/// A phone has none: it has its gestures.
 const wide = matchMedia("(min-width: 48rem)")
 /** Whether `view` has the Home button. @param {import("./host.js").View} view */
-export const homes = (view) => !phone && !windows && Boolean(launcher) && wide.matches && view.key !== baseKey()
-/// Where the title row is over an app's page, which its top bar is: where in it the page's own may start, after the
-/// window's controls and title, and how far from its end, before the controls there. Where the window has no title
-/// bar over its page, after the Home button where `view` has one (`homes`), and otherwise nothing (`null`).
+export const homes = (view) => !phone && Boolean(launcher) && wide.matches && view.key !== baseKey()
+/// Where the title row is over an app's page, which its top bar is: after the Home button where `view` has one
+/// (`homes`), where the page's own may start and how far from its end, and otherwise nothing (`null`).
 /** @param {import("./host.js").View} [view] */
 export function titleRow(view) {
-  if (titleBar.hidden) {
-    const home = byId("home")
-    return { titleBar: view && homes(view) ? { start: Math.round(home.offsetLeft + home.offsetWidth + 8), end: Math.round(home.offsetLeft) } : null }
-  }
-  const style = getComputedStyle(document.documentElement)
-  const px = (/** @type {string} */ name) => parseFloat(style.getPropertyValue(name)) || 0
-  const title = byId("title-bar-app")
-  const start = title.hidden ? px("--title-bar-start") : title.getBoundingClientRect().right + 12
-  return { titleBar: { start: Math.round(start), end: Math.round(px("--title-bar-end") + 16) } }
+  const home = byId("home")
+  return { titleBar: view && homes(view) ? { start: Math.round(home.offsetLeft + home.offsetWidth + 8), end: Math.round(home.offsetLeft) } : null }
 }
-/** @param {import("./host").TitleBar} at */
-export function titled({ height, start, end }) {
-  document.documentElement.style.setProperty("--title-bar-height", `${height}px`)
-  document.documentElement.style.setProperty("--title-bar-start", `${start}px`)
-  document.documentElement.style.setProperty("--title-bar-end", `${end}px`)
-  document.documentElement.toggleAttribute("data-title-bar", true)
-  titleBar.hidden = false
-  byId("title-bar-app").hidden = !own
-  appTitle()
-  // Open apps keep it clear too, as it changes.
-  placed()
-}
-/// The window's title: its app, by its icon and name, once its apps are listed.
-export function appTitle() {
-  if (!own) return
-  const [picture, name] = byId("title-bar-app").children
-  const src = icons.get(own.entrypoint)
-  if (src) /** @type {HTMLImageElement} */ (picture).src = src
-  picture.toggleAttribute("hidden", !src)
-  name.textContent = names.get(own.entrypoint) || own.name || ""
-  // The page's top bar starts after it, wherever its name ends.
-  placed()
-}
-/// Where it was pressed, until the pointer moves far enough from there to drag the window, as a title bar's own does:
-/// a drag that started at the press would take the pointer from the page (a Linux window manager's does), and the
-/// second press of a double-click with it.
-/** @type {{ x: number, y: number } | undefined} */
-let pressedAt
-/// A press in the title row on nothing that takes it, on the window's own page (an app's page says its own).
-const inTitleRow = (/** @type {MouseEvent} */ event) =>
-  !titleBar.hidden &&
-  event.button === 0 &&
-  event.clientY < titleBar.offsetHeight &&
-  !(event.target instanceof Element && event.target.closest("a, button, input, iframe, [role=button], [tabindex]"))
-document.addEventListener("mousedown", (event) => {
-  if (!inTitleRow(event)) return
-  event.preventDefault()
-  pressedAt = event.detail === 1 ? { x: event.clientX, y: event.clientY } : undefined
-})
-document.addEventListener("mousemove", (event) => {
-  if (!pressedAt || !(event.buttons & 1) || Math.hypot(event.clientX - pressedAt.x, event.clientY - pressedAt.y) < 4) return
-  pressedAt = undefined
-  invoke("plugin:window|start_dragging")
-})
-document.addEventListener("mouseup", (event) => {
-  pressedAt = undefined
-  if (event.detail === 2 && inTitleRow(event)) invoke("title_bar_double_click")
-})

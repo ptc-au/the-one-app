@@ -1,15 +1,14 @@
 // The rail's line, over an app, which a finger pulls in to go home.
 import { call, launcher } from "./apps.js"
 import { homes } from "./chrome.js"
-import { backHome, here, moving, on, showing, shown, windows } from "./client.js"
+import { backHome, here, moving, on, showing, shown } from "./client.js"
 import { listen } from "./host.js"
 import { HELD } from "./move-machine.js"
 import { byId } from "./util.js"
 
 /// The rail: every app's way back to the Home Screen, above every app on a phone or a tablet: a home line on the
 /// window's right edge, iOS's home indicator on its side, which a finger pulls in to go home (`pull`). It keeps out of
-/// the way while something of the app's is open over it (a sheet, a menu), as the device's back does. A computer has
-/// none: each app is a window of its own there, which the computer's own Dock or taskbar goes between.
+/// the way while something of the app's is open over it (a sheet, a menu), as the device's back does.
 const line = byId("line")
 /// On a wider screen in a browser, the Home button over an app (index.html's #home), which goes home as Back does.
 const home = byId("home")
@@ -26,8 +25,7 @@ const touching = new Map()
 let pull
 export function rail() {
   const now = shown.getSnapshot()
-  // A computer's windows have none: its own Dock or taskbar goes between them.
-  const homed = Boolean(launcher) && !windows && now.hasTag("pages") && !now.matches("app_store")
+  const homed = Boolean(launcher) && now.hasTag("pages") && !now.matches("app_store")
   const lined = homed && here() !== null && !showing(here())?.layer
   line.toggleAttribute("data-away", !lined)
   // On a wider screen in a browser, its Home button too, at the top of the app's frame (chrome.js's `homes`), whose

@@ -2,7 +2,7 @@
 import { invoke } from "./host.js"
 import { appStore, list } from "./apps.js"
 import { post } from "./bridge.js"
-import { baseKey, go, open, openAppStore, own, phone, start, testflight } from "./client.js"
+import { baseKey, go, open, openAppStore, phone, start, testflight } from "./client.js"
 import { moveMachine } from "./move-machine.js"
 import { pageMachine } from "./page-machine.js"
 /** @import { Context, Moved } from "./host.js" */
@@ -73,8 +73,7 @@ export const machine = setup({
     // Its apps are listed once it's told where its device is, unless it's to sign in.
     list: ({ context }) => void (context.told && context.told.session.state !== "signIn" && list()),
     start: () => start(),
-    // An app's own window leaves signing in to the Home Screen's, which closes it once the device is in.
-    signIn: ({ context }) => void (own ? invoke("front") : context.told?.link && location.replace(context.told.link)),
+    signIn: ({ context }) => void (context.told?.link && location.replace(context.told.link)),
     // The device hears its person's notifications once they see their home, and a phone looks again at whether it
     // may show them each time its home is back in front.
     listen: () => void invoke("listen"),

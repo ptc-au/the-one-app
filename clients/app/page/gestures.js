@@ -2,7 +2,7 @@
 import { invoke } from "./host.js"
 import { launcher } from "./apps.js"
 import { post } from "./bridge.js"
-import { baseKey, depth, front, here, launcherOver, moving, nativeLauncher, on, open, panel, showing } from "./client.js"
+import { baseKey, depth, front, here, launcherOver, moving, nativeLauncher, on, open, showing } from "./client.js"
 import { rail } from "./rail.js"
 
 /// Whether the device's own back and forward gestures are on: an iPhone's swipe in from the edge, a trackpad's swipe.
@@ -103,10 +103,8 @@ function lift() {
 }
 addEventListener("message", ({ data }) => {
   if (data?.method === "notifications/one/wheel") wheel(data.params)
-  // Escape on a computer, at an app's first screen with nothing open over it, takes it home as its Back does, and on
-  // the launcher puts it away.
+  // Escape on a computer, at an app's first screen with nothing open over it, takes it home as its Back does.
   if (data?.method === "notifications/one/escape" && home()) history.back()
-  else if (data?.method === "notifications/one/escape" && panel() && !depth && !open.get(baseKey())?.over) invoke("hide")
 })
 /// An iPhone's swipe in from the left edge (`edge` in src/lib.rs), which is the window's own: WebKit's swipe between
 /// pages, which would go forward from the right edge too, where the rail's line is, is off. At an app's first screen,

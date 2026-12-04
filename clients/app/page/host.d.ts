@@ -183,8 +183,8 @@ export type Moved =
 
 /** Each command the page invokes: what it's given, and what it answers. */
 export interface Commands {
-  /** Where the device is with its network as the window opens, whether its network answers, whether a phone hears taps on notifications, whether each app opens in a window of its own (a computer's), which app this window is if it's an app's own, where the window's title bar is over the page, which keeps it clear, if it's known yet (`title_bar` says it as it changes), and the Colour Mode chosen on the device, if one has been. */
-  start(): { state: State; taps?: boolean; testflight?: boolean; runtimeVersion?: number; open?: string | null; windows?: boolean; window?: { entrypoint: string; subject?: string; name?: string | null } | null; titleBar?: TitleBar; theme?: "light" | "dark" | null }
+  /** Where the device is with its network as the window opens, whether its network answers, whether a phone hears taps on notifications, and the Colour Mode chosen on the device, if one has been. */
+  start(): { state: State; taps?: boolean; testflight?: boolean; runtimeVersion?: number; open?: string | null; theme?: "light" | "dark" | null }
   /** A page's call: its microphone, connection and sound, made here where the browser lets this page take a microphone, not in the page's frame, which has no origin to ask from (`clients/web/voice.js`). */
   voice(op: string, key: string, params: Record<string, unknown>, tell: (event: Record<string, unknown>) => void): void
   /** A page's code scanner: the camera, shown over the window until it reads a QR code. → its text, none where it was cancelled; it throws an error whose `data` is a status with the reason `CAMERA_REFUSED` where the camera is refused and `NO_CAMERA` where there is none. A browser has it (`clients/web/scan-code.js`). */
@@ -241,16 +241,6 @@ export interface Commands {
   reconnect(): void
   /** Opens the app's own page in an iPhone's Settings. */
   settings(): void
-  /** Puts a computer's launcher panel away. */
-  hide(): void
-  /** Brings the Home Screen's window forward. */
-  front(): void
-  /** Makes a computer's launcher panel as tall as `height`, in points, or its tallest without, its top where it is. */
-  resize(args: { height?: number }): void
-  /** Moves the window with the pointer, held down where it has no title bar of its own to hold. */
-  "plugin:window|start_dragging"(): void
-  /** Does what a double-click on a Mac's title bar does, as the Mac is set: zoom, minimize or nothing. */
-  title_bar_double_click(): void
   tapped(args: { tapped: unknown }): void
   "plugin:notifications|set_click_listener_active"(args: { active: boolean }): void
   "plugin:haptics|impact_feedback"(args: { style: string }): void
@@ -279,15 +269,6 @@ export interface Events {
   state: State
   /** The Colour Mode chosen on this device, in any of its windows: `null` for as the device is. */
   theme: "light" | "dark" | null
-  /** Where this window's title bar is over its page, as that changes. */
-  title_bar: TitleBar
-}
-
-/** Where a window's title bar is over its page, which keeps it clear, in CSS pixels: its height, where what goes at its start goes, after the window's own controls there (a Mac's traffic lights, Linux's buttons where the desktop puts them on the left), and how much of its end the window's own controls take (Windows' caption buttons, Linux's on the right). */
-export interface TitleBar {
-  height: number
-  start: number
-  end: number
 }
 
 export type Listen = <Event extends keyof Events>(event: Event, handler: (event: { payload: Events[Event] }) => void) => unknown

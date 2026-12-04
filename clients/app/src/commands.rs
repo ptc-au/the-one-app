@@ -272,8 +272,6 @@ pub(crate) async fn start() -> Result<Value, String> {
     let mut told = json!({"state": state(seq, &session)});
     told["taps"] = json!(cfg!(mobile));
     told["testflight"] = json!(testflight());
-    // A computer opens each app in a window of its own (`hosts`).
-    told["windows"] = json!(!cfg!(mobile));
     // A phone draws an app's window natively, over the page, where it needs this program's runtime version or an
     // older one (`renderer`).
     #[cfg(mobile)]

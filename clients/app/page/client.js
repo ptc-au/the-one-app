@@ -12,7 +12,7 @@ import { address, asksToReload, invoke, listen, pathOf, sandbox } from "./host.j
 import { appStore, bySubject, icons, launcher, list, listed, names, needs, settings } from "./apps.js"
 import { post } from "./bridge.js"
 import { linkOf, opens } from "./path.js"
-import { chosen, dress, heardTheme, titled } from "./chrome.js"
+import { chosen, dress, heardTheme } from "./chrome.js"
 import { draw } from "./draw.js"
 import { gestures } from "./gestures.js"
 import { moveMachine } from "./move-machine.js"
@@ -23,10 +23,6 @@ import { byId, sendKept } from "./util.js"
 import { machine } from "./window-machine.js"
 /** @import { Moved, Paged, Rect, State, View } from "./host.js" */
 
-/// On a computer, each app opens in a window of its own, as the computer's own app (`windows`, `hosts.rs`): the
-/// Home Screen's window shows the launcher alone, and an app's own window shows that app (`own`), each where the
-/// launcher is in a phone's. Either opens every other app in its own window.
-export let windows = false
 /// On a phone, the runtime version of the renderer the app draws every app natively with, over this page
 /// (`runtimeVersion` in src/lib.rs): an app whose page needs a newer one says so, as this app needs updating. 0 where
 /// it doesn't, as in a browser, which draws each app in a frame here with the renderer it loads.
@@ -46,16 +42,8 @@ export let nativeLauncher = false
 /// whether something is open over its page, which back shuts first.
 let launcherShown = true
 export let launcherOver = false
-/** @type {{ entrypoint: string, subject?: string, name?: string | null } | undefined} */
-export let own
-/// The page under every other in this window: the launcher's, or in an app's own window, that app's.
-const base = () => own?.entrypoint ?? launcher
-/// What the page under every other is called where the window says it's opening it, or that it didn't open.
-export const baseName = () => (own ? names.get(own.entrypoint) || "This app" : "Home Screen")
-/// A computer's launcher (`computer.rs`): this page in a panel the system summons, whose app is the launcher alone.
-/// It's put away as an app opens from it, on Escape, and once the launcher is done with it (`leave`).
-export const panel = () => windows && !own
-export const baseKey = () => key(base(), own?.subject)
+/// The page under every other in this window is the launcher's.
+export const baseKey = () => key(launcher)
 /// The apps that are open, by who each is for and what it is: `{ key, entrypoint, subject, host, frame, tapped, drawn, over }`.
 /// An app stays open behind the one that's showing once it's been opened, as on a phone, so going back to it shows
 /// it as it was.
@@ -396,17 +384,6 @@ export function go(link, subject, behind, from) {
   if (!to) return false
   const { page, fragment } = to
   link = to.link
-  // On a computer, an app opens in its own window, and the Home Screen comes forward in its own.
-  if (windows && key(page, subject) !== baseKey()) {
-    if (behind) return true
-    if (page === launcher) {
-      invoke("front")
-      return true
-    }
-    invoke("open_window", { entrypoint: page, subject, link: fragment ? `${page}#${fragment}` : page })
-    rail()
-    return true
-  }
   // On a phone, an app opens natively, over this page. One whose native window didn't open, or that needs a newer
   // renderer than this app's, says why, as a frame that didn't open does (`notes`). Its window is told where its icon
   // is, which pulled home by its rail's line it goes back into. A page that names no runtime version (an app's page
@@ -525,7 +502,6 @@ byId("update-button").addEventListener("click", () => on({ type: "update" }))
 // Nothing dismisses it: the window works again once it's updated, or its network talks with it again.
 byId("update-required").addEventListener("cancel", (event) => event.preventDefault())
 byId("open-app-store").addEventListener("click", () => on({ type: "openAppStore" }))
-byId("show-home").addEventListener("click", () => invoke("front"))
 
 /// The user returned to the window, so what's showing asks again, and its apps' files are listed again, for a new
 /// version of any. While the window is on screen, what's showing asks again when a server says something changed.
@@ -534,8 +510,6 @@ function returned() {
   invoke("visible", { onScreen: !document.hidden })
   // Put away, the window's pages are off screen (`away`), where its stale ones load their new versions.
   if (document.hidden) return
-  // Summoned, the launcher has the keyboard, in its search (the Home Screen's).
-  if (panel()) open.get(baseKey())?.frame.focus()
   for (const subject of listed) list(subject)
   invoke("refresh", { view: baseKey() })
   const view = here()
@@ -550,8 +524,8 @@ export function start() {
   const home = open.get(baseKey())
   if (home) page(home, { type: "retry" })
   else if (nativeLauncher) on({ type: "drawn", key: baseKey() })
-  else if (phone && !own && runtimeVersion) openLauncher()
-  else load(base(), own?.subject)
+  else if (phone && runtimeVersion) openLauncher()
+  else load(launcher)
   // The app that was showing when the page was loaded again is gone, so the launcher shows.
   restart()
   show(null, 0)
@@ -622,17 +596,12 @@ shown.start()
 // takes it from this page too, but leaves it the document's (`hasFocus`).
 addEventListener("blur", () => setTimeout(() => shown.send({ type: "unused" })))
 await listen("state", ({ payload }) => hear(payload))
-await listen("title_bar", ({ payload }) => titled(payload))
 // Where the window starts: where its device is with its network, as the client says it (`State`), which it follows
 // from then on. A phone's app hears a tap on a notification through its push plugin.
-const { taps, testflight: fromTestflight, state, open: link, windows: inWindows, runtimeVersion: drawn, window: ownWindow, titleBar: overTitleBar, theme: kept } = await invoke("start")
+const { taps, testflight: fromTestflight, state, open: link, runtimeVersion: drawn, theme: kept } = await invoke("start")
 phone = Boolean(taps)
 testflight = Boolean(fromTestflight)
-windows = Boolean(inWindows)
 runtimeVersion = Number(drawn) || 0
-own = ownWindow ?? undefined
-if (own?.name) document.title = own.name
-if (overTitleBar) titled(overTitleBar)
 heardTheme(kept)
 hear(state)
 if (link) on({ type: "link", link })

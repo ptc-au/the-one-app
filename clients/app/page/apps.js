@@ -1,7 +1,6 @@
 // The files this user's apps list, and what they say: the launcher, the App Store, each app's name and icon.
 import { invoke } from "./host.js"
-import { appTitle } from "./chrome.js"
-import { on, open, own, page, phone, shown } from "./client.js"
+import { on, open, page, phone, shown } from "./client.js"
 import { shortcuts } from "./shortcuts.js"
 import { exception } from "./util.js"
 import { named, pagesOf } from "./path.js"
@@ -81,18 +80,16 @@ export async function list(subject) {
       ;({ resources } = await invoke("apps", { subject }))
     }
     launcher = launcherIn(resources) || launcher
-    if (own) document.title = names.get(own.entrypoint) || document.title
-    appTitle()
     shortcuts()
-    if (launcher || own) on({ type: "listed" })
+    if (launcher) on({ type: "listed" })
     if (shown.getSnapshot().context.connection !== "online") return
     const late = await behind().catch((/** @type {Error} */ error) => error)
     if (late instanceof Error) {
-      if (launcher || own) exception(`Couldn't check for an update: ${late.message}`)
+      if (launcher) exception(`Couldn't check for an update: ${late.message}`)
       else on({ type: "unchecked", why: late.message })
       return
     }
-    if (!launcher && !own) on(late ? { type: "tooOld" } : { type: "none", only: await only() })
+    if (!launcher) on(late ? { type: "tooOld" } : { type: "none", only: await only() })
     on({ type: "updateReady", ready: !phone && late })
   } else {
     const { pages, first: theirs, files: theirFiles } = pagesOf(resources)

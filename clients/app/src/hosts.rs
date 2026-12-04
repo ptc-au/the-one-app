@@ -558,17 +558,8 @@ async fn answered(label: &str, command: &str, args: Value) -> Result<Value, Stri
     let launcher = label == "main";
     let done = |()| Value::Null;
     match command {
-        // Where the device is, and for an app's window the name of its app, as its shortcut has it.
-        "start" => {
-            #[allow(unused_mut)]
-            let mut started = start().await?;
-            // A phone's page names its apps, not its shortcuts.
-            #[cfg(not(mobile))]
-            if !launcher {
-                started["name"] = json!(text("entrypoint").and_then(|entrypoint| crate::shortcuts::name(&entrypoint)));
-            }
-            Ok(started)
-        }
+        // Where the device is.
+        "start" => start().await,
         // An app opened from the launcher comes in front, and the launcher goes.
         #[cfg(not(mobile))]
         "open_window" => {
@@ -581,18 +572,6 @@ async fn answered(label: &str, command: &str, args: Value) -> Result<Value, Stri
         // On a phone, another app an app opens opens as a link the page follows.
         #[cfg(mobile)]
         "open_window" => Ok(done(app().shell.emit("open", json!(text("link").unwrap_or_default())))),
-        // The Home Screen, from an app's own window: on a phone under every app's window, which close, and not
-        // itself, which closing every window did, black until the app started again.
-        #[cfg(not(mobile))]
-        "front" => Ok(done(computer::summon())),
-        #[cfg(mobile)]
-        "front" => Ok(done(crate::native::computer::summon())),
-        // Escape on the launcher, or its page done with it (`leave`).
-        #[cfg(not(mobile))]
-        "hide" => Ok(done(computer::hide(true))),
-        // As tall as the launcher's content, or its tallest (`fit` in bridge.js).
-        #[cfg(not(mobile))]
-        "resize" if launcher => Ok(done(computer::resize(None, args["height"].as_f64()))),
         "theme" if launcher => Ok(done(theme(serde_json::from_value(args["theme"].clone()).unwrap_or_default()))),
         "theme" => Ok(done(chose(serde_json::from_value(args["theme"].clone()).unwrap_or_default()))),
         "open_url" => {

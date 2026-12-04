@@ -1,8 +1,7 @@
 // What the window shows of itself, in its middle, over the frames, from the state the window is in.
 import { appStore } from "./apps.js"
-import { fit } from "./bridge.js"
 import { placed } from "./chrome.js"
-import { baseName, NEWER, newer, notes, own, phone, shown, testflight } from "./client.js"
+import { NEWER, newer, notes, phone, shown, testflight } from "./client.js"
 import { rail } from "./rail.js"
 import { byId, report } from "./util.js"
 import { machine } from "./window-machine.js"
@@ -13,11 +12,11 @@ import { machine } from "./window-machine.js"
 /// has stopped, with no spinner, until it's tried again (`reconnecting`).
 /** @param {Context} context @returns {{ steps: string[], at: number, text?: string, stopped: boolean }} */
 function steps({ connection, banner, starting }) {
-  if (starting && connection !== "online") return { steps: [`Opening ${baseName()}`], at: 0, stopped: false }
+  if (starting && connection !== "online") return { steps: [`Opening Home Screen`], at: 0, stopped: false }
   const reached = banner ?? "Connecting to your network"
   const at = starting || connection === "online" ? 1 : 0
   const text = at === 0 && connection === "offline" ? "Check this device is online." : undefined
-  return { steps: [reached, `Opening ${baseName()}`], at, text, stopped: at === 0 && connection === "offline" }
+  return { steps: [reached, `Opening Home Screen`], at, text, stopped: at === 0 && connection === "offline" }
 }
 
 /// What each problem says: its heading, its one sentence, what's behind it for Show Details, and the button that
@@ -25,13 +24,13 @@ function steps({ connection, banner, starting }) {
 /** @param {import("xstate").SnapshotFrom<typeof machine>} now @returns {[string, string, string | undefined, string | undefined] | undefined} */
 function problemOf(now) {
   // One that crashed once it had opened says so, with Reload, as a browser's crashed tab does (src/unopened.js).
-  if (now.matches("launcher_failed") && now.context.crashed) return [`${baseName()} stopped working`, "Reload it to start it again.", now.context.why, "Reload"]
+  if (now.matches("launcher_failed") && now.context.crashed) return [`Home Screen stopped working`, "Reload it to start it again.", now.context.why, "Reload"]
   // One whose page needs a newer app than this says so, with what updates it: trying again can't help.
   if (now.matches("launcher_failed") && now.context.why === NEWER) {
     const [text, action] = newer()
-    return [`${baseName()} didn't open`, text, undefined, action]
+    return [`Home Screen didn't open`, text, undefined, action]
   }
-  if (now.matches("launcher_failed")) return [`${baseName()} didn't open`, "Try again in a moment.", now.context.why, "Try Again"]
+  if (now.matches("launcher_failed")) return [`Home Screen didn't open`, "Try again in a moment.", now.context.why, "Try Again"]
   // What failed is said in words, and what the update said under Show Details.
   if (now.matches("update_failed")) return ["Couldn't update", "The update didn't finish.", now.context.why, "Try Again"]
 }
@@ -39,17 +38,14 @@ function problemOf(now) {
 /** @type {[string, string, undefined, string]} */
 const UPDATE_REQUIRED = ["Update Required", "This version of the app no longer works with your network.", undefined, "Update"]
 /// Draws what the window shows of itself, in its middle, over the frames: its mark and steps while it opens, a
-/// spinner and a line while it updates or checks, why there's no Home Screen, that its person signs in on their Home
-/// Screen in an app's own window, or a problem; and over its apps, the launcher's and every other's, a banner while
+/// spinner and a line while it updates or checks, why there's no Home Screen, or a problem; and over its apps, the launcher's and every other's, a banner while
 /// its network doesn't answer. The launcher is the frames alone.
 /** @type {string | undefined} */
 let lastProblem
 export function draw() {
   const now = shown.getSnapshot()
   const { context } = now
-  const elsewhere = now.matches("sign_in") && Boolean(own)
-  byId("state").hidden = now.matches("launcher") || now.matches("app_store") || (now.matches("sign_in") && !elsewhere)
-  byId("elsewhere").hidden = !elsewhere
+  byId("state").hidden = now.matches("launcher") || now.matches("app_store") || now.matches("sign_in")
   document.body.ariaBusy = now.matches("opening") || now.matches("updating") ? "true" : null
   const opening = now.matches("opening")
   byId("mark").hidden = byId("steps").hidden = !opening
@@ -110,7 +106,6 @@ export function draw() {
   const said = behind ? "Update Required: This version of the app no longer works with your network." : problem && [problem[0], problem[1], problem[2]].filter(Boolean).join(": ")
   if (said && said !== lastProblem) report("one.client.problem", said)
   lastProblem = said
-  fit()
   notes()
   rail()
   // Over its apps once it has opened, the launcher and every app over it, as over an app on a phone (DESIGN.md): its

@@ -710,8 +710,8 @@ pub fn titled(name: &str) -> String {
 }
 
 /// An app's screen's name, as its shortcut has it, once this device has listed them.
-#[cfg(not(mobile))]
-pub fn name(entrypoint: &str) -> Option<String> {
+#[cfg(target_os = "macos")]
+fn name(entrypoint: &str) -> Option<String> {
     let kept = KEPT.lock().expect("no keep panics");
     kept.iter().flatten().find(|shortcut| shortcut.entrypoint == entrypoint).map(|shortcut| shortcut.name.clone())
 }

@@ -1,26 +1,13 @@
 // The bridge between each app's frame and the client: what a page asks the window, what it's answered, and what it tells the window.
 import { haptic, invoke, openLink, sandbox } from "./host.js"
 import { behind, list, listed, names, trusted } from "./apps.js"
-import { chosen, dress, insets, theme, titleBar, titleRow } from "./chrome.js"
-import { bar, baseKey, depth, go, host, key, located, nested, on, open, opened, own, page, panel, phone, reached, shown, tellShowing, within } from "./client.js"
+import { chosen, dress, insets, theme, titleRow } from "./chrome.js"
+import { bar, baseKey, depth, go, host, key, located, nested, on, open, opened, page, phone, reached, shown, tellShowing, within } from "./client.js"
 import { gestures } from "./gestures.js"
 import { shortcut } from "./shortcuts.js"
 import { byId, exception, report } from "./util.js"
 /** @import { View } from "./host.js" */
 
-/// How tall the launcher's content last said it is (`ui/notifications/size-changed`), and how tall its panel was made.
-let asked = 0
-/** @type {number | undefined} */
-let made
-/// A computer's launcher panel is as tall as the launcher says while it shows it, as Raycast's and Spotlight's grow and
-/// shrink to what they show, and its tallest while it shows anything else: its steps, a problem, an update.
-export function fit() {
-  if (!panel()) return
-  const height = shown.getSnapshot().matches("launcher") && asked ? asked : undefined
-  if (height === made) return
-  made = height
-  invoke("resize", { height })
-}
 /** @param {View & { window?: Window }} view @param {Record<string, unknown>} message */
 export const post = (view, message) => (view.window ?? view.frame.contentWindow)?.postMessage({ jsonrpc: "2.0", ...message }, "*")
 /** What each page that asked for how the device is held is told it with (`deviceorientation`). @type {Map<View, (event: DeviceOrientationEvent) => void>} */
@@ -105,7 +92,7 @@ async function respond(view, method, params) {
     return invoke("voice", op, `${view.key}|${node}`, rest, (event) => post(view, { method: "notifications/one/voice", params: { id: node, ...event } }))
   }
   if (method === "ui/initialize") {
-    // A page in a frame of another's has none of the window's edges to keep clear, and nothing names it above it.
+    // A page in a frame of another's has none of the window's edges to keep clear.
     const inFrame = [...nested.values()].includes(/** @type {any} */ (view))
     return {
       protocolVersion: "2026-01-26",
@@ -121,8 +108,6 @@ async function respond(view, method, params) {
         deviceCapabilities: { touch: matchMedia("(pointer: coarse)").matches, hover: matchMedia("(hover: hover)").matches, code: await invoke("canScanCode").catch(() => false) },
         safeAreaInsets: inFrame ? { top: 0, right: 0, bottom: 0, left: 0 } : insets(view.frame),
         ...(!inFrame && titleRow(view)),
-        // Whether the window names it above it, in its title bar (`titled`), so its first screen doesn't.
-        titled: Boolean(own) && !titleBar.hidden && !inFrame,
         // Whether its network answers, which the window keeps it told of.
         connection: shown.getSnapshot().context.connection,
       },
@@ -270,7 +255,7 @@ async function respond(view, method, params) {
       dress()
     }
     const client = await invoke("client")
-    return { ...client, theme: chosen(), pinsShortcuts: !!globalThis.androidPin, settings: !!globalThis.androidSettings || client.settings === true, launcher: panel() }
+    return { ...client, theme: chosen(), pinsShortcuts: !!globalThis.androidPin, settings: !!globalThis.androidSettings || client.settings === true }
   }
   if (method.startsWith("ui/")) throw Object.assign(new Error(`This client has no ${method}`), { code: -32601 })
   // An app opened from a group's page is answered for the group. What else an untrusted app's page says of its
@@ -298,16 +283,6 @@ addEventListener("message", async ({ source, data }) => {
   if (id === undefined) {
     // The app's user went back out of it. The app stays open behind the launcher.
     if (method === "ui/notifications/request-teardown" && !view.frame.inert && depth) history.back()
-    else if (method === "ui/notifications/request-teardown" && panel() && view.key === baseKey()) invoke("hide")
-    // The launcher's content says how tall it is, which its panel is made while it shows it.
-    if (method === "ui/notifications/size-changed" && panel() && view.key === baseKey() && typeof params.height === "number") {
-      asked = params.height
-      fit()
-    }
-    // Its top bar is the window's title bar: what's empty in it moves the window, and double-clicked does what a
-    // title bar does (`titleBar`).
-    if (method === "one/drag-window") invoke("plugin:window|start_dragging")
-    if (method === "one/title-bar-double-click") invoke("title_bar_double_click")
     // Its page has drawn: what it first asked for has settled (`render`), a problem shown as it failed included.
     if (method === "notifications/one/drawn") {
       page(view, { type: "drawn" })
