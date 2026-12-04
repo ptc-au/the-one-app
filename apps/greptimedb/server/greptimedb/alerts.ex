@@ -1,0 +1,113 @@
+defmodule GreptimeDB.Alerts do
+  @moduledoc pure: true
+  @moduledoc """
+  Alert rules over the network's telemetry, as Prometheus's alerting rules have them: a rule is a query (`sql`), whose
+  rows are what's wrong now, each row an alert by its columns other than `value` (its labels), which is pending until
+  it has been there `for` seconds, and then a candidate. Where Prometheus would fire it, a model is asked first whether
+  it's worth waking someone for (`GreptimeDB.Judge`): one that is fires (`greptimedb.alert_firing`), and one that isn't
+  is kept quiet, so it's asked once per incident, not each minute. Either is over once its row has been gone
+  `keep_firing_for` seconds, and one that fired resolves then (`greptimedb.alert_resolved`), once.
+
+  These are what each evaluation decides, as plain functions of the alerts a rule has (`alerts`, by key), what its query
+  gave and the time, so they're checked alone (`apps/greptimedb/server/checks/alerts.exs`). Each is applied in one
+  transaction of the app's database, with the events it implies, so a server that stops, or two that evaluate at once
+  as the lease moves, neither fire twice nor lose one that fired. A candidate being judged is claimed (`claim`), and a
+  verdict is taken only for the claim it was asked under, so one that comes back after another server asked again is
+  dropped; one claimed longer than `@judging` ago, whose server stopped while it asked, is asked again.
+  """
+
+  # How long a candidate stays claimed by whoever asked the model about it, in seconds: longer than the model is given
+  # (`GreptimeDB.Judge`), so a verdict on its way isn't asked for twice.
+  @judging 120
+
+  @doc "How long a candidate stays claimed by whoever asked about it, in seconds."
+  def judging, do: @judging
+
+  @doc """
+  An alert's key: its labels as canonical JSON, keys sorted, so the same row of a query is the same alert each time.
+  """
+  def key(labels),
+    do:
+      labels
+      |> Enum.sort()
+      |> Enum.map_join(",", fn {k, v} -> JSON.encode!(k) <> ":" <> JSON.encode!(v) end)
+      |> then(&"{#{&1}}")
+
+  @doc """
+  What an evaluation of `rule` at `now` (seconds) makes of what its query gave, `rows` (each `%{"labels", "value"}`),
+  given its `alerts` as they were: `{alerts, actions}`, the alerts as they are now and what to do, each
+  `{:judge, key, alert}` (ask the model, under the alert's new `claim`, which `claim` gives) or `{:resolve, key, alert}`
+  (it fired, and is over).
+  """
+  def evaluate(alerts, rows, rule, now, claim) do
+    present = Map.new(rows, fn row -> {key(row["labels"]), row} end)
+
+    {kept, actions} =
+      Enum.reduce(Map.keys(Map.merge(alerts, present)), {%{}, []}, fn key, {kept, actions} ->
+        case step(alerts[key], present[key], rule, now, claim) do
+          {nil, nil} -> {kept, actions}
+          {alert, nil} -> {Map.put(kept, key, alert), actions}
+          {nil, action} -> {kept, [put_elem(action, 1, key) | actions]}
+          {alert, action} -> {Map.put(kept, key, alert), [put_elem(action, 1, key) | actions]}
+        end
+      end)
+
+    {kept, Enum.reverse(actions)}
+  end
+
+  # One alert: what it was (nil where there was none), its row now (nil where its query gave none), as it is now and
+  # what to do. An action's key is filled in by `evaluate/5`.
+  defp step(nil, nil, _rule, _now, _claim), do: {nil, nil}
+
+  defp step(nil, row, rule, now, claim) do
+    step(%{"state" => "pending", "labels" => row["labels"], "since" => now, "seen" => now}, row, rule, now, claim)
+  end
+
+  defp step(alert, nil, rule, now, _claim) do
+    over? = now - alert["seen"] >= (rule["keep_firing_for"] || 0)
+
+    cond do
+      alert["state"] in ["pending", "judging"] -> {nil, nil}
+      not over? -> {alert, nil}
+      alert["state"] == "firing" -> {nil, {:resolve, nil, Map.put(alert, "resolved", now)}}
+      true -> {nil, nil}
+    end
+  end
+
+  defp step(alert, row, rule, now, claim) do
+    alert = %{alert | "seen" => now} |> Map.put("value", row["value"])
+
+    cond do
+      alert["state"] == "pending" and now - alert["since"] >= (rule["for"] || 0) -> judge(alert, now, claim)
+      alert["state"] == "judging" and now - alert["asked"] >= @judging -> judge(alert, now, claim)
+      true -> {alert, nil}
+    end
+  end
+
+  defp judge(alert, now, claim) do
+    alert = Map.merge(alert, %{"state" => "judging", "claim" => claim.(), "asked" => now})
+    {alert, {:judge, nil, alert}}
+  end
+
+  @doc """
+  What a verdict on the alert `key`, asked under `claim`, makes of `alerts` at `now`: `{alerts, action}`, where action
+  is `{:fire, key, alert}` for one worth waking someone for, `{:quiet, key, alert}` for one that isn't, or nil where
+  the alert is no longer that claim's (it's over, or another asked since), and the verdict is dropped.
+  """
+  def judged(alerts, key, claim, %{"send" => send} = verdict, now) do
+    case alerts[key] do
+      %{"state" => "judging", "claim" => ^claim} = alert ->
+        state = if send, do: "firing", else: "quiet"
+
+        alert =
+          alert
+          |> Map.drop(["claim", "asked"])
+          |> Map.merge(%{"state" => state, "reason" => verdict["reason"], "kind" => verdict["kind"], "judged" => now})
+
+        {Map.put(alerts, key, alert), {if(send, do: :fire, else: :quiet), key, alert}}
+
+      _ ->
+        {alerts, nil}
+    end
+  end
+end

@@ -16,7 +16,7 @@ defmodule GreptimeDB do
   told through it, so a failure to keep it is dropped.
   """
   @behaviour OneCore.App
-  alias GreptimeDB.{Leader, Record, Server}
+  alias GreptimeDB.{Leader, Record, Rules, Server}
   alias OneCore.{Artifact, Call, Service}
   alias OpenTelemetryAPIExperimental.Counter
   require Counter
@@ -46,7 +46,7 @@ defmodule GreptimeDB do
   def requires,
     do: %{
       "core" => ">= 0.48.58",
-      "database" => "to run GreptimeDB on one server at a time"
+      "database" => "to run GreptimeDB on one server at a time, and keep its alert rules"
     }
 
   @impl true
@@ -58,9 +58,52 @@ defmodule GreptimeDB do
     }
   end
 
-  # The server holding the app's database lease is elected each minute, so GreptimeDB runs where the lease is.
+  # The server holding the app's database lease is elected each minute, so GreptimeDB runs where the lease is; and the
+  # alert rules are evaluated each minute, as Prometheus's are.
   @impl true
-  def jobs, do: [%{tool: "elect", every: 60}]
+  def jobs, do: [%{tool: "elect", every: 60}, %{tool: "evaluate", every: 60}]
+
+  @alert %{
+    type: "object",
+    properties: %{
+      rule: %{type: "string"},
+      labels: %{
+        type: "object",
+        additionalProperties: %{type: "string"},
+        description: "The alert's row of its rule's query, but its value"
+      },
+      value: %{type: ["number", "null"]},
+      since: %{type: "string", description: "When its row first showed, ISO 8601"},
+      resolved: %{type: ["string", "null"], description: "When it was over, ISO 8601"},
+      kind: %{
+        type: ["string", "null"],
+        description: "The kind of problem, as the judge names it, the same each time it recurs"
+      },
+      reason: %{type: ["string", "null"], description: "Why the judge sent it, in a line"},
+      summary: %{type: "string"}
+    }
+  }
+
+  # Alerts, as Prometheus's alerting rules fire and resolve them, each once per incident.
+  @impl true
+  def events do
+    [
+      %{
+        name: "alert_firing",
+        description:
+          "An alert rule's alert has held for its rule's `for`, and its judge found it worth sending: once per incident.",
+        inputs: %{type: "object", properties: %{rule: %{type: "string"}}},
+        outputs: @alert
+      },
+      %{
+        name: "alert_resolved",
+        description:
+          "An alert that fired is over: its rule's query hasn't given its row for the rule's `keep_firing_for`.",
+        inputs: %{type: "object", properties: %{rule: %{type: "string"}}},
+        outputs: @alert
+      }
+    ]
+  end
 
   @impl true
   def hooks, do: ["exported", "measured"]
@@ -127,6 +170,87 @@ defmodule GreptimeDB do
         }
       },
       %{
+        name: "alert_rules",
+        description:
+          "The network's alert rules, each with its alerts as they are now (pending, judging, firing, or quiet where the judge didn't send it) and why its query last failed. A rule is a query of GreptimeDB whose rows are what's wrong now, each an alert by its columns but `value`, as Prometheus's alerting rules are",
+        read_only: true,
+        inputs: %{type: "object", properties: %{}},
+        outputs: %{
+          type: "object",
+          properties: %{rules: %{type: "array", items: %{type: "object"}}},
+          required: ["rules"]
+        }
+      },
+      %{
+        name: "set_alert_rule",
+        description:
+          "Adds an alert rule, or changes the one of that name. Its sql is one SELECT on the telemetry, run each minute, whose rows are what's wrong now (the threshold is in the query, as a Prometheus rule's expr has it): each row is an alert by its columns but `value`, so keep those to names (a server, an app, a kind of error), never a time. A row that has shown for `for` seconds is a candidate, which a model judges worth sending or not, once; it's over once its row has been gone `keep_firing_for` seconds. The description says what it means and what's normal, which the judge reads",
+        inputs: %{
+          type: "object",
+          properties: %{
+            name: %{type: "string", description: "What it finds, in a few words: server crash loop"},
+            sql: %{type: "string"},
+            for: %{type: "integer", minimum: 0, description: "Seconds a row shows before it's a candidate"},
+            keep_firing_for: %{
+              type: "integer",
+              minimum: 0,
+              description: "Seconds a row is gone before its alert is over"
+            },
+            description: %{type: "string", description: "What it means, what's normal, what to look at"}
+          },
+          required: ["name", "sql", "description"]
+        },
+        outputs: %{type: "object", properties: %{name: %{type: "string"}}, required: ["name"]}
+      },
+      %{
+        name: "remove_alert_rule",
+        description: "Removes an alert rule and its alerts, none of which resolves",
+        inputs: %{type: "object", properties: %{name: %{type: "string"}}, required: ["name"]},
+        outputs: %{type: "object", properties: %{name: %{type: "string"}}, required: ["name"]}
+      },
+      %{
+        name: "alert_candidates",
+        description:
+          "What the alert rules found and the judge decided, newest first, kept 30 days: each candidate's rule, labels, value, whether it was sent, the kind of problem and the judge's reason. For tuning the rules and the judge",
+        read_only: true,
+        inputs: %{
+          type: "object",
+          properties: %{
+            hours: %{type: "number", description: "How far back, 24 if left out"},
+            limit: %{type: "integer", description: "At most this many, 200 if left out"}
+          }
+        },
+        outputs: %{
+          type: "object",
+          properties: %{candidates: %{type: "array", items: %{type: "object"}}},
+          required: ["candidates"]
+        }
+      },
+      %{
+        name: "alert_judge",
+        description:
+          "What the judge of alert candidates is told and which model it is: the network's own (model, prompt, notes), nil where it's the default, and the defaults",
+        read_only: true,
+        inputs: %{type: "object", properties: %{}},
+        outputs: %{type: "object"}
+      },
+      %{
+        name: "set_alert_judge",
+        description:
+          "Sets the judge of alert candidates: its model (<provider>/<model> through AI Gateway), its prompt, and notes it reads with every candidate, of what's known or being fixed. Only what's given changes, and an empty one goes back to the default",
+        inputs: %{
+          type: "object",
+          properties: %{model: %{type: "string"}, prompt: %{type: "string"}, notes: %{type: "string"}}
+        },
+        outputs: %{type: "object"}
+      },
+      %{
+        name: "evaluate",
+        description: "Evaluates the alert rules once, as its scheduled job does each minute",
+        inputs: %{type: "object", properties: %{}},
+        outputs: %{type: "object", properties: %{rules: %{type: "integer"}, judged: %{type: "integer"}}}
+      },
+      %{
         name: "elect",
         description:
           "Has GreptimeDB run on this server, as the one that runs it for the network, where it doesn't already. Its scheduled job calls it each minute on the server holding the app's database lease",
@@ -173,6 +297,25 @@ defmodule GreptimeDB do
   def call("elect", _inputs, call) do
     Service.call(call, Server, :elect)
     %{}
+  end
+
+  def call("alert_rules", _inputs, call), do: %{rules: Rules.list(call)}
+  def call("set_alert_rule", inputs, call), do: Rules.set(call, inputs)
+  def call("remove_alert_rule", %{"name" => name}, call), do: Rules.remove(call, name)
+  def call("alert_judge", _inputs, call), do: Rules.judge(call)
+  def call("set_alert_judge", inputs, call), do: Rules.set_judge(call, inputs)
+
+  def call("alert_candidates", inputs, call) do
+    since = System.system_time(:second) - round((inputs["hours"] || 24) * 3600)
+    %{candidates: Rules.candidates(call, since, inputs["limit"] || 200)}
+  end
+
+  # Nothing to evaluate against while GreptimeDB runs nowhere: the alerts stay as they were.
+  def call("evaluate", _inputs, call) do
+    case leader(call) do
+      nil -> %{rules: 0, judged: 0}
+      server -> Rules.evaluate(call, &Service.call(call, Server, :query, [&1, nil], server))
+    end
   end
 
   def call("record", %{"records" => records}, _call) do

@@ -1,0 +1,332 @@
+defmodule GreptimeDB.Rules do
+  @moduledoc """
+  The network's alert rules, kept in the app's database, and their evaluation each minute (the job `evaluate`): each
+  rule's query is run on GreptimeDB, what it gave is decided on (`GreptimeDB.Alerts`), each candidate is judged
+  (`GreptimeDB.Judge`), and an alert that fires or resolves is said as an event, `greptimedb.alert_firing` or
+  `greptimedb.alert_resolved`, which an agent subscribes to (`events/subscribe`). Every candidate is kept with its
+  verdict for 30 days (`alert_candidates`), so whoever tunes the rules and the judge reads what was sent and what
+  wasn't, and why.
+  """
+  alias GreptimeDB.{Alerts, Judge}
+  alias OneCore.{Call, Events}
+
+  @schema [
+    "create table if not exists alert_rules (name text primary key, sql text not null, for_seconds integer not null, keep_firing_for integer not null, description text not null, updated_at integer not null, last_error text)",
+    "create table if not exists alert_instances (rule text not null, key text not null, alert text not null, primary key (rule, key))",
+    "create table if not exists alert_candidates (id integer primary key autoincrement, at integer not null, rule text not null, labels text not null, value real, sent integer, kind text, reason text, model text)",
+    "create table if not exists alert_settings (id integer primary key, model text, prompt text, notes text)"
+  ]
+
+  # How long candidates are kept, in seconds, and how many of the last three days' the judge is shown.
+  @kept 30 * 86_400
+  @recent 3 * 86_400
+  @shown 40
+
+  @doc "Every rule, with its alerts as they are now."
+  def list(call) do
+    transaction(call, fn db ->
+      instances =
+        Enum.group_by(query(db, "select rule, alert from alert_instances"), & &1["rule"], &JSON.decode!(&1["alert"]))
+
+      for rule <- query(db, "select * from alert_rules order by name") do
+        rule |> shown() |> Map.put("alerts", instances[rule["name"]] || [])
+      end
+    end)
+  end
+
+  @doc "Adds the rule `name`, or changes it: the alerts it has stay, and are decided on by the rule as it is now."
+  def set(call, %{"name" => name, "sql" => sql} = rule) do
+    now = System.system_time(:second)
+
+    transaction(call, fn db ->
+      query(
+        db,
+        "insert or replace into alert_rules (name, sql, for_seconds, keep_firing_for, description, updated_at, last_error) values (?, ?, ?, ?, ?, ?, null)",
+        [name, sql, rule["for"] || 0, rule["keep_firing_for"] || 0, rule["description"] || "", now]
+      )
+    end)
+
+    %{name: name}
+  end
+
+  @doc "Removes the rule `name` and its alerts, none of which resolves."
+  def remove(call, name) do
+    transaction(call, fn db ->
+      query(db, "delete from alert_rules where name = ?", [name])
+      query(db, "delete from alert_instances where rule = ?", [name])
+    end)
+
+    %{name: name}
+  end
+
+  @doc "The candidates judged since `since` (seconds since 1970), newest first, each with its verdict: at most `limit`."
+  def candidates(call, since, limit) do
+    rows =
+      transaction(
+        call,
+        &query(&1, "select * from alert_candidates where at >= ? order by at desc limit ?", [since, limit])
+      )
+
+    for row <- rows, do: candidate(row)
+  end
+
+  @doc "What the judge is told and which model it is: the network's own, or nil for the default, beside the default."
+  def judge(call) do
+    settings = settings(call)
+
+    %{
+      model: settings["model"],
+      prompt: settings["prompt"],
+      notes: settings["notes"],
+      default_model: Judge.model(),
+      default_prompt: Judge.prompt()
+    }
+  end
+
+  @doc "Sets what the judge is told and which model it is, each given one, and an empty one back to the default."
+  def set_judge(call, inputs) do
+    transaction(call, fn db ->
+      was = settings(db)
+
+      now =
+        for field <- ["model", "prompt", "notes"],
+            into: %{},
+            do: {field, if(Map.has_key?(inputs, field), do: blank(inputs[field]), else: was[field])}
+
+      query(db, "insert or replace into alert_settings (id, model, prompt, notes) values (1, ?, ?, ?)", [
+        now["model"],
+        now["prompt"],
+        now["notes"]
+      ])
+    end)
+
+    judge(call)
+  end
+
+  defp blank(""), do: nil
+  defp blank(value), do: value
+
+  @doc """
+  Evaluates every rule once, with `sql`, which runs a query on GreptimeDB: each rule's alerts move on, and each
+  candidate is judged. A rule whose query fails keeps its alerts as they were, and says why in `alert_rules`.
+  """
+  def evaluate(%Call{} = call, sql) do
+    now = System.system_time(:second)
+    rules = transaction(call, &query(&1, "select * from alert_rules"))
+
+    judging =
+      for rule <- rules, judge <- evaluated(call, sql, shown(rule), now), do: judge
+
+    for {rule, key, alert} <- judging, do: judged(call, rule, key, alert)
+    Events.deliver(call)
+    %{rules: length(rules), judged: length(judging)}
+  end
+
+  # One rule's evaluation: its alerts moved on, and those that resolved said, in one transaction. Gives each candidate to
+  # judge.
+  defp evaluated(call, sql, rule, now) do
+    case rows(sql, rule["sql"]) do
+      {:ok, rows} ->
+        transaction(call, fn db ->
+          query(db, "update alert_rules set last_error = null where name = ? and last_error is not null", [rule["name"]])
+
+          was = alerts(db, rule["name"])
+
+          {alerts, actions} =
+            Alerts.evaluate(was, rows, rule, now, fn -> Base.url_encode64(:crypto.strong_rand_bytes(9)) end)
+
+          write(db, rule["name"], was, alerts)
+
+          for action <- actions, reduce: [] do
+            judging ->
+              case action do
+                {:judge, key, alert} ->
+                  [{rule, key, alert} | judging]
+
+                {:resolve, _key, alert} ->
+                  Events.emit(call, "alert_resolved", payload(rule, alert), elem(db, 1))
+                  judging
+              end
+          end
+        end)
+
+      {:error, why} ->
+        transaction(call, &query(&1, "update alert_rules set last_error = ? where name = ?", [why, rule["name"]]))
+        []
+    end
+  end
+
+  # A candidate judged, and the verdict taken where it's still that claim's, in one transaction with the event it
+  # implies and the candidate kept.
+  defp judged(call, rule, key, alert) do
+    {settings, context} = transaction(call, &{settings(&1), context(&1)})
+
+    candidate =
+      Map.merge(Map.take(alert, ["labels", "value", "since"]), %{
+        "rule" => rule["name"],
+        "description" => rule["description"]
+      })
+
+    verdict = Judge.ask(call, candidate, context, settings)
+    now = System.system_time(:second)
+
+    transaction(call, fn db ->
+      was = alerts(db, rule["name"])
+      {alerts, action} = Alerts.judged(was, key, alert["claim"], verdict, now)
+      write(db, rule["name"], was, alerts)
+
+      if action do
+        query(
+          db,
+          "insert into alert_candidates (at, rule, labels, value, sent, kind, reason, model) values (?, ?, ?, ?, ?, ?, ?, ?)",
+          [
+            now,
+            rule["name"],
+            JSON.encode!(alert["labels"]),
+            number(alert["value"]),
+            if(verdict["send"], do: 1, else: 0),
+            verdict["kind"],
+            verdict["reason"],
+            verdict["model"]
+          ]
+        )
+
+        query(db, "delete from alert_candidates where at < ?", [now - @kept])
+      end
+
+      with {:fire, _key, fired} <- action, do: Events.emit(call, "alert_firing", payload(rule, fired), elem(db, 1))
+    end)
+  end
+
+  # What the judge is shown beside the candidate: what's firing now, and the last three days' candidates.
+  defp context(db) do
+    since = System.system_time(:second) - @recent
+
+    firing =
+      for %{"rule" => rule, "alert" => alert} <- query(db, "select rule, alert from alert_instances"),
+          alert = JSON.decode!(alert),
+          alert["state"] == "firing",
+          do: Map.merge(Map.take(alert, ["labels", "value", "since", "kind", "reason"]), %{"rule" => rule})
+
+    recent =
+      for row <- query(db, "select * from alert_candidates where at >= ? order by at desc limit ?", [since, @shown]),
+          do: candidate(row)
+
+    %{"now" => System.system_time(:second), "firing" => firing, "recent" => recent}
+  end
+
+  defp candidate(row) do
+    %{
+      "at" => row["at"],
+      "rule" => row["rule"],
+      "labels" => JSON.decode!(row["labels"]),
+      "value" => row["value"],
+      "sent" => row["sent"] == 1,
+      "kind" => row["kind"],
+      "reason" => row["reason"],
+      "model" => row["model"]
+    }
+  end
+
+  # The event said of an alert: the rule, the alert's labels and value, when it began, and a summary in a line.
+  defp payload(rule, alert) do
+    labels = Enum.map_join(alert["labels"], ", ", fn {k, v} -> "#{k} #{v}" end)
+
+    %{
+      "rule" => rule["name"],
+      "labels" => alert["labels"],
+      "value" => alert["value"],
+      "since" => iso(alert["since"]),
+      "resolved" => alert["resolved"] && iso(alert["resolved"]),
+      "kind" => alert["kind"],
+      "reason" => alert["reason"],
+      "summary" =>
+        String.trim("#{rule["name"]}: #{labels}#{if alert["value"] != nil, do: " (#{alert["value"]})"}") <>
+          ". " <> rule["description"]
+    }
+  end
+
+  defp iso(seconds), do: seconds |> DateTime.from_unix!() |> DateTime.to_iso8601()
+
+  # A query's rows, each `%{"labels", "value"}`: every column but `value` a label, as text.
+  defp rows(sql, statement) do
+    %{"results" => [%{"columns" => columns, "rows" => rows} | _]} = sql.(statement)
+
+    {:ok,
+     for row <- rows do
+       named = Enum.zip(columns, row)
+
+       %{
+         "labels" => for({c, v} <- named, c != "value", into: %{}, do: {c, to_string(v)}),
+         "value" => number(Map.new(named)["value"])
+       }
+     end}
+  rescue
+    error -> {:error, String.slice(Exception.message(error), 0, 500)}
+  catch
+    :exit, why -> {:error, String.slice(inspect(why), 0, 500)}
+  end
+
+  defp number(value) when is_number(value), do: value
+
+  defp number(value) when is_binary(value) do
+    case Float.parse(value) do
+      {number, _} -> number
+      :error -> nil
+    end
+  end
+
+  defp number(_), do: nil
+
+  defp alerts(db, rule) do
+    Map.new(
+      query(db, "select key, alert from alert_instances where rule = ?", [rule]),
+      &{&1["key"], JSON.decode!(&1["alert"])}
+    )
+  end
+
+  # Writes the alerts that changed, and removes those that are gone.
+  defp write(db, rule, was, alerts) do
+    for {key, _} <- was,
+        not Map.has_key?(alerts, key),
+        do: query(db, "delete from alert_instances where rule = ? and key = ?", [rule, key])
+
+    for {key, alert} <- alerts,
+        was[key] != alert,
+        do:
+          query(db, "insert or replace into alert_instances (rule, key, alert) values (?, ?, ?)", [
+            rule,
+            key,
+            JSON.encode!(alert)
+          ])
+  end
+
+  # A rule as the tools and the decisions take it.
+  defp shown(rule) do
+    %{
+      "name" => rule["name"],
+      "sql" => rule["sql"],
+      "for" => rule["for_seconds"],
+      "keep_firing_for" => rule["keep_firing_for"],
+      "description" => rule["description"],
+      "updated_at" => rule["updated_at"],
+      "last_error" => rule["last_error"]
+    }
+  end
+
+  defp settings(%Call{} = call), do: transaction(call, &settings/1)
+
+  defp settings(db) do
+    case query(db, "select model, prompt, notes from alert_settings where id = 1") do
+      [settings] -> settings
+      [] -> %{}
+    end
+  end
+
+  defp transaction(call, fun) do
+    database = Call.app(call, "database")
+    database.transaction(call, @schema, &fun.({database, &1}))
+  end
+
+  defp query({database, db}, sql, values \\ []), do: database.query(db, sql, values)
+end

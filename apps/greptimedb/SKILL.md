@@ -190,6 +190,23 @@ What AI used and cost, per model per day:
     SELECT date_bin(INTERVAL '1 day', greptime_timestamp) AS day, gen_ai_request_model, sum(greptime_value) AS usd
     FROM gen_ai_client_cost_sum GROUP BY day, gen_ai_request_model ORDER BY day DESC
 
+## Alerts
+
+Alert rules work as Prometheus's do: a rule (`set_alert_rule`) is one SELECT whose rows are what's wrong now, the
+threshold in the query, each row an alert by its columns but `value` (keep those to names, never a time). Each minute
+the job `evaluate` runs every rule. A row that has shown for `for` seconds is a candidate, which a fast model through
+AI Gateway judges, once per incident (`alert_judge` says its model, prompt and notes; `set_alert_judge` changes them).
+One worth sending is the event `greptimedb.alert_firing`, with the judge's `kind` and one-line `reason`, and once its row
+has been gone `keep_firing_for` seconds, `greptimedb.alert_resolved`; one that isn't stays quiet until it's over. A
+network with no AI key the judge can use sends every candidate, saying so in its reason. So write rules that find
+candidates broadly and cheaply, and leave the judging to the judge: put what's normal in the rule's description, and
+what's known or being fixed in the judge's notes.
+
+    one greptimedb alert_rules                      every rule, its alerts now, and why its query last failed
+    one greptimedb alert_candidates --hours 24      every candidate and its verdict, kept 30 days, to tune rules by
+    one events subscribe --name greptimedb.alert_firing --name greptimedb.alert_resolved \
+      --url-from <file> --secret-from <file>        a webhook sent each one, as Standard Webhooks says
+
 ## Sampling
 
 Everything is kept: every span, metric and log line a server or client gathers. A span, with its metrics and logs, costs
