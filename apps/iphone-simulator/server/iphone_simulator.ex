@@ -145,25 +145,13 @@ defmodule IphoneSimulator do
         outputs: %{type: "object", properties: %{simulator: %{type: "string"}, url: %{type: "string"}}, required: ["simulator", "url"]}
       },
       %{
-        name: "screenshot",
-        read_only: true,
-        description: "A picture of a running simulator's screen, as a PNG, in its own pixels.",
-        inputs: one(),
-        outputs: %{
-          type: "object",
-          description: "The screen, a PNG: an agent sees it",
-          properties: %{mimeType: %{type: "string"}, size: %{type: "integer"}},
-          required: ["mimeType"]
-        }
-      },
-      %{
         name: "screen",
         description:
           "Look at or act on a simulator's screen, for Computer Use, whose tools are how agents use a screen: they say what each action takes. A click is a tap, a right click a long press, a middle click the Home button, a drag a swipe, and keys are as xdotool names them (super is ⌘). `stream` is for a person's app to show it as live video over WebRTC: with no `offer`, the ICE servers to connect with; with the app's whole SDP `offer`, {answer}, the screen's.",
         inputs:
           one(
             %{
-              action: %{type: "string", enum: ~w(screenshot click double_click move drag scroll type key resize stream)},
+              action: %{type: "string", enum: ~w(screenshot click double_click move drag scroll type key stream)},
               offer: %{type: "string", description: "for stream: the app's SDP offer, with its candidates"},
               x: %{type: "integer", minimum: 0},
               y: %{type: "integer", minimum: 0},
@@ -172,9 +160,7 @@ defmodule IphoneSimulator do
               direction: %{type: "string", enum: ~w(up down left right)},
               amount: %{type: "integer", minimum: 1, maximum: 50},
               text: %{type: "string"},
-              keys: %{type: "string"},
-              width: %{type: "integer"},
-              height: %{type: "integer"}
+              keys: %{type: "string"}
             },
             ["action"]
           ),
@@ -311,7 +297,7 @@ defmodule IphoneSimulator do
   end
 
   # Its screen is a file on its Mac, too big for what a command prints: Remote Shell sends it here (`send_file`).
-  def call("screenshot", inputs, call) do
+  def call("screen", %{"action" => "screenshot"} = inputs, call) do
     s = simulator!(call, inputs)
     file = Mac.run!(call, s["mac"], "screenshot", %{udid: s["udid"]})
     blob = "shots/" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
@@ -326,8 +312,6 @@ defmodule IphoneSimulator do
     end
   end
 
-  def call("screen", %{"action" => "screenshot"} = inputs, call), do: call("screenshot", inputs, call)
-  def call("screen", %{"action" => "resize"}, _call), do: raise("An iPhone's screen keeps its size")
 
   # A stream's ICE servers, for the app, then, with its offer, the sender on the simulator's Mac started with its own,
   # and its answer. Both are given only to whoever reaches the simulator, as everything here is.

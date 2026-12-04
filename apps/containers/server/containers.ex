@@ -370,19 +370,6 @@ defmodule Containers do
         }
       },
       %{
-        name: "screenshot",
-        read_only: true,
-        description:
-          "A picture of a container's screen: the X display its DISPLAY names, as a PNG. A container of the image desktop has one, 1280×800 until `screen` resizes it, with Google Chrome on it; `exec` with xdotool moves, clicks and types there.",
-        inputs: one(),
-        outputs: %{
-          type: "object",
-          description: "The screen, a PNG: an agent sees it",
-          properties: %{mimeType: %{type: "string"}, size: %{type: "integer"}},
-          required: ["mimeType"]
-        }
-      },
-      %{
         name: "screen",
         description:
           "Look at or act on a container's screen, for Computer Use, whose tools are how agents use a screen: they say what each action takes. `resize` makes the display width × height, and a maximised window follows it. `stream` is for a person's app to show it as live video over WebRTC (the image desktop's, or any with an X display): with no `offer`, the ICE servers to connect with; with the app's whole SDP `offer`, {answer}, the screen's.",
@@ -642,9 +629,7 @@ defmodule Containers do
     end
   end
 
-  def call("screenshot", inputs, call), do: {:blob, "image/png", Base.decode64!(on(call, inputs, :screenshot))}
-
-  def call("screen", %{"action" => "screenshot"} = inputs, call), do: call("screenshot", inputs, call)
+  def call("screen", %{"action" => "screenshot"} = inputs, call), do: {:blob, "image/png", Base.decode64!(on(call, inputs, :screenshot))}
 
   def call("screen", %{"action" => "resize", "width" => width, "height" => height} = inputs, call) when is_integer(width) and is_integer(height) do
     on(call, inputs, :resize, [width, height])
