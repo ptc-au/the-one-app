@@ -235,16 +235,16 @@ defmodule AndroidEmulator do
 
   def call("emulator", %{"emulator" => name}, call) do
     {emulators, _failed} = listed(call)
-    Enum.find(emulators, &(&1["name"] == name)) || raise "No emulator is called #{name}"
+    Enum.find(emulators, &(&1["name"] == name)) || raise Call.Refused, "No emulator is called #{name}"
   end
 
   def call("machines", _inputs, call), do: %{machines: Service.machines(call, Emulator)}
 
   def call("create", %{"name" => name} = inputs, call) do
     {emulators, _failed} = emulators(call)
-    if Enum.any?(emulators, &(&1["name"] == name)), do: raise("You have an emulator called #{name} already")
+    if Enum.any?(emulators, &(&1["name"] == name)), do: raise(Call.Refused, "You have an emulator called #{name} already")
     servers = Service.servers(call, Emulator)
-    if servers == [], do: raise("No computer runs Android emulators yet. Ask your network's admin to set one up.\n\n`install_service` runs AndroidEmulator.Emulator on one.")
+    if servers == [], do: raise(Call.Refused, "No computer runs Android emulators yet. Ask your network's admin to set one up.\n\n`install_service` runs AndroidEmulator.Emulator on one.")
     server = if inputs["machine"], do: Service.machine!(call, Emulator, inputs["machine"]), else: hd(servers)
     id = "#{name}-#{Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)}"
 
@@ -284,7 +284,7 @@ defmodule AndroidEmulator do
           %{"url" => url}
 
         _ ->
-          raise "Give the APK, uploaded, or its url"
+          raise Call.Refused, "Give the APK, uploaded, or its url"
       end
 
     %{emulator: inputs["emulator"], said: on(call, inputs, :install, [apk])}
@@ -377,7 +377,7 @@ defmodule AndroidEmulator do
   # Text as Android's `input text` takes it, which reads %s as a space.
   defp input("type", %{"text" => text}), do: [["text", String.replace(text, " ", "%s")]]
   defp input("key", %{"keys" => keys}), do: Enum.map(String.split(keys), &key/1)
-  defp input(action, _inputs), do: raise("#{action} needs more: Computer Use's tools say what each action takes")
+  defp input(action, _inputs), do: raise(Call.Refused, "#{action} needs more: Computer Use's tools say what each action takes")
 
   # A key or a combination, as xdotool names them (ctrl+a, Return), as Android's key codes: one alone is a key
   # event, more a combination, held together.
@@ -417,7 +417,7 @@ defmodule AndroidEmulator do
 
   defp emulator!(call, %{"emulator" => name}) do
     {emulators, failed} = emulators(call)
-    Enum.find(emulators, &(&1["name"] == name)) || raise("You have no emulator called #{name}#{Service.unanswered(failed)}")
+    Enum.find(emulators, &(&1["name"] == name)) || raise(Call.Refused, "You have no emulator called #{name}#{Service.unanswered(failed)}")
   end
 
   # The emulators this call may use, on every machine that's up.

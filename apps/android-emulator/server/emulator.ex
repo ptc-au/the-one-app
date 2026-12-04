@@ -607,7 +607,7 @@ defmodule AndroidEmulator.Emulator do
   defp serial(id) do
     case processes()[id] do
       %{port: port} when is_integer(port) -> "emulator-#{port}"
-      _ -> raise "It isn't running.\n\n`start` starts it."
+      _ -> raise OneCore.Call.Refused, "It isn't running.\n\n`start` starts it."
     end
   end
 
