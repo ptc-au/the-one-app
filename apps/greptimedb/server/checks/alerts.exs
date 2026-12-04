@@ -2,7 +2,7 @@
 #
 # Two servers evaluate one rule at once, as each minute's job does on the server holding the app's database lease while
 # the lease moves (`GreptimeDB.Rules.evaluate/2`): each reads the rule's rows from GreptimeDB, moves its alerts on in one
-# transaction of the app's database (`GreptimeDB.Alerts.evaluate/5`), which keeps the resolved events with them
+# transaction of the app's database (`GreptimeDB.Alerts.evaluate/6`), which keeps the resolved events with them
 # (`OneCore.Events.emit/4`), asks the model about each candidate, and takes the verdict in another transaction with the
 # firing event (`judged/5`). Either server may stop at any step, and a transaction's or the model's answer may be lost:
 # one the model doesn't answer is sent unjudged (`GreptimeDB.Judge`). The minute passes between any two steps.
@@ -17,10 +17,11 @@ alias GreptimeDB.Alerts
 
 defmodule World do
   # The rule's alerts and every event kept, in the database; whether its row shows, in GreptimeDB.
-  def start(row, send) do
+  # `releases` is when the network took a build lately (`GreptimeDB.Alerts.evaluate/6`).
+  def start(row, send, releases \\ []) do
     if :ets.whereis(:world) != :undefined, do: :ets.delete(:world)
     :ets.new(:world, [:named_table, :public])
-    :ets.insert(:world, [{:alerts, %{}}, {:events, []}, {:row, row}, {:send, send}, {:claims, 0}])
+    :ets.insert(:world, [{:alerts, %{}}, {:events, []}, {:row, row}, {:send, send}, {:claims, 0}, {:releases, releases}])
   end
 
   def get(key), do: :ets.lookup_element(:world, key, 2)
@@ -56,7 +57,7 @@ judged =
 evaluation = fn now, ask, transaction ->
   moved = fn rows, at ->
     fn ->
-      {alerts, actions} = Alerts.evaluate(World.get(:alerts), rows, rule, at, &World.claim/0)
+      {alerts, actions} = Alerts.evaluate(World.get(:alerts), rows, rule, at, &World.claim/0, World.get(:releases))
       World.put(:alerts, alerts)
       World.put(:events, World.get(:events) ++ for({:resolve, key, _} <- actions, do: {:resolved, key}))
       for {:judge, key, alert} <- actions, do: {key, alert}
@@ -154,6 +155,15 @@ Explore.main([
     crashes: 1,
     loses: 1,
     preemptions: 3,
+    always: always.(:once)
+  },
+  %{
+    name: "an incident that begins as a release settles is held, then fires once and resolves once",
+    world: fn -> World.start(true, true, [1_767_225_600 + 30]) end,
+    requests: %{a: server, b: server},
+    crashes: 1,
+    loses: 1,
+    preemptions: 2,
     always: always.(:once)
   },
   %{

@@ -38,6 +38,23 @@ defmodule GreptimeDB.Rules do
   # How long telemetry waits to be taken before it's an alert, in minutes.
   @behind 20
 
+  # When the network took a build lately, in seconds, from its telemetry: each server's first spans at a build it hadn't
+  # reported in the 4 hours before (the edge's deploy puts the Cloudflare fallback at it too), and each 10 minutes'
+  # first update of a device. A candidate that began just after one is judged knowing it (`GreptimeDB.Alerts`), which is
+  # how a release's burst is told from a fault.
+  @releases """
+  WITH took AS (
+    SELECT min(timestamp) AS first
+    FROM opentelemetry_traces
+    WHERE service_name = 'one-server' AND "resource_attributes.service.version" IS NOT NULL AND timestamp > now() - INTERVAL '4 hours'
+    GROUP BY "resource_attributes.host.name", "resource_attributes.service.version")
+  SELECT to_unixtime(first) AS at FROM took WHERE first > now() - INTERVAL '30 minutes'
+  UNION ALL
+  SELECT to_unixtime(min(timestamp)) FROM opentelemetry_logs
+  WHERE body = 'one.client.updated' AND timestamp > now() - INTERVAL '30 minutes'
+  GROUP BY date_bin(INTERVAL '10 minutes', timestamp)
+  """
+
   @doc "Every rule, with its alerts as they are now."
   def list(call) do
     transaction(call, fn db ->
@@ -114,11 +131,12 @@ defmodule GreptimeDB.Rules do
 
     queried = for rule <- rules, do: {rule, fn -> rows(sql, rule["sql"]) end}
     built_in = if arriving, do: [{@arriving, fn -> {:ok, arriving(arriving)} end}], else: []
+    releases = if sql, do: releases(sql), else: []
 
     judging =
-      for {rule, rows} <- queried ++ built_in, judge <- evaluated(call, rows, rule, now), do: judge
+      for {rule, rows} <- queried ++ built_in, judge <- evaluated(call, rows, rule, now, releases), do: judge
 
-    for {rule, key, alert} <- judging, do: judged(call, rule, key, alert)
+    for {rule, key, alert} <- judging, do: judged(call, rule, key, alert, releases)
     Events.deliver(call)
     %{rules: length(rules), judged: length(judging)}
   end
@@ -163,9 +181,24 @@ defmodule GreptimeDB.Rules do
 
   defp arriving(_), do: []
 
+  # When the network took a build in the last 30 minutes (`@releases`): none where the query fails, as nothing is known of
+  # releases then, and what's found is judged as it was before them.
+  defp releases(sql) do
+    %{"results" => [%{"rows" => rows} | _]} = sql.(@releases)
+    for [at] <- rows, do: trunc(number(at))
+  rescue
+    error ->
+      Logger.warning("When the network took a build lately wasn't read: #{Exception.message(error)}")
+      []
+  catch
+    :exit, why ->
+      Logger.warning("When the network took a build lately wasn't read: #{inspect(why)}")
+      []
+  end
+
   # One rule's evaluation, of what `rows` gives: its alerts moved on, and those that resolved said, in one transaction.
   # Gives each candidate to judge.
-  defp evaluated(call, rows, rule, now) do
+  defp evaluated(call, rows, rule, now, releases) do
     case rows.() do
       {:ok, rows} ->
         transaction(call, fn db ->
@@ -174,7 +207,14 @@ defmodule GreptimeDB.Rules do
           was = alerts(db, rule["name"])
 
           {alerts, actions} =
-            Alerts.evaluate(was, rows, rule, now, fn -> Base.url_encode64(:crypto.strong_rand_bytes(9)) end)
+            Alerts.evaluate(
+              was,
+              rows,
+              rule,
+              now,
+              fn -> Base.url_encode64(:crypto.strong_rand_bytes(9)) end,
+              releases
+            )
 
           write(db, rule["name"], was, alerts)
 
@@ -199,16 +239,23 @@ defmodule GreptimeDB.Rules do
 
   # A candidate judged, and the verdict taken where it's still that claim's, in one transaction with the event it
   # implies and the candidate kept.
-  defp judged(call, rule, key, alert) do
+  defp judged(call, rule, key, alert, releases) do
     {settings, context} = transaction(call, &{settings(&1), context(&1)})
 
     candidate =
-      Map.merge(Map.take(alert, ["labels", "value", "detail", "since"]), %{
+      Map.merge(Map.take(alert, ["labels", "value", "detail", "since", "rose"]), %{
         "rule" => rule["name"],
         "description" => rule["description"]
       })
 
-    verdict = Judge.ask(call, candidate, context, settings)
+    verdict =
+      Judge.ask(
+        call,
+        candidate,
+        Map.merge(context, %{"releases" => releases, "now" => System.system_time(:second)}),
+        settings
+      )
+
     now = System.system_time(:second)
 
     transaction(call, fn db ->

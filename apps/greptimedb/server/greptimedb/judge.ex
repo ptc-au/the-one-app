@@ -14,9 +14,17 @@ defmodule GreptimeDB.Judge do
   noise does. Its questions and thresholds were set on 104 candidates of both networks' 3 Dec, 27 of them worth
   sending: every incident among them was sent once, with the noise that's left mostly what reads like no alert firing.
 
+  A release (a server, the edge or a device taking a build, as the network's telemetry says) cuts calls and bursts
+  errors for a few minutes, and that stops by itself. `GreptimeDB.Alerts` holds a candidate that began just after one
+  until the release has settled and its value has stopped rising, so what's judged still shows after it, and knows
+  whether it stopped (`release_of/3`). The model is asked only what kind of failure it is (`release_burst`), not to
+  weigh dates, and that counts as noise only where code finds a release behind the candidate: one that goes on after
+  a release, or began with none, is judged as any other.
+
   A judge that can't be asked (no AI Gateway key, a provider that's down) sends the candidate, saying so: an alert lost
   while the network is in trouble costs more than one sent that wasn't needed.
   """
+  alias GreptimeDB.Alerts
   alias OneCore.Call
 
   @model "typesafe/jev-latest"
@@ -35,8 +43,13 @@ defmodule GreptimeDB.Judge do
       {"backups", "Is this about backups failing or not reporting?", "Backups are not working", "Not about backups"}
   ]
 
-  # What a candidate is when it isn't worth sending.
+  # What a candidate is when it isn't worth sending. `release_burst` counts only for one that began just after a release
+  # and has stopped rising (`GreptimeDB.Alerts.release_of/3`).
   @noise [
+    release_burst:
+      {"a release's burst",
+       "Is this a request that failed in transit: a call cut off, a connection closed, a response that was empty or couldn't be read, a timeout, or something that stopped while it ran a call? A server restarting or the edge being replaced does that for a few minutes, and it stops by itself. Not: a person's call failing in an app, a wrong answer, anything that keeps going, or data, backups or storage failing.",
+       "A burst a release causes", "Not what a release causes"},
     release:
       {"a build or release", "Does the text name a build number, a deploy or a release?",
        "It names a build, deploy or release", "It names none"},
@@ -84,7 +97,7 @@ defmodule GreptimeDB.Judge do
             into: %{},
             do: {name, probability}
 
-      verdict(candidate, answers) |> Map.merge(%{"answers" => answers, "model" => model})
+      verdict(candidate, answers, context) |> Map.merge(%{"answers" => answers, "model" => model})
     end
   rescue
     error -> unjudged(model_of(settings), Exception.message(error))
@@ -105,17 +118,29 @@ defmodule GreptimeDB.Judge do
     end)
   end
 
-  @doc "Whether to send `candidate`, given the probability the model gave each question: `%{\"send\", \"kind\", \"reason\"}`."
-  def verdict(candidate, answers) do
+  @doc """
+  Whether to send `candidate`, given the probability the model gave each question and `context` (`"releases"`, when the
+  network took a build, in seconds, and `"now"`): `%{"send", "kind", "reason"}`.
+  """
+  def verdict(candidate, answers, context) do
+    release = release_of(candidate, context)
     trouble = Enum.find(@trouble, fn {name, _} -> (answers["#{name}"] || 0) >= 0.5 end)
-    noise = Enum.find(@noise, fn {name, _} -> (answers["#{name}"] || 0) >= 0.5 end)
+
+    noise =
+      Enum.find(@noise, fn {name, _} ->
+        (answers["#{name}"] || 0) >= 0.5 and (name != :release_burst or release != nil)
+      end)
 
     case {trouble, noise} do
       {{name, {label, _, _, _}}, _} ->
         %{"send" => true, "kind" => label, "reason" => "A #{label} (#{percent(answers["#{name}"])})"}
 
       {nil, {name, {label, _, _, _}}} ->
-        %{"send" => false, "kind" => label, "reason" => "Noise: #{label} (#{percent(answers["#{name}"])})"}
+        %{
+          "send" => false,
+          "kind" => label,
+          "reason" => "Noise: #{label} (#{percent(answers["#{name}"])})#{after_release(name)}"
+        }
 
       {nil, nil} ->
         %{"send" => true, "kind" => candidate["rule"], "reason" => "Nothing marks it as noise"}
@@ -128,6 +153,15 @@ defmodule GreptimeDB.Judge do
        %{"type" => "noul", "instructions" => instructions, "criteria" => %{"true" => true_, "false" => false_}}}
     end
   end
+
+  # When the build was taken that `candidate` began just after and has stopped rising since, or nil.
+  defp release_of(candidate, %{"releases" => releases, "now" => now}),
+    do: Alerts.release_of(candidate, releases, now)
+
+  defp release_of(_candidate, _context), do: nil
+
+  defp after_release(:release_burst), do: ": it began within minutes of a build being taken, and has stopped rising"
+  defp after_release(_name), do: ""
 
   defp text(candidate) do
     String.trim("""

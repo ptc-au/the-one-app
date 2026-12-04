@@ -15,7 +15,28 @@ defmodule GreptimeDB.Alerts do
   as the lease moves, neither fire twice nor lose one that fired. A candidate being judged is claimed (`claim`), and a
   verdict is taken only for the claim it was asked under, so one that comes back after another server asked again is
   dropped; one claimed longer than `@judging` ago, whose server stopped while it asked, is asked again.
+
+  A release (a server, the edge or a device taking a build) cuts calls and bursts errors for a few minutes, and what it
+  cut stops by itself. So a candidate that began just after one waits until the release has settled and its value has
+  stopped rising (`rose` is when it last did), or it has been there `@patience` seconds, and is judged only if its row
+  still shows then: a burst that's gone by then was never an alert, and one that's there is judged knowing it stopped
+  rising (`release_of/3`) or didn't.
   """
+
+  # How long after a release its burst is over, in seconds.
+  @settle 300
+
+  # How long before a candidate began a release can be, and how long after, for it to have begun just after one, in
+  # seconds: telemetry reaches the rules within minutes of what it says.
+  @lead 600
+  @lag 120
+
+  # How long a candidate's value has gone without rising, in seconds, for it to have stopped.
+  @quiet 120
+
+  # The longest a candidate waits for releases to settle since it began, in seconds: back-to-back releases don't hide a
+  # fault for ever.
+  @patience 900
 
   # How long a candidate stays claimed by whoever asked the model about it, in seconds: longer than the model is given
   # (`GreptimeDB.Judge`), so a verdict on its way isn't asked for twice.
@@ -38,14 +59,15 @@ defmodule GreptimeDB.Alerts do
   What an evaluation of `rule` at `now` (seconds) makes of what its query gave, `rows` (each `%{"labels", "value",
   "detail"}`), given its `alerts` as they were: `{alerts, actions}`, the alerts as they are now and what to do, each
   `{:judge, key, alert}` (ask the model, under the alert's new `claim`, which `claim` gives) or `{:resolve, key, alert}`
-  (it fired, and is over).
+  (it fired, and is over). `releases` is when the network took a build lately (seconds), none where it didn't or isn't
+  known.
   """
-  def evaluate(alerts, rows, rule, now, claim) do
+  def evaluate(alerts, rows, rule, now, claim, releases) do
     present = Map.new(rows, fn row -> {key(row["labels"]), row} end)
 
     {kept, actions} =
       Enum.reduce(Map.keys(Map.merge(alerts, present)), {%{}, []}, fn key, {kept, actions} ->
-        case step(alerts[key], present[key], rule, now, claim) do
+        case step(alerts[key], present[key], rule, now, claim, releases) do
           {nil, nil} -> {kept, actions}
           {alert, nil} -> {Map.put(kept, key, alert), actions}
           {nil, action} -> {kept, [put_elem(action, 1, key) | actions]}
@@ -57,14 +79,21 @@ defmodule GreptimeDB.Alerts do
   end
 
   # One alert: what it was (nil where there was none), its row now (nil where its query gave none), as it is now and
-  # what to do. An action's key is filled in by `evaluate/5`.
-  defp step(nil, nil, _rule, _now, _claim), do: {nil, nil}
+  # what to do. An action's key is filled in by `evaluate/6`.
+  defp step(nil, nil, _rule, _now, _claim, _releases), do: {nil, nil}
 
-  defp step(nil, row, rule, now, claim) do
-    step(%{"state" => "pending", "labels" => row["labels"], "since" => now, "seen" => now}, row, rule, now, claim)
+  defp step(nil, row, rule, now, claim, releases) do
+    step(
+      %{"state" => "pending", "labels" => row["labels"], "since" => now, "seen" => now},
+      row,
+      rule,
+      now,
+      claim,
+      releases
+    )
   end
 
-  defp step(alert, nil, rule, now, _claim) do
+  defp step(alert, nil, rule, now, _claim, _releases) do
     over? = now - alert["seen"] >= (rule["keep_firing_for"] || 0)
 
     cond do
@@ -75,13 +104,49 @@ defmodule GreptimeDB.Alerts do
     end
   end
 
-  defp step(alert, row, rule, now, claim) do
-    alert = %{alert | "seen" => now} |> Map.merge(Map.take(row, ["value", "detail"]))
+  defp step(alert, row, rule, now, claim, releases) do
+    rose = if rises?(alert["value"], row["value"]), do: now, else: alert["rose"] || alert["since"]
+    alert = %{alert | "seen" => now} |> Map.merge(Map.take(row, ["value", "detail"])) |> Map.put("rose", rose)
 
     cond do
-      alert["state"] == "pending" and now - alert["since"] >= (rule["for"] || 0) -> judge(alert, now, claim)
-      alert["state"] == "judging" and now - alert["asked"] >= @judging -> judge(alert, now, claim)
-      true -> {alert, nil}
+      alert["state"] == "pending" and now - alert["since"] >= (rule["for"] || 0) and not holding?(alert, releases, now) ->
+        judge(alert, now, claim)
+
+      alert["state"] == "judging" and now - alert["asked"] >= @judging ->
+        judge(alert, now, claim)
+
+      true ->
+        {alert, nil}
+    end
+  end
+
+  defp rises?(was, now), do: is_number(was) and is_number(now) and now > was
+
+  defp holding?(alert, releases, now) do
+    release = around(alert, releases)
+    release != nil and now - alert["since"] < @patience and not settled?(alert, release, now)
+  end
+
+  @doc """
+  The release (one of `releases`, seconds) that `alert` began just after, where as of `now` it has settled and the
+  alert's value has stopped rising: what a release cuts and then stops, which `evaluate/6` holds a candidate for. Nil
+  where it began after none, or goes on.
+  """
+  def release_of(alert, releases, now) do
+    release = around(alert, releases)
+    if release != nil and settled?(alert, release, now), do: release
+  end
+
+  defp settled?(alert, release, now),
+    do: now >= release + @settle and now - (alert["rose"] || alert["since"]) >= @quiet
+
+  # When the last release was that `alert` began just after, or in the middle of, or nil where it began after none.
+  defp around(alert, releases) do
+    since = alert["since"]
+
+    case Enum.filter(releases, &(&1 >= since - @lead and &1 <= since + @lag)) do
+      [] -> nil
+      near -> Enum.max(near)
     end
   end
 

@@ -195,7 +195,9 @@ of telemetry sent to GreptimeDB runs every rule (`evaluate`). A row that has sho
 incident: dropped if it reads like an alert already firing, else a decision model (Jev, through AI Gateway's `decisions`)
 answers narrow yes/no questions about it (a crash loop? backups? a build or release? one user's own?) and code combines
 the probabilities (`alert_candidates` keeps each answer; `alert_judge` says the model, `set_alert_judge`
-changes it).
+changes it). A candidate that began just after a server or device took a build waits until the release has settled and
+its value has stopped rising, and is judged only if its row still shows: what a release cuts stops by itself, and a
+cut call that stops rising is quiet, so you needn't write that into a rule.
 One worth sending is the event `greptimedb.alert_firing`, with the judge's `kind` and one-line `reason`, and once its row
 has been gone `keep_firing_for` seconds, `greptimedb.alert_resolved`; one that isn't stays quiet until it's over. A
 network with no AI key the judge can use sends every candidate, saying so in its reason. So write rules that find
