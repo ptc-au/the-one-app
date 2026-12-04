@@ -628,8 +628,9 @@ defmodule Encryption do
         record `one.encryption.access` for each artifact, `incomplete` while a server that acts for you is waiting for
         your key, or one that doesn't holds it, and `one.encryption.wraps`, how many of what's handed over is encrypted
         with X-Wing and how many with X25519, as before it. Servers holding keys encrypted with X25519 are handed them
-        again with X-Wing. For the network, its
-        owners are notified once when a server starts waiting. Answers as `key`'s `access`.
+        again with X-Wing. For the network, it's every person's too, and their servers are handed their keys by
+        one that holds them; its owners are notified once when a server starts waiting for the network's, and a
+        person once when no server that acts for them holds theirs. Answers as `key`'s `access`.
         """,
         inputs: %{type: "object", properties: %{}},
         outputs: %{
@@ -771,13 +772,13 @@ defmodule Encryption do
   end
 
   # Each artifact as a record of the network's telemetry (`OneCore.Otlp`), saying what's missing.
+  # The network's, as the clock checks it, is every person's too: a server newly on the network's list was handed the
+  # keys of what's encrypted only for those who checked (PTC, 4 Dec: its Cloudflare server waited days for two people's,
+  # which the server that held them would have handed over), and someone whose keys no server holds is told.
   def call("check", _inputs, call) do
     unpublished(call)
-    for name <- Artifact.list(index(call.subject)), do: hand_over(call, name)
-    access = access(call.subject)
-    # What no server that acts for them holds the keys of, a device of theirs that holds their key hands over.
-    stranded? = Enum.any?(access, fn artifact -> artifact.missing != [] and artifact.servers -- artifact.extra == [] end)
-    access = if stranded? and from_device(call, call.subject), do: access(call.subject), else: access
+    owners = if call.subject == "network", do: ["network" | people()], else: [call.subject]
+    access = Enum.flat_map(owners, &checked(call, &1))
 
     records =
       for artifact <- access do
@@ -793,8 +794,28 @@ defmodule Encryption do
     # no network has any X25519 left, which each network's alert rule `x25519 gone` says, the code that opens it goes.
     wraps = wraps(call.subject)
     Logger.info("one.encryption.wraps", record?: true, attributes: %{"event.name" => "one.encryption.wraps", "one.encryption.x_wing" => wraps.x_wing, "one.encryption.x25519" => wraps.x25519})
-    if call.subject == "network", do: tell(call, "network", Enum.uniq(for artifact <- access, server <- artifact.missing, do: server.key))
     %{access: access, wraps: wraps}
+  end
+
+  # Hands what's encrypted for `owner` to every server that acts for them from one that holds it, and gives how it
+  # stands. What no such server holds a device of theirs that holds their key hands over, and where none does, they're
+  # told to use their passkey (`tell/3`), as the network's owners are of the network's.
+  defp checked(call, owner) do
+    for name <- Artifact.list(index(owner)), do: hand_over(call, name)
+    access = access(owner)
+    stranded? = Enum.any?(access, fn artifact -> artifact.missing != [] and artifact.servers -- artifact.extra == [] end)
+    access = if stranded? and from_device(call, owner), do: access(owner), else: access
+    missing = Enum.uniq(for artifact <- access, server <- artifact.missing, do: server.key)
+    if owner == "network" or (stranded? and missing != []), do: tell(call, owner, missing)
+    access
+  end
+
+  # Everyone with something encrypted for them.
+  defp people do
+    for "users/" <> _ = folder <- OneCore.Bucket.folders("users/"),
+        owner = String.trim_trailing(folder, "/"),
+        Artifact.list(index(owner)) != [],
+        do: owner
   end
 
   # What the sign-in page encrypted with a passkey: each part is checked against the key it says it's of, by the key's
