@@ -317,6 +317,8 @@ function parse(body: string): Ask | null {
 async function sign(env: Env, by: string, token: string | null, body: string) {
   const ask = parse(body);
   if (!ask) return problem(400, "An ask is JSON that names one blob's key, to read, write, replace, list or remove");
+  // What a signed request writes isn't seen here, so the network's list is changed only through `write`, which sees it.
+  if (LIST.test(ask.key) && ask.operation !== "read" && ask.operation !== "list") return problem(403, `${NETWORK}servers is changed only by what /presigner/write sees`);
   const refused = await allowed(env, by, token, ask);
   if (refused) return problem(403, refused);
   // Said before it's signed, so no list read from now on is believed until what's signed has had its time to land.
@@ -348,6 +350,7 @@ async function write(env: Env, by: string, token: string | null, ask: string, se
   }
   const refused = await allowed(env, by, token, asked);
   if (refused) return problem(403, refused);
+  if (LIST.test(asked.key)) return listed(env, by, asked, await sent.text());
   // Said before it's sent, so no list read from now on is believed until what's sent has had its time to land.
   if (LIST.test(asked.key)) await changes(env).hold(asked.operation === "write" ? "absent" : "any");
   if (MEMBERS.test(asked.key)) await changes(env).hold("any");
@@ -364,6 +367,31 @@ async function write(env: Env, by: string, token: string | null, ask: string, se
   await sending;
   // As a read says it: what the presigner says itself is JSON, so what the bucket answers isn't, whatever its type.
   return new Response(got.body, { status: got.status, headers: { "content-type": "application/octet-stream" } });
+}
+
+/**
+ * Writes the network's list of servers for the server `by`, as `list`, where it only takes servers off it: a server
+ * alone never puts one on it (`Network.addServer`), so a hacked one can't put one of its own there and be handed its
+ * people's keys. The list's first write, where there's none, is of the server that makes the network.
+ */
+async function listed(env: Env, by: string, asked: Ask, list: string) {
+  let keys: unknown;
+  try {
+    keys = JSON.parse(list);
+  } catch {}
+  if (!Array.isArray(keys) || !keys.every(isKey)) return problem(400, `${NETWORK}servers is a JSON list of servers' keys`);
+  const at = blob(env, asked.key);
+  const got = await bucket(env).fetch(at);
+  if (!got.ok && got.status !== 404) return problem(502, `The bucket answered ${got.status} for ${asked.key}`);
+  // What's compared is what's replaced: a write lands only on the version read here, as the bucket would refuse it.
+  if (got.ok ? got.headers.get("etag") !== asked.tag : asked.operation !== "write") return new Response(null, { status: 412, headers: { "content-type": "application/octet-stream" } });
+  const was: string[] = got.ok ? await got.json() : [by];
+  const added = keys.filter((key) => !was.includes(key));
+  if (added.length) return problem(403, `Only an owner of the network puts a server on its list, with add_server: ${added.map((key) => `${key.slice(0, 8)}…`).join(", ")} isn't on it`);
+  await changes(env).hold(asked.operation === "write" ? "absent" : "any");
+  const { method, url, headers } = request(env, asked);
+  const wrote = await bucket(env).fetch(url, { method, headers, body: list });
+  return new Response(wrote.body, { status: wrote.status, headers: { "content-type": "application/octet-stream" } });
 }
 
 /**
