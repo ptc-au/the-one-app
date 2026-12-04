@@ -859,6 +859,10 @@ impl crate::view::Device for Device {
     }
 
     // AuthenticationServices' passkey sheet (`device_passkey`).
+    fn has_passkeys(&self) -> bool {
+        true
+    }
+
     fn passkey(&mut self, create: bool, request: &str, done: Box<dyn FnOnce(Result<Option<serde_json::Value>, String>) + Send>) -> bool {
         // The sheet tells it once, and one that doesn't show tells nothing.
         let context = Box::into_raw(Box::new(done)) as *mut c_void;

@@ -149,7 +149,7 @@ interface Context {
   /** MCP Apps' own: whether a finger points at it, and a mouse hovers; and ours, whether it has a document scanner of
    * the system's own (`canScan`), whether it has a camera that reads a QR code (`canScanCode`), and whether it reads
    * the text in a picture (`canDetectText`). */
-  deviceCapabilities?: { touch?: boolean; hover?: boolean; scan?: boolean; code?: boolean; detectText?: boolean }
+  deviceCapabilities?: { touch?: boolean; hover?: boolean; scan?: boolean; code?: boolean; detectText?: boolean; passkeys?: boolean }
   /** Ours: the device's system, as User-Agent Client Hints' `platform` names it (`os()`). */
   os?: string
   /** Whether its window is on screen, as a computer's launcher put away isn't: the DOM's `visibilityState`. */
@@ -207,6 +207,7 @@ class PressureObserving {
 const [fingered, setFingered] = createSignal(navigator.maxTouchPoints > 0)
 const [scans, setScans] = createSignal(false)
 const [detects, setDetects] = createSignal(false)
+const [passkeys, setPasskeys] = createSignal(false)
 // A browser says its own system (User-Agent Client Hints', or Safari's `platform`, which says iPhone or Mac); a native
 // host says its device's in its context.
 const [system, setSystem] = createSignal<string>(
@@ -223,6 +224,7 @@ function dress(context?: Context) {
   if (context?.deviceCapabilities && "scan" in context.deviceCapabilities) setScans(context.deviceCapabilities.scan === true)
   if (context?.deviceCapabilities && "code" in context.deviceCapabilities) setReads(context.deviceCapabilities.code === true)
   if (context?.deviceCapabilities && "detectText" in context.deviceCapabilities) setDetects(context.deviceCapabilities.detectText === true)
+  if (context?.deviceCapabilities && "passkeys" in context.deviceCapabilities) setPasskeys(context.deviceCapabilities.passkeys === true)
   if (context?.os) setSystem(context.os)
   if (context && "titled" in context) setTitled(context.titled === true)
   if (context?.connection) setConnected(context.connection)
@@ -555,6 +557,23 @@ export const detectText: typeof Page.detectText = async (image) => {
   await greeted
   if (!detects()) throw new DOMException("This device has no reader of the text in a picture.", "NotSupportedError")
   return (await ask<{ texts: Page.DetectedText[] }>("one/detect-text", { body: await base64(image) })).texts
+}
+/// `<Show when={canUsePasskeys()}>`: whether the device has a passkey sheet of its own, which `getPasskey` and
+/// `createPasskey` show: Android's Credential Manager and an iPhone's AuthenticationServices, as its host says. A
+/// computer's app and a browser have none: their person uses passkeys in the network's sign-in page.
+export const canUsePasskeys: typeof Page.canUsePasskeys = () => passkeys()
+/// `const used = await getPasskey(options)`: a passkey of its person's, from the device's own passkey sheet, as
+/// `navigator.credentials.get` asks for one with WebAuthn's JSON (`PublicKeyCredential.parseRequestOptionsFromJSON`) and
+/// gives its `toJSON()`, with its extensions' results (PRF's) in base64url too. → none where its person closed the sheet.
+/// It throws why where the device couldn't, and a `NotSupportedError` where `canUsePasskeys()` is false.
+export const getPasskey: typeof Page.getPasskey = (options) => passkeyFrom(false, options)
+/// `const made = await createPasskey(options)`: a passkey made in the device's own passkey sheet, as `getPasskey`
+/// uses one, by `navigator.credentials.create`'s WebAuthn JSON (`parseCreationOptionsFromJSON`).
+export const createPasskey: typeof Page.createPasskey = (options) => passkeyFrom(true, options)
+async function passkeyFrom(create: boolean, request: object) {
+  await greeted
+  if (!passkeys()) throw new DOMException("This device has no passkey sheet of its own.", "NotSupportedError")
+  return (await ask<{ credential?: Page.PasskeyJSON }>("one/passkey", { create, request })).credential
 }
 /// `const small = await resizeImage(file, { maxWidthOrHeight: 1600 })`: a picture shrunk on the device before it goes up,
 /// as a phone's photo of a receipt (several MB) goes up as a few hundred KB. A browser's page does it with its own canvas

@@ -729,6 +729,23 @@ export declare function pickFiles(options?: { accept?: string[]; multiple?: bool
  * as many in a row as its person likes. → a JPEG file a page, in order, none where it was cancelled. A device without
  * one takes a photo, or asks for image files as `pickFiles` does. */
 export declare function scanDocuments(): Promise<File[]>
+/** A passkey used or made, as WebAuthn's `PublicKeyCredential.toJSON()` gives it: its binary values in base64url, its
+ * extensions' results (PRF's `results.first`) too. */
+export interface PasskeyJSON {
+  id: string
+  rawId: string
+  type: "public-key"
+  authenticatorAttachment?: string | null
+  response: Record<string, unknown>
+  clientExtensionResults: Record<string, any>
+}
+/** A passkey of its person's, from the device's own passkey sheet, by WebAuthn's JSON of what `navigator.credentials.get`
+ * asks (`PublicKeyCredentialRequestOptionsJSON`), its extensions' inputs in base64url too. → none where its person
+ * closed the sheet. It throws why where the device couldn't, and a `NotSupportedError` where `canUsePasskeys()` is false. */
+export declare function getPasskey(options: object): Promise<PasskeyJSON | undefined>
+/** A passkey made in the device's own passkey sheet, by WebAuthn's JSON of what `navigator.credentials.create` asks
+ * (`PublicKeyCredentialCreationOptionsJSON`), as `getPasskey` uses one. */
+export declare function createPasskey(options: object): Promise<PasskeyJSON | undefined>
 /** One word the device's reader found in a picture, as the web's `TextDetector` (WICG Shape Detection) names it: its
  * text, and its box in the picture's own pixels as it's shown, its orientation applied. */
 export interface DetectedText {
@@ -910,6 +927,9 @@ export declare function touch(): boolean
 /** Whether the device has a document scanner of its own (VisionKit's, ML Kit's), which `scanDocuments` shows: a
  * computer and a browser have none. */
 export declare function canScan(): boolean
+/** Whether the device has a passkey sheet of its own, which `getPasskey` and `createPasskey` show: Android's Credential
+ * Manager and an iPhone's AuthenticationServices. A computer's app and a browser have none. */
+export declare function canUsePasskeys(): boolean
 /** Whether the device has a reader of the text in a picture of its own, which `detectText` uses: an iPhone's and a Mac's
  * Vision, Android's ML Kit and Windows' OCR. A Linux computer and a browser have none. */
 export declare function canDetectText(): boolean

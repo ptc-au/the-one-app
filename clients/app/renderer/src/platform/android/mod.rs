@@ -508,6 +508,11 @@ impl crate::view::Device for Device {
 
     // Credential Manager (`NativeHost.passkey`), which asks whichever passkey provider its person chose: Google Password
     // Manager, or another they installed.
+    // Credential Manager, which the app's build brings (androidx.credentials).
+    fn has_passkeys(&self) -> bool {
+        true
+    }
+
     fn passkey(&mut self, create: bool, request: &str, done: Box<dyn FnOnce(Result<Option<Value>, String>) + Send>) -> bool {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let key = i64::from(NEXT.fetch_add(1, Ordering::Relaxed));

@@ -82,6 +82,7 @@ impl Screen {
         answer["result"]["hostContext"]["visible"] = json!(self.visible);
         answer["result"]["hostContext"]["deviceCapabilities"]["scan"] = json!(self.device.scans());
         answer["result"]["hostContext"]["deviceCapabilities"]["detectText"] = json!(self.device.detects_text());
+        answer["result"]["hostContext"]["deviceCapabilities"]["passkeys"] = json!(self.device.has_passkeys());
         // The device's system, named as the web's User-Agent Client Hints name it (`navigator.userAgentData.platform`),
         // so a page's menus and swipes are the device's own (`os()`), unless its client said one (a test's phone). A
         // browser's page reads its browser's.

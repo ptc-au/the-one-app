@@ -188,6 +188,11 @@ pub trait Device {
     fn passkey(&mut self, _create: bool, _request: &str, _done: Box<dyn FnOnce(Result<Option<Value>, String>) + Send>) -> bool {
         false
     }
+    /// Whether it has a passkey sheet of the system's own (`passkey`): what its page is told
+    /// (`deviceCapabilities.passkeys`), so an app uses passkeys in it, and in the network's sign-in page where there's none.
+    fn has_passkeys(&self) -> bool {
+        false
+    }
     /// Finds where each word of a picture is, with the device's own reader of text (Vision's, ML Kit's, Windows' OCR), and
     /// tells `detected` the words as `detectText` in the UI library answers them, a JSON array of `{rawValue,
     /// boundingBox: {x, y, width, height}}` in reading order, in the picture's own pixels with its orientation applied, or
