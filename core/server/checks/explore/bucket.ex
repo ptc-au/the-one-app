@@ -122,5 +122,6 @@ defmodule Explore.Bucket do
   @impl true
   def size(_, key), do: with({:ok, data, _} <- read(nil, key), do: {:ok, byte_size(data)})
   @impl true
-  def link(_, _key, _mode, _filename), do: raise("The model checker's bucket hands out no links")
+  # A link here is the blob's key: what the check's own stand-in for the code that sends and fetches by one (`OneCore.Sealed`'s) writes and reads.
+  def link(_, key, mode, _filename), do: %{"method" => if(mode == :write, do: "PUT", else: "GET"), "url" => key, "headers" => %{}}
 end
