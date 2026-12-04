@@ -3,7 +3,7 @@
 // and internal.js Solid and its internals (`solid-js/internal`), which the universal renderer reads with its views,
 // and tokens.json and styles.json the tables it draws with. native/ is the same UI library where a client built before
 // it was here asks for it. SKILL.md is the UI library's skill, and skills/ are Solid's, as the version apps are
-// built with has them, Emil Kowalski's, pstack's and our design rules. build/ is how an app is built and checked against it: app.js and lint-app.js, with what they need to run, which a server
+// built with has them, Emil Kowalski's and our design rules. build/ is how an app is built and checked against it: app.js and lint-app.js, with what they need to run, which a server
 // installs and runs on an app's source.
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { inputs } from "./inputs.js"
@@ -141,12 +141,6 @@ const emil = here("vendor/emil-kowalski-skills")
 for (const name of ["gestures", "apple-design", "review-animations", "break-ui", "mobile-native"]) {
   cpSync(`${emil}/${name}`, here(`dist/skills/${name}`), { recursive: true })
   cpSync(`${emil}/LICENSE`, here(`dist/skills/${name}/LICENSE`))
-}
-// Lauren Tan's, from pstack (vendor/pstack), each with its LICENSE.
-for (const name of ["typescript-best-practices", "principle-prove-it-works", "principle-fix-root-causes",
-  "principle-model-the-domain", "principle-make-operations-idempotent", "principle-experience-first"]) {
-  cpSync(here(`vendor/pstack/${name}`), here(`dist/skills/${name}`), { recursive: true })
-  cpSync(here("vendor/pstack/LICENSE"), here(`dist/skills/${name}/LICENSE`))
 }
 for (const name of ["gestures", "review-animations"]) {
   const skill = here(`dist/skills/${name}/SKILL.md`)

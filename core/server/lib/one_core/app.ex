@@ -556,10 +556,6 @@ defmodule OneCore.App do
     rules. Beside it are Emil Kowalski's: `gestures` for drags, swipes and sheets, `apple-design` for fluid motion,
     `mobile-native` for what makes it feel at home on a phone, and `review-animations` to review its motion. Where one of
     them says otherwise (a motion library's springs, say), `design` and the UI library win: they're what every app shares.
-  - Its screens are TypeScript (`.tsx`): `typescript-best-practices` says how to write it. Beside it are pstack's
-    principles: `principle-experience-first` for what to build, `principle-model-the-domain` for the state it keeps,
-    `principle-make-operations-idempotent` for tools and jobs that may run twice, `principle-fix-root-causes` when
-    something's wrong, and `principle-prove-it-works` before calling it done.
   - The UI library's components are its own and work on every host. For something it lacks,
     compose its primitives (and, later, the element API).
   - An app reaches nothing but its client, and speaks to it as an MCP App does: JSON-RPC messages posted to
