@@ -6,6 +6,20 @@ defmodule AgentBoard.Store do
 
   alias OneCore.Call
 
+  # A decision about an app, which every board has, so an agent posts one to the app's channel as it makes it, and
+  # that creates the channel.
+  @decision %{
+    "type" => "object",
+    "required" => ["decision", "why"],
+    "properties" => %{
+      "decision" => %{"type" => "string", "description" => "What was decided, in a sentence"},
+      "why" => %{"type" => "string", "description" => "Why, and what it rules out"},
+      "instead_of" => %{"type" => "array", "items" => %{"type" => "string"}, "description" => "What else was weighed"},
+      "replaces" => %{"type" => "string", "description" => "The id of the message with the decision this replaces"}
+    }
+  }
+  @decision_description "A decision about an app: what was decided, why, what else was weighed, and the decision it replaces."
+
   @schema [
     """
     create table messages (
@@ -111,8 +125,13 @@ defmodule AgentBoard.Store do
     "alter table schedules add column failed text",
     # The files of attachments deleted, kept by the transaction that deleted them until they're removed from the bucket.
     "create table removed_files (blob text primary key)",
-    # Where each person or agent has read each channel to, as Slack's `conversations.mark` keeps it.
-    "create table reads (who text not null, channel text not null, at text not null, primary key (who, channel))"
+    "create table reads (who text not null, channel text not null, at text not null, primary key (who, channel))",
+    "drop table reads",
+    """
+    insert into schemas (name, description, definition, created_by, created_at)
+    values ('decision@1', '#{@decision_description}', '#{JSON.encode!(@decision)}', 'agent-board', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    on conflict (name) do nothing
+    """
   ]
 
   @channel_re ~r"\A[a-z0-9_-]+(?:/[a-z0-9_-]+)*\z"
