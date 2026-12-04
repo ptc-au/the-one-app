@@ -89,6 +89,7 @@ impl Windows {
             Input::Expose => {}
             // The system went light or dark: so do its own parts of the window, where its Colour Mode says nothing.
             Input::FullScreen(full) => screen.full_screen = full,
+            Input::Minimized(minimized) => screen.seen(!minimized),
             Input::Dropped(at, files) => screen.files_dropped(at, crate::view::files_told(&files)),
             Input::Dragged(at) => screen.files_dragged(at),
             Input::Appearance(appearance) => {
@@ -266,6 +267,9 @@ pub(crate) enum Input {
     /// It went full screen, or came out of it.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     FullScreen(bool),
+    /// It was minimised, or came back: its page isn't seen meanwhile, as a browser's in a minimised window isn't.
+    #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+    Minimized(bool),
     /// Where its system's window buttons end, a Mac's traffic lights (the right edge of the zoom button), in its
     /// points, as it measured them as they were laid out.
     #[cfg_attr(not(any(target_os = "macos", feature = "fake")), allow(dead_code))]

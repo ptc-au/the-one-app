@@ -1168,6 +1168,16 @@ define_class!(
             self.ivars().send(Input::FullScreen(false));
         }
 
+        #[unsafe(method(windowDidMiniaturize:))]
+        fn window_did_miniaturize(&self, _notification: &NSNotification) {
+            self.ivars().send(Input::Minimized(true));
+        }
+
+        #[unsafe(method(windowDidDeminiaturize:))]
+        fn window_did_deminiaturize(&self, _notification: &NSNotification) {
+            self.ivars().send(Input::Minimized(false));
+        }
+
         // AppKit lays the title bar out again as the window changes size, and out of full screen.
         #[unsafe(method(windowDidResize:))]
         fn window_did_resize(&self, notification: &NSNotification) {

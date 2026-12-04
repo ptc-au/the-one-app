@@ -133,6 +133,7 @@ fn handle_msg(hwnd: HWND, state: &State, msg: u32, wparam: WPARAM, lparam: LPARA
             if wparam.0 as u32 != SIZE_MINIMIZED {
                 push(Input::Resized(Size { width: DevicePixels(loword(lparam.0)), height: DevicePixels(hiword(lparam.0)) }));
             }
+            push(Input::Minimized(wparam.0 as u32 == SIZE_MINIMIZED));
             // Maximized or back, it's kept as it is.
             if matches!(wparam.0 as u32, SIZE_MAXIMIZED | SIZE_RESTORED) {
                 keep_frame(hwnd, state);

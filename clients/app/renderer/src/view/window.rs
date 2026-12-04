@@ -65,6 +65,9 @@ impl Screen {
     /// Its page, and each frame's, is told whether it's seen (`hostContext.visible`, as the DOM's `visibilityState`
     /// says it): not while it's put away, or its app is in the background, where it keeps what it shows and the keyboard.
     pub fn seen(&mut self, seen: bool) {
+        if self.backgrounded == !seen {
+            return;
+        }
         self.backgrounded = !seen;
         self.lifecycle();
         for child in self.frames.values_mut() {
