@@ -626,7 +626,7 @@ export function alarmAt(state: State): number | null {
 }
 
 /**
- * What the update is now, as it changes, in the line GreptimeDB's Tail Worker keeps as a span: `network update`, from
+ * What the update is now, as it changes, in the line GreptimeDB's edge function keeps as a span: `network update`, from
  * when its build was published to now, with its status, build and how far it is, and as an error, which servers are
  * behind and why. Telemetry's `update` alert reads the status itself (`OneCore.Servers.network/0`).
  */

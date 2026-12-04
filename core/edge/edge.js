@@ -34,8 +34,9 @@
 // `Who`, which the network's MCP endpoint asks who a request is from (`mcp/mcp.ts`), as every other part may, bound
 // as `WHO`, to answer only whoever's signed in to the network. One part at most says so.
 //
-// A part whose `package.json` says `"tail": true` is a Tail Worker: the edge and every other part are given it as a
-// tail consumer, so it hears what each did.
+// A part whose `package.json` says `"logpush": true` is where Cloudflare's Logpush says what the other Workers did: the
+// edge and every other part are set to be logged, which `deploy.js`'s job sends to it at its path, so it hears what each
+// did. A Tail Worker did as well, billed as a request for each invocation of every Worker.
 import { createPrivateKey, generateKeyPairSync, sign } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -226,17 +227,16 @@ for (const config of new Glob("*/edge/wrangler.jsonc").scanSync(`${root}/apps`))
     { binding: "OWN", service: edge.name, entrypoint: "Own", props: { app } },
     { binding: "NETWORK", service: edge.name, entrypoint: "Network" },
   ];
-  workers.push({ app, binding, part, worker, tail: about.tail === true });
+  workers.push({ app, binding, part, worker, logpush: about.logpush === true });
 }
 if (what === "pages") process.exit(0);
 for (const { app, worker } of workers) {
   if (who && app !== who.app) worker.services.push({ binding: "WHO", service: who.service, entrypoint: who.entrypoint });
 }
-const tails = workers.filter(({ tail }) => tail).map(({ worker }) => ({ service: worker.name }));
-const tailed = (worker) => (tails.length ? { ...worker, tail_consumers: tails } : worker);
-// The tail parts go first, since the rest name them, and the one that says who a request is from next.
-for (const { part, worker, tail } of workers.sort((a, b) => b.tail - a.tail || (b.app === who?.app) - (a.app === who?.app))) {
-  await Bun.write(`${part}/wrangler.jsonc`, JSON.stringify(tail ? worker : tailed(worker), null, 2));
+const logged = (worker) => (workers.some(({ logpush }) => logpush) ? { ...worker, logpush: true } : worker);
+// The one that says who a request is from first, since the rest name it.
+for (const { part, worker, logpush } of workers.sort((a, b) => (b.app === who?.app) - (a.app === who?.app))) {
+  await Bun.write(`${part}/wrangler.jsonc`, JSON.stringify(logpush ? worker : logged(worker), null, 2));
 }
 
 // The edge, with the web client's files as its assets, which are sent without the Worker but for the paths it answers,
@@ -249,7 +249,7 @@ const own = {
   assets: { directory: "web", binding: "ASSETS", run_worker_first: [...Object.keys(paths).flatMap((path) => [`/${path}`, `/${path}/*`]), "/renderer/*", "/", "/unsupported"] },
   vars: { VERSION: version, PARTS: parts },
 };
-const full = tailed({
+const full = logged({
   ...own,
   services: [...workers.map(({ binding, worker }) => ({ binding, service: worker.name })), ...(who ? [who] : []).map(({ binding, service, entrypoint }) => ({ binding, service, entrypoint }))],
 });
@@ -259,7 +259,7 @@ const partConfigs = workers.map(({ part }) => relative(here, `${part}/wrangler.j
 // The network's fallback server, a Worker of its own (`fallback/worker.ts`) with the image of the Container it starts
 // (`fallback/image/`), only deployed: a local network's servers are its developer's own.
 const fallbackWorker = (await import(`${here}/fallback/wrangler.jsonc`)).default;
-const fallback = tailed({
+const fallback = logged({
   ...fallbackWorker,
   main: relative(built, `${here}/fallback/${fallbackWorker.main}`),
   containers: fallbackWorker.containers.map((container) => ({ ...container, images: { server: { dockerfile: relative(built, `${here}/fallback/${container.images.server.dockerfile}`) } } })),
@@ -271,7 +271,7 @@ await Bun.write(`${built}/fallback.jsonc`, JSON.stringify({ ...bundled, exports 
 const fallbackConfig = relative(here, `${built}/fallback.jsonc`);
 // The network's deployer (`deployer/`), which the edge deploys itself from, only deployed.
 const deployerWorker = (await import(`${here}/deployer/wrangler.jsonc`)).default;
-const deployer = tailed({ ...deployerWorker, main: relative(built, `${here}/deployer/${deployerWorker.main}`) });
+const deployer = logged({ ...deployerWorker, main: relative(built, `${here}/deployer/${deployerWorker.main}`) });
 await Bun.write(`${built}/deployer.jsonc`, JSON.stringify(deployer, null, 2));
 const deployerConfig = relative(here, `${built}/deployer.jsonc`);
 
@@ -316,11 +316,10 @@ const bundle = async (/** @type {string} */ out, /** @type {string} */ config, /
   await Bun.write(`${at}/wrangler.jsonc`, JSON.stringify(shipped, null, 2));
   return { at, shipped, d1 };
 };
-// Each Worker, with its config as written here, what it is, and the folder it's built from: the tail parts first, since
-// the rest name them as their tail consumers, then the other parts and the edge, and the fallback server, which is
-// bound to the edge, when it's built to be deployed.
-const each = workers.map(({ part, worker, tail }, at) => [partConfigs[at], tail ? worker : tailed(worker), tail ? "tail" : "part", part]);
-const all = [...each.filter(([, , kind]) => kind === "tail"), ...each.filter(([, , kind]) => kind === "part"), [edgeConfig, full, "edge", built]];
+// Each Worker, with its config as written here, what it is, and the folder it's built from: the parts, then the edge,
+// and the fallback server, which is bound to the edge, when it's built to be deployed.
+const each = workers.map(({ part, worker, logpush }, at) => [partConfigs[at], logpush ? worker : logged(worker), logpush ? "logpush" : "part", part]);
+const all = [...each, [edgeConfig, full, "edge", built]];
 // A local network's edge runs its Workers as they're deployed, bundled as it starts, which takes a second or two
 // beside its migrations, where `wrangler dev` bundling them itself kept esbuild watching their source, about 110 MB
 // more. `--live` runs them from their source instead, which `wrangler dev` builds again as it's saved, for working on
@@ -364,8 +363,7 @@ const ship = async (/** @type {string} */ config, /** @type {any} */ worker, /**
   if (kind === "edge") {
     // On an account that has no edge yet it's deployed first without its bindings to the others or its address.
     const bindings = shipped.durable_objects.bindings.filter(({ script_name }) => !script_name);
-    const { tail_consumers: __, ...bare } = shipped;
-    await Bun.write(`${at}/bare.jsonc`, JSON.stringify({ ...bare, services: [], durable_objects: { ...shipped.durable_objects, bindings } }, null, 2));
+    await Bun.write(`${at}/bare.jsonc`, JSON.stringify({ ...shipped, services: [], durable_objects: { ...shipped.durable_objects, bindings } }, null, 2));
   }
 };
 for (const worker of [...all, [fallbackConfig, fallback, "fallback", built], [deployerConfig, deployer, "deployer", built]]) await ship(...worker);

@@ -77,9 +77,9 @@ console.log(`Deploying to ${zone.account.name}, the account of ${zone.name}`);
 
 /**
  * The Workers, in the order they're deployed, as `edge.js` built them: a Worker after the ones it's bound to, so the
- * tail parts first, which the rest name as their tail consumers, then the other parts and the edge.
+ * parts, then the edge.
  * `releases` is where the core's release is (`updater/core.ts`), whose latest the fallback server's image holds.
- * @type {{version: string, releases: string, workers: {name: string, kind: "tail" | "part" | "edge" | "fallback", tag: string, d1: string[], image?: string}[]}}
+ * @type {{version: string, releases: string, workers: {name: string, kind: "logpush" | "part" | "edge" | "fallback", tag: string, d1: string[], image?: string}[]}}
  */
 const built = await Bun.file(`${here}/workers.json`).json();
 /** The build the edge says it is, from the window page's update (`update.signed.json`, `edge.js` writes it), or `null` where nothing answers. */
@@ -159,6 +159,8 @@ async function tunnel(/** @type {string} */ kind) {
 const [network, relay] = await Promise.all([tunnel("servers"), tunnel("relay")]).catch((/** @type {Error} */ error) => {
   throw new Error(`${error.message}. The network's Cloudflare token needs Account › Cloudflare Tunnel › Edit and Zone › DNS › Edit`);
 });
+/** What Logpush's job shows to say a request is its own: from the tunnel's token, as the origin secret is (`origin.ts`), which only the edge and the network's servers have. */
+const logpush = new Bun.CryptoHasher("sha256").update(`one-logpush\n${network.token}`).digest("hex");
 
 // The edge answers at the network's address, which Cloudflare attaches to it, making its DNS record and certificate,
 // and reaches the network's servers at its tunnel's (`origin.ts`).
@@ -207,6 +209,8 @@ const deploy = async (/** @type {string} */ name, /** @type {string} */ file, /*
     ...(existsSync(kept) ? parseEnv(await Bun.file(kept).text()) : {}),
     ...(["edge", "fallback"].includes(kind) ? { TUNNEL_TOKEN: network.token, RELAY_TOKEN: relay.token } : {}),
     ...(kind === "fallback" ? environment : {}),
+    // What Logpush's job shows to say a request is its own, which only the network's tunnel's token makes (below).
+    ...(kind === "logpush" ? { LOGPUSH_SECRET: logpush } : {}),
     // The deployer deploys with the token this deploy has, which it's given each time it's deployed: a new token, kept
     // where the network's releases are made, reaches it by `wrangler secret put` on its own.
     ...(kind === "deployer" ? { CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_API_TOKEN } : {}),
@@ -447,6 +451,25 @@ if (!why) {
 }
 if (why) await back(`The edge at ${at.host} didn't deploy as ${built.version}: ${why}`);
 console.log(`The edge at ${at.host} is ${built.version}`);
+
+// What the network's Workers did is sent to the part that keeps it by Cloudflare's Logpush, a minute's worth at a time,
+// to its path at the network's address (`apps/greptimedb/edge/worker.ts`): one job for the account, made, or made as it
+// should be, now the part answers there. The Workers are set to be logged as they're deployed (`edge.js`).
+if (built.workers.some(({ kind }) => kind === "logpush")) {
+  const job = {
+    destination_conf: `${at.origin}/telemetry?header_Authorization=Bearer%20${logpush}`,
+    enabled: true,
+    max_upload_interval_seconds: 60,
+    output_options: { output_type: "ndjson", field_names: ["Event", "EventTimestampMs", "EventType", "Exceptions", "Logs", "Outcome", "ScriptName", "Entrypoint", "WallTimeMs"] },
+  };
+  const name = `${edgeName}-logpush`;
+  const jobs = `/accounts/${zone.account.id}/logpush/jobs`;
+  const made = (await cloudflare(jobs)).find((/** @type {{name: string}} */ one) => one.name === name);
+  await (made
+    ? cloudflare(`${jobs}/${made.id}`, { method: "PUT", body: JSON.stringify(job) })
+    : cloudflare(jobs, { method: "POST", body: JSON.stringify({ ...job, name, dataset: "workers_trace_events" }) })
+  ).catch((/** @type {Error} */ error) => back(`${error.message}. The network's Cloudflare token needs Account › Logs › Edit`));
+}
 
 // The network's deployer last, once the edge is live, where it changed: this deploy may be running in its Container,
 // which a new version of it may stop, and then the edge says it's on its build all the same.

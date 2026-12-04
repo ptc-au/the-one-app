@@ -3,7 +3,7 @@
 //
 // It runs the real `Batch` Durable Object over a fake for its storage, where each call is a step, and the bucket's
 // conditional write (`OWN.write`), which the network may lose, or its answer, hold up or land twice. Its alarm runs as
-// Cloudflare runs one, again where it threw, a couple of seconds on, while the Tail Worker adds another minute's spans,
+// Cloudflare runs one, again where it threw, a couple of seconds on, while Logpush's requests add another minute's spans,
 // and the Durable Object may stop at any step. After each interleaving, and the alarm run again till nothing's held, as
 // Cloudflare does at least once, each export added is in exactly one blob, a log in a `.logs` one.
 import { ask, clock, Cut, step, type Scenario } from "../../../../tooling/explore/explore.ts";
@@ -88,13 +88,13 @@ async function alarm(world: World) {
 
 export const scenarios: Scenario<World>[] = [
   {
-    name: "the edge keeps a minute's spans as its alarm is run again where it threw, and the Tail Worker adds more",
+    name: "the edge keeps a minute's spans as its alarm is run again where it threw, and Logpush's requests add more",
     world: async () => {
       bucket.clear();
       const storage = new Storage();
       const batch = new Batch({ storage } as never, env as never);
       const world = { batch, storage, added: [] as string[] };
-      // Two Tail Worker events' spans and a log, held as their minute ends.
+      // Two of Logpush's requests' spans and a log, held as their minute ends.
       for (const name of ["a", "b"]) await batch.add({ traces: exported(name) }), world.added.push(name);
       await batch.add({ logs: exported("l") }), world.added.push("l");
       clock.jump(60_000);

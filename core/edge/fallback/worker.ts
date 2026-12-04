@@ -141,7 +141,7 @@ export class Fallback extends DurableObject<FallbackEnv> {
     if (container.running && act !== "stop") {
       await container.setInactivityTimeout(INACTIVE);
       await this.keep();
-      // What its start said, while its server isn't ready: a container's own output reaches no Tail Worker, so a start
+      // What its start said, while its server isn't ready: a container's own output reaches no Logpush, so a start
       // that fails before the server is up is read here (`image/entrypoint.sh`).
       if (mine && !here[mine]?.server_ready) console.log(JSON.stringify({ fallback: "starting", said: await this.said(`tail -n 10 ${HOME}/../start.log`) }));
     }
