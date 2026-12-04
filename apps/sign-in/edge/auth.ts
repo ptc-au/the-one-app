@@ -519,7 +519,7 @@ const devices = () => ({
         session: { type: "string", required: false },
       },
     },
-    // What lets a passkey unlock its person's key on a new device (`page/passkey.ts`): the public key its PRF output
+    // What lets a passkey unlock its person's key on a new device (`client/passkey.ts`): the public key its PRF output
     // derives, empty for a passkey that said it has none, and their key, encrypted to it by a device that holds it.
     // A passkey made to replace one that can't unlock (`replaces`) takes its place once it unlocks the key.
     passkey: { fields: { prfKey: { type: "string", required: false }, encryptedKey: { type: "string", required: false }, replaces: { type: "string", required: false }, device: { type: "string", required: false } } },
@@ -623,7 +623,7 @@ const devices = () => ({
     passkeyPrfKey: createAuthEndpoint("/passkey/prf-key", { method: "POST" }, async (ctx) => {
       const { passkey } = await usedJustNow(ctx);
       const key = ctx.body?.key === null ? "" : String(ctx.body?.key ?? "");
-      // An X-Wing key (`page/passkey.ts`): 1216 bytes, in hex.
+      // An X-Wing key (`client/passkey.ts`): 1216 bytes, in hex.
       if (key && !/^[0-9a-f]{2432}$/.test(key)) throw new APIError("BAD_REQUEST", { message: "That isn't a passkey's key." });
       // One made to replace another of theirs that can't unlock says so, and takes its place once it unlocks the key
       // (`encrypt_for_passkeys`): the other stays until then, so they're never left with no way in.
@@ -1293,6 +1293,60 @@ export interface Ask {
   check?: boolean;
   /** With `picture`: the picture the person sets for themselves, as base64, or null to go back to Google's. */
   image?: unknown;
+  /** With `passkey_request`: the sign-in page's request (`PASSKEY_REQUESTS`), what it sends, as a GET's query or a POST's JSON, and the cookies it was given back. */
+  path?: unknown;
+  body?: unknown;
+  cookie?: unknown;
+}
+
+/** The sign-in page's requests of a passkey, by their path under `/sign-in/auth`, and their methods: those a phone's app makes for its own passkey sheet (`passkeyRequest`). */
+const PASSKEY_REQUESTS: Record<string, "GET" | "POST"> = {
+  "/passkey/generate-authenticate-options": "GET",
+  "/passkey/verify-authentication": "POST",
+  "/passkey/generate-register-options": "GET",
+  "/passkey/verify-registration": "POST",
+  "/passkey/prf-key": "POST",
+  "/passkey/encrypted-key": "POST",
+  "/passkey/another": "POST",
+  "/sign-out": "POST",
+};
+
+/**
+ * A request of the sign-in page's (`PASSKEY_REQUESTS`), made for `user`'s app, which has its own passkey sheet and no
+ * browser (`passkey_request`, `client/with-passkey.ts`): here, as the page's is, with the cookies the app was given back
+ * by the last, so Better Auth's checks and ours are the page's. The session a passkey makes is `user`'s alone, as only
+ * their app asks, and ends `FRESH` seconds after it's made: what it's for is asked in that time, and the app isn't a
+ * browser that stays signed in. Better Auth counts requests by their address, which Cloudflare names
+ * (`cf-connecting-ip`): these are counted by the person instead, at an address of their own that no machine has
+ * (IPv6's unique local `fd00::/8`, by their ID).
+ */
+async function passkeyRequest(auth: Auth, origin: string, user: User, path: string, body: unknown, cookie: string) {
+  const method = PASSKEY_REQUESTS[path];
+  if (!method) return { error: `${path} isn't a passkey's request.` };
+  const url = new URL(`/sign-in/auth${path}`, origin);
+  if (method === "GET") for (const [name, value] of Object.entries(body ?? {})) url.searchParams.set(name, String(value));
+  const hash = await sha256(`address\n${user.id}`);
+  const address = `fd${hash.slice(0, 2)}:${hash.slice(2, 14).match(/.{4}/g)!.join(":")}::1`;
+  const headers = new Headers({ origin, cookie, "cf-connecting-ip": address, ...(method === "POST" && { "content-type": "application/json" }) });
+  const response = await auth.handler(new Request(url, { method, headers, body: method === "POST" ? JSON.stringify(body ?? {}) : undefined }));
+  const jar = parseCookies(cookie);
+  for (const set of response.headers.getSetCookie()) {
+    const [pair, ...attributes] = set.split(";");
+    const name = pair.slice(0, pair.indexOf("=")).trim();
+    const value = pair.slice(pair.indexOf("=") + 1).trim();
+    if (!value || attributes.some((attribute) => /^\s*max-age=0\s*$/i.test(attribute))) jar.delete(name);
+    else jar.set(name, value);
+  }
+  const { internalAdapter, authCookies } = await auth.$context;
+  const token = jar.get(authCookies.sessionToken.name)?.split(".")[0];
+  const found = token ? await internalAdapter.findSession(decodeURIComponent(token)) : null;
+  if (found && found.user.id !== user.id) {
+    await internalAdapter.deleteSession(found.session.token);
+    return { error: "That passkey isn't yours. Use one of your own." };
+  }
+  const ends = found && new Date(found.session.createdAt.getTime() + FRESH * 1000);
+  if (ends && found.session.expiresAt > ends) await internalAdapter.updateSession(found.session.token, { expiresAt: ends });
+  return { status: response.status, body: await response.json().catch(() => null), cookie: [...jar].map(([name, value]) => `${name}=${value}`).join("; ") };
 }
 
 export async function asked(auth: Auth, origin: string, { ask, who: name, building, ...about }: Ask) {
@@ -1612,6 +1666,7 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
   // Its query makes it a page of its own: a browser that has the sign-in page open already (Safari, from the app) loads it
   // afresh, where a link that differs only after `#` kept what that page was doing (21 Nov: Unlock with Passkey's error).
   if (ask === "passkey") return { link: `${origin}/sign-in/?passkey#passkey=${await invitation(adapter, user, 15 * 60 * 1000, about.device)}` };
+  if (ask === "passkey_request") return passkeyRequest(auth, origin, user, String(about.path ?? ""), about.body, String(about.cookie ?? ""));
   // A device that holds this person's key encrypted it to the passkey they confirmed there, whose PRF output derives
   // `prf_key`. It's kept only for that passkey, and only while that's its key: whatever else a device sends, as one
   // on a build that encrypted it to every passkey did, is never kept.

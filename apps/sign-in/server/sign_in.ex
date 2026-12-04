@@ -303,6 +303,33 @@ defmodule SignIn do
         }
       },
       %{
+        name: "passkey_request",
+        description: """
+        Makes one of the sign-in page's requests of a passkey, for this device's own passkey sheet, which a phone's app
+        has where it has no browser: the WebAuthn options to use or make one with, what the sheet answered, and what the
+        passkey then lets happen (`path`, under the network's `/sign-in/auth`). The app's own Unlock with Passkey and
+        Add Passkey make them, with the cookies the last one gave back, as a browser would
+        """,
+        inputs: %{
+          type: "object",
+          properties: %{
+            path: %{type: "string", description: "The request's path under `/sign-in/auth`, as `/passkey/verify-authentication`"},
+            body: %{type: "object", description: "What it sends: a GET's query, or a POST's JSON"},
+            cookie: %{type: "string", description: "The cookies the last request gave back, as a `Cookie` header has them"}
+          },
+          required: ["path"]
+        },
+        outputs: %{
+          type: "object",
+          properties: %{
+            status: %{type: "integer", description: "The HTTP status it answered"},
+            body: %{type: ["object", "null"], description: "What it answered, as JSON"},
+            cookie: %{type: "string", description: "The cookies to send with the next one"}
+          },
+          required: ["status", "cookie"]
+        }
+      },
+      %{
         name: "unlock_with_passkey",
         description: """
         Makes a link where a passkey of yours that unlocks your key hands it on, in a browser: to a device of yours
@@ -834,6 +861,11 @@ defmodule SignIn do
   def call("encrypt_for_passkeys", _inputs, _call),
     do: raise("A device that holds your key encrypts it to a passkey your person allowed: in Sign In & Security there, or with `one` on it.")
 
+  def call("passkey_request", inputs, call) do
+    if not screen?(call), do: raise("A passkey is used on its person's own screen, by their app's passkey sheet.")
+    ask(%{ask: "passkey_request", who: person(call), path: inputs["path"], body: inputs["body"] || %{}, cookie: inputs["cookie"] || ""})
+  end
+
   def call("unlock_with_passkey", inputs, _call) do
     device = inputs["device"] || ""
     if not (device =~ ~r/^([0-9a-f]{64})?$/), do: raise("A device is named by its key.")
@@ -1047,7 +1079,7 @@ defmodule SignIn do
   end
 
   # A passkey's key, as its person checks it's the one they used, as Signal's safety numbers are: 20 digits in fours
-  # of five from its SHA-256, the same the sign-in page shows (`edge/page/passkey.ts`) and a device holds an Allow to
+  # of five from its SHA-256, the same the sign-in page shows (`client/passkey.ts`) and a device holds an Allow to
   # (`apps/encryption/client/native/src/device.rs`).
   defp code(key) when is_binary(key) and key != "" do
     <<number::72, _::binary>> = :crypto.hash(:sha256, "one/passkey/1/code\n" <> key)
@@ -1176,7 +1208,7 @@ defmodule SignIn do
   # What's asked that changes something once isn't sent again if its connection is closed partway
   # (`OneCore.Edge.send!/1`): a code approved twice is refused the second time, a device or passkey removed twice
   # isn't there to remove, and an invitation or a passkey's link asked for twice is made twice.
-  @once ~w(approve deny remove_device remove_passkey remove_person invite owner passkey phone_code)
+  @once ~w(approve deny remove_device remove_passkey remove_person invite owner passkey passkey_request phone_code)
 
   defp ask(what) do
     # A network being built acts as whoever a client says, who joined nowhere, so the edge makes them as it's asked.
