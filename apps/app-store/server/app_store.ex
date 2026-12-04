@@ -159,7 +159,12 @@ defmodule AppStore do
       |> Enum.group_by(& &1[:from]["fork"], &%{app: &1.app, name: "#{Path.basename(Store.whose(&1.app))}/#{Path.basename(&1.app)}"})
 
     # A name is shown alone, unless another's app listed has it too: then with whose each is.
-    shared = for {title, apps} <- Enum.group_by(deployed, & &1.title, &Store.whose(&1.app)), length(Enum.uniq(apps)) > 1, into: %{}, do: {title, true}
+    shared =
+      for {title, owners} <- Enum.group_by(deployed, & &1.title, &Store.whose(&1.app)),
+          owners = Enum.uniq(owners),
+          length(owners) > 1,
+          into: %{},
+          do: {title, owners}
 
     titles = Map.new(deployed, &{Path.basename(&1.app), &1.title})
     title = &(titles[&1] || &1)
@@ -169,7 +174,7 @@ defmodule AppStore do
         app
         |> Map.take([:app, :subtitle, :about, :category, :widgets, :tools, :trusted, :runs_for])
         |> Map.merge(%{
-          title: if(shared[app.title], do: "#{app.title} (#{whose(Store.whose(app.app))})", else: app.title),
+          title: if(owners = shared[app.title], do: "#{app.title} (#{whose(Store.whose(app.app), owners)})", else: app.title),
           added: Deploy.repo(app[:from]) == nil,
           fork_of: if(app[:from]["fork"] in artifacts, do: app[:from]["fork"]),
           forks: Map.get(forks, app.app, []),
@@ -198,10 +203,17 @@ defmodule AppStore do
     {Enum.max(Enum.map([whose | app.runs_for], &reach/1)), reach(whose)}
   end
 
-  # Whose an app is, as a person reads it beside its name: a user by their first name, a group by its own.
-  defp whose("network"), do: "Everyone"
-  defp whose("groups/" <> group), do: group
-  defp whose("users/" <> user), do: user |> String.split(".") |> hd() |> String.capitalize()
+  # Whose an app is, as a person reads it beside its name among the `owners` of apps named the same: a user by their
+  # first name, or their whole one where another of them has that first name too (two Jameses, as the UI library's
+  # `firstNames` tells them apart), a group by its own.
+  defp whose("network", _owners), do: "Everyone"
+  defp whose("groups/" <> group, _owners), do: group
+
+  defp whose("users/" <> user, owners) do
+    [first | _] = names = String.split(user, ".")
+    others = for "users/" <> other <- owners, other != user, do: other |> String.split(".") |> hd()
+    if first in others, do: Enum.map_join(names, " ", &String.capitalize/1), else: String.capitalize(first)
+  end
 
   defp reach("network"), do: 2
   defp reach("groups/" <> _), do: 1
