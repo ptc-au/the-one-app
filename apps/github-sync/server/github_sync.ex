@@ -122,7 +122,7 @@ defmodule GitHubSync do
       %{
         name: "sync",
         task_support: :optional,
-        description: "Brings every synced repo up to date with GitHub now, as it's done each minute",
+        description: "Brings every synced repo up to date with GitHub now, as GitHub's webhook and an hourly sync do",
         inputs: %{type: "object", properties: %{}},
         outputs: %{type: "object", properties: %{repos: %{type: "array", items: synced}}, required: ["repos"]}
       }
@@ -185,7 +185,7 @@ defmodule GitHubSync do
         # A repo the installation no longer reaches stops syncing.
         gone = for %{"repo" => repo} <- before, repo not in repos, do: Artifact.remove(call.own, "repos/" <> repo)
 
-        # A minute in which nothing moved on GitHub asks it only whether anything did, of every repo at once.
+        # A sync in which nothing moved on GitHub asks it only whether anything did, of every repo at once.
         known = Map.new(before, &{&1["repo"], &1})
         moves = fulls |> Task.async_stream(&moved(call, token, &1, known[repo(&1)]), timeout: :infinity) |> Enum.map(fn {:ok, moved} -> moved end)
         synced = for {full, moved} <- Enum.zip(fulls, moves), do: synced(call, token, full, known[repo(full)], moved)
