@@ -12,7 +12,7 @@ Bun.plugin({
   setup(build) {
     build.module("cloudflare:workers", () => ({
       loader: "object",
-      exports: { env: {}, waitUntil: () => {}, WorkerEntrypoint: class {}, DurableObject: class {} },
+      exports: { env: { ANDROID_KEYS: [] }, waitUntil: () => {}, WorkerEntrypoint: class {}, DurableObject: class {} },
     }));
   },
 });

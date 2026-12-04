@@ -906,6 +906,10 @@ export function options(origin: string, secret: string, database: BetterAuthOpti
       setupOnly,
       jwt({ disableSettingJwtHeader: true }),
       passkey({
+        // Where a passkey is asked for: the network's pages, and its Android apps, which Credential Manager names by
+        // their signing certificate (`android:apk-key-hash:`), those assetlinks.json trusts with its passkeys. An
+        // iPhone's app is named by the network's own address.
+        origin: [origin, ...androidOrigins()],
         // What a password manager names the passkey (WebAuthn's `rp.name`): the network's name (`network`), where it
         // named it after the host ("Ptcau").
         rpName: name,
@@ -975,6 +979,16 @@ export function options(origin: string, secret: string, database: BetterAuthOpti
 }
 
 /** Better Auth, as this Worker sets it up. */
+/**
+ * The origin Android's Credential Manager says a passkey was asked for by an app signed with each certificate in
+ * `ANDROID_KEYS`: its SHA-256 in base64url, with no padding (https://developer.android.com/identity/sign-in/credential-manager#verify-origin).
+ */
+const androidOrigins = () =>
+  env.ANDROID_KEYS.map((fingerprint) => {
+    const bytes = fingerprint.split(":").map((byte) => parseInt(byte, 16));
+    return `android:apk-key-hash:${btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}`;
+  });
+
 const authFor = (origin: string, secret: string, name?: string) => betterAuth(options(origin, secret, DB, name));
 export type Auth = ReturnType<typeof authFor>;
 const auths = new Map<string, Auth>();
