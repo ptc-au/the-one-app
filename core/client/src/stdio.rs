@@ -213,6 +213,14 @@ impl crate::DeviceTools for Programs {
             Ok(json!({"content": [{"type": "text", "text": answer.to_string()}], "structuredContent": answer}))
         })
     }
+
+    /// A call of an app's tool its program answers, as the app's server asks it (`mcp_call`): the program's tool of the
+    /// same name, with what the tool was called with.
+    fn allows(&self, tool: &str, arguments: &Value, call: &crate::signed::Call) -> bool {
+        tool == "call"
+            && call.name.split_once('_').is_some_and(|(_, called)| arguments["tool"].as_str() == Some(called))
+            && arguments.get("arguments").unwrap_or(&json!({})) == &call.arguments
+    }
 }
 
 impl Programs {
