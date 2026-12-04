@@ -273,7 +273,9 @@ defmodule GreptimeDB.Server do
         {address, GenServer.call(service, :env, 30_000)}
 
       :none ->
-        raise OneCore.Call.Refused, "GreptimeDB is starting on the network's active server: ask again in a minute"
+        raise OneCore.Call.Refused,
+          message: "GreptimeDB is starting on the network's active server: ask again in a minute",
+          code: :failed_precondition
     end
   end
 

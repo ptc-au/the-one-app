@@ -454,8 +454,13 @@ defmodule GreptimeDB do
 
     cond do
       active in Service.servers(call, Server) -> active
-      active -> raise Call.Refused, "The network's active server can't run GreptimeDB: `services` says what it lacks"
-      true -> raise Call.Refused, "None of the network's servers is up to run GreptimeDB just now"
+      active ->
+        raise Call.Refused,
+          message: "The network's active server can't run GreptimeDB: `services` says what it lacks",
+          code: :failed_precondition
+
+      true ->
+        raise Call.Refused, message: "None of the network's servers is up to run GreptimeDB just now", code: :failed_precondition
     end
   end
 
