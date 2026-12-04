@@ -850,7 +850,8 @@ defmodule Encryption do
         _ -> raise("A device asks for your key from itself: in the app there, or with `one` on it.")
       end
 
-    Artifact.write(key, "asking/" <> device, JSON.encode!(%{name: inputs["name"] || "A device", x_wing: x_wing}))
+    # The latest ask is the one kept: one from an older build, or by another name, never stands in its place.
+    Artifact.update(key, "asking/" <> device, fn _had -> JSON.encode!(%{name: inputs["name"] || "A device", x_wing: x_wing}) end)
     %{device: device}
   end
 
