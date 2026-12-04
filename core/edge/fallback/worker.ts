@@ -196,7 +196,7 @@ export class Fallback extends DurableObject<FallbackEnv> {
     await this.container.interceptOutboundHttp(APPS, (this.ctx.exports as unknown as { Apps: Fetcher }).Apps);
     const key = await this.ctx.storage.get<string>("key");
     if (key) await asked(this.env.PRESENCE, (presence) => presence.starting(key));
-    console.log(JSON.stringify({ fallback: "started", why, joined: !!identity }));
+    console.log(JSON.stringify({ fallback: "started", why, joined: !!identity, environment: Object.keys(environment).length }));
   }
 
   /** Has the server drain and stop, as the system stops one (SIGTERM), and stops it outright after `STOP`. */
