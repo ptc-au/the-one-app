@@ -33,6 +33,10 @@ pub(crate) fn watch() {
             if IDLE.swap(idle, Ordering::Relaxed) != idle {
                 eprintln!("its person is {} this computer", if idle { "away from" } else { "back at" });
                 crate::app().shell.emit("idle", json!(idle));
+                // What's due to update waits for its person to be away (`updater::ready`).
+                if idle {
+                    crate::spawn(crate::updater::ready());
+                }
             }
         }
     });

@@ -11,7 +11,8 @@
 //!
 //! A computer's app takes a newer build of itself (on a device that's also a server, beside its server, which runs it
 //! from its next start, or by its server as it restarts on one that changed what it runs, `cli::serving`), and starts
-//! again on it (`computer::restart`), its app windows opening again where they were. A newer page it loads in place,
+//! again on it (`computer::restart`), its app windows opening again where they were, once its person is away from it or
+//! none of its windows is on screen (`ready`). A newer page it loads in place,
 //! as a browser reloads a tab, keeping the program and its connections to its servers (`computer::page`): starting
 //! again for each one cost every call 1.1 to 1.3 s while it connected again, as the network's edge was deployed every
 //! few minutes (3 Dec). A phone's app reloads a newer page once it's off screen. An iPhone's own builds come
@@ -319,6 +320,17 @@ pub async fn ready() {
     }
     #[cfg(mobile)]
     if crate::views().is_ok_and(|views| views.on_screen()) {
+        return;
+    }
+    // A computer's person never sees it update, as Chrome, Slack and VS Code don't start again under them: what's due
+    // waits while they're at it with one of its windows on screen, until they're away (`computer::idle`), its windows
+    // are put away, or it next starts. Each build started it again while its person worked, its windows closing and
+    // opening, three times in half an hour (4 Dec).
+    #[cfg(not(mobile))]
+    if !crate::computer::idle() && crate::views().is_ok_and(|views| views.on_screen()) {
+        if !WAITING.swap(true, Ordering::Relaxed) {
+            report("one.client.update.waiting", json!({"one.in_use": true}));
+        }
         return;
     }
     if !DUE.swap(false, Ordering::Relaxed) {
