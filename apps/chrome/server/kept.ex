@@ -3,7 +3,7 @@ defmodule Chrome.Kept do
   What a stopped browser's profile is kept as in the bucket (`Chrome.Browser`): sealed copies, `chrome/browsers/<session>/<copy>`,
   each under a key made from the browser's own key and the copy's name (`OneCore.Sealed`), so no key seals two copies.
   A copy is named by when it was kept, so the newest is last, and something random, so no two are one name. Keeping a
-  new copy removes those before it. A profile kept before they were sealed is a plain `chrome/browsers/<session>.tar.gz`,
+  new copy removes those before it, and none after it: another that kept its own meanwhile isn't replaced by it. A profile kept before they were sealed is a plain `chrome/browsers/<session>.tar.gz`,
   which is sealed (`seal_plain/2`, or as it's read, `read/3`) and removed.
   """
   alias OneCore.{Bucket, Sealed}
@@ -14,7 +14,7 @@ defmodule Chrome.Kept do
   def put(session, key, file) do
     copy = copies(session) <> "#{System.system_time(:millisecond)}-#{random()}"
     Sealed.put(file, copy_key(key, copy), link(copy, :write))
-    for older <- [plain_name(session) | Bucket.list(copies(session))], older != copy, do: Bucket.remove(older)
+    for older <- [plain_name(session) | Bucket.list(copies(session))], older == plain_name(session) or older < copy, do: Bucket.remove(older)
     :ok
   end
 
