@@ -436,19 +436,19 @@ impl Subscription {
     /// as each answer changes. What the view hasn't read since it was last told something changed is no longer shown,
     /// as a screen it went on from, and is forgotten rather than asked again: read again, what was kept is shown at
     /// once and asked again behind it.
-    pub async fn refresh(&self, changed: &Changed) {
+    pub async fn refresh(&self, changed: &Changed) -> usize {
         self.refetch(|query| changed.covers(&query.method, &query.params)).await
     }
 
     /// Asks the server again for what the view still reads that's stale (`STALE_TIME`), as its user returns to it, as
     /// TanStack Query's `refetchOnWindowFocus`: what changed while they were away, a server said (`refresh`).
     pub async fn refetch_stale(&self) {
-        self.refetch(stale).await
+        self.refetch(stale).await;
     }
 
     /// Asks the server again for what the view still reads that `which` says, and tells the view as each answer
-    /// changes, as `refresh` says.
-    async fn refetch(&self, which: impl Fn(&Query) -> bool) {
+    /// changes, as `refresh` says. → how many it asked for.
+    async fn refetch(&self, which: impl Fn(&Query) -> bool) -> usize {
         let mut asks = Vec::new();
         let mut waiting = Vec::new();
         let dropped;
@@ -483,7 +483,9 @@ impl Subscription {
         if dropped {
             self.client.reading();
         }
+        let asked = fetches.len() + joins.len();
         tokio::join!(join_all(fetches), join_all(joins));
+        asked
     }
 
     /// Tells the view that what it was answered changed, so it reads again what it shows.

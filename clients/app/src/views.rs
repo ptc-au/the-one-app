@@ -86,7 +86,7 @@ impl Views {
             for view in back {
                 spawn(async move {
                     let Ok(views) = views() else { return };
-                    views.subscription(&view).refresh(&Changed::Anything).await
+                    views.subscription(&view).refresh(&Changed::Anything).await;
                 });
             }
         } else {
@@ -131,7 +131,7 @@ impl Views {
         }
         let views: Vec<_> = self.subscriptions.lock().expect("no view panics").iter().map(|(view, shown)| (view.clone(), shown.clone())).collect();
         let mut asks = tokio::task::JoinSet::new();
-        let (mut asked, mut held) = (Vec::new(), Vec::new());
+        let mut held = Vec::new();
         for (view, shown) in views {
             {
                 let mut windows = self.windows.lock().expect("no view panics");
@@ -141,13 +141,17 @@ impl Views {
                     continue;
                 }
             }
-            asked.push(view);
             let changed = changed.clone();
-            asks.spawn(async move { shown.refresh(&changed).await });
+            asks.spawn(async move { (view, shown.refresh(&changed).await) });
         }
-        // Said in the app's log, beside what the servers said (`session`).
+        // Said in the app's log, beside what the servers said (`session`): the views that read what changed.
+        let mut asked = Vec::new();
+        while let Some(Ok((view, reads))) = asks.join_next().await {
+            if reads > 0 {
+                asked.push(view);
+            }
+        }
         eprintln!("{changed:?} asked again of {asked:?}; not on screen: {held:?}");
-        while asks.join_next().await.is_some() {}
     }
 
     /// The files of every app a server lists for `subject`, a group or the network, or for this client's user, as MCP
