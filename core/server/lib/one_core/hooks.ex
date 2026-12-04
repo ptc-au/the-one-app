@@ -36,11 +36,12 @@ defmodule OneCore.Hooks do
   another server is validated on both.
 
   That something may be reached, and whose a device is, is kept by the server that asked, so that it asks once: for
-  10 seconds (`@ttl`), or until a tool that doesn't only read is called of an app that validates it, which that
-  server invalidates at once and tells the others to, or until the edge says a device was taken out. A refusal is
-  never kept, nor that a device is nobody's. So giving access is seen at once, and taking it away reaches every
-  server it's told to at once and every other within 10 seconds: one that's stuck or out of reach as it's told still
-  answers from what it kept for no longer than that, so nothing waits on telling it.
+  10 seconds (`@ttl`), or for a device 5 minutes (`@device_ttl`), or until a tool that doesn't only read is called of
+  an app that validates it, which that server invalidates at once and tells the others to, or until the edge says a
+  device changed (it was let in, replaced or taken out, or a browser's sign-in ended). A refusal is never kept, nor
+  that a device is nobody's. So giving access is seen at once, and taking it away reaches every server it's told to
+  at once and every other within those 10 seconds, or for a device 5 minutes: one that's stuck or out of reach as
+  it's told still answers from what it kept for no longer than that, so nothing waits on telling it.
 
   Who may do what is an app's to decide. Where no app validates `reach` for a moment, nothing is reached and
   no tool is called but by the network's first owner (`OneCore.User.first_owner/0`), who is how a network whose
@@ -122,6 +123,11 @@ defmodule OneCore.Hooks do
   # How long a server keeps that something may be reached, or whose a device is, in milliseconds, where nothing told it
   # to invalidate it: how long a grant that's taken away may still be answered from a server that wasn't told.
   @ttl 10_000
+
+  # How long a server keeps whose a device is, in milliseconds, where the edge says when that changes
+  # (`notifications/one/invalidate`, `gone` in `apps/sign-in/edge/auth.ts`): asked every 10 s by each server for each
+  # device calling, it was ~1,000 requests an hour of PTC's edge on a quiet night (5 Dec).
+  @device_ttl 300_000
 
   # Where what each of `cached/0` answered is cached. These are asked of the same thing again and again: whether
   # someone may reach an artifact, at every read of one, whose a device is, at every call from it, and which groups
@@ -381,7 +387,7 @@ defmodule OneCore.Hooks do
            {:ok, answer} <- at_edge(device) do
         with %{"who" => who} <- answer, :ok <- OneCore.User.user(who) do
           Cache.put(cache, {:said, device}, who, @stale)
-          {:commit, who, expire: @ttl}
+          {:commit, who, expire: @device_ttl}
         else
           _nobody ->
             Cache.invalidate(cache, {:said, device})

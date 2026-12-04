@@ -279,9 +279,10 @@ async function replaced(session: { token: string }, ctx: GenericEndpointContext 
 }
 
 /**
- * Makes what's gone nobody's on every server: each is told to ask again whose a device is, as it asks the edge (`whoseDevice`),
- * after the answer, as where none answers the relay waits 30 s for one. One that's off asks as it's back, and keeps
- * nothing for longer than ten seconds (`OneCore.Hooks`).
+ * Makes what changed of whose a device is, as a device that's let in, replaced or taken out, or a browser's sign-in that ended,
+ * known on every server: each is told to ask again whose a device is, as it asks the edge (`whoseDevice`), after the
+ * answer, as where none answers the relay waits 30 s for one. One that's off asks as it's back, and keeps nothing for
+ * longer than five minutes (`OneCore.Hooks`).
  */
 async function gone() {
   waitUntil(env.NETWORK.notify(JSON.stringify({ jsonrpc: "2.0", method: "notifications/one/invalidate", params: { hooks: ["device"] } })));
