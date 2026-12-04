@@ -88,6 +88,7 @@ export class Presence extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    ctx.waitUntil(this.sealing().catch((error) => console.log(JSON.stringify({ presence: "environment not sealed yet", error: String(error) }))));
     ctx.blockConcurrencyWhile(async () => {
       for (const [at, heard] of await ctx.storage.list<number>({ prefix: "heard " })) this.heard.set(at.slice("heard ".length), heard);
       this.devices = new Map(Object.entries((await ctx.storage.get<Record<string, string[]>>("devices")) ?? {}));
@@ -265,17 +266,32 @@ export class Presence extends DurableObject<Env> {
   }
 
   /**
-   * A server says the values of its environment that the network's apps read (`OneCore.Servers.environment/0`), once
-   * as it starts, which is where it takes them: the network's fallback server is given them as its own when it starts
-   * (`fallback/worker.ts`), so a key changed in the servers' environment reaches it as they restart onto it.
+   * A server says the values of its environment that the network's apps read (`OneCore.Servers.environment/1`), as it
+   * starts and as they change: the network's fallback server is given them as its own when it starts
+   * (`fallback/worker.ts`), so a key changed in the servers' environment reaches it as they restart onto it. They're kept
+   * sealed to the edge's own key, as the Vault's secrets are (`apps/vault/edge/secrets.ts`), so a read of this object's
+   * storage shows none.
    */
   async hold(environment: Record<string, string>) {
-    await this.ctx.storage.put("environment", environment);
+    const who = this.env.WHO;
+    if (!who?.environmentSealed) throw new Error("This network's edge has no sign-in to seal the servers' environment with");
+    const sealed = Object.fromEntries(await Promise.all(Object.entries(environment).map(async ([name, value]) => [name, await who.environmentSealed!(name, value)])));
+    await this.ctx.storage.put("environment sealed", sealed);
+    await this.ctx.storage.delete("environment");
   }
 
-  /** What servers last said of their environment (`hold`). */
+  /** What the build before kept as servers said it, in plain (`environment`), sealed where it is, and gone. */
+  async sealing() {
+    const plain = await this.ctx.storage.get<Record<string, string>>("environment");
+    if (plain) await this.hold(plain);
+  }
+
+  /** What servers last said of their environment (`hold`), opened. */
   async environment(): Promise<Record<string, string>> {
-    return (await this.ctx.storage.get<Record<string, string>>("environment")) ?? {};
+    const who = this.env.WHO;
+    const sealed = (await this.ctx.storage.get<Record<string, string>>("environment sealed")) ?? {};
+    const opened = await Promise.all(Object.entries(sealed).map(async ([name, value]) => [name, await who?.environmentOpened?.(name, value)] as const));
+    return Object.fromEntries(opened.filter((one): one is [string, string] => typeof one[1] === "string"));
   }
 
   /** The network's servers say who's subscribed to its alerts, and its address, which the edge's own alert says. */

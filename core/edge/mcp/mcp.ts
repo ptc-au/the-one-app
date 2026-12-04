@@ -36,6 +36,9 @@ declare global {
       device(origin: string, device: string): Promise<Who | null>;
       /** A tool call the browser or assistant `device`, which is `who`'s, makes, signed for it (`client::signed`). */
       attest?(who: string, device: string, name: string, args: Record<string, unknown>): Promise<unknown>;
+      /** A value of the servers' environment sealed to the edge's key, and opened, for its name (`relay/presence.ts`). */
+      environmentSealed?(name: string, value: string): Promise<string>;
+      environmentOpened?(name: string, sealed: string): Promise<string | null>;
     };
     /** What each assistant let in over HTTP has seen of each app's data (`mcp/seen.ts`). */
     SEEN: DurableObjectNamespace<import("./seen.ts").Seen>;

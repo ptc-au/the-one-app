@@ -275,6 +275,23 @@ export async function vaultSealed(artifact: string, field: string, value: string
   return base64(new Uint8Array([...X_WING, ...new Uint8Array(sealed.enc), ...new Uint8Array(sealed.ct)]));
 }
 
+/** What a server's environment value is sealed for, to this edge: its name (`environmentSealed`). */
+const environmentAbout = (name: string) => `one/edge/environment/1\n${name}`;
+
+/** A value of the servers' environment, encrypted to this edge, which alone opens it (`environmentOpened`), for the one name. */
+export async function environmentSealed(name: string, value: string) {
+  const { published } = await edgeXWing();
+  const recipientPublicKey = await xWing.kem.deserializePublicKey(unbase64(published).slice(0, X_WING_KEY).buffer);
+  const sealed = await xWing.seal({ recipientPublicKey, info: text(environmentAbout(name)) }, text(value));
+  return base64(new Uint8Array([...X_WING, ...new Uint8Array(sealed.enc), ...new Uint8Array(sealed.ct)]));
+}
+
+/** A value `environmentSealed` sealed for `name`, or `null` where it isn't that. */
+export async function environmentOpened(name: string, sealed: string) {
+  const bytes = await opened(sealed, environmentAbout(name));
+  return bytes ? new TextDecoder().decode(bytes) : null;
+}
+
 /**
  * A Vault item's field as `vaultSealed` sealed it, opened for a call of its owner's (`signed`, `asking`) or what one of
  * them granted (`granted`): its value and the websites it's for. Opened for neither, it says why in `unproven`, which

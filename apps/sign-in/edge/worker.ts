@@ -9,7 +9,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { problem } from "../../../core/edge/status.ts";
 import BROWSER from "./links/browser-paths.json";
 import { said } from "./traced.ts";
-import { attest, mine, sealedTo, typedOpened, vaultOpened, vaultSealed, type Signed as SignedCall } from "./signed.ts";
+import { attest, environmentOpened, environmentSealed, mine, sealedTo, typedOpened, vaultOpened, vaultSealed, type Signed as SignedCall } from "./signed.ts";
 import { asked, assistant, at, BELIEVED, browserDevice, DB, expire, keep, network, ONE_APP, who, type Ask, type Auth } from "./auth.ts";
 
 export default {
@@ -219,6 +219,18 @@ export class Who extends WorkerEntrypoint {
 
   vaultSealed(artifact: string, field: string, value: string, hosts: string[]) {
     return said(() => vaultSealed(artifact, field, value, hosts), "Who/vaultSealed");
+  }
+
+  /**
+   * The values of the servers' environment that the network's fallback server is given (`core/edge/relay/presence.ts`)
+   * are kept sealed to this edge's key, as the Vault's secrets are.
+   */
+  environmentSealed(name: string, value: string) {
+    return said(() => environmentSealed(name, value), "Who/environmentSealed");
+  }
+
+  environmentOpened(name: string, sealed: string) {
+    return said(() => environmentOpened(name, sealed), "Who/environmentOpened");
   }
 
   typedOpened(sealed: string, signed: unknown, owner: string) {
