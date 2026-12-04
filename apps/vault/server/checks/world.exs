@@ -120,6 +120,13 @@ end
 defmodule Servers do
   def start(opens, leases), do: :ets.insert(Explore.Database, {:servers, opens, leases})
 
+  def all do
+    case :ets.lookup(Explore.Database, :servers) do
+      [{:servers, opens, _leases}] -> Map.keys(opens)
+      [] -> []
+    end
+  end
+
   def opens(owner) do
     case :ets.lookup(Explore.Database, :servers) do
       [{:servers, opens, _leases}] -> for {server, owners} <- opens, owner in owners, do: server
@@ -139,15 +146,17 @@ end
 # is refused the keys by the presigner, as `Encryption.encrypted/2`'s first read of them is (its `Keys`): on 1 Dec PTC's
 # `workspace` was, opening the network's Vault for Andre's request ("You aren't on its list of servers").
 defmodule Encryption do
+  # Every server of the network opens what's encrypted, as the real one's keys go to each (`should/0`).
   def encrypted(call, artifact) do
-    servers = Servers.opens(OneCore.User.owner(artifact.prefix))
+    servers = Servers.all()
 
-    if servers == nil or call.server in servers,
+    if servers == [] or call.server in servers,
       do: artifact,
       else: raise("The presigner refused: you aren't on its list of servers, to read #{artifact.prefix}'s keys")
   end
 
-  def should(name), do: Servers.opens(OneCore.User.owner(name)) || []
+  # Every server of the network, as the real one says (`OneCore.Apps.servers/0`).
+  def should, do: Servers.all()
 end
 
 defmodule Notifications do

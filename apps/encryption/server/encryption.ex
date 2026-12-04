@@ -121,7 +121,7 @@ defmodule Encryption do
         %{artifact | codec: codec}
 
       :none ->
-        should = should(name)
+        should = should()
         held = servers(artifact)
         # Only a server that both holds its keys and acts for whose it is runs the call. With none but this one, it
         # isn't passed on: one passed here already would come back as a loop, and say no server answered.
@@ -236,11 +236,11 @@ defmodule Encryption do
   defp whose(owner), do: whom(owner) <> "'s"
 
   @doc """
-  The keys of the servers that should hold an encrypted artifact's keys: the network's own (`OneCore.Apps.servers/1`).
+  The keys of the servers that should hold an encrypted artifact's keys: the network's own (`OneCore.Apps.servers/0`).
   They're who run its calls, so one that lacks them can't, and one that holds them and isn't one has access it
   doesn't need.
   """
-  def should(_name), do: OneCore.Apps.servers()
+  def should, do: OneCore.Apps.servers()
 
   @doc """
   How each artifact encrypted for `owner` stands: its epoch, the servers that hold its keys, those that should and don't
@@ -259,7 +259,7 @@ defmodule Encryption do
   defp standing(owner, name) do
     artifact = %Artifact{prefix: name <> "/"}
     %{epoch: epoch, servers: held} = held(artifact)
-    should = should(name)
+    should = should()
     {missing, extra} = {should -- held, held -- should}
 
     %{
@@ -309,7 +309,7 @@ defmodule Encryption do
   def known(name, server) do
     index = index(User.owner(name))
 
-    if server in should(name) and Artifact.read(index, name) == :absent,
+    if server in should() and Artifact.read(index, name) == :absent,
       do: Artifact.write(index, name, "")
   end
 
@@ -355,7 +355,7 @@ defmodule Encryption do
     %{epoch: epoch, servers: servers, signed: signed} = held(artifact)
     Task.await(known, :infinity)
 
-    Map.merge(%{artifact: keyed_name(Artifact.name(artifact)), epoch: epoch, servers: servers, may: names(should(Artifact.name(artifact)))}, signed)
+    Map.merge(%{artifact: keyed_name(Artifact.name(artifact)), epoch: epoch, servers: servers, may: names(should())}, signed)
   end
 
   # Makes the servers that open an artifact the ones its owner's passkey handed keys on the sign-in page (`store`):
@@ -424,7 +424,7 @@ defmodule Encryption do
   """
   def hand_over(%Call{} = call, name) do
     artifact = %Artifact{prefix: name <> "/"}
-    should = should(name)
+    should = should()
     %{servers: held, x25519: x25519} = held(artifact)
 
     cond do
@@ -486,7 +486,7 @@ defmodule Encryption do
   # Has each of the network's servers that hasn't published its X-Wing key publish it, all asked at once and waited
   # for, so the keys handed over next are encrypted to it with X-Wing: one that was up as this build came starts no more.
   defp unpublished(%Call{} = call) do
-    should = should(nil)
+    should = should()
     x_wings = x_wings(should)
 
     case for(server <- should, not Map.has_key?(x_wings, server), do: server) do

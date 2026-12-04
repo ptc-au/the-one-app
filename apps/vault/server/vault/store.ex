@@ -72,7 +72,7 @@ defmodule Vault.Store do
   they ask, and that their Vault's app asked it (`OneCore.Mcp.Principal`), so the call is passed on as theirs.
   """
   def opened(call, as) do
-    servers = encryption(call).should(Artifact.name(items_artifact(as)))
+    servers = encryption(call).should()
 
     if call.subject == as.subject or call.server in servers do
       own(as)
