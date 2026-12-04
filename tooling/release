@@ -322,6 +322,9 @@ iphone_done() {
     for at in "${!installing[@]}"; do
       wait "${installing[at]}" || { echo "$(basename "${networks[at]}")'s installers weren't all published: they're made again once the uploads are done." >&2 && again+=("${networks[at]}"); }
     done
+    # A network's devices hear of its app's new build as its edge reads its installers, which it's told to at once,
+    # where it did within five minutes.
+    ((${#networks[@]})) && tell_edges
   fi
   for at in "${!iphones[@]}"; do
     wait "${iphones[at]}" || { echo "$(basename "${networks[at]}")'s iPhone app didn't reach TestFlight." >&2 && failed=1; }
@@ -329,6 +332,7 @@ iphone_done() {
   for network in "${again[@]}"; do
     installers "$network" || { echo "$(basename "$network")'s installers weren't published, twice: \`tooling/installers $network\` makes them again." >&2 && failed=1; }
   done
+  ((${#again[@]})) && tell_edges
   [[ -z $failed ]] || exit 1
 }
 trap 'iphone_done $?' EXIT
@@ -521,7 +525,14 @@ if [[ -z $dry ]]; then
   # It waits 30 s at a time, to look again at what the network has and what the holder releases, which is what it
   # waits for the end of.
   while ! flock -n 9; do
-    if holding; then [[ $part != server ]] || live "$(count "$held_build")"; exit; fi
+    # A client release it covers makes every network's installers as it ends too, once the holder has published, from
+    # what that published: made at once, they were made from the builds before it, so a network whose installers the
+    # holder didn't get to stayed a build behind until an agent made them (4 Dec: PTC's on 0.49.9 while personal's were
+    # on 0.49.26).
+    if holding; then
+      if [[ $part == server ]]; then live "$(count "$held_build")"; else flock 9 && flock -u 9; fi
+      exit
+    fi
     holder=$(cat "$kept.lock")
     [[ $holder == "${said:-}" ]] || echo "Waiting for the $part release of $holder on this machine to build and publish"
     said=$holder
