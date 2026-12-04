@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 
 pub async fn run(client: &Client, args: &[String]) -> Result<String> {
     let method = args.first().map(String::as_str).unwrap_or_default();
+    // Only a computer or a server wakes anything on it (`client::events`).
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     if args.iter().any(|arg| arg == "--device") {
         return here(method, &args[1..]);
     }
@@ -74,6 +76,7 @@ pub async fn run(client: &Client, args: &[String]) -> Result<String> {
 /// This device's own subscriptions, which wake a destination on this computer: a URL (`--url-from <file>`, with
 /// `--secret-from <file>` to sign them) or a command (`--command "<command>"`, given the wake-up on its standard input).
 /// `--for network` or `--for groups/<name>` follows an event that happens for them; `--arguments '<json>'` filters it.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn here(method: &str, args: &[String]) -> Result<String> {
     use client::events::{Destination, Subscription, keep, subscriptions};
     let home = client::home()?;
