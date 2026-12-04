@@ -278,6 +278,8 @@ export class Presence extends DurableObject<Env> {
     const sealed = Object.fromEntries(await Promise.all(Object.entries(environment).map(async ([name, value]) => [name, await who.environmentSealed!(name, value)])));
     await this.ctx.storage.put("environment sealed", sealed);
     await this.ctx.storage.delete("environment");
+    // Which names, never a value.
+    told("one.environment.sealed", { "one.names": Object.keys(environment).sort().join(","), "one.count": Object.keys(environment).length });
   }
 
   /** What the build before kept as servers said it, in plain (`environment`), sealed where it is, and gone. */
