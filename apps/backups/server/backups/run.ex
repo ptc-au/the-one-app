@@ -22,9 +22,10 @@ defmodule Backups.Run do
   and an entry gone from the log as it was listed was before the older of those, so the log it holds is whole from
   there on, and it holds the database as it was at some moment, whatever was written meanwhile.
 
-  Old backups go by the rule `Backups` says, and with them the objects no backup kept holds any more, and the
-  orphans: an object sent but not yet recorded when a backup was cut short stays there, which no backup holds, until
-  it's older than any backup that could still record it (`@orphaned`).
+  Old backups go by the rule `Backups` says, and with them the objects no backup kept holds any more, which `held`
+  says with no backup's list read (`hold/3`), and the orphans: an object sent but not yet recorded when a backup was
+  cut short or failed stays there, which no backup holds, until it's older than any backup that could still record it
+  (`@orphaned`). Only then are the storage's objects listed to find them, once after each backup cut short or failed.
 
   A backup under way is a row of `runs`, written before anything is sent, so every app and agent sees it, and a second
   one, as the hourly job and Back Up Now at once, is refused. It goes when the backup is done
@@ -193,7 +194,14 @@ defmodule Backups.Run do
   defp took(db, server, here, at) do
     query(db, "update run set server = ?, boot = ?, process = ?, at = ?, beat = ?, beats = 0", [server, here.boot, here.process, at, at])
     query(db, "delete from watched", [])
+    cut(db, at)
     true
+  end
+
+  # Notes that a backup was cut short or failed at `at`, so it may have sent objects it didn't record: the storage's
+  # objects are listed for those once they're older than any backup could still record (`prune/3`).
+  defp cut(db, at) do
+    query(db, "insert into settings (name, value) values ('cut', ?) on conflict (name) do update set value = excluded.value", [Integer.to_string(at)])
   end
 
   # Keeps a failure as the problem. Its time stays that of the first of the tries that failed in a row, which is
@@ -242,7 +250,7 @@ defmodule Backups.Run do
 
       # The run holds `run` until it has pruned, as restic holds its lock: a backup started meanwhile would send
       # objects that no backup in `backups` holds yet, which pruning removes.
-      {gone, orphans} = prune(call, opened, folder, began)
+      {gone, orphans} = prune(call, opened, began)
       transaction(call, &query(&1, "delete from run", []))
       OneCore.Call.changed(call)
 
@@ -256,6 +264,7 @@ defmodule Backups.Run do
         moved(fn ->
           transaction(call, fn db ->
             record_failure(db, began, text)
+            cut(db, began)
             query(db, "delete from run where at = ? and made = 0", [began])
           end)
         end)
@@ -290,7 +299,7 @@ defmodule Backups.Run do
     # What an app was changing as it began, or is as it ends, may be held in part, so it's left out.
     changing = changing ++ changing(call)
     list = Path.join(folder, "list")
-    {blobs, bytes} = write_list(call, list, began, other.parts ++ log.parts, changing)
+    {blobs, bytes, objects} = write_list(call, list, began, other.parts ++ log.parts, changing)
 
     name = String.pad_leading(Integer.to_string(began), 16, "0")
     Destination.put_file(opened, "backups/" <> name, list)
@@ -307,6 +316,7 @@ defmodule Backups.Run do
         [name, began, took, blobs, bytes, sent, sent_bytes, File.stat!(list).size, digest_file(list)]
       )
 
+      hold(db, began, objects)
       for table <- ~w(problem listed walked), do: query(db, "delete from #{table}", [])
       query(db, "update run set made = 1", [])
     end)
@@ -389,43 +399,83 @@ defmodule Backups.Run do
   # of it is backed up (`walk/7`): each page of a backup wrote to it, and its log was two thirds of what the next backup
   # sent (the personal network's, 4 Dec). Where none of it is here, as after a restore, it's read back from the storage
   # before a backup begins, so the backup sends again nothing the storage has, and prunes none of what its backups hold
-  # as orphans.
+  # as orphans. So is which backups hold each object (`hold/3`), from the lists of those it isn't recorded of yet, the
+  # oldest first, as where it was never recorded.
   defp recover(call, opened, began, path) do
-    if transaction(call, &query(&1, "select 1 from backups limit 1", [])) == [] do
+    {backups, held} =
+      transaction(call, fn db ->
+        {query(db, "select name, digest from backups order by at", []), query(db, "select value from settings where name = 'held'", [])}
+      end)
+
+    if backups == [] do
       with every when is_binary(every) <- Destination.get(opened, "settings/every") do
         transaction(call, fn db ->
           claimed!(db, began)
           query(db, "insert or replace into settings (name, value) values ('every', ?)", [every])
         end)
       end
+    end
 
-      for {"backups/" <> name, _modified} <- Destination.list(opened, "backups/") do
-        Destination.get_file(opened, "backups/" <> name, path) || raise "#{@storage} doesn't have backup #{name}'s list of blobs"
+    listed = if backups == [], do: for({"backups/" <> name, _modified} <- Destination.list(opened, "backups/"), do: %{"name" => name}), else: backups
+    since = with [%{"value" => at}] <- held, do: String.to_integer(at), else: (_ -> -1)
+    unrecorded = Enum.filter(listed, &(String.to_integer(&1["name"]) > since))
 
-        {blobs, bytes} =
-          path
-          |> Backups.List.stream()
-          |> Stream.chunk_every(@page)
-          |> Enum.reduce({0, 0}, fn held, {blobs, bytes} ->
+    # What was sent before may have orphans beside it, which no record says were looked for.
+    if unrecorded != [] and held == [], do: transaction(call, &cut(&1, began))
+
+    for {%{"name" => name} = backup, number} <- Enum.with_index(unrecorded, 1) do
+      OneCore.Call.stage(call, "Reading backup #{number} of #{length(unrecorded)} back from #{String.downcase(@storage)}")
+
+      if backup["digest"],
+        do: fetch(opened, backup, path),
+        else: Destination.get_file(opened, "backups/" <> name, path) || raise("#{@storage} doesn't have backup #{name}'s list of blobs")
+
+      {blobs, bytes, objects} =
+        path
+        |> Backups.List.stream()
+        |> Stream.chunk_every(@page)
+        |> Enum.reduce({0, 0, MapSet.new()}, fn held, {blobs, bytes, objects} ->
+          if backups == [] do
             transaction(call, fn db ->
               claimed!(db, began)
               keep(db, for(%{"object" => object, "sha256" => sha256, "size" => size} <- held, do: %{object: object, sha256: sha256, stored: size}))
             end)
+          end
 
-            {blobs + length(held), bytes + Enum.sum_by(held, & &1["size"])}
-          end)
-
-        transaction(call, fn db ->
-          claimed!(db, began)
-
-          query(
-            db,
-            "insert or ignore into backups (name, at, took, blobs, bytes, sent, sent_bytes, stored, digest) values (?, ?, 0, ?, ?, 0, 0, ?, ?)",
-            [name, String.to_integer(name), blobs, bytes, File.stat!(path).size, digest_file(path)]
-          )
+          {blobs + length(held), bytes + Enum.sum_by(held, & &1["size"]), Enum.reduce(held, objects, &MapSet.put(&2, &1["object"]))}
         end)
-      end
+
+      transaction(call, fn db ->
+        claimed!(db, began)
+
+        query(
+          db,
+          "insert or ignore into backups (name, at, took, blobs, bytes, sent, sent_bytes, stored, digest) values (?, ?, 0, ?, ?, 0, 0, ?, ?)",
+          [name, String.to_integer(name), blobs, bytes, File.stat!(path).size, digest_file(path)]
+        )
+
+        hold(db, String.to_integer(name), objects)
+      end)
     end
+  end
+
+  @doc """
+  In a transaction, records that the backup that began `at` holds `objects`, as the next after the last one recorded:
+  for each object it holds that the one before didn't, a run of backups that hold it begins, and for each the one before
+  held that it doesn't, its run ends with that one. So a backup holds the objects with a run its time is in, and the
+  objects no kept backup holds are found with no list read, however many backups there are (`prune/3`); and making a
+  backup writes only what changed since the one before.
+  """
+  def hold(db, at, objects) do
+    open = for row <- query(db, "select object from held where last is null", []), into: MapSet.new(), do: row["object"]
+    for object <- MapSet.difference(objects, open), do: query(db, "insert into held (object, first) values (?, ?)", [object, at])
+
+    with [%{"value" => before}] <- query(db, "select value from settings where name = 'held'", []) do
+      for object <- MapSet.difference(open, objects),
+          do: query(db, "update held set last = ? where object = ? and last is null", [String.to_integer(before), object])
+    end
+
+    query(db, "insert into settings (name, value) values ('held', ?) on conflict (name) do update set value = excluded.value", [Integer.to_string(at)])
   end
 
   # The last backup's list of blobs read back into the file at `path`, or `nil` where there's been none: what it held of
@@ -674,14 +724,14 @@ defmodule Backups.Run do
   end
 
   # Writes the list of blobs of the backup that `began` at `path`, as JSON as `one restore` reads it, from the lines of
-  # JSON in each of `parts`, read from the bucket, leaving out the blobs under `changing`. Gives how many blobs it holds
-  # and their bytes. A part that's gone, as what's made again when it's missing may be, has the next backup
-  # list the bucket again from the start.
+  # JSON in each of `parts`, read from the bucket, leaving out the blobs under `changing`. Gives how many blobs it holds,
+  # their bytes and the objects they're in. A part that's gone, as what's made again when it's missing may be, has the
+  # next backup list the bucket again from the start.
   defp write_list(call, path, began, parts, changing) do
     File.open!(path, [:write, :binary], fn out ->
       IO.binwrite(out, ~s({"at":#{began},"blobs":[))
 
-      {blobs, bytes} =
+      held =
         parts
         |> Stream.flat_map(fn part ->
           case Bucket.read(part) do
@@ -695,13 +745,13 @@ defmodule Backups.Run do
         end)
         |> Stream.map(&{&1, JSON.decode!(&1)})
         |> Stream.reject(fn {_line, %{"key" => key}} -> String.starts_with?(key, changing) end)
-        |> Enum.reduce({0, 0}, fn {line, %{"size" => size}}, {blobs, bytes} ->
+        |> Enum.reduce({0, 0, MapSet.new()}, fn {line, %{"size" => size, "object" => object}}, {blobs, bytes, objects} ->
           IO.binwrite(out, [if(blobs > 0, do: ",", else: ""), line])
-          {blobs + 1, bytes + size}
+          {blobs + 1, bytes + size, MapSet.put(objects, object)}
         end)
 
       IO.binwrite(out, "]}")
-      {blobs, bytes}
+      held
     end)
   end
 
@@ -764,37 +814,52 @@ defmodule Backups.Run do
     end
   end
 
-  # Removes the backups the rule doesn't keep, then the objects no backup kept holds, and those that no backup was
-  # ever kept with: an object sent but not yet recorded when a backup was cut short (`@orphaned`). Gives how many
-  # backups went and how many objects of neither kind were there. The objects are listed, and the ones recorded read, a
-  # page at a time, so only the names of what's held are kept, which each kept backup's list is read for in turn.
-  defp prune(call, opened, folder, began) do
+  # Removes the backups the rule doesn't keep, and any list in the storage of none it keeps, then the objects no backup
+  # kept holds, as `held` says (`hold/3`), and the runs of backups there that hold no kept backup. Then, once a backup
+  # that was cut short or failed is older than any backup that could still record what it sent (`@orphaned`), the
+  # objects that no backup was ever kept with: an object sent but not yet recorded then. Gives how many backups went
+  # and how many objects of the second kind were there. An object that no backup holds is removed from the storage
+  # before it's removed from what's recorded, so one cut short in between is removed again by the next.
+  defp prune(call, opened, began) do
     backups = transaction(call, &query(&1, "select name, at from backups order by at desc", []))
-    gone = backups -- retained(backups, System.os_time(:millisecond))
+    kept = retained(backups, System.os_time(:millisecond))
+    gone = backups -- kept
 
-    for %{"name" => name} <- gone, do: Destination.remove(opened, "backups/" <> name)
-
-    transaction(call, fn db ->
-      for %{"name" => name} <- gone, do: query(db, "delete from backups where name = ?", [name])
-    end)
-
-    kept = transaction(call, &query(&1, "select name, digest from backups", []))
-
-    held =
-      kept
-      |> Enum.with_index(1)
-      |> Enum.reduce(MapSet.new(), fn {backup, number}, held ->
-        OneCore.Call.stage(call, "Pruning: reading backup #{number} of #{length(kept)}")
-        list = fetch(opened, backup, Path.join(folder, "held"))
-        held = list |> Backups.List.stream() |> Enum.reduce(held, &MapSet.put(&2, &1["object"]))
-        File.rm(list)
-        held
-      end)
+    # A list sent by a backup cut short before it was recorded goes too.
+    names = MapSet.new(kept, & &1["name"])
+    for {"backups/" <> name, _modified} <- Destination.list(opened, "backups/"), name not in names, do: Destination.remove(opened, "backups/" <> name)
 
     OneCore.Call.stage(call, "Pruning: removing what no backup holds")
-    remove_unheld(call, opened, held, "")
+    holds = "select 1 from backups where backups.at >= held.first and (held.last is null or backups.at <= held.last)"
 
-    OneCore.Call.stage(call, "Pruning: looking for blobs nothing records")
+    unheld =
+      transaction(call, fn db ->
+        for %{"name" => name} <- gone, do: query(db, "delete from backups where name = ?", [name])
+        query(db, "select object from objects where not exists (select 1 from held where held.object = objects.object and exists (#{holds}))", [])
+      end)
+
+    for page <- Enum.chunk_every(unheld, @forgotten) do
+      for %{"object" => object} <- page, do: Destination.remove(opened, "objects/" <> object)
+      transaction(call, fn db -> for %{"object" => object} <- page, do: query(db, "delete from objects where object = ?", [object]) end)
+    end
+
+    transaction(call, &query(&1, "delete from held where not exists (#{holds})", []))
+
+    cut = transaction(call, &query(&1, "select value from settings where name = 'cut'", []))
+
+    orphans =
+      with [%{"value" => at}] <- cut,
+           true <- String.to_integer(at) < began - @orphaned,
+           do: remove_orphans(call, opened, began, at),
+           else: (_ -> 0)
+
+    {length(gone), orphans}
+  end
+
+  # Lists the storage's objects and removes those older than `@orphaned` before the backup that `began` then that
+  # aren't recorded, as no backup that was cut short or failed `cut` or before can still record them. Gives how many.
+  defp remove_orphans(call, opened, began, cut) do
+    OneCore.Call.stage(call, "Pruning: looking for objects nothing records")
 
     orphans =
       Destination.list(opened, "objects/")
@@ -808,33 +873,8 @@ defmodule Backups.Run do
         orphans + length(orphaned)
       end)
 
-    {length(gone), orphans}
-  end
-
-  # Removes the objects recorded after `after_object` that aren't in `held`, a page at a time, from the storage, and then
-  # from what's recorded, `@forgotten` of them at a time, as one that no backup holds is gone from the storage and one
-  # the next prune finds recorded removes again. `removed` is what's gone from the storage and still recorded.
-  defp remove_unheld(call, opened, held, after_object, removed \\ []) do
-    case transaction(call, &query(&1, "select object from objects where object > ? order by object limit ?", [after_object, @page])) do
-      [] ->
-        forget(call, removed)
-
-      page ->
-        unheld = for %{"object" => object} <- page, not MapSet.member?(held, object), do: object
-        for object <- unheld, do: Destination.remove(opened, "objects/" <> object)
-        removed = unheld ++ removed
-
-        removed = if length(removed) >= @forgotten, do: forget(call, removed), else: removed
-        remove_unheld(call, opened, held, List.last(page)["object"], removed)
-    end
-  end
-
-  defp forget(call, removed) do
-    transaction(call, fn db ->
-      for object <- removed, do: query(db, "delete from objects where object = ?", [object])
-    end)
-
-    []
+    transaction(call, &query(&1, "delete from settings where name = 'cut' and value = ?", [cut]))
+    orphans
   end
 
   @doc """

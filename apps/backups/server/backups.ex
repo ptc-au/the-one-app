@@ -5,8 +5,9 @@ defmodule Backups do
   reach the storage restores, with `one restore` and no network running (`apps/backups/client/native/src/lib.rs`,
   which says what a destination holds).
 
-  What's kept here, in the app's database for the network, is which blobs each backup holds, and which of the
-  storage's objects holds what, so a blob that's there already isn't sent again (`Backups.Run`).
+  What's kept here, in the app's database for the network, is which of the storage's objects holds what, so a blob
+  that's there already isn't sent again, and which backups hold each object, so pruning removes what none kept holds
+  (`Backups.Run`).
   """
   @behaviour OneCore.App
   alias Backups.Run
@@ -134,7 +135,12 @@ defmodule Backups do
     "insert or ignore into settings (name, value) select 'added', cast(added as text) from destinations",
     "drop table destinations",
     # Whether the backup under way has made its list, so one cut short after it is only pruned (`Backups.Run`).
-    "alter table run add column made integer not null default 0"
+    "alter table run add column made integer not null default 0",
+    # Which backups hold each of the storage's objects, as runs of backups in a row, from when the first began to when
+    # the last did, `last` null while the newest holds it, so pruning reads no backup's list (`Backups.Run.hold/3`).
+    "create table held (object text not null, first integer not null, last integer)",
+    "create index held_by_object on held (object)",
+    "create index backups_by_at on backups (at)"
   ]
 
   # How often each schedule backs up, in seconds.
