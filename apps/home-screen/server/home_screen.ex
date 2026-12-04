@@ -368,8 +368,8 @@ defmodule HomeScreen do
   end
 
   def call("reorder", %{"order" => order}, call) when is_list(order) do
-    if not person?(call), do: raise("Only a person puts their groups in an order, not #{call.subject}.")
-    if not Enum.all?(order, &is_binary/1), do: raise("The order is the groups, each as `permissions_groups` names it.")
+    if not person?(call), do: raise(Call.Refused, "Only a person puts their groups in an order, not #{call.subject}.")
+    if not Enum.all?(order, &is_binary/1), do: raise(Call.Refused, "The order is the groups, each as `permissions_groups` names it.")
     order = Enum.uniq(order)
     Artifact.update(Call.make(call, "home"), "order", fn _ -> JSON.encode!(order) end)
     %{order: order}
@@ -405,7 +405,7 @@ defmodule HomeScreen do
           [paged(items, false)]
 
         _ ->
-          raise "Arranging takes the pages, each with its items (pages), or the items alone (items)."
+          raise Call.Refused, "Arranging takes the pages, each with its items (pages), or the items alone (items)."
       end
 
     # Only an app whoever it's for can open goes on a page: not a background app, nor one that isn't theirs.
@@ -443,7 +443,7 @@ defmodule HomeScreen do
 
     case named(Call.apps(call), entrypoint) do
       nil ->
-        raise "#{entrypoint} isn't on #{call.subject}'s pages."
+        raise Call.Refused, "#{entrypoint} isn't on #{call.subject}'s pages."
 
       {app, found} ->
         id = "#{app.name}/#{found.page}"
@@ -571,7 +571,7 @@ defmodule HomeScreen do
   end
 
   defp owner!(call),
-    do: if(not Call.owns?(call), do: raise("#{call.subject}'s Home Screen is arranged by their owners."))
+    do: if(not Call.owns?(call), do: raise(Call.Refused, "#{call.subject}'s Home Screen is arranged by their owners."))
 
   # The size a widget is drawn at: the one it was put on the page at, if it still comes in it.
   defp size(widget, item), do: if(item["size"] in widget.sizes, do: item["size"], else: hd(widget.sizes))
