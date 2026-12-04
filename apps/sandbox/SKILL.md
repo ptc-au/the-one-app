@@ -1,6 +1,6 @@
 ---
 name: sandbox
-description: Read when an untrusted app can't reach something, or before deciding whether to install an app trusted or untrusted.
+description: Read when an untrusted app can't reach something, or before deciding whether to deploy an app trusted or untrusted.
 metadata:
   title: "Sandbox"
   subtitle: "Apps you don't know, kept apart"

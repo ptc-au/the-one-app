@@ -7,13 +7,13 @@ defmodule OneCore.Events do
   An app declares what happens in it with `events/0`, each with the `inputs` a subscriber filters by and the
   `outputs` that happened, and says one happened with `OneCore.Events.emit/3`, once: each app that hooks into it
   (`hooks/0`) is told, as of an observe hook (`OneCore.Hooks.observe/4`), and each subscription is sent it. An event is
-  named as a hook is, the app's name where it's installed and the event's: `agent-board.message_posted`.
+  named as a hook is, the app's name there and the event's: `agent-board.message_posted`.
 
   What happened and who subscribed are kept in the app's own database (the `database` app, which an app with events
   requires), in the tables `events_log`, `events_subscriptions`, `events_outbox` and `events_hooks`, so every server
   acting for whoever it's for sees the same order, and each event costs one write. The last 1,000 events of the last
   seven days are kept. A client reads them from a cursor, `ev_<n>`, which only moves forward. One whose events have
-  since gone is answered `truncated`. `events/list` says the events of the apps installed for whoever asks,
+  since gone is answered `truncated`. `events/list` says the events of the apps that run for whoever asks,
   `events/poll` what happened since a cursor, and `events/subscribe` has each one sent to an address.
 
   Each app that hooks into an event is told it from `events_hooks`, kept by the transaction that keeps the event (a
@@ -23,7 +23,7 @@ defmodule OneCore.Events do
   call. It's told at least once, so now and then twice, and in no guaranteed order
   between servers: an app that hooks into one takes it once by what it's about (a message's id and revision, say). One
   whose hook raised is told again 1, 5 and 30 minutes on, and every 30 minutes after that while the event is kept, each
-  time an error in Telemetry; one no longer installed, or no longer hooking into it, is let go.
+  time an error in Telemetry; one no longer deployed for them, or no longer hooking into it, is let go.
 
   A subscription is a webhook, delivered as Standard Webhooks says (`OneCore.Events.Webhook`). Its id is made from who
   subscribed, who for, the address, the event and what it's filtered by, so the same subscription asked again is the
@@ -155,7 +155,7 @@ defmodule OneCore.Events do
   end
 
   @doc """
-  The events the apps installed for `subject` declare, as `events/list` answers them: each one's `name`, as
+  The events the apps that run for `subject` declare, as `events/list` answers them: each one's `name`, as
   `<app>.<event>`, its `description`, its `delivery` (of `"poll"` and `"webhook"`), the `inputSchema` a subscriber
   filters by and the `payloadSchema` that happened. A hundred are given at a time, and `cursor` goes on after the last
   one's name.
@@ -324,7 +324,7 @@ defmodule OneCore.Events do
   The event whose id is `id`, as the tool `events_read` answers it: what happened, labelled as what someone else
   wrote, with the app it happened in (`source`), who it was by and where, as its declaration says (`occurrence/5`),
   and when. Its id says whoever it happened for, whose database it's in: whoever asks reads it only where they're
-  them or one of them (a member of the group or the network) and the app is installed for them, as they'd poll it,
+  them or one of them (a member of the group or the network) and the app runs for them, as they'd poll it,
   checked as it's read, so access lost since a device was woken about it is access lost. Every read is a span of its
   own in Telemetry, as every tool's call is.
   """
@@ -426,8 +426,8 @@ defmodule OneCore.Events do
     :ok
   end
 
-  # Tells an app that hooks into an event of it: `:ok` where it answered, or where it's no longer installed or hooking
-  # into it, and otherwise why not.
+  # Tells an app that hooks into an event of it: `:ok` where it answered, or where it's no longer deployed for them or
+  # hooking into it, and otherwise why not.
   defp told(%{"installed" => installed, "app" => app, "name" => name, "subject" => subject} = hook) do
     if {installed, app} in Hooks.hooking(name, subject),
       do: Hooks.observe({installed, app}, name, JSON.decode!(hook["data"]), {hook["actor"], subject}),
@@ -462,7 +462,7 @@ defmodule OneCore.Events do
     failed(db, delivery, why)
   end
 
-  # The event `name`, as the app installed for `subject` declares it (`OneCore.App`), or why no app of theirs says it.
+  # The event `name`, as the app that runs for `subject` declares it (`OneCore.App`), or why no app of theirs says it.
   defp declared(name, subject) do
     found =
       for {app, version} <- Apps.running(subject),

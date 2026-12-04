@@ -1,6 +1,6 @@
 defmodule OneCore.Apps.Visible do
   @moduledoc """
-  What runs for someone, with no installs: every app they can see. Whose apps something that runs for them finds is
+  What runs for someone, whether or not it's deployed for them: every app they can see. Whose apps something that runs for them finds is
   theirs, then the network's (`OneCore.Apps.chain/1`), and a person reaches their groups' too, each for the group
   (`OneCore.Apps.copies/1`), so each app is found once, where it's narrowest:
 

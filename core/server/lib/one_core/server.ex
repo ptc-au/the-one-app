@@ -72,7 +72,7 @@ defmodule OneCore.Server do
   where it stopped answering after it was asked, so it may have done it. Who may ask it what is the asking app's to
   decide: the device answers any server acting for its person.
 
-  A device whose app isn't running is woken first: the apps installed for the network that can wake one (the hook
+  A device whose app isn't running is woken first: the apps that run for the network that can wake one (the hook
   `wake`, as Notifications does by a push) are asked to, and it's asked once its app watches again, within
   #{div(@wakes, 1000)} seconds. One that no app woke, or that didn't watch in time, is `:unreachable`. With
   `wake: false` it isn't, as for what's only asked of devices that are awake.

@@ -19,15 +19,15 @@ defmodule OneCore.Hooks do
     app that collects answers is kept apart from the others'.
   - What an app mutated is said, with its name, to the apps that validate and observe the same moment.
 
-  An app hooks into the moments of whoever it was installed for. So a moment that runs for someone is hooked into
-  by the apps installed for them and by the ones installed for the network, and by nobody else's: what one user installs
+  An app hooks into the moments of whoever it was deployed for. So a moment that runs for someone is hooked into
+  by the apps that run for them and by the ones that run for the network, and by nobody else's: what one user deploys
   has no say in another's.
 
   An app that can't answer, because it raised, its server couldn't be reached or it took longer than ten seconds
   (`within/3`), has said neither yes nor no: what it was asked about fails as what stopped it failed (UNAVAILABLE where
   its servers weren't answering, which whoever asked may ask again), and is never taken as a refusal, so nothing is let
   through for want of an answer and nothing is said not to be there. So an app that breaks blocks what it mutates or
-  validates, for whoever it was installed for and nobody else, until it's removed or deployed again, and
+  validates, for whoever it was deployed for and nobody else, until it's removed or deployed again, and
   it has no say in either: a call of a tool of One Core's that says `exempts_app` (`OneCore.Tools`) isn't the app
   it removes or deploys over's to mutate or validate.
   One that can't answer what it collects is left out, and only its own part is missing.
@@ -144,28 +144,28 @@ defmodule OneCore.Hooks do
   end
 
   @doc """
-  The apps that hook into `hook` for a moment that runs for `who`: each as who it was installed for, and its name
-  there. Which hook into what is kept by `OneCore.Apps`, by who they were installed for, as it looks at them.
+  The apps that hook into `hook` for a moment that runs for `who`: each as who it was deployed for, and its name
+  there. Which hook into what is kept by `OneCore.Apps`, by who they were deployed for, as it looks at them.
   """
   def hooking(hook, who) do
     for at <- Apps.chain(who),
-        {hooking, _offered} = installed(at),
+        {hooking, _offered} = hooks_of(at),
         name <- Map.get(hooking, hook, []),
         do: {at, name}
   end
 
-  @doc "The kind of the hook `hook` that an app installed for `owner` offers, by its full name, or `nil` for none."
-  def offered(hook, owner), do: with({kind, _untrusted} <- elem(installed(owner), 1)[hook], do: kind)
+  @doc "The kind of the hook `hook` that an app deployed for `owner` offers, by its full name, or `nil` for none."
+  def offered(hook, owner), do: with({kind, _untrusted} <- elem(hooks_of(owner), 1)[hook], do: kind)
 
   @doc """
-  Whether an untrusted app may answer `hook`: a collect that an app installed for one of `owners` offers saying so
+  Whether an untrusted app may answer `hook`: a collect that an app deployed for one of `owners` offers saying so
   (`untrusted: true`), where what it answers is only its own part, read as data. None of One Core's hooks is.
   """
-  def untrusted?(hook, owners), do: Enum.any?(owners, &match?({:collect, true}, elem(installed(&1), 1)[hook]))
+  def untrusted?(hook, owners), do: Enum.any?(owners, &match?({:collect, true}, elem(hooks_of(&1), 1)[hook]))
 
-  # The hooks that the apps installed for an owner hook into, each with those apps' names, and the kinds of the
+  # The hooks that the apps deployed for an owner hook into, each with those apps' names, and the kinds of the
   # hooks they offer, by their full names. An owner this server hasn't looked at is looked at first.
-  defp installed(owner) do
+  defp hooks_of(owner) do
     with [] <- :ets.lookup(__MODULE__, owner),
          _ = Apps.sync(owner),
          [] <- :ets.lookup(__MODULE__, owner) do
@@ -213,7 +213,7 @@ defmodule OneCore.Hooks do
   @doc """
   Tells each app that observes `hook` what it's about, for `asked`, in the background, from this server's memory: so
   one is told it once, or not at all where this server stops first. An app's events are told as `observe/4`, from its
-  database (`OneCore.Events`), and an uninstall from its record's outbox (`OneCore.Apps.Lifecycle`).
+  database (`OneCore.Events`), and a removal from its record's outbox (`OneCore.Apps.Lifecycle`).
   """
   def observe(hook, about, {_actor, subject} = principal) do
     for {at, name} <- hooking(hook, subject), do: __MODULE__.Observer.notify(at, name, hook, about, principal)
@@ -221,7 +221,7 @@ defmodule OneCore.Hooks do
   end
 
   @doc """
-  Tells the app `name`, installed for `at`, that observes `hook`, what it's about, for `asked`, and waits for it: `:ok`
+  Tells the app `name`, deployed for `at`, that observes `hook`, what it's about, for `asked`, and waits for it: `:ok`
   once it answered, or `{:error, why}` where it raised, couldn't be reached or took longer than ten seconds.
   """
   def observe({_at, _name} = installed, hook, about, principal) do
@@ -337,7 +337,7 @@ defmodule OneCore.Hooks do
   end
 
   @doc """
-  Has the apps installed for the network that can wake the device `device` wake it (the hook `wake`, as
+  Has the apps that run for the network that can wake the device `device` wake it (the hook `wake`, as
   Notifications does by a push), as a server does before it asks one whose app isn't running
   (`OneCore.Server.ask_device/3`). Whether one did.
   """
@@ -422,7 +422,7 @@ defmodule OneCore.Hooks do
   end
 
   @doc """
-  The groups the user `who` is a member of, as the apps installed for the network that collect `groups` say, kept
+  The groups the user `who` is a member of, as the apps that run for the network that collect `groups` say, kept
   as `whose/1` keeps a device's. An app that couldn't answer adds none, and what's answered without it isn't kept.
   """
   def groups("users/" <> _ = who) do

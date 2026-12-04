@@ -259,8 +259,7 @@ defmodule OneCore.Skills do
     end)
   end
 
-  # Each skill by its path, with where its files are: One Core's own, then the apps' by the names they're installed
-  # by. They're found once for each set of versions running and this build of the server, each held loaded while
+  # Each skill by its path, with where its files are: One Core's own, then the apps' by the names they go by. They're found once for each set of versions running and this build of the server, each held loaded while
   # they're found, as the version of it running now (`OneCore.Apps.hold/1`), as `resources/list` holds them
   # (`OneCore.Mcp`): one an update replaced after `reached` found it is unloaded, with its skills (`Version.skills/1`).
   defp found(who) do

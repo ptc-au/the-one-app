@@ -11,7 +11,7 @@ metadata:
 Notifications reach a person on their devices and stay in their inbox until they clear them.
 
 - `send` notifies whoever you're asking for, or `to` a user, a group you're in, or the network. Only yourself and
-  people you share a group with, or anyone if you own the network, as an app installed for the network does for
+  people you share a group with, or anyone if you own the network, as an app deployed for the network does for
   its people; anyone else's refused. An app that sends is the app whose app a tap opens, which can't be
   chosen, and `page` is one of its own pages it opens instead of its first, or `section` one of its own sections in Settings, by its component (`passkeys`), with what follows `#` there as that section's own arguments (`accounts#request=4`). A person
   or an agent sends as nobody's: nothing opens. It says who was notified, who silenced that app, and any phone

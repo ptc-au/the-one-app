@@ -1,6 +1,6 @@
 defmodule OneCore.Hooks.Observer do
   @moduledoc """
-  One app's observing on this server, for whoever it was installed for: what it observes waits here and is told
+  One app's observing on this server, for whoever it was deployed for: what it observes waits here and is told
   it in turn, where it happened (`OneCore.Apps.Calls.observe/3`). So what happened never waits on an app that
   observes it, and what's observed meanwhile is told under one hold of the app's version: a busy server holds it
   once for many calls, not once each.
@@ -11,7 +11,7 @@ defmodule OneCore.Hooks.Observer do
   @doc "What runs every app's observing: where each is registered, and what starts it."
   def children, do: [{Registry, keys: :unique, name: __MODULE__}, {DynamicSupervisor, name: OneCore.Hooks}]
 
-  @doc "Tells the app `name`, installed for `at`, about `hook`, for `asked`. It's told once it was told what came before."
+  @doc "Tells the app `name`, deployed for `at`, about `hook`, for `asked`. It's told once it was told what came before."
   def notify(at, name, hook, about, principal), do: send(of(at, name), {:observed, {hook, about, principal}})
 
   defp of(at, name) do

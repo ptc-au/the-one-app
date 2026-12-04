@@ -26,7 +26,7 @@ defmodule OneCore.Service do
 
   @doc """
   What a machine lacks to run the service, in words its owner reads (`"Podman isn't installed"`), or `nil` when it
-  has what `needs/0` says. Saying it makes the service run by itself: on every server of whoever its app is installed
+  has what `needs/0` says. Saying it makes the service run by itself: on every server of whoever its app is deployed
   for whose machine lacks nothing, with no one installing it there, and again once a machine that lacked something
   doesn't. A server whose machine lacks something says what, where its owner reads the service's servers (`services`,
   Device Activity, its app's page in Settings). It is called by the server, in a process of its own, about once a
@@ -205,14 +205,14 @@ defmodule OneCore.Service do
   Calls a function of the service's app, for the user or group `who`, asked by nobody, and gives its answer.
   `service` is the
   service's process: `self()` in its callbacks, and what its functions are called with. The function is called
-  with an `OneCore.Call` for `who` and then `arguments`, on a server acting for whoever the app was installed for.
+  with an `OneCore.Call` for `who` and then `arguments`, on a server acting for whoever the app was deployed for.
   Nobody is told it ran: a function that changes what a screen shows says so itself (`OneCore.Call.changed/1`).
   """
   def app(service, who, function, arguments \\ []) when is_pid(service) and is_list(arguments) do
     {app, _name, _version} = which(service)
 
     {installed, name} =
-      Apps.installed(who, app) || raise "#{app} isn't installed for #{who}, or for the network"
+      Apps.found(who, app) || raise "#{app} doesn't run for #{who}, or for the network"
 
     response =
       case Calls.function(installed, name, "#{function}", OneCore.JSON.normalize(arguments), {nil, who}) do
@@ -226,7 +226,7 @@ defmodule OneCore.Service do
 
   @doc """
   Who the service that asks runs for on its server, each as `app/4` takes it, as the one rule has a call run
-  (`OneCore.Apps.runs?/1`): whoever its server acts for, of everyone its app was installed for, a user, a group or the
+  (`OneCore.Apps.runs?/1`): whoever its server acts for, of everyone its app was deployed for, a user, a group or the
   network, and where it keeps each person's data apart, whoever the server is for. Whoever the server is for comes first, as its
   owner chose them, so a service that's for one of them at a time, its machine's person, takes the first.
   """

@@ -17,7 +17,7 @@ defmodule OneCore.Call do
 
       _ ->
         raise "#{name}'s code doesn't run inside #{app}: it does where #{app} requires it (requires/0), it's " <>
-                "installed for whoever #{app} runs for, its module provides functions, and its code can run in a " <>
+                "deployed for whoever #{app} runs for, its module provides functions, and its code can run in a " <>
                 "sandbox. Otherwise call its tools."
     end
   end
@@ -342,7 +342,7 @@ defmodule OneCore.Sandbox.Child do
   defp called(id, what, about) do
     Process.put(:"$one_call", id)
     # Whose call it is, as a server's process running one says (`OneCore.Apps.Calls`).
-    Logger.metadata(for: about["installed"], subject: about["subject"])
+    Logger.metadata(for: about["for"], subject: about["subject"])
 
     result =
       try do
@@ -421,7 +421,7 @@ defmodule OneCore.Sandbox.Child do
     %OneCore.Call{
       id: id,
       own: artifact(about["own"]),
-      for: about["installed"],
+      for: about["for"],
       # Relative to the folder the VM starts in, where it may write: an AppContainer on Windows can't look at the folders
       # above an absolute path, so Elixir's `File.mkdir_p` on one fails with `:enotdir`.
       folder: Enum.at(about["own"], 1),

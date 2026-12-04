@@ -10,7 +10,7 @@ metadata:
 
 The network's privacy page is at `<address>/privacy`, open to everyone, since an outside service's consent screen
 (Google's OAuth) links to it. Each app that keeps people's data in a way worth stating says so itself, as an app
-adds its settings to Settings: the page shows only the apps the network has installed.
+adds its settings to Settings: the page shows only the apps the network has deployed.
 
 `sections` lists what they add, as the page has it.
 

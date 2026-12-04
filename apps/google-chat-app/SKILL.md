@@ -12,8 +12,8 @@ Google Chat App is the network's own Chat app in Google Chat, with its own name 
 service account's key, never through anyone's Google account: what it posts shows as the Chat app. A Chat app can't
 react to a message: Google lets only a person do that, which each person's own Google Chat does.
 
-Its tools are for the owners of whoever it's installed for (the network's owners, for a network), and for an app
-they installed that requires it, as Agent Board Google Chat Sync does, which calls them for itself.
+Its tools are for the owners of whoever it's deployed for (the network's owners, for a network), and for an app
+they deployed that requires it, as Agent Board Google Chat Sync does, which calls them for itself.
 
 ## Tools
 
@@ -35,7 +35,7 @@ Whoever asked to watch it follows it, by hooking into `google-chat-app.message_c
 `message_deleted`, `reaction_created` and `reaction_deleted`, or by subscribing to the events of the same names. Each
 says the space, thread and message, what it says, who did it (`sender`, `sender_name` and `sender_type`, `HUMAN` or
 `BOT`), the reaction's `emoji` and name, and the message's `create_time`. `mentioned` is the Chat app being mentioned,
-or sent a direct message, for whoever it's installed for.
+or sent a direct message, for whoever it's deployed for.
 
 What the Chat app reads is the network's, as the Chat app is: adding it to a space shares what's said there with the
 network, whose agents can follow its events. A person's own spaces stay theirs through Google Chat (`google-chat`).

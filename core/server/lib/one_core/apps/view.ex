@@ -1,7 +1,7 @@
 defmodule OneCore.Apps.View do
   @moduledoc """
   What's read of `OneCore.Apps` without asking it, as many calls at once each read it (PTC, 3 Dec: a burst of 9 or more
-  calls queued on it, a median of 671 ms against 135 ms alone): what's `installed` for whom, the version `running` of
+  calls queued on it, a median of 671 ms against 135 ms alone): what's `visible` for whom, the version `running` of
   each app, and the generations `latest` and `described`. `:persistent_term` keeps it, as what rarely changes, read
   without being copied. Only `OneCore.Apps` puts it.
 

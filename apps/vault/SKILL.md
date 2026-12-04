@@ -29,7 +29,7 @@ with `request`; only as a plain tool on a device (`one mcp`, `one vault set`) ke
   that isn't secret (`secret: false`) may carry a `value` you know, as an account name or an endpoint: the person's
   sheet shows it filled in and they can change it, so they type only what you don't know. A `value` on a secret field
   is refused: an agent never handles a secret. For an app
-  installed for the network or a group, the item is in that Vault, as the app finds it, one for everyone it serves,
+  deployed for the network or a group, the item is in that Vault, as the app finds it, one for everyone it serves,
   but for one of a type the app registers (Item types, below, by its name's prefix), which is the person's own, in
   their Vault, made as that type, as ClickUp's key is.
   Give the person the link it answers with: it opens Vault on their device, where it asks as an alert, "<you> wants

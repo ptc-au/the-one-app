@@ -1,7 +1,7 @@
 defmodule GoogleChatApp.Api do
   @moduledoc """
   Google Chat's APIs, as the network's Chat app reaches them: as itself, with the service account key kept in the
-  Vault of whoever the app is installed for. It posts, edits and deletes its own messages and lists its spaces with
+  Vault of whoever the app is deployed for. It posts, edits and deletes its own messages and lists its spaces with
   `chat.bot`, and reads the messages of a space it's a member of, and watches one with Google Workspace Events, with
   app authentication (`chat.app.messages.readonly`), which a Workspace admin approves once. No person's account is
   used: what it does shows as the Chat app.

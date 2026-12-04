@@ -306,7 +306,7 @@ defmodule OneCore.App do
     of. The Apple apps' helpers (one-apps) and Computer Use's (`apps/computer-use/server/bin/helper`) are.
   - A git repo keeps a NIF's or program's source, not its builds: those are published as files at URLs, as Elixir's
     rustler_precompiled publishes a library's (a GitHub Release's files, say), and `server/checksums.json` names
-    each by its path with its `url` and `sha256`, so the commit an app is installed or updated from pins exactly
+    each by its path with its `url` and `sha256`, so the commit an app is deployed or updated from pins exactly
     which builds are trusted. A deploy that lacks a build named there, as one from git does, downloads it and checks
     it, and fails saying which if it's missing or isn't that build, and the version before runs on. A build a deploy
     brings, from a checkout, is deployed as it is. This repo's apps publish theirs with `tooling/publish-nifs`.
@@ -335,7 +335,7 @@ defmodule OneCore.App do
     the app whose jobs they are, on every server, each time one of them is due, with the jobs and a function
     that makes a job's call on the server it's called on: `fire.(job)`. It's what has one server call it once.
 
-  What an app does shows in the network's telemetry (GreptimeDB), where it's installed, in Settings and to agents through its tools. Every tool
+  What an app does shows in the network's telemetry (GreptimeDB), where it runs, in Settings and to agents through its tools. Every tool
   call is a span there already, with whose it was, how long it took and how it ended, and so is every warning, error
   and crash said to `Logger`: Logger's info and debug aren't kept, so they can say more. An app records more by
   calling GreptimeDB's tool `record` (`OneCore.Call.tool(call, "greptimedb", "record", ...)`), whose skill says how. Whoever may deploy it looks into it as it runs on a server
@@ -367,7 +367,7 @@ defmodule OneCore.App do
   parts it only reads as data, `untrusted: true`, which an untrusted app may answer too (no other hook asks one but
   to observe). What only says something happened, which an app observes, is an event (`events/0`). `OneCore.Call.run_hook/3` runs one,
   as One Core runs its own of that kind, for whoever the call runs for. Another app hooks into it by its full name,
-  the app's name and the hook's, in its `hooks/0`, and before the offering app is installed it's never run:
+  the app's name and the hook's, in its `hooks/0`, and before the offering app runs for them it's never run:
 
       def offers, do: [%{name: "moved", kind: :collect, description: "Something made for someone was deleted"}]
       OneCore.Call.run_hook(call, "moved", %{"artifact" => name, "to" => "deleted"})   # in soft-delete
@@ -396,7 +396,7 @@ defmodule OneCore.App do
   - It's called for whoever the address leads to, a user, a group or the network, with `call.actor` and
     `call.subject` them, and answers `{:ok, %{status: status, headers: headers, body: body}}`: the status to answer
     with, 100 to 599 and 200 unless it says, each header a name and a value, as a list, and the text to send. One whose
-    app isn't installed for whoever it leads to, or that app has no `webhook/2`, is answered 404.
+    app doesn't run for whoever it leads to, or that app has no `webhook/2`, is answered 404.
 
   What happens in an app is followed by whoever is told it, rather than asked for: `events/0` says what happens in
   it, and `OneCore.Events.emit/3` says one happened, once, for apps and agents alike:
@@ -413,7 +413,7 @@ defmodule OneCore.App do
 
       OneCore.Events.emit(call, "message_posted", %{"channel" => "general", "text" => "Lunch is at noon"})
 
-  - An event is named `<app>.<event>`, as the app is installed there, as an offered hook is:
+  - An event is named `<app>.<event>`, as the app runs there, as an offered hook is:
     `agent-board.message_posted`. Its `inputs` are what a subscriber filters by, which `emit` matches against what
     happened, and its `outputs` are what happened, as a tool's are.
   - Another app follows it as an observe hook: it names the event in its `hooks/0`, and its `hook/3` is called with
@@ -422,7 +422,7 @@ defmodule OneCore.App do
     already took by what it's about. An app offers only the hooks that ask something of whoever
     hooks in (`offers/0`); what only says something happened is an event.
   - What's emitted is kept in the app's database for whoever the call runs for, for seven days and the last 1,000 of
-    them, so an app with events requires `database`, and an agent follows it as MCP's Events: `events/list` lists what the apps installed for it say, `events/poll` says what
+    them, so an app with events requires `database`, and an agent follows it as MCP's Events: `events/list` lists what the apps that run for it say, `events/poll` says what
     happened since a cursor, and `events/subscribe` has each one sent to an address, as a Standard Webhooks webhook.
     `delivery` says how an event is followed, `[:poll]` for one that's never sent, and both unless it says.
   - `place` and `author` name the outputs that say where it happened and who it was by (`place: "channel", author:
@@ -451,7 +451,7 @@ defmodule OneCore.App do
     opens itself where there's no launcher yet; and `settings`, where apps' settings are, which a link to an app with
     no page of its own opens at that app.
   - An entrypoint opens for whoever opens it, wherever its icon sits, as a phone's app does on a shared Home Screen,
-    but a group's own install, which runs for the group, so opens for it. A screen about a group or the network gets
+    but a group's own app, which runs for the group, so opens for it. A screen about a group or the network gets
     there by its own navigation and permissions (`_meta.subject`), not by which page its icon is on.
   - An entrypoint may say its `badge`, one of the app's tools that only reads, whose answer's `count` is the red count
     on its icon while it's more than 0, as an iPhone's app sets its own: what's waiting for whoever's looking, as
@@ -670,7 +670,7 @@ defmodule OneCore.App do
     stops, and stops it when the app is removed. `init/1` is given nothing, and raises if the machine lacks
     what the service needs.
   - A service whose machine may lack what it needs (a program, a permission) says `lacks/0`: what the machine lacks, in
-    words its owner reads, or `nil`. It then runs by itself on every server of whoever the app is installed for
+    words its owner reads, or `nil`. It then runs by itself on every server of whoever the app is deployed for
     whose machine lacks nothing, and nobody installs it there. Each server that lacks something says what, in
     `services`, in Device Activity and on the app's page in Settings, and an app's `machines` tool says it
     (`OneCore.Service.machines/2`): `def lacks, do: if(System.find_executable("redis-server"), do: nil, else: "Redis isn't installed")`.
@@ -688,7 +688,7 @@ defmodule OneCore.App do
   - An app that requires this one calls its functions with its own call, and they reach this app's services as
     they would from its own tools.
   - A service calls the app's functions with `OneCore.Service.app(self(), who, :rang, [4])`, which runs
-    `Hello.rang(call, 4)` for `who`: one of `OneCore.Service.acts_for()`, which are who the app was installed for that
+    `Hello.rang(call, 4)` for `who`: one of `OneCore.Service.acts_for()`, which are who the app was deployed for that
     this server acts for, or one the app passed it, as `call.for` or `call.subject`. That function has the call, so
     it's where a service keeps anything in the app's artifact or its database, and says so with
     `OneCore.Call.changed/1` where that changes what a screen shows: nobody else is told it ran. In a function of the service,
@@ -738,7 +738,7 @@ defmodule OneCore.App do
     besides. `env.OWN.write(name, data)` writes a blob of the app's own artifact for the network, only if
     there's none, `env.OWN.update(name, change)` changes one in one step as `OneCore.Artifact.update/3` does, and
     `env.OWN.remove(name)` removes one: that's where the app's server-side code reads what this
-    part has to tell it, as `call.own` of the app installed for the network. `env.NETWORK.servers(of)` gives the
+    part has to tell it, as `call.own` of the app deployed for the network. `env.NETWORK.servers(of)` gives the
     keys of the servers acting for a user, a group or the network, by their prefix (`users/alice/`).
     `env.NETWORK.forward(message)` passes one JSON-RPC message to one of the network's servers and gives its answer,
     or `null` if none is up, `env.NETWORK.notify(message)` tells the network's servers a notification, and

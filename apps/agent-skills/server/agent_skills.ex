@@ -2,10 +2,10 @@ defmodule AgentSkills do
   @moduledoc """
   Agent Skills: the network's skills, where agent tools read them. `files` says what each device writes into its
   home folder (`core/client/src/agent_files.rs`, in `one` on the device), which asks for it every minute, so an app
-  installed, updated or removed is there within the minute.
+  deployed, updated or removed is there within the minute.
 
   Each skill with its own folder in `skill://` is a folder here, with all its files and the skills beneath it, named
-  `<network>-<its first part>`: an app's by the name it's installed by, One Core's by its own. The network's name is
+  `<network>-<its first part>`: an app's by the name it goes by, One Core's by its own. The network's name is
   its address in kebab case, so two networks' skills sit side by side. One named for the network alone lists them.
   """
   @behaviour OneCore.App

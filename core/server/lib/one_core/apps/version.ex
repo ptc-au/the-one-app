@@ -37,7 +37,7 @@ defmodule OneCore.Apps.Version do
   A version runs only on a server on its `core` or newer (`platform/1`): one older is refused where it's deployed, and
   where it's loaded runs nowhere here, as one that doesn't compile, until the server is updated.
 
-  A server that doesn't run an app for whoever it's installed for never loads its code: it knows the version only
+  A server that doesn't run an app for whoever it's deployed for never loads its code: it knows the version only
   by what it says of itself (`OneCore.Apps.Version.Description`).
   """
   alias OneCore.Builds

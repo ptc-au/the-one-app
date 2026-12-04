@@ -9,8 +9,8 @@ defmodule OneCore.Apps do
   (`OneCore.Apps.Process`). What's loaded, and who uses it, is `OneCore.Apps.LoadedVersion`'s, which outlives
   this: restarted, this adopts what's loaded rather than loading it again.
 
-  A server looks in the bucket at what's installed for the network and for whoever it acts for when it starts, and at
-  what's installed for anyone else when it's first asked for them. Only one of the network's own servers runs an
+  A server looks in the bucket at what's deployed for the network and for whoever it acts for when it starts, and at
+  what's deployed for anyone else when it's first asked for them. Only one of the network's own servers runs an
   app's calls (`runs?/1`); a person's computer loads the code of the apps whose services it runs (`loads?/1`), and
   knows any other only by what it says of itself (`OneCore.Apps.Version.Description`), which lists it, and passes
   every call to it on to a network server. It looks
@@ -49,7 +49,7 @@ defmodule OneCore.Apps do
   def chain(who), do: Enum.uniq(List.wrap(User.owner(who)) ++ [@network])
 
   @doc """
-  Runs `fun` with who an app was installed for and the latest version of it and of each app it requires whose code
+  Runs `fun` with who an app was deployed for and the latest version of it and of each app it requires whose code
   runs inside it (`required/2`) for them, by their names. The app is the first that `name` is for one of `owners`.
   Those versions stay loaded until `fun` returns. Gives what `fun` does, or `{:error, why}` with what it raised, as its
   caller is told it.
@@ -183,7 +183,7 @@ defmodule OneCore.Apps do
   @doc "The narrowest copy of each app `who` reaches (`copies/1`), by its name."
   def reached(who), do: Map.new(copies(who), fn {name, [{_owner, version} | _]} -> {name, version} end)
 
-  @doc "The apps installed for `owners`, by name, the first's found first. One this server hasn't looked at is first."
+  @doc "The apps that run for `owners`, by name, the first's found first. One this server hasn't looked at is first."
   def versions(owners) do
     with :unknown <- running(view(), owners) do
       synced(owners)
@@ -202,7 +202,7 @@ by app: each name with what it's for. Where the server's env file lacks one, the
         do: {name, missing}
   end
 
-  @doc "The app that `name` is for `owner`, as its artifact's name, or `nil` if none is installed for them by that name."
+  @doc "The app that `name` is for `owner`, as its artifact's name, or `nil` if none runs for them by that name."
   def app(owner, name) do
     case versions([owner]) do
       %{^name => version} -> version.artifact
@@ -210,8 +210,8 @@ by app: each name with what it's for. Where the server's env file lacks one, the
     end
   end
 
-  @doc "Who an app was installed for and its name there, as something that runs for `who` finds the app `artifact`, or `nil`."
-  def installed(who, artifact) do
+  @doc "Who an app was deployed for and its name there, as something that runs for `who` finds the app `artifact`, or `nil`."
+  def found(who, artifact) do
     Enum.find_value(chain(who), fn at ->
       Enum.find_value(versions([at]), fn {name, version} -> if version.artifact == artifact, do: {at, name} end)
     end)
@@ -221,7 +221,7 @@ by app: each name with what it's for. Where the server's env file lacks one, the
   Has this server run the apps `versions` names on those versions or newer, each by its generation
   (`OneCore.Apps.Listings`), as a call another
   server passed on says it began on them (`OneCore.Call`): each app it has an older version of is synced first, for
-  everyone this server has looked at that it's installed for, as a deploy's `reload` would have it a moment later.
+  everyone this server has looked at that it runs for, as a deploy's `reload` would have it a moment later.
   A version that couldn't be loaded leaves the one here, as any sync does.
   """
   def caught_up(versions) do
@@ -233,7 +233,7 @@ by app: each name with what it's for. Where the server's env file lacks one, the
 
   @doc "Everyone this server has looked at that the app `artifact` runs for."
   def running_for(artifact),
-    do: for({owner, installed} <- view().installed, artifact in Map.values(installed), do: owner)
+    do: for({owner, visible} <- view().visible, artifact in Map.values(visible), do: owner)
 
   @doc "The version running here of the app `artifact`, or `nil`: also where it's only described here."
   def version(artifact), do: loaded(view().running[artifact])
@@ -259,8 +259,8 @@ by app: each name with what it's for. Where the server's env file lacks one, the
   def scheduled do
     view = view()
 
-    for {owner, installed} <- view.installed,
-        {name, artifact} <- installed,
+    for {owner, visible} <- view.visible,
+        {name, artifact} <- visible,
         %Version{jobs: [_ | _] = jobs, trusted: trusted, own: own} <- [loaded(view.running[artifact])],
         app = {owner, name, jobs, trusted, own},
         whose = if(own == :network, do: @network, else: owner),
@@ -280,8 +280,8 @@ by app: each name with what it's for. Where the server's env file lacks one, the
       MapSet.new()
   end
 
-  @doc "What's installed for everyone this server has looked at, by who: each app's name there, with the app."
-  def installed, do: view().installed
+  @doc "What runs for everyone this server has looked at, by who: each app's name there, with the app."
+  def visible, do: view().visible
 
   @doc """
   The versions running here of the apps `version` requires whose code runs inside it, by their names, as `owner`
@@ -346,7 +346,7 @@ by app: each name with what it's for. Where the server's env file lacks one, the
 
   @doc """
   Looks in the bucket at what other servers put there for `owner`: the servers on their list, what each acts for
-  and the services it runs, and what's installed for them, running the latest version of each app, or with `only`,
+  and the services it runs, and what runs for them, running the latest version of each app, or with `only`,
   of those apps. Its clients are told if an app changed, with when a deploy that moved it began (`deployed`).
 
   A server looks at someone when it's told to, when it's asked for them and last looked more than five minutes
@@ -354,7 +354,7 @@ by app: each name with what it's for. Where the server's env file lacks one, the
   """
   def reload(owner, only \\ :all, deployed \\ nil) do
     # Told only which apps changed, it's their versions that are new, not the servers. Told nothing of apps, as a
-    # server that started or an install says, what everyone deployed is as it was: each server read it all again for
+    # server that started or a deploy says, what everyone deployed is as it was: each server read it all again for
     # each of those (25 Nov: a third of a release's reads, 7.7k of 23k on one.thevantonders.com).
     if only == :all do
       if owner == @network, do: Servers.reload()
@@ -387,7 +387,7 @@ by app: each name with what it's for. Where the server's env file lacks one, the
   end
 
   @doc """
-  Whether this server runs the calls, jobs and installs of an app that's `trusted` or not: it's one of the network's
+  Whether this server runs the calls and jobs of an app that's `trusted` or not: it's one of the network's
   own servers (`OneCore.Servers.network?/1`), which alone hold data and run apps, and an untrusted one runs only behind
   the wall (`walled?/1`). A person's computer runs only the services installed on it (`OneCore.Service`), and passes
   everything else on to a network server, as a server for a person or a group ran their apps before, and calls hopped
@@ -416,15 +416,15 @@ by app: each name with what it's for. Where the server's env file lacks one, the
       if(lacks == [], do: ".", else: ": " <> Enum.join(lacks, "; ") <> ".")
   end
 
-  @doc "Whether this server loads the code of the apps installed for `owner`: the network's, and those of whoever it acts for."
+  @doc "Whether this server loads the code of the apps that run for `owner`: the network's, and those of whoever it acts for."
   def loads?(owner), do: owner == @network or Servers.here?(owner)
 
   @doc "The keys of the network's servers that run an app that's `trusted` or not (`runs?/1`)."
   def servers(trusted \\ true), do: Enum.filter(Servers.own(), &(trusted or walled?(&1)))
 
   @doc """
-  Who an app installed for `at`, which keeps each person's data apart (`own` is `:subject`) or not, runs for here, as
-  its services do: whoever it was installed for, and where it keeps each person's apart, whoever this server is for,
+  Who an app deployed for `at`, which keeps each person's data apart (`own` is `:subject`) or not, runs for here, as
+  its services do: whoever it was deployed for, and where it keeps each person's apart, whoever this server is for,
   its machine's people.
   """
   def runs_for(at, own), do: [at | if(own == :subject, do: Servers.here(), else: [])]
@@ -468,7 +468,7 @@ by app: each name with what it's for. Where the server's env file lacks one, the
   def first?(trusted), do: Server.key() in takers(trusted)
 
   # Whose apps a server runs whether or not it's asked for them: the network's, those of whoever it acts for, and
-  # the apps whose services it runs, which are installed for whoever's they are. Its owner installed those on its
+  # the apps whose services it runs, which are deployed for whoever's they are. Its owner installed those on its
   # machine, so they're loaded as it starts, before anything could say whose apps it runs.
   # Each list it reads is read at once, each a trip to the bucket.
   defp here(key) do
@@ -483,7 +483,7 @@ by app: each name with what it's for. Where the server's env file lacks one, the
   def cached(key, fetch), do: OneCore.Cache.fetch(__MODULE__, key, fn -> {:commit, fetch.()} end)
 
   @doc """
-  Says what's installed for `owner` changed, and returns once a sync that read it after that has finished: whether
+  Says what's deployed for `owner` changed, and returns once a sync that read it after that has finished: whether
   anything that runs here changed. A sync reads what runs for them (`OneCore.Apps.Visible.running/2`), and runs
   each app's latest version, or with `only`, only those apps', each by its artifact with its latest version where
   whoever said so knew it (its `generation`, `code` and whether it's `trusted`), as a deploy does, or `nil`. `loaded` are
@@ -491,11 +491,11 @@ by app: each name with what it's for. Where the server's env file lacks one, the
   that weren't running start.
 
   Each owner's apps are in one state, `app_sync`, with one sync in flight, as a Kubernetes controller's work
-  queue has one per key: compiling takes seconds, and a sync that read what was installed before another's would
-  otherwise land after it, and run what was installed before.
+  queue has one per key: compiling takes seconds, and a sync that read what was deployed before another's would
+  otherwise land after it, and run what was deployed before.
 
-      synced ─installs changed─► syncing ─done─► synced
-      syncing ─installs changed─► out_of_sync ─done─► syncing   (reads what's installed again)
+      synced ─deploys changed─► syncing ─done─► synced
+      syncing ─deploys changed─► out_of_sync ─done─► syncing   (reads what's deployed again)
   """
   def sync(owner, loaded \\ [], only \\ :all) do
     case ask({:sync, owner, loaded, only}) do
@@ -509,11 +509,11 @@ by app: each name with what it's for. Where the server's env file lacks one, the
 
   # One sync: what runs for `owner` is read, the versions newer than what's here are loaded, and they take over.
   defp sync_once(owner, loaded, only) do
-    installed = Visible.running(owner)
+    visible = Visible.running(owner)
     known = for {artifact, _generation, _loaded} <- loaded, do: artifact
     runs = loads?(owner)
     {latest, here} = ask({:latest, runs})
-    looked = Enum.uniq(Map.values(installed)) -- (known ++ here)
+    looked = Enum.uniq(Map.values(visible)) -- (known ++ here)
 
     {looked, told} =
       if only == :all,
@@ -522,7 +522,7 @@ by app: each name with what it's for. Where the server's env file lacks one, the
 
     newer = Store.newer(looked, latest, runs, told)
     held = for {_artifact, _generation, {:ok, version}} <- newer, do: version
-    {changed, waiting, any} = took(owner, runs, installed, loaded ++ newer, Map.keys(latest) ++ here, held)
+    {changed, waiting, any} = took(owner, runs, visible, loaded ++ newer, Map.keys(latest) ++ here, held)
 
     # An app whose latest version took over has its processes follow it, and its services installed here start.
     for artifact <- changed do
@@ -533,11 +533,11 @@ by app: each name with what it's for. Where the server's env file lacks one, the
     any
   end
 
-  # What a look at `owner` loaded, `loaded`, takes over for them, as `installed` says, and `held`, what the caller held of
+  # What a look at `owner` loaded, `loaded`, takes over for them, as `visible` says, and `held`, what the caller held of
   # it, is let go of. Gives the apps that changed, the processes waiting for a sync, and whether anything that runs here
   # changed.
-  defp took(owner, runs, installed, loaded, here, held) do
-    {changed, any} = ask({:looked, owner, runs, installed, loaded, here})
+  defp took(owner, runs, visible, loaded, here, held) do
+    {changed, any} = ask({:looked, owner, runs, visible, loaded, here})
     # A process waiting for a sync, as one whose own code brought the newer version in does, can't follow until it ends.
     waiting = ask(:waiting)
     LoadedVersion.release(held)
@@ -608,7 +608,7 @@ by app: each name with what it's for. Where the server's env file lacks one, the
     end
   end
 
-  # The versions of `versions`, apps installed for `owner`, that run here but are only described yet: a server starts
+  # The versions of `versions`, apps deployed for `owner`, that run here but are only described yet: a server starts
   # with each of its apps described, and answers once it is, rather than once each is loaded (the Cloudflare fallback,
   # 3 Dec: 4.5 to 6 s). The first call that needs one loads it (`load/2`), and the rest load behind the start, all at
   # once, as a sync loads what's newer than what's here (`handle_continue/2`).
@@ -639,7 +639,7 @@ by app: each name with what it's for. Where the server's env file lacks one, the
       |> Enum.map(fn {:ok, loaded} -> loaded end)
 
     held = for {_artifact, _generation, {:ok, version}} <- loaded, do: version
-    {changed, _waiting, _any} = took(owner, true, view.installed[owner] || %{}, loaded, [], held)
+    {changed, _waiting, _any} = took(owner, true, view.visible[owner] || %{}, loaded, [], held)
     # Its services installed here start behind the call: what loads it may be one of them starting, or Services itself.
     # Nothing of an app runs on its description, so no process of it has a version to follow from.
     for artifact <- changed, do: Task.start(fn -> Services.start(artifact) end)
@@ -652,8 +652,8 @@ by app: each name with what it's for. Where the server's env file lacks one, the
   defp load_rest(owners) do
     Process.flag(:priority, :low)
 
-    for owner <- owners, installed = view().installed[owner] do
-      versions = for {_name, artifact} <- installed, version = view().running[artifact], do: version
+    for owner <- owners, visible = view().visible[owner] do
+      versions = for {_name, artifact} <- visible, version = view().running[artifact], do: version
       with [_ | _] = unloaded <- unloaded(owner, versions), do: load(owner, unloaded, System.schedulers_online())
     end
   end
@@ -686,14 +686,14 @@ by app: each name with what it's for. Where the server's env file lacks one, the
 
   # The view is put where it's read, and then what this no longer runs is let go of, and what it `held` (`View.put/2`).
   # The state keeps the view as it's put, so the next is compared with it without copying. Each owner's versions are
-  # installed for them (`OneCore.Apps.LoadedVersion.installed/1`), which lets go of what they no longer run.
+  # deployed for them (`OneCore.Apps.LoadedVersion.visible/1`), which lets go of what they no longer run.
   defp published(state, held) do
     view =
-      View.put(Map.take(state, [:installed, :running, :latest, :described]), fn ->
-        LoadedVersion.installed(
-          for {at, installed} <- state.installed,
+      View.put(Map.take(state, [:visible, :running, :latest, :described]), fn ->
+        LoadedVersion.visible(
+          for {at, visible} <- state.visible,
               into: %{},
-              do: {at, for({_name, artifact} <- installed, %Version{} = version <- [state.running[artifact]], do: version)}
+              do: {at, for({_name, artifact} <- visible, %Version{} = version <- [state.running[artifact]], do: version)}
         )
 
         LoadedVersion.release(held)
@@ -702,8 +702,8 @@ by app: each name with what it's for. Where the server's env file lacks one, the
     Map.merge(state, view)
   end
 
-  # A server starts with the latest version of every app it runs whether or not it's asked for them. `installed` is
-  # what's installed for each owner it has looked at, and `looked` when it last did; `running` and `latest` are by
+  # A server starts with the latest version of every app it runs whether or not it's asked for them. `visible` is
+  # what's deployed for each owner it has looked at, and `looked` when it last did; `running` and `latest` are by
   # app. `syncs` is each owner whose apps aren't synced (`sync/2`): the sync in flight, by its task's reference,
   # who waits for it and what they loaded, and with `next` who waits for the one after and what they loaded, while
   # it's out of sync. What they loaded is held by this until the sync that takes it has, however they end meanwhile.
@@ -719,7 +719,7 @@ by app: each name with what it's for. Where the server's env file lacks one, the
     View.forget()
     :ets.new(__MODULE__, [:named_table, read_concurrency: true])
 
-    {:ok, %{installed: %{}, running: %{}, latest: %{}, described: %{}, syncs: %{}, listed: false}, {:continue, :start}}
+    {:ok, %{visible: %{}, running: %{}, latest: %{}, described: %{}, syncs: %{}, listed: false}, {:continue, :start}}
   end
 
   @impl true
@@ -734,8 +734,8 @@ by app: each name with what it's for. Where the server's env file lacks one, the
 
     state = published(state, held)
 
-    # Whoever else something loaded here is installed for, this looked at before it restarted: they're looked at
-    # again beside this, as reading what's installed for them may call an app, and what's theirs is adopted.
+    # Whoever else something loaded here is deployed for, this looked at before it restarted: they're looked at
+    # again beside this, as reading what's deployed for them may call an app, and what's theirs is adopted.
     # Whoever it runs apps for is looked at again too, for what's shared with them, which the apps that say who may see
     # what, starting here, couldn't say (`Visible.running/2`).
     Task.start(fn ->
@@ -762,12 +762,12 @@ by app: each name with what it's for. Where the server's env file lacks one, the
       here = OneCore.Start.step("start apps here", fn -> here(key) end)
       listed = with {:error, unanswered} <- Task.await(listed, :infinity), do: raise(unanswered), else: ({:ok, listed} -> listed)
 
-      # What's installed for each is worked out from the same list (`OneCore.Apps.Deploy.apps/0`), where reading
+      # What's deployed for each is worked out from the same list (`OneCore.Apps.Deploy.apps/0`), where reading
       # everyone's apps again held the personal network's fallback 2.7 s (3 Dec).
       deployed = for {artifact, about} <- listed, do: %{app: artifact, from: about["from"]}
 
       reads =
-        OneCore.Start.step("start apps installed", fn ->
+        OneCore.Start.step("start apps deployed", fn ->
           for owner <- here do
             try do
               {owner, {:ok, :timer.tc(fn -> Visible.running(owner, false, deployed) end, :millisecond)}}
@@ -778,7 +778,7 @@ by app: each name with what it's for. Where the server's env file lacks one, the
         end)
 
       looking =
-        Enum.uniq(for {_owner, {:ok, {_ms, installed}}} <- reads, artifact <- Map.values(installed), do: artifact)
+        Enum.uniq(for {_owner, {:ok, {_ms, visible}}} <- reads, artifact <- Map.values(visible), do: artifact)
 
       # Each is described, which is a read of what it says of itself, and loaded once a call needs it or behind this.
       {loading, newer} =
@@ -787,15 +787,15 @@ by app: each name with what it's for. Where the server's env file lacks one, the
       {state, waiting} =
         for {owner, read} <- reads, reduce: {state, []} do
           {state, waiting} ->
-            with {:ok, {read, installed}} <- read do
+            with {:ok, {read, visible}} <- read do
               try do
                 mine =
-                  for {artifact, _generation, _loaded} = version <- newer, artifact in Map.values(installed), do: version
+                  for {artifact, _generation, _loaded} = version <- newer, artifact in Map.values(visible), do: version
 
-                {state, _changed, _any, more} = took_over(state, owner, false, installed, mine)
+                {state, _changed, _any, more} = took_over(state, owner, false, visible, mine)
 
                 Logger.info(
-                  "#{owner}'s #{map_size(installed)} apps started here: what's installed read in #{read} ms, the apps described in #{loading} ms"
+                  "#{owner}'s #{map_size(visible)} apps started here: what's deployed read in #{read} ms, the apps described in #{loading} ms"
                 )
 
                 {state, waiting ++ more}
@@ -848,11 +848,11 @@ by app: each name with what it's for. Where the server's env file lacks one, the
 
   # An app the sync took to be here already, `here`, that another owner's sync dropped meanwhile, isn't running:
   # the owner is out of sync, and the next sync reads it.
-  def handle_call({:looked, owner, loads, installed, loaded, here}, _from, state) do
-    {state, changed, any, waiting} = took_over(state, owner, loads, installed, loaded)
+  def handle_call({:looked, owner, loads, visible, loaded, here}, _from, state) do
+    {state, changed, any, waiting} = took_over(state, owner, loads, visible, loaded)
 
     gone =
-      for artifact <- Map.values(installed), artifact in here, not is_map_key(state.running, artifact), do: artifact
+      for artifact <- Map.values(visible), artifact in here, not is_map_key(state.running, artifact), do: artifact
 
     state =
       if gone != [] and state.syncs[owner].next == nil, do: put_in(state.syncs[owner].next, {[], [], :all}), else: state
@@ -875,7 +875,7 @@ by app: each name with what it's for. Where the server's env file lacks one, the
 
   @impl true
   def handle_cast({:behind, owners}, state) do
-    behind(state.installed, owners)
+    behind(state.visible, owners)
     {:noreply, state}
   end
 
@@ -944,10 +944,10 @@ by app: each name with what it's for. Where the server's env file lacks one, the
   # looked at them more than five minutes ago, once however many requests come meanwhile. One it has never looked at
   # is looked at before the request instead.
   # A request asks this only where one is stale (`running/2`), and this, which alone writes when it looked, looks again.
-  defp behind(installed, owners) do
+  defp behind(visible, owners) do
     now = System.monotonic_time(:millisecond)
 
-    for owner <- stale(installed, owners, now) do
+    for owner <- stale(visible, owners, now) do
       :ets.insert(__MODULE__, {owner, now})
       Task.start(fn -> reload(owner) end)
     end
@@ -955,13 +955,13 @@ by app: each name with what it's for. Where the server's env file lacks one, the
 
   # Has this look again at whoever of `owners` it looked at long enough ago (`behind/2`), without waiting for it.
   defp looked(view, owners) do
-    if stale(view.installed, owners, System.monotonic_time(:millisecond)) != [],
+    if stale(view.visible, owners, System.monotonic_time(:millisecond)) != [],
       do: GenServer.cast(__MODULE__, {:behind, owners})
   end
 
-  defp stale(installed, owners, now) do
+  defp stale(visible, owners, now) do
     for owner <- Enum.uniq(owners ++ [@network]),
-        is_map_key(installed, owner),
+        is_map_key(visible, owner),
         (case :ets.lookup(__MODULE__, owner) do
            [{_owner, looked}] -> looked <= now - @looks_after
            [] -> true
@@ -969,14 +969,14 @@ by app: each name with what it's for. Where the server's env file lacks one, the
         do: owner
   end
 
-  # What's installed for `owner` is `installed` now, and each version in `loaded` takes over from its app's if it's
+  # What's deployed for `owner` is `visible` now, and each version in `loaded` takes over from its app's if it's
   # newer: deploys that finish out of order still leave the one of the latest generation, as the bucket has it. Where
   # this server `loads` the owner's apps, a version described takes over too: it's one that waits here for this
   # server's update (`OneCore.Apps.Store.loaded/2`), and one that loads nowhere leaves none, as a stale copy never runs
-  # in place of the latest. An app that's installed for nobody this server has looked at no longer runs here, once
+  # in place of the latest. An app that's deployed for nobody this server has looked at no longer runs here, once
   # what's read is published (`published/2`). Gives the apps whose version changed, whether anything did, and the
   # versions described that began to wait, held by this.
-  defp took_over(state, owner, loads, installed, loaded) do
+  defp took_over(state, owner, loads, visible, loaded) do
     {state, changed} =
       Enum.reduce(loaded, {state, []}, fn {artifact, generation, loaded}, {state, changed} ->
         version = with {:ok, version} <- loaded, do: version
@@ -1007,15 +1007,15 @@ by app: each name with what it's for. Where the server's env file lacks one, the
         end
       end)
 
-    any = changed != [] or state.installed[owner] != installed
-    state = %{state | installed: Map.put(state.installed, owner, installed)}
+    any = changed != [] or state.visible[owner] != visible
+    state = %{state | visible: Map.put(state.visible, owner, visible)}
     {state, waiting} = waiting(state, [])
     changed = Enum.uniq(changed ++ Enum.map(waiting, & &1.artifact))
     any = any or waiting != []
     :ets.insert(__MODULE__, {owner, System.monotonic_time(:millisecond)})
 
     artifacts =
-      for {_owner, installed} <- state.installed, {_name, artifact} <- installed, into: MapSet.new(), do: artifact
+      for {_owner, visible} <- state.visible, {_name, artifact} <- visible, into: MapSet.new(), do: artifact
 
     {running, dropped} = Map.split_with(state.running, fn {artifact, _version} -> artifact in artifacts end)
 
@@ -1030,10 +1030,10 @@ by app: each name with what it's for. Where the server's env file lacks one, the
 
     # Which of each owner's apps hooks into what, and the hooks they offer, are kept for every call to find
     # without asking.
-    for {at, installed} <- state.installed,
-        at == owner or Enum.any?(installed, fn {_name, artifact} -> artifact in changed end) do
+    for {at, visible} <- state.visible,
+        at == owner or Enum.any?(visible, fn {_name, artifact} -> artifact in changed end) do
       hooking =
-        for {name, artifact} <- Enum.sort(installed),
+        for {name, artifact} <- Enum.sort(visible),
             %Version{hooks: hooks} <- [running[artifact]],
             hook <- hooks,
             reduce: %{} do
@@ -1041,7 +1041,7 @@ by app: each name with what it's for. Where the server's env file lacks one, the
         end
 
       offered =
-        for {name, artifact} <- installed,
+        for {name, artifact} <- visible,
             %Version{offers: offers} <- [running[artifact]],
             %{name: hook, kind: kind} = offer <- offers,
             into: %{},
@@ -1050,7 +1050,7 @@ by app: each name with what it's for. Where the server's env file lacks one, the
       :ets.insert(Hooks, {at, hooking, offered})
     end
 
-    # What's installed for them holds what began to wait now, once it's published (`published/2`).
+    # What's deployed for them holds what began to wait now, once it's published (`published/2`).
     {state, changed, any, waiting}
   end
 
@@ -1059,8 +1059,8 @@ by app: each name with what it's for. Where the server's env file lacks one, the
   # One waits until its app's next version, or this server's next start, which an update is.
   defp waiting(state, waited) do
     waits =
-      for {at, installed} <- state.installed,
-          {_name, artifact} <- installed,
+      for {at, visible} <- state.visible,
+          {_name, artifact} <- visible,
           %Version{} = version <- [state.running[artifact]],
           runs(version) == :here,
           Enum.any?(Map.keys(version.requires), &waits?(state, at, &1)),
@@ -1078,7 +1078,7 @@ by app: each name with what it's for. Where the server's env file lacks one, the
     end
   end
 
-  # Whether the app `name`, as whoever it's installed for, `at`, finds it, waits here: its code runs inside the apps
+  # Whether the app `name`, as whoever it's deployed for, `at`, finds it, waits here: its code runs inside the apps
   # that require it, and it's only described, as one whose version this server loads but can't run.
   defp waits?(state, at, name) do
     with {_at, artifact} <- found(state, [at, @network], name),
@@ -1104,25 +1104,25 @@ by app: each name with what it's for. Where the server's env file lacks one, the
   defp runs(%Version{} = version), do: Version.runs(version)
   defp runs(_none), do: nil
 
-  # The apps installed for `owners`, by name, their own found before the network's, or `:unknown` where this hasn't
+  # The apps that run for `owners`, by name, their own found before the network's, or `:unknown` where this hasn't
   # looked at one of them. One looked at long enough ago is looked at again behind it.
   defp running(view, owners) do
     looked(view, owners)
 
-    if Enum.all?(owners, &is_map_key(view.installed, &1)) do
-      installed = Enum.reduce(Enum.reverse(owners), %{}, &Map.merge(&2, view.installed[&1]))
-      for {name, artifact} <- installed, version = view.running[artifact], into: %{}, do: {name, version}
+    if Enum.all?(owners, &is_map_key(view.visible, &1)) do
+      visible = Enum.reduce(Enum.reverse(owners), %{}, &Map.merge(&2, view.visible[&1]))
+      for {name, artifact} <- visible, version = view.running[artifact], into: %{}, do: {name, version}
     else
       :unknown
     end
   end
 
-  # Who the app `name` was installed for and the app, as the first of `owners` that has one by that name finds
+  # Who the app `name` was deployed for and the app, as the first of `owners` that has one by that name finds
   # it. One of them this server hasn't looked at yet is looked at first.
   defp found(_state, [], name), do: {:absent, name}
 
   defp found(state, [owner | owners], name) do
-    case state.installed do
+    case state.visible do
       %{^owner => %{^name => artifact}} -> {owner, artifact}
       %{^owner => _added} -> found(state, owners, name)
       _ -> {:absent, name}

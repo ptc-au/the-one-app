@@ -184,7 +184,7 @@ defmodule OneCore.App.Manifest do
     observe: """
     is told after it happened, on the server where it happened, apart from what happened and from every other
     app that observes it, in the order it happened. What it answers is ignored, and so is its raising. One that
-    needs a server acting for whoever it was installed for passes it there (`OneCore.Call.forward/2`).
+    needs a server acting for whoever it was deployed for passes it there (`OneCore.Call.forward/2`).
     """,
     mutate: """
     is handed it as it was asked, as every other app that mutates it is, and answers only what it changes, by
@@ -220,7 +220,7 @@ defmodule OneCore.App.Manifest do
      """},
     {"measured", :observe,
      """
-     A client said what it measured of itself. It's observed by the apps installed for the network, and it's about the
+     A client said what it measured of itself. It's observed by the apps that run for the network, and it's about the
      `device`'s key and `who` it's of, as its request proved, and what its OpenTelemetry SDK exported, `otlp`: each a
      `signal` (`traces`, `metrics` or `logs`) and its export request in OTLP's protobuf, in base64. What went wrong
      or was slow there, kept on the device until a server could be told. A client from before 0.23.48 says
@@ -231,7 +231,7 @@ defmodule OneCore.App.Manifest do
      """
      This server's OpenTelemetry SDK exported what it gathered (`OneCore.Otlp`), as it does once a minute: its
      `signal`, `traces`, `metrics` or `logs`, and `otlp`, the export request in OTLP's protobuf, in base64. It's
-     observed by the apps installed for the network, on a server that runs them.
+     observed by the apps that run for the network, on a server that runs them.
      """},
     {"joined", :observe,
      """
@@ -242,14 +242,14 @@ defmodule OneCore.App.Manifest do
     {"wake", :collect,
      """
      A server is about to ask a device's app to do something on the device (`OneCore.Server.ask_device/3`), and its
-     app isn't running. It's asked of the apps installed for the network, and it's about the `device`, by its key.
+     app isn't running. It's asked of the apps that run for the network, and it's about the `device`, by its key.
      An app that can wake it, as one that holds its push token, does, and answers `%{"woken" => true}`: One Core
      then waits for its app to connect. `nil` is no part.
      """},
     {"groups", :collect,
      """
      An assistant asks what it can use for someone, and One Core is about to list the apps of the groups they're in
-     beside their own and the network's. It's asked of the apps installed for the network, by them, and it's about
+     beside their own and the network's. It's asked of the apps that run for the network, by them, and it's about
      `who`, them. An app that keeps who's in which group answers `%{"groups" => ["groups/<name>", …]}`, each group they're a
      member of, as it would validate `reach` for them. What's answered is kept for a few seconds, and until a tool of
      the app is called that doesn't only read. `nil` is no part.
@@ -267,7 +267,7 @@ defmodule OneCore.App.Manifest do
      """
      A server is fetching the git repo an app was deployed from, to find its update or take one
      (`OneCore.Apps.Git`), and it's an address git reaches through a remote helper, `<transport>::<address>`, as
-     `one::users/alice/made/git-repos/notes` is a repo of the network's Git Repos. It's asked of the apps installed
+     `one::users/alice/made/git-repos/notes` is a repo of the network's Git Repos. It's asked of the apps that run
      for whoever the app is, and the network's, for them, and it's about the `source`. An app that holds it, and
      whose person may read it, answers `%{"bundle" => <base64>}`, a git bundle of all its refs (`git bundle create
      --all`), which the server fetches as it would a URL. `nil` is no part.
@@ -275,7 +275,7 @@ defmodule OneCore.App.Manifest do
     {"edge", :observe,
      """
      The network's edge is on an older build than its servers, and this server, on theirs, is to deploy its build's
-     edge (`core/edge/updater/updater.ts`). It's observed by the apps installed for the network, and it's about the
+     edge (`core/edge/updater/updater.ts`). It's observed by the apps that run for the network, and it's about the
      `build`, and `until`, when the network's update may start another deploy (ms since 1970), which this one stops
      before. An app that deploys the edge deploys `OneCore.Release.edge/0`, this server's build of it, with
      `deploy.js` beside it, given `--until`, and says how that went with `OneCore.Release.edge_deployed/2`. A server says
@@ -285,12 +285,12 @@ defmodule OneCore.App.Manifest do
      """
      A user was renamed, as a GitHub account is: they're `to` from now on, and were `who`, each `users/<name>`.
      Everything of theirs in the bucket is under their new name already, and their old one leads to it in calls
-     (`OneCore.User.renamed/1`). It's asked of the apps installed for them and for the network: one that keeps names in
+     (`OneCore.User.renamed/1`). It's asked of the apps that run for them and for the network: one that keeps names in
      what it keeps, as relation tuples or a list of what's made, renames them there, and answers `nil`.
      """},
     {"started", :observe,
      """
-     This server started: its apps are running and it answers. It's observed by the apps installed for the network,
+     This server started: its apps are running and it answers. It's observed by the apps that run for the network,
      and it's about the `server`'s key. An app that watches every server from its start, as an app that keeps
      telemetry hears its warnings, begins here.
      """}
@@ -301,7 +301,7 @@ defmodule OneCore.App.Manifest do
 
   @doc """
   Whether `hook` is a name an app can hook into: one of One Core's hooks, or an app's, `<app>.<hook>`, which
-  may not be installed yet: then it's never run.
+  may not be deployed yet: then it's never run.
   """
   def hook?(hook),
     do: is_map_key(kinds(), hook) or (is_binary(hook) and hook =~ ~r/^[a-z][a-z0-9-]*\.[a-z][a-z0-9_]*$/)

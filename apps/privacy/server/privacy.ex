@@ -2,7 +2,7 @@ defmodule Privacy do
   @moduledoc """
   Privacy: the network's privacy page (`/privacy`, served by its edge function, `edge/`), made of what each app that
   keeps people's data says of it, as Settings is made of what each app adds to it. This app only collects them, by the
-  hook it offers, `privacy.sections` (SKILL.md), from the apps the network has installed, and the page asks for them as
+  hook it offers, `privacy.sections` (SKILL.md), from the apps the network has deployed, and the page asks for them as
   the holder of a link to the network, since whoever opens it is nobody the network knows.
   """
   @behaviour OneCore.App

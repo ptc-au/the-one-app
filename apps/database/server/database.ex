@@ -295,7 +295,7 @@ defmodule Database do
 
   def timer(db, tool, inputs, at, every) when is_binary(tool) and is_map(inputs), do: Timers.set(db, tool, inputs, at, every)
 
-  # Where this database's alarms are, for One Core's clock (`OneCore.Jobs`), `<whose>/alarms/<installed for>/<app>/`,
+  # Where this database's alarms are, for One Core's clock (`OneCore.Jobs`), `<whose>/alarms/<for>/<app>/`,
   # under whose data it is.
   defp alarms(call), do: "#{OneCore.User.owner(OneCore.Artifact.name(call.own))}/alarms/#{call.for}/#{call.app}/"
 

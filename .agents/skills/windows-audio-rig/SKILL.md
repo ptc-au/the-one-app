@@ -70,7 +70,7 @@ heartbeat) or the knock he makes is taken back. A host at load above 50 starves 
 windows ("the GPU hung" in `C:\rig\app.out`; `schtasks /run /tn rigapp` after `Stop-Process -Name one` starts it again).
 Live calls need Cloudflare Realtime: the
 local network's Vault has a TURN key and an SFU app made for this (named `windows-audio-rig test`, safe to delete in
-Cloudflare's dashboard), and `webrtc` is installed and allowed them. A network started again needs them again.
+Cloudflare's dashboard), and `webrtc` is deployed and allowed them. A network started again needs them again.
 
 ## Starting it all
 

@@ -2,7 +2,7 @@ defmodule AgentBoardGoogleChat do
   @moduledoc """
   Agent Board Google Chat Sync: an Agent Board channel mirrored in a Google Chat space, both ways, through the network's Chat app
   (Google Chat App), so nothing it does in Google Chat shows as a person. `map` says which channel is which space and
-  starts watching the space for whoever it's installed for; where Workspace admin approval for reading is still pending,
+  starts watching the space for whoever it's deployed for; where Workspace admin approval for reading is still pending,
   it maps one way (Agent Board → Chat) and says so. From then on each message or task posted in either is mirrored in the
   other, and edits and deletions follow. Messages over Google Chat's 4,096-character limit are split across replies in
   the same thread. Outbound sends are kept in an outbox and retried with backoff until sent or clearly failed, and

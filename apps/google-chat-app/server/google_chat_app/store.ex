@@ -1,6 +1,6 @@
 defmodule GoogleChatApp.Store do
   @moduledoc """
-  Google Chat App's SQLite schema, and the rows it keeps for whoever it's installed for: what the network set it up
+  Google Chat App's SQLite schema, and the rows it keeps for whoever it's deployed for: what the network set it up
   with, each space it watches with its Workspace Events subscription, whose its events are and the newest message
   caught up on, and the events it has already handled, so one Google sends twice is followed once.
   """

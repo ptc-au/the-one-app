@@ -36,20 +36,20 @@ defmodule OneCore.Apps.Open do
   def deny(names), do: Enum.map(Enum.uniq(names), &"denied/#{&1}")
 
   @doc """
-  Opens the app `name` for whoever `principal` asks for, its subject, which `installed` is who it's installed for there
+  Opens the app `name` for whoever `principal` asks for, its subject, which `visible` is who it's deployed for there
   and `version` its version: makes
   its data and its requirements', writes the permissions `denied` given, and gives what to ask (`asks`) and the
   requirements that don't run for them (`missing`), as the tool `open` answers.
   """
-  def open(installed, name, version, {_actor, subject} = principal, denied) do
+  def open(visible, name, version, {_actor, subject} = principal, denied) do
     running = Apps.running(subject)
     requires = closure(running, version.requires)
-    prefix = data(installed, version, subject, name)
+    prefix = data(visible, version, subject, name)
 
     # Its requirements' data is made with it, so their scheduled jobs run for them too.
     made =
       for {required, _why} <- requires, version = running[required], version != nil do
-        at = with({at, _} <- Apps.installed(subject, version.artifact), do: at, else: (_ -> installed))
+        at = with({at, _} <- Apps.found(subject, version.artifact), do: at, else: (_ -> visible))
         data(at, version, subject, required)
       end
 
@@ -69,7 +69,7 @@ defmodule OneCore.Apps.Open do
     %{asks: asks, writes: writes} = decide(%{opened: made_before, denied: Enum.uniq(listed ++ denied), permissions: permissions})
     Enum.each(writes, &Bucket.write(prefix <> &1, opened()))
 
-    if writes != [], do: OneCore.Cache.invalidate(OneCore.Apps, {:keeping, Calls.whose(installed, version, subject)})
+    if writes != [], do: OneCore.Cache.invalidate(OneCore.Apps, {:keeping, Calls.whose(visible, version, subject)})
 
     missing =
       for requirement <- Requires.missing(subject, version.artifact, version.requires),
@@ -96,7 +96,7 @@ defmodule OneCore.Apps.Open do
     end)
   end
 
-  defp data(installed, version, subject, name), do: "#{Calls.whose(installed, version, subject)}/own/#{name}/"
+  defp data(visible, version, subject, name), do: "#{Calls.whose(visible, version, subject)}/own/#{name}/"
 
   defp opened, do: JSON.encode!(%{at: System.os_time(:millisecond)})
 

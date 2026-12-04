@@ -696,7 +696,7 @@ defmodule Containers do
     updates = Map.take(inputs, ["idle_hours", "remove_after_days"])
 
     if map_size(updates) > 0 do
-      # The settings are whoever's it was installed for, so it's they who must be owned, not whoever it runs for.
+      # The settings are whoever's it was deployed for, so it's they who must be owned, not whoever it runs for.
       if not Call.owns?(%{call | subject: call.for}), do: raise(Call.Refused, "Only its owner changes Containers' settings")
       changed = Map.merge(settings, updates)
 

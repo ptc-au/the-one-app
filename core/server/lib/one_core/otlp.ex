@@ -2,7 +2,7 @@ defmodule OneCore.Otlp do
   @moduledoc """
   Where this server's OpenTelemetry SDK exports to: what it gathered of its spans, metrics and logs, a batch a minute
   (`config/runtime.exs`), as OTLP's protobuf, encoded by OpenTelemetry's own exporters' encoders, and told to the
-  apps installed for the network that observe `exported`, as Telemetry does to keep it. So the SDK is the server's,
+  apps that run for the network that observe `exported`, as Telemetry does to keep it. So the SDK is the server's,
   one per VM as OpenTelemetry has it, and an app can't start it: the apps only say where what it exports goes.
 
   What it exports is names, sizes, durations and outcomes, never what anyone wrote, was given or answered: a log

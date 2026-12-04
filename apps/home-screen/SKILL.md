@@ -11,7 +11,7 @@ metadata:
 Home Screen is the network's launcher: the app every client opens first, which draws the rest. It keeps how each
 owner's pages are arranged: `pages` gives an owner's Home Screen, `arrange` changes its pages, and `add` and `remove`
 put an app on them or take it off. A person edits their pages as on a phone: touch and hold, or right-click, then Edit
-Home Screen. Apps are installed with the App Store, whose `app-store_marketplace` lists what could be.
+Home Screen. Apps are deployed with the App Store, whose `app-store_marketplace` lists what could be.
 
 Its words:
 
@@ -22,16 +22,16 @@ Its words:
   the next. It holds only what was put there. A page can be hidden, kept but not shown, and a page with nothing on it
   goes. An owner's pages are one layout, so arranging everyone's or a group's arranges it for everyone who sees it.
   The user themselves arranges theirs, and a group's or the network's `owner`s theirs (`arranges`).
-- **App Library**: every app that runs for an owner, by category: what's installed for them and for each broader
+- **App Library**: every app that runs for an owner, by category: what's deployed for them and for each broader
   owner they're within. A user's, the one a person sees, shows theirs, their groups' and everyone's; asked for a group
   (`pages`), its own and everyone's; for everyone, only everyone's. Each app is there once, as the narrowest
-  install's, and a group's opens for the group. An app installed lands there, not on a page. An app goes on an
-  owner's pages only where it runs for them, installed for them or for everyone (`pages`' `apps`).
+  app's, and a group's opens for the group. An app deployed lands there, not on a page. An app goes on an
+  owner's pages only where it runs for them, deployed for them or for everyone (`pages`' `apps`).
 - A background app, with no entrypoint, is only in the App Library, under Background Apps, and opens its section in
   Settings (its own page there, or a section of its sidebar); one with no section isn't listed on a computer's or a
   phone's screens, which ask Settings for them (`settings_sections`). `add` refuses it and `arrange` skips it, each
   saying why.
-- Installing an app puts its code on a server, so for the network only its owners and those they let (`deployer`,
+- Deploying an app puts its code on a server, so for the network only its owners and those they let (`deployer`,
   see `permissions`) do it, and for a group, its owners. Whoever can't asks one of them themselves.
 
 ## Categories
@@ -45,5 +45,5 @@ building-apps), in that order. An entrypoint that's for something else than its 
 
 Where an app sits decides only who sees it. An app opens for whoever opens it, wherever its icon is, as a phone's does
 on a shared Home Screen: Claims on everyone's page opens with your own claims. The one exception is a group's own
-install, which runs for the group, so it opens for the group (`pages` gives it its `subject`). An app that shows a
+app, which runs for the group, so it opens for the group (`pages` gives it its `subject`). An app that shows a
 group's or the network's data gets there by its own screens and permissions, not by which page its icon is on.

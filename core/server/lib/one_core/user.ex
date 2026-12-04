@@ -71,7 +71,7 @@ defmodule OneCore.User do
   @doc """
   Whose `who` is, or who they are: the user, the group or the network that an artifact's name, or a who's, starts
   with. A sharing link's holder is whoever's the link leads to: their servers answer the holder, with the apps
-  installed for them. `nil` for a name that starts with nobody's.
+  that run for them. `nil` for a name that starts with nobody's.
   """
   def owner(who) do
     case String.split(who, "/") do
@@ -135,6 +135,6 @@ defmodule OneCore.User do
   def renamed_in(list, old, new) when is_list(list), do: Enum.map(list, &renamed_in(&1, old, new))
   def renamed_in(other, _old, _new), do: other
 
-  @doc "Whether `who` is the holder of a sharing link, who is in no network: nothing is theirs, and nothing is installed for them."
+  @doc "Whether `who` is the holder of a sharing link, who is in no network: nothing is theirs, and nothing runs for them."
   def link?(who), do: match?(["links", _name], Enum.take(String.split(who, "/"), -2))
 end

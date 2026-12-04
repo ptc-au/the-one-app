@@ -185,12 +185,12 @@ defmodule OneCore.Apps.Store do
     match?(%{"generation" => ^generation, "code" => ^code}, listed) or generation > listed["generation"]
   end
 
-  # How long `looked/1` keeps what it read: the five-minute look at what's installed (`OneCore.Apps`) reads anew.
+  # How long `looked/1` keeps what it read: the five-minute look at what's deployed (`OneCore.Apps`) reads anew.
   @looked :timer.minutes(1)
 
   @doc """
   What `about/1` gives, for looking at what's new in apps, as a sync does for each owner and the Apps tool for each
-  install: kept for a minute, until a deploy here or a server saying it deployed it (`OneCore.Apps.reload/3`) makes
+  app: kept for a minute, until a deploy here or a server saying it deployed it (`OneCore.Apps.reload/3`) makes
   it `forget/1`, and read once however many ask at once (`OneCore.Cache`). Each of an app's owners looked at it, and
   at a server's start every owner does, where the same blob was read for each (25 Nov: 49 times in the minute a server
   restarted).

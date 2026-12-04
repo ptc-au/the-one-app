@@ -36,7 +36,7 @@ defmodule GitRepos do
     do: %{"core" => ">= 0.35.34", "software-update" => "to know what the network's own program is called, which owns its repos"}
 
   # Every repo is listed in one index, the network's, which a call reads and writes whoever it's for, so what it
-  # keeps is whoever Git Repos is installed for's, and it runs on their servers.
+  # keeps is whoever Git Repos is deployed for's, and it runs on their servers.
   @impl true
   def own, do: :network
 
@@ -457,7 +457,8 @@ defmodule GitRepos do
     repos =
       entries
       |> Enum.flat_map(fn {:ok, {name, stored}} ->
-        # A repo restored while Git Repos wasn't installed wasn't heard of, so one marked removed is looked for.
+        # A repo restored while Git Repos wasn't deployed for the network wasn't heard of, so one marked removed is
+        # looked for.
         cond do
           stored == nil -> []
           (stored["removed"] && OneCore.Bucket.size(name <> "/repo.json") == :absent) -> []

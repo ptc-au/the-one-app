@@ -7,7 +7,7 @@ defmodule OneCore.Sandbox do
   no untrusted app runs, and a call to one says why.
 
   There's one child for each version of an untrusted app on a server and each user, group or network whose own artifact
-  it keeps (`OneCore.Apps.Calls.whose/3`): whoever it's installed for, or each person, where it keeps theirs apart,
+  it keeps (`OneCore.Apps.Calls.whose/3`): whoever it's deployed for, or each person, where it keeps theirs apart,
   with the versions of the apps it requires whose code runs inside it, as it, where that code can run there
   (`database` among them, its SQLite too). So a child only ever runs one owner's calls, and what a stranger's app
   keeps from one person's call isn't there in another's: its handles are its own, and a request for an artifact or a
@@ -133,7 +133,7 @@ defmodule OneCore.Sandbox do
            end),
          do:
            {:error,
-            "An untrusted app runs behind the app sandbox, installed for the network, which didn't start it: #{why}"}
+            "An untrusted app runs behind the app sandbox, deployed for the network, which didn't start it: #{why}"}
   end
 
   @doc """
@@ -164,7 +164,7 @@ defmodule OneCore.Sandbox do
     try do
       about = %{
         "own" => [handle(context, call.own), Artifact.name(call.own)],
-        "installed" => call.for,
+        "for" => call.for,
         "subject" => call.subject,
         "actor" => call.actor,
         "caller" => call.caller,
@@ -288,7 +288,7 @@ defmodule OneCore.Sandbox do
   # A job of its own that's due, which its schedule's keeper inside it fires, maybe after the schedule's call ended:
   # its tool, called as a trusted app's is (`OneCore.Apps.Calls.fire/4`), for whoever's VM it is.
   defp op("fire", %{"tool" => tool, "inputs" => inputs}, _call, context) when is_binary(tool) do
-    {at, name} = Apps.installed(context.owner, context.artifact) || raise("#{context.name} isn't installed for #{context.owner}")
+    {at, name} = Apps.found(context.owner, context.artifact) || raise("#{context.name} doesn't run for #{context.owner}")
     Calls.fire(at, name, context.owner, %{tool: tool, inputs: inputs})
   end
 
@@ -401,7 +401,7 @@ defmodule OneCore.Sandbox do
   # A line of text, the term in Erlang's binary format as base64 (`child.ex` says why).
   defp command(port, term), do: Port.command(port, [Base.encode64(:erlang.term_to_binary(term)), ?\n])
 
-  # The child of a version with the versions whose code runs inside it, for whoever it's installed for, `owner`, started
+  # The child of a version with the versions whose code runs inside it, for whoever it's deployed for, `owner`, started
   # if there's none, asked `ask` once it has loaded: `:loaded`, or `{:begin, id}`, a call it runs from now on. Gives
   # `{:ok, child, port, context}`, or `{:error, why}` with why it couldn't start or load.
   # What's asked waits for its child's answer, which it gives or fails within `@silent` of its start, or not at all

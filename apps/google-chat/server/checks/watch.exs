@@ -216,7 +216,7 @@ space = "spaces/S"
 alice = "users/alice"
 
 # What One Core's clock does, twice, three hours apart, with Google answering: each subject's timers that are due fire
-# (`Database.timer/5`), and the app's jobs run for whoever it's installed for (`OneCore.Jobs`). Each repeating timer
+# (`Database.timer/5`), and the app's jobs run for whoever it's deployed for (`OneCore.Jobs`). Each repeating timer
 # fires once and is due next at its first time after now, as after an outage. What raises is tried again at the next.
 clock = fn ->
   for _tick <- 1..2 do

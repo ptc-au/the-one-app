@@ -31,7 +31,7 @@ defmodule OneCore.Tools.Builds do
   # it and, where the network's edge says it now, whether it's ready (`OneCore.Servers.edge/1`), and which each
   # of `by`'s devices last said it is, with when it was last seen, and the latest for each kind of machine: what shows
   # whether everything is on the same build; the protocol each part speaks (`OneCore.Protocol.of/1`), which says which
-  # talk; and `apps`, whether what runs on the server that answers is what's installed, `synced`, or it's `syncing`
+  # talk; and `apps`, whether what runs on the server that answers is what's deployed, `synced`, or it's `syncing`
   # (`OneCore.Apps.sync/2`).
   defp list(by, owner) do
     # `by`'s devices are theirs, which only a server acting for them reads.

@@ -7,7 +7,7 @@ defmodule OneCore.Apps.Precompiled do
       {"server/nif/sqlite/linux-x86_64.so": {"url": "https://github.com/…/sqlite-<input hash>-linux-x86_64.so",
                                              "sha256": "…"}}
 
-  So the commit an app is installed or updated from pins exactly which builds are trusted. A deploy that lacks a build
+  So the commit an app is deployed or updated from pins exactly which builds are trusted. A deploy that lacks a build
   it names, as one from git does, downloads it and checks it before anything loads it:
 
       named in checksums.json, not in the files ─► downloaded ─► its SHA-256 is the one named ─► deployed with it

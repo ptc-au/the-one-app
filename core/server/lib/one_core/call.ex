@@ -3,21 +3,21 @@ defmodule OneCore.Call do
   What a tool is called with besides its inputs.
 
   - `own`: the app's own `OneCore.Artifact` for whoever this call runs for, or for an app that says its data is
-    whoever it was installed for's (`own/0`), theirs (`OneCore.Apps.Calls.whose/3`). Only this app reaches it.
-  - `installed`: who the app was installed for, whose `own` is: a user, a group or the network. It's who the app
+    whoever it was deployed for's (`own/0`), theirs (`OneCore.Apps.Calls.whose/3`). Only this app reaches it.
+  - `for`: who the app was deployed for, whose `own` is: a user, a group or the network. It's who the app
     runs for with nobody there, as a scheduled job and a service do.
   - `folder`: a folder on the machine running this call that is the app's own, as `own` is, for what it keeps there. It may not be there yet, and another server has another.
   - `server`: the key of the server running this call.
   - `subject`: who this call runs for, as relation tuples name them: the user who asked, or a sharing link's holder,
     or the group or the network they asked for. What it makes is theirs, and it reaches what they may. A
-    scheduled job runs for whoever its app was installed for.
+    scheduled job runs for whoever its app was deployed for.
   - `actor`: who asked: a user, or a sharing link's holder. They're a member of whoever the call is for. A scheduled
     job is called by the clock, so by nobody: `nil`.
   - `caller`: the app that called this tool (`tool/5`), as its artifact's name, or the app that one acts on
     behalf of. One Core sets it from whose call made the call, wherever it runs, never from what's asked. A tool
     called by a person, an app or an agent has none: `nil`.
 
-  The rest is One Core's: the app's name where it was installed and the app as its artifact's name (`app_artifact`), what was asked of it, the
+  The rest is One Core's: the app's name where it was deployed and the app as its artifact's name (`app_artifact`), what was asked of it, the
   apps it requires whose code runs inside it (`loaded`), whether another server passed it on, and the state it's in
   (`OneCore.Call.State`).
 
@@ -107,13 +107,13 @@ defmodule OneCore.Call do
 
       _ ->
         raise "#{name}'s code doesn't run inside #{app}: it does where #{app} requires it (requires/0), it's " <>
-                "installed for whoever #{app} runs for, it's trusted, and its module provides functions. Otherwise call its " <>
+                "deployed for whoever #{app} runs for, it's trusted, and its module provides functions. Otherwise call its " <>
                "tools."
     end
   end
 
   @doc """
-  Calls a tool of another app, installed for whoever this call runs for or for the network, as they would call it
+  Calls a tool of another app, deployed for whoever this call runs for or for the network, as they would call it
   themselves: the same inputs are checked, the same hooks asked, and it runs as that app, with its own artifact.
   Gives its answer as it would reach a client over JSON, a file it answers as the file (`{:blob, kind, data}`), or
   raises with what that app said, which that app's call logged where it failed (`OneCore.Status.passed/1`).
@@ -164,7 +164,7 @@ defmodule OneCore.Call do
   end
 
   @doc """
-  Makes this call's app a webhook named `name`, for whoever it's installed for, in place of the one of that name
+  Makes this call's app a webhook named `name`, for whoever it's deployed for, in place of the one of that name
   before, and gives its address after the network's, `/webhooks/<owner>/<app>/<token>`, to tell a service
   (`OneCore.App.webhook/2`). Its token is shown only here: the app keeps the address.
 
@@ -175,7 +175,7 @@ defmodule OneCore.Call do
 
   @doc """
   Runs `hook`, one this call's app offers (`offers/0`), for whoever this call runs for, as One Core runs its own:
-  the apps installed for them and for the network that hook into `<app>.<hook>` are asked. What it gives is
+  the apps that run for them and for the network that hook into `<app>.<hook>` are asked. What it gives is
   the kind's: a mutate hook `{:ok, changes, by}` or `{:refuse, why}`, a validate hook `:ok` or `{:refuse, why}`,
   and a collect hook `{:ok, parts, failed}`: each app's part by its name, and why each that couldn't answer
   couldn't. An app runs only the hooks it offers. What only says something happened is an event
@@ -298,7 +298,7 @@ defmodule OneCore.Call do
 
   @doc """
   Whether whoever asked owns whoever this call runs for: themselves, or the group or the network they asked for,
-  as its `owner`. It's who changes what's installed for them, so an app asks it before changing what's a group's
+  as its `owner`. It's who changes what's deployed for them, so an app asks it before changing what's a group's
   or the network's as a whole, where being a member isn't enough.
   """
   def owns?(%__MODULE__{subject: subject, actor: subject}), do: true
@@ -310,7 +310,7 @@ defmodule OneCore.Call do
 
   @doc """
   The apps whoever this call runs for finds, theirs and then the network's: each one's `name` there, the
-  `app` it is, as its artifact's name, who it was `installed` for, its `title`, `icon`, `subtitle`, `about` and
+  `app` it is, as its artifact's name, who it was deployed for, its `title`, `icon`, `subtitle`, `about` and
   `category`, its `entrypoints`, its `widgets` and its `tools`' names and pages (`ui`). A Home Screen page is drawn from
   these.
   """
@@ -417,7 +417,7 @@ defmodule OneCore.Call do
 
   @doc """
   Has a server acting for `owner` run this call instead, since this one doesn't act for them. The call ends here
-  with that server's answer, and raises if none of them is up, or none acts for whoever the app was installed for
+  with that server's answer, and raises if none of them is up, or none acts for whoever the app was deployed for
   too.
 
   With servers' keys in `owner`'s place, it's one of those that runs it, for an app that knows which can: the

@@ -205,8 +205,8 @@ defmodule OneCore.Apps.Calls do
   def structured({:file, kind, %Artifact{}, _name}), do: %{"mimeType" => kind}
   def structured(answer), do: OneCore.JSON.normalize(answer)
 
-  # An app is installed for users and groups. A sharing link's holder is neither, and calls only a tool that says
-  # they may, of the apps installed for whoever the link leads to: one that keeps to what the link reaches.
+  # An app runs for users and groups. A sharing link's holder is neither, and calls only a tool that says
+  # they may, of the apps that run for whoever the link leads to: one that keeps to what the link reaches.
   defp open_to(tool, about, {by, _for}) do
     name = Enum.join(List.wrap(about["app"]) ++ [tool.name], "_")
 
@@ -343,7 +343,7 @@ defmodule OneCore.Apps.Calls do
     principal = principal(principal)
 
     Apps.run([at], name, fn at, versions ->
-      ask = {"apps/call", %{installed: at, app: name, function: function, arguments: arguments}}
+      ask = {"apps/call", %{for: at, app: name, function: function, arguments: arguments}}
       call = called(at, name, versions, ask, principal, forwarded)
       app = versions[name].app
 
@@ -372,11 +372,11 @@ defmodule OneCore.Apps.Calls do
         invoked(versions, name, {:webhook, request}, call)
       end)
     else
-      {:error, :not_found, "There's no webhook of #{name} installed for #{subject}"}
+      {:error, :not_found, "There's no webhook of #{name} for #{subject}"}
     end
   end
 
-  # Whether the app `name` that `owner` has is one that answers a webhook: it's installed for them, or for the network,
+  # Whether the app `name` that `owner` has is one that answers a webhook: it runs for them, or for the network,
   # and it has a `webhook/2` where its code is here. One whose code runs in its sandbox is the sandbox's to say, as only
   # there are its functions.
   defp webhook?(name, owner) do
@@ -398,7 +398,7 @@ defmodule OneCore.Apps.Calls do
 
     Apps.run([at], name, fn at, versions ->
       version = versions[name]
-      ask = {"hooks/call", %{installed: at, app: name, kind: kind, hook: hook, about: about}}
+      ask = {"hooks/call", %{for: at, app: name, kind: kind, hook: hook, about: about}}
       call = called(at, name, versions, ask, principal, forwarded)
 
       # An untrusted app observes, and answers the collects whose app says it may (`Hooks.untrusted?/2`). It
@@ -422,7 +422,7 @@ defmodule OneCore.Apps.Calls do
   @doc """
   Tells the app that `name` is for `at` what it observed, each a hook, what it's about and who asked, in turn and
   under one hold of its version, as `hook/6` would. It's told here, where it happened: an app that needs a server
-  acting for whoever it was installed for passes it there itself (`OneCore.Call.forward/2`), and one that keeps what
+  acting for whoever it was deployed for passes it there itself (`OneCore.Call.forward/2`), and one that keeps what
   it observed on this server for a while needn't. One that only runs elsewhere is told there. It has ten seconds for
   each, however many waited (`OneCore.Hooks.within/3`), so a server that comes back from sleep with minutes of them
   waiting tells each; what it answers or raises is ignored.
@@ -432,7 +432,7 @@ defmodule OneCore.Apps.Calls do
       version = versions[name]
 
       for {hook, about, principal} <- observed, hook in version.hooks do
-        ask = {"hooks/call", %{installed: at, app: name, kind: :observe, hook: hook, about: about}}
+        ask = {"hooks/call", %{for: at, app: name, kind: :observe, hook: hook, about: about}}
 
         call = called(at, name, versions, ask, principal, false)
 
@@ -455,7 +455,7 @@ defmodule OneCore.Apps.Calls do
 
   @doc """
   Has the scheduled jobs that are due called, of the app that `name` is for `at`, for `subject`: whoever it was
-  installed for, or one who keeps their own data with it (`whose/3`). The app it requires that keeps schedules is
+  deployed for, or one who keeps their own data with it (`whose/3`). The app it requires that keeps schedules is
   given its jobs, as the app, and a function that makes one's call here. That app has one server make each call,
   once. The call runs for `subject`, asked by nobody, and is never passed on: it's made where the schedule is kept.
 
@@ -467,7 +467,7 @@ defmodule OneCore.Apps.Calls do
 
     Apps.run([at], name, fn at, versions ->
       version = versions[name]
-      scheduled = called(at, name, versions, {"apps/schedule", %{installed: at, app: name}}, clock, forwarded)
+      scheduled = called(at, name, versions, {"apps/schedule", %{for: at, app: name}}, clock, forwarded)
 
       # An untrusted app's is kept by the apps inside it, in its sandbox, as its tools' data is.
       if Version.runs(version) == :sandbox do
@@ -490,7 +490,7 @@ defmodule OneCore.Apps.Calls do
   """
   def fire(at, name, subject, job) do
     with {:error, why} <- call(name, job.tool, job.inputs, {nil, subject}, true),
-         do: Logger.warning("#{name}'s scheduled #{job.tool} for #{subject} (installed for #{at}) failed: #{why}")
+         do: Logger.warning("#{name}'s scheduled #{job.tool} for #{subject} (deployed for #{at}) failed: #{why}")
   end
 
   @doc """
@@ -532,7 +532,7 @@ defmodule OneCore.Apps.Calls do
 
   @doc """
   Runs `fun`, an app's code for `call`, with the process saying so in its Logger metadata: the app as a who
-  (`who`), whoever it was `installed` for and whoever the call runs for (`subject`). Every call of an app runs in
+  (`who`), whoever it was deployed for (`for`) and whoever the call runs for (`subject`). Every call of an app runs in
   it. It's how what a process logs, or is traced doing, is told apart by whose call it was, which only the call
   knows: the app `server-debug` reads that metadata, and traces this function to hear a call begin and end.
   """
@@ -594,7 +594,7 @@ defmodule OneCore.Apps.Calls do
   end
 
   # The call as this server would run it. One run for someone who keeps their own data apart from whoever the app was
-  # installed for is said to be theirs where it runs, so its jobs and services act for them too.
+  # deployed for is said to be theirs where it runs, so its jobs and services act for them too.
   defp new_call(at, name, versions, ask, {actor, subject}, forwarded) do
     whose = whose(at, versions[name], subject)
 

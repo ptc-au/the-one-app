@@ -6,7 +6,7 @@ defmodule ServerDebug do
 
   Who may: an `editor` of the app, as for deploying it, and only on its calls for themselves, or for a group or the
   network they own: a trace and a log show what a call was given, which is someone's. The app's own processes,
-  kept between calls, are shown too where everyone it's installed for is that one. An app that says it's sensitive
+  kept between calls, are shown too where everyone it's deployed for is that one. An app that says it's sensitive
   (`OneCore.App`) is never looked into. The rule is kept here, on the server; what's shown is picked in the VM the
   app's code runs in, the server's or, for an untrusted app, its sandbox's, by `ServerDebug.Probe`.
   """
@@ -59,7 +59,7 @@ defmodule ServerDebug do
         name: "processes",
         read_only: true,
         description:
-          "An app's processes on a server, as observer_cli lists them: the top by memory, reductions or message queue, with each one's current function, and the ETS tables they own. Only those running your calls, and the app's own where it's installed only for whoever `subject` is",
+          "An app's processes on a server, as observer_cli lists them: the top by memory, reductions or message queue, with each one's current function, and the ETS tables they own. Only those running your calls, and the app's own where it's deployed only for whoever `subject` is",
         inputs:
           takes.(
             %{
@@ -329,7 +329,7 @@ defmodule ServerDebug do
         raise("#{target.name} is sensitive: what it's given and keeps are secrets, so nothing looks into it as it runs")
 
     artifact = version.artifact
-    # The app's own processes are shown where everyone it's installed for here is whoever `subject` is.
+    # The app's own processes are shown where everyone it's deployed for here is whoever `subject` is.
     own? = Enum.all?(Apps.running_for(artifact), &(&1 == target.whose))
 
     label = fn pid ->

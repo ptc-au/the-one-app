@@ -8,7 +8,7 @@ defmodule HomeScreen do
   The App Library holds every app that runs for whoever it's for, by category: what runs for them and for each broader
   owner they're within (a user's has their groups' and the network's too, a group's the network's), each app once. An
   app that runs for them since goes there, not on a page. Where an app sits decides only who sees it: an app opens for
-  whoever opens it, as a phone's does on a shared Home Screen, but a group's own install, which runs for the group, and
+  whoever opens it, as a phone's does on a shared Home Screen, but a group's own app, which runs for the group, and
   so opens for it. A background app, one with no entrypoint of its own
   (Gmail, Database), is only ever in the App Library, where it opens its section in Settings: there's nothing of it
   to put on a page. The App Store is an app like any other, in its app's category.
@@ -71,7 +71,7 @@ defmodule HomeScreen do
         name: %{type: "string"},
         icon: %{type: "string", description: "Where a client reads it, named for what's in it: ui://icons/<sha256>/icon.svg"},
         category: %{type: "string", description: "Its category in the App Library: its own, or else its app's"},
-        subject: %{type: "string", description: "The group it's opened for, where it's that group's install; else it opens for whoever opens it"},
+        subject: %{type: "string", description: "The group it's opened for, where it's the group's own app; else it opens for whoever opens it"},
         badge: %{type: "string", description: "The tool whose answer's `count` is the red count on its icon"}
       },
       required: ["entrypoint", "app", "name", "icon", "category"]
@@ -333,7 +333,7 @@ defmodule HomeScreen do
     in_library = for %{entrypoints: entrypoints} <- library, entrypoint <- entrypoints, into: MapSet.new(), do: entrypoint.app
     put = for page <- stored, %{"entrypoint" => id} <- page["items"], entrypoint = openable[id], into: MapSet.new(), do: entrypoint.app
 
-    # The widgets that could go on a page: those of the apps installed for whoever's it is, in its App Library,
+    # The widgets that could go on a page: those of the apps deployed for whoever's it is, in its App Library,
     # or with an app on its pages.
     widgets =
       for app <- apps,
@@ -459,7 +459,7 @@ defmodule HomeScreen do
     end
   end
 
-  # Why an app can't go on a page: it's a background app, with no screen of its own, or it isn't installed for them.
+  # Why an app can't go on a page: it's a background app, with no screen of its own, or it isn't deployed for them.
   defp unopenable(apps, entrypoint, subject) do
     named = entrypoint |> String.split("/") |> hd()
 
@@ -469,8 +469,8 @@ defmodule HomeScreen do
           "Library, under Background Apps."
 
       _ ->
-        "#{entrypoint} isn't installed for #{subject}, nor in use for the network, so it can't go on a page. " <>
-          "Install it first."
+        "#{entrypoint} isn't deployed for #{subject}, nor in use for the network, so it can't go on a page. " <>
+          "Deploy it first."
     end
   end
 
@@ -482,7 +482,7 @@ defmodule HomeScreen do
   end
 
   # An app as `pages` gives it, on a page or in the App Library: what it's opened as, its category, and the group it's
-  # opened for, where it's that group's install, which runs for the group. Every other opens for whoever opens it,
+  # opened for, where it's the group's own app, which runs for the group. Every other opens for whoever opens it,
   # wherever it sits. It's in its own category where it says one of an app's, and else in its app's.
   defp entry(app, entrypoint) do
     about = if match?("groups/" <> _, app.for), do: %{subject: app.for}, else: %{}
@@ -502,9 +502,9 @@ defmodule HomeScreen do
   end
 
   # The App Library: every app that runs for whoever it's for, by category, in the order an app's categories are
-  # listed (`OneCore.Apps.Deploy.categories/0`), Admin only for the network's owners. That's what's installed for them
+  # listed (`OneCore.Apps.Deploy.categories/0`), Admin only for the network's owners. That's what's deployed for them
   # and for each broader owner they're within: a user's has theirs, their groups' and the network's, a group's its own
-  # and the network's. An app installed for more than one of them is there once, as the narrowest's. Each is there
+  # and the network's. An app deployed for more than one of them is there once, as the narrowest's. Each is there
   # as its entrypoints, but the launcher, or with none, as itself, which opens its section in Settings. Each says where
   # that is: whose its app is, and by what name.
   defp library(call) do

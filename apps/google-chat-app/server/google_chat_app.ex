@@ -11,7 +11,7 @@ defmodule GoogleChatApp do
   watches, and what happened in them, so its calls run where the network's Vault opens. What happens in a watched
   space is said, as events and hooks, for whoever asked to watch it, so a group's apps (Agent Board Google Chat Sync) are
   told: a message posted, edited or deleted, and a reaction added or taken off. Being mentioned, or sent a direct
-  message, is said for whoever it's installed for. `renew_subscriptions` keeps the watches alive, since Google lets one last four hours at most with its events'
+  message, is said for whoever it's deployed for. `renew_subscriptions` keeps the watches alive, since Google lets one last four hours at most with its events'
   data included, and runs every half hour.
   """
   @behaviour OneCore.App
@@ -261,7 +261,7 @@ defmodule GoogleChatApp do
   @impl true
   def call(tool, inputs, %Call{caller: nil} = call) when tool != "renew_subscriptions" do
     if not Call.owns?(%{call | subject: call.for}),
-      do: raise(Call.Refused, "Only the owners of whoever Google Chat App is installed for use it.")
+      do: raise(Call.Refused, "Only the owners of whoever Google Chat App is deployed for use it.")
 
     run(tool, inputs, call)
   end
@@ -463,7 +463,7 @@ defmodule GoogleChatApp do
   defp subscription_of("//workspaceevents.googleapis.com/" <> subscription), do: subscription
   defp subscription_of(_source), do: nil
 
-  # An event the Chat app is sent: a message to it, by a mention or in a direct message, for whoever it's installed
+  # An event the Chat app is sent: a message to it, by a mention or in a direct message, for whoever it's deployed
   # for.
   defp chat_event(call, %{"message" => message} = event) do
     message = if message["space"], do: message, else: Map.put(message, "space", event["space"])

@@ -12,7 +12,7 @@ Google Chat is each person's own Google Chat, through the Google account they si
 it reads, reacts and watches is theirs, and nobody else's: it never reads through anyone else's account. Posting as
 the network's own Chat app is Google Chat App's (`google-chat-app`).
 
-`google-account_sign_in` grants the scopes it needs. An account signed in before Google Chat was installed is signed
+`google-account_sign_in` grants the scopes it needs. An account signed in before Google Chat was deployed is signed
 in again for them.
 
 ## Tools

@@ -857,7 +857,7 @@ defmodule Database.Lease do
   @doc "Says how long a call waited on another server holding its database's lease, in milliseconds."
   def waited(ms, attributes), do: Histogram.record(:"one.database.lease.wait", ms, attributes)
 
-  @doc "The app whose database `artifact` is, by the name it's installed by: `permissions` of `network/own/permissions/`."
+  @doc "The app whose database `artifact` is, by the name it goes by: `permissions` of `network/own/permissions/`."
   def app(artifact) do
     case Regex.run(~r{(?:^|/)(?:own|apps)/([^/]+)}, artifact.prefix) do
       [_, app] -> app

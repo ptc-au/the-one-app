@@ -166,7 +166,7 @@ defmodule Permissions do
         read_only: true,
         description:
           "Lists the users who have a relation to an artifact, through the groups they're in: who owns the network, " <>
-            "or may install apps for it",
+            "or may deploy apps for it",
         inputs: %{
           type: "object",
           properties: %{artifact: artifact, relation: Map.put(relation, :enum, ~w(viewer editor owner deployer))},

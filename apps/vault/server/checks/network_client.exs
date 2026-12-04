@@ -36,7 +36,7 @@ always = fn run ->
   end
 end
 
-# A request for a key of an app installed for the network, made on Alice's `a` (as `vault_request` does for her
+# A request for a key of an app deployed for the network, made on Alice's `a` (as `vault_request` does for her
 # agent): it waits in the network's Vault, which `a` can't open. On 1 Dec PTC's `workspace` opened it itself and the
 # presigner refused it the network's data.
 request = fn _world ->

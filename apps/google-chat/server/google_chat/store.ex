@@ -3,7 +3,7 @@ defmodule GoogleChat.Store do
   Google Chat's SQLite schema, and the rows it keeps. A person's are each space they watch, or stopped watching while
   its subscription at Google may still be there, with the account it's watched as, its Workspace Events subscription,
   the newest message caught up on, and the events they've already been told, so one Google sends twice is told once.
-  Whoever the app is installed for keeps what the network set it up with, and whose each subscription is.
+  Whoever the app is deployed for keeps what the network set it up with, and whose each subscription is.
   """
   alias OneCore.Call
 

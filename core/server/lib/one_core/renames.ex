@@ -7,7 +7,7 @@ defmodule OneCore.Renames do
   @doc """
   Renames a user, `users/<old>` to `users/<new>`: everything that's theirs in the bucket
   goes to their new prefix (`OneCore.Bucket.move/2`, as a transfer moves one artifact), and what One Core keeps that names
-  them says their new name (the network's first owner, the servers that act for them, what's installed and deployed).
+  them says their new name (the network's first owner, the servers that act for them, what's deployed for them and by them).
   Then every server looks again, and the apps that
   hook `renamed` rename them in what they keep: `{:ok, heard, unheard}`, as `OneCore.Hooks.collect/3` gives it. Each place
   it looks and every blob it writes, which is a round trip to the bucket, is asked at once, and each part says what it's
@@ -48,7 +48,7 @@ defmodule OneCore.Renames do
         end)
       end)
 
-      # What names them in its blob's name: that they installed an app, and what they deployed.
+      # What names them in its blob's name: that an app is deployed for them, and what they deployed.
       moved = fn from, to ->
         with {:ok, data, _tag} <- Bucket.read(from) do
           Bucket.write(to, renamed_in.(data))

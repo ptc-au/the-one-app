@@ -1,7 +1,7 @@
 defmodule Notifications do
   @moduledoc """
   Notifications: what an app or an agent tells a person, kept in their inbox and shown on their devices. It's
-  installed for the network, so one database keeps everyone's, a row for each person a notification went to.
+  runs for the network, so one database keeps everyone's, a row for each person a notification went to.
 
   A running app on a computer hears that something changed and asks `inbox` for what's new, which it shows as the
   system's own notification: one that isn't running shows nothing, and its person sees the inbox when they open
@@ -550,7 +550,7 @@ defmodule Notifications do
     end)
   end
 
-  # What a person calls each app installed for them, its title, by its name.
+  # What a person calls each app deployed for them, its title, by its name.
   defp names(user), do: Map.new(OneCore.Apps.running(user), fn {app, version} -> {app, version.title} end)
 
   # Who a notification goes to: a user, or the users in a group or the network, whom permissions says.
@@ -561,7 +561,7 @@ defmodule Notifications do
 
   defp users(_call, to), do: raise("#{to} isn't a user, a group or the network.")
 
-  # The app that called, by the name it's installed as, or where a trusted network app notifies about another app's
+  # The app that called, by the name it goes by, or where a trusted network app notifies about another app's
   # thing (such as Permissions for a transfer), the app it names. Whoever called from outside sends it as nobody's.
   defp sender_app(call, nil), do: app(call)
 
@@ -590,7 +590,7 @@ defmodule Notifications do
   end
 
   # Whoever a call may notify is the user asking, whoever it runs for, the users in a group with the user it runs for
-  # or in the group it runs for, and everyone for the network's owner and for an app installed for the network, which
+  # or in the group it runs for, and everyone for the network's owner and for an app deployed for the network, which
   # no one is asking. Anyone else isn't theirs to tell.
   defp told!(users, call) do
     case known(call) do

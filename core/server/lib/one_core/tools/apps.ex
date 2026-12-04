@@ -112,23 +112,23 @@ defmodule OneCore.Tools.Apps do
   # changes something is called (`OneCore.Apps.Calls`).
   def run("upload", %{"app" => app}, {actor, subject} = principal, forward, _request) do
     with %{^app => version} <- Apps.running(subject),
-         {installed, ^app} <- Apps.installed(subject, version.artifact) do
+         {visible, ^app} <- Apps.found(subject, version.artifact) do
       if actor != nil and actor != subject, do: reaches!(principal, "#{subject}/made/#{app}", "editor")
-      at(installed, forward)
+      at(visible, forward)
       name = "uploads/" <> Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
-      own = %Artifact{prefix: "#{Calls.whose(installed, version, subject)}/own/#{app}/"}
+      own = %Artifact{prefix: "#{Calls.whose(visible, version, subject)}/own/#{app}/"}
       Map.put(Artifact.link(own, name, :write), :upload, name)
     else
       _ -> raise "There's no app named #{app}"
     end
   end
 
-  # Its data is made where its calls keep it, by a server acting for whoever it's installed for there, as `upload`'s is.
+  # Its data is made where its calls keep it, by a server acting for whoever it's deployed for there, as `upload`'s is.
   def run("open", %{"name" => name} = inputs, {_actor, subject} = principal, forward, _request) do
     with %{^name => version} <- Apps.running(subject),
-         {installed, ^name} <- Apps.installed(subject, version.artifact) do
-      at(installed, forward)
-      OneCore.Apps.Open.open(installed, name, version, principal, inputs["denied"] || [])
+         {visible, ^name} <- Apps.found(subject, version.artifact) do
+      at(visible, forward)
+      OneCore.Apps.Open.open(visible, name, version, principal, inputs["denied"] || [])
     else
       _ -> raise "There's no app named #{name}"
     end
@@ -211,7 +211,7 @@ defmodule OneCore.Tools.Apps do
   defp elsewhere!({actor, subject}, name) do
     finds = if match?("users/" <> _, subject), do: subject, else: actor
     member = &(Hooks.validate("reach", %{"who" => finds, "relation" => "member", "artifact" => &1}, {finds, &1}) == :ok)
-    groups = for {"groups/" <> _ = group, %{^name => _}} <- Apps.installed(), member.(group), do: group
+    groups = for {"groups/" <> _ = group, %{^name => _}} <- Apps.visible(), member.(group), do: group
     others = for owner <- Enum.uniq([User.owner(finds), "network" | groups]), owner not in [nil, subject], do: owner
 
     case for(owner <- others, Apps.app(owner, name), do: owner) do

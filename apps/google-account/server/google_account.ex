@@ -7,7 +7,7 @@ defmodule GoogleAccount do
   Each Google account is one item of its person's Vault, "Google <address>", of this app's type (`vault.types`), and
   every Google app uses it through this one: it's switched on for this app alone, which signs it in, with what
   every Google app they have asks of Google (`scopes`), and makes each call to Google with it. So neither this
-  app nor a Google app is ever handed a token. Signing in to it again adds what a Google app installed since asks
+  app nor a Google app is ever handed a token. Signing in to it again adds what a Google app deployed since asks
   (Google's incremental authorization). Signing out is deleting the item, which soft delete does; one Google says needs
   signing in again is its person's to act on (`state`), with Sign In.
 
@@ -356,7 +356,7 @@ defmodule GoogleAccount do
   end
 
   # An account is sent only to the Google hosts it was signed in with (`@service`), which signing in again adds to as it
-  # adds what the Google apps installed since ask (`scopes`). So an account signed in before an app was installed is
+  # adds what the Google apps deployed since ask (`scopes`). So an account signed in before an app was deployed is
   # its person's to sign in again, as one Google says needs more allowed of it is, which is said here rather than
   # as the Vault's refusal.
   defp allowed!(call, email, url) do
@@ -365,7 +365,7 @@ defmodule GoogleAccount do
 
     if host in @service["hosts"] and host not in kept["hosts"] do
       state(call, email, :needs_action, "Sign in again", sign_in(email))
-      raise "#{email} isn't signed in for #{host} yet, which a Google app installed since needs: google-account_sign_in with account #{email} gives the link to sign in again."
+      raise "#{email} isn't signed in for #{host} yet, which a Google app deployed since needs: google-account_sign_in with account #{email} gives the link to sign in again."
     end
   end
 

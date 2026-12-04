@@ -644,7 +644,7 @@ defmodule OneCore.Tools.Definitions do
       not, when it was `last_seen`, its update as it last said it under `last_said`), and whether it's ready: active
       (`server_membership`) and running (`server_daemon_status`), or why not; and the build each of your devices
       last said it is, and the latest for each kind of machine, so it says whether everything is on the same build; and whether its apps are `synced` with what's
-      installed or `syncing`, under `apps`.
+      deployed or `syncing`, under `apps`.
       A build is the version of the commit it was built from, Semantic Versioning's, with its commit's count and
       hash as build metadata: 0.15.2+2974.febd37350abc. Servers, the edge and clients talk where the protocols they
       speak overlap, whatever their versions (`protocol`, from `oldest` to `newest`): `why` says what's on one that
@@ -749,7 +749,7 @@ defmodule OneCore.Tools.Definitions do
             type: "string",
             enum: ["synced", "syncing"],
             description:
-              "Whether what runs on it is what's installed for everyone it runs apps for, or it's syncing them"
+              "Whether what runs on it is what's deployed for everyone it runs apps for, or it's syncing them"
           },
           waiting: %{
             type: "array",
@@ -758,7 +758,7 @@ defmodule OneCore.Tools.Definitions do
               properties: %{name: %{type: "string"}, state: %{type: "string"}, why: %{type: "string"}}
             },
             description:
-              "The apps installed for you whose version doesn't run on the server that answered, waiting_for_server, and why"
+              "The apps deployed for you whose version doesn't run on the server that answered, waiting_for_server, and why"
           }
         },
         required: ["server", "build", "edge", "latest", "servers", "devices", "apps"]
@@ -810,7 +810,7 @@ defmodule OneCore.Tools.Definitions do
   @doc "Those an agent finds and runs the others with (`OneCore.Tools.Agents`)."
   def agents, do: @agents
 
-  @doc "Those that deploy, install, update and remove apps (`OneCore.Tools.Apps`)."
+  @doc "Those that deploy, update and remove apps (`OneCore.Tools.Apps`)."
   def apps, do: @apps
 
   @doc "Those that say which servers act for whom and what each runs (`OneCore.Tools.Servers`)."

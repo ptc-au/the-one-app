@@ -25,7 +25,7 @@ warning and error. Reach for these when that isn't enough.
 
 Who may: an `editor` of the app, as for deploying it. You see only calls running for you, or for `subject`, a group or
 the network you own, since what a call was given is its person's. Its processes kept between calls are shown where
-everyone it's installed for is `subject`. An app that says it's `sensitive` (Vault, Encryption, Sign-in) is never looked
+everyone it's deployed for is `subject`. An app that says it's `sensitive` (Vault, Encryption, Sign-in) is never looked
 into. For an untrusted app the same tools look inside its sandbox's VM on that server, which a call starts.
 
 Each server runs its own calls: `server` names which to look on, by its machine's name; left out, it's one that

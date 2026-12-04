@@ -4,12 +4,12 @@ defmodule OneCore.Jobs do
 
   A job is due at each whole multiple of its `every` seconds since 1970, so every server knows when without any
   telling another. At each of those times, and when this server starts or an app's version changes, the app is
-  asked to have what's due called (`OneCore.Apps.Calls.schedule/3`), for each one it was installed for. Every server
+  asked to have what's due called (`OneCore.Apps.Calls.schedule/3`), for each one it was deployed for. Every server
   that would run it asks, and the app keeping the schedule is what makes one of them make each call, once: a time that
   passed with no server up is made up for by the first that's back. What's done for a person is their timer's.
 
   An app also sets a timer for someone as they do something (`Database.timer/5` in the `database` app), kept with
-  their data and said by alarms, keys `<whose>/alarms/<installed for>/<app>/<due>-<id>`, of which the database holding
+  their data and said by alarms, keys `<whose>/alarms/<deployed for>/<app>/<due>-<id>`, of which the database holding
   it keeps one no later than its next (`Database.Timers`): one that's early finds nothing due, and goes. Each minute a server acting for the network looks at everyone's alarms, as it acts for
   everyone, and any other server at those of whoever it's for, and one that's due has its app make what's due, on the
   server the one rule picks (`OneCore.Apps.Calls.schedule/4`), once.
@@ -75,7 +75,7 @@ defmodule OneCore.Jobs do
     end
 
     # Once a minute, not again as the apps running change: each looks at everyone's alarms, a list for each person and
-    # app, and a new network's first apps changed them 11 times in its first seconds, beside the installs' own asks.
+    # app, and a new network's first apps changed them 11 times in its first seconds, beside each deploy's own asks.
     alarms = div(now, @alarms)
     if alarms > clock.alarms, do: alarmed(now)
 
@@ -119,7 +119,7 @@ defmodule OneCore.Jobs do
     Enum.uniq(everyone ++ Servers.here())
   end
 
-  # An alarm's key: whoever the app was installed for, the app's name, and when it's due, in seconds since 1970,
+  # An alarm's key: whoever the app was deployed for, the app's name, and when it's due, in seconds since 1970,
   # with the id that tells it from another alarm due then.
   defp alarm(whose, key) do
     {at, [name, due]} = Enum.split(String.split(String.replace_prefix(key, whose <> "/alarms/", ""), "/"), -2)

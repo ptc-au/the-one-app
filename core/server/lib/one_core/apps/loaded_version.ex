@@ -13,7 +13,7 @@ defmodule OneCore.Apps.LoadedVersion do
   name each time it's loaded, so what it was compiled to is loaded again rather than compiled
   (`OneCore.Apps.Version.Compile`). Unloading purges its modules, so it can be loaded again under that name.
 
-  `n` counts each owner the version is installed for (`installed/1`), and each hold of a process on it: a call, a
+  `n` counts each owner the version is deployed for (`visible/1`), and each hold of a process on it: a call, a
   app's process, or whatever loaded it (`hold/2`), until it lets go (`release/1`) or ends. Releasing is the only
   way a version is unloaded: by then every call on it has finished, and Erlang's purge ends whatever else still runs
   its code. A version loaded already, by its app and its code, isn't loaded again: whoever loads it holds it too.
@@ -68,17 +68,17 @@ defmodule OneCore.Apps.LoadedVersion do
   @doc "Holds `versions` for the process `pid` until it lets go of them (`release/1`) or ends. Each is a hold of its own."
   def hold(versions, pid), do: call({:hold, Enum.map(versions, & &1.under), pid})
 
-  @doc "Lets go of one of the caller's holds on each of `versions`. One nobody holds or has installed any more is unloaded."
+  @doc "Lets go of one of the caller's holds on each of `versions`. One nobody holds, and that runs for nobody any more, is unloaded."
   def release(versions), do: call({:release, Enum.map(versions, & &1.under)})
 
   @doc """
-  Says which versions are installed for each owner in `installed`, `%{owner => versions}`: each counts once for each
-  owner it's installed for, and one installed for an owner before that isn't any more is let go of. Owners left out
-  keep theirs.
+  Says which versions are deployed for each owner in `visible`, `%{owner => versions}`: each counts once for each
+  owner it's deployed for, and one that was deployed for an owner before and isn't any more is let go of. Owners left
+  out keep theirs.
   """
-  def installed(installed), do: call({:installed, Map.new(installed, fn {owner, versions} -> {owner, MapSet.new(versions, & &1.under)} end)})
+  def visible(visible), do: call({:visible, Map.new(visible, fn {owner, versions} -> {owner, MapSet.new(versions, & &1.under)} end)})
 
-  @doc "Everyone something loaded here is installed for: whose apps a restarted `OneCore.Apps` looks at again."
+  @doc "Everyone something loaded here is deployed for: whose apps a restarted `OneCore.Apps` looks at again."
   def owners, do: Enum.uniq(for {_under, row} <- :ets.tab2list(__MODULE__), owner <- row.owners, do: owner)
 
   @doc "Each version loaded here, by the name it's under: its `state`, `artifact`, `code`, `owners` and `holds` by process."
@@ -89,7 +89,7 @@ defmodule OneCore.Apps.LoadedVersion do
 
   defp call(message), do: GenServer.call(__MODULE__, message, :infinity)
 
-  # Each row is a version by the name it's under, with its state and who uses it: the owners it's installed for, and
+  # Each row is a version by the name it's under, with its state and who uses it: the owners it's deployed for, and
   # how many holds each process has. `loaders` are the processes loading a version, by their monitors, which are
   # watched too, so a loading that's killed is unloaded, `waiting` who waits for a version loading, by its name, and
   # `versions` each loaded, by its name: kept here rather than in its row, which every hold and release reads, as a
@@ -187,12 +187,12 @@ defmodule OneCore.Apps.LoadedVersion do
     {:reply, :ok, forget(state, pid)}
   end
 
-  def handle_call({:installed, installed}, _from, state) do
+  def handle_call({:visible, visible}, _from, state) do
     state =
       for {under, row} <- :ets.tab2list(__MODULE__), row.state == :loaded, reduce: state do
         state ->
           owners =
-            Enum.reduce(installed, row.owners, fn {owner, unders}, owners ->
+            Enum.reduce(visible, row.owners, fn {owner, unders}, owners ->
               if under in unders, do: MapSet.put(owners, owner), else: MapSet.delete(owners, owner)
             end)
 

@@ -405,9 +405,9 @@ defmodule Encryption do
   # time looks when it starts or once it gets to it (`Encryption.Keys`), so the sign-in page says they're handed over
   # without waiting up to 8 s for it.
   defp look(%Call{} = call, name, servers) do
-    {at, app} = OneCore.Apps.installed(call.subject, call.app_artifact)
+    {at, app} = OneCore.Apps.found(call.subject, call.app_artifact)
     meta = %{actor: nil, subject: User.owner(name), forwarded: true}
-    ask = %{installed: at, app: app, function: "looked", arguments: [name], _meta: meta}
+    ask = %{for: at, app: app, function: "looked", arguments: [name], _meta: meta}
     trace = OpenTelemetry.Ctx.get_current()
 
     Task.Supervisor.start_child(OneCore.Asks, fn ->
@@ -438,8 +438,8 @@ defmodule Encryption do
         handed
 
       true ->
-        {at, app} = OneCore.Apps.installed(call.subject, call.app_artifact)
-        ask = %{installed: at, app: app, function: "handing", arguments: [name], _meta: %{actor: nil, subject: User.owner(name), forwarded: true}}
+        {at, app} = OneCore.Apps.found(call.subject, call.app_artifact)
+        ask = %{for: at, app: app, function: "handing", arguments: [name], _meta: %{actor: nil, subject: User.owner(name), forwarded: true}}
         Enum.find_value(Enum.filter(held, &(&1 in should)), :ok, &match?({:ok, _}, Server.request(&1, "apps/call", ask)))
     end
   end
@@ -495,8 +495,8 @@ defmodule Encryption do
 
       missing ->
         if call.server in missing, do: publish(call.server)
-        {at, app} = OneCore.Apps.installed(call.subject, call.app_artifact)
-        ask = %{installed: at, app: app, function: "publish", arguments: [], _meta: %{actor: nil, subject: call.subject, forwarded: true}}
+        {at, app} = OneCore.Apps.found(call.subject, call.app_artifact)
+        ask = %{for: at, app: app, function: "publish", arguments: [], _meta: %{actor: nil, subject: call.subject, forwarded: true}}
         OneCore.Asks.each(missing -- [call.server], &Server.request(&1, "apps/call", ask))
     end
   end

@@ -40,7 +40,7 @@ defmodule OneCore.Apps.Webhooks do
   def named(_webhook), do: {:error, "A webhook's name is #{@what}"}
 
   @doc """
-  Makes a webhook named `name` for the app `app` installed for `owner`, in place of the one of that name before, and
+  Makes a webhook named `name` for the app `app` deployed for `owner`, in place of the one of that name before, and
   gives its address after the network's: `/webhooks/<owner>/<app>/<token>`. Its token is shown only here, so the app
   keeps the address it's given, to tell a service.
   """

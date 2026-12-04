@@ -1,6 +1,6 @@
 defmodule OneCore.Apps.Version.Description do
   @moduledoc """
-  What a version says of itself, without its code. A server that doesn't run an app for whoever it's installed for
+  What a version says of itself, without its code. A server that doesn't run an app for whoever it's deployed for
   never loads its code, which runs with all of its machine's access: it knows the version by what the version said
   of itself where it was loaded (`description/1`), which that server kept in the bucket, and it's `described/2` from
   that. An untrusted version's code never loads on a server, so it's described from what its code said of itself in

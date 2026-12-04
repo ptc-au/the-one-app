@@ -16,7 +16,7 @@ defmodule OneCore.Tasks do
   for it, and one that has stopped meanwhile, or whose run ended without returning, is taken to have failed it. Only
   whoever started a task gets it, answers it or cancels it: to anyone else, it isn't there.
 
-  What must be known to have ended however its run does, an app's install or update (`OneCore.Apps.Lifecycle`), is a
+  What must be known to have ended however its run does, an app's deploy or update (`OneCore.Apps.Lifecycle`), is a
   task whoever runs it (`within/3`): the one its caller asked for, or else one kept for it, which nobody is answered.
   Its record names the task, and is moved by how the task ended (`over/1`), its server stopping included: so the one
   thing that says a run on a server was lost is here.

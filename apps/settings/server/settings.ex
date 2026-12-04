@@ -12,7 +12,7 @@ defmodule Settings do
   @impl true
   def icon, do: "client/icon.svg"
 
-  # It's about whoever opens it, wherever it's installed, as Vault and Devices are.
+  # It's about whoever opens it, wherever it's deployed, as Vault and Devices are.
   @impl true
   def entrypoints, do: [%{page: "client/index.html", category: "settings", badge: "badge", runtime_version: 9}]
 
@@ -65,7 +65,7 @@ defmodule Settings do
                 type: "object",
                 properties: %{
                   id: %{type: "string", description: "<app>/<component>"},
-                  app: %{type: "string", description: "The name the app's installed by"},
+                  app: %{type: "string", description: "The name the app goes by"},
                   title: %{type: "string", description: "What a person calls the app"},
                   icon: %{type: ["string", "null"], description: "Where a client reads it: ui://<app>/<code>/<path>"},
                   app_icon: %{type: ["string", "null"], description: "The app's own icon, as Home Screen gives it"},
@@ -118,8 +118,8 @@ defmodule Settings do
         inputs: %{
           type: "object",
           properties: %{
-            name: %{type: "string", description: "The name it's installed by"},
-            for: %{type: "string", description: "Who it's installed for, where more than one has it: users/sam, groups/family or network"}
+            name: %{type: "string", description: "The name it goes by"},
+            for: %{type: "string", description: "Who it's deployed for, where more than one has it: users/sam, groups/family or network"}
           },
           required: ["name"]
         },
@@ -136,7 +136,7 @@ defmodule Settings do
         name: "apps",
         read_only: true,
         description:
-          "The apps you have, as Settings lists them: each one's name, who it's installed for, its title and icon, " <>
+          "The apps you have, as Settings lists them: each one's name, who it's deployed for, its title and icon, " <>
             "and whether you may remove it. `apps` says the rest: its state, whether it's trusted, where it's from.",
         inputs: %{type: "object", properties: %{}},
         outputs: %{
@@ -147,9 +147,9 @@ defmodule Settings do
               items: %{
                 type: "object",
                 properties: %{
-                  name: %{type: "string", description: "The name it's installed by"},
+                  name: %{type: "string", description: "The name it goes by"},
                   app: %{type: "string", description: "Its artifact"},
-                  for: %{type: "string", description: "Who it's installed for"},
+                  for: %{type: "string", description: "Who it's deployed for"},
                   title: %{type: "string"},
                   icon: %{type: ["string", "null"], description: "ui://icons/<sha256>/icon.<ext>"},
                   category: %{type: ["string", "null"]}

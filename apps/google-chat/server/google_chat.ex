@@ -7,9 +7,9 @@ defmodule GoogleChat do
 
   What each person keeps is their own (`own/0` is left as it is): the spaces they watch, with the account each is
   watched as, and what happened there, as events only they follow. What's the network's, kept for whoever the app is
-  installed for, is how Google reaches it: the Pub/Sub topic, the one webhook its push subscription sends to, and
+  deployed for, is how Google reaches it: the Pub/Sub topic, the one webhook its push subscription sends to, and
   whose each Workspace Events subscription is, so that an event goes to the person whose it is (`deliver`), and to
-  nobody else. A person's call reaches that for whoever it's installed for, asked by them still, so a server acting
+  nobody else. A person's call reaches that for whoever it's deployed for, asked by them still, so a server acting
   for them may ask a server acting for the network.
 
   What happens in a watched space is offered to its person's other apps and agents, as events: a message posted,
@@ -42,7 +42,7 @@ defmodule GoogleChat do
     "https://www.googleapis.com/auth/chat.messages.reactions"
   ]
 
-  # The tools only this app calls, for itself: to keep whose a subscription is, for whoever it's installed for, and to
+  # The tools only this app calls, for itself: to keep whose a subscription is, for whoever it's deployed for, and to
   # say what happened for the person whose it is.
   @own ~w(route deliver)
 
@@ -286,7 +286,7 @@ defmodule GoogleChat do
     run(tool, inputs, call)
   end
 
-  # What's the network's is set up by its owners, and kept for whoever the app is installed for.
+  # What's the network's is set up by its owners, and kept for whoever the app is deployed for.
   def call("configure", inputs, call) do
     cond do
       not installed?(call) and Call.owns?(%{call | subject: call.for}) -> Call.tool(installed(call), call.app, "configure", inputs)
@@ -445,10 +445,10 @@ defmodule GoogleChat do
 
   defp answer(status), do: {:ok, %{status: status, headers: [["content-type", "application/json"]], body: "{}"}}
 
-  # Whether the call runs for whoever the app is installed for, where what's the network's is kept.
+  # Whether the call runs for whoever the app is deployed for, where what's the network's is kept.
   defp installed?(call), do: call.subject == call.for
 
-  # The same call, for whoever the app is installed for. Whoever asked still asks: a server acting for a person asks
+  # The same call, for whoever the app is deployed for. Whoever asked still asks: a server acting for a person asks
   # one acting for the network only for someone who may ask for it.
   defp installed(call), do: %{call | subject: call.for}
 

@@ -1,7 +1,7 @@
 defmodule OneCore.Mcp do
   @moduledoc """
   Answers what a client asks, in MCP's JSON-RPC: a message in, and its answer out. So a server is an MCP server to
-  whatever reaches it, and the tools it lists are One Core's own and those of the apps installed for whoever asks
+  whatever reaches it, and the tools it lists are One Core's own and those of the apps that run for whoever asks
   and for the network.
 
   Every request is from someone and for someone, which `OneCore.Mcp.Principal.asking/3` says, and an app's tool runs for
@@ -31,7 +31,7 @@ defmodule OneCore.Mcp do
   that isn't a task with `notifications/cancelled`, and is told what it's doing in its progress notifications.
 
   What happens in an app, which its `events/0` declares, is MCP's Events (`OneCore.Events`): `events/list` lists the
-  events of the apps installed for whoever asks, `events/poll` says what happened since a cursor, and
+  events of the apps that run for whoever asks, `events/poll` says what happened since a cursor, and
   `events/subscribe` has each one sent to an address, as Standard Webhooks says. Each runs where the app's database
   is, as its tools do.
 
@@ -87,7 +87,7 @@ defmodule OneCore.Mcp do
   }
 
   # What a client keeps a list or a file of these for, before it asks again: none of it, since who's asking and
-  # what's installed for them changes what's there.
+  # what's deployed for them changes what's there.
   @cacheable ~w(server/discover tools/list resources/list resources/read)
 
   # The page of the Home Screen that draws a widget, which every widget's tool shows its answer on.
@@ -437,17 +437,17 @@ defmodule OneCore.Mcp do
     between(forwarded, fn -> Services.run(app, service, params["function"], params["arguments"]) end)
   end
 
-  defp result("apps/call", %{"installed" => at, "app" => app} = params, _from, principal, forwarded) do
+  defp result("apps/call", %{"for" => at, "app" => app} = params, _from, principal, forwarded) do
     between(forwarded, fn -> Calls.function(at, app, params["function"], params["arguments"], principal, true) end)
   end
 
-  defp result("apps/schedule", %{"installed" => at, "app" => app}, _from, {_actor, subject}, forwarded) do
+  defp result("apps/schedule", %{"for" => at, "app" => app}, _from, {_actor, subject}, forwarded) do
     between(forwarded, fn -> Calls.schedule(at, app, subject, true) end)
   end
 
   defp result(
          "hooks/call",
-         %{"installed" => at, "app" => app, "kind" => kind, "hook" => hook} = params,
+         %{"for" => at, "app" => app, "kind" => kind, "hook" => hook} = params,
          _from,
          principal,
          forwarded
@@ -581,7 +581,7 @@ defmodule OneCore.Mcp do
   defp result("skills/list", _params, _from, principal, _forwarded),
     do: {:ok, %{resultType: "complete", skills: skills(principal)}}
 
-  # MCP's Events, as its extension has them (`OneCore.Events`): the events of the apps installed for whoever asks,
+  # MCP's Events, as its extension has them (`OneCore.Events`): the events of the apps that run for whoever asks,
   # what happened since a cursor, and an address that's sent each one.
   defp result("events/list", params, _from, {_actor, subject}, _forwarded), do: Events.list(params, subject)
   defp result("events/poll", params, _from, principal, forwarded), do: Events.poll(params, principal, forwarded)
@@ -635,7 +635,7 @@ defmodule OneCore.Mcp do
 
         true ->
           {:error,
-           "#{app} is installed for more than one of your groups, so say which, as `for`: #{Enum.join(owners, ", ")}"}
+           "#{app} runs for more than one of your groups, so say which, as `for`: #{Enum.join(owners, ", ")}"}
       end
     else
       _ -> {:ok, principal, params}
@@ -933,7 +933,7 @@ defmodule OneCore.Mcp do
       if default,
         do: "Whose #{app} this is for: #{Enum.join(owners, ", ")}. Left out, it's #{default}'s.",
         else:
-          "Whose #{app} this is for: #{Enum.join(owners, ", ")}. It's installed for more than one of your groups, so say which."
+          "Whose #{app} this is for: #{Enum.join(owners, ", ")}. It runs for more than one of your groups, so say which."
 
     # A schema an untrusted app said is JSON, by text, and one in Elixir by atoms: `for` is said the same way.
     schema = listed.inputSchema
@@ -999,7 +999,7 @@ defmodule OneCore.Mcp do
 
     cond do
       version == nil ->
-        {:error, "#{app} isn't installed for whoever its page asked for, so its page calls nothing"}
+        {:error, "#{app} doesn't run for whoever its page asked for, so its page calls nothing"}
 
       version.trusted or called == app ->
         {:ok, nil}
@@ -1011,7 +1011,7 @@ defmodule OneCore.Mcp do
         why = if called, do: "its requires/0 doesn't name #{called}", else: "#{name} is One Core's own"
 
         {:error,
-         "#{app}'s page may not call #{name}: #{app} is installed untrusted, and #{why}. An untrusted app's page " <>
+         "#{app}'s page may not call #{name}: #{app} runs untrusted, and #{why}. An untrusted app's page " <>
            "calls the tools of only its own app and the apps it requires."}
     end
   end

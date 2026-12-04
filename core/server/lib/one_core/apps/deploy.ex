@@ -518,7 +518,7 @@ defmodule OneCore.Apps.Deploy do
 
   @doc """
   Builds again, from its source, the app of each app anyone has deployed whose client isn't known to be built right for
-  this server's UI library (`OneCore.Apps.Store`'s `ui`), installed or not, as a server acting for whoever the app is,
+  this server's UI library (`OneCore.Apps.Store`'s `ui`), deployed or not, as a server acting for whoever the app is,
   as they would deploy it again, and deploys it only if that gives another client. A client that comes out the same is
   made no new build: its listing says so, and no server reads or loads anything more of it. A server does it once
   it's up, on a build no published server build is newer than: so a server release builds every app once, and a server

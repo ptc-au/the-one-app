@@ -10,7 +10,7 @@ defmodule OneCore.Apps.Process do
   a newer one it holds that instead, gives what it holds to the new module's `code_change`, and lets go of the old
   one, which is unloaded once no call holds it either. The process is the same one throughout, so what it has open
   stays open. One whose module is the other behaviour in the newer version stops, and whatever asks for it next
-  starts it afresh. One whose app no longer has it here, uninstalled or without the module, stops with
+  starts it afresh. One whose app no longer has it here, removed or without the module, stops with
   `{:shutdown, :removed}`, as a service removed from this server does (`OneCore.Service`).
 
   It's registered by its app, its module's name as the app wrote it, and a key that tells it from the
