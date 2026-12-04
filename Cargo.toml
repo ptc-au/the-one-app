@@ -7,8 +7,10 @@ members = ["core/client", "core/server/nif/*", "clients/cli", "clients/cli/check
 # `cdylib` too) as a phone's system takes them (`cargo tauri`), which writes 650 MB. `one`, which a computer runs, builds
 # the app as an `rlib`.
 default-members = ["core/client", "core/server/nif/*", "clients/cli", "clients/cli/checks/record-wasm", "clients/one", "clients/app/renderer", "clients/app/renderer/icu4x/crates/*", "clients/web/renderer", "apps/*/server/nif/*", "apps/*/server/bin/*", "apps/*/client/native"]
-# Programs of apps' that aren't Rust: Computer Use's helper app for a Mac is Swift (`tooling/mac-helper`).
-exclude = ["apps/computer-use/server/bin/helper"]
+# Programs of apps' that aren't Rust: Computer Use's helper app for a Mac is Swift (`tooling/mac-helper`). And Sandbox's
+# relay, removed on 4 Dec, whose builds a checkout that fetched them still holds there, ignored by git, where Cargo would
+# take the folder for a package with no manifest.
+exclude = ["apps/computer-use/server/bin/helper", "apps/sandbox/server/bin/relay"]
 
 [workspace.package]
 version = "0.1.0"
