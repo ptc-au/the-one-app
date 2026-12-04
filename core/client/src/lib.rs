@@ -19,7 +19,6 @@ pub mod ai_usage;
 mod auth;
 mod cache;
 /// Wake-ups: the events this device's person subscribed it to, sent to destinations on this computer.
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod events;
 /// How busy a computer or server is, which a phone isn't asked.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
