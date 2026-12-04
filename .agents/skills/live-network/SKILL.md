@@ -9,7 +9,7 @@ anything you build, use a network of your own (`tooling/network`, whose header s
 
 ## You may
 
-- Read: `one builds`, `one --help`, `ONE_SUBJECT=network one code --name <app>`, an app's read-only tools.
+- Read: `one builds`, `one --help`, an app's read-only tools.
 - Release your own change, once it's on `main`, by the smallest path (`release`).
 - Put a key in the network's Vault: declare its item in the network repo's `.env.schema` and run `tooling/vault-sync`.
   Never `one vault set` by hand.

@@ -83,17 +83,6 @@ defmodule OneCore.Tools.Apps do
     end
   end
 
-  def run("code", %{"name" => name}, {_actor, subject} = principal, _pass, _request) do
-    case Apps.running(subject) do
-      %{^name => version} ->
-        opens!(principal, version.artifact)
-        %{files: Store.sent(Store.source(version.artifact, version.code))}
-
-      _ ->
-        raise "There's no app named #{name}"
-    end
-  end
-
   def run("apps", inputs, {_actor, subject}, _pass, _request) do
     owner = User.owner(subject)
 
@@ -236,13 +225,6 @@ defmodule OneCore.Tools.Apps do
                 "first. To update the one there is, deploy it #{to}; to make a second one, say `new: true` (`--new`)."
     end
   end
-
-  # Raises unless whoever asked may read an app's code: a `viewer` of it, or a member of the group or the network
-  # that it's whoever's, as the apps that validate `reach` say. That's VISION's "what's
-  # made is open to everyone inside once it's in use": what only its author has is theirs and whoever they share
-  # it with, and taking it away from a group takes it away from them. Only its code is opened: what it keeps for
-  # anyone is never the app's artifact, and is reached as ever.
-  defp opens!(principal, app), do: with({:refuse, why} <- Lifecycle.opens(principal, app), do: raise(why))
 
   defp fetched!(name, from, trusted, subject) do
     case Lifecycle.fetch(name, from, trusted, Store.whose(Apps.app(subject, name) || "#{subject}/apps/#{name}")) do

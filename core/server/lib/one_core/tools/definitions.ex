@@ -362,25 +362,6 @@ defmodule OneCore.Tools.Definitions do
       }
     },
     %{
-      name: "code",
-      description: """
-      Gives an app's files as they were deployed, its client's source among them, by their paths: what `deploy`
-      takes, to change and deploy again. Asked for a group or the network, it's one of the apps in use for them,
-      which their members may read.
-      """,
-      read_only: true,
-      inputs: %{
-        type: "object",
-        properties: %{name: %{type: "string", description: "The app's name"}},
-        required: ["name"]
-      },
-      outputs: %{
-        type: "object",
-        properties: %{files: Map.put(@files, :description, "Its files by their paths, as `deploy` takes them")},
-        required: ["files"]
-      }
-    },
-    %{
       name: "apps",
       deploys: true,
       read_only: true,

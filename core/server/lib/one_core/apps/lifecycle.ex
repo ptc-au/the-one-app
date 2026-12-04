@@ -20,7 +20,6 @@ defmodule OneCore.Apps.Lifecycle do
   alias OneCore.Apps
   alias OneCore.Apps.{Deploy, Git, Store}
 
-  @network "network"
   @day :timer.hours(24)
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
@@ -272,30 +271,6 @@ defmodule OneCore.Apps.Lifecycle do
       {:error, why} -> {:error, why}
     end
   end
-
-  @doc """
-  Whether whoever asked may read an app's code: a `viewer` of it, or a member of the group or the network that it's
-  whoever's, as the apps that validate `reach` say. That's VISION's "what's made is open to everyone inside once it's
-  in use": what only its author has is theirs and whoever they share it with. Only its code is opened: what it keeps
-  for anyone is never the app's artifact. Nothing is asked of what's their own. `:ok`, or `{:refuse, why}`.
-  """
-  def opens({actor, _subject} = principal, app) do
-    reach = fn relation, artifact -> Hooks.validate("reach", %{"who" => actor, "relation" => relation, "artifact" => artifact}, principal) end
-
-    with false <- artifact_of?(actor, app),
-         {:refuse, why} <- reach.("viewer", app) do
-      whose = OneCore.User.owner(app)
-      shared = whose == @network or match?("groups/" <> _, whose)
-      member = shared and Hooks.validate("reach", %{"who" => actor, "relation" => "member", "artifact" => whose}, {actor, whose}) == :ok
-      if member, do: :ok, else: {:refuse, why}
-    else
-      true -> :ok
-      :ok -> :ok
-    end
-  end
-
-  defp artifact_of?(nil, _app), do: false
-  defp artifact_of?(actor, app), do: app == actor or String.starts_with?(app, actor <> "/")
 
   @doc """
   Whether this server takes the app `artifact`'s updates: it acts for whoever it is, and runs their apps where

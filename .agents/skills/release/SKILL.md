@@ -50,7 +50,6 @@ network repo's for its `CLOUDFLARE_API_TOKEN` and its Vault items (the skill `li
 - `one builds` gives the network's update (`network`), each server's `build` as `<version>+<count>.<commit>`, and the
   `edge`'s.
 - `git diff --stat <commit> origin/main` is what isn't live on the server.
-- `ONE_SUBJECT=network one code --name <app>` is an app's files as deployed.
 
 ## Mistakes already made
 
@@ -72,4 +71,4 @@ network repo's for its `CLOUDFLARE_API_TOKEN` and its Vault items (the skill `li
 ## Report
 
 What you released, by which command, and the minutes from your commit reaching `main` to `one builds` (or
-`one code`) showing it live: for a server, its `network.timings`.
+`one apps`, for an app) showing it live: for a server, its `network.timings`.
