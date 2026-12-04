@@ -206,7 +206,7 @@ class MainActivity : TauriActivity() {
       WebViewCompat.addWebMessageListener(webView, "androidHaptic", setOf("http://tauri.localhost")) { _, message, _, _, _ ->
         NativeHost.haptic(webView, message.data ?: return@addWebMessageListener)
       }
-      // A passkey the network's sign-in page asks for (`native` in apps/sign-in/edge/page/passkey.ts), from Credential
+      // A passkey the network's sign-in page asks for (`native` in apps/sign-in/edge/page/bridge.ts), from Credential
       // Manager as the app's own, which gives its PRF output where the web view's WebAuthn doesn't. Only a page of the
       // network whose passkey it is asks, at its own address: an app's page is never at an https one.
       WebViewCompat.addWebMessageListener(webView, "onePasskey", setOf("*")) { _, message, origin, main, reply ->

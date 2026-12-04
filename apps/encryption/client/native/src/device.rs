@@ -189,7 +189,7 @@ pub async fn to_servers(client: &Client) -> Result<Value> {
 
 /// An artifact's keys for every epoch up to the one after `was`, each encrypted to one of `servers`, by the X-Wing key
 /// it published, with its owner's signature of which servers they are, as the encryption app's `store` takes them:
-/// the sign-in page's `forServers` (`apps/sign-in/edge/page/passkey.ts`).
+/// the sign-in page's `forServers` (`apps/sign-in/client/passkey.ts`).
 fn for_servers(owner: &Key, artifact: &str, was: u32, servers: &[&Value]) -> Result<Value> {
     let epoch = was + 1;
     let keys = cipher::joined(&cipher::artifact(owner, artifact, epoch));
@@ -292,7 +292,7 @@ async fn device_key(client: &Client, inputs: &Map<String, Value>, subject: Optio
 }
 
 /// A passkey's key, as its person checks it's the one they used, as Signal's safety numbers are: 20 digits in fours
-/// of five from its SHA-256, the same the sign-in page shows (`apps/sign-in/edge/page/passkey.ts`).
+/// of five from its SHA-256, the same the sign-in page shows (`apps/sign-in/client/passkey.ts`).
 fn code(key: &str) -> String {
     use sha2::Digest;
     let hash = sha2::Sha256::digest(format!("one/passkey/1/code\n{key}").as_bytes());

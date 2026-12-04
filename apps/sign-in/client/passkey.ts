@@ -1,14 +1,15 @@
 // What lets a passkey unlock its person's key on a new device, as the encryption app keeps that key
-// (`apps/encryption/client/native`). A passkey's WebAuthn PRF output, which only the device it's used on ever has,
-// derives an X-Wing key pair, whose private key is 32 bytes derived from it. Its public key is kept with the passkey, and
-// a device that holds the person's key encrypts it to that key with HPKE: X-Wing, HKDF-SHA256 and AES-256-GCM, as the
-// encryption app's `cipher` does, with HPKE's suite IDs first (`X_WING`). Before X-Wing, the PRF output derived an
-// X25519 key pair (HPKE's `DeriveKeyPair`), and what was encrypted to it, or to a machine's X25519 form, starts with
-// none: that's still opened here, and encrypted again with X-Wing in its place as it is. On a new device, the passkey's PRF output
-// opens it here, and it's encrypted to the new device's own key, as a device that holds it lets one in. Nothing but
-// the public key leaves this page: not the PRF output, nor the person's key unencrypted. The same key opens a group's
-// or the network's that's sealed to it (`wrap`), and hands what's encrypted to the servers that act for whose it is
-// (`forServers`), as the encryption app's `cipher` and device code do (`apps/encryption/client/native`).
+// (`apps/encryption/client/native`), for the sign-in page and the app's own passkey sheet (`with-passkey.ts`). A
+// passkey's WebAuthn PRF output, which only the device it's used on ever has, derives an X-Wing key pair, whose private
+// key is 32 bytes derived from it. Its public key is kept with the passkey, and a device that holds the person's key
+// encrypts it to that key with HPKE: X-Wing, HKDF-SHA256 and AES-256-GCM, as the encryption app's `cipher` does, with
+// HPKE's suite IDs first (`X_WING`). Before X-Wing, the PRF output derived an X25519 key pair (HPKE's `DeriveKeyPair`),
+// and what was encrypted to it, or to a machine's X25519 form, starts with none: that's still opened here, and
+// encrypted again with X-Wing in its place as it is. On a new device, the passkey's PRF output opens it here, and it's
+// encrypted to the new device's own key, as a device that holds it lets one in. Nothing but the public key leaves this
+// page: not the PRF output, nor the person's key unencrypted. The same key opens a group's or the network's that's
+// sealed to it (`wrap`), and hands what's encrypted to the servers that act for whose it is (`forServers`), as the
+// encryption app's `cipher` and device code do (`apps/encryption/client/native`).
 import { Aes256Gcm, CipherSuite, DhkemX25519HkdfSha256, HkdfSha256 } from "@hpke/core"
 import { Chacha20Poly1305 } from "@hpke/chacha20poly1305"
 import { XWing } from "@hpke/hybridkem-x-wing"
@@ -25,21 +26,16 @@ const X_WING = [0x64, 0x7a, 0x00, 0x01, 0x00, 0x02]
 /// An X-Wing encapsulated key's length.
 const ENCAPPED = 1120
 
-/// What a passkey's PRF is asked for: the same on every device, and its own for each network. Better Auth's types
-/// have WebAuthn's JSON form of extensions, which has no PRF yet, and it hands them on as they are.
-export const PRF = { prf: { eval: { first: new TextEncoder().encode(`one/encryption/1/passkey\n${location.host}`) } } } as AuthenticationExtensionsClientInputs
+/// What a passkey's PRF is asked for, at the network whose host is `host`: the same on every device, and its own for
+/// each network. Better Auth's types have WebAuthn's JSON form of extensions, which has no PRF yet, and it hands them
+/// on as they are.
+export const prf = (host: string) => ({ prf: { eval: { first: new TextEncoder().encode(`one/encryption/1/passkey\n${host}`) } } })
 
 /// What a passkey that can't unlock anything is told.
 export const NO_PRF = "This passkey can't unlock your key on a new device."
 
-/// The PRF output a passkey gave, if it gave one. A passkey that says it has PRF may still give none as it's made.
-export function output(results: AuthenticationExtensionsClientOutputs | undefined) {
-  const first = results?.prf?.results?.first
-  return first ? new Uint8Array(first as ArrayBuffer) : undefined
-}
-
-const base64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes))
-const unbase64 = (text: string) => Uint8Array.from(atob(text), (char) => char.charCodeAt(0))
+export const base64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes))
+export const unbase64 = (text: string) => Uint8Array.from(atob(text), (char) => char.charCodeAt(0))
 const text = (what: string) => new TextEncoder().encode(what)
 
 /// Whether `sealed` was encrypted with X-Wing, by what it starts with.
@@ -178,95 +174,4 @@ export async function forServers(key: Uint8Array<ArrayBuffer>, artifact: string,
   const signer = await derived(key, "one/encryption/1/signer")
   const list = `one/encryption/1/servers\n${artifact}\n${epoch}\n${servers.toSorted().join("\n")}`
   return { artifact, epoch, was, slots, signature: bytesToHex(ed25519.sign(text(list), signer)), signer: bytesToHex(ed25519.getPublicKey(signer)) }
-}
-
-/// The app's own passkeys, where this page is in a phone's app: what asks the system's passkey sheet for it
-/// (`onePasskey`: Android's in the app's `MainActivity`, an iPhone's in the renderer's `device.mm`), as the app's own,
-/// which gives its PRF output where the web view's WebAuthn doesn't.
-type Bridge = { postMessage(message: string): void; onmessage: ((event: { data: string }) => void) | null }
-type Answer = { error: string | null; credential: Record<string, any> | null }
-const android = (globalThis as { onePasskey?: Bridge }).onePasskey
-const iphone = (globalThis as { webkit?: { messageHandlers?: { onePasskey?: { postMessage(message: unknown): Promise<Answer> } } } }).webkit?.messageHandlers?.onePasskey
-
-/// Whether this page asks the app's own passkeys, which it then does for every passkey it uses or makes.
-export const native = !!(android || iphone)
-
-const base64url = (bytes: ArrayBuffer | ArrayBufferView) => {
-  const view = bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  return btoa(String.fromCharCode(...view)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
-}
-const unbase64url = (text: string) => unbase64(text.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (text.length % 4)) % 4)).buffer
-
-/// WebAuthn's options as JSON, as the system's passkey sheet takes them: every binary value in base64url.
-const json = (value: unknown): unknown =>
-  value instanceof ArrayBuffer || ArrayBuffer.isView(value)
-    ? base64url(value)
-    : Array.isArray(value)
-      ? value.map(json)
-      : value && typeof value === "object"
-        ? Object.fromEntries(Object.entries(value).flatMap(([name, inner]) => (name === "signal" ? [] : [[name, json(inner)]])))
-        : value
-
-let asked = 0
-/// What the system's passkey sheet answered for `request`: WebAuthn's JSON of the passkey used or made, as a
-/// `PublicKeyCredential` is, none where its person cancelled; or it throws why it couldn't.
-async function ask(create: boolean, request: unknown) {
-  const id = ++asked
-  const answer = iphone
-    ? await iphone.postMessage({ create, request })
-    : await new Promise<Answer>((done) => {
-        android!.onmessage = ({ data }) => {
-          const said = JSON.parse(data)
-          if (said.id === id) done(said)
-        }
-        android!.postMessage(JSON.stringify({ id, create, request }))
-      })
-  if (answer.error) throw new Error(answer.error)
-  return answer.credential
-}
-
-/// A `PublicKeyCredential` of WebAuthn's JSON of one, as a browser gives it.
-function credential(made: Record<string, any>) {
-  const response = made.response
-  const bytes = (name: string) => (response[name] ? unbase64url(response[name]) : null)
-  const extensions = structuredClone(made.clientExtensionResults ?? {})
-  const first = extensions.prf?.results?.first
-  if (typeof first === "string") extensions.prf.results.first = unbase64url(first)
-  return {
-    id: made.id,
-    rawId: unbase64url(made.rawId ?? made.id),
-    type: "public-key",
-    authenticatorAttachment: made.authenticatorAttachment ?? "platform",
-    response: {
-      clientDataJSON: bytes("clientDataJSON"),
-      authenticatorData: bytes("authenticatorData"),
-      signature: bytes("signature"),
-      userHandle: bytes("userHandle"),
-      attestationObject: bytes("attestationObject"),
-      getTransports: () => response.transports ?? [],
-      getPublicKeyAlgorithm: () => response.publicKeyAlgorithm,
-      getPublicKey: () => bytes("publicKey"),
-      getAuthenticatorData: () => bytes("authenticatorData"),
-    },
-    getClientExtensionResults: () => extensions,
-  }
-}
-
-/// A browser's cancelled sheet, as WebAuthn says it.
-const cancelled = () => new DOMException("The passkey sheet was closed", "NotAllowedError")
-
-if (native) {
-  // WebAuthn as a browser has it, which Better Auth's client asks, answered by the app's own passkeys.
-  const container = (navigator.credentials ?? Object.defineProperty(navigator, "credentials", { value: {} }).credentials) as CredentialsContainer
-  container.get = async (options) => {
-    const used = await ask(false, json(options?.publicKey))
-    if (!used) throw cancelled()
-    return credential(used) as unknown as Credential
-  }
-  container.create = async (options) => {
-    const made = await ask(true, json(options?.publicKey))
-    if (!made) throw cancelled()
-    return credential(made) as unknown as Credential
-  }
-  if (typeof globalThis.PublicKeyCredential !== "function") (globalThis as { PublicKeyCredential?: unknown }).PublicKeyCredential = class PublicKeyCredential {}
 }

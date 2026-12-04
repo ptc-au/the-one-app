@@ -670,7 +670,7 @@ extern "C" bool device_passkey(UIView* view, const char* request, bool create, v
 }
 
 // What answers the network's sign-in page in the app's web view as it asks for a passkey (`native` in
-// apps/sign-in/edge/page/passkey.ts), with the passkey sheet, which gives its PRF output where the web view's WebAuthn
+// apps/sign-in/edge/page/bridge.ts), with the passkey sheet, which gives its PRF output where the web view's WebAuthn
 // doesn't. Only a page of the network whose passkey it is asks, at its own address: an app's page is never at an
 // https one, and WebAuthn takes http only at localhost.
 @interface OnePasskeys : NSObject <WKScriptMessageHandlerWithReply>

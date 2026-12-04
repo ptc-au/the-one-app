@@ -10,7 +10,7 @@
 // can't reach. Opened from the code a signed-in device showed (`#phone=`), it signs this browser in, with no passkey,
 // and says why when the code was used or has ended. Signing in, it shows a QR code of its own, beside the buttons on a
 // sheet behind "Scan from my phone", which a device where its person is signed in scans and lets
-// in (Let In, in Devices): it says once it's scanned, and signs in once it's let in, or says Not Me. Every passkey is asked for its PRF output, which unlocks its person's key (`passkey.ts`): a device
+// in (Let In, in Devices): it says once it's scanned, and signs in once it's let in, or says Not Me. Every passkey is asked for its PRF output, which unlocks its person's key (`client/passkey.ts`): a device
 // approved with one that can holds the key as it comes in, and a device that's in but doesn't hold it opens this page
 // to Unlock with Passkey. Where the network trusts an email domain, "Set up with your account" is for someone new: Google
 // proves they're of it and sends them back here (`Flow` `setup`), straight on to make their passkey, which signs them in.
@@ -20,7 +20,9 @@ import { Button, CodeTabs, Field, Icon, Image, Input, QrCode, render, Sheet, Sig
 import { createAuthClient } from "better-auth/client"
 import { deviceAuthorizationClient } from "better-auth/client/plugins"
 import { passkeyClient } from "@better-auth/passkey/client"
-import { check, code, forDevice, forPasskey, forServers, isXWing, native, NO_PRF, opened as openedKey, output, PRF, prfKey, unwrap, wrap } from "./passkey.ts"
+import { native } from "./bridge.ts"
+import { answered as said, listed, unlock as handOver, whose, type Asks, type Used } from "../../../../apps/sign-in/client/hand-over.ts"
+import { forDevice, NO_PRF, opened as openedKey, prf } from "../../../../apps/sign-in/client/passkey.ts"
 
 /// The network's mark: its own logo, for a light page and a dark one, or the One App's (`icon` in `../worker.ts`).
 const mark = "/Logo.png"
@@ -279,33 +281,28 @@ async function claim() {
 let shownCode: string | undefined
 
 /// The passkey answered on this page, by its credential ID, with its PRF output if it gave one.
-let used: { credential: string; prf?: Uint8Array; at: number } | undefined
+let used: Used | undefined
 
 /// What WebAuthn said as a passkey was made or used, as Better Auth hands it back.
 type Answered = { webauthn?: { response: { id: string }; clientExtensionResults?: AuthenticationExtensionsClientOutputs } }
 
-/// Keeps the passkey just answered, and says with it which key its PRF output derives, or that it gave none (`null`),
-/// which a device that holds its person's key encrypts the key to (`edge/auth.ts`), and the passkey it replaces, if it
-/// was made to.
-async function answered(result: Answered, prf: Uint8Array | undefined | null) {
-  used = { credential: result.webauthn!.response.id, prf: prf ?? undefined, at: Date.now() }
-  const key = prf && (await prfKey(prf))
-  const encrypted = key ? await rewrapped(prf!, key) : undefined
-  if (prf !== undefined) await ask("/passkey/prf-key", { credential: used.credential, key, encrypted, replaces: flow.flow === "addPasskey" ? flow.replaces : undefined })
-  shownCode = key ? await code(key) : undefined
+/// The PRF output a passkey gave, if it gave one. A passkey that says it has PRF may still give none as it's made.
+export function output(results: AuthenticationExtensionsClientOutputs | undefined) {
+  const first = results?.prf?.results?.first
+  return first ? new Uint8Array(first as ArrayBuffer) : undefined
 }
 
-/// The person's key encrypted to the X-Wing key `key` the passkey just used derives, where what's kept with it was
-/// encrypted to the X25519 key its PRF output derived before X-Wing, which the edge keeps in its place.
-async function rewrapped(prf: Uint8Array, key: string) {
-  const { owner, key: encrypted, prf_key } = await ask<{ owner: string; key: string | null; prf_key: string | null }>("/passkey/encrypted-key", { credential: used!.credential })
-  if (!encrypted || prf_key === key || prf_key?.length !== 64) return undefined
-  const opened = await openedKey(prf, owner, used!.credential, encrypted)
-  try {
-    return await forPasskey(opened, owner, used!.credential, key)
-  } finally {
-    opened.fill(0)
-  }
+/// Keeps the passkey just answered, and says which key its PRF output derives, or that it gave none (`null`), and the
+/// passkey it replaces, if it was made to (`hand-over.ts`).
+async function answered(result: Answered, prf: Uint8Array | undefined | null) {
+  ;({ used, code: shownCode } = await said(asks, result.webauthn!.response.id, prf, flow.flow === "addPasskey" ? flow.replaces : undefined))
+}
+
+/// Unlock with Passkey, by the passkey just answered here (`hand-over.ts`), each step a stage.
+async function unlock(device: string | undefined, scope: string | undefined) {
+  if (!used) throw new Error(NO_PRF)
+  const handed = await handOver(asks, used, device, scope, (doing) => setStage({ stage: "unlocking", doing }))
+  setStage({ stage: "unlocked", handed })
 }
 
 /// Has Google say who they are, which brings them back here to make their passkey (`setup`), with their invitation and the
@@ -334,7 +331,7 @@ async function signedInJustNow() {
 /// Signs in with a passkey, asked for its PRF output, which whoever was signed in here before no longer is.
 async function withPasskey() {
   await auth.signOut()
-  const result = await auth.signIn.passkey({ returnWebAuthnResponse: true, extensions: PRF })
+  const result = await auth.signIn.passkey({ returnWebAuthnResponse: true, extensions: prf(location.host) as AuthenticationExtensionsClientInputs })
   const { error } = result
   if ((error as { code?: string } | null)?.code === "PASSKEY_NOT_FOUND") {
     // The browser offered a passkey this network doesn't have: one since removed, or one an earlier network at this
@@ -381,9 +378,6 @@ async function created() {
 const report = (name: string, error: unknown, attributes: Record<string, string> = {}) =>
   tool("greptimedb_record", { records: [{ name, attributes, error: error instanceof Error ? error.message : String(error) }] }).catch(() => {})
 
-/// Names as a sentence says them: "A", "A and B", "A, B and C".
-const listed = (names: string[]) => (names.length < 3 ? names.join(" and ") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`)
-
 /// What a browser said when a passkey wasn't made or used, in the page's words, with what to do. Its own words go to
 /// the network's telemetry, as they help whoever looks into it and nobody here: Safari's NotAllowedError says only that "the user
 /// agent or the platform" didn't allow it. What this network's sign-in says (`edge/auth.ts`) is said as it is.
@@ -407,125 +401,8 @@ async function tool<T>(name: string, inputs: object, subject?: string): Promise<
   return JSON.parse(said)
 }
 
-/// What the encryption app says of someone's key (`encryption_key`): what tells it from another, once there's one, the
-/// devices asking for it, a group's or the network's sealed to the person's own, and which servers should hold the
-/// keys of what's encrypted for them and don't.
-interface Held {
-  check: string | null
-  asking: { device: string; name: string; x_wing: string | null }[]
-  wrapped: string | null
-  access: { artifact: string; epoch: number; servers: Server[]; missing: Server[]; extra: Server[] }[]
-}
-/// A server, with the X-Wing key it published, which its keys are encrypted to: one that hasn't is handed them by
-/// another server once it has (`encryption_check`).
-type Server = { key: string; name: string | null; x_wing: string | null }
-
-/// Someone's whose a key is, as a person reads it.
-const whose = (scope: string) => (scope === "network" ? "the network's" : `${scope.split("/").pop()}'s`)
-
-/**
- * The person's own key, which the passkey just answered here opens, with whose it is. Where they have none yet, it's
- * made here, sealed to this passkey, which is how anyone's key is first made. Where they have one this passkey can't
- * open, it says how to allow it.
- */
-async function ownKey(): Promise<{ owner: string; who: string; key: Uint8Array<ArrayBuffer>; made: boolean }> {
-  if (!used?.prf) throw new Error(NO_PRF)
-  // `owner` is who the key was made for, by the username they had then, which what's sealed with it names; `who` is
-  // who they are now.
-  const { owner, who = owner, key } = await ask<{ owner: string; who?: string; key: string | null }>("/passkey/encrypted-key", { credential: used.credential })
-  if (key) return { owner, who, key: await openedKey(used.prf, owner, used.credential, key), made: false }
-  if ((await tool<Held>("encryption_key", {})).check) throw new Error("This passkey can't unlock your key yet. Allow it in Sign In & Security on a device that holds your key, then try again.")
-  const made = crypto.getRandomValues(new Uint8Array(32))
-  const { passkeys } = await tool<{ passkeys: { id: string; credential: string; prf_key: string | null }[] }>("sign-in_devices", {})
-  const passkey = passkeys.find((passkey) => passkey.credential === used!.credential)
-  if (!passkey?.prf_key) throw new Error(NO_PRF)
-  await tool("encryption_store", { check: await check(made) }, owner)
-  const keys = JSON.stringify({ [passkey.credential]: { prf_key: passkey.prf_key, key: await forPasskey(made, owner, passkey.credential, passkey.prf_key) } })
-  await tool("sign-in_encrypt_for_passkeys", { passkey: passkey.id, keys })
-  return { owner, who, key: made, made: true }
-}
-
-/// What the encryption app says of whose each scope's key is, for the scopes the person's own key opens: theirs, and
-/// the network's and the groups' they own that are sealed to theirs, all asked at once. One they can't read, or whose
-/// key isn't sealed to theirs, isn't.
-async function sealedTo(who: string): Promise<[string, Held][]> {
-  const { groups } = await tool<{ groups: { group: string; owners: string[] }[] }>("permissions_groups", {})
-  const scopes = ["network", ...groups.filter((group) => group.owners.includes(who)).map((group) => group.group)]
-  const held = await Promise.all(scopes.map((scope) => tool<Held>("encryption_key", {}, scope).catch(() => null) /* a scope they've no key for is refused */))
-  return scopes.flatMap((scope, at) => (held[at]?.wrapped ? [[scope, held[at]!] as [string, Held]] : []))
-}
-
-/// The machines a scope's keys go to: the device the link names, where it's asking for its person's own key, and the
-/// servers that should hold the keys of what's encrypted for the scope and don't. By what each is called.
-const going = (held: Held, device?: string) => [
-  ...(device ? held.asking.filter((asked) => asked.device === device).map((asked) => asked.name) : []),
-  ...held.access.flatMap((artifact) => artifact.missing.filter((server) => server.x_wing).map((server) => server.name ?? server.key.slice(0, 8))),
-]
-
-/**
- * Hands a scope's keys over in one `encryption_store`: to the device the link names, if it's one of its person's
- * asking for their own key, as the Vault asks before it opens the link; and to the servers that act for the scope and
- * are waiting for them, taking them from any that hold them and no longer act for it. A group's or the network's key
- * is sealed to its owner's own, and made here the first time. The machines it went to.
- */
-async function handOver(key: Uint8Array<ArrayBuffer>, owner: string, scope: string, held: Held, device?: string) {
-  const store: { check?: string; wrapped?: object; device?: object; artifacts?: object[] } = {}
-  let opened = key
-  if (scope !== owner && !held.check) {
-    // Nobody has made it yet: it's made here, sealed to its owner's own key, which opens it from then on, as theirs
-    // was first made sealed to their passkey.
-    opened = crypto.getRandomValues(new Uint8Array(32))
-    Object.assign(store, { check: await check(opened), wrapped: await wrap(opened, key, owner, scope) })
-  } else if (scope !== owner) {
-    if (!held.wrapped) throw new Error(`Your key doesn't open ${whose(scope)} key yet.`)
-    opened = await unwrap(key, owner, scope, held.wrapped)
-    if ((await check(opened)) !== held.check) throw new Error(`What's kept as ${whose(scope)} key isn't it, so nothing was handed over.`)
-    // One sealed with X25519, as before X-Wing, is sealed again with X-Wing in its place.
-    if (!isXWing(Uint8Array.from(atob(held.wrapped), (char) => char.charCodeAt(0)))) store.wrapped = await wrap(opened, key, owner, scope)
-  }
-  try {
-    if (device) {
-      const asked = held.asking.find((asked) => asked.device === device)
-      if (!asked) throw new Error("That device isn't asking for your key. Choose Unlock with Passkey on it again.")
-      if (!asked.x_wing) throw new Error(`${asked.name}'s app is too old to hold your key. Update it, then choose Unlock with Passkey on it again.`)
-      store.device = { key: device, name: asked.name, ...(await forDevice(key, owner, device, asked.x_wing)) }
-    }
-    // Only servers that published an X-Wing key are handed keys: what's encrypted is encrypted with X-Wing.
-    store.artifacts = await Promise.all(
-      held.access.flatMap(({ artifact, epoch, servers, missing, extra }) => {
-        if (!missing.some((server) => server.x_wing) && !extra.length) return []
-        const should = [...servers, ...missing].filter((server) => server.x_wing && !extra.some((other) => other.key === server.key))
-        return should.length ? [forServers(opened, artifact, epoch, should as { key: string; x_wing: string }[])] : []
-      }),
-    )
-    if (store.check || store.wrapped || store.device || store.artifacts.length) await tool("encryption_store", store, scope)
-    return going(held, device)
-  } finally {
-    if (opened !== key) opened.fill(0)
-  }
-}
-
-/**
- * Unlock with Passkey: the passkey just answered opens its person's key, or makes it, and hands it to the device the
- * link names, if it does, and to the servers waiting for the keys it opens: the person's own, and the network's and
- * their groups' sealed to it, or only the group's or network's the link names (`scope`), as older apps link it. Each
- * scope's is asked for and handed over at once, and a server that's asleep takes its keys once it's back.
- */
-async function unlock(device: string | undefined, scope: string | undefined) {
-  setStage({ stage: "unlocking", doing: "Unlocking your key…" })
-  const { owner, who, key, made } = await ownKey()
-  try {
-    const own = device || !scope || scope === owner ? tool<Held>("encryption_key", {}, owner).then((held) => [[owner, held] as [string, Held]]) : []
-    const others = scope && scope !== owner ? tool<Held>("encryption_key", {}, scope).then((held) => [[scope, held] as [string, Held]]) : scope || made ? [] : sealedTo(who)
-    const scopes = (await Promise.all([own, others])).flat()
-    const names = [...new Set(scopes.flatMap(([each, held]) => going(held, each === owner ? device : undefined)))]
-    if (names.length) setStage({ stage: "unlocking", doing: `Handing your key to ${listed(names)}…` })
-    const handed = await Promise.all(scopes.map(([each, held]) => handOver(key, owner, each, held, each === owner ? device : undefined)))
-    setStage({ stage: "unlocked", handed: scopes.map(([each], at) => [each === owner ? "your" : whose(each), [...new Set(handed[at])]] as [string, string[]]).filter(([, names]) => names.length) })
-  } finally {
-    key.fill(0)
-  }
-}
+/// What the hand-over asks, as this browser.
+const asks: Asks = { ask, tool }
 
 /// A passkey that can unlock: made from here, where the one just used can't, as Sign In & Security's Add Passkey does.
 async function another() {
@@ -544,7 +421,7 @@ async function afterAdding() {
 /// Makes the passkey of someone Google just proved (`setup`), by the link the edge gave them, and signs them in with it.
 async function makeYours() {
   const { link } = stage() as { link: string }
-  const result = await auth.passkey.addPasskey({ context: link, createSession: true, extensions: PRF, returnWebAuthnResponse: true })
+  const result = await auth.passkey.addPasskey({ context: link, createSession: true, extensions: prf(location.host) as AuthenticationExtensionsClientInputs, returnWebAuthnResponse: true })
   const { error } = result
   if ((error as { code?: string } | null)?.code === "ERROR_AUTHENTICATOR_PREVIOUSLY_REGISTERED") throw new Error("This device has a passkey of yours already. Sign in with it.")
   if (error) throw await plainly("make", error)
@@ -557,7 +434,7 @@ async function makeYours() {
 async function signIn() {
   if (flow.flow === "addPasskey") {
     await auth.signOut()
-    const result = await auth.passkey.addPasskey({ context: flow.another, createSession: true, extensions: PRF, returnWebAuthnResponse: true })
+    const result = await auth.passkey.addPasskey({ context: flow.another, createSession: true, extensions: prf(location.host) as AuthenticationExtensionsClientInputs, returnWebAuthnResponse: true })
     const { error } = result
     // Better Auth's own words for a device that holds a passkey of theirs already, which is all the browser says.
     if ((error as { code?: string } | null)?.code === "ERROR_AUTHENTICATOR_PREVIOUSLY_REGISTERED") throw new Error("This device has a passkey of yours already. Open the link on another one.")
@@ -570,7 +447,7 @@ async function signIn() {
     if (!called().trim()) throw new Error("Say your name first.")
     await auth.signOut()
     // Their username is made of the name they typed, as their passkey is made.
-    const result = await auth.passkey.addPasskey({ context: `${flow.invite}:${called().trim()}`, createSession: true, extensions: PRF, returnWebAuthnResponse: true })
+    const result = await auth.passkey.addPasskey({ context: `${flow.invite}:${called().trim()}`, createSession: true, extensions: prf(location.host) as AuthenticationExtensionsClientInputs, returnWebAuthnResponse: true })
     if (result.error) throw await plainly("make", result.error)
     await made(result as Answered, false)
   } else if (flow.flow === "assistant" && (await signedInJustNow())) {

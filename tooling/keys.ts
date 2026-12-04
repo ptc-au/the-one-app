@@ -12,16 +12,13 @@
 //                                           `one` acts as, unless they have a key; only with ONE_AS, as a network
 //                                           being built starts (`tooling/network`)
 //
-// It's the sign-in page's own code (`apps/sign-in/edge/page/passkey.ts`), with the key opened from this device's copy
+// It's the sign-in page's own code (`apps/sign-in/client/passkey.ts`), with the key opened from this device's copy
 // rather than from a passkey: a device that holds a key can always hand it on, which is what the encryption app's skill
 // says the design trusts. `one` is ONE_PROGRAM, or the installed one, and the device is ONE_HOME's.
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { homedir } from "node:os"
-
-// passkey.ts asks a passkey's PRF for its network's host as it loads, which nothing here uses.
-Object.assign(globalThis, { location: { host: "" } })
-const { check, forDevice, forServers, fromDevice, wrap, xWingOf } = await import("../apps/sign-in/edge/page/passkey.ts")
+import { check, forDevice, forServers, fromDevice, wrap, xWingOf } from "../apps/sign-in/client/passkey.ts"
 
 const [command, scope] = process.argv.slice(2)
 const one = process.env.ONE_PROGRAM ?? "one"
