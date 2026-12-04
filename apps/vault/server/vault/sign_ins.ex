@@ -204,9 +204,10 @@ defmodule Vault.SignIns do
     # Signed in, it's ready: whatever it needed of its person is done, and the app they signed in for has access, as
     # their signing in says.
     Items.write!(call, db, name, Map.put(Items.kept_by(call, app, name, service["hosts"]), "id", id), :person, fn record ->
+      # Its new tokens first, which the edge seals again for any new site with nobody's device asking, as it made them.
       record
-      |> Items.add_hosts(call, db, service["hosts"])
       |> kept_tokens(service, tokens)
+      |> Items.add_hosts(call, db, service["hosts"])
       |> put_in(["oauth", "sign_in"], sign_in["state"])
       |> Map.put("status", nil)
       |> Map.update!("access", &Enum.uniq(&1 ++ [app]))
@@ -478,16 +479,20 @@ defmodule Vault.SignIns do
       try do
         renew(call, db, item)
       rescue
-        error in [RuntimeError, Call.Refused] ->
+        error in [RuntimeError, Call.Refused, Secrets.Unproven] ->
           Store.change!(db, item, &let_go(&1, mine))
           reraise error, __STACKTRACE__
       end
 
     case renewal do
-      {:ok, tokens} -> Store.change!(db, item, &renewed_with(&1, refresh, tokens, mine))
+      {:ok, tokens} -> Items.away(call, db, Store.change!(db, item, &renewed_with(&1, refresh, tokens, mine)), tokens["unproven"])
       :ended -> ended!(call, db, item, refresh, mine)
     end
   end
+
+  # Whether an item's person is asked to sign in again: what a renewal fixes, unlike being asked to allow it while
+  # they're away (`Vault.Items.away/4`).
+  defp signing_in?(record), do: get_in(record, ["status", "state"]) == "needs_action" and get_in(record, ["status", "action", "tool"]) != "grant"
 
   # The tokens a renewal of `refresh` gave, kept unless the item holds another refresh token now, as one signed in
   # again does, whose are the ones to use. Renewed, nothing says it must sign in again.
@@ -496,7 +501,7 @@ defmodule Vault.SignIns do
 
     cond do
       Items.fields(record)["refresh_token"] != refresh -> record
-      get_in(record, ["status", "state"]) == "needs_action" -> record |> kept_tokens(record["oauth"], tokens) |> Map.put("status", nil)
+      signing_in?(record) -> record |> kept_tokens(record["oauth"], tokens) |> Map.put("status", nil)
       true -> kept_tokens(record, record["oauth"], tokens)
     end
   end
@@ -524,7 +529,7 @@ defmodule Vault.SignIns do
       get_in(marked, ["status", "state"]) != "needs_action" ->
         raise Call.Refused, "#{item["name"]}'s sign-in is being renewed. Try again in a moment."
 
-      get_in(item, ["status", "state"]) != "needs_action" ->
+      not signing_in?(item) ->
         Call.changed(call)
 
         Store.notify(
