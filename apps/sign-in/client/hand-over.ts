@@ -95,7 +95,7 @@ async function sealedTo(asks: Asks, who: string): Promise<[string, Held][]> {
 /// servers that should hold the keys of what's encrypted for the scope and don't. By what each is called.
 const going = (held: Held, device?: string) => [
   ...(device ? held.asking.filter((asked) => asked.device === device).map((asked) => asked.name) : []),
-  ...held.access.flatMap((artifact) => artifact.missing.filter((server) => server.x_wing).map((server) => server.name ?? server.key.slice(0, 8))),
+  ...held.access.flatMap((artifact) => artifact.missing.map((server) => server.name ?? server.key.slice(0, 8))),
 ]
 
 /**
@@ -126,10 +126,10 @@ async function handOver(asks: Asks, key: Uint8Array<ArrayBuffer>, owner: string,
       if (!asked.x_wing) throw new Error(`${asked.name}'s app is too old to hold your key. Update it, then choose Unlock with Passkey on it again.`)
       store.device = { key: device, name: asked.name, ...(await forDevice(key, owner, device, asked.x_wing)) }
     }
-    // Only servers that published an X-Wing key are handed keys: what's encrypted is encrypted with X-Wing.
+    // What's encrypted is encrypted with X-Wing, so a server that hasn't published its key isn't handed any (`missing` has none).
     store.artifacts = await Promise.all(
       held.access.flatMap(({ artifact, epoch, servers, missing, extra }) => {
-        if (!missing.some((server) => server.x_wing) && !extra.length) return []
+        if (!missing.length && !extra.length) return []
         const should = [...servers, ...missing].filter((server) => server.x_wing && !extra.some((other) => other.key === server.key))
         return should.length ? [forServers(opened, artifact, epoch, should as { key: string; x_wing: string }[])] : []
       }),

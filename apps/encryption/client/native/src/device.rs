@@ -164,7 +164,7 @@ pub async fn to_servers(client: &Client) -> Result<Value> {
     for standing in holds["access"].as_array().into_iter().flatten() {
         let listed = |what: &str| standing[what].as_array().cloned().unwrap_or_default();
         let (servers, missing, extra) = (listed("servers"), listed("missing"), listed("extra"));
-        if !missing.iter().any(|server| x_wing(&server)) && extra.is_empty() {
+        if missing.is_empty() && extra.is_empty() {
             continue;
         }
         let should: Vec<&Value> = servers

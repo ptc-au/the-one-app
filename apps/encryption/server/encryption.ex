@@ -244,7 +244,7 @@ defmodule Encryption do
 
   @doc """
   How each artifact encrypted for `owner` stands: its epoch, the servers that hold its keys, those that should and don't
-  (`missing`), and those that hold them and shouldn't (`extra`), each with what its machine is called, and each of
+  (`missing`, only those that published an X-Wing key: the others can't be handed any yet), and those that hold them and shouldn't (`extra`), each with what its machine is called, and each of
   those as a person reads it (`problems`). An artifact is known once a server that should hold its keys ran a call of it (`Encryption.Keys`),
   and `named` are more, as the apps that keep them name them before then (`encrypted/1`).
   """
@@ -260,21 +260,25 @@ defmodule Encryption do
     artifact = %Artifact{prefix: name <> "/"}
     %{epoch: epoch, servers: held} = held(artifact)
     should = should()
-    {missing, extra} = {should -- held, held -- should}
+    x_wings = x_wings(Enum.uniq(should ++ held))
+    # One that hasn't published its X-Wing key yet can't be handed any (`x_wings/1`), so it isn't waiting for one
+    # anyone can give: it's when it publishes, as it starts.
+    {missing, extra} = {for(server <- should -- held, x_wings[server], do: server), held -- should}
 
     %{
       artifact: keyed_name(name),
       epoch: epoch,
-      servers: names(held),
-      missing: names(missing),
-      extra: names(extra),
+      servers: names(held, x_wings),
+      missing: names(missing, x_wings),
+      extra: names(extra, x_wings),
       problems: gaps(owner, missing, extra)
     }
   end
 
   # Each server with what its machine is called and the X-Wing key it published (`x_wings/1`), `nil` before it has.
-  defp names(servers) do
-    x_wings = x_wings(servers)
+  defp names(servers), do: names(servers, x_wings(servers))
+
+  defp names(servers, x_wings) do
     for server <- servers, do: %{key: server, name: Servers.name(server), x_wing: x_wings[server]}
   end
 
@@ -581,7 +585,7 @@ defmodule Encryption do
         properties: %{
           artifact: %{type: "string"},
           servers: %{type: "array", items: server, description: "The servers that hold it"},
-          missing: %{type: "array", items: server, description: "Servers that act for you and are waiting for it"},
+          missing: %{type: "array", items: server, description: "Servers that act for you and are waiting for it, which published an X-Wing key to be handed it by"},
           extra: %{type: "array", items: server, description: "Servers that hold it and don't act for you"},
           problems: %{type: "array", items: %{type: "string"}, description: "Each of those, as a person reads it"}
         },
