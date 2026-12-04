@@ -160,7 +160,7 @@ defmodule SoftwareUpdate do
   def call("dev_builds", _inputs, call), do: listed(call)
 
   def call("set_dev_build", %{"device" => device, "on" => on}, call) do
-    if device not in Enum.map(devices(call), & &1["id"]), do: raise("There's no device with the id #{device}: `dev_builds` lists them.")
+    if device not in Enum.map(devices(call), & &1["id"]), do: raise(Call.Refused, "There's no device with the id #{device}: `dev_builds` lists them.")
 
     Artifact.update(call.own, "dev_builds", fn was ->
       off = if was, do: JSON.decode!(was)["off"], else: []
@@ -174,7 +174,7 @@ defmodule SoftwareUpdate do
 
   def call("set_testflight_link", %{"link" => link}, call) do
     if link != nil and not String.starts_with?(link, "https://testflight.apple.com/join/"),
-      do: raise("A public TestFlight link is https://testflight.apple.com/join/<code>, as App Store Connect gives it.")
+      do: raise(Call.Refused, "A public TestFlight link is https://testflight.apple.com/join/<code>, as App Store Connect gives it.")
 
     if link, do: Artifact.update(call.own, "testflight", fn _was -> link end), else: Artifact.remove(call.own, "testflight")
     %{testflight: link}
@@ -183,17 +183,17 @@ defmodule SoftwareUpdate do
   def call("installer", %{"name" => name}, call) do
     case Enum.find(kept(call), fn {_platform, installer} -> installer["name"] == name end) do
       {platform, installer} -> Map.merge(shown(platform, installer), %{link: Artifact.link(call.own, installer["file"], :read, name).url})
-      nil -> raise "The network has no installer named #{name}: `installers` lists them."
+      nil -> raise Call.Refused, "The network has no installer named #{name}: `installers` lists them."
     end
   end
 
   def call("publish_installer", %{"platform" => platform, "name" => name, "build" => build, "file" => file} = inputs, call) do
-    if String.contains?(name, ["/", "\\"]) or String.trim(name) != name or name == "", do: raise("An installer's name is a file's name, with no folder: the PTC App.dmg")
+    if String.contains?(name, ["/", "\\"]) or String.trim(name) != name or name == "", do: raise(Call.Refused, "An installer's name is a file's name, with no folder: the PTC App.dmg")
 
     size =
       case Artifact.size(call.own, file) do
         {:ok, size} -> size
-        _absent -> raise "#{file} didn't arrive: send the installer to its upload's link first."
+        _absent -> raise Call.Refused, "#{file} didn't arrive: send the installer to its upload's link first."
       end
 
     before = kept(call)[platform]
