@@ -7,7 +7,8 @@ use super::*;
 pub async fn update(client: &Client) -> Result<String> {
     let here = Here::of(&client::home()?);
     // A server is taken to the latest build, as every other, by its network's update: this is its Update Now.
-    if settled(client, &here, true).await?.server_membership != ServerMembership::Inactive {
+    settled(client, &here, true).await?;
+    if server().is_some() {
         let said = crate::said(crate::tasks::result(client, "update", json!({})).await?)?;
         return Ok(match take_program(client).await? {
             Some(build) => format!("{said}\nThis device's one is the build {build} now, which its server runs from its next start."),
@@ -156,9 +157,12 @@ pub fn replaced() -> bool {
 }
 
 /// This device's server, if it's one or becoming or stopping being one: its key, `server_membership` and the stage.
+/// Only a machine given the network's keys is one (`keyed`): the record of one that served a person or a group is a
+/// device's, which no network's update takes on, so a `one` that waited on it to was never taken (`linux`, 4 Dec).
 pub fn server() -> Option<Value> {
     let here = Here::of(&client::home().ok()?);
-    let record = here.read().ok().filter(|record| record.server_membership != ServerMembership::Inactive)?;
+    let record =
+        here.read().ok().filter(|record| record.server_membership != ServerMembership::Inactive && keyed(&here))?;
     let key = here.key().ok()?;
     Some(json!({
         "key": key,
