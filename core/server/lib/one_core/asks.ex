@@ -81,10 +81,15 @@ defmodule OneCore.Asks do
     for {target, within, result} <- results,
         result != nil,
         why = why(result, within),
-        do: Logger.warning("Asking #{inspect(target)} failed: #{why}")
+        do: Logger.warning("Asking #{named(target)} failed: #{why}")
 
     {answers, failed}
   end
+
+  # What a target is called in the log: a device or a machine by its name, a server by its machine's.
+  defp named(%{name: name}) when is_binary(name), do: name
+  defp named(<<_::binary-size(64)>> = key), do: OneCore.Servers.name(key) || String.slice(key, 0, 8)
+  defp named(target), do: inspect(target)
 
   @doc """
   The deadline a target has at `now`, of `deadline` it's given, where it last `missed` (`{at, wait}`: it isn't asked
