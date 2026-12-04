@@ -82,6 +82,11 @@ const look = styles({
   // Raycast's on a computer, 11px; iOS's on a phone, its footnote inset to the rows' words.
   heading: { font: tokens.type.small, color: tokens.colour.secondaryLabel },
   touchHeading: { paddingInline: tokens.grid[4] },
+  // A heading that opens and closes its section: its caret before it, in line with the rows' words.
+  toggle: { flexDirection: "row", alignItems: "center", gap: tokens.grid[1], color: tokens.colour.secondaryLabel },
+  // The heading's inset is its caret's, which the words follow.
+  collapsibleHeading: { paddingInline: 0 },
+  groupedToggle: { paddingInline: tokens.grid[3] },
   // Above a card in grouped cards: the group's name, as Raycast's Settings heads one, in line with the card's words.
   groupedHeading: { font: tokens.type.medium, fontWeight: tokens.weight.medium, color: tokens.colour.label, paddingInline: tokens.grid[3], paddingTop: tokens.grid[2], paddingBottom: tokens.grid[1] },
   // What's in a screen keeps a readable width in the middle of its room, as macOS's System Settings' and Raycast's
@@ -582,19 +587,34 @@ function Heading(props: { level: number; "aria-label"?: string; "aria-hidden"?: 
 }
 
 /// `<Section heading="This week">...</Section>`: a part of a screen under a small grey heading.
-export function Section(props: { heading?: JSX.Element; "aria-label"?: string; children?: JSX.Element }) {
+/// `<Section heading="Apps" expanded={open()} onExpandedChange={setOpen}>...</Section>`: one that its heading opens and
+/// closes, with a caret before it, as a sidebar's sections do in Slack, Finder and SwiftUI's `Section(isExpanded:)`:
+/// closed, only its heading shows.
+export function Section(props: { heading?: JSX.Element; "aria-label"?: string; expanded?: boolean; onExpandedChange?: (expanded: boolean) => void; children?: JSX.Element }) {
   // Grouped cards head their groups, and so does a sidebar under a finger, which is drawn as them.
   const style = useContext(ListStyle)
   const grouped = () => style === "insetGrouped" || (style === "sidebar" && touch())
+  const collapsible = () => props.onExpandedChange !== undefined
+  const open = () => !collapsible() || props.expanded !== false
+  const heading = () => (
+    <Heading level={2} aria-label={props["aria-label"]} style={[look.heading, touch() && look.touchHeading, grouped() && look.groupedHeading, collapsible() && look.collapsibleHeading]}>
+      {props.heading}
+    </Heading>
+  )
   return (
     <View style={look.section}>
       <Show when={props.heading}>
-        <Heading level={2} aria-label={props["aria-label"]} style={[look.heading, touch() && look.touchHeading, grouped() && look.groupedHeading]}>
-          {props.heading}
-        </Heading>
+        <Show when={collapsible()} fallback={heading()}>
+          <Pressable role="button" aria-expanded={open() ? "true" : "false"} onPress={() => props.onExpandedChange?.(!open())} style={[look.toggle, touch() && look.touchHeading, grouped() && look.groupedToggle]}>
+            <Icon name={open() ? "caret-down" : "caret-right"} />
+            {heading()}
+          </Pressable>
+        </Show>
       </Show>
       {/* An `Empty` in a part of the list is that part's, not the list's: its split still has rows to pick. */}
-      <Blank value={() => {}}>{props.children}</Blank>
+      <Show when={open()}>
+        <Blank value={() => {}}>{props.children}</Blank>
+      </Show>
     </View>
   )
 }

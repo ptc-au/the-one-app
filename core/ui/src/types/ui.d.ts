@@ -337,7 +337,9 @@ export declare function Screen(props: { heading?: Element; action?: Element; flo
 /** One thing to do at the tips' foot: what it says, an icon, and what does it. */
 export type Action = { label: string; icon?: IconName; onAction: () => void }
 export declare function Tips(props: { tips: Tip[]; action?: Action }): Element
-export declare function Section(props: { heading?: Element; "aria-label"?: string; children?: Element }): Element
+/** With `onExpandedChange`, its heading opens and closes it, a caret before it, as a sidebar's sections do in Slack and
+ * SwiftUI's `Section(isExpanded:)`: closed, only its heading shows. */
+export declare function Section(props: { heading?: Element; "aria-label"?: string; expanded?: boolean; onExpandedChange?: (expanded: boolean) => void; children?: Element }): Element
 /** A row that scrolls sideways from the window's edge to its edge, its first item where the screen's column starts (`style` may say its `gap`). */
 export declare function Shelf(props: { role?: "group" | "toolbar" | "list"; "aria-label"?: string; style?: Styles<"gap">; children?: Element }): Element
 /** What's open in it is a screen of the page's: `open={toolInput("notes_list").name === "notes_note"}`, opened with
@@ -383,6 +385,8 @@ export declare function Row(props: {
   /** Pressed, with where it's drawn; Return in a listbox opens it with none. As React Native's `onPress`. */
   onPress?: (event?: Located) => void
   current?: boolean
+  /** What's new in it the person hasn't seen, its heading bold, as Slack's channels and Mail's messages are. */
+  unread?: boolean
   control?: Element
   action?: Element
   /** Something destructive it does, its heading red. */

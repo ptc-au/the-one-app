@@ -95,6 +95,27 @@ const Sections = () => (
   </>
 )
 
+/// A sidebar's sections that their headings open and close, as Slack's are, its unread channels bold with a count.
+const Channels = () => {
+  const [apps, setApps] = createSignal(true)
+  return (
+    <ListStyle value="sidebar">
+      <Section heading="Channels">
+        <List>
+          <Row heading="# feedback" unread badge={<Badge>3</Badge>} onPress={() => {}} />
+          <Row heading="# general" current onPress={() => {}} />
+        </List>
+      </Section>
+      <Section heading="Apps" expanded={apps()} onExpandedChange={setApps}>
+        <List>
+          <Row heading="# claims" onPress={() => {}} />
+          <Row heading="# vault" unread badge={<Badge>1</Badge>} onPress={() => {}} />
+        </List>
+      </Section>
+    </ListStyle>
+  )
+}
+
 const Details = () => (
   <Section heading="Information">
     <Metadata>
@@ -227,6 +248,20 @@ export default {
     },
   },
   "Lists/Sections under a finger": { touch: true, render: Sections },
+  "Lists/A sidebar's sections closed and opened on a computer": {
+    touch: false,
+    size: [320, 400],
+    render: Channels,
+    checks: {
+      "Its heading closes and opens it": [
+        { press: { role: "button", name: "Apps" } },
+        { expect: { gone: { text: "# claims" } } },
+        { press: { role: "button", name: "Apps" } },
+        { expect: { shown: { text: "# claims" } } },
+      ],
+    },
+  },
+  "Lists/A sidebar's sections under a finger": { touch: true, render: Channels },
   "Lists/Rows with a badge and a meta line under a finger": {
     touch: true,
     render: () => (
