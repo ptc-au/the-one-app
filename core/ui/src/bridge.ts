@@ -6,7 +6,7 @@ import type { Host, Sandbox } from "./calls.ts"
 import type { Event, Events } from "./drawing-primitives/renderer.ts"
 import type * as Page from "./types/ui.d.ts"
 import { readable, whole } from "./words.ts"
-import { asStatus, reason, type RpcStatus } from "./status.ts"
+import { asStatus, reason, requestId, type RpcStatus } from "./status.ts"
 import { toast } from "./styled-components/toast.tsx"
 import * as retryer from "./request.ts"
 
@@ -68,14 +68,18 @@ let passing = { press: undefined as number | undefined, used: false }
 /// Telemetry: what threw in a listener or a timer, a promise nothing handled, and what an `<Errored>` boundary caught
 /// and shows, with where it was thrown from its stack, and the stack, which a native client puts in the source by its
 /// bundles' sourcemaps.
-const logged = (message: unknown, file?: string, line?: number, stack?: string) =>
+///
+/// A call that failed isn't: its server logged it, with its trace id (`RequestInfo`), which the error says, so the page
+/// that says it again at each part that throws it, and where nothing handles it, would make one failure many lines.
+const logged = (message: unknown, file?: string, line?: number, stack?: string, error?: unknown) =>
+  requestId((error as { status?: RpcStatus } | undefined)?.status) === undefined &&
   host?.post({ jsonrpc: "2.0", method: "notifications/message", params: { level: "error", data: { message: String(message), file, line, stack } } })
-addEventListener("error", ({ message, filename, lineno, error }) => logged(message, filename, lineno, error?.stack))
-addEventListener("unhandledrejection", ({ reason }) => logged(reason?.message ?? reason, undefined, undefined, reason?.stack))
+addEventListener("error", ({ message, filename, lineno, error }) => logged(message, filename, lineno, error?.stack, error))
+addEventListener("unhandledrejection", ({ reason }) => logged(reason?.message ?? reason, undefined, undefined, reason?.stack, reason))
 configureClientErrors({
   onError(error) {
     const [, file, line] = /([a-z]+:\/\/[^\s()]+?):(\d+):\d+/.exec((error as Error)?.stack ?? "") ?? []
-    logged(whole(error), file, line ? Number(line) : undefined, (error as Error)?.stack)
+    logged(whole(error), file, line ? Number(line) : undefined, (error as Error)?.stack, error)
   },
 })
 
