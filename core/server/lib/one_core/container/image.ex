@@ -53,7 +53,11 @@ defmodule OneCore.Container.Image do
       do: raise("this server has no Podman to build its image with, which every network server needs: deploy it on one that has")
 
     State.stage(State.id(), "Building its image from #{folder}/Dockerfile")
-    work = Path.join(System.tmp_dir!(), "one-image-build-#{hash}-#{System.unique_integer([:positive])}")
+    # One folder for what's built from these files: a server stopped while it builds or uploads (as it is for each
+    # update) leaves its folder, an image's archive of hundreds of MB in a /tmp that's often in memory, and the next
+    # build of the same files starts by clearing it.
+    work = Path.join(System.tmp_dir!(), "one-image-build-#{hash}")
+    File.rm_rf!(work)
 
     try do
       for {path, content} <- inputs do
