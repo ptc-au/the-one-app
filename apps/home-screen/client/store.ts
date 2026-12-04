@@ -46,9 +46,9 @@ export const [pins, setPins] = createSignal(false)
 /// The arrow keys move a highlight over Home's apps and widgets (`leave` puts it away).
 export const [launcher, setLauncher] = createSignal(false)
 /// Its device, for the tips and onboarding: its build's kind of machine (`target`), whether it's a browser, which has
-/// no shortcut, its network's address, and whether it's one of the network's servers, or becoming one.
-export const [device, setDevice] = createSignal<{ target?: string; web?: boolean; network?: string; server?: boolean; mac?: boolean }>({})
-client().then(({ pinsShortcuts, launcher, target, web, network, server, mac }) => (setPins(!!pinsShortcuts), setLauncher(!!launcher), setDevice({ target, web, network, server: !!server, mac: !!mac })), () => {})
+/// no shortcut, and its network's address.
+export const [device, setDevice] = createSignal<{ target?: string; web?: boolean; network?: string; mac?: boolean }>({})
+client().then(({ pinsShortcuts, launcher, target, web, network, mac }) => (setPins(!!pinsShortcuts), setLauncher(!!launcher), setDevice({ target, web, network, mac: !!mac })), () => {})
 
 /// Every network's app running on this computer, which the launcher switches between, over its search, where there's
 /// more than one (the One App and the PTC App), each by its logo and name and its key (⌘1, ⌘2); asked each time the

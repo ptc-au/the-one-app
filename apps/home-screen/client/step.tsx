@@ -1,5 +1,5 @@
 // A step of onboarding that shows one thing: the network's mark and the step's title and subtitle over a body (what
-// it says and asks) and a picture that shows it, as Your own server and Open from anywhere do. On a computer, the body
+// it says and asks) and a picture that shows it, as Open from anywhere does. On a computer, the body
 // and Continue are beside the picture, under the heading; on a phone, the picture is over the body, under the heading
 // and the step's `progress`.
 import { Show } from "solid-js"

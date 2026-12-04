@@ -30,7 +30,6 @@ import { Carried, createCarry } from "./carry.tsx"
 import { Welcome } from "./welcome.tsx"
 import { GetApp, offered } from "./get-app.tsx"
 import { ConnectAI } from "./connect.tsx"
-import { computer, OwnServer } from "./own-server.tsx"
 import { OpenFromAnywhere } from "./open-from-anywhere.tsx"
 import { shortcut } from "./shortcut.tsx"
 import { VaultStep, vaultStep } from "./vault.tsx"
@@ -44,7 +43,7 @@ const drawn = createMemo(() => client().then(({ runtimeVersion }) => runtimeVers
 /// its last.
 const [replaying, setReplaying] = createSignal(false)
 /// Which the Vault's step is, Set Up or Unlock, while either is still to be seen or onboarding's shown again, asked
-/// again as each step goes on: the one before may have made this computer a server that's waiting for its person's key.
+/// again as each step goes on.
 const vaultNeed = createMemo(() => (replaying() || ["vault", "vault-unlock"].some((tip) => tips.seen?.includes(tip) === false) ? vaultStep() : undefined))
 /// Whether an AI already uses the network as whoever's looking: an assistant let in (Claude, ChatGPT), or `one` run in a
 /// terminal, as a coding agent runs it (`command`), among their devices. Where that can't be asked, it's taken as one
@@ -53,17 +52,15 @@ const devices = createProjection(() => json<{ devices: { kind: string; command?:
 const assisted = () => devices.failed || devices.devices.some((device) => device.kind === "assistant" || !!device.command)
 /// Onboarding's steps, in order, each by the tip that keeps that its person's gone on from it, its name in the progress
 /// over it, the devices it shows on (`here`): Welcome on every one that draws it, Get the App after it in a browser, Connect your AI after that where no AI
-/// uses the network as them yet, Open from anywhere on a computer's app, whose launcher has a shortcut, Your own server
-/// on a computer's app that isn't one of the network's servers, and last the Vault's where it needs a passkey: Set Up
+/// uses the network as them yet, Open from anywhere on a computer's app, whose launcher has a shortcut, and last the Vault's where it needs a passkey: Set Up
 /// Your Vault once, and Unlock Your Vault once, on the first device that can't open it (`vaultStep`); and where it shows
 /// again, as they chose to see onboarding again (`again`): on every device it's for, done or not, showing it done (an
-/// AI connected, this computer a server already, the Vault unlocked here) with Continue.
+/// AI connected, the Vault unlocked here) with Continue.
 const steps = [
   { tip: "welcome", name: "Welcome", Step: Welcome, here: () => drawn() >= 6, again: () => drawn() >= 6 },
   { tip: "get-app", name: "Get the App", Step: GetApp, here: () => drawn() >= 6 && !!device().web && !offered.failed, again: () => drawn() >= 6 && !!device().web },
   { tip: "connect-ai", name: "Connect your AI", Step: ConnectAI, here: () => drawn() >= 6 && !assisted(), again: () => drawn() >= 6 },
   { tip: "shortcut", name: "Open from anywhere", Step: OpenFromAnywhere, here: () => drawn() >= 6 && !!shortcut(), again: () => drawn() >= 6 && !!shortcut() },
-  { tip: "own-server", name: "Your own server", Step: OwnServer, here: () => !!computer(device().target) && !device().server, again: () => !!computer(device().target) },
   { tip: "vault", name: "Passkey", Step: (size: StepProps) => <VaultStep kind="set-up" {...size} />, here: () => drawn() >= 6 && vaultNeed() === "set-up", again: () => drawn() >= 6 && vaultNeed() === "set-up" },
   { tip: "vault-unlock", name: "Vault", Step: (size: StepProps) => <VaultStep kind="unlock" {...size} />, here: () => drawn() >= 6 && vaultNeed() === "unlock", again: () => drawn() >= 6 && vaultNeed() !== "set-up" && vaultNeed() !== null },
 ]

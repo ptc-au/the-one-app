@@ -227,8 +227,7 @@ const [working, setWorking] = createSignal<string>()
 /// Whether this device is becoming a server (`true`) or stopping being one (`false`), while it is.
 const [serving, setServing] = createSignal<boolean>()
 
-/// Makes this computer a server of its person's, or with `now` false, no longer one: the switch here, and Onboarding's
-/// Your own server's (apps/home-screen/client/own-server.tsx).
+/// Makes this computer a server of its person's, or with `now` false, no longer one: the switch here.
 async function serve(now: boolean) {
   setServing(now)
   await doing(() => client({ serve: now }).then(({ message }) => toast(message)))
