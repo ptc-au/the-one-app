@@ -37,6 +37,12 @@ pub const ASSUMPTIONS: &[Assumption] = &[
         doc: "https://developers.cloudflare.com/workers/reference/security-model/",
         rules_out: "a hacked server adding its own key as one of a person's devices",
     },
+    Assumption {
+        id: "edge-signs-only-whose-it-knows",
+        says: "The edge signs a browser's or an assistant's call for the person whose session or token it is (`apps/sign-in/edge/signed.ts`), with a key from its database's secret, which Cloudflare holds and no network server reads.",
+        doc: "https://developers.cloudflare.com/d1/reference/data-security/",
+        rules_out: "a hacked server signing a call as a person's browser",
+    },
 ];
 
 // Not assumed, so the code is right without it:
