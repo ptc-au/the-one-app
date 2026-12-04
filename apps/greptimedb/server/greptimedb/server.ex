@@ -41,6 +41,11 @@ defmodule GreptimeDB.Server do
     {:ok, nil}
   end
 
+  # What its container is given, made once, in its own process, which knows whom it runs for.
+  @impl GenServer
+  def handle_call(:env, _from, nil), do: with(env = env(), do: {:reply, env, env})
+  def handle_call(:env, _from, env), do: {:reply, env, env}
+
   # GreptimeDB as a server before this code ran it on its own disk (`running.json`), stopped and its files gone: it
   # runs in the network's container now.
   defp stop_local(folder) do
@@ -111,15 +116,15 @@ defmodule GreptimeDB.Server do
 
   # Its container up, and its address and what it was given.
   defp ready!(service) do
-    env = env(service)
+    env = GenServer.call(service, :env, 30_000)
     {OneCore.Container.start(service, @image, network: true, env: env, memory: @memory, idle: @idle), env}
   end
 
   # What its container is given: its bucket and keys, by the app for whoever it runs for here, and its users'
   # passwords, made from the bucket's secret key.
-  defp env(service) do
+  defp env do
     who = List.first(OneCore.Service.acts_for()) || raise "greptimedb doesn't run for anyone on this server yet"
-    bucket = OneCore.Service.app(service, who, :bucket)
+    bucket = OneCore.Service.app(self(), who, :bucket)
     password = &Base.url_encode64(:crypto.mac(:hmac, :sha256, bucket["secret_access_key"], "greptimedb " <> &1), padding: false)
 
     %{
