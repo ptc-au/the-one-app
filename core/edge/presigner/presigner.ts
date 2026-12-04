@@ -63,9 +63,11 @@ const OPEN = /^(?:(?:(?:users|groups)\/[^/]+\/|network\/)apps\/.*|network\/(?:se
 /**
  * An app's icon, kept by its SHA-256 the first time a server gives its address (`OneCore.Apps.Icons`): what an app's
  * code says, which every server reads already. Any of the network's servers writes one, which lands only once, and
- * reads them all, a person's own as much as the network's, since each gives the icons of the apps it runs.
+ * reads them all, a person's own as much as the network's, since each gives the icons of the apps it runs. It's kept
+ * under `cache/`, with what else the servers make again when it's missing; servers of a build before that keep it at
+ * `icons/`.
  */
-const ICON = /^icons\/[0-9a-f]{64}$/;
+const ICON = /^(?:cache\/)?icons\/[0-9a-f]{64}$/;
 /**
  * A key is parts joined by `/`, none empty or starting with a dot: a `..` would leave the prefix that says whose
  * it is. What's listed is the start of a key, so its last part can be empty.
