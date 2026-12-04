@@ -255,7 +255,7 @@ defmodule GoogleSheets do
 
   defp id(given) do
     given = String.trim(given)
-    if given == "", do: raise("Give spreadsheetId: the spreadsheet's id or address.")
+    if given == "", do: raise(OneCore.Call.Refused, "Give spreadsheetId: the spreadsheet's id or address.")
 
     case Regex.run(~r/\/d\/([a-zA-Z0-9_-]+)/, given) do
       [_all, id] -> id
