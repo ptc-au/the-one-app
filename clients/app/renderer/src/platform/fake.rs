@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 
 use super::{Input, WindowId, WindowOptions};
-use crate::geometry::{DevicePixels, Pixels, Size};
+use crate::geometry::{DevicePixels, Edges, Pixels, Size};
 use crate::view::Cursor;
 
 pub struct Display {
@@ -128,6 +128,8 @@ pub struct NativeWindow {
     seen: Cell<bool>,
     /// Whether a surface holds it (`surface`).
     held: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// What its system covers of it, in points, as it last told it (`Windows::insets`).
+    insets: Cell<Edges<f32>>,
 }
 
 /// A window's surface, while it's alive: a system's window takes one at a time (DirectComposition takes a window for
@@ -163,6 +165,15 @@ impl NativeWindow {
 
     pub fn device_size(&self) -> Size<DevicePixels> {
         self.size.get()
+    }
+
+    /// What its system covers of it, in points, as it last told it, before its page is there too.
+    pub fn insets(&self) -> Edges<f32> {
+        self.insets.get()
+    }
+
+    pub(super) fn set_insets(&self, insets: Edges<f32>) {
+        self.insets.set(insets);
     }
 
     /// The window it is, as X11's names it, which nothing reads here.
@@ -374,12 +385,12 @@ impl Display {
         if options.title_row && options.panel.is_none() && self.phone.get().is_none() {
             self.push(id, Input::Lights(LIGHTS));
         }
-        Ok(NativeWindow { id, size: Cell::new(Size { width: device(size.width.0), height: device(size.height.0) }), scale: self.scale, slid: Cell::new(0.0), moved: Cell::new(super::rail::Moved::STILL), shown: Cell::new(false), seen: Cell::new(false), held: Default::default() })
+        Ok(NativeWindow { id, size: Cell::new(Size { width: device(size.width.0), height: device(size.height.0) }), scale: self.scale, slid: Cell::new(0.0), moved: Cell::new(super::rail::Moved::STILL), shown: Cell::new(false), seen: Cell::new(false), held: Default::default(), insets: Cell::default() })
     }
 
     /// A part of a panel's: a window of its own for each pane of the system's glass its page asks for, as on a Mac.
     pub fn open_part(&self, parent: &NativeWindow, _: usize) -> anyhow::Result<NativeWindow> {
-        Ok(NativeWindow { id: parent.id, size: Cell::new(Size { width: DevicePixels(1), height: DevicePixels(1) }), scale: self.scale, slid: Cell::new(0.0), moved: Cell::new(super::rail::Moved::STILL), shown: Cell::new(true), seen: Cell::new(true), held: Default::default() })
+        Ok(NativeWindow { id: parent.id, size: Cell::new(Size { width: DevicePixels(1), height: DevicePixels(1) }), scale: self.scale, slid: Cell::new(0.0), moved: Cell::new(super::rail::Moved::STILL), shown: Cell::new(true), seen: Cell::new(true), held: Default::default(), insets: Cell::default() })
     }
 
     pub fn summon(&self, window: &NativeWindow, _: &super::Places, _: Size<Pixels>, _: Option<crate::geometry::Bounds<f32>>) {

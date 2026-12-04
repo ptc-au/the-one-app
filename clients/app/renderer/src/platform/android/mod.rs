@@ -248,7 +248,7 @@ impl Display {
         })
         .ok_or_else(|| anyhow::anyhow!("the activity didn't make a view"))?;
         let density = java(|env, host| env.call_static_method(<&JClass>::from(host.as_obj()), "density", "()F", &[])?.f()).unwrap_or(1.0);
-        Ok(NativeWindow { view, surface: None, device: Cell::new(Size { width: DevicePixels(1), height: DevicePixels(1) }), density, a11y: None, revealed: None })
+        Ok(NativeWindow { view, surface: None, device: Cell::new(Size { width: DevicePixels(1), height: DevicePixels(1) }), density, a11y: None, revealed: None, insets: Cell::default() })
     }
 
     pub fn close(&self, window: &NativeWindow) {
@@ -376,6 +376,9 @@ pub struct NativeWindow {
     a11y: Option<a11y::A11y>,
     /// The field last scrolled into view, and the size and insets the window had then.
     revealed: Option<(Id, Size<DevicePixels>, Edges<f32>)>,
+    /// What the system's bars, the display's cutout and the keyboard cover of it, in points, as Android last told its
+    /// view (`nativeInsets`), whenever it likes: before its page is there too.
+    insets: Cell<Edges<f32>>,
 }
 
 /// A view as `Display::arrange` would place it, which a phone's never does.
@@ -404,6 +407,15 @@ impl NativeWindow {
 
     pub fn device_size(&self) -> Size<DevicePixels> {
         self.device.get()
+    }
+
+    /// What the system covers of it, in points, as Android last told it (`nativeInsets`).
+    pub fn insets(&self) -> Edges<f32> {
+        self.insets.get()
+    }
+
+    pub(super) fn set_insets(&self, insets: Edges<f32>) {
+        self.insets.set(insets);
     }
 
     pub fn size(&self) -> Size<Pixels> {
@@ -642,15 +654,8 @@ pub extern "system" fn Java_app_theone_renderer_NativeHost_nativeScanned(mut env
 pub extern "system" fn Java_app_theone_renderer_NativeView_nativeInsets(_: JNIEnv, _: JObject, id: jlong, left: jint, top: jint, right: jint, bottom: jint) {
     let id = id as WindowId;
     with_windows(|windows| {
-        let Some(window) = windows.windows.get_mut(&id) else { return };
-        let density = window.parts[0].native.density;
-        let Ok(screen) = &mut window.screen else { return };
-        let insets = Edges { top: top as f32 / density, right: right as f32 / density, bottom: bottom as f32 / density, left: left as f32 / density };
-        if screen.insets != insets {
-            screen.insets = insets;
-            window.dirty = true;
-            keyboard(windows, id);
-        }
+        let Some(density) = windows.windows.get(&id).map(|window| window.parts[0].native.density) else { return };
+        windows.insets(id, Edges { top: top as f32 / density, right: right as f32 / density, bottom: bottom as f32 / density, left: left as f32 / density });
     });
 }
 

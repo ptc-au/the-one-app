@@ -63,6 +63,21 @@ impl Windows {
         true
     }
 
+    /// What its system covers of window `id` (a phone's bars, its display's cutout, the keyboard) is `insets` now, in
+    /// points, as a phone's system tells a window whenever it likes, before its page is given it too (`attach`): its
+    /// window keeps it, and its page keeps clear of it from when it has one (`fit`).
+    #[cfg(any(target_os = "android", feature = "fake"))]
+    pub fn insets(&mut self, id: WindowId, insets: crate::geometry::Edges<f32>) {
+        let Some(window) = self.windows.get_mut(&id) else { return };
+        window.parts[0].native.set_insets(insets);
+        if let Ok(screen) = &mut window.screen
+            && screen.insets != insets
+        {
+            screen.insets = insets;
+            window.dirty = true;
+        }
+    }
+
     pub(super) fn create(&mut self, options: WindowOptions, screen: Option<Result<Screen, String>>, on_event: impl FnMut(Event) + 'static) -> anyhow::Result<WindowId> {
         let id = self.next;
         self.next += 1;

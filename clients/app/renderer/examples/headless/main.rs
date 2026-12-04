@@ -283,7 +283,6 @@ fn run(args: &[String], context: &Context, bytecode: Option<&std::path::Path>, o
     let framing: std::rc::Rc<std::cell::RefCell<Vec<(renderer::tree::Id, String)>>> = Default::default();
     let asking = framing.clone();
     screen.make_frame = Some(Box::new(move |node, src, _| asking.borrow_mut().push((node, src.to_owned()))));
-    screen.insets = insets;
     screen.page = tokens_page;
     screen.touch = touch;
     // A phone's, as an iPhone's host says its person's text size: its body text's 17 pt, which the `phone` tokens are made for.
@@ -356,13 +355,12 @@ fn run(args: &[String], context: &Context, bytecode: Option<&std::path::Path>, o
         Event::Blank(why) => *blanking.borrow_mut() = Some(why),
         _ => {}
     };
-    // A panel opens as the app opens a launcher: its window first, summoned as it opens, as one summoned as the app
-    // starts, or opened again in its place on its app's new version, is (the PTC App's on a Mac, 23 Nov), and its
-    // page given it a refresh later, once started (`Windows::opening`).
-    let (id, screen) = match panel {
-        Some(_) => (windows.opening(options, on_event)?, Some(screen)),
-        None => (windows.open(options, Ok(screen), on_event)?, None),
-    };
+    // It opens as the app opens every window (`Windows::opening`): its window first, told what its system covers of it
+    // (`--safe-area`) as a phone's system tells a window once it's on the screen, before its page is there, and its
+    // page given it a refresh later, once started. A panel is summoned as it opens, as one summoned as the app starts,
+    // or opened again in its place on its app's new version, is (the PTC App's on a Mac, 23 Nov).
+    let id = windows.opening(options, on_event)?;
+    windows.insets(id, insets);
     // Each answer on its way (`--latency`) comes at its own time as the clock moves, however it's moved, as a server's
     // does, what it sets off going out then; one still on its way is a request `settle` waits for.
     windows.answering(id, coming.clone());
@@ -399,11 +397,11 @@ fn run(args: &[String], context: &Context, bytecode: Option<&std::path::Path>, o
         })));
     }
     // Its JS runs on a thread of its own, as in a window: each step is drawn once what it set off has run.
-    if let Some(screen) = screen {
+    if panel.is_some() {
         windows.summon(id, std::time::Instant::now(), None);
-        windows.run(1000.0 / 60.0);
-        windows.attach(id, screen);
     }
+    windows.run(1000.0 / 60.0);
+    windows.attach(id, screen);
     windows.wait();
     // The app `--open` names, opened over the Home Screen as its page asks, from its icon, as a phone's app opens an
     // app's window (`clients/app/src/native/`): the size it asks for is a computer's, which a phone's window isn't,
@@ -453,6 +451,8 @@ fn run(args: &[String], context: &Context, bytecode: Option<&std::path::Path>, o
             // Its window first, its page given it once started, as the app opens one (`Windows::opening`).
             opened = windows.opening(options, |_| {}).ok();
             if let Some(id) = opened {
+                // A phone's app's window is the whole screen, which its system covers as it does the Home Screen's.
+                windows.insets(id, insets);
                 windows.run(1000.0 / 60.0);
                 windows.attach(id, screen);
             }

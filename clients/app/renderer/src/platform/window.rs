@@ -18,6 +18,11 @@ pub(super) fn fit(screen: &mut Screen, native: &NativeWindow, id: WindowId, room
         screen.device = native.device(id);
         screen.text_size = Some(text_size());
     }
+    // What its system covers of it, which a phone's tells its window whenever it likes, before its page is there too.
+    #[cfg(any(target_os = "android", target_os = "ios", feature = "fake"))]
+    {
+        screen.insets = native.insets();
+    }
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     {
         let _ = native;
