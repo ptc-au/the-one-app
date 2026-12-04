@@ -150,7 +150,7 @@ defmodule OneCore.Container.Podman do
 
   @impl true
   def handle_call({:start, name, {id, _port, options} = spec}, from, state) do
-    act(%{state | specs: Map.put(state.specs, name, spec)}, &Rules.start(&1, name, id, from, now(), options[:idle]))
+    act(%{state | specs: Map.put(state.specs, name, spec)}, &Rules.start(&1, name, version(id, options), from, now(), options[:idle]))
   end
 
   def handle_call({:stop, name}, _from, state) do
@@ -169,8 +169,8 @@ defmodule OneCore.Container.Podman do
     swept()
 
     state =
-      Enum.reduce(running(), state, fn {name, {image, url, idle}}, state ->
-        elem(act(state, &Rules.adopt(&1, name, image, url, now(), idle)), 1)
+      Enum.reduce(running(), state, fn {name, {version, url, idle}}, state ->
+        elem(act(state, &Rules.adopt(&1, name, version, url, now(), idle)), 1)
       end)
 
     {:noreply, state}
@@ -183,12 +183,12 @@ defmodule OneCore.Container.Podman do
     {:noreply, state} =
       if state.containers == %{},
         do: {:noreply, state},
-        else: act(state, &Rules.gone(&1, Map.new(running(), fn {name, {image, _url, _idle}} -> {name, image} end)))
+        else: act(state, &Rules.gone(&1, Map.new(running(), fn {name, {version, _url, _idle}} -> {name, version} end)))
 
     act(state, &Rules.idle(&1, now()))
   end
 
-  def handle_info({:ran, name, id, result}, state), do: act(state, &Rules.ran(&1, name, id, result, now()))
+  def handle_info({:ran, name, version, result}, state), do: act(state, &Rules.ran(&1, name, version, result, now()))
   def handle_info({:stopped, name}, state), do: act(state, &Rules.stopped(&1, name))
   def handle_info(_, state), do: {:noreply, state}
 
@@ -203,6 +203,7 @@ defmodule OneCore.Container.Podman do
   defp run({:run, name}, state) do
     keeper = self()
     {id, port, options} = state.specs[name]
+    version = version(id, options)
 
     Task.start(fn ->
       result =
@@ -212,7 +213,7 @@ defmodule OneCore.Container.Podman do
           e -> {:error, Exception.message(e)}
         end
 
-      send(keeper, {:ran, name, id, result})
+      send(keeper, {:ran, name, version, result})
     end)
   end
 
@@ -246,7 +247,9 @@ defmodule OneCore.Container.Podman do
           "--label",
           "one.container=#{name}",
           "--label",
-          "one.idle=#{options[:idle]}"
+          "one.idle=#{options[:idle]}",
+          "--label",
+          "one.env=#{env_hash(options[:env])}"
         ] ++
         [
           "--memory",
@@ -304,8 +307,17 @@ defmodule OneCore.Container.Podman do
     e -> raise "The app's container never answered on its port: #{Exception.message(e)}"
   end
 
-  # The containers this server runs here, by name, with their addresses and idle times (five minutes for one started
-  # before they were said).
+  # What a container runs with: its image and what its environment is (`env_hash/1`). One that differs from what's asked
+  # for is replaced (`OneCore.Container.Rules.start/6`), as a Deployment's pod is when its template changes.
+  defp version(id, options), do: {id, env_hash(options[:env])}
+
+  # The environment by hash, so a change to any value is seen with none in a label, which `podman ps` shows.
+  defp env_hash(env) do
+    env |> Enum.sort() |> :erlang.term_to_binary() |> then(&:crypto.hash(:sha256, &1)) |> Base.encode16(case: :lower)
+  end
+
+  # The containers this server runs here, by name, with their versions, addresses and idle times (five minutes for one
+  # started before they were said).
   defp running do
     case podman(
            [
@@ -326,7 +338,7 @@ defmodule OneCore.Container.Podman do
             into: %{},
             do:
               {name,
-               {c["ImageID"], "http://127.0.0.1:#{port["host_port"]}",
+               {{c["ImageID"], (c["Labels"] || %{})["one.env"]}, "http://127.0.0.1:#{port["host_port"]}",
                 String.to_integer((c["Labels"] || %{})["one.idle"] || "300000")}}
 
       _ ->
