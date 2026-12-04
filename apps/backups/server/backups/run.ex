@@ -67,6 +67,8 @@ defmodule Backups.Run do
   # rather than with the rest of the blobs read with it.
   @uploads 8
   @kept_at 8_000_000
+  # How many objects that no backup holds are removed from the storage before they're removed from what's recorded.
+  @forgotten 10_000
   # How often what a backup's walk got through is kept, in milliseconds, which is how much of its work one cut short loses.
   @flush 60_000
   # How often a backup under way says it still is, and how long after it last did it's taken to have been cut short.
@@ -797,23 +799,30 @@ defmodule Backups.Run do
     {length(gone), orphans}
   end
 
-  # Removes the objects recorded after `after_object` that aren't in `held`, a page at a time, from the storage and
-  # then from what's recorded.
-  defp remove_unheld(call, opened, held, after_object) do
+  # Removes the objects recorded after `after_object` that aren't in `held`, a page at a time, from the storage, and then
+  # from what's recorded, `@forgotten` of them at a time, as one that no backup holds is gone from the storage and one
+  # the next prune finds recorded removes again. `removed` is what's gone from the storage and still recorded.
+  defp remove_unheld(call, opened, held, after_object, removed \\ []) do
     case transaction(call, &query(&1, "select object from objects where object > ? order by object limit ?", [after_object, @page])) do
       [] ->
-        :ok
+        forget(call, removed)
 
       page ->
         unheld = for %{"object" => object} <- page, not MapSet.member?(held, object), do: object
         for object <- unheld, do: Destination.remove(opened, "objects/" <> object)
+        removed = unheld ++ removed
 
-        transaction(call, fn db ->
-          for object <- unheld, do: query(db, "delete from objects where object = ?", [object])
-        end)
-
-        remove_unheld(call, opened, held, List.last(page)["object"])
+        removed = if length(removed) >= @forgotten, do: forget(call, removed), else: removed
+        remove_unheld(call, opened, held, List.last(page)["object"], removed)
     end
+  end
+
+  defp forget(call, removed) do
+    transaction(call, fn db ->
+      for object <- removed, do: query(db, "delete from objects where object = ?", [object])
+    end)
+
+    []
   end
 
   @doc """
