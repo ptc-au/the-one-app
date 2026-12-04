@@ -252,6 +252,8 @@ interface Ask {
   tag?: unknown
   /** A list's: where the keys it lists start, as the bucket said with the ones before. */
   after?: string
+  /** A list's first page: the key it lists after, as S3's `start-after` (a page after that is asked for by `after`). */
+  start_after?: string
   /** A list's: whether it lists the folders just under its start, `<start><name>/`, rather than every key. */
   folders?: boolean
   /** A read's: the file name a browser saves it by, which the link's response says (`response-content-disposition`). */
@@ -266,7 +268,7 @@ interface Ask {
 
 /**
  * The ask in `body`, or null if it isn't one: `{read: key}`, `{write: key}` (only if absent), `{replace: key, tag}`
- * (only if unchanged), `{list: prefix, after?, folders?}` or `{remove: key}`. It names one operation, so that what's checked
+ * (only if unchanged), `{list: prefix, after?, start_after?, folders?}` or `{remove: key}`. It names one operation, so that what's checked
  * is what's signed.
  */
 function parse(body: string): Ask | null {
@@ -284,7 +286,7 @@ function parse(body: string): Ask | null {
   if (operation === "replace" && !(typeof ask.tag === "string" && ask.tag !== "" && ask.tag.trim() !== "*")) return null;
   const filename = operation === "read" && typeof ask.filename === "string" && ask.filename !== "" ? ask.filename : undefined;
   const id = (operation === "write" || operation === "replace") && typeof ask.id === "string" && WRITE.test(ask.id) ? ask.id : undefined;
-  return isBlob(key, operation === "list") ? { operation, key, tag: ask.tag, after: ask.after, folders: ask.folders === true, filename, id } : null;
+  return isBlob(key, operation === "list") ? { operation, key, tag: ask.tag, after: ask.after, start_after: typeof ask.start_after === "string" ? ask.start_after : undefined, folders: ask.folders === true, filename, id } : null;
 }
 
 /**
@@ -409,11 +411,11 @@ async function notActing(lists: Lists, by: string) {
 }
 
 /** The request to the bucket that `ask` is, unsigned: its method, URL and headers. */
-function request(env: Env, { operation, key, tag, after, folders, filename, id }: Ask) {
+function request(env: Env, { operation, key, tag, after, start_after, folders, filename, id }: Ask) {
   const url = new URL(operation === "list" ? env.BUCKET : blob(env, key));
   if (filename) url.searchParams.set("response-content-disposition", `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`);
   if (operation === "list") {
-    const listed = { "list-type": "2", prefix: key, ...(after && { "continuation-token": after }), ...(folders && { delimiter: "/" }) };
+    const listed = { "list-type": "2", prefix: key, ...(after && { "continuation-token": after }), ...(start_after && { "start-after": start_after }), ...(folders && { delimiter: "/" }) };
     url.search = new URLSearchParams(listed).toString();
   }
   const headers: Record<string, string> = {};
