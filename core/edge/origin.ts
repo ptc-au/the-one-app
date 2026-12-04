@@ -36,7 +36,7 @@ export type Forwarded = { answer: string } | { why: string };
 
 /**
  * Says a span of what the edge did for the call whose span is `parent`, a `traceparent`, called `name`, from `start`
- * to now, which Telemetry's Tail Worker keeps under it (`apps/telemetry/edge/worker.ts`). With no parent, nothing.
+ * to now, which GreptimeDB's Tail Worker keeps under it (`apps/greptimedb/edge/worker.ts`). With no parent, nothing.
  */
 export function step(parent: string | undefined, name: string, start: number, attributes: Record<string, string | number | boolean> = {}, error?: string) {
   const trace = TRACE.exec(parent ?? "")?.[1];

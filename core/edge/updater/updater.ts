@@ -88,7 +88,7 @@ function step(lines: Said[], state: State, reported: Record<string, Reported>, n
   (lines[0].telemetry.events ??= []).push({ name: `network update ${name}`, time: now, attributes });
 }
 
-/** Says each line in Telemetry's Tail Worker (`apps/telemetry/edge/worker.ts`). */
+/** Says each line in GreptimeDB's Tail Worker (`apps/greptimedb/edge/worker.ts`). */
 function say(lines: Said[]) {
   for (const line of lines) console.log(JSON.stringify(line));
 }

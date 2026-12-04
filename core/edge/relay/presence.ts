@@ -72,7 +72,7 @@ const REAP = 24 * 60 * 60_000;
 /**
  * Says `name` happened, with `attributes`, and `error` where it's a problem, in Telemetry as a span of its own, with
  * ids of its own: lines the relay's Durable Object says at once without them, as one alarm judging two servers, would
- * be taken as one (`apps/telemetry/edge/worker.ts`).
+ * be taken as one (`apps/greptimedb/edge/worker.ts`).
  */
 function told(name: string, attributes: Record<string, string | number | boolean>, error?: string) {
   const id = (bytes: number) => hex.encode(crypto.getRandomValues(new Uint8Array(bytes)));

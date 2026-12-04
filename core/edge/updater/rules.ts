@@ -193,7 +193,7 @@ const NETWORK = "network";
 
 const MESSAGE = "notifications/one/update";
 
-/** A line Telemetry's Tail Worker keeps as a span (`apps/telemetry/edge/worker.ts`). */
+/** A line GreptimeDB's Tail Worker keeps as a span (`apps/greptimedb/edge/worker.ts`). */
 export type Said = {
   telemetry: {
     name: string;
@@ -631,7 +631,7 @@ export function alarmAt(state: State): number | null {
 }
 
 /**
- * What the update is now, as it changes, in the line Telemetry's Tail Worker keeps as a span: `network update`, from
+ * What the update is now, as it changes, in the line GreptimeDB's Tail Worker keeps as a span: `network update`, from
  * when its build was published to now, with its status, build and how far it is, and as an error, which servers are
  * behind and why. Telemetry's `update` alert reads the status itself (`OneCore.Servers.network/0`).
  */
