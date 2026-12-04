@@ -12,29 +12,41 @@ defmodule OneCore.Devices do
   else its `about` says, in the order they're listed: each is asked what it is, together, and one that doesn't answer
   in time, as a phone, has none.
   """
-  def mine(%Call{subject: subject} = call, app) do
+  def mine(call, app), do: named(answers(call, app))
+
+  defp named(answers) do
+    Enum.flat_map(answers, fn
+      {key, {:ok, %{"name" => name} = about}} -> [Map.merge(%{key: key, name: name, os: about["os"]}, Map.drop(about, ["name", "os"]))]
+      _ -> []
+    end)
+  end
+
+  defp answers(%Call{subject: subject} = call, app) do
     signed = (Call.client(call) || %{})["signed"]
 
     Server.devices()
     |> Enum.filter(&(Hooks.whose(&1) == subject))
     |> Task.async_stream(&{&1, ask(&1, app, "about", %{}, signed)}, timeout: 5_000, on_timeout: :kill_task)
     |> Enum.flat_map(fn
-      {:ok, {key, {:ok, %{"name" => name} = about}}} -> [Map.merge(%{key: key, name: name, os: about["os"]}, Map.drop(about, ["name", "os"]))]
+      {:ok, answer} -> [answer]
       _ -> []
     end)
   end
 
   @doc """
-  The caller's device called `name`, any case, or the first of `mine/2` for none named. Refused where none answers.
+  The caller's device called `name`, any case, or the first of `mine/2` for none named. Refused where none answers,
+  saying why each it asked didn't, as one does for a call its person didn't sign (`client::signed`).
   """
   def pick(call, app, name) do
-    devices = mine(call, app)
+    answers = answers(call, app)
+    devices = named(answers)
     found = if name, do: Enum.find(devices, &(String.downcase(&1.name) == String.downcase(name))), else: List.first(devices)
+    whys = for {_, {:error, why}} <- answers, uniq: true, do: why
 
     found ||
       raise Call.Refused,
             if(devices == [],
-              do: "None of your devices with the One App open answered.",
+              do: "None of your devices with the One App open answered#{if whys != [], do: ": " <> Enum.join(whys, "; ")}.",
               else: "None of your devices that answered is called #{name}: they're #{Enum.map_join(devices, ", ", & &1.name)}."
             )
   end
