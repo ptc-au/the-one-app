@@ -14,9 +14,19 @@
 // so often, which run late meanwhile. It stops once it has taken no call for `IDLE`, unless an alarm is due within it
 // while no other server is ready to run it. Once another server is ready, the fallback steps aside
 // (`OneCore.Servers.Aside`): calls and leases go to that one, so it takes none, and the same rule stops it.
+//
+// Its Durable Object looks as something that can change the answer happens, not on a timer: `Presence` tells it as a
+// server comes or goes (or starts or stops, or joins or leaves) and as a call finds none (`Presence.poke`), and each
+// look says when the next is due (`next`): soon while something is changing, at the next alarm or `WAKE` while it's
+// stopped, and every `RUN` while it runs. Telling it may fail, as everything that crosses the network does, so a cron
+// looks every `SAFETY` whatever was told, and what a look has to start for it starts at its next, however late.
 
-/** How often its Durable Object looks, in milliseconds. */
+/** How soon it looks again while something is changing: a server restarting onto an update, or a tunnel that hasn't said yet. */
 export const LOOK = 2_000;
+/** How often it looks while it runs: to stop it once it has been idle, and to keep what makes it the same server. */
+export const RUN = 15_000;
+/** The longest it goes between looks, which its Worker's cron makes (`fallback/wrangler.jsonc`), whatever it was told. */
+export const SAFETY = 60_000;
 /** How long a call is held at the edge for a server, as `origin.ts` has it: a call that found none longer ago has gone. */
 export const HOLD = 28_000;
 /** How long it runs with no call before it stops. */
@@ -77,8 +87,26 @@ export type Kept = { started: number | null; slept: number | null; served: numbe
 
 export type Do = "start" | "stop" | "nothing";
 
-/** What to do as it looks, what to keep, and why, as its log says. */
-export function decide(seen: Seen, kept: Kept): { act: Do; kept: Kept; why: string } {
+/**
+ * What to do as it looks, what to keep, why, as its log says, and when it next needs to look (`null`: nothing it
+ * knows of is due, so it waits to be told, or for the cron).
+ */
+export function decide(seen: Seen, kept: Kept): { act: Do; kept: Kept; why: string; next: number | null } {
+  const done = decided(seen, kept);
+  return { ...done, next: looksAt(seen, done.act, done.kept) };
+}
+
+/** When it next needs to look, once it has done `act` and kept `kept`, as it saw `seen`. */
+function looksAt(seen: Seen, act: Do, kept: Kept): number | null {
+  const { now } = seen;
+  if (act === "start" || (seen.running && act !== "stop")) return now + RUN;
+  if (seen.tunnel === null || seen.restarting) return now + LOOK;
+  // The next alarm any server saw, and the next time its timed jobs are due, each of which starts it as it comes.
+  const due = [(kept.slept ?? 0) + WAKE, ...seen.alarms].filter((at) => at > now);
+  return due.length ? Math.min(...due) : null;
+}
+
+function decided(seen: Seen, kept: Kept): { act: Do; kept: Kept; why: string } {
   const { now, unserved, ready } = seen;
   const slept = kept.slept ?? 0;
   // While it runs, the tunnel's answer may be its own.

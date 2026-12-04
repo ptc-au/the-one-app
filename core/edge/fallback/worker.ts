@@ -16,16 +16,17 @@
 // call a server answers asks the bucket, which a container on another continent waited a round trip for each time
 // (San Jose to Oceania, 27 Nov: calls took 4 to 15 times as long as on the network's other servers).
 //
-// It looks every `LOOK`, by its alarm, at who's here as the edge says (`relay/presence.ts`), which is deployed on every
-// network, where this is only on one whose account runs Containers. The Worker's cron starts the alarm again each
-// minute, where it stopped.
+// It looks, by its alarm, at who's here as the edge says (`relay/presence.ts`), which is deployed on every network,
+// where this is only on one whose account runs Containers: as the edge tells it something changed (`wake`), as its last
+// look said it would (`decide.ts`'s `next`), and as the Worker's cron says, each minute, whatever it was told, so a word
+// lost on the way is late and not lost.
 import { DurableObject } from "cloudflare:workers";
 import { hex } from "../ask.ts";
 import type { Network } from "../presigner/presigner.ts";
 import { here as asked, type Presence } from "../relay/common.ts";
 import type { Presence as Here } from "../relay/presence.ts";
 import { APPS } from "./apps.ts";
-import { decide, LOOK, type Kept } from "./decide.ts";
+import { decide, type Kept } from "./decide.ts";
 
 export { AppContainer, Apps } from "./apps.ts";
 
@@ -89,7 +90,7 @@ async function object(env: FallbackEnv, name = "server") {
 
 export default {
   async scheduled(_controller, env) {
-    await (await object(env)).look();
+    await (await object(env)).wake();
   },
 } satisfies ExportedHandler<FallbackEnv>;
 
@@ -102,13 +103,21 @@ export class Fallback extends DurableObject<FallbackEnv> {
   }
 
   /**
+   * Has it look now, by its alarm, which a look is never run from but: one at a time, however many are told, as each
+   * time it's told while it looks is one more look after it.
+   */
+  async wake() {
+    const alarm = await this.ctx.storage.getAlarm();
+    if (alarm === null || alarm > Date.now()) await this.ctx.storage.setAlarm(Date.now());
+  }
+
+  /**
    * Starts the server or stops it as `decide.ts` says, from who's here as the edge says, and keeps what makes it the
-   * same server once it's joined.
+   * same server once it's joined. Gives its alarm the look it says is next, unless something told it to look sooner.
    */
   async look() {
     const { container } = this;
     const { storage } = this.ctx;
-    await storage.setAlarm(Date.now() + LOOK);
     const mine = await storage.get<string>("key");
     // Asked in one call, tunnel first, as where the tunnel has no replica `Presence` takes the servers it lost as gone.
     // Asked while it runs too: aside, it's no replica (`OneCore.Tunnel`), so the tunnel losing the server it stepped
@@ -121,7 +130,7 @@ export class Fallback extends DurableObject<FallbackEnv> {
     const restarting = (key: string) => ["stopping", "starting"].includes(here[key]?.server_daemon_status ?? "") && here[key]?.server_update_status !== "up_to_date";
     const was = await storage.get<number>(["started", "slept", "served"]);
     const kept: Kept = { started: was.get("started") ?? null, slept: was.get("slept") ?? null, served: was.get("served") ?? null };
-    const { act, kept: keep, why } = decide(
+    const { act, kept: keep, why, next } = decide(
       {
         now: Date.now(),
         running: container.running,
@@ -145,6 +154,9 @@ export class Fallback extends DurableObject<FallbackEnv> {
       // that fails before the server is up is read here (`image/entrypoint.sh`).
       if (mine && !here[mine]?.server_ready) console.log(JSON.stringify({ fallback: "starting", said: await this.said(`tail -n 10 ${HOME}/../start.log`) }));
     }
+    // Told to look again while it looked (`wake`) has its alarm set already, which is sooner.
+    const told = await storage.getAlarm();
+    if (next !== null && (told === null || told > next)) await storage.setAlarm(next);
     // An image's first start in a place takes Cloudflare 5 to 10 s, and a start after it on a machine that has it 0.1 s
     // (PTC, 4 Dec: 4.9 s for a 2 MB image, 7.4 s for this one's 141 MB, then 64 to 87 ms), and a deploy
     // gives the server a new image with each release. So each one it's given is started at once by `WARMS` objects of

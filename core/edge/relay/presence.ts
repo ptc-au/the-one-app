@@ -25,6 +25,16 @@ import type { Presence as Here, Protocol, ServerReadyReason, ServerStatus } from
 import { unserved, type Request, type Tunnel } from "../fallback/decide.ts";
 import { outage, type Outage } from "./outage.ts";
 
+declare global {
+  interface Env {
+    /**
+     * The network's fallback server's Durable Object (`fallback/worker.ts`), where the network has one: `deploy.js` binds
+     * it once its Worker is deployed, as Cloudflare refuses a binding to a Worker that isn't there.
+     */
+    FALLBACK?: DurableObjectNamespace<import("../fallback/worker.ts").Fallback>;
+  }
+}
+
 /**
  * A subscription to the network's alerts, as its servers keep it (`GreptimeDB.Rules`), which the edge sends its own
  * alert to where there's no server (`outage.ts`): a webhook, and its Standard Webhooks secret (`whsec_…`).
@@ -39,6 +49,8 @@ type Delivery = { id: string; subscription: Subscription; body: string; tries: n
 const WAITS = [60_000, 300_000, 1_800_000];
 const TRIES = 5;
 const SENDING = 60_000;
+/** How soon after a call found no server another is let tell the fallback server (`unserved`): a held call finds none every 250 ms. */
+const TELL = 2_000;
 
 /**
  * How long a server may say nothing before it's taken as gone: it says what it is every 15 s
@@ -85,6 +97,8 @@ export class Presence extends DurableObject<Env> {
   heard = new Map<string, number>();
   /** The runs of clients connected to the network's relay, by the device each is for, as the server running it last said. */
   devices = new Map<string, string[]>();
+  /** Whether the fallback server's Durable Object has looked here, so it's made where it should be (`worker.ts`'s `object`), and may be told. */
+  fallback = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -92,6 +106,7 @@ export class Presence extends DurableObject<Env> {
     ctx.blockConcurrencyWhile(async () => {
       for (const [at, heard] of await ctx.storage.list<number>({ prefix: "heard " })) this.heard.set(at.slice("heard ".length), heard);
       this.devices = new Map(Object.entries((await ctx.storage.get<Record<string, string[]>>("devices")) ?? {}));
+      this.fallback = (await ctx.storage.get<boolean>("fallback")) ?? false;
     });
   }
 
@@ -242,6 +257,17 @@ export class Presence extends DurableObject<Env> {
   async seen(moved = true) {
     if (moved) await this.ctx.storage.put("moved", ((await this.ctx.storage.get<number>("moved")) ?? 0) + 1);
     this.ctx.waitUntil(notify(this.env, moved ? SEEN : SAID));
+    if (moved) this.tell();
+  }
+
+  /**
+   * Tells the network's fallback server's Durable Object something changed that its next look may answer differently
+   * to (`fallback/decide.ts`): a server came or went, or a call found none. It looks then, where it would only by its
+   * last look's word, or its Worker's cron within a minute. Not waited for, and one that doesn't get there is the cron's.
+   */
+  tell() {
+    if (!this.fallback || !this.env.FALLBACK) return;
+    this.ctx.waitUntil(this.env.FALLBACK.getByName("server").wake().catch((error) => console.log(JSON.stringify({ presence: "fallback not told", error: String(error) }))));
   }
 
   /**
@@ -262,6 +288,8 @@ export class Presence extends DurableObject<Env> {
     const was = (await this.ctx.storage.get<number>("unserved at")) ?? null;
     const now = unserved(was, Date.now(), request);
     if (now !== was) await this.ctx.storage.put("unserved at", now);
+    // Only a call wakes the fallback (`unserved`), and one looking for a server again every 250 ms tells it once per `TELL`.
+    if (now !== was && (was === null || now! - was >= TELL)) this.tell();
     if (request !== "notification") await this.look();
   }
 
@@ -367,9 +395,14 @@ export class Presence extends DurableObject<Env> {
   /**
    * What the fallback's Durable Object looks at each time it looks (`fallback/worker.ts`), in one call: whether the
    * network's tunnel has a replica (`probe`, asked first), the network's servers and who's here of them, and when a
-   * call last found no server. Each look was four calls to the edge, which Cloudflare bills each, every 2 s.
+   * call last found no server. Each look was four calls to the edge, which Cloudflare bills each. The first look tells
+   * it the fallback server's Durable Object is there to be told (`tell`).
    */
   async looked(): Promise<{ tunnel: Tunnel | null; servers: string[]; presence: Record<string, Here | null>; unserved: number | null }> {
+    if (!this.fallback) {
+      this.fallback = true;
+      await this.ctx.storage.put("fallback", true);
+    }
     const tunnel = await this.probe();
     const servers = await listed(reader(this.env));
     return { tunnel, servers, presence: await this.presence(servers), unserved: await this.lastUnserved() };

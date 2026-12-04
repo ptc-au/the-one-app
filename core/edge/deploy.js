@@ -157,19 +157,27 @@ const edgeConfig = await Bun.file(`${here}/${config(edge.name)}`).json();
 // isn't there yet (a deploy by hand), as Cloudflare refuses a binding to it before, and otherwise last (below).
 const deployerWorker = built.workers.find(({ kind }) => kind === "deployer");
 const deployer = deployerWorker ? [{ name: "DEPLOYER", class_name: "EdgeDeploy", script_name: deployerWorker.name }] : [];
-await Bun.write(
-  `${here}/${config(edge.name, "deployed.jsonc")}`,
-  JSON.stringify(
-    {
-      ...edgeConfig,
-      vars: { ...edgeConfig.vars, ORIGIN: `https://${network.host}`, RELAY_ORIGIN: `https://${relay.host}` },
-      routes: [{ pattern: at.hostname, custom_domain: true }],
-      durable_objects: { ...edgeConfig.durable_objects, bindings: [...edgeConfig.durable_objects.bindings, ...deployer] },
-    },
-    null,
-    2,
-  ),
-);
+// And tells the network's fallback server's Durable Object when a server comes or goes or a call finds none, so it looks
+// then and not every 2 s (`relay/presence.ts`), once its Worker is there, as Cloudflare refuses a binding to one that
+// isn't: the edge is deployed again below where this deploy made it.
+const fallbackWorker = built.workers.find(({ kind }) => kind === "fallback");
+const fallbackBefore = fallbackWorker ? await live(fallbackWorker.name) : null;
+const writeEdge = (/** @type {object[]} */ ...bindings) =>
+  Bun.write(
+    `${here}/${config(edge.name, "deployed.jsonc")}`,
+    JSON.stringify(
+      {
+        ...edgeConfig,
+        vars: { ...edgeConfig.vars, ORIGIN: `https://${network.host}`, RELAY_ORIGIN: `https://${relay.host}` },
+        routes: [{ pattern: at.hostname, custom_domain: true }],
+        durable_objects: { ...edgeConfig.durable_objects, bindings: [...edgeConfig.durable_objects.bindings, ...deployer, ...bindings] },
+      },
+      null,
+      2,
+    ),
+  );
+const fallbackBinding = { name: "FALLBACK", class_name: "Fallback", script_name: fallbackWorker?.name };
+await writeEdge(...(fallbackBefore ? [fallbackBinding] : []));
 
 // A browser fetches the large files a tool answers with a link to, and sends one it's given, by R2's presigned links
 // from the network's address (`clients/web/host.js`), which R2 allows only where the bucket says so (CORS). A network's
@@ -464,6 +472,12 @@ if (built.workers.some(({ kind }) => kind === "logpush")) {
     : cloudflare(jobs, { method: "POST", body: JSON.stringify({ ...job, name, dataset: "workers_trace_events" }) })
   ).catch((/** @type {Error} */ error) => unfinished.push(`The Logpush job isn't made: ${error.message}. The network's Cloudflare token needs Account › Logs › Edit`));
 }
+
+// The edge again, bound to the fallback server's Worker, where this deploy made it.
+if (fallbackWorker && !fallbackBefore && (await live(fallbackWorker.name)))
+  await writeEdge(fallbackBinding)
+    .then(() => deploy(edge.name, "deployed.jsonc"))
+    .catch(unfinishing("The edge isn't bound to the fallback server"));
 
 // The network's deployer last, once the edge is live, where it changed: this deploy may be running in its Container,
 // which a new version of it may stop, and then the edge says it's on its build all the same.

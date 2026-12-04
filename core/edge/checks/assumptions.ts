@@ -21,6 +21,18 @@ export const assumptions = [
     rulesOut: "the network's update never waking for a deadline it set (`checks/update.ts` lets time pass to it)",
   },
   {
+    id: "do-rpc-cron",
+    says: "A call from one Worker's Durable Object to another's (`Presence.tell` to `Fallback.wake`) may fail or never arrive, and a Worker's cron trigger runs its scheduled handler each minute its expression names, whatever else was or wasn't sent.",
+    doc: "https://developers.cloudflare.com/durable-objects/best-practices/error-handling/, https://developers.cloudflare.com/workers/configuration/cron-triggers/",
+    rulesOut: "the fallback server's start depending on being told: `checks/fallback.ts` has every telling lost as well as delivered, and no time passes beyond `SAFETY` without its look, which the cron makes",
+  },
+  {
+    id: "do-alarm-while-running",
+    says: "While a Durable Object's alarm handler runs, `getAlarm()` gives null unless `setAlarm()` was called since it started, and an alarm set meanwhile runs after the handler ends.",
+    doc: "https://developers.cloudflare.com/durable-objects/api/alarms/",
+    rulesOut: "a look's own alarm (`next`) replacing the one a told fallback set meanwhile: that would only make it late, to `next` or the cron (`Fallback.look`)",
+  },
+  {
     id: "server-ready-answers",
     says: "A server says it's running, so it's ready at the edge, only once its apps have started and it answers calls (`OneCore.Release.running/0`, called from `OneCore.Application`).",
     doc: "core/server/lib/one_core/application.ex",

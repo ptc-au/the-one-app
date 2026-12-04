@@ -5,7 +5,7 @@
   "main": "worker.ts",
   "compatibility_date": "2026-11-01",
   "workers_dev": false,
-  // Every minute it looks whether the network has a server ready.
+  // Every minute it looks whether the network has a server ready, whatever the edge told it (`decide.ts`'s `SAFETY`).
   "triggers": { "crons": ["* * * * *"] },
   // Workers Logs, which keep its container's own output too: what the server said as it started, where it never
   // reached the network's telemetry (3 Dec: it waited for a clock nothing in a container synchronises).
