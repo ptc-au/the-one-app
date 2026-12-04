@@ -145,7 +145,9 @@ defmodule Database.Lease do
   # copy's second connection, which only reads, `checked` the server it follows that it read the log for, as that one
   # would have handed the lease on (`handed_on?/2`), since a server last said what it is, `writing` the write being
   # logged (`write/4`), `looking` the
-  # process reading the log (`looking/3`), and `taking` the take-over waiting on it, to be answered. A field's default is what's safe for a database that was open under a
+  # process reading the log (`looking/3`), and `taking` the take-over waiting on it, to be answered; `renewing_in` the
+  # epoch of the network's active server the look under way began in, where this one is it, and `looked_in` the last
+  # such epoch a look found nobody took the lease in (`renew/1`). A field's default is what's safe for a database that was open under a
   # version of this module without it (`code_change/4`).
   defstruct [
     :artifact,
@@ -161,6 +163,8 @@ defmodule Database.Lease do
     :unreached,
     :used,
     :checked,
+    :renewing_in,
+    :looked_in,
     vacuum: false,
     ticking: false,
     number: 0,
@@ -758,12 +762,14 @@ defmodule Database.Lease do
     end
   end
 
-  # Whether this server takes the lease, `true`, or why not: `:stopping`, as it hands on what it holds, or `:not_up`,
+  # Whether this server takes the lease, `true`, or why not: `:stopping`, as it hands on what it holds, `:not_active`,
+  # as the edge names another the network's active server (`OneCore.Servers.active?/0`), or `:not_up`,
   # as it isn't up (`OneCore.Server.up?/0`), or the relay says it isn't ready, as one it judges overloaded isn't
   # (`OneCore.Placement`).
   defp takes(data) do
     cond do
       OneCore.Release.status()["server_daemon_status"] == "stopping" -> :stopping
+      OneCore.Servers.active?() == false -> :not_active
       placed(data, nil) |> Enum.member?(data.server) -> true
       true -> :not_up
     end
@@ -1053,17 +1059,27 @@ defmodule Database.Lease do
   # Looks at the log's next entry in a process of its own, unless it's being looked at already: `renewing` is that
   # task, which answers with the number of the last entry this server had read, and the entry, `{:unreached, why}`
   # where the bucket couldn't be read.
+  #
+  # The network's active server doesn't look again in an epoch it has looked in already: only it takes a lease while
+  # the edge names it (`takes/1`), so none is taken from it till the epoch moves (`OneCore.Servers.active/0`). It looked
+  # at every database's next entry every 2 s otherwise, the most of the bucket's reads (PTC, 4 Dec: 38k an hour).
   defp renew(%{renewing: nil, artifact: artifact, number: number} = data) do
-    task =
-      Task.async(fn ->
-        try do
-          {number, Log.next(artifact, number)}
-        catch
-          kind, reason -> {number, {:unreached, Exception.format_banner(kind, reason)}}
-        end
-      end)
+    epoch = if OneCore.Servers.active?() == true, do: OneCore.Servers.active()["epoch"]
 
-    %{data | renewing: task}
+    if epoch != nil and epoch == data.looked_in do
+      data
+    else
+      task =
+        Task.async(fn ->
+          try do
+            {number, Log.next(artifact, number)}
+          catch
+            kind, reason -> {number, {:unreached, Exception.format_banner(kind, reason)}}
+          end
+        end)
+
+      %{data | renewing: task, renewing_in: epoch}
+    end
   end
 
   defp renew(data), do: data
@@ -1074,7 +1090,7 @@ defmodule Database.Lease do
     case renewed_by_rule(renewal, data) do
       {:unreached, why} -> {:ok, %{data | unreached: why}}
       :lost -> {:lost, %{data | unreached: nil}}
-      _free_stale_or_writing -> {:ok, %{data | unreached: nil}}
+      _free_stale_or_writing -> {:ok, %{data | unreached: nil, looked_in: data.renewing_in}}
     end
   end
 

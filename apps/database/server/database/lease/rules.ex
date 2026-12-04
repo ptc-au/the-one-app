@@ -25,9 +25,11 @@ defmodule Database.Lease.Rules do
   What a server that follows `holder` does once that one didn't run a call passed to it, `why`, and it read what was
   logged after the last entry it read, `entries`: `:take` the lease, `{:follow, other}`, `:look` (the log names this
   one), or say why it takes nothing (`:not_up`, `:failed`, `:connected`), which, where the log names nobody, it takes
-  anyway where none of the others ran the call (`:unrun`), unless it's stopping. `takes` is `true`, or why it doesn't
-  (`Database.Lease`'s `takes/1`): `:not_up`, as it isn't ready, or `:stopping`, as it's stopping and hands on what it
-  holds, so takes nothing, whatever it's still running (`OneCore.Application.prep_stop/1`).
+  anyway where none of the others ran the call (`:unrun`), unless it's stopping or isn't the network's active server.
+  `takes` is `true`, or why it doesn't (`Database.Lease`'s `takes/1`): `:not_up`, as it isn't ready, `:not_active`, as
+  the edge names another the network's active server (`OneCore.Servers.active?/0`), which alone takes, so a holder that
+  is has its lease taken only once the edge moves it, or `:stopping`, as it's stopping and hands on what it holds, so
+  takes nothing, whatever it's still running (`OneCore.Application.prep_stop/1`).
   `failed` is its `failed?/1`. `why` is `:unready`
   where it didn't pass the call, as the holder isn't ready (`OneCore.Placement`).
   """
@@ -43,7 +45,7 @@ defmodule Database.Lease.Rules do
 
       free when free in [nil, %{server: nil}] ->
         cond do
-          takes != true and (why != :unrun or takes == :stopping) -> takes
+          takes != true and (why != :unrun or takes in [:stopping, :not_active]) -> takes
           failed -> :failed
           true -> :take
         end

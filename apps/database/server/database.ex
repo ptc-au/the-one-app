@@ -175,13 +175,13 @@ defmodule Database do
         # This server is stopping, and hands on what it holds, or isn't one of its network's yet, or the relay says it
         # isn't ready, as one it judges overloaded isn't (`OneCore.Placement`), so it takes no lease that others would
         # then come to it for: the call goes to one of the servers that are ready, which takes it.
-        why when why in [:not_up, :stopping] ->
+        why when why in [:not_up, :stopping, :not_active] ->
           Call.forward(call, ready())
 
           # None of them ran it. One that's up takes it, overloaded or not: none that's ready ran it, so it runs where
-          # it landed. One that's stopping takes none (`Database.Lease`).
+          # it landed. One that's stopping, or isn't the network's active server, takes none (`Database.Lease`).
           cond do
-            why == :stopping ->
+            why in [:stopping, :not_active] ->
               unreachable(call)
 
             OneCore.Server.up?() ->

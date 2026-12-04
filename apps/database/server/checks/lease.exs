@@ -53,7 +53,7 @@ alias Database.{Log, Lease.Rules}
 # whether this server takes (`takes/1`: it may not be up, the relay may say it isn't ready, or it may be stopping,
 # when it must take nothing, whatever the call), and whether its copy just failed.
 whys = [:unanswered, :alone, :relayed, :cannot_run, :unready, :unrun]
-takes = [true, :not_up, :stopping]
+takes = [true, :not_up, :not_active, :stopping]
 givens = for why <- whys, takes <- takes, failed <- [false, true], do: {why, takes, failed}
 
 # `elixir apps/database/server/checks/lease.exs trace-validation [hours] [command]` is trace validation: it runs what
@@ -209,6 +209,7 @@ results =
         run.results[:h1] == {:ok, :ok} and entry.(2) != wrote -> "h1's entry 2 was answered as logged and isn't: #{inspect(entry.(2))}"
         match?({:ok, {:hold, _}}, run.results[:h2]) and entry.(elem(elem(run.results[:h2], 1), 1)) != %{server: "h2"} -> "h2 holds the lease the log doesn't give it"
         elem(given, 1) == :stopping and match?({:ok, {:hold, _}}, run.results[:h2]) -> "h2 is stopping and took the lease"
+        elem(given, 1) == :not_active and match?({:ok, {:hold, _}}, run.results[:h2]) -> "h2 isn't the network's active server and took the lease"
         # As the network's Cloudflare fallback, just woken, took every lease from its home server (personal, 4 Dec).
         elem(given, 0) == :relayed and match?({:ok, {:hold, 2}}, run.results[:h2]) -> "h2 took the lease h1 held, which answers the relay"
         true -> nil
