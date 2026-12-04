@@ -72,9 +72,14 @@ export class AppContainer extends DurableObject<FallbackEnv> {
     const instance = INSTANCES.find((i) => i.memory * 1024 ** 3 >= memory);
     if (!instance) return `No Cloudflare container has ${memory} bytes of memory`;
     await this.ctx.storage.put({ port, idle });
-    if (!container.running) container.start({ image: container.images[image], instance: instance.type, enableInternet: true, env: { ...env, PORT: String(port) } });
+    let ended: Promise<string> | undefined;
+    if (!container.running) {
+      container.start({ image: container.images[image], instance: instance.type, enableInternet: true, env: { ...env, PORT: String(port) } });
+      // How it ended, where it does: Cloudflare rejects its monitor with its exit code.
+      ended = container.monitor().then(() => "it exited with 0", (error) => String(error));
+    }
     await container.setInactivityTimeout(idle);
-    return await up(container, port);
+    return await up(container, port, ended);
   }
 
   async stop() {
@@ -98,12 +103,12 @@ export class AppContainer extends DurableObject<FallbackEnv> {
   }
 }
 
-/** Waits for the container to answer on `port`: `null` once it does, or why it didn't. */
-async function up(container: Container, port: number) {
+/** Waits for the container to answer on `port`: `null` once it does, or why it didn't, with how it `ended` where it did. */
+async function up(container: Container, port: number, ended?: Promise<string>) {
   const until = Date.now() + UP;
   let why = "";
   while (Date.now() < until) {
-    if (!container.running) return "The app's container stopped as it started";
+    if (!container.running) return `The app's container stopped as it started: ${(await ended) ?? "it had stopped"}`;
     try {
       await container.getTcpPort(port).fetch("http://container/");
       return null;
