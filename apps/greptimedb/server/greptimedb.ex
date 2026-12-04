@@ -357,7 +357,10 @@ defmodule GreptimeDB do
         sent = names |> Enum.take(@batch) |> Enum.chunk_every(50) |> Enum.flat_map(&sent(call, &1))
         if sent != [], do: call("evaluate", %{}, call)
       after
-        Artifact.get_and_update(call.own, @sending, &{nil, released(&1 && JSON.decode!(&1), me)})
+        Artifact.update(call.own, @sending, fn data ->
+          was = data && JSON.decode!(data)
+          if released(was, me) == was, do: data, else: JSON.encode!(released(was, me))
+        end)
       end
     end
 
@@ -380,9 +383,9 @@ defmodule GreptimeDB do
   def take(%{"by" => by, "until" => until} = was, me, now) when by != me and until > now, do: {false, was}
   def take(_was, me, now), do: {true, %{"by" => me, "until" => now + @hold}}
 
-  @doc "The blob, as JSON, once `me` is done sending: gone where it's still `me`'s, else as it is."
-  def released(%{"by" => me}, me), do: nil
-  def released(was, _me), do: was && JSON.encode!(was)
+  @doc "The blob once `me` is done sending: held until now no longer, where it's still `me`'s, else as it is."
+  def released(%{"by" => me} = was, me), do: Map.put(was, "until", 0)
+  def released(was, _me), do: was
 
   # Each of `names` sent, and removed once GreptimeDB took it: those sent.
   defp sent(call, names) do
