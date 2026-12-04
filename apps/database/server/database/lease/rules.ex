@@ -59,12 +59,18 @@ defmodule Database.Lease.Rules do
   @doc """
   Which entry of the log a server opening the database reads it after: the one its copy kept on its own disk, `kept`,
   is the database as of (`nil` for none), where that isn't before the newest snapshot, `snapshot`, and otherwise that
-  snapshot's. The entries before the older of the two snapshots kept are erased (`Database.Log`), so a copy from
+  snapshot's. The entries before the older of the two snapshots kept are removed (`Database.Log`), so a copy from
   before the newest is read from its snapshot. A kept copy is never used without the entries after it: any server may
   have written them since.
   """
   def from(kept, snapshot) when is_integer(kept) and kept >= snapshot, do: kept
   def from(_kept, snapshot), do: snapshot
+
+  @doc """
+  Whether the log's entry `number` may have been removed, by `floor`, the log's floor read after it was written or
+  found missing (`Database.Log`): a write there isn't in the log, and a log that ends there ends later.
+  """
+  def gone?(number, floor), do: number < floor
 
   @doc """
   Whether a server holding the lease, whose copy is the database as the log's entry `number` left it, answers a
@@ -79,7 +85,8 @@ defmodule Database.Lease.Rules do
   @doc """
   What a look at the log's next entry, begun after the transaction that asked for it, found, by a server holding the
   lease and not writing it: `:current` where it's free, so the copy is the database as of when the look began, and
-  `:lost` where another server wrote it, which took the lease. A log whose next entry is free is as new as there
+  `:lost` where another server wrote it, which took the lease, or it's `:gone`, removed as the log moved on past it
+  (`Database.Log.next/2`). A log whose next entry is free is as new as there
   is, so a caller that has seen a newer number saw it of a log that's gone since, as one deleted and made anew.
   """
   def caught_up(nil), do: :current
@@ -90,7 +97,7 @@ defmodule Database.Lease.Rules do
   What a look at the log's next entry in the background found, `{number, entry}`, the number being the last entry
   the server had read as it began, for a server that has read up to `now` and is `writing` an entry or not:
   `{:unreached, why}`, `:stale` (begun before this server read further), `:free`, `:writing` where it's this
-  server's own write being logged, or `:lost` where another took it.
+  server's own write being logged, or `:lost` where another took it, or it's `:gone` as the log moved on past it.
   """
   def renewed({_number, {:unreached, why}}, _now, _server, _writing), do: {:unreached, why}
   def renewed({number, _entry}, now, _server, _writing) when number != now, do: :stale

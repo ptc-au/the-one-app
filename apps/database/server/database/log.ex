@@ -9,17 +9,24 @@ defmodule Database.Log do
 
   `snapshot/<number>` is the whole database file as it was after that log blob, which any SQLite opens. The newest
   two are kept and the ones before them removed, since the log after a snapshot is all that's read with it. So the
-  entries before the older snapshot are never read again by a server opening the database, and once that has been so
-  for two days each is replaced by one that holds nothing (`erase/2`), as 2.8 GB of Backups' own database's 38,581
-  entries were. No number is ever given up, which is what makes writing
-  the next one the lease: a server that was cut off for long, and writes the number after the last it read, finds it
-  taken, as it would have, and not that its write landed where no one reads.
+  entries before the older snapshot are never read again by a server opening the database, and they may be removed
+  (`compact/2`).
 
-  Nothing here needs more of the bucket than writing a blob only if it's absent.
+  A removed number would let a server that's behind write it again, as one that held the lease before it was cut off
+  for long, or one that read the log just before it moved on: the write lands where no one reads. So `log/floor`
+  says the number below which entries may be gone, and it's raised before any is removed and never lowered. A write
+  is in the log only where its number isn't below the floor read after it (`Rules.gone?/2`), and a read that finds
+  the log's end is the end only where the floor read after it isn't past it; otherwise the server is behind the
+  log, as if another had written that number, and reads it again from the newest snapshot.
+
+  Nothing here needs more of the bucket than writing a blob only if it's absent, or only if it's still the one
+  read, and a read seeing every write that landed before it.
 
   Putting a database back to an earlier moment is the database app's to offer, from its log. It isn't built early.
   """
   alias OneCore.Artifact
+  alias Database.Lease.Rules
+  import Kernel, except: [floor: 1]
 
   @doc "The newest snapshot's number, or 0 with none."
   def snapshot(artifact) do
@@ -34,14 +41,17 @@ defmodule Database.Log do
   @together 32
 
   @doc """
-  The log's entries after `number`, in order. Most often there's none, as where a server asks whether the one holding
+  The log's entries after `number`, in order, or `:gone` where those after it were removed (`compact/2`). Most often there's none, as where a server asks whether the one holding
   the lease wrote anything before it went, so the next is read alone first, and the rest `@together` at a time.
   """
   def since(artifact, number) do
-    case entry(artifact, number + 1) do
-      nil -> []
-      next -> [next | together(artifact, number + 1)]
-    end
+    entries =
+      case entry(artifact, number + 1) do
+        nil -> []
+        next -> [next | together(artifact, number + 1)]
+      end
+
+    if Rules.gone?(number + length(entries) + 1, floor(artifact)), do: :gone, else: entries
   end
 
   defp together(artifact, number) do
@@ -62,9 +72,30 @@ defmodule Database.Log do
     end
   end
 
-  @doc "Writes the log's entry `number`, unless a server already has."
+  @doc """
+  The log's entry after `number`, `nil` where there's none yet, or `:gone` where it was removed (`compact/2`), as
+  another server wrote it and the log moved on.
+  """
+  def next(artifact, number) do
+    with nil <- entry(artifact, number + 1), do: if(Rules.gone?(number + 1, floor(artifact)), do: :gone)
+  end
+
+  @doc """
+  Writes the log's entry `number`, unless a server already has: `:ok`, `:exists`, or `:gone` where it was written
+  and removed, so what's written now is below the floor and nobody reads it.
+  """
   def write(artifact, number, entry) do
-    Artifact.write(artifact, name("log", number), :erlang.term_to_binary(entry, [:compressed]))
+    with :ok <- Artifact.write(artifact, name("log", number), :erlang.term_to_binary(entry, [:compressed])) do
+      if Rules.gone?(number, floor(artifact)), do: :gone, else: :ok
+    end
+  end
+
+  @doc "The number below which the log's entries may have been removed (`compact/2`), 0 where none has been."
+  def floor(artifact) do
+    case Artifact.read(artifact, "log/floor") do
+      {:ok, floor, _tag} -> String.to_integer(floor)
+      :absent -> 0
+    end
   end
 
   @doc """
@@ -78,8 +109,7 @@ defmodule Database.Log do
     case Enum.reverse(Artifact.list(artifact, "snapshot/")) do
       [_newest, older | gone] ->
         for old <- gone, do: Artifact.remove(artifact, old)
-        erase(artifact, older |> Path.basename() |> String.to_integer())
-
+        compact(artifact, older |> Path.basename() |> String.to_integer())
 
       _only ->
         :ok
@@ -88,56 +118,9 @@ defmodule Database.Log do
     :ok
   end
 
-  # How many entries at once are replaced, each a trip to the bucket.
-  @erased_together 16
-
-  # How long, in milliseconds, after the snapshot before them was the older of the two kept that entries are replaced:
-  # a backup of the bucket (`Backups`) reads a database's snapshot, and the entries after it later, so it holds those
-  # only while the snapshot it read is still one of the newest two, or a time longer than a backup takes has passed. This
-  # is paced by the clock of the server that keeps the snapshot, as a clock only paces a wait (`monotonic-clock` in
-  # `checks/assumptions.exs`).
-  @erased_after 2 * 86_400_000
-
-  # Replaces the entries before `older`, the older of the two snapshots kept, with ones that hold nothing, once it has
-  # been that for `@erased_after`. The blob `log/erased` says which of the entries are, and which snapshot was the older one
-  # since when.
-  defp erase(artifact, older) do
-    {marker, tag} =
-      case Artifact.read(artifact, "log/erased") do
-        {:ok, json, tag} -> {JSON.decode!(json), tag}
-        :absent -> {%{"erased" => 0, "bound" => 0, "at" => 0}, nil}
-      end
-
-    now = System.os_time(:millisecond)
-    erased = if marker["bound"] - 1 > marker["erased"] and now - marker["at"] >= @erased_after, do: erase(artifact, marker["erased"] + 1, marker["bound"] - 1), else: marker["erased"]
-    {bound, at} = if older > marker["bound"], do: {older, now}, else: {marker["bound"], marker["at"]}
-    kept = %{"erased" => erased, "bound" => bound, "at" => at}
-
-    if kept != marker do
-      json = JSON.encode!(kept)
-      if tag, do: Artifact.replace(artifact, "log/erased", json, tag), else: Artifact.write(artifact, "log/erased", json)
-    end
-  end
-
-  # Replaces the entries `first` to `last`, and gives `last`.
-  defp erase(artifact, first, last) do
-    nothing = :erlang.term_to_binary(%{server: nil}, [:compressed])
-
-    first..last
-    |> Task.async_stream(
-      fn number ->
-        # An entry is replaced where it's still the one that was listed, with the tag it was listed with.
-        case OneCore.Bucket.list_tagged(artifact.prefix <> name("log", number)) do
-          [{_key, tag}] -> Artifact.replace(artifact, name("log", number), nothing, tag)
-          [] -> :absent
-        end
-      end,
-      max_concurrency: @erased_together,
-      timeout: :infinity
-    )
-    |> Stream.run()
-
-    last
+  # Raises the floor to `older`, the older of the two snapshots kept: the entries before it may be removed.
+  defp compact(artifact, older) do
+    Artifact.update(artifact, "log/floor", &Integer.to_string(max(older, if(&1, do: String.to_integer(&1), else: 0))))
   end
 
   @doc """

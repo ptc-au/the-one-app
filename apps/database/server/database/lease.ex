@@ -314,7 +314,7 @@ defmodule Database.Lease do
         {data, actions} = writing.event |> done(writing.ran, logged) |> vacuuming()
         {:next_state, :holding, data, [cancel | actions]}
 
-      :exists ->
+      taken when taken in [:exists, :gone] ->
         lost(data, "and the write it hadn't answered with it", [cancel | next(writing.event)])
 
       {:unreached, why} ->
@@ -668,10 +668,17 @@ defmodule Database.Lease do
     reached.()
     from = Rules.from(kept && elem(kept, 0), snapshot)
     kept = if kept && elem(kept, 0) == from, do: kept
-    entries = Log.since(data.artifact, from)
-    last = List.last(entries) || Log.entry(data.artifact, from)
-    :otel_span.set_attribute(:otel_tracer.current_span_ctx(), "one.copy", if(kept, do: "kept", else: "snapshot"))
-    read(data, reached, {from, kept}, entries, last)
+
+    case Log.since(data.artifact, from) do
+      # The log moved on past the entries after `from` as they were read, and they're removed (`Database.Log`).
+      :gone ->
+        read(data, reached)
+
+      entries ->
+        last = List.last(entries) || Log.entry(data.artifact, from)
+        :otel_span.set_attribute(:otel_tracer.current_span_ctx(), "one.copy", if(kept, do: "kept", else: "snapshot"))
+        read(data, reached, {from, kept}, entries, last)
+    end
   end
 
   # A kept copy whose entry the log doesn't have is of a log that's gone since, as one brought back from a backup
@@ -712,8 +719,14 @@ defmodule Database.Lease do
   # took it from this one; and otherwise it has learnt who holds it now. Only what was logged after the last entry it
   # read is read, which is one request. One that isn't up, or is stopping, takes nothing, and says so. Gives `{answer, {state, looked}}`.
   defp taken(data, server, why, reached) do
-    entries = Log.since(data.artifact, data.number)
+    read = Log.since(data.artifact, data.number)
     reached.()
+
+    # The log moved on past the last entry it read, and the entries after it are removed (`Database.Log`).
+    if read == :gone, do: {:ok, look(data)}, else: taken_after(data, server, why, read)
+  end
+
+  defp taken_after(data, server, why, entries) do
     data = %{data | number: data.number + length(entries)}
     kept = {{:following, server}, data}
 
@@ -987,6 +1000,7 @@ defmodule Database.Lease do
   # A log entry as it's said: whom it names, and its number, never what it holds, which a rule doesn't read either
   # (`Rules`); `{:unreached, why}` with no why, which can name the bucket's objects.
   defp entry({:unreached, _why}, _number), do: {:unreached, "unreached"}
+  defp entry(:gone, _number), do: :gone
   defp entry(entry, number), do: %{server: entry[:server], number: number}
 
   # Says what a rule of `Rules` was given and decided, as the event `database lease <rule>` of a span `database
@@ -1023,7 +1037,7 @@ defmodule Database.Lease do
     task =
       Task.async(fn ->
         try do
-          Log.entry(artifact, number + 1)
+          Log.next(artifact, number)
         catch
           kind, reason -> {:unreached, Exception.format_banner(kind, reason)}
         end
@@ -1043,7 +1057,7 @@ defmodule Database.Lease do
     task =
       Task.async(fn ->
         try do
-          {number, Log.entry(artifact, number + 1)}
+          {number, Log.next(artifact, number)}
         catch
           kind, reason -> {number, {:unreached, Exception.format_banner(kind, reason)}}
         end
