@@ -15,8 +15,8 @@ and one named for the network alone lists them. It's what an app's skill says, a
 changed where the app is.
 
 A device gets them without installing anything: the One App on a computer, and `one serve run` on a headless server,
-ask for them every minute and write them into the home folder of the user it runs as: an app deployed, updated or
-removed, or an agent tool installed later, is there within the minute.
+read them as the network says they changed, and write them into the home folder of the user it runs as every minute: an
+app deployed, updated or removed is there as the network tells it, and an agent tool installed later within the minute.
 
 Each folder it writes has a `.agent-skills` file in it, saying which network's it is; it rewrites only those, and
 removes one whose app is gone. A folder without it is left alone: delete that file to take a folder over.

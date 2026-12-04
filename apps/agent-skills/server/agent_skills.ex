@@ -1,8 +1,8 @@
 defmodule AgentSkills do
   @moduledoc """
   Agent Skills: the network's skills, where agent tools read them. `files` says what each device writes into its
-  home folder (`core/client/src/agent_files.rs`, in `one` on the device), which asks for it every minute, so an app
-  deployed, updated or removed is there within the minute.
+  home folder (`core/client/src/agent_files.rs`, in `one` on the device), which reads it as the network says it changed
+  (`notifications/one/changed`), so an app deployed, updated or removed is there as soon as that's said.
 
   Each skill with its own folder in `skill://` is a folder here, with all its files and the skills beneath it, named
   `<network>-<its first part>`: an app's by the name it goes by, One Core's by its own. The network's name is
@@ -24,7 +24,7 @@ defmodule AgentSkills do
         read_only: true,
         background: true,
         description:
-          "The skills each device writes where its agent tools read them: each skill's folder, named for the network and the app, with its files. A device asks for them every minute, giving `have`, the `hash` of what it has, so it's answered only what's changed.",
+          "The skills each device writes where its agent tools read them: each skill's folder, named for the network and the app, with its files. A device reads them again as the network says they changed. `have`, the `hash` of what a device has, is answered only what's changed, as devices that asked every minute did.",
         inputs: %{
           type: "object",
           properties: %{have: %{type: "string", description: "the hash of the skills the device has"}}

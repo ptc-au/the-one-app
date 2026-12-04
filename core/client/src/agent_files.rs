@@ -1,7 +1,8 @@
 //! The files its person's agent tools read in their home folder, kept as their network says, by the program that's
-//! this device: the desktop app on a computer, and `one serve run` on a headless server. Every minute it asks for
-//! what the network keeps, naming the `hash` it has so it's answered only what's changed, and writes it again where
-//! it's different: AGENTS.md (the app `agents-md`) and the skills of its apps (`agent-skills`).
+//! this device: the desktop app on a computer, and `one serve run` on a headless server. It reads what the network
+//! keeps through a view (`Subscription`), so its servers tell it when that changes (`notifications/one/changed`) and it
+//! asks again only then, never on a timer: AGENTS.md (the app `agents-md`) and the skills of its apps (`agent-skills`).
+//! Every minute it writes again from what it holds, with no call, so a file deleted on the device is back within one.
 //!
 //! `~/.agents/AGENTS.md` is the one file on the device, and each agent tool's instructions path links to it. A tool
 //! that isn't on the device has no folder, and gets nothing. A skill's folder is written whole beside it and moved in,
@@ -20,10 +21,12 @@ use std::{env, fs, io};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::json;
+use tokio::sync::Notify;
 
-use crate::Client;
+use crate::{Client, Subscription};
 
-/// How long it waits between asking, which is also how long a file deleted on the device is gone.
+/// How long it waits between writing, which is also how long a file deleted on the device is gone, and between asking
+/// again after a network that couldn't be reached.
 const EVERY: Duration = Duration::from_secs(60);
 
 /// The tools that say what to write: the instructions, and the skills.
@@ -56,8 +59,8 @@ struct Apps {
     skills: Skills,
 }
 
-/// What this device last had of each tool's answer, with its hash.
-type Held<T> = Option<(String, T)>;
+/// What this device last had of each tool's answer.
+type Held<T> = Option<T>;
 
 /// Keeps the files for as long as the program runs, for a network that's somewhere: one on this machine, as a developer
 /// starts to try a change (`tooling/network`), isn't one agent tools elsewhere in the home folder should follow.
@@ -70,15 +73,25 @@ pub fn keep(client: Arc<Client>) {
         return;
     }
     tokio::spawn(async move {
+        let told = Arc::new(Notify::new());
+        let view = Subscription::new(client.clone(), {
+            let told = told.clone();
+            move || told.notify_one()
+        });
         let (mut instructions, mut apps): (Held<Instructions>, Held<Apps>) = (None, None);
         let mut said = HashSet::new();
+        let mut asking = true;
         loop {
-            let asked = (
-                ask(&client, INSTRUCTIONS, &mut instructions).await,
-                ask(&client, SKILLS, &mut apps).await,
-            );
-            for why in [asked.0, asked.1].into_iter().filter_map(Result::err) {
-                say(&client, &mut said, "one.agent_files.asking", None, &format!("{why:#}"), true);
+            if asking {
+                let asked = (
+                    ask(&client, &view, INSTRUCTIONS, &mut instructions).await,
+                    ask(&client, &view, SKILLS, &mut apps).await,
+                );
+                // What couldn't be asked isn't read by the view yet, so no notice says when to ask it again.
+                asking = asked.0.is_err() || asked.1.is_err();
+                for why in [asked.0, asked.1].into_iter().filter_map(Result::err) {
+                    say(&client, &mut said, "one.agent_files.asking", None, &format!("{why:#}"), true);
+                }
             }
             let (now_instructions, now_apps) = (instructions.clone(), apps.clone());
             let written = tokio::task::spawn_blocking(move || write(now_instructions.as_ref(), now_apps.as_ref())).await;
@@ -91,7 +104,8 @@ pub fn keep(client: Arc<Client>) {
                 Ok(Err(why)) => say(&client, &mut said, "one.agent_files.writing", None, &why.to_string(), true),
                 Err(why) => say(&client, &mut said, "one.agent_files.writing", None, &why.to_string(), true),
             }
-            tokio::time::sleep(EVERY).await;
+            // The view says when what it read changed.
+            asking = tokio::time::timeout(EVERY, told.notified()).await.is_ok() || asking;
         }
     });
 }
@@ -108,27 +122,19 @@ fn say(client: &Client, said: &mut HashSet<String>, name: &str, file: Option<&Pa
     }
 }
 
-/// Asks `tool` for what it keeps, naming what this device has, and keeps what's new. A network without the tool, as one
-/// without `agents-md` is, writes none of it.
-async fn ask<T: for<'de> Deserialize<'de> + Clone>(client: &Client, tool: &str, held: &mut Held<T>) -> Result<()> {
+/// Reads what `tool` keeps through the view, and keeps it in `held`. A network without the tool, as one without
+/// `agents-md` is, writes none of it. The view asks again as the network says it changed, in the background
+/// (`rpc::background`): what it reads changes only through calls that wake the network.
+async fn ask<T: for<'de> Deserialize<'de>>(client: &Client, view: &Arc<Subscription>, tool: &str, held: &mut Held<T>) -> Result<()> {
     if !client.lists(tool).await {
         return Ok(());
     }
-    let arguments = match held {
-        Some((hash, _)) => json!({"have": hash}),
-        None => json!({}),
-    };
-    // Asked in the background (`rpc::background`): what it asks about changes only through calls that wake the network.
-    let result = client.request("tools/call", json!({"name": tool, "arguments": arguments, "_meta": {"background": true}})).await?;
+    // Boxed, as a view asking may ask again from within itself, which has no end to compute a size for.
+    let result = Box::pin(view.request("tools/call", json!({"name": tool, "arguments": {}, "_meta": {"background": true}}))).await?;
     if result["isError"] == true {
         bail!("{tool}: {}", result["content"][0]["text"].as_str().unwrap_or("it refused"));
     }
-    let answer = &result["structuredContent"];
-    let hash = answer["hash"].as_str().with_context(|| format!("{tool} didn't say its hash"))?;
-    // Only what's changed comes with its files.
-    if answer.get("skills").is_some() {
-        *held = Some((hash.to_owned(), serde_json::from_value(answer.clone()).with_context(|| format!("{tool}'s answer"))?));
-    }
+    *held = Some(serde_json::from_value(result["structuredContent"].clone()).with_context(|| format!("{tool}'s answer"))?);
     Ok(())
 }
 
@@ -142,18 +148,18 @@ fn left(problems: &mut Vec<Problem>, file: &Path, why: &str) {
     problems.push(Problem { file: file.to_owned(), why: why.to_owned() });
 }
 
-fn write(instructions: Option<&(String, Instructions)>, apps: Option<&(String, Apps)>) -> io::Result<Vec<Problem>> {
+fn write(instructions: Option<&Instructions>, apps: Option<&Apps>) -> io::Result<Vec<Problem>> {
     let home = dirs::home_dir().ok_or_else(|| io::Error::other("this user has no home folder"))?;
     let claude = env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| home.join(".claude"));
     let mut problems = Vec::new();
-    if let Some((_, Instructions { text, skills, revisions })) = instructions {
+    if let Some(Instructions { text, skills, revisions }) = instructions {
         if !text.is_empty() {
             keep_instructions(&home, &claude, text, revisions, &mut problems)?;
         }
         let roots = [claude.join("skills"), home.join(".agents/skills"), home.join(".gemini/config/skills")];
         keep_skills(&roots, skills, &Owner::Instructions, &mut problems)?;
     }
-    if let Some((_, Apps { marker, skills })) = apps {
+    if let Some(Apps { marker, skills }) = apps {
         keep_skills(&[claude.join("skills"), home.join(".agents/skills")], skills, &Owner::Apps(marker), &mut problems)?;
     }
     Ok(problems)
