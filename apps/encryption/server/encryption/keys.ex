@@ -15,13 +15,15 @@ defmodule Encryption.Keys do
   """
   use GenServer
 
+  defstruct [:artifact, :server, :keys, :slot, :looked, :keyed]
+
   # How long this server goes without looking at what it was handed, in milliseconds: as long as it keeps that it
   # may reach something (`OneCore.Hooks`).
   @looks_after 10_000
 
   @impl true
   def init({artifact, server}),
-    do: {:ok, %{artifact: artifact, server: server, keys: nil, slot: nil, looked: nil, keyed: nil}, {:continue, :index}}
+    do: {:ok, %__MODULE__{artifact: artifact, server: server}, {:continue, :index}}
 
   # It's listed with what's encrypted for its owner (`Encryption.access/1`).
   @impl true
@@ -81,8 +83,9 @@ defmodule Encryption.Keys do
   # Keys opened by another build of `Cipher` are opened again by this version's the next time they're asked for. Calls
   # that hold them still open with them, with the version they run, so they're let go of, not forgotten.
   @impl true
-  def code_change(_vsn, %{keys: {cipher, _keys}} = state, _extra) when cipher != Cipher,
-    do: {:ok, %{state | keys: nil, slot: nil}}
-
-  def code_change(_vsn, state, _extra), do: {:ok, state}
+  def code_change(_vsn, state, _extra) do
+    # A process from before `keyed` was kept had the keys of the name it's under now.
+    state = Map.put_new_lazy(state, :keyed, fn -> Encryption.keyed_name(OneCore.Artifact.name(state.artifact)) end)
+    if match?(%{keys: {cipher, _keys}} when cipher != Cipher, state), do: {:ok, %{state | keys: nil, slot: nil}}, else: {:ok, state}
+  end
 end

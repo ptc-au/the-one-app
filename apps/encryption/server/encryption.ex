@@ -385,7 +385,7 @@ defmodule Encryption do
       look(call, name, Enum.uniq(had ++ Map.keys(slots)))
       %{artifact: name, servers: Map.keys(slots)}
     else
-      _ -> raise "That isn't an artifact's keys as the sign-in page encrypts them with your passkey."
+      _ -> raise Call.Refused, "That isn't an artifact's keys as the sign-in page encrypts them with your passkey."
     end
   end
 
@@ -405,7 +405,7 @@ defmodule Encryption do
       end
 
     if kept != :ok,
-      do: raise("Which servers open #{Artifact.name(artifact)} was changed from another device just now. Look, and do this again.")
+      do: raise(Call.Refused, "Which servers open #{Artifact.name(artifact)} was changed from another device just now. Look, and do this again.")
 
     had
   end
@@ -530,7 +530,7 @@ defmodule Encryption do
       secret
     else
       _ ->
-        raise "That wasn't encrypted on a device for this server, so it isn't kept.\n\nA secret is typed on a device of yours, or given there to `one`'s own tool, never in code mode. An assistant in code mode or anywhere else asks its person for it with `vault_request`, which has them type it on their device."
+        raise Call.Refused, "That wasn't encrypted on a device for this server, so it isn't kept.\n\nA secret is typed on a device of yours, or given there to `one`'s own tool, never in code mode. An assistant in code mode or anywhere else asks its person for it with `vault_request`, which has them type it on their device."
     end
   end
 
@@ -539,10 +539,10 @@ defmodule Encryption do
   defp owner!(%Call{subject: subject, actor: actor} = call, artifact) do
     cond do
       User.owner(artifact) != subject ->
-        raise "#{artifact} isn't #{subject}'s"
+        raise Call.Refused, "#{artifact} isn't #{subject}'s"
 
       String.starts_with?(subject, "users/") and actor != subject ->
-        raise "What's encrypted for #{subject} is theirs alone to hand the keys of."
+        raise Call.Refused, "What's encrypted for #{subject} is theirs alone to hand the keys of."
 
       String.starts_with?(subject, "users/") ->
         :ok
@@ -554,7 +554,7 @@ defmodule Encryption do
                  %{"who" => actor, "relation" => "owner", "artifact" => subject},
                  {actor, subject}
                ),
-             do: raise(why)
+             do: raise(Call.Refused, why)
     end
 
     call
@@ -836,15 +836,15 @@ defmodule Encryption do
 
     device =
       with %{"key" => device, "name" => name, "check" => check, "slot" => slot} <- inputs["device"] do
-        if not (device =~ ~r/^[0-9a-f]{64}$/), do: raise("A device is named by its key.")
+        if not (device =~ ~r/^[0-9a-f]{64}$/), do: raise(Call.Refused, "A device is named by its key.")
         hold(key, device, name, check, slot)
       end
 
     wrapped =
       with %{"check" => check, "slot" => slot} <- inputs["wrapped"] do
-        if String.starts_with?(call.subject, "users/"), do: raise("Your own key is encrypted to your passkeys, not to itself.")
-        with {:ok, held, _tag} when held != check <- Artifact.read(key, "check"), do: raise("That isn't #{whose(call.subject)} key.")
-        if Artifact.read(key, "check") == :absent, do: raise("#{whom(call.subject)} has no key yet.")
+        if String.starts_with?(call.subject, "users/"), do: raise(Call.Refused, "Your own key is encrypted to your passkeys, not to itself.")
+        with {:ok, held, _tag} when held != check <- Artifact.read(key, "check"), do: raise(Call.Refused, "That isn't #{whose(call.subject)} key.")
+        if Artifact.read(key, "check") == :absent, do: raise(Call.Refused, "#{whom(call.subject)} has no key yet.")
         # Over the one they had, in one change: one removed to be written again is lost if the second fails.
         Artifact.update(key, "owners/" <> call.actor, fn _had -> slot end)
         true
@@ -891,13 +891,13 @@ defmodule Encryption do
   # A device that holds the key encrypted it to the one its person let in by its QR code (`device-key`, filled in on
   # that device): kept as `store` keeps one a passkey encrypted, only if it's the key that's there.
   def call("hand_over", %{"device" => device, "name" => name} = inputs, call) do
-    if not String.starts_with?(call.subject, "users/"), do: raise("A device holds its own person's key, not a group's or the network's.")
-    if not (device =~ ~r/^[0-9a-f]{64}$/), do: raise("A device is named by its key.")
+    if not String.starts_with?(call.subject, "users/"), do: raise(Call.Refused, "A device holds its own person's key, not a group's or the network's.")
+    if not (device =~ ~r/^[0-9a-f]{64}$/), do: raise(Call.Refused, "A device is named by its key.")
 
     %{"check" => check, "slot" => slot} =
       case inputs["keys"] do
         keys when is_binary(keys) -> JSON.decode!(keys)
-        _ -> raise "Your key is handed over from a device that holds it, in the app there."
+        _ -> raise Call.Refused, "Your key is handed over from a device that holds it, in the app there."
       end
 
     call("store", %{"device" => %{"key" => device, "name" => name, "check" => check, "slot" => slot}}, call)
@@ -906,16 +906,16 @@ defmodule Encryption do
 
   def call("ask", %{"device" => device} = inputs, call) do
     key = key(call)
-    if holder(call, device) == nil, do: raise("A browser can't hold your key. Use the app on your phone or computer for that.")
-    if not (device =~ ~r/^[0-9a-f]{64}$/), do: raise("A device is named by its key.")
+    if holder(call, device) == nil, do: raise(Call.Refused, "A browser can't hold your key. Use the app on your phone or computer for that.")
+    if not (device =~ ~r/^[0-9a-f]{64}$/), do: raise(Call.Refused, "A device is named by its key.")
 
     # Its X-Wing key is the one its request says it has (`_meta.x_wing`), as every write from a build since X-Wing
     # says it, so an ask never depends on which tools the device last listed. Only a device asks for itself.
     x_wing =
       case Call.client(call) do
         %{"device" => ^device, "x_wing" => x_wing} when is_binary(x_wing) -> x_wing
-        %{"device" => ^device} -> raise("This app is too old to hold your key. Update it, then try again.")
-        _ -> raise("A device asks for your key from itself: in the app there, or with `one` on it.")
+        %{"device" => ^device} -> raise(Call.Refused, "This app is too old to hold your key. Update it, then try again.")
+        _ -> raise(Call.Refused, "A device asks for your key from itself: in the app there, or with `one` on it.")
       end
 
     # The latest ask is the one kept: one from an older build, or by another name, never stands in its place.
@@ -923,11 +923,11 @@ defmodule Encryption do
     %{device: device}
   end
 
-  def call("ask", _inputs, _call), do: raise("A device asks for your key from itself: in the app there, or with `one` on it.")
+  def call("ask", _inputs, _call), do: raise(Call.Refused, "A device asks for your key from itself: in the app there, or with `one` on it.")
 
   def call("revoke", %{"device" => device}, call) do
     key = key(owner!(call, call.subject))
-    if not (device =~ ~r/^[0-9a-f]{64}$/), do: raise("A device is named by its key.")
+    if not (device =~ ~r/^[0-9a-f]{64}$/), do: raise(Call.Refused, "A device is named by its key.")
     for prefix <- ["devices/", "asking/"], do: Artifact.remove(key, prefix <> device)
     %{device: device}
   end
@@ -946,7 +946,7 @@ defmodule Encryption do
   # Who holds a group's or the network's key is its owners' to say, as which servers open what's theirs is
   # (`owner!/2`): store and revoke ask that first. Anyone it's for reads what their own device holds.
   defp key(%Call{subject: subject, actor: actor} = call) do
-    if String.starts_with?(subject, "users/") and actor != subject, do: raise("#{subject}'s key is theirs alone.")
+    if String.starts_with?(subject, "users/") and actor != subject, do: raise(Call.Refused, "#{subject}'s key is theirs alone.")
     Call.make(call, "key")
   end
 
@@ -960,6 +960,6 @@ defmodule Encryption do
     end
 
     if Artifact.read(key, "check") |> elem(1) != check,
-      do: raise("That isn't your key: another was made before it. Use your passkey that unlocks it, or your recovery key.")
+      do: raise(Call.Refused, "That isn't your key: another was made before it. Use your passkey that unlocks it, or your recovery key.")
   end
 end
