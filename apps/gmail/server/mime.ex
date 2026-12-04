@@ -134,7 +134,7 @@ defmodule Gmail.Mime do
 
   defp address(email, name) do
     email = String.replace(email, ~r/[\r\n]/, "")
-    if not (email =~ ~r/^[^\s@<>,{}]+@[^\s@<>,{}]+$/), do: raise("\"#{email}\" isn't an email address.")
+    if not (email =~ ~r/^[^\s@<>,{}]+@[^\s@<>,{}]+$/), do: raise(OneCore.Call.Refused, "\"#{email}\" isn't an email address.")
     name = name |> String.replace(~r/[\r\n]+/, " ") |> String.trim()
 
     cond do

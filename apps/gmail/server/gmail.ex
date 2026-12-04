@@ -317,7 +317,7 @@ defmodule Gmail do
   defp run("attachment", %{"id" => id} = inputs, at) do
     message = api(at, "GET", "messages/#{path(at, id)}", query: %{format: "full"}, missing: no_message(id))
     all = Message.attachments(message["payload"])
-    if all == [], do: raise("Message #{id} has no attachments.")
+    if all == [], do: raise(OneCore.Call.Refused, "Message #{id} has no attachments.")
 
     file =
       case inputs do
@@ -330,7 +330,7 @@ defmodule Gmail do
       end
 
     file ||
-      raise "No attachment #{inputs["name"] || inputs["number"]} on message #{id}. It has: #{all |> Enum.with_index(1) |> Enum.map_join(", ", fn {file, at} -> "#{at}. #{file.name}" end)}."
+      raise OneCore.Call.Refused, "No attachment #{inputs["name"] || inputs["number"]} on message #{id}. It has: #{all |> Enum.with_index(1) |> Enum.map_join(", ", fn {file, at} -> "#{at}. #{file.name}" end)}."
 
     data =
       if file.id,
@@ -353,17 +353,17 @@ defmodule Gmail do
 
   defp run("label", inputs, at) do
     which = list(inputs["ids"])
-    if which == [], do: raise("Give ids: messages' ids, from gmail_search.")
+    if which == [], do: raise(OneCore.Call.Refused, "Give ids: messages' ids, from gmail_search.")
 
     if list(inputs["addLabelIds"]) ++ list(inputs["removeLabelIds"]) == [],
-      do: raise("Give addLabelIds or removeLabelIds: label ids or names, as gmail_labels lists them.")
+      do: raise(OneCore.Call.Refused, "Give addLabelIds or removeLabelIds: label ids or names, as gmail_labels lists them.")
 
     labels = api(at, "GET", "labels")["labels"] || []
 
     resolve = fn given ->
       for name <- list(given) do
         Enum.find(labels, &(&1["id"] == name or String.downcase(&1["name"]) == String.downcase(name))) ||
-          raise "No label \"#{name}\": gmail_labels lists them."
+          raise OneCore.Call.Refused, "No label \"#{name}\": gmail_labels lists them."
       end
     end
 
@@ -379,7 +379,7 @@ defmodule Gmail do
 
   defp run("trash", inputs, at) do
     which = list(inputs["ids"])
-    if which == [], do: raise("Give ids: messages' ids, from gmail_search.")
+    if which == [], do: raise(OneCore.Call.Refused, "Give ids: messages' ids, from gmail_search.")
 
     which
     |> Enum.with_index()
@@ -442,7 +442,7 @@ defmodule Gmail do
 
   defp run("send", inputs, at) do
     mail = compose(at, inputs)
-    if mail.to ++ mail.cc ++ mail.bcc == [], do: raise("Give to: who it's to, or reply_to a message.")
+    if mail.to ++ mail.cc ++ mail.bcc == [], do: raise(OneCore.Call.Refused, "Give to: who it's to, or reply_to a message.")
     sent = upload(at, "POST", "messages/send", mail, if(mail.thread, do: %{threadId: mail.thread}, else: %{}))
     Map.take(sent, ["id", "threadId"])
   end
@@ -494,34 +494,34 @@ defmodule Gmail do
 
   # The files to attach, each its name, its type and its bytes.
   defp files(at, given) do
-    if length(given) > 50, do: raise("At most 50 attachments.")
+    if length(given) > 50, do: raise(OneCore.Call.Refused, "At most 50 attachments.")
 
     files =
       for file <- given do
-        name = file["name"] || raise("Each attachment needs a name.")
+        name = file["name"] || raise(OneCore.Call.Refused, "Each attachment needs a name.")
 
         bytes =
           cond do
             upload = file["upload"] ->
               case OneCore.Artifact.read(at.call.own, upload) do
                 {:ok, bytes, _tag} -> bytes
-                :absent -> raise "Attachment #{name} wasn't uploaded."
+                :absent -> raise OneCore.Call.Refused, "Attachment #{name} wasn't uploaded."
               end
 
             base64 = file["base64"] ->
               case Base.decode64(base64, ignore: :whitespace) do
                 {:ok, bytes} -> bytes
-                :error -> raise "Attachment #{name} isn't base64."
+                :error -> raise OneCore.Call.Refused, "Attachment #{name} isn't base64."
               end
 
             true ->
-              raise "Attachment #{name} needs base64 or upload."
+              raise OneCore.Call.Refused, "Attachment #{name} needs base64 or upload."
           end
 
         %{name: String.replace(name, ~r/[\r\n"]/, ""), type: file["type"] || MIME.from_path(name), bytes: bytes}
       end
 
-    if Enum.sum_by(files, &byte_size(&1.bytes)) > 25 * 1024 * 1024, do: raise("Attachments may be 25 MB in all.")
+    if Enum.sum_by(files, &byte_size(&1.bytes)) > 25 * 1024 * 1024, do: raise(OneCore.Call.Refused, "Attachments may be 25 MB in all.")
     files
   end
 
