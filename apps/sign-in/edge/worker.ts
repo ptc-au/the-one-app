@@ -9,14 +9,14 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { problem } from "../../../core/edge/status.ts";
 import BROWSER from "./links/browser-paths.json";
 import { said } from "./traced.ts";
-import { asked, assistant, at, BELIEVED, browserDevice, DB, expire, keep, network, ONE_APP, pictures, who, type Ask, type Auth } from "./auth.ts";
+import { asked, assistant, at, BELIEVED, browserDevice, DB, expire, keep, network, ONE_APP, who, type Ask, type Auth } from "./auth.ts";
 
 export default {
   fetch: (request: Request, _env, ctx) => said(() => handle(request, ctx)),
   scheduled: () =>
     said(async () => {
       // Each runs to its end whichever fails, as a Worker's work is cut off when its handler's promise settles.
-      const done = await Promise.allSettled([keep(), expire(), pictures()]);
+      const done = await Promise.allSettled([keep(), expire()]);
       const failed = done.filter((one) => one.status === "rejected");
       if (failed.length) throw new AggregateError(failed.map((one) => one.reason), `${failed.length} of the ten minutes' jobs failed`);
     }, "cron sign-in"),

@@ -323,18 +323,20 @@ function pictureOf(idToken: string | null | undefined) {
   }
 }
 
-/** Takes the picture Google has for someone who signed in with it, which Better Auth keeps the ID token of each time they do. */
-async function fromGoogle(account: { userId: string; providerId: string; idToken?: string | null }) {
-  if (account.providerId !== "google") return;
-  const user = await DB.prepare('select name from "user" where id = ?').bind(account.userId).first<{ name: string }>();
-  // Someone not made yet has theirs taken at the next ten minutes (`pictures`), as does one Google didn't answer for, as signing in doesn't wait for it.
+/**
+ * Takes the picture Google has for someone who joins with it, from the ID token Better Auth keeps as their account is
+ * made, in the transaction that makes them, whose user only a query in it sees. One Google didn't answer for keeps
+ * none until they set their own, as joining doesn't wait for it.
+ */
+async function fromGoogle(account: { userId: string; providerId: string; idToken?: string | null }, ctx: GenericEndpointContext | null) {
+  if (account.providerId !== "google" || !ctx) return;
+  const user = await (await getCurrentAdapter(ctx.context.adapter)).findOne<User>({ model: "user", where: [{ field: "id", value: account.userId }] });
   if (user) await keepGoogle(user.name, pictureOf(account.idToken)).catch((error) => console.log(JSON.stringify({ telemetry: { error: `Couldn't take ${user.name}'s picture from Google: ${error.message}` } })));
 }
 
-/** Takes Google's picture for everyone who signed in with it and has none kept, and the network's, which the edge calls every ten minutes (`wrangler.jsonc`), as a network made before pictures was has none. */
-export async function pictures() {
-  const { results } = await DB.prepare(`select "user".name as name, account.idToken as token from account join "user" on "user".id = account.userId where account.providerId = 'google'`).all<{ name: string; token: string | null }>();
-  await Promise.all(results.map(({ name, token }) => keepGoogle(name, pictureOf(token)).catch((error) => console.log(JSON.stringify({ telemetry: { error: `Couldn't take ${name}'s picture from Google: ${error.message}` } })))));
+/** Someone made, where they're the network's first, makes its picture too: its icon, or the One App's, which `set_network` changes. */
+async function created(user: User) {
+  await goesBy(user);
   await keepNetwork((await network()).icon?.png ?? null, false);
 }
 
@@ -863,12 +865,12 @@ export function options(origin: string, secret: string, database: BetterAuthOpti
             const typed = String((await getOAuthState())?.called ?? "").trim().slice(0, 100);
             return { data: { ...user, name: invitee?.name ?? (await freeName(adapter, user.email)), called: typed || invitee?.called || user.name } };
           },
-          after: goesBy,
+          after: created,
         },
         update: { after: goesBy },
       },
-      // Better Auth keeps Google's ID token each time someone signs in with it, which has their picture.
-      account: { create: { after: fromGoogle }, update: { after: fromGoogle } },
+      // Better Auth keeps Google's ID token as someone joins with it, which has their picture.
+      account: { create: { after: fromGoogle } },
       // A browser that's signed in is one of its person's devices for as long as it is: the web client asks as its
       // session (`worker.ts`).
       session: {
