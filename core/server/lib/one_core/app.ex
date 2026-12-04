@@ -416,7 +416,7 @@ defmodule OneCore.App do
       OneCore.Events.emit(call, "message_posted", %{"channel" => "general", "text" => "Lunch is at noon"})
 
   - An event is named `<app>.<event>`, as the app is installed there, as an offered hook is:
-    `board.message_posted`. Its `inputs` are what a subscriber filters by, which `emit` matches against what
+    `agent-board.message_posted`. Its `inputs` are what a subscriber filters by, which `emit` matches against what
     happened, and its `outputs` are what happened, as a tool's are.
   - Another app follows it as an observe hook: it names the event in its `hooks/0`, and its `hook/3` is called with
     what happened, until it answers, by the app's sender once the call that emitted it has answered (that call doesn't

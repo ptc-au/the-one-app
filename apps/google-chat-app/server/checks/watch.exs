@@ -2,7 +2,7 @@
 #
 # People watch and stop watching a space from two servers at once, beside the clock's `renew_subscriptions`, with the
 # real `GoogleChatApp` over the model checker's SQLite fake of its database, and a fake of Google Workspace Events,
-# Google Chat and Pub/Sub that keeps to `apps/board-google-chat/server/checks/assumptions.exs` and nothing more: a
+# Google Chat and Pub/Sub that keeps to `apps/agent-board-google-chat/server/checks/assumptions.exs` and nothing more: a
 # subscription is made, renewed and deleted by one call each, which the network may lose, hold up or send twice; nothing
 # stops two subscriptions of one space; one lapses at its expire time and is gone; an event in a lapse is never sent; and
 # a list says what Google holds as it answers. A server may stop at any step.
@@ -30,7 +30,7 @@ defmodule OneCore.Apps do
 end
 
 defmodule OneCore.Hooks do
-  def hooking(_name, _subject), do: [{"network", "board-google-chat"}]
+  def hooking(_name, _subject), do: [{"network", "agent-board-google-chat"}]
   def observe(_installed, _name, _data, _principal), do: :ok
 end
 
@@ -190,7 +190,7 @@ end)
 
 Logger.configure(level: :error)
 network = struct(OneCore.Call, actor: nil, subject: "network", for: "network", app: "google-chat-app")
-as = fn who -> %{network | actor: who, subject: who, caller: "board-google-chat"} end
+as = fn who -> %{network | actor: who, subject: who, caller: "agent-board-google-chat"} end
 rows = &Explore.Database.query(nil, &1, &2)
 space = "spaces/S"
 

@@ -7,7 +7,7 @@ defmodule OneCore.Events do
   An app declares what happens in it with `events/0`, each with the `inputs` a subscriber filters by and the
   `outputs` that happened, and says one happened with `OneCore.Events.emit/3`, once: each app that hooks into it
   (`hooks/0`) is told, as of an observe hook (`OneCore.Hooks.observe/4`), and each subscription is sent it. An event is
-  named as a hook is, the app's name where it's installed and the event's: `board.message_posted`.
+  named as a hook is, the app's name where it's installed and the event's: `agent-board.message_posted`.
 
   What happened and who subscribed are kept in the app's own database (the `database` app, which an app with events
   requires), in the tables `events_log`, `events_subscriptions`, `events_outbox` and `events_hooks`, so every server

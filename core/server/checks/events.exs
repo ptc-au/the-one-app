@@ -19,7 +19,7 @@ defmodule OneCore.Call do
 end
 
 defmodule OneCore.Apps do
-  def running(_subject), do: %{"board" => %{events: [%{name: "message_posted", inputs: %{}, outputs: %{}}]}}
+  def running(_subject), do: %{"agent-board" => %{events: [%{name: "message_posted", inputs: %{}, outputs: %{}}]}}
 end
 
 # The apps hooking into it: what each was told, by the event's data. Telling one is a step, at which its hook may
@@ -27,7 +27,7 @@ end
 defmodule OneCore.Hooks do
   @apps [{"users/alice", "bridge"}, {"users/alice", "notifications"}]
   def apps, do: @apps
-  def hooking("board.message_posted", "users/alice"), do: @apps
+  def hooking("agent-board.message_posted", "users/alice"), do: @apps
 
   def observe({_at, app}, _name, data, _principal) do
     case Explore.step("tell #{app} #{data["body"]}", {:write, {:hook, app}}, true) do
@@ -73,7 +73,7 @@ end
 
 # The app's database, as `Database` is: the model checker's fake, with its timers set as `Database.Timers` does.
 defmodule Database do
-  @alarms "users/alice/alarms/users/alice/board/"
+  @alarms "users/alice/alarms/users/alice/agent-board/"
   def alarms, do: @alarms
   def transaction(_call, fun), do: Database.Timers.transaction(&Explore.Database.transaction(nil, [], &1), @alarms, fun)
   def query(db, sql, values \\ []), do: Explore.Database.query(db, sql, values)
@@ -90,14 +90,14 @@ end)
 {:ok, _} = Task.Supervisor.start_link(name: OneCore.Asks)
 {:ok, _} = Registry.start_link(keys: :unique, name: OneCore.Events.Sender.Registry)
 {:ok, _} = DynamicSupervisor.start_link(name: OneCore.Events.Sender.Supervisor)
-call = struct(OneCore.Call, app: "board", actor: "users/alice", subject: "users/alice", own: %{prefix: "users/alice/board/"})
+call = struct(OneCore.Call, app: "agent-board", actor: "users/alice", subject: "users/alice", own: %{prefix: "users/alice/agent-board/"})
 secret = "whsec_" <> Base.encode64(:binary.copy("k", 32))
 rows = &Explore.Database.query(nil, &1, &2)
 
 subscription = %{
   "id" => "sub_1",
   "actor" => "users/alice",
-  "name" => "board.message_posted",
+  "name" => "agent-board.message_posted",
   "url" => "https://example.com/hook",
   "secret" => secret,
   "arguments" => "{}",
@@ -127,7 +127,7 @@ world = fn pending ->
       Database.query(db, "insert into events_subscriptions (#{Enum.join(columns, ", ")}) values (#{Enum.map_join(columns, ", ", fn _ -> "?" end)})", Enum.map(columns, &subscription[&1]))
 
       if pending do
-        Database.query(db, "insert into events_log (seq, at, name, occurrence) values (1, 0, 'board.message_posted', '{}')")
+        Database.query(db, "insert into events_log (seq, at, name, occurrence) values (1, 0, 'agent-board.message_posted', '{}')")
         Database.query(db, "insert into events_outbox (id, subscription, body, tries, at) values ('msg_0', 'sub_1', ?, 0, 0)", [JSON.encode!(%{"cursor" => "ev_1"})])
         Database.timer(db, "events/deliver", %{}, 0)
       end

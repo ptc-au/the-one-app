@@ -9,7 +9,7 @@ defmodule GoogleChatApp do
 
   What it keeps is the network's, one for everyone (`own/0`), as the Chat app is: what it's set up with, the spaces it
   watches, and what happened in them, so its calls run where the network's Vault opens. What happens in a watched
-  space is said, as events and hooks, for whoever asked to watch it, so a group's apps (Board Google Chat Sync) are
+  space is said, as events and hooks, for whoever asked to watch it, so a group's apps (Agent Board Google Chat Sync) are
   told: a message posted, edited or deleted, and a reaction added or taken off. Being mentioned, or sent a direct
   message, is said for whoever it's installed for. `renew_subscriptions` keeps the watches alive, since Google lets one last four hours at most with its events'
   data included, and runs every half hour.
@@ -389,7 +389,7 @@ defmodule GoogleChatApp do
   # What was posted in a space since the newest message caught up on, once a subscription is there to send what's
   # posted next: what a lapse, or a subscription made late, missed is said now, and what came anyway isn't said twice.
   # Google's list filters by when a message was posted, not when it was edited, so edits, deletions and reactions in a
-  # lapse aren't caught up on (`chat-messages-list`, `apps/board-google-chat/server/checks/assumptions.exs`).
+  # lapse aren't caught up on (`chat-messages-list`, `apps/agent-board-google-chat/server/checks/assumptions.exs`).
   defp catch_up(call, config, space, since, page_token) do
     page = Api.messages_since(call, config, space, since, page_token)
     emit = fn db, whose, data -> OneCore.Events.emit(%{call | actor: nil, subject: whose}, "message_created", data, db) end

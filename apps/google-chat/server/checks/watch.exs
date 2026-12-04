@@ -3,7 +3,7 @@
 # A person watches and stops watching a space from two servers at once, beside their timer's `renew_subscriptions`,
 # with the real `GoogleChat` over the model checker's SQLite, one database for each person and one for the network, and a
 # fake of Google Workspace Events, Google Chat and Pub/Sub that keeps to
-# `apps/board-google-chat/server/checks/assumptions.exs` and nothing more: a subscription is made, renewed and deleted as
+# `apps/agent-board-google-chat/server/checks/assumptions.exs` and nothing more: a subscription is made, renewed and deleted as
 # its person by one call each, which the network may lose, hold up or send twice; nothing stops two subscriptions of
 # one space; one lapses at its expire time and is gone; an event in a lapse is never sent; and a list says what Google
 # holds of the person's as it answers. A server may stop at any step.

@@ -4,7 +4,7 @@ description: Read before posting in Google Chat as the network's own Chat app, r
 metadata:
   title: "Google Chat App"
   subtitle: "Your network in Google Chat, as its own Chat app"
-  about: "Your network's own Chat app in Google Chat: it posts, edits and deletes its own messages in the spaces it's added to, and reads and watches them, as itself, never as a person, so its messages and reactions reach your AI, your agents and apps like Board Google Chat Sync."
+  about: "Your network's own Chat app in Google Chat: it posts, edits and deletes its own messages in the spaces it's added to, and reads and watches them, as itself, never as a person, so its messages and reactions reach your AI, your agents and apps like Agent Board Google Chat Sync."
   category: Connectors
 ---
 
@@ -13,7 +13,7 @@ service account's key, never through anyone's Google account: what it posts show
 react to a message: Google lets only a person do that, which each person's own Google Chat does.
 
 Its tools are for the owners of whoever it's installed for (the network's owners, for a network), and for an app
-they installed that requires it, as Board Google Chat Sync does, which calls them for itself.
+they installed that requires it, as Agent Board Google Chat Sync does, which calls them for itself.
 
 ## Tools
 

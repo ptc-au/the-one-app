@@ -1,6 +1,6 @@
 // Sets a local network up for its emulated Google (`start.ts`): its Google apps (Gmail, Calendar, Drive, Docs, Sheets, Slides, Chat) installed, `owner`, `alice` and `bob`
 // signed in to their own Google account (owner@example.com, ...) as they would in a browser, and the Chat app set up with
-// the Pub/Sub push pointed at the network, so Board Google Chat Sync can map a channel to the emulator's space
+// the Pub/Sub push pointed at the network, so Agent Board Google Chat Sync can map a channel to the emulator's space
 // `spaces/AAAAteam`. The emulators begin empty at each start, and their sign-ins are gone: a network this ran in
 // (it leaves `<folder>/google`) runs it again as it starts.
 //
@@ -107,12 +107,12 @@ async function install(apps: string[], subject?: string) {
 
 // The Google apps, for everyone in the network, and for owner the ones that need their own Chat app, each after the
 // apps it requires (`requires`).
-await Promise.all([install(["google-account"], "network"), install(["board"])]);
+await Promise.all([install(["google-account"], "network"), install(["agent-board"])]);
 await Promise.all([
   install(["gmail", "google-calendar", "google-drive", "google-docs", "google-sheets", "google-slides", "google-chat"], "network"),
   install(["google-chat-app"]),
 ]);
-await install(["board-google-chat"]);
+await install(["agent-board-google-chat"]);
 
 // The network's Google client is the emulator's, in the servers' environment with the Chat app's service account
 // (`tooling/network`).
@@ -124,7 +124,7 @@ const chat = (async () => {
   const topic = "projects/emulated/topics/chat";
   const { webhook_path } = await one(["google-chat-app", "configure", "--pubsub_topic", topic, "--display_name", "Network Chat"]);
   await fetch(`${emulators["google-chat"]}/_chat/push`, { method: "POST", body: JSON.stringify({ topic, url: address + webhook_path }) });
-  console.log(`the Chat app is set up: Board Google Chat Sync maps a channel to spaces/AAAAteam`);
+  console.log(`the Chat app is set up: Agent Board Google Chat Sync maps a channel to spaces/AAAAteam`);
 })();
 await Promise.all([...signedIn, chat]);
 // A start of this network sets Google up again (`tooling/network`): the emulators begin empty, with new ports.

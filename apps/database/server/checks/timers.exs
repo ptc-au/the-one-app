@@ -25,7 +25,7 @@ end)
 
 alias Database.Timers
 
-prefix = "users/alice/alarms/users/alice/board/"
+prefix = "users/alice/alarms/users/alice/agent-board/"
 transact = fn fun -> Explore.Database.transaction(nil, [], fun) end
 set = fn job, at -> fn _world -> Timers.transaction(transact, prefix, &Timers.set(&1, job, %{}, at, nil)) end end
 reconcile = fn _world -> Timers.reconcile(transact, prefix) end
@@ -86,7 +86,7 @@ end
 
 scenarios = [
   %{
-    # Board's lease lapsed at 100 and its alarm fired; as the schedule's call removes it, a new claim's lease is set
+    # Agent Board's lease lapsed at 100 and its alarm fired; as the schedule's call removes it, a new claim's lease is set
     # for 150 and a schedule moved to 40.
     name: "a timer set earlier and another later as a schedule's call removes the alarm that fired",
     world: world.([{"lease", 100}], [100], 100),

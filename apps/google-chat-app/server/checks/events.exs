@@ -1,11 +1,11 @@
 # A message posted in a watched space, as Pub/Sub pushes it, in every interleaving:
 # `elixir apps/google-chat-app/server/checks/events.exs`.
 #
-# Pub/Sub pushes one event twice, as it may (`pubsub-at-least-once`, `apps/board-google-chat/server/checks/assumptions.exs`),
+# Pub/Sub pushes one event twice, as it may (`pubsub-at-least-once`, `apps/agent-board-google-chat/server/checks/assumptions.exs`),
 # to two servers at once, which run the real `GoogleChatApp.webhook/2` and `OneCore.Events` over the model checker's
 # SQLite fake for the app's database, with its own timers, and a server may stop at any step. A push answered 200 is
 # never sent again; any other is (`pubsub-push-ack`). After each interleaving, it was kept as one event at most, and
-# the app hooking into it (Board Google Chat Sync) was told it, or will be (the timer set), or its push wasn't
+# the app hooking into it (Agent Board Google Chat Sync) was told it, or will be (the timer set), or its push wasn't
 # answered 200, so Pub/Sub sends it again.
 root = Path.expand("../../../..", __DIR__)
 Mix.install([{:explore, path: Path.join(root, "tooling/explore")}, {:fuse, "~> 2.5"}, {:exqlite, "~> 0.43"}])
@@ -25,7 +25,7 @@ end
 
 # The app hooking into it: each time it's told, by the message.
 defmodule OneCore.Hooks do
-  def hooking(_name, _subject), do: [{"network", "board-google-chat"}]
+  def hooking(_name, _subject), do: [{"network", "agent-board-google-chat"}]
 
   def observe(_installed, _name, data, _principal) do
     :ets.update_counter(Explore.Database, {:told, data["message"]}, 1, {{:told, data["message"]}, 0})
