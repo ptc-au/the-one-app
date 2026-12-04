@@ -193,7 +193,8 @@ What AI used and cost, per model per day:
 ## Alerts
 
 Alert rules work as Prometheus's do: a rule (`set_alert_rule`) is one SELECT whose rows are what's wrong now, the
-threshold in the query, each row an alert by its columns but `value` (keep those to names, never a time). Each minute
+threshold in the query, each row an alert by its columns but `value` and `detail` (keep those to names, never a time or a
+count; `detail` is text the judge and the event carry, as what the last error said). Each minute
 the job `evaluate` runs every rule. A row that has shown for `for` seconds is a candidate, which a fast model through
 AI Gateway judges, once per incident (`alert_judge` says its model, prompt and notes; `set_alert_judge` changes them).
 One worth sending is the event `greptimedb.alert_firing`, with the judge's `kind` and one-line `reason`, and once its row

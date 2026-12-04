@@ -162,7 +162,7 @@ defmodule GreptimeDB.Rules do
     {settings, context} = transaction(call, &{settings(&1), context(&1)})
 
     candidate =
-      Map.merge(Map.take(alert, ["labels", "value", "since"]), %{
+      Map.merge(Map.take(alert, ["labels", "value", "detail", "since"]), %{
         "rule" => rule["name"],
         "description" => rule["description"]
       })
@@ -206,7 +206,7 @@ defmodule GreptimeDB.Rules do
       for %{"rule" => rule, "alert" => alert} <- query(db, "select rule, alert from alert_instances"),
           alert = JSON.decode!(alert),
           alert["state"] == "firing",
-          do: Map.merge(Map.take(alert, ["labels", "value", "since", "kind", "reason"]), %{"rule" => rule})
+          do: Map.merge(Map.take(alert, ["labels", "value", "detail", "since", "kind", "reason"]), %{"rule" => rule})
 
     recent =
       for row <- query(db, "select * from alert_candidates where at >= ? order by at desc limit ?", [since, @shown]),
@@ -236,6 +236,7 @@ defmodule GreptimeDB.Rules do
       "rule" => rule["name"],
       "labels" => alert["labels"],
       "value" => alert["value"],
+      "detail" => alert["detail"],
       "since" => iso(alert["since"]),
       "resolved" => alert["resolved"] && iso(alert["resolved"]),
       "kind" => alert["kind"],
@@ -248,7 +249,7 @@ defmodule GreptimeDB.Rules do
 
   defp iso(seconds), do: seconds |> DateTime.from_unix!() |> DateTime.to_iso8601()
 
-  # A query's rows, each `%{"labels", "value"}`: every column but `value` a label, as text.
+  # A query's rows, each `%{"labels", "value", "detail"}`: every column but `value` and `detail` a label, as text.
   defp rows(sql, statement) do
     %{"results" => [%{"columns" => columns, "rows" => rows} | _]} = sql.(statement)
 
@@ -257,8 +258,9 @@ defmodule GreptimeDB.Rules do
        named = Enum.zip(columns, row)
 
        %{
-         "labels" => for({c, v} <- named, c != "value", into: %{}, do: {c, to_string(v)}),
-         "value" => number(Map.new(named)["value"])
+         "labels" => for({c, v} <- named, c not in ["value", "detail"], into: %{}, do: {c, to_string(v)}),
+         "value" => number(Map.new(named)["value"]),
+         "detail" => Map.new(named)["detail"]
        }
      end}
   rescue

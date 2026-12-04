@@ -73,6 +73,7 @@ defmodule GreptimeDB do
         description: "The alert's row of its rule's query, but its value"
       },
       value: %{type: ["number", "null"]},
+      detail: %{type: ["string", "null"], description: "What its row's `detail` column says of it"},
       since: %{type: "string", description: "When its row first showed, ISO 8601"},
       resolved: %{type: ["string", "null"], description: "When it was over, ISO 8601"},
       kind: %{
@@ -172,7 +173,7 @@ defmodule GreptimeDB do
       %{
         name: "alert_rules",
         description:
-          "The network's alert rules, each with its alerts as they are now (pending, judging, firing, or quiet where the judge didn't send it) and why its query last failed. A rule is a query of GreptimeDB whose rows are what's wrong now, each an alert by its columns but `value`, as Prometheus's alerting rules are",
+          "The network's alert rules, each with its alerts as they are now (pending, judging, firing, or quiet where the judge didn't send it) and why its query last failed. A rule is a query of GreptimeDB whose rows are what's wrong now, each an alert by its columns but `value` and `detail`, as Prometheus's alerting rules are",
         read_only: true,
         inputs: %{type: "object", properties: %{}},
         outputs: %{
@@ -184,7 +185,7 @@ defmodule GreptimeDB do
       %{
         name: "set_alert_rule",
         description:
-          "Adds an alert rule, or changes the one of that name. Its sql is one SELECT on the telemetry, run each minute, whose rows are what's wrong now (the threshold is in the query, as a Prometheus rule's expr has it): each row is an alert by its columns but `value`, so keep those to names (a server, an app, a kind of error), never a time. A row that has shown for `for` seconds is a candidate, which a model judges worth sending or not, once; it's over once its row has been gone `keep_firing_for` seconds. The description says what it means and what's normal, which the judge reads",
+          "Adds an alert rule, or changes the one of that name. Its sql is one SELECT on the telemetry, run each minute, whose rows are what's wrong now (the threshold is in the query, as a Prometheus rule's expr has it): each row is an alert by its columns but `value` and `detail`, so keep those to names (a server, an app, a kind of error), never a time or a count; `detail` is text the judge and the event carry, as what the last error said. A row that has shown for `for` seconds is a candidate, which a model judges worth sending or not, once; it's over once its row has been gone `keep_firing_for` seconds. The description says what it means and what's normal, which the judge reads",
         inputs: %{
           type: "object",
           properties: %{

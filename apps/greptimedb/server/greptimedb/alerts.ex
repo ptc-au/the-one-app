@@ -2,7 +2,8 @@ defmodule GreptimeDB.Alerts do
   @moduledoc pure: true
   @moduledoc """
   Alert rules over the network's telemetry, as Prometheus's alerting rules have them: a rule is a query (`sql`), whose
-  rows are what's wrong now, each row an alert by its columns other than `value` (its labels), which is pending until
+  rows are what's wrong now, each row an alert by its columns other than `value` and `detail` (its labels; `detail` is
+  what it says of itself, as a Prometheus alert's annotations do), which is pending until
   it has been there `for` seconds, and then a candidate. Where Prometheus would fire it, a model is asked first whether
   it's worth waking someone for (`GreptimeDB.Judge`): one that is fires (`greptimedb.alert_firing`), and one that isn't
   is kept quiet, so it's asked once per incident, not each minute. Either is over once its row has been gone
@@ -34,8 +35,8 @@ defmodule GreptimeDB.Alerts do
       |> then(&"{#{&1}}")
 
   @doc """
-  What an evaluation of `rule` at `now` (seconds) makes of what its query gave, `rows` (each `%{"labels", "value"}`),
-  given its `alerts` as they were: `{alerts, actions}`, the alerts as they are now and what to do, each
+  What an evaluation of `rule` at `now` (seconds) makes of what its query gave, `rows` (each `%{"labels", "value",
+  "detail"}`), given its `alerts` as they were: `{alerts, actions}`, the alerts as they are now and what to do, each
   `{:judge, key, alert}` (ask the model, under the alert's new `claim`, which `claim` gives) or `{:resolve, key, alert}`
   (it fired, and is over).
   """
@@ -75,7 +76,7 @@ defmodule GreptimeDB.Alerts do
   end
 
   defp step(alert, row, rule, now, claim) do
-    alert = %{alert | "seen" => now} |> Map.put("value", row["value"])
+    alert = %{alert | "seen" => now} |> Map.merge(Map.take(row, ["value", "detail"]))
 
     cond do
       alert["state"] == "pending" and now - alert["since"] >= (rule["for"] || 0) -> judge(alert, now, claim)
