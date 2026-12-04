@@ -115,7 +115,7 @@ defmodule ComputerUse.Desktop do
   defp did("type", %{"text" => text} = inputs), do: "Typed #{String.length(text)} characters#{window(inputs)}"
   defp did("key", %{"keys" => keys} = inputs), do: "Pressed #{keys}#{window(inputs)}"
   defp did("set_value", %{"element_token" => token, "value" => _}), do: "Set the value of #{token}"
-  defp did(action, _inputs), do: raise("#{action} needs more: Computer Use's tools say what each action takes")
+  defp did(action, _inputs), do: raise(OneCore.Call.Refused, "#{action} needs more: Computer Use's tools say what each action takes")
 
   defp window(%{"element_token" => token}), do: " into #{token}"
   defp window(%{"window_id" => id}), do: " in window #{id}"
@@ -151,7 +151,7 @@ defmodule ComputerUse.Desktop do
           send.("double_click", Map.merge(target, at.(inputs)))
 
         "move" ->
-          if not desktop?, do: raise("`move` moves the person's own pointer, which actions aimed at a window leave alone: it takes no window")
+          if not desktop?, do: raise(OneCore.Call.Refused, "`move` moves the person's own pointer, which actions aimed at a window leave alone: it takes no window")
           send.("move_cursor", Map.merge(target, at.(inputs)))
 
         "drag" ->
@@ -161,7 +161,7 @@ defmodule ComputerUse.Desktop do
               send.("drag", Map.merge(target, %{"from_x" => from["x"], "from_y" => from["y"], "to_x" => to["x"], "to_y" => to["y"]}))
 
             _ ->
-              raise "On a computer's own screen a drag is a straight line: give its path as two points, where it starts and where it ends"
+              raise OneCore.Call.Refused, "On a computer's own screen a drag is a straight line: give its path as two points, where it starts and where it ends"
           end
 
         "scroll" ->
@@ -182,11 +182,11 @@ defmodule ComputerUse.Desktop do
           List.last(presses, %{})
 
         "set_value" ->
-          if not Map.has_key?(target, "element_token"), do: raise("set_value sets an element's value: give its element_token, from `elements`")
+          if not Map.has_key?(target, "element_token"), do: raise(OneCore.Call.Refused, "set_value sets an element's value: give its element_token, from `elements`")
           send.("set_value", Map.put(target, "value", inputs["value"] || ""))
 
         _ ->
-          raise "There's no action #{action}"
+          raise OneCore.Call.Refused, "There's no action #{action}"
       end
 
     Map.take(result["structuredContent"] || %{}, ~w(effect escalation))
@@ -212,8 +212,8 @@ defmodule ComputerUse.Desktop do
   defp at(%{"x" => x, "y" => y}, {width, height}, {across, down}) when x >= 0 and y >= 0 and x < across and y < down,
     do: %{"x" => (x + 0.5) * width / across, "y" => (y + 0.5) * height / down}
 
-  defp at(%{"x" => x, "y" => y}, _frame, {across, down}), do: raise("#{x}, #{y} is off the screen, which is #{across}×#{down}")
-  defp at(_point, _frame, _picture), do: raise("give x and y")
+  defp at(%{"x" => x, "y" => y}, _frame, {across, down}), do: raise(OneCore.Call.Refused, "#{x}, #{y} is off the screen, which is #{across}×#{down}")
+  defp at(_point, _frame, _picture), do: raise(OneCore.Call.Refused, "give x and y")
 
   # A press, such as `ctrl+shift+t`, as xdotool names its keys, as the keys Cua Driver names: its modifiers, then its
   # key. On a Mac `ctrl` with a letter, digit or punctuation is ⌘, as a shortcut written for Linux or Windows means
@@ -231,7 +231,7 @@ defmodule ComputerUse.Desktop do
           super when super in ~w(super super_l super_r meta meta_l meta_r cmd command) -> if(mac?, do: "cmd", else: "super")
           alt when alt in ~w(alt alt_l alt_r option) -> "alt"
           shift when shift in ~w(shift shift_l shift_r) -> "shift"
-          other -> raise "There's no modifier called #{other}: ctrl, shift, alt, super (cmd) or control"
+          other -> raise OneCore.Call.Refused, "There's no modifier called #{other}: ctrl, shift, alt, super (cmd) or control"
         end
       end
 
@@ -257,7 +257,7 @@ defmodule ComputerUse.Desktop do
       String.length(name) == 1 -> name
       @named[String.downcase(name)] -> @named[String.downcase(name)]
       String.downcase(name) =~ ~r/^f([1-9]|1[0-2])$/ -> String.downcase(name)
-      true -> raise "There's no key called #{name}: name keys as xdotool does (Return, ctrl+l, BackSpace, F5)"
+      true -> raise OneCore.Call.Refused, "There's no key called #{name}: name keys as xdotool does (Return, ctrl+l, BackSpace, F5)"
     end
   end
 

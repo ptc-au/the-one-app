@@ -49,13 +49,13 @@ defmodule ComputerUse.Phone do
     {screens, Map.new(failed, fn {device, why} -> {(asleep(call, device, kept) || %{})["name"] || device, why} end)}
   end
 
-  def use(_call, _phone, "stream", _inputs), do: raise("A phone's screen has no live video yet.")
+  def use(_call, _phone, "stream", _inputs), do: raise(Call.Refused, "A phone's screen has no live video yet.")
 
   def use(call, phone, action, inputs) do
-    if not may?(call, phone), do: raise("You may not use that phone's screen: only its person and the network's owner may.")
+    if not may?(call, phone), do: raise(Call.Refused, "You may not use that phone's screen: only its person and the network's owner may.")
 
     case ask(phone, action, inputs, true) do
-      {:ok, %{"isError" => true, "content" => content}} -> raise Enum.map_join(content, "\n", & &1["text"])
+      {:ok, %{"isError" => true, "content" => content}} -> raise Call.Refused, Enum.map_join(content, "\n", & &1["text"])
       {:ok, %{"content" => [%{"type" => "image", "data" => data}]}} -> {:blob, "image/png", Base.decode64!(data)}
       {:ok, %{"structuredContent" => %{"done" => done}}} -> %{done: done}
       {:error, why} -> raise why

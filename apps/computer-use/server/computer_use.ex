@@ -344,8 +344,8 @@ defmodule ComputerUse do
 
     cond do
       s["desktop"] -> Desktop.use(call, s["desktop"], action, inputs)
-      action in ~w(windows elements set_value) or Enum.any?(@aimed, &Map.has_key?(inputs, &1)) -> raise "Only a computer's own screen has windows and elements to aim at: #{s["name"]} is used whole"
-      action in ~w(click double_click scroll) and not (Map.has_key?(inputs, "x") and Map.has_key?(inputs, "y")) -> raise "Give x and y: on #{s["name"]} it's at a point"
+      action in ~w(windows elements set_value) or Enum.any?(@aimed, &Map.has_key?(inputs, &1)) -> raise Call.Refused, "Only a computer's own screen has windows and elements to aim at: #{s["name"]} is used whole"
+      action in ~w(click double_click scroll) and not (Map.has_key?(inputs, "x") and Map.has_key?(inputs, "y")) -> raise Call.Refused, "Give x and y: on #{s["name"]} it's at a point"
       s["phone"] -> Phone.use(call, s["phone"], action, inputs)
       true -> Call.tool(call, s["app"], s["tool"], inputs |> Map.merge(s["inputs"]) |> Map.put("action", action))
     end
