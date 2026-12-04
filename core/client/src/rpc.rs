@@ -160,6 +160,16 @@ pub(crate) fn background(request: &Value) -> bool {
     request["params"]["_meta"]["background"] == true
 }
 
+impl Client {
+    /// Says whether this device's person is away from it, as its program tells: while they are, every request it asks
+    /// is in the background (`background`), which neither wakes the network's sleeping fallback server nor keeps it
+    /// awake (PTC, 5 Dec: Macs nobody had touched for hours reloaded their pages onto every release overnight, and read
+    /// every widget again, which kept its server up). An agent's client has no person, so is never away.
+    pub fn away(&self, away: bool) {
+        self.away.store(away, Ordering::Relaxed);
+    }
+}
+
 /// The largest call a device signs, in bytes (`Client::say`).
 const SIGNED_AT_MOST: usize = 1 << 20;
 
@@ -275,6 +285,11 @@ impl Client {
                         request["params"]["_meta"]["timeout"] = json!(request["params"]["_meta"]["timeout"].as_u64().unwrap_or(waits.as_millis() as u64));
                     }
                     self.resolve(&mut request).await?;
+                    // Nobody asks it while its person is away (`away`): a page left open, or one that reloaded onto an
+                    // update, asks in the background (`background`).
+                    if request.get("id").is_some() && self.away.load(Ordering::Relaxed) {
+                        request["params"]["_meta"]["background"] = json!(true);
+                    }
                     let reads = self.reads(&request).await?;
                     let span = request.get("id").is_some().then(|| self.span(&mut request));
                     self.say(&mut request);

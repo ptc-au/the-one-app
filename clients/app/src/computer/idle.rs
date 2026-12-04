@@ -30,6 +30,10 @@ pub(crate) fn watch() {
         loop {
             every.tick().await;
             let idle = locked() || since_input().is_some_and(|since| since >= AWAY);
+            // What it asks while they're away, nobody asks (`Client::away`), told each time, as its client may open later.
+            if let Ok(views) = crate::views() {
+                views.client.away(idle);
+            }
             if IDLE.swap(idle, Ordering::Relaxed) != idle {
                 eprintln!("its person is {} this computer", if idle { "away from" } else { "back at" });
                 crate::app().shell.emit("idle", json!(idle));
