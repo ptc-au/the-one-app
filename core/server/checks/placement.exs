@@ -22,7 +22,9 @@
 #   it's stopped (`asks`);
 # - the relay losing a holder that's running doesn't move its lease (`dropped`), as every lease moved off
 #   ptc-network-server to a laptop when the relay Worker hit Cloudflare's CPU limit (PTC, 2 Dec);
-# - each log entry is written by one server (`fenced`).
+# - each log entry is written by one server (`fenced`);
+# - a call that lands on a network server runs on the network's active server, as the edge names it, while that's
+#   ready and every server knows (`one`), so what runs and what's held is on one server.
 # The code before (a person's own servers ran their apps and held their leases, so calls hopped from the Mac to the
 # network's server and back, PTC, 2 Dec), servers ranked by what each said of its own machine's load, a log that
 # doesn't refuse a second write, and a server the relay says is stopped taken as not ready each violate one.
@@ -38,7 +40,7 @@ lists = %{person => [:laptop], "network" => [:net, :fallback]}
 network = lists["network"]
 
 # The servers that may run a call and hold the lease: the network's (`OneCore.Apps.servers/1`).
-real = %{place: &OneCore.Placement.place/3, kept: &OneCore.Placement.kept/3, candidates: network, conditional: true}
+real = %{place: &OneCore.Placement.place/3, kept: &OneCore.Placement.kept/3, active: &OneCore.Placement.active/2, candidates: network, conditional: true}
 
 # Before: each ranked servers by whether it said its own machine was busy (the others' it no longer heard), then the
 # network's own before its fallback; the lease went to the first by rank that's ready, as did a call.
@@ -55,8 +57,9 @@ end
 rules = [
   {"as now", real, false},
   {"before: a person's own servers run their apps", %{real | candidates: lists[person] ++ network}, true},
-  {"before: servers ranked, each by its own load", %{real | place: before}, true},
+  {"before: servers ranked, each by its own load", %{real | place: before, active: fn ready, _active -> ready end}, true},
   {"mutant: the log takes a second write of an entry", %{real | conditional: false}, true},
+  {"before: any ready server takes, the edge's active one or not", %{real | active: fn ready, _active -> ready end}, true},
   {"before: a server the relay says is stopped isn't ready", %{real | kept: fn ready, _stopped, _at -> ready end}, true},
   {"mutant: every server the relay says is stopped is ready", %{real | kept: fn ready, stopped, _at -> Enum.uniq(ready ++ stopped) end}, true},
   {"mutant: a server the relay says is stopped is ready where it isn't at", %{real | kept: fn ready, stopped, at -> Enum.uniq(ready ++ (stopped -- [at])) end}, true}
@@ -70,19 +73,27 @@ init = %{
   truth: MapSet.new(servers),
   lost: MapSet.new(),
   off: MapSet.new(),
-  known: Map.new(servers, &{&1, %{ready: MapSet.new(servers), stopped: MapSet.new()}}),
+  known: Map.new(servers, &{&1, %{ready: MapSet.new(servers), stopped: MapSet.new(), active: :net}}),
   log: %{1 => :net},
+  active: :net,
   believes: %{net: 1},
   events: []
 }
 
 holder = fn world -> world.log[Enum.max(Map.keys(world.log))] end
+# The network's active server, as the edge names it (`core/edge/relay/holder.ts`, checked in `core/edge/checks/active.ts`):
+# it stays while it's ready and running, and is otherwise the first of the network's servers that is. A server says what
+# it is to the edge over its own requests, not the relay's connection, so the relay losing one doesn't move it.
+named = fn world ->
+  up = &(&1 in world.truth and &1 not in world.off)
+  if up.(world.active), do: world.active, else: Enum.find(network, up)
+end
 epoch = fn world -> Enum.max(Map.keys(world.log)) end
 # What the relay says: who's ready (as each says, its connection there open), and who it says is stopped (its
 # connection gone, off or not).
 relay = fn world ->
   stopped = MapSet.union(world.lost, world.off)
-  %{ready: MapSet.difference(world.truth, stopped), stopped: stopped}
+  %{ready: MapSet.difference(world.truth, stopped), stopped: stopped, active: world.active}
 end
 
 # Whether `s` answers a server that asks it directly: it's running and ready as it says.
@@ -99,7 +110,7 @@ known = fn world, s ->
 end
 
 # The servers placed among where it's at `at`, as `s` knows them (`OneCore.Placement.kept/3`).
-standing = fn rules, view, at -> rules.kept.(Enum.to_list(view.ready), Enum.to_list(view.stopped), at) end
+standing = fn rules, view, at -> rules.active.(rules.kept.(Enum.to_list(view.ready), Enum.to_list(view.stopped), at), view.active) end
 
 keeps? = fn rules, view, h -> h in rules.place.(rules.candidates, standing.(rules, view, h), h) end
 
@@ -151,7 +162,7 @@ moves = fn world, rules ->
   dropped = for s <- network, s not in world.off, do: {"the relay #{if s in world.lost, do: "has #{s} again", else: "loses #{s}"}", %{world | lost: if(s in world.lost, do: MapSet.delete(world.lost, s), else: MapSet.put(world.lost, s))}}
   off = for s <- network, do: {"#{s} #{if s in world.off, do: "starts again", else: "stops"}", %{world | off: if(s in world.off, do: MapSet.delete(world.off, s), else: MapSet.put(world.off, s)), lost: MapSet.delete(world.lost, s)}}
   said = relay.(world)
-  truth = %{ready: said.ready, stopped: said.stopped}
+  truth = said
   told = for s <- servers, world.known[s] != truth, do: {"#{s} is told", %{world | known: Map.put(world.known, s, truth)}}
   calls = for l <- servers, answers?.(world, l), do: {"a call lands on #{l}", {:call, l}}
   # A stale owner writes its next entry late: one that lost the lease without knowing.
@@ -162,7 +173,7 @@ end
 # Every server knows who's ready, as they are.
 accurate = fn world ->
   said = relay.(world)
-  Enum.all?(servers, &(known.(world, &1) == %{ready: said.ready, stopped: said.stopped}))
+  Enum.all?(servers, &(known.(world, &1) == said))
 end
 
 step = fn world, {label, move}, rules ->
@@ -184,6 +195,7 @@ step = fn world, {label, move}, rules ->
       {label, write.(world, s, at + 1, rules), nil}
 
     world_after ->
+      world_after = %{world_after | active: named.(world_after)}
       {label, %{world_after | events: [{label, :world} | world_after.events]}, nil}
   end
 end
@@ -205,6 +217,7 @@ broken = fn before, label, after_, seen ->
     seen.accurate and somewhere and seen.ran not in ready -> "reaches: #{label} ran on #{inspect(seen.ran)}, which isn't ready"
     seen.accurate and seen.ran != :refused and seen.before_holder not in ready and somewhere and holder.(after_) not in ready -> "moves: #{label} left the lease on #{holder.(after_)}, which isn't ready"
     seen.accurate and seen.relayed and seen.before_holder in ready and holder.(after_) != seen.before_holder -> "dropped: #{label} moved the lease from #{seen.before_holder}, which is running, to #{holder.(after_)}, as the relay lost #{inspect(MapSet.to_list(before.lost))}"
+    seen.accurate and seen.landed in network and before.active in ready and seen.ran not in [:refused, before.active] -> "one: #{label} ran on #{seen.ran}, where #{before.active} is the network's active server and ready"
     seen.accurate and seen.quiet and holder.(after_) != seen.before_holder -> "stays: #{label} moved the lease from #{seen.before_holder} to #{holder.(after_)}, where nothing changed"
     true -> nil
   end

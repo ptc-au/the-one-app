@@ -430,19 +430,24 @@ by app: each name with what it's for. Where the server's env file lacks one, the
   def runs_for(at, own), do: [at | if(own == :subject, do: Servers.here(), else: [])]
 
   @doc """
-  The servers that take such a call (`servers/1`): this one, where it's one of them and ready, and otherwise each of
-  them that's ready (`OneCore.Placement.place/3`). One that's offline, overloaded, draining or starting takes nothing
+  The servers that take such a call (`servers/1`): the network's active server where it's ready, and otherwise this
+  one, where it's one of them and ready, or else each of them that's ready (`OneCore.Placement`). One that's offline, overloaded, draining or starting takes nothing
   new. What a server knows of who's ready may be stale, and two servers may disagree, but a call passed on runs where
   it lands (`OneCore.Apps.Calls`), so it runs once.
   """
   def takers(trusted) do
     servers = servers(trusted)
 
-    OneCore.Placement.place(
-      servers,
-      OneCore.Placement.kept(ready(servers), returning(servers), Server.key()),
-      Server.key()
-    )
+    OneCore.Placement.place(servers, standing(servers, Server.key()), Server.key())
+  end
+
+  @doc """
+  Of `servers`, those placed among where what's placed is at `at` (`OneCore.Placement`): the ready ones, and `at`
+  where it's coming back (`kept/3`), of which only the network's active server where it's one of them (`active/2`).
+  """
+  def standing(servers, at) do
+    ready = OneCore.Placement.kept(ready(servers), returning(servers), at)
+    OneCore.Placement.active(ready, get_in(Servers.active() || %{}, ["key"]))
   end
 
   @doc """

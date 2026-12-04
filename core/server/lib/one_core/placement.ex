@@ -40,6 +40,14 @@ defmodule OneCore.Placement do
   def kept(ready, returning, at), do: if(at in returning and at not in ready, do: ready ++ [at], else: ready)
 
   @doc """
+  Of `ready`, the servers placed among where the edge names `active` the network's active server
+  (`OneCore.Servers.active/0`, `core/edge/relay/holder.ts`): that one alone while it's one of them, so what runs and
+  what's held is on one server, and moves only as the edge moves it; otherwise all of them, as where the edge hasn't
+  named one, or what this server knows of it is stale.
+  """
+  def active(ready, active), do: if(active in ready, do: [active], else: ready)
+
+  @doc """
   Whether a server whose presence is `presence` (`OneCore.Servers.presence/1`, or what this one says of itself,
   `OneCore.Release.status/0`) isn't ready but is coming back by the same key, so what it holds stays with it
   (`kept/3`): the relay says only that it's stopped, or it's being taken over by its next build (`server_update_status`
