@@ -29,9 +29,10 @@ defmodule GreptimeDB do
   @every 10 * 60_000
   @hold 5 * 60_000
 
-  # How many kept exports a batch sends at most, and how many are kept at most (the newest).
-  @batch 1000
-  @kept 5000
+  # How long a batch sends for at most, within its hold, and how many exports are kept at most (the newest): a day of
+  # a network's, which makes about 100 a minute with its devices' (PTC's, 4 Dec), where 5000 lost an hour's.
+  @sends 4 * 60_000
+  @kept 200_000
 
   # OTLP's export requests, by signal, as OpenTelemetry's exporters' protobuf modules name them.
   @messages %{
@@ -337,8 +338,8 @@ defmodule GreptimeDB do
   end
 
   @doc """
-  Sends the exports kept in the app's artifact on to GreptimeDB, oldest first, up to `@batch`, and removes each once
-  it's there; then has the alert rules evaluated. One server at a time sends (`take/3`), so none is sent twice; one
+  Sends the exports kept in the app's artifact on to GreptimeDB, oldest first, for up to `@sends`, and removes each
+  once it's there; then has the alert rules evaluated. One server at a time sends (`take/3`), so none is sent twice; one
   that finds another sending sends nothing. The newest `@kept` are kept, so a GreptimeDB that never comes back doesn't
   fill the bucket. Called as a query starts, and by `due/1`.
   """
@@ -351,7 +352,13 @@ defmodule GreptimeDB do
         migrate(call)
         {old, names} = call.own |> Artifact.list("otlp/") |> Enum.sort() |> then(&Enum.split(&1, -@kept))
         for name <- old, do: Artifact.remove(call.own, name)
-        sent = names |> Enum.take(@batch) |> Enum.chunk_every(50) |> Enum.flat_map(&sent(call, &1))
+        until = System.os_time(:millisecond) + @sends
+
+        sent =
+          names
+          |> Enum.chunk_every(50)
+          |> Enum.take_while(fn _chunk -> System.os_time(:millisecond) < until end)
+          |> Enum.flat_map(&sent(call, &1))
         if sent != [], do: call("evaluate", %{}, call)
       after
         Artifact.update(call.own, @sending, fn data ->
