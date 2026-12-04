@@ -264,6 +264,20 @@ export class Presence extends DurableObject<Env> {
     if (request !== "notification") await this.look();
   }
 
+  /**
+   * A server says the values of its environment that the network's apps read (`OneCore.Servers.environment/0`), once
+   * as it starts, which is where it takes them: the network's fallback server is given them as its own when it starts
+   * (`fallback/worker.ts`), so a key changed in the servers' environment reaches it as they restart onto it.
+   */
+  async hold(environment: Record<string, string>) {
+    await this.ctx.storage.put("environment", environment);
+  }
+
+  /** What servers last said of their environment (`hold`). */
+  async environment(): Promise<Record<string, string>> {
+    return (await this.ctx.storage.get<Record<string, string>>("environment")) ?? {};
+  }
+
   /** The network's servers say who's subscribed to its alerts, and its address, which the edge's own alert says. */
   async subscribed(subscriptions: Subscription[], network: string) {
     await this.ctx.storage.put({ subscriptions, network });

@@ -59,6 +59,7 @@ export default {
     if (url.pathname === "/relay/released") return handleReleased(env, request);
     if (url.pathname === "/relay/admits") return handleAdmits(env, request);
     if (url.pathname === "/relay/subscriptions") return handleSubscriptions(env, request);
+    if (url.pathname === "/relay/environment") return handleEnvironment(env, request);
     // The relay itself, and iroh's probe of how far away it is, are the network server's that runs it, at the relay's
     // tunnel (`OneCore.Tunnel`): passed on as they are, a WebSocket's frames too, which the edge doesn't touch.
     if (url.pathname === "/relay" || url.pathname === "/ping") return reached(env, url.pathname === "/relay" ? "relay" : "ping", await fetch(new Request(`${env.RELAY_ORIGIN}${url.pathname}${url.search}`, request)));
@@ -153,6 +154,27 @@ async function handleSubscriptions(env: Env, request: Request) {
   await relay(env, (presence) => presence.subscribed(subscriptions as Subscription[], network));
   return new Response(null, { status: 204 });
 }
+
+/**
+ * A server says the values of its environment that the network's apps read, `{"environment": {<NAME>: <value>}}`, with a
+ * POST, as it starts (`OneCore.Servers.environment/0`): the network's fallback server is given them as its own
+ * (`presence.ts`). Only a server on the network's list says them, and a name that isn't one an app reads (an
+ * upper-case word) is refused, as is one the fallback server is given its own value of.
+ */
+async function handleEnvironment(env: Env, request: Request) {
+  const admitted = await admit(env, request, await request.text());
+  if (admitted instanceof Response) return admitted;
+  if (request.method !== "POST" || admitted.admitted.until !== undefined) return refuse(403, "Only a server says its environment");
+  const { environment } = admitted.said as { environment?: unknown };
+  const given = environment && typeof environment === "object" && !Array.isArray(environment) ? Object.entries(environment) : null;
+  const valid = given !== null && given.length <= 200 && given.every(([name, value]) => /^[A-Z][A-Z0-9_]{0,99}$/.test(name) && !OWN.test(name) && typeof value === "string" && value.length <= 8192);
+  if (!valid) return refuse(400, `A server says {"environment": {<NAME>: <value>}}: each name upper case and not one the fallback server sets itself`);
+  await relay(env, (presence) => presence.hold(Object.fromEntries(given)));
+  return new Response(null, { status: 204 });
+}
+
+/** What the fallback server's container is given by its Worker, which no server's environment changes (`fallback/worker.ts`). */
+const OWN = /^(ONE_|TUNNEL_TOKEN$|RELAY_TOKEN$|PORT$)/;
 
 /**
  * A server asks for Update Now, `{"now": true}`, with a POST, and the network's updater's status is given; a GET,

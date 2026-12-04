@@ -37,9 +37,9 @@ declare global {
     /** The network's address, which `deploy.js` gives it. */
     ADDRESS: string;
     /**
-     * What a server machine's env file has, as its secrets: the tunnels' tokens, which `deploy.js` gives it, and the
-     * rest (the bucket's keys, the apps' infrastructure keys), which the network's secrets manager puts there (PTC's
-     * Infisical syncs them).
+     * What a server machine's env file has, as its secrets: the tunnels' tokens, which `deploy.js` gives it. The apps'
+     * keys it's given as the network's servers say them (`OneCore.Servers.environment/0`), and the bucket's, which the
+     * network's secrets manager puts here where it's to use it directly (PTC's Infisical syncs them).
      */
     TUNNEL_TOKEN: string;
     RELAY_TOKEN: string;
@@ -172,14 +172,19 @@ export class Fallback extends DurableObject<FallbackEnv> {
 
   async start(why: string) {
     const identity = await this.ctx.storage.get<string>("identity");
+    // What the network's servers say of their environment (`OneCore.Servers.environment/0`), as they last started, over
+    // what its Worker's secrets give (`/relay/environment`).
+    const environment = await asked(this.env.PRESENCE, async (presence) => ({ ...(await presence.environment()) }));
     this.container.start({
       image: this.container.images.server,
       instance: INSTANCE,
       enableInternet: true,
       // It steps aside while another server is ready, so it takes no calls then and stops (`OneCore.Servers.Aside`).
-      // Its environment is a server machine's env file's: every secret of the Worker's, each a string, as its bindings aren't.
+      // Its environment is a server machine's env file's: every secret of the Worker's, each a string, as its bindings
+      // aren't, and what the servers say of theirs.
       env: {
         ...Object.fromEntries(Object.entries(this.env).filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[0] !== "ADDRESS")),
+        ...environment,
         ONE_ADDRESS: this.env.ADDRESS,
         ONE_FALLBACK: "1",
         ...(identity && { ONE_IDENTITY: identity }),
