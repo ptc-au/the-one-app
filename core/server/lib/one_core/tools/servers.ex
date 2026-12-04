@@ -10,7 +10,7 @@ defmodule OneCore.Tools.Servers do
   def run("add_server", %{"key" => key}, {actor, _subject} = principal, forward, _request) do
     at("network", forward)
     reaches!(principal, "network", "owner")
-    asked = %{ask: "add_server", who: actor, server: key, building: Application.get_env(:one_core, :development, false)}
+    asked = %{ask: "add_server", who: actor, server: key}
 
     asked =
       case OneCore.Call.State.client() do

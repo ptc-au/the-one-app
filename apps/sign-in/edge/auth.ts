@@ -51,6 +51,8 @@ declare global {
       APPLE_APPS: string[];
       ANDROID_APPS: string[];
       ANDROID_KEYS: string[];
+      /** Set only where the network is being built, on this machine (`core/edge/edge.js`). */
+      BUILDING?: boolean;
       /**
        * The network's Google OAuth client, a web application's, whose redirect URI is
        * `<address>/sign-in/auth/callback/google`: secrets the network's own deploy sets, if it signs people in with
@@ -1293,8 +1295,6 @@ export interface Ask {
   passkey?: string;
   /** What `encrypt_for_passkeys` keeps, by credential ID. */
   keys?: unknown;
-  /** Whether the network is being built, where a server acts as whoever a client says (`mix network --development`). */
-  building?: boolean;
   /** With `invite`: whether someone who has joined may be invited again, as the server says (`invite`). */
   again?: boolean;
   /** With `invite`: the email of the only Google account that joins by the link, if it's for one. */
@@ -1344,7 +1344,7 @@ export interface Ask {
  * already in again, taking someone out and renaming someone else are the asker's, whoever they ask it of. One that
  * changes nothing, as a rename's `check`, needs nothing signed.
  */
-const PROVEN: Record<string, (about: Omit<Ask, "ask" | "building">) => [string, Record<string, unknown>, unknown?] | undefined> = {
+const PROVEN: Record<string, (about: Omit<Ask, "ask">) => [string, Record<string, unknown>, unknown?] | undefined> = {
   approve: ({ code, device }) => ["sign-in_approve", { code }, device],
   scanned: ({ code, device }) => ["sign-in_scanned", { code }, device],
   browser: ({ device }) => ["sign-in_browser", {}, device],
@@ -1425,7 +1425,10 @@ async function passkeyRequest(auth: Auth, origin: string, user: User, path: stri
   return { status: response.status, body: await response.json().catch(() => null), cookie: [...jar].map(([name, value]) => `${name}=${value}`).join("; ") };
 }
 
-export async function asked(auth: Auth, origin: string, { ask, who: name, building, ...about }: Ask) {
+export async function asked(auth: Auth, origin: string, { ask, who: name, ...about }: Ask) {
+  // Whether the network is being built is the edge's own to know (`core/edge/edge.js`): a server that said so would
+  // have a browser signed in as anyone with no passkey.
+  const building = env.BUILDING === true;
   const { adapter, internalAdapter } = await auth.$context;
   const named = String(name ?? "").replace(/^users\//, "");
   let [user] = await adapter.findMany<User>({ model: "user", where: [{ field: "name", value: named }] });
@@ -1436,7 +1439,7 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
   if (ask === "whose") return whoseDevice(String(about.device));
   // What lets someone act as a person is done only for what their own device signed.
   const proven = PROVEN[ask ?? ""]?.({ ...about, who: name });
-  if (proven && (ask !== "invite" || named)) {
+  if (proven && !building && (ask !== "invite" || named)) {
     const [call, says, device] = proven;
     const [asker] = about.asker ? await adapter.findMany<User>({ model: "user", where: [{ field: "name", value: about.asker.replace(/^users\//, "") }] }) : [user];
     if (about.signed === undefined) return { error: "That isn't what you asked from a device of yours: nothing signed it." };

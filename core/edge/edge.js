@@ -218,6 +218,9 @@ for (const config of new Glob("*/edge/wrangler.jsonc").scanSync(`${root}/apps`))
     if (who) throw new Error(`${app} says who a request is from, which ${who.app} says already`);
     who = { app, binding: "WHO", service: worker.name, entrypoint: "Who" };
   }
+  // A local network is one being built, which its parts know from this alone, never from what a server says: there a
+  // server acts as whoever a client says, and signing in asks no passkey (`apps/sign-in/edge/auth.ts`).
+  if (what === "dev") worker.vars = { ...worker.vars, BUILDING: true };
   worker.services = [
     ...(worker.services ?? []),
     { binding: "OWN", service: edge.name, entrypoint: "Own", props: { app } },

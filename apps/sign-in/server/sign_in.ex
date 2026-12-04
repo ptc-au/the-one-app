@@ -1264,8 +1264,7 @@ defmodule SignIn do
   @once ~w(approve grant deny remove_device remove_passkey remove_person invite owner passkey passkey_request phone_code)
 
   defp ask(what) do
-    # A network being built acts as whoever a client says, who joined nowhere, so the edge makes them as it's asked.
-    body = JSON.encode!(Map.put(what, :building, Application.get_env(:one_core, :development, false)))
+    body = JSON.encode!(what)
 
     # Signed as every ask of the edge is, so one refused for this server's clock is signed again by the edge's.
     case Edge.ask!([method: :post, url: address() <> "/sign-in/ask", body: body, retry: false, resend: what.ask not in @once], "/sign-in/ask") do
