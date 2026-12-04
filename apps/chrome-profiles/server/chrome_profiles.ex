@@ -252,8 +252,8 @@ defmodule ChromeProfiles do
 
   def call("create", %{"name" => name}, call) do
     name = String.trim(name)
-    if name == "", do: raise("A profile has a name")
-    if Enum.any?(profiles(call), &(String.downcase(&1) == String.downcase(name))), do: raise("You have a profile called #{name} already")
+    if name == "", do: raise(Call.Refused, "A profile has a name")
+    if Enum.any?(profiles(call), &(String.downcase(&1) == String.downcase(name))), do: raise(Call.Refused, "You have a profile called #{name} already")
     vault(call).keep(call, @item <> name, %{})
     %{profile: name}
   end
@@ -261,7 +261,7 @@ defmodule ChromeProfiles do
   def call("rename", %{"profile" => from, "name" => to}, call) do
     from = profile!(call, from)
     to = String.trim(to)
-    if Enum.any?(profiles(call), &(String.downcase(&1) == String.downcase(to) and &1 != from)), do: raise("You have a profile called #{to} already")
+    if Enum.any?(profiles(call), &(String.downcase(&1) == String.downcase(to) and &1 != from)), do: raise(Call.Refused, "You have a profile called #{to} already")
     vault(call).rename(call, @item <> from, @item <> to)
     for {session, %{"profile" => ^from}} <- notes(call), do: note(call, session, &%{&1 | "profile" => to})
     %{profile: to, was: from}
@@ -434,7 +434,7 @@ defmodule ChromeProfiles do
   # couldn't be saved or closed is ready again, saying why, and kept as it is.
   defp close(call, name, session, event) do
     if not match?(%{"profile" => ^name}, note(call, session)) do
-      raise "#{name} has no browser #{if session == update_session(name), do: "your person is updating it in", else: "called #{session}"}"
+      raise Call.Refused, "#{name} has no browser #{if session == update_session(name), do: "your person is updating it in", else: "called #{session}"}"
     end
 
     # A save's first word to its note is its first stage.
@@ -479,7 +479,7 @@ defmodule ChromeProfiles do
           cond do
             event == nil -> was
             to = @steps[{was, event}] -> to
-            true -> raise "#{(note || changes)["profile"]} can't #{event} while it's #{was || "not being updated"}"
+            true -> raise Call.Refused, "#{(note || changes)["profile"]} can't #{event} while it's #{was || "not being updated"}"
           end
 
         # A stage is of the state it's said in, and when it was said is when the note last moved.
@@ -517,7 +517,7 @@ defmodule ChromeProfiles do
     case {running, note(call, session)} do
       {nil, _} -> false
       {_, %{"profile" => ^name}} -> true
-      _ -> raise "#{session} is open already, not on #{name}.\n\nChrome's `close` closes it, or open another session."
+      _ -> raise Call.Refused, "#{session} is open already, not on #{name}.\n\nChrome's `close` closes it, or open another session."
     end
   end
 
@@ -526,7 +526,7 @@ defmodule ChromeProfiles do
 
   defp profile!(call, name) do
     Enum.find(profiles(call), &(String.downcase(&1) == String.downcase(String.trim(name)))) ||
-      raise "You have no profile called #{name}.\n\n`list` shows yours, and `create` makes one."
+      raise Call.Refused, "You have no profile called #{name}.\n\n`list` shows yours, and `create` makes one."
   end
 
   defp vault(call), do: Call.app(call, "vault")
