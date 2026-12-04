@@ -442,8 +442,6 @@ if (!why) {
 }
 if (why) await back(`The edge at ${at.host} didn't deploy as ${built.version}: ${why}`);
 console.log(`The edge at ${at.host} is ${built.version}`);
-// The relay was a Worker of its own, `network-relay`, until the network's servers ran it (`relay/relay.ts`).
-if (await live("network-relay")) await wrangler("delete", "--name", "network-relay", "--force");
 
 /** Rolls each Worker deployed here back to the version it ran before, and ends saying `failed`. */
 async function back(/** @type {string} */ failed) {
