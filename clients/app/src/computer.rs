@@ -626,7 +626,7 @@ fn launcher(home: std::path::PathBuf, restarted: bool, link: Option<String>, sta
             let listed = hosts::command("main", "apps", json!({})).await.unwrap_or_default();
             let launcher = crate::native::pages(&listed).find(|(_, meta)| meta["category"] == "launcher").map(|(page, _)| page);
             for (entrypoint, subject) in reopen.into_iter().filter(|(entrypoint, _)| Some(entrypoint) != launcher.as_ref()) {
-                if let Err(error) = hosts::open_window(entrypoint.clone(), subject, entrypoint) {
+                if let Err(error) = hosts::open_window_in_turn(entrypoint.clone(), subject, entrypoint).await {
                     eprintln!("{error}");
                 }
             }

@@ -586,6 +586,7 @@ fn events(kind: &Kind, to: &UnboundedSender<Value>, entrypoint: &str, subject: O
             // Its person is using something else, so a new build waiting for what they typed to be sent looks
             // again (`updater::ready`), as a web view's window does as its frames say they're done typing.
             Event::Unfocused => crate::spawn(crate::updater::ready()),
+            Event::Focused if app_window => crate::hosts::fronted(&entrypoint, subject.as_deref()),
             Event::Focused => {}
             Event::Quit => {
                 #[cfg(not(mobile))]

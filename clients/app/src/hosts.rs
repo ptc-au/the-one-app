@@ -40,6 +40,8 @@ struct Hosts {
     /// Each page drawn in another's frame (`renderer`), by its channel's label: told what every window is, but none's.
     frames: Mutex<HashMap<String, UnboundedSender<Value>>>,
     next: AtomicU64,
+    /// The key of the window its person used last (`fronted`).
+    front: Mutex<Option<String>>,
 }
 
 struct Host {
@@ -168,10 +170,19 @@ pub fn close_all_but(kept: Option<&str>) {
 #[cfg(not(mobile))]
 pub fn open_now() -> Vec<(String, Option<String>)> {
     let open = HOSTS.open.lock().expect("no host panics");
-    open.keys()
+    let front = HOSTS.front.lock().expect("no host panics");
+    let mut keys: Vec<_> = open.keys().collect();
+    // The window in front first, which opens again first.
+    keys.sort_by_key(|key| front.as_ref() != Some(*key));
+    keys.into_iter()
         .filter_map(|key| key.split_once('|'))
         .map(|(subject, entrypoint)| (entrypoint.to_owned(), (!subject.is_empty()).then(|| subject.to_owned())))
         .collect()
+}
+
+/// Keeps that its person is using the window for `entrypoint`, as it takes the keyboard.
+pub fn fronted(entrypoint: &str, subject: Option<&str>) {
+    *HOSTS.front.lock().expect("no host panics") = Some(format!("{}|{entrypoint}", subject.unwrap_or_default()));
 }
 
 /// Opens an app in its own window, drawn here (`renderer`), at `link` (`<app>/<page>[#<fragment>]`, as a `one:` link
@@ -245,34 +256,51 @@ pub fn open_web_view(entrypoint: String, subject: Option<String>, link: String) 
 
 #[cfg(not(mobile))]
 fn open(entrypoint: String, subject: Option<String>, link: String) -> Result<bool, String> {
-    let key = format!("{}|{entrypoint}", subject.as_deref().unwrap_or_default());
+    let Some(key) = claim(&entrypoint, subject.as_deref(), &link)? else { return Ok(false) };
+    crate::spawn(draw(key, entrypoint, subject, link));
+    Ok(true)
+}
+
+/// Opens an app's window as `open_window` does, and returns once it's open, so the next opens after it, not beside it:
+/// a restarted app's windows each start a JS thread and a GPU context, which together on 4 cores took Settings 850 to
+/// 1,100 ms to open where it takes 130 to 190 ms alone (the Surface, 4 Dec).
+#[cfg(not(mobile))]
+pub async fn open_window_in_turn(entrypoint: String, subject: Option<String>, link: String) -> Result<bool, String> {
+    let Some(key) = claim(&entrypoint, subject.as_deref(), &link)? else { return Ok(false) };
+    draw(key, entrypoint, subject, link).await;
+    Ok(true)
+}
+
+/// Takes the window for `entrypoint` among those open, as `link` opens it: where it's open or starting already, `link`
+/// is told to it. → its key where it's to be drawn here.
+#[cfg(not(mobile))]
+fn claim(entrypoint: &str, subject: Option<&str>, link: &str) -> Result<Option<String>, String> {
+    let key = format!("{}|{entrypoint}", subject.unwrap_or_default());
     let mut open = HOSTS.open.lock().expect("no host panics");
     if let Some(host) = open.get_mut(&key) {
         match &host.to {
             Some(to) => drop(to.send(json!({"event": "open", "payload": link}))),
-            None => host.link = Some(link),
+            None => host.link = Some(link.to_owned()),
         }
-        return Ok(false);
+        return Ok(None);
     }
     // On a Mac an app with a bundle of its own runs in its own process, which says hello for its window (`app_shim`).
     #[cfg(target_os = "macos")]
-    if crate::app_shim::upstream().is_none() && crate::app_shim::launch(&entrypoint, subject.as_deref()) {
-        open.insert(key, Host { to: None, link: Some(link), shim: None });
-        return Ok(false);
+    if crate::app_shim::upstream().is_none() && crate::app_shim::launch(entrypoint, subject) {
+        open.insert(key, Host { to: None, link: Some(link.to_owned()), shim: None });
+        return Ok(None);
     }
     open.insert(key.clone(), Host { to: None, link: None, shim: None });
-    drop(open);
-    draw(key, entrypoint, subject, link);
-    Ok(true)
+    Ok(Some(key))
 }
 
 /// Draws `entrypoint`'s window here, for `subject`, at `link`, as it's `key` among the windows open: or the window that
 /// says why it couldn't.
 #[cfg(not(mobile))]
-fn draw(key: String, entrypoint: String, subject: Option<String>, link: String) {
+fn draw(key: String, entrypoint: String, subject: Option<String>, link: String) -> impl std::future::Future<Output = ()> + Send + 'static {
     #[cfg(target_os = "macos")]
     let alive = crate::app_shim::KeepAlive::new();
-    crate::spawn(async move {
+    async move {
         #[cfg(target_os = "macos")]
         let _alive = alive;
         let started = std::time::Instant::now();
@@ -287,7 +315,7 @@ fn draw(key: String, entrypoint: String, subject: Option<String>, link: String) 
         };
         HOSTS.open.lock().expect("no host panics").remove(&key);
         crate::native::unopened(entrypoint, subject, link, why, false);
-    });
+    }
 }
 
 /// An app's bundle started to open its window ended (`app_shim::launch`): where it didn't say hello, its window is
@@ -303,7 +331,7 @@ pub(crate) fn unlaunched(entrypoint: &str, subject: Option<String>, started: boo
         return;
     }
     drop(open);
-    draw(key, entrypoint.to_owned(), subject, link);
+    crate::spawn(draw(key, entrypoint.to_owned(), subject, link));
 }
 
 /// Talks with one app's window until it ends, or with a second start of the app (`again`).
