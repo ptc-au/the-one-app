@@ -1332,9 +1332,6 @@ const PROVEN: Record<string, (about: Omit<Ask, "ask" | "who" | "building">) => [
   grant: ({ device, tool, arguments: given }) => ["sign-in_grant", { device, tool, arguments: given }],
 };
 
-/** The asks done only for what a person's device signed, there being no server from before them to ask with none. */
-const ALWAYS_PROVEN = ["grant"];
-
 /** The sign-in page's requests of a passkey, by their path under `/sign-in/auth`, and their methods: those a phone's app makes for its own passkey sheet (`passkeyRequest`). */
 const PASSKEY_REQUESTS: Record<string, "GET" | "POST"> = {
   "/passkey/generate-authenticate-options": "GET",
@@ -1394,19 +1391,15 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, buildi
   if (!user && building && ask !== "invite" && USERNAME.test(named)) user = await made(adapter, origin, named);
 
   if (ask === "whose") return whoseDevice(String(about.device));
-  // What lets someone act as a person is done only for what their own device signed. A server from before it passed
-  // that on asks with none, which is done as before and said, until every server passes it on (`OneCore.Protocol`).
+  // What lets someone act as a person is done only for what their own device signed.
   const proven = PROVEN[ask ?? ""];
   if (proven && (ask !== "invite" || named)) {
     const [call, says] = proven(about);
     const [asker] = about.asker ? await adapter.findMany<User>({ model: "user", where: [{ field: "name", value: about.asker.replace(/^users\//, "") }] }) : [user];
-    if (about.signed === undefined && ALWAYS_PROVEN.includes(ask!)) return { error: "That isn't what you asked from a device of yours: nothing signed it." };
-    if (about.signed === undefined) console.log(JSON.stringify({ telemetry: { name: "one.sign_in.unproven", attributes: { "one.ask": ask } } }));
-    else {
-      const why = asker ? await proves(about.signed, asker, call, says, typeof about.device === "string" ? about.device : undefined) : "Nobody asked it.";
-      if (why) return { error: `That isn't what you asked from a device of yours: ${why}` };
-      if (ask === "invite" && !(await env.NETWORK.owners()).includes(who(asker!))) return { error: "Only the network's owners invite someone who's in again." };
-    }
+    if (about.signed === undefined) return { error: "That isn't what you asked from a device of yours: nothing signed it." };
+    const why = asker ? await proves(about.signed, asker, call, says, typeof about.device === "string" ? about.device : undefined) : "Nobody asked it.";
+    if (why) return { error: `That isn't what you asked from a device of yours: ${why}` };
+    if (ask === "invite" && !(await env.NETWORK.owners()).includes(who(asker!))) return { error: "Only the network's owners invite someone who's in again." };
   }
   // Every day: each person who joined with Google is asked about there, and taken out where Google refuses their
   // account (`googleSays`), but the network's owners, which their own owners are told of instead.
