@@ -29,6 +29,19 @@ class Registry {
     return answer.ok ? answer.headers.get("docker-content-digest") : null;
   }
 
+  /** The repository's tags. */
+  async tags() {
+    const answer = await this.ask("tags/list");
+    return answer.ok ? ((await answer.json()).tags ?? []) : [];
+  }
+
+  /** Removes the image tagged `tag`, by its digest, as the registry takes no tag to remove: whether it was there. */
+  async remove(/** @type {string} */ tag) {
+    const digest = await this.has(tag);
+    if (digest) await this.ask(`manifests/${digest}`, { method: "DELETE" });
+    return Boolean(digest);
+  }
+
   /** The manifest of `reference`, and of its linux/amd64 image where it's an index of several. */
   async manifest(/** @type {string} */ reference) {
     const manifest = await (await this.ask(`manifests/${reference}`, { headers: { accept: MANIFESTS } })).json();

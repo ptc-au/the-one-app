@@ -350,6 +350,7 @@ async function appImages(/** @type {Registry} */ registry) {
   if (!bucket) return console.log(`No app's container is on Cloudflare, as there's no BUCKET in the environment to read them from`), {};
   /** @type {Record<string, {image: string}>} */
   const images = {};
+  const kept = new Set();
   let cursor = "";
   do {
     const listed = await (await asked(`/${bucket}/objects?prefix=containers/&per_page=1000${cursor && `&cursor=${cursor}`}`)).json();
@@ -357,12 +358,16 @@ async function appImages(/** @type {Registry} */ registry) {
       const id = /^containers\/([0-9a-f]{64})\.tar$/.exec(key)?.[1];
       if (!id) continue;
       const tag = id.slice(0, 16);
+      kept.add(tag);
       const digest = await registry.has(tag);
       if (digest) images[`app-${tag}`] = { image: `${registry.at.replace("https://", "").replace("/v2/", "/")}@${digest}` };
       else console.log(push(registry, bucket, key, tag));
     }
     cursor = listed.result_info?.cursor ?? "";
   } while (cursor);
+  // An image the bucket no longer has, as no app uses it (`OneCore.Container.Image.prune/0`), goes from the registry. A
+  // tag `sha256:<digest>` is the registry's own name for an image it keeps, which goes with the image's own tag.
+  for (const tag of await registry.tags()) if (!kept.has(tag) && !tag.startsWith("sha256:")) console.log(`The app's image ${tag}, which no app uses, ${(await registry.remove(tag)) ? "is removed from" : "was gone already from"} the account's registry`);
   return images;
 }
 
