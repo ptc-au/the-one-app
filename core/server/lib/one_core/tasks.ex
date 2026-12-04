@@ -447,11 +447,9 @@ defmodule OneCore.Tasks do
     end
   end
 
-  # A task of a user who is renamed while it runs (`username`) is kept under their name now, where what was theirs
-  # moved to, as its id and its caller's name, which are the name they had, lead to it (`OneCore.User.renamed/1`).
-  defp artifact(subject), do: %Artifact{prefix: "#{User.renamed(subject)}/tasks/"}
+  defp artifact(subject), do: %Artifact{prefix: "#{subject}/tasks/"}
 
-  defp same?(actor, other), do: is_binary(actor) and User.renamed(actor) == User.renamed(other)
+  defp same?(actor, other), do: is_binary(actor) and actor == other
 
   defp at(millisecond), do: millisecond |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()
 

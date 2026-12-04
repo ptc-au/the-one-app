@@ -696,7 +696,7 @@ defmodule OneCore.Servers do
     Cache.invalidate(__MODULE__, :listed)
     keys = listed()
     servers = for key <- keys, what <- [{:members, key}, {:installed, key}, {:lacking, key}, {:name, key}], do: what
-    Enum.each([:first_owner, :renamed | servers], &Cache.invalidate(__MODULE__, &1))
+    Enum.each([:first_owner | servers], &Cache.invalidate(__MODULE__, &1))
     reread(keys)
     listed_again()
     :ok

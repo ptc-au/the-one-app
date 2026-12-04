@@ -900,7 +900,7 @@ defmodule SignIn do
   # call that failed would have its caller change the name again.
   def call("username", %{"username" => username} = inputs, call) do
     me = person(call)
-    old = OneCore.User.renamed(inputs["who"] || me)
+    old = inputs["who"] || me
     new = "users/" <> username
 
     if old != me and not owns_network?(call, call.actor), do: raise("Only the network's owners change someone else's username.")

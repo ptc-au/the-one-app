@@ -103,7 +103,6 @@ defmodule OneCore.Apps.Deploy do
   """
   def repo(%{"source" => source}) when is_binary(source) do
     with [_, repo] <- Regex.run(~r{^[a-z][a-z0-9+.-]*::((?:users/[^/]+|groups/[^/]+|network)/made/git-repos/[^/]+)$}, source),
-         repo = OneCore.User.renamed(repo),
          {:ok, _size} <- Bucket.size(repo <> "/repo.json") do
       repo
     else

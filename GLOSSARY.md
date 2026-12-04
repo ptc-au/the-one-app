@@ -10,7 +10,7 @@ An app's own words are defined in that app's `SKILL.md`.
 - **User**: someone in the network, as relation tuples name them, `users/<username>`. How they sign in is not part of who they are.
 - **Username**: the name a user's addresses are under (`users/andre.vantonder`, `/git-repos/andre.vantonder/notes`), as
   GitHub's is: their email's name before the @ unless they choose another, which they or the network's owners change.
-  Their old one leads to the new one, and nobody else is given it. People see each other by name and email.
+  Nobody else is given their old one. People see each other by name and email.
 - **Group**: an artifact whose members share other artifacts. Being in one is a relation tuple: the group, `member`, and
   a user or another group.
 - **Server**: a machine that runs a network's apps and answers its clients. A computer at home, a colleague's, or a

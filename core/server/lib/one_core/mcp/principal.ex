@@ -40,7 +40,7 @@ defmodule OneCore.Mcp.Principal do
   def asking(from, meta, relations \\ ["member"])
 
   def asking(from, %{"actor" => actor} = meta, relations) when is_binary(actor) or is_nil(actor) do
-    said = {User.renamed(actor), User.renamed(meta["subject"])}
+    said = {actor, meta["subject"]}
     acts_for = if is_binary(from), do: Servers.acts_for(from), else: []
 
     with {:ok, {actor, subject}} <- Servers.believed(acts_for, said),
@@ -64,7 +64,7 @@ defmodule OneCore.Mcp.Principal do
   def asking(from, meta, relations) do
     with {:ok, actor} <- by(from, meta),
          :ok <- here(actor),
-         subject = User.renamed(Map.get(meta, "subject", actor)),
+         subject = Map.get(meta, "subject", actor),
          :ok <- acts(actor, subject, relations),
          do: {:ok, {actor, subject}, false}
   end
@@ -73,7 +73,7 @@ defmodule OneCore.Mcp.Principal do
 
   defp by(_from, %{"as" => name}) when is_binary(name) do
     if Application.get_env(:one_core, :development, false),
-      do: with(:ok <- User.named(name), do: {:ok, User.renamed("users/" <> name)}),
+      do: with(:ok <- User.named(name), do: {:ok, "users/" <> name}),
       else: {:error, "Acting as a user is for a network being built, and this one wasn't started as one"}
   end
 

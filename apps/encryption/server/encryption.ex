@@ -96,6 +96,13 @@ defmodule Encryption do
     if keyed == owner, do: name, else: keyed <> String.replace_prefix(name, owner, "")
   end
 
+  # An artifact's name now, from the name its keys were made from (`keyed_name/1`), which a device says: under `owner`,
+  # whose key may have been made under another name.
+  defp named(owner, keyed) do
+    was = keyed(owner)
+    if String.starts_with?(keyed, was <> "/"), do: owner <> String.replace_prefix(keyed, was, ""), else: keyed
+  end
+
   defp key_of(owner), do: %Artifact{prefix: "#{owner}/made/encryption/key/"}
 
 
@@ -356,8 +363,7 @@ defmodule Encryption do
   # keys. Only whoever the artifact belongs to chooses: the call is theirs, and by them.
   defp choose(%Call{} = call, given) do
     with %{"artifact" => keyed, "epoch" => epoch, "was" => was, "slots" => %{} = slots} = given when is_binary(keyed) <- given,
-         # A device names it as its keys were made (`keyed_name/1`), which leads to its name now.
-         name = User.renamed(keyed),
+         name = named(call.subject, keyed),
          %{"signature" => signature, "signer" => signer} when is_binary(signature) and is_binary(signer) <- given,
          true <- is_integer(was) and epoch in [was, was + 1],
          true <- Enum.all?(slots, fn {server, slot} -> server =~ ~r/^[0-9a-f]{64}$/ and is_binary(slot) and Base.decode64(slot) != :error end) do

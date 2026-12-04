@@ -386,7 +386,7 @@ defmodule GitRepos do
   def hook("source", %{"source" => source}, call) do
     with [_, name] <- Regex.run(~r/^[a-z][a-z0-9+.-]*::(.+)$/, source),
          true <- name =~ @repo,
-         repo = reach!(call, OneCore.User.renamed(name)),
+         repo = reach!(call, name),
          {:ok, _json, _tag} <- Artifact.read(repo, "repo.json") do
       {folder, _state} = synced(call, Mirror.of(call, repo), repo)
       %{"bundle" => Base.encode64(Mirror.git!(folder, ["bundle", "create", "--quiet", "-", "--all"]))}
@@ -1074,16 +1074,15 @@ defmodule GitRepos do
           Enum.find_value(
             (if owner == command(call), do: ["network"], else: []) ++ ["users/" <> owner, "groups/" <> owner],
             fn whose ->
-              full = OneCore.User.renamed("#{whose}/made/git-repos/#{name}")
+              full = "#{whose}/made/git-repos/#{name}"
               if match?({:ok, _, _}, Artifact.read(index(), "index/" <> full)) and Call.reaches?(call, full), do: full
             end
           )
 
         if found, do: %{inputs | "repo" => found}, else: inputs
 
-      # A repo of someone renamed since is theirs by their new name, as git's remote for it says the old one.
       _ ->
-        %{inputs | "repo" => OneCore.User.renamed(repo)}
+        inputs
     end
   end
 

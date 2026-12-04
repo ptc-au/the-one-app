@@ -1,16 +1,14 @@
 defmodule OneCore.Renames do
   @moduledoc """
-  Renaming a user, as GitHub renames an account. Their old name leads to the new one from then on
-  (`OneCore.User.renamed/1`), as `network/renamed` says: a JSON object of each name a user had, `users/<old>`, and
-  their name now.
+  Renaming a user: everything of theirs moves to their new name, and nothing leads from the old one.
   """
   alias OneCore.{Bucket, Servers, User}
 
   @doc """
-  Renames a user, `users/<old>` to `users/<new>`, as GitHub renames an account: everything that's theirs in the bucket
-  goes to their new prefix (`OneCore.Bucket.move/2`, as a transfer moves one artifact), what One Core keeps that names
-  them says their new name (the network's first owner, the servers that act for them, what's installed and deployed),
-  and their old name leads to the new one from now on (`OneCore.User.renamed/1`). Then every server looks again, and the apps that
+  Renames a user, `users/<old>` to `users/<new>`: everything that's theirs in the bucket
+  goes to their new prefix (`OneCore.Bucket.move/2`, as a transfer moves one artifact), and what One Core keeps that names
+  them says their new name (the network's first owner, the servers that act for them, what's installed and deployed).
+  Then every server looks again, and the apps that
   hook `renamed` rename them in what they keep: `{:ok, heard, unheard}`, as `OneCore.Hooks.collect/3` gives it. Each place
   it looks and every blob it writes, which is a round trip to the bucket, is asked at once, and each part says what it's
   at to `stage`, a function of one sentence, as `OneCore.Call.stage/2` says it.
@@ -30,16 +28,6 @@ defmodule OneCore.Renames do
       stage.("Moving everything of #{old}'s to #{new}")
       Bucket.move(old <> "/", new <> "/")
       renamed_in = &User.renamed_in(&1, old, new)
-
-      Bucket.update(User.renames_blob(), fn was ->
-        names = if was, do: JSON.decode!(was), else: %{}
-
-        names
-        |> Map.delete(new)
-        |> Map.new(fn {from, to} -> {from, if(to == old, do: new, else: to)} end)
-        |> Map.put(old, new)
-        |> JSON.encode!()
-      end)
 
       if User.first_owner?(old), do: Bucket.update("network/owner", fn _was -> new end)
 

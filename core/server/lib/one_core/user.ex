@@ -9,12 +9,6 @@ defmodule OneCore.User do
   """
   alias OneCore.{Bucket, Servers}
 
-  # Who was renamed (`OneCore.Renames`): a JSON object of each name a user had, `users/<old>`, and their name now.
-  @renamed "network/renamed"
-
-  @doc "The blob that says who was renamed, and their name now."
-  def renames_blob, do: @renamed
-
   @doc """
   The key of the device a request is from, or `nil`: the device the network's edge says, for what came in
   there over the web, and otherwise the key the connection proved. A run of a client has a key of its own, since
@@ -117,33 +111,9 @@ defmodule OneCore.User do
   """
   def link(link) do
     Enum.join(
-      List.wrap(owner(renamed(link))) ++ ["links", Base.encode16(:crypto.hash(:sha256, link), case: :lower)],
+      List.wrap(owner(link)) ++ ["links", Base.encode16(:crypto.hash(:sha256, link), case: :lower)],
       "/"
     )
-  end
-
-  @doc """
-  What `name` is called now: a name under a user who was renamed since (`rename/2`) is under their username now, as
-  GitHub's old usernames lead to the new one, so an old address, a sharing link or a git remote keeps working. Any
-  other name is as it is.
-  """
-  def renamed(name) when is_binary(name) do
-    with owner when owner != nil <- owner(name),
-         now when now != nil <- renames()[owner] do
-      now <> String.replace_prefix(name, owner, "")
-    else
-      _ -> name
-    end
-  end
-
-  def renamed(name), do: name
-
-  # Each user who was renamed, by every name they had: their name now (`OneCore.Renames`). Kept by One Core, as it
-  # keeps whose each prefix in the bucket is.
-  defp renames do
-    Servers.cached(:renamed, fn ->
-      with {:ok, json, _tag} <- Bucket.read(@renamed), do: JSON.decode!(json), else: (:absent -> %{})
-    end)
   end
 
   @doc """
