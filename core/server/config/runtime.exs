@@ -49,6 +49,9 @@ if home && root do
     installed: true,
     bun: program.("bun"),
     git: program.("git"),
+    # The folder of the build it runs, whose edge it deploys (`OneCore.Release.edge/0`), and of one it takes in place
+    # (`OneCore.Release.switch/2`).
+    root: root,
     ui: Path.join(root, "ui")
 end
 

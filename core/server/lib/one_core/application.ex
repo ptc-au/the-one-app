@@ -82,19 +82,6 @@ defmodule OneCore.Application do
 
       with {:ok, _supervisor} = started <-
              Supervisor.start_link(children, strategy: :one_for_one, name: OneCore.Supervisor) do
-        # An installed server of a network takes its core apps to the build it started on (`update_core_apps/0`),
-        # before it builds again what was built against another UI library, which those then aren't: the two would
-        # otherwise deploy the same app at once, and one of them be refused.
-        rebuild = fn ->
-          Server.await_up()
-
-          if Application.get_env(:one_core, :installed, false) and !Application.get_env(:one_core, :first_owner) do
-            with {:error, why} <- OneCore.Apps.Lifecycle.update_core_apps(), do: Logger.error(why)
-          end
-
-          Deploy.rebuild()
-        end
-
         # It's running once its apps have started, so it answers calls: one a program keeps running says so to it
         # (`OneCore.Release.served?/0`), and one nothing keeps running is running then.
         up = fn ->
@@ -142,7 +129,7 @@ defmodule OneCore.Application do
           end
         end
 
-        Supervisor.start_child(OneCore.Supervisor, Supervisor.child_spec({Task, rebuild}, id: :rebuild))
+        Supervisor.start_child(OneCore.Supervisor, Supervisor.child_spec({Task, &OneCore.Apps.Lifecycle.take_builds/0}, id: :rebuild))
         Supervisor.start_child(OneCore.Supervisor, Supervisor.child_spec({Task, up}, id: :up))
         started
       end

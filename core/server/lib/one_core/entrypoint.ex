@@ -26,19 +26,25 @@ defmodule OneCore.Entrypoint do
   its `skills`. A client is served its `client/` (`OneCore.Mcp`), and agents its skills (`OneCore.Skills`).
   """
   def library do
-    with nil <- :persistent_term.get({__MODULE__, :library}, nil) do
-      folder = Application.fetch_env!(:one_core, :ui)
+    folder = Application.fetch_env!(:one_core, :ui)
 
-      files =
-        for path <- Path.wildcard(Path.join(folder, "**"), match_dot: true), File.regular?(path), into: %{} do
-          {Path.relative_to(path, folder), File.read!(path)}
-        end
+    # Kept with the folder it was read from, so a server that takes another build in place reads that one's
+    # (`OneCore.Release.switch/2`).
+    case :persistent_term.get({__MODULE__, :library}, nil) do
+      {^folder, library} ->
+        library
 
-      skills = Map.filter(files, fn {path, _} -> path == "SKILL.md" or String.starts_with?(path, "skills/") end)
-      {:ok, skills} = Skills.found("ui", skills)
-      library = %{files: files, code: Version.code(files), skills: skills}
-      :persistent_term.put({__MODULE__, :library}, library)
-      library
+      _ ->
+        files =
+          for path <- Path.wildcard(Path.join(folder, "**"), match_dot: true), File.regular?(path), into: %{} do
+            {Path.relative_to(path, folder), File.read!(path)}
+          end
+
+        skills = Map.filter(files, fn {path, _} -> path == "SKILL.md" or String.starts_with?(path, "skills/") end)
+        {:ok, skills} = Skills.found("ui", skills)
+        library = %{files: files, code: Version.code(files), skills: skills}
+        :persistent_term.put({__MODULE__, :library}, {folder, library})
+        library
     end
   end
 

@@ -91,6 +91,10 @@ pub enum Told {
     /// the device it's for, its own key, and whether it answers the device's own tools, where it says: told as they
     /// change, and as a build of it starts.
     RelayDevices { relay_devices: Vec<(String, String, Option<bool>)> },
+    /// Take a build in place of the one it runs, as one whose code is the same, told only to a server that said it
+    /// takes one so (`Said::Running`'s `switches`): it says it's on it once the network's edge has it
+    /// (`Said::Reported`).
+    Switch { switch: Switch },
 }
 
 /// What the program needs to run the network's relay for its server (`Said::Relay`): the token the server shows its
@@ -103,12 +107,24 @@ pub struct RelayRun {
     pub cloudflared: String,
 }
 
+/// A build a server takes in place (`Told::Switch`): its name, and the folder it's put together in.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Switch {
+    pub build: String,
+    pub root: String,
+}
+
 /// What the server, or a build being checked, says.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(rename_all = "snake_case")]
 pub enum Said {
-    /// It has started, and answers by this key.
-    Running { key: String },
+    /// It has started, and answers by this key. `switches` where it takes a build whose code is its own in place
+    /// (`Told::Switch`), as a server from before it doesn't, and one whose NIF doesn't know it can't say.
+    Running {
+        key: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        switches: bool,
+    },
     /// Started on standby (`ONE_SERVER_STANDBY`) beside the build it takes over from, it has loaded what it runs, and
     /// waits to be told to take over (`Told::TakeOver`) once that one has stopped.
     Standby,

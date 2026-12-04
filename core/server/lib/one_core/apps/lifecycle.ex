@@ -66,6 +66,32 @@ defmodule OneCore.Apps.Lifecycle do
   end
 
   @doc """
+  Takes what the network runs to the build this server is on, once it's up, as it starts on one, and again as it takes
+  each in place (`OneCore.Release.switch/2`), one after another: an installed server of a network takes its core apps
+  to it (`update_core_apps/0`), before it builds again what was built against another UI library (`Deploy.rebuild/0`),
+  which those then aren't: the two would otherwise deploy the same app at once, and one of them be refused. One that
+  fails is logged, and the next build is taken all the same.
+  """
+  def take_builds do
+    Registry.register(OneCore.Waiting, :switched, nil)
+    Server.await_up()
+    take_each()
+  end
+
+  defp take_each do
+    Task.yield(Task.Supervisor.async_nolink(OneCore.Asks, &took_build/0), :infinity)
+    receive do: (:switched -> take_each())
+  end
+
+  defp took_build do
+    if Application.get_env(:one_core, :installed, false) and !Application.get_env(:one_core, :first_owner) do
+      with {:error, why} <- update_core_apps(), do: Logger.error(why)
+    end
+
+    Deploy.rebuild()
+  end
+
+  @doc """
   Takes the network's core apps to this server's build, as each of its servers starts on one: every app of the core
   at the build's commit is deployed for the network from git, as their author publishes them, and taken by whatever
   has it, as an update is (`update/1`). So a release of the core is a release of its apps to every

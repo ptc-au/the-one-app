@@ -94,6 +94,9 @@ defmodule OneCore.Release do
           {:ok, %{"prefetched" => prefetched}} ->
             OneCore.Bucket.Prefetch.told(prefetched)
 
+          {:ok, %{"switch" => %{"build" => build, "root" => root}}} ->
+            switch(build, root)
+
           {:ok, %{"take_over" => true}} ->
             :persistent_term.put({__MODULE__, :standby}, false)
 
@@ -141,7 +144,28 @@ defmodule OneCore.Release do
   once its apps have started, so it answers calls (`OneCore.Application`). Said as its runtime started, the network's
   update had the next server restart while this one's apps were still starting (PTC, 30 Nov, 01:54).
   """
-  def running, do: say(%{"running" => %{"key" => Server.key()}})
+  def running, do: say(%{"running" => %{"key" => Server.key(), "switches" => true}})
+
+  @doc """
+  Takes `build`, put together in the folder `root`, in place of the build it runs, as the program keeping it running
+  tells it to where `build`'s code is this one's, so nothing is loaded and nothing stops: only the UI library, the
+  network's edge and the core's apps may differ between them, as in a release of those alone. From then on it's
+  `build`: it says so at the network's edge, which the program waits for (`reported/1`), serves `build`'s UI library
+  and deploys its edge, and takes the network's core apps to it and builds again what was built against another UI
+  library, as a server does as it starts on a build (`OneCore.Apps.Lifecycle.take_builds/0`). What else it read of
+  its build as it started, which `build` has the same, it goes on reading from the folder it started from, which the
+  program keeps while it runs.
+  """
+  def switch(build, root) do
+    Application.put_env(:one_core, :build, build)
+    Application.put_env(:one_core, :root, root)
+    Application.put_env(:one_core, :ui, Path.join(root, "ui"))
+    Servers.report()
+
+    Registry.dispatch(OneCore.Waiting, :switched, fn waiting ->
+      for {process, _} <- waiting, do: send(process, :switched)
+    end)
+  end
 
   @doc """
   Whether this server was started on standby, beside the build it takes over from, which still answers by this
@@ -428,8 +452,11 @@ defmodule OneCore.Release do
   carries: the folder `deploy.js` deploys it from, or `nil` for a server with none, as one run from source.
   """
   def edge do
-    folder = Path.join(to_string(:code.root_dir()), "edge")
-    if File.exists?(Path.join(folder, "deploy.js")), do: folder
+    with root when is_binary(root) <- Application.get_env(:one_core, :root),
+         folder = Path.join(root, "edge"),
+         true <- File.exists?(Path.join(folder, "deploy.js")),
+         do: folder,
+         else: (_ -> nil)
   end
 
   @doc """
