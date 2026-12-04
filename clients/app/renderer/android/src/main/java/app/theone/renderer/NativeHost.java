@@ -381,6 +381,72 @@ public final class NativeHost {
         });
     }
 
+    /** What's told a passkey's answer: the credential as WebAuthn's JSON, or why there's none, and neither where its person cancelled. */
+    public interface Passkey {
+        void answered(String error, String credential);
+    }
+
+    /** `passkey`, for an app's native window, told by the `key` it was given (`nativePasskey`). */
+    static void passkey(String request, boolean create, long key) {
+        passkey(request, create, (error, credential) -> nativePasskey(key, error, credential));
+    }
+
+    /**
+     * Asks Credential Manager to use a passkey, or with `create` to make one, for `request` (WebAuthn's options as JSON),
+     * and tells `answer`: for an app's native window (`Device::passkey`), and for the network's sign-in page in the
+     * web view (`MainActivity`).
+     */
+    public static void passkey(String request, boolean create, Passkey answer) {
+        activity.runOnUiThread(() -> {
+            androidx.credentials.CredentialManager manager = androidx.credentials.CredentialManager.create(activity);
+            java.util.concurrent.Executor main = androidx.core.content.ContextCompat.getMainExecutor(activity);
+            if (create) {
+                manager.createCredentialAsync(activity, new androidx.credentials.CreatePublicKeyCredentialRequest(request), null, main,
+                        new androidx.credentials.CredentialManagerCallback<androidx.credentials.CreateCredentialResponse, androidx.credentials.exceptions.CreateCredentialException>() {
+                            @Override
+                            public void onResult(androidx.credentials.CreateCredentialResponse made) {
+                                answer.answered(null, ((androidx.credentials.CreatePublicKeyCredentialResponse) made).getRegistrationResponseJson());
+                            }
+
+                            @Override
+                            public void onError(androidx.credentials.exceptions.CreateCredentialException e) {
+                                if (e instanceof androidx.credentials.exceptions.CreateCredentialCancellationException) answer.answered(null, null);
+                                else answer.answered(passkeyError(e.getType(), e.getMessage()), null);
+                            }
+                        });
+                return;
+            }
+            androidx.credentials.GetCredentialRequest ask = new androidx.credentials.GetCredentialRequest(
+                    java.util.Collections.singletonList(new androidx.credentials.GetPublicKeyCredentialOption(request)));
+            manager.getCredentialAsync(activity, ask, null, main,
+                    new androidx.credentials.CredentialManagerCallback<androidx.credentials.GetCredentialResponse, androidx.credentials.exceptions.GetCredentialException>() {
+                        @Override
+                        public void onResult(androidx.credentials.GetCredentialResponse used) {
+                            androidx.credentials.Credential credential = used.getCredential();
+                            if (credential instanceof androidx.credentials.PublicKeyCredential)
+                                answer.answered(null, ((androidx.credentials.PublicKeyCredential) credential).getAuthenticationResponseJson());
+                            else answer.answered("That wasn't a passkey", null);
+                        }
+
+                        @Override
+                        public void onError(androidx.credentials.exceptions.GetCredentialException e) {
+                            if (e instanceof androidx.credentials.exceptions.GetCredentialCancellationException) answer.answered(null, null);
+                            else answer.answered(passkeyError(e.getType(), e.getMessage()), null);
+                        }
+                    });
+        });
+    }
+
+    /** Why Credential Manager couldn't, as a person reads it, with what it said where that's all there is. */
+    private static String passkeyError(String type, CharSequence said) {
+        if (type.endsWith("NO_CREDENTIAL")) return "This phone has no passkey for this network.";
+        if (type.endsWith("NO_CREATE_OPTIONS") || type.endsWith("PROVIDER_CONFIGURATION_ERROR") || type.endsWith("UNSUPPORTED"))
+            return "This phone has no passkey provider that works here.";
+        return said == null ? type : said.toString();
+    }
+
+    private static native void nativePasskey(long key, String error, String credential);
+
     /** The picture as it's shown: decoded, and turned and flipped as its EXIF orientation says, which `BitmapFactory` leaves. */
     private static android.graphics.Bitmap upright(byte[] image) throws java.io.IOException {
         android.graphics.Bitmap bitmap = android.graphics.BitmapFactory.decodeByteArray(image, 0, image.length);

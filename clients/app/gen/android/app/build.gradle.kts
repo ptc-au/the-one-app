@@ -68,6 +68,10 @@ rust {
 
 dependencies {
     implementation("androidx.webkit:webkit:1.14.0")
+    // Passkeys the app uses and makes itself (`NativeHost.passkey`): Credential Manager, and Google Play services' provider
+    // for Android before 14.
+    implementation("androidx.credentials:credentials:1.6.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.6.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.activity:activity-ktx:1.10.1")
     implementation("com.google.android.material:material:1.12.0")

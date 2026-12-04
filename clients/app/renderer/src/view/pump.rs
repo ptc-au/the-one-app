@@ -344,6 +344,23 @@ impl Screen {
                         }
                         continue;
                     }
+                    // The device's own passkey sheet, whose answer comes back as the page's next turn (`pump`) like a picker's:
+                    // `{credential}`, WebAuthn's JSON of the passkey used or made, or `{}` where its person cancelled.
+                    if let (Some(id), Some("one/passkey")) = (message.get("id"), method.as_deref()) {
+                        let (answers, wake, key) = (self.answers.clone(), self.wake.clone(), id.clone());
+                        let done = Box::new(move |credential: Result<Option<Value>, String>| {
+                            let answer = credential.map(|credential| credential.map_or_else(|| json!({}), |credential| json!({"credential": credential})));
+                            answers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((key, answer));
+                            if let Some(wake) = wake {
+                                wake();
+                            }
+                        });
+                        let request = message["params"]["request"].to_string();
+                        if !self.device.passkey(message["params"]["create"] == true, &request, done) {
+                            self.js.send("message", json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "This device has no passkeys of its own"}}));
+                        }
+                        continue;
+                    }
                     // How the device is held, from its motion sensor where it has one, told as it changes until the page stops it;
                     // a device without says so, and the page is told once it has no angle, as a browser's is on a computer.
                     if let (Some(id), Some("one/device-orientation")) = (message.get("id"), method.as_deref()) {

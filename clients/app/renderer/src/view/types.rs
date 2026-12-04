@@ -180,6 +180,14 @@ pub trait Device {
     fn scan_code(&mut self, _read: Box<dyn FnOnce(Result<Option<String>, i64>) + Send>) -> bool {
         false
     }
+    /// Asks the device's own passkey sheet (Credential Manager, AuthenticationServices) to use a passkey (`create` false)
+    /// or make one, for `request`, WebAuthn's options as JSON with its binary in base64url (`PublicKeyCredentialRequestOptionsJSON`,
+    /// `PublicKeyCredentialCreationOptionsJSON`), and tells `done` the credential as WebAuthn's JSON has it
+    /// (`PublicKeyCredential.toJSON()`), none where its person cancelled, or why it couldn't, on a thread of its own.
+    /// → whether it has one.
+    fn passkey(&mut self, _create: bool, _request: &str, _done: Box<dyn FnOnce(Result<Option<Value>, String>) + Send>) -> bool {
+        false
+    }
     /// Finds where each word of a picture is, with the device's own reader of text (Vision's, ML Kit's, Windows' OCR), and
     /// tells `detected` the words as `detectText` in the UI library answers them, a JSON array of `{rawValue,
     /// boundingBox: {x, y, width, height}}` in reading order, in the picture's own pixels with its orientation applied, or

@@ -206,6 +206,25 @@ class MainActivity : TauriActivity() {
       WebViewCompat.addWebMessageListener(webView, "androidHaptic", setOf("http://tauri.localhost")) { _, message, _, _, _ ->
         NativeHost.haptic(webView, message.data ?: return@addWebMessageListener)
       }
+      // A passkey the network's sign-in page asks for (`native` in apps/sign-in/edge/page/passkey.ts), from Credential
+      // Manager as the app's own, which gives its PRF output where the web view's WebAuthn doesn't. Only a page of the
+      // network whose passkey it is asks, at its own address: an app's page is never at an https one.
+      WebViewCompat.addWebMessageListener(webView, "onePasskey", setOf("*")) { _, message, origin, main, reply ->
+        val asked = JSONObject(message.data ?: return@addWebMessageListener)
+        val request = asked.getJSONObject("request")
+        val host = origin.host.orEmpty()
+        val rp = (if (asked.getBoolean("create")) request.optJSONObject("rp")?.optString("id") else request.optString("rpId")).orEmpty()
+        val answer = JSONObject().put("id", asked.get("id"))
+        // WebAuthn takes http only at localhost, a network on this machine.
+        val secure = origin.scheme == "https" || (origin.scheme == "http" && host == "localhost")
+        if (!main || !secure || rp.isEmpty() || (host != rp && !host.endsWith(".$rp"))) {
+          reply.postMessage(answer.put("error", "Only the network's own page asks for its passkeys").toString())
+          return@addWebMessageListener
+        }
+        NativeHost.passkey(request.toString(), asked.getBoolean("create")) { error, credential ->
+          reply.postMessage(answer.put("error", error ?: JSONObject.NULL).put("credential", credential?.let(::JSONObject) ?: JSONObject.NULL).toString())
+        }
+      }
     }
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
       override fun handleOnBackStarted(backEvent: BackEventCompat) = webView.evaluateJavascript("backStarted()", null)

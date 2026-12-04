@@ -506,6 +506,23 @@ impl crate::view::Device for Device {
         started
     }
 
+    // Credential Manager (`NativeHost.passkey`), which asks whichever passkey provider its person chose: Google Password
+    // Manager, or another they installed.
+    fn passkey(&mut self, create: bool, request: &str, done: Box<dyn FnOnce(Result<Option<Value>, String>) + Send>) -> bool {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let key = i64::from(NEXT.fetch_add(1, Ordering::Relaxed));
+        PASSKEYS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((key, done));
+        let started = java(|env, host| {
+            let request = env.new_string(request)?;
+            env.call_static_method(<&JClass>::from(host.as_obj()), "passkey", "(Ljava/lang/String;ZJ)V", &[JValue::Object(&request), JValue::Bool(u8::from(create)), JValue::Long(key)]).map(drop)
+        })
+        .is_some();
+        if !started {
+            PASSKEYS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(waiting, _)| *waiting != key);
+        }
+        started
+    }
+
     // The game rotation vector (`NativeHost.orientation`), which most phones have.
     fn orientation(&mut self, tilted_to: Option<Box<dyn Fn([f64; 3]) + Send + Sync>>) -> bool {
         let on = tilted_to.is_some();
@@ -559,6 +576,26 @@ pub extern "system" fn Java_app_theone_renderer_NativeHost_nativeTextDetected(mu
     detected(match (error, texts) {
         (None, Some(texts)) => serde_json::from_str(&texts).map_err(|error| error.to_string()),
         (error, _) => Err(error.unwrap_or_else(|| "The text reader failed".into())),
+    });
+}
+
+/// What waits for Credential Manager to answer, by the key it was given (`nativePasskey`).
+static PASSKEYS: Mutex<Vec<(i64, Box<dyn FnOnce(Result<Option<Value>, String>) + Send>)>> = Mutex::new(Vec::new());
+
+/// Credential Manager answered passkey ask `key`: `credential` is WebAuthn's JSON of the passkey used or made, or
+/// `error` why it couldn't, and neither where its person cancelled.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_theone_renderer_NativeHost_nativePasskey(mut env: JNIEnv, _: JClass, key: jlong, error: JString, credential: JString) {
+    let mut text = |text: JString| if text.is_null() { None } else { env.get_string(&text).map(String::from).ok() };
+    let (error, credential) = (text(error), text(credential));
+    let mut waiting = PASSKEYS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(at) = waiting.iter().position(|(waiting, _)| *waiting == key) else { return };
+    let (_, done) = waiting.remove(at);
+    drop(waiting);
+    done(match (error, credential) {
+        (Some(error), _) => Err(error),
+        (None, Some(credential)) => serde_json::from_str(&credential).map(Some).map_err(|error| error.to_string()),
+        (None, None) => Ok(None),
     });
 }
 
