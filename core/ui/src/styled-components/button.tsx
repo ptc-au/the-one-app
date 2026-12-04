@@ -188,6 +188,7 @@ const look = styles({
   small: { width: tokens.length.iconSmall, height: tokens.length.iconSmall },
   spinner: { width: tokens.length.icon, height: tokens.length.icon, flexShrink: 0, animationName: "spin", animation: tokens.motion.spin },
   spinnerArc: { fill: "none", stroke: "currentColor", strokeWidth: 2 },
+  stuck: { font: tokens.type.small, textAlign: "center" },
   // Where what's loading goes, a spinner in the middle of it, grey, as Apple's activity indicator is, faded in.
   waiting: {
     alignSelf: "stretch",
@@ -274,6 +275,11 @@ export function Icon(props: { name: IconName; along?: boolean; small?: boolean; 
 /// spinner's place as soon as it came.
 export const SpinnerShown = createContext<(at: number) => void>(() => {})
 
+/// How long a `Loading`'s spinner turns once it's in sight before it stops and says it's still waiting: an answer that hasn't
+/// come by then isn't coming soon, and a spinner turning on for minutes (a server down for a release) is a window drawn
+/// again every frame for nothing.
+const STUCK_MS = 30_000
+
 /// `<Spinner />`: something's under way, an icon's size, `label`led for a screen reader as what (Loading unless said).
 /// `<Loading fallback={<Spinner delay />}>`: what's loading,
 /// in the place it'll take, as Apple's own apps show it: nothing for the first half second, as most answers come
@@ -286,13 +292,15 @@ export function Spinner(props: { delay?: boolean; label?: string }) {
   const told = useContext(SpinnerShown)
   const waiting = useContext(Waiting)
   const [late, setLate] = createSignal(false)
+  const [stuck, setStuck] = createSignal(false)
   if (props.delay) {
     let shown = 0
     // Its half second runs while it's in sight: one made under a `Loading` that's still showing its own spinner is not.
     createEffect(() => !waiting(), (here) => {
       if (!here) return
       const timer = setTimeout(() => (setLate(true), (shown = Date.now()), told(shown)), 500)
-      return () => clearTimeout(timer)
+      const stops = setTimeout(() => setStuck(true), 500 + STUCK_MS)
+      return () => (clearTimeout(timer), clearTimeout(stops))
     })
     onCleanup(() => {
       if (shown) (globalThis as { host?: Host }).host?.post({ jsonrpc: "2.0", method: "notifications/one/waited", params: { ms: Date.now() - shown } })
@@ -302,7 +310,9 @@ export function Spinner(props: { delay?: boolean; label?: string }) {
   let node: unknown
   node = (
     <View role="status" aria-label={props.label ?? messages.loading} style={[props.delay && look.waiting, props.delay && (middle() || alone(node)) && look.middle, props.delay && late() && look.late]}>
-      <Svg viewBox="0 0 24 24" style={look.spinner}><Path d="M12 3a9 9 0 1 0 9 9" style={look.spinnerArc} /></Svg>
+      <Show when={!stuck()} fallback={<Text style={look.stuck}>{messages.stillWaiting}</Text>}>
+        <Svg viewBox="0 0 24 24" style={look.spinner}><Path d="M12 3a9 9 0 1 0 9 9" style={look.spinnerArc} /></Svg>
+      </Show>
     </View>
   )
   return node as JSX.Element

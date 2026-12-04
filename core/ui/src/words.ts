@@ -43,6 +43,7 @@ export const [messages, setMessages] = createStore({
   signIn: "Sign In",
   stepDone: (step: string) => `${step}, done`,
   stepOf: (step: number, of: number) => `Step ${step} of ${of}`,
+  stillWaiting: "Still waiting for a reply.",
   tipOf: (tip: number, of: number) => `Tip ${tip} of ${of}`,
   tips: "Tips",
   tryAgain: "Try Again",
