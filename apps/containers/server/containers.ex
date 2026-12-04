@@ -4,8 +4,8 @@ defmodule Containers do
 
   A container is an artifact made for whoever created it (`OneCore.Call.make/2`), and its name is a label on the
   container, so who sees and uses one is what `reach` says: its creator, whoever they share it with, and the
-  network's owner. An image made with `commit` is one too. A job stops any left running and unused for longer than
-  the setting `idle_hours`, whoever's they are: what it saves is the machine's.
+  network's owner. An image made with `commit` is one too. Its person's timer stops any left running and unused for
+  longer than `@idle_hours`, whoever's they are: what it saves is the machine's.
 
   A machine may run another network's server too, sharing its Podman: each server's service gives only what that
   server made, so a network sees and uses only its own. Each name is kept in the app's own artifact, as
@@ -16,7 +16,7 @@ defmodule Containers do
   alias Containers.Podman
   alias OneCore.{Artifact, Call, Service}
 
-  @idle_hours 4
+  @idle_hours 2
   @remove_after_days 3
   @container %{type: "string", description: "the container, by its name"}
   # Where `upload` and `download` send a file or fetch it, and what it's sealed with (`OneCore.Sealed`).
@@ -82,7 +82,7 @@ defmodule Containers do
   @impl true
   def icon, do: "icon.svg"
 
-  # Its data is everyone's together: the network's settings, and each person's names for their containers.
+  # Its data is everyone's together: each person's names for their containers.
   @impl true
   def own, do: :network
 
@@ -94,9 +94,6 @@ defmodule Containers do
       "webrtc" => "to show a container's screen live"
     }
   end
-
-  @impl true
-  def jobs, do: [%{tool: "stop_idle", every: 3600}]
 
   @impl true
   def hooks, do: ["computer-use.screens"]
@@ -420,29 +417,9 @@ defmodule Containers do
         }
       },
       %{
-        name: "settings",
-        description:
-          "The settings: idle_hours, how long a running container goes unused before it's stopped (default #{@idle_hours}), and remove_after_days, how long an exited non-kept container goes unused before it's removed (default #{@remove_after_days}). Gives them; with one given, its owner changes it.",
-        inputs: %{
-          type: "object",
-          properties: %{
-            idle_hours: %{type: "integer", minimum: 1, description: "hours a running container may go unused before it's stopped"},
-            remove_after_days: %{type: "integer", minimum: 1, description: "days an exited non-kept container may go unused before it's removed"}
-          }
-        },
-        outputs: %{
-          type: "object",
-          properties: %{
-            idle_hours: %{type: "integer", description: "Hours a running container may go unused before it's stopped"},
-            remove_after_days: %{type: "integer", description: "Days an exited non-kept container may go unused before it's removed"}
-          },
-          required: ["idle_hours", "remove_after_days"]
-        }
-      },
-      %{
         name: "stop_idle",
         description:
-          "Stop running containers unused longer than idle_hours, remove exited non-kept containers unused longer than remove_after_days, and prune older desktop and dangling images on each machine. Run every hour.",
+          "Stop running containers unused for #{@idle_hours} hours, remove exited non-kept containers unused for #{@remove_after_days} days, and prune older desktop and dangling images on each machine. Its person's timer calls it as their first running container would have gone unused that long, or their first exited one would be removed, and it gives what it did.",
         inputs: %{type: "object", properties: %{}},
         outputs: %{
           type: "object",
@@ -566,11 +543,13 @@ defmodule Containers do
 
     Call.stage(call, "Starting #{name} on #{machine}")
     Service.call(call, Podman, :create, [spec], server)
+    timed(call)
     Enum.find(elem(listed(call), 0), &(&1.name == name))
   end
 
   def call(tool, %{"container" => name} = inputs, call) when tool in ~w(start stop) do
     on(call, inputs, String.to_existing_atom(tool))
+    timed(call)
     %{container: name}
   end
 
@@ -691,30 +670,9 @@ defmodule Containers do
     %{done: did(action, inputs)}
   end
 
-  def call("settings", inputs, call) do
-    settings = settings(call)
-    updates = Map.take(inputs, ["idle_hours", "remove_after_days"])
-
-    if map_size(updates) > 0 do
-      # The settings are whoever's it was deployed for, so it's they who must be owned, not whoever it runs for.
-      if not Call.owns?(%{call | subject: call.for}), do: raise(Call.Refused, "Only its owner changes Containers' settings")
-      changed = Map.merge(settings, updates)
-
-      case Artifact.read(call.own, "settings") do
-        {:ok, _data, tag} -> Artifact.replace(call.own, "settings", JSON.encode!(changed), tag)
-        :absent -> Artifact.write(call.own, "settings", JSON.encode!(changed))
-      end
-
-      changed
-    else
-      settings
-    end
-  end
-
   def call("stop_idle", _inputs, call) do
-    s = settings(call)
-    idle = s["idle_hours"] * 3_600_000
-    remove_after = s["remove_after_days"] * 86_400_000
+    idle = @idle_hours * 3_600_000
+    remove_after = @remove_after_days * 86_400_000
     on = for server <- Service.servers(call, Podman), not is_integer(Service.seen(server)), do: server
     {answers, failed} = OneCore.Asks.each(on, &Service.call(call, Podman, :clean, [idle, remove_after], &1))
 
@@ -725,7 +683,7 @@ defmodule Containers do
       for {server, %{"removed" => items}} <- answers, item <- items do
         machine = Service.name(server)
         if item["artifact"], do: Artifact.remove(call.own, name_record(String.replace(item["artifact"], ~r{/made/.*}, ""), item["name"]))
-        Logger.info("Containers removed exited container #{item["name"]} on #{machine} (unused for over #{s["remove_after_days"]} days, created by #{item["by"] || "unknown"})")
+        Logger.info("Containers removed exited container #{item["name"]} on #{machine} (unused for over #{@remove_after_days} days, created by #{item["by"] || "unknown"})")
         %{machine: machine, name: item["name"]}
       end
 
@@ -733,6 +691,7 @@ defmodule Containers do
       for {server, %{"pruned_images" => images}} <- answers, image <- images, do: %{machine: Service.name(server), image: image}
 
     if stopped != [] or removed != [] or pruned_images != [], do: Call.changed(call)
+    timed(call)
     %{stopped: stopped, removed: removed, pruned_images: pruned_images, failed: Service.named(failed)}
   end
 
@@ -796,13 +755,24 @@ defmodule Containers do
     "No computer runs containers. " <> if(why == [], do: "Containers runs by itself on each of your servers that has Podman, and none is on.", else: Enum.join(why, " "))
   end
 
-  defp settings(call) do
-    defaults = %{"idle_hours" => @idle_hours, "remove_after_days" => @remove_after_days}
+  # Has its person's timer call `stop_idle` when the first of their running containers would have gone unused for
+  # @idle_hours, or their first exited one that isn't kept would be removed after @remove_after_days, set as one is
+  # created, started or stopped and again each time it's called (`Database.timer/5`).
+  defp timed(call) do
+    {all, _failed} = containers(call)
 
-    case Artifact.read(call.own, "settings") do
-      {:ok, data, _tag} -> Map.merge(defaults, JSON.decode!(data))
-      :absent -> defaults
-    end
+    due =
+      for c <- all,
+          at =
+            cond do
+              c.state == "running" -> c.last_used + @idle_hours * 3_600_000
+              c.state == "exited" and not c.keep -> max(c.last_used, c.finished || c.created) + @remove_after_days * 86_400_000
+              true -> nil
+            end,
+          do: at
+
+    next = if due != [], do: div(Enum.min(due), 1000) + 1
+    Call.app(call, "database").timer(call, "stop_idle", %{}, next)
   end
 
   # Takes the name for a container of whoever the call is for, on `server`: refused while one of theirs on a machine

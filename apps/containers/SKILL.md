@@ -37,9 +37,9 @@ machines that run them.
   container can then change. Use it only when the user asked for that folder.
 
 Containers cost memory and CPU on the user's machine while they run. Stop or remove one when you're done with it.
-One left running and unused (no `exec`, file, screenshot or request) for `idle_hours`, 4 unless `settings` says,
-is stopped on the hour; `start` brings it back with its files. An exited container an agent made that goes unused for
-`remove_after_days` (3 unless `settings` says) is removed on the hour and older desktop and dangling images pruned,
+One left running and unused (no `exec`, file, screenshot or request) for two hours is stopped as they pass, as
+phones and emulators are; `start` brings it back with its files. An exited container an agent made that goes unused for
+three days is removed then, and older desktop and dangling images pruned,
 unless it was created with `keep: true`, `restart: "always"`, or by a person from the app. Yours are yours: nobody else
 sees them but the network's owner.
 

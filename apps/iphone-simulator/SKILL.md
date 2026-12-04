@@ -27,7 +27,7 @@ and the One App's own on that Mac. Nothing can stop either. Install only apps th
 test what an untrusted app does.
 
 A simulator costs about 2 GB of memory while it runs. Stop it when you're done; one left running and unused for two
-hours is shut down on the hour. Yours are yours: nobody else sees them but the network's owner.
+hours is shut down. Yours are yours: nobody else sees them but the network's owner.
 
 A Mac runs simulators with Apple silicon, macOS 15, Xcode 26 with an iOS runtime, and uv, and installs idb (Meta's
 iOS Simulator automation) the first time. Where each is in its life is kept on a network server, once its service is

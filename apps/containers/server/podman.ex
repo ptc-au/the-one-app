@@ -340,16 +340,6 @@ defmodule Containers.Podman do
     :ok
   end
 
-  @doc "Stops every running container the One App made here that's gone unused for `idle` ms, and gives their names."
-  def stop_idle(service, idle) do
-    now = System.system_time(:millisecond)
-
-    for c <- list(service), c.state == "running", now - c.last_used > idle do
-      stop(service, c.id)
-      c.name
-    end
-  end
-
   @doc """
   Stops running containers unused for `idle` ms, removes exited non-kept containers unused for `remove_after` ms,
   and prunes older desktop images and dangling images this server made.
