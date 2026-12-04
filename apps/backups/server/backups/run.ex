@@ -54,12 +54,11 @@ defmodule Backups.Run do
   # What a message calls the storage backups go to.
   @storage "The network's storage"
 
-  # How many blobs are compared with the last backup's at once, which is as many as the bucket lists in a page, and how
-  # many of those it has to read are read from the bucket before they're sent, and how many of them at once. Each is
-  # read into a file, so it's the round trips that cost: a first backup reads every blob, and 8 at once read PTC's
-  # about 780 a minute.
+  # How many blobs are compared with the last backup's at once, which is as many as the bucket lists in a page, all
+  # read, sent and kept together, and how many of those it has to read are read from the bucket at once. Each is read
+  # into a file, so it's the round trips that cost: a first backup reads every blob, and 32 at a time, each 32 kept in
+  # transactions of their own, read PTC's about 850 a minute.
   @page 1000
-  @together 32
   @reads 32
   # How many objects are sent to the storage at once, and how big one is, in bytes, that's kept when it's sent
   # rather than with the rest of the blobs read with it.
@@ -454,14 +453,8 @@ defmodule Backups.Run do
     kept = kept(call, page, matched)
     changed = for {key, _tag} <- page, not is_map_key(kept, key), do: key
 
-    {read, sent} =
-      changed
-      |> Enum.chunk_every(@together)
-      |> Enum.reduce({[], []}, fn keys, {read, sent} ->
-        OneCore.Call.stage(call, "Backing up: #{state.listed + length(read)} blobs listed")
-        {entries, new} = read(call, opened, began, keys)
-        {entries ++ read, new ++ sent}
-      end)
+    OneCore.Call.stage(call, "Backing up: #{state.listed} blobs listed")
+    {read, sent} = if changed == [], do: {[], []}, else: read(call, opened, began, changed)
 
     {Enum.sort_by(Map.values(kept) ++ read, & &1.key), sent, cursor}
   end
