@@ -2,7 +2,7 @@
 import { children, createContext, createEffect, createMemo, createSignal, For, Show, useContext } from "solid-js"
 import type { JSX } from "@solidjs/web"
 import { Pressable, Text, textOf, View, VirtualizedList } from "#primitives"
-import { direction, os, reducedMotion, touch } from "#bridge"
+import { os, reducedMotion, touch } from "#bridge"
 import { Icon } from "./button.tsx"
 import { RowHovered, RowMenu, type RowMenu as Menu } from "./menu.tsx"
 import { Room } from "./screen.tsx"
@@ -449,7 +449,7 @@ export function Row(props: RowProps): JSX.Element {
       </Show>
     </>
   )
-  const moving = () => [swipe.settling() && look.settling, swipe.offset() !== 0 && look.moved(direction() === "rtl" ? swipe.offset() : -swipe.offset())]
+  const moving = () => [swipe.settling() && look.settling, swipe.offset() !== 0 && look.moved(-swipe.offset())]
   // Its place in its list's keyboard: where it's drawn, or in a long list, where it is in it.
   const list = useContext(Keys)
 

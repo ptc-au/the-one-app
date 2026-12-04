@@ -6,7 +6,6 @@
 // alone), on our host's focus: an item has the keyboard by its `autoFocus`, which a move sets, and says it has it by
 // `onFocus`, in place of an element's `focus()` and its focus events.
 import { createMemo, createSignal } from "solid-js"
-import { direction } from "#bridge"
 import { moveIndex, rovingStop, stepFor, type Orientation } from "./collection.ts"
 import type { Keyed } from "../types/ui.d.ts"
 
@@ -52,7 +51,7 @@ export function createRovingFocus(options: { items: () => RovingItem[]; orientat
       if (event.altKey || event.ctrlKey || event.metaKey) return
       const list = options.items()
       const at = list.findIndex((item) => item.key === from)
-      const step = stepFor(event.key, options.orientation ?? "vertical", direction() === "rtl")
+      const step = stepFor(event.key, options.orientation ?? "vertical")
       if (at < 0 || step === undefined) return
       const to = list[moveIndex(at, step, list.length, options.loop ?? false)]?.key
       if (to === undefined) return

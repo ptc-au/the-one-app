@@ -3,7 +3,7 @@
 import { createSignal, For, onSettled, Show } from "solid-js"
 import type { JSX } from "@solidjs/web"
 import { Image, Modal, Pressable, Text, View } from "#primitives"
-import { client, direction, keydown, open as openLink, touch, viewport } from "#bridge"
+import { client, keydown, open as openLink, touch, viewport } from "#bridge"
 import { Button, Icon, type IconName } from "./button.tsx"
 import { Sheet } from "./sheet.tsx"
 import { askMac, mac, shown } from "./keys.ts"
@@ -230,7 +230,7 @@ function Popover(props: { at: Rect; keydown: (event: Keyed) => boolean; outside:
   const placed = () => {
     const measured = size()
     if (!measured) return
-    return computePlacement(props.at, measured, viewport(), { side: "bottom", align: "end", sideOffset: pixels(tokens.grid[1.5]), alignOffset: 0, collisionPadding: pixels(tokens.grid[2]), rtl: direction() === "rtl" })
+    return computePlacement(props.at, measured, viewport(), { side: "bottom", align: "end", sideOffset: pixels(tokens.grid[1.5]), alignOffset: 0, collisionPadding: pixels(tokens.grid[2]) })
   }
   return (
     <Modal>
@@ -263,7 +263,7 @@ function Deck(props: { tips: Tip[] }) {
     const way = { ArrowLeft: -1, ArrowRight: 1 }[event.key]
     if (!way || event.metaKey || event.altKey || event.ctrlKey) return
     event.preventDefault()
-    go(at() + (direction() === "rtl" ? -way : way))
+    go(at() + way)
   }
   // Let go a quarter of the way to the next, or flicked so it would carry on past that, it goes there.
   const swiped = ({ offset, velocity, canceled }: Dragged) => {

@@ -9,7 +9,7 @@
 // above where there isn't room, and as tall as the room on the side it opens, where it scrolls. On our host's layout
 // (`onLayout`, `viewport()`).
 import { createEffect, createSignal } from "solid-js"
-import { direction, safeArea, viewport } from "#bridge"
+import { safeArea, viewport } from "#bridge"
 import { createControllableSignal } from "../behavior-primitives/controllable.ts"
 import { createDismissable } from "../behavior-primitives/dismissable.ts"
 import { computePlacement } from "../behavior-primitives/placement.ts"
@@ -98,7 +98,7 @@ export function createSelect(props: SelectProps, field: { disabled: () => boolea
     const face = at()
     const measured = size()
     if (!face || !measured) return
-    return computePlacement(face, measured, visible(), { side: "bottom", align: place.align(), sideOffset: gap(), alignOffset: 0, collisionPadding: margin(), rtl: direction() === "rtl" })
+    return computePlacement(face, measured, visible(), { side: "bottom", align: place.align(), sideOffset: gap(), alignOffset: 0, collisionPadding: margin() })
   }
   const keyed = (event: Keyed) => {
     if (off()) return

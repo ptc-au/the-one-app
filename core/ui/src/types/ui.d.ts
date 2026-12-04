@@ -752,10 +752,6 @@ export declare function scanCode(): Promise<string | undefined>
  * draw it, but not while the page isn't shown (`visible`): a change then is told once, as it's shown again, as a
  * browser's background tab does nothing until it's looked at. → the function that stops it. */
 export declare function changed(listener: () => void): () => void
-/** `memoryWarning(() => setKept([]))`: runs `listener` as the page holds nearly all the memory it may have, for it to
- * let go of what it can make again, as iOS's `didReceiveMemoryWarning` tells an app. A browser never tells it. → the
- * function that stops it. */
-export declare function memoryWarning(listener: () => void): () => void
 export declare function toast(text: string | Error, options?: { action?: { label: string; run: () => void } }): Promise<void>
 export declare function confirm(question: { heading: string; text?: string; action?: string; cancel?: string; destructive?: boolean }): Promise<boolean>
 /** `behind` only starts it, as a finger lands on its icon; `from` is where its icon or widget is drawn, with its corners'
@@ -898,8 +894,6 @@ export declare function sizeChanged(size: { width?: number; height?: number }): 
 export declare function pinShortcut(entrypoint: string): Promise<unknown>
 /** The window's size, in CSS pixels, as it changes. */
 export declare function viewport(): { width: number; height: number }
-/** Which way the page's words run, as its language has them. */
-export declare function direction(): "ltr" | "rtl"
 /** What the device keeps for itself at each edge of the window (a status bar, a notch, a home indicator), as it
  * changes: the CSS's `env(safe-area-inset-*)`. */
 export declare function safeArea(): { top: number; right: number; bottom: number; left: number }

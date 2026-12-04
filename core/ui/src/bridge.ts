@@ -13,7 +13,6 @@ import * as retryer from "./request.ts"
 const host = (globalThis as { host?: Host }).host
 const waiting = new Map<number, (response: { result?: unknown; error?: { code?: number; message: string; data?: unknown } }) => void>()
 const listeners = new Set<() => void>()
-const warned = new Set<() => void>()
 /** Whether a change came while the page wasn't shown, which it's told of once it is (`changed`). */
 let missed = false
 const tell = () => {
@@ -46,7 +45,6 @@ let passing = { press: undefined as number | undefined, used: false }
   },
   message(message: { id?: number; method?: string; result?: unknown; error?: { code?: number; message: string } }) {
     if (message.method === "notifications/one/changed") tell()
-    else if (message.method === "notifications/one/memory_warning") for (const listener of warned) listener()
     else if (message.method === "ui/notifications/host-context-changed") dress((message as { params?: object }).params)
     else if (message.method === "ui/notifications/tool-result") setToolResult((message as { params?: Page.ToolResult }).params)
     else if (message.method === "ui/notifications/tool-input" && assistantTool) setShownCall({ name: assistantTool, arguments: (message as { params?: { arguments?: Record<string, unknown> } }).params?.arguments ?? {} })
@@ -345,8 +343,6 @@ export const client = (async (change: Page.ClientChange = {}) => {
 export const safeArea: typeof Page.safeArea = () => insets()
 /// `viewport().width`: the window's size, in CSS pixels, as it changes, for what's laid out by hand.
 export const viewport: typeof Page.viewport = () => size()
-/// `direction()`: which way the page's words run, as its language has them: `rtl` for Arabic or Hebrew.
-export const direction: typeof Page.direction = () => "ltr"
 /** Whether a finger points at it, as its host says (`deviceCapabilities.touch`): a phone's does, a computer's doesn't. */
 export const touch = () => fingered()
 /** The device's system, as User-Agent Client Hints' `platform` names it (`iOS`, `Android`, `macOS`, `Windows`,
@@ -435,11 +431,6 @@ export const changed: typeof Page.changed = (listener) => {
   listeners.add(listener)
   return () => void listeners.delete(listener)
 }
-/// `memoryWarning(() => setKept([]))`: what a native host tells a page that holds nearly all the memory it may have.
-/// A browser never tells a page that, so there it never runs. → the function that stops it.
-export const memoryWarning: typeof Page.memoryWarning = (listener) => {
-  warned.add(listener)
-  return () => void warned.delete(listener)
 }
 /** What's open over the page (`covers`), which its host hears of, so its Back shuts it. */
 const over: { shut: () => void; layer: boolean }[] = []

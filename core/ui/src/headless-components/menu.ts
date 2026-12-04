@@ -6,7 +6,7 @@
 // goes back to its trigger; it opens under its trigger, flipped above where there isn't room. On our host's focus
 // (`autoFocus`) and layout (`onLayout`, `viewport()`).
 import { createEffect, createSignal, merge } from "solid-js"
-import { direction, viewport } from "#bridge"
+import { viewport } from "#bridge"
 import { createControllableSignal } from "../behavior-primitives/controllable.ts"
 import { createDismissable } from "../behavior-primitives/dismissable.ts"
 import { computePlacement } from "../behavior-primitives/placement.ts"
@@ -72,7 +72,7 @@ export function createMenu(props: MenuProps) {
     const anchor = at()
     const measured = size()
     if (!anchor || !measured) return
-    return computePlacement(anchor, measured, viewport(), { side: "bottom", align: anchor.width || anchor.height ? "center" : "end", sideOffset: pixels(tokens.grid[1]), alignOffset: 0, collisionPadding: pixels(tokens.grid[2]), rtl: direction() === "rtl" })
+    return computePlacement(anchor, measured, viewport(), { side: "bottom", align: anchor.width || anchor.height ? "center" : "end", sideOffset: pixels(tokens.grid[1]), alignOffset: 0, collisionPadding: pixels(tokens.grid[2]) })
   }
   return {
     at,

@@ -6,7 +6,6 @@
 // (drag.ts), toward the row's start, which is right to left too. With `either`, as Android's Gmail has it, it's swiped
 // either way and nothing stays open: past `fullSwipe` of its width, or flicked the way it's going, it goes off that side.
 import { createSignal } from "solid-js"
-import { direction } from "#bridge"
 import { createDrag, FLICK } from "./drag.ts"
 import type { Located, Pressed } from "../types/ui.d.ts"
 
@@ -20,8 +19,8 @@ export function createSwipeActions(options: { room: number; fullSwipe?: number; 
   let from = 0
   let closed = -Infinity
   const aside = (px: number, settle = false) => (setSettling(settle), setOffset(Math.max(options.either?.() ? -(width || Math.abs(px)) : 0, Math.min(px, width || px))))
-  // Toward the row's start is aside: left, or right right to left.
-  const toward = (dx: number) => (direction() === "rtl" ? dx : -dx)
+  // Toward the row's start is aside: left.
+  const toward = (dx: number) => -dx
   const drag = createDrag({
     axis: "x",
     accepts: (event: Pressed) => {

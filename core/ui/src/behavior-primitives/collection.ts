@@ -7,22 +7,21 @@ export type Orientation = "horizontal" | "vertical" | "both"
 
 // How many items a key moves focus by, or "first" and "last". Undefined for
 // keys the list doesn't handle, including arrows along the other axis. With
-// "both", every arrow works, like radios: Down and the inline end go forward.
-export function stepFor(key: string, orientation: Orientation, rtl: boolean) {
-  if (orientation === "both") return radioStep(key, rtl) ?? (key === "Home" ? "first" : key === "End" ? "last" : undefined)
-  const forward = orientation === "vertical" ? "ArrowDown" : rtl ? "ArrowLeft" : "ArrowRight"
-  const backward = orientation === "vertical" ? "ArrowUp" : rtl ? "ArrowRight" : "ArrowLeft"
+// "both", every arrow works, like radios: Down and Right go forward.
+export function stepFor(key: string, orientation: Orientation) {
+  if (orientation === "both") return radioStep(key) ?? (key === "Home" ? "first" : key === "End" ? "last" : undefined)
+  const forward = orientation === "vertical" ? "ArrowDown" : "ArrowRight"
+  const backward = orientation === "vertical" ? "ArrowUp" : "ArrowLeft"
   if (key === forward) return 1
   if (key === backward) return -1
   if (key === "Home") return "first" as const
   if (key === "End") return "last" as const
 }
 
-// The item a radio key moves to: Down and Right go forward, Up and Left back,
-// with Left and Right swapped right to left. Like native radios, both axes work.
-function radioStep(key: string, rtl: boolean) {
-  if (key === "ArrowDown" || key === (rtl ? "ArrowLeft" : "ArrowRight")) return 1
-  if (key === "ArrowUp" || key === (rtl ? "ArrowRight" : "ArrowLeft")) return -1
+// The item a radio key moves to: Down and Right go forward, Up and Left back. Like native radios, both axes work.
+function radioStep(key: string) {
+  if (key === "ArrowDown" || key === "ArrowRight") return 1
+  if (key === "ArrowUp" || key === "ArrowLeft") return -1
 }
 
 /** An item of a roving group, as the tab stop decision sees it. */

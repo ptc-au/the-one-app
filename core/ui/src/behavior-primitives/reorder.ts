@@ -197,7 +197,7 @@ export function createReorder(options: { order: () => readonly string[]; fixed?:
         cancel(current)
         return true
       }
-      const step = event.altKey || event.ctrlKey || event.metaKey ? undefined : stepFor(event.key, "vertical", false)
+      const step = event.altKey || event.ctrlKey || event.metaKey ? undefined : stepFor(event.key, "vertical")
       if (step !== undefined) {
         event.preventDefault()
         const moving = current.order.filter((one) => !fixed(one))

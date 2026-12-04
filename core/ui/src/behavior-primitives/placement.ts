@@ -16,18 +16,16 @@ type Viewport = { x?: number; y?: number; width: number; height: number }
 
 /** How a popup is placed: its side, its alignment, how far from the anchor (`sideOffset`) and along it
  * (`alignOffset`), and how far it stays inside the window's edges (`collisionPadding`). */
-export type Placement = { side: Side; align: Align; sideOffset: number; alignOffset: number; collisionPadding: number; rtl?: boolean }
+export type Placement = { side: Side; align: Align; sideOffset: number; alignOffset: number; collisionPadding: number }
 
 // `start` and `end` on screen.
-function physicalSide(side: Side, rtl = false): PhysicalSide {
-  if (side === "start") return rtl ? "right" : "left"
-  if (side === "end") return rtl ? "left" : "right"
+function physicalSide(side: Side): PhysicalSide {
+  if (side === "start") return "left"
+  if (side === "end") return "right"
   return side
 }
 
 const opposite: Record<PhysicalSide, PhysicalSide> = { top: "bottom", bottom: "top", left: "right", right: "left" }
-
-const isVertical = (side: Side) => side === "top" || side === "bottom"
 
 function place(anchor: Rect, size: { width: number; height: number }, side: PhysicalSide, align: Align, options: Placement) {
   const { sideOffset, alignOffset } = options
@@ -66,17 +64,14 @@ function available(side: PhysicalSide, anchor: Rect, viewport: Required<Viewport
   return { width: Math.max(0, width), height: Math.max(0, height) }
 }
 
-// Start and end along the top or bottom follow the reading direction.
-const physicalAlign = (side: PhysicalSide, align: Align, rtl = false): Align => (rtl && isVertical(side) && align !== "center" ? (align === "start" ? "end" : "start") : align)
-
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), Math.max(min, max))
 
 /** Where a popup of `size` goes beside `anchor` in `visible`: its corner (`x`, `y`), the side it went to, and the room
  * it has there (`available`), which a long list scrolls in. */
 export function computePlacement(anchor: Rect, size: { width: number; height: number }, visible: Viewport, placement: Placement) {
   const viewport = { x: 0, y: 0, ...visible }
-  const options = { ...placement, side: physicalSide(placement.side, placement.rtl) }
-  const align = physicalAlign(options.side, options.align, options.rtl)
+  const options = { ...placement, side: physicalSide(placement.side) }
+  const align = options.align
 
   let side = options.side
   let point = place(anchor, size, side, align, options)

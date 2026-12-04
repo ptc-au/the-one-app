@@ -61,8 +61,7 @@ fn web(ctx: &Ctx) -> rquickjs::Result<()> {
 /// away, not a budget: a page holds 4 to 25 MB (21 Nov: Telemetry's, with a few hundred alerts, 22 MB), and a refresh
 /// briefly twice that. Several pages share the app's process (the launcher's and each window's), so it's a share a few
 /// can reach at once and the app still keep within what its system lets it have (iOS stops an app at about half its
-/// device's memory). A quarter of it is told to Telemetry (the client's `memory`), and at three quarters its page is
-/// warned (`notifications/one/memory_warning`), as iOS's `didReceiveMemoryWarning` warns an app.
+/// device's memory). A quarter of it is told to Telemetry (the client's `memory`).
 pub fn memory_limit() -> usize {
     static MEMORY: std::sync::LazyLock<usize> = std::sync::LazyLock::new(device_memory);
     let memory = match DEVICE.load(Ordering::Relaxed) {
@@ -120,8 +119,6 @@ struct Sandbox {
     posted: Rc<RefCell<Vec<Posted>>>,
     /// Promises rejected with nothing to handle them yet, and why, as QuickJS tells of them.
     rejected: Rc<RefCell<Vec<(Persistent<Value<'static>>, Persistent<Value<'static>>)>>>,
-    /// Whether it's been warned it holds near all the memory it may have (`collect`).
-    warned: std::cell::Cell<bool>,
     /// What it threw since this was last taken (`threw`): what a call into it threw, and what threw past a timer, a
     /// frame, a listener or a job, or a promise nothing handled, which it carried on from (`__threw`).
     threw: Rc<RefCell<Vec<anyhow::Error>>>,
@@ -206,7 +203,7 @@ impl Sandbox {
             drop(loads);
             Ok((Persistent::save(&ctx, host), Persistent::save(&ctx, started), said))
         }))?;
-        let sandbox = Sandbox { host, context, runtime, posted, rejected, warned: std::cell::Cell::new(false), threw, nodes, limit: std::cell::Cell::new(memory_limit()) };
+        let sandbox = Sandbox { host, context, runtime, posted, rejected, threw, nodes, limit: std::cell::Cell::new(memory_limit()) };
         let running = Instant::now();
         sandbox.settle();
         eprintln!("{page}'s JS started in {} ms: {said}, then ran until it waited in {} ms", began.elapsed().as_millis(), running.elapsed().as_millis());
@@ -345,24 +342,16 @@ impl Sandbox {
 
     /// Collects what its JS no longer holds, as a browser does while nothing's happening, and puts off its next
     /// collection until it holds twice as much and 8 MB more, within half its memory, so what it's sent doesn't wait on
-    /// one: QuickJS's collector goes through all it holds at once, 15 to 25 ms for a long list's page. Holding three
-    /// quarters of its memory, it's warned once, until it holds less than half (`memory_limit`, less its tree's: `hold`).
+    /// one: QuickJS's collector goes through all it holds at once, 15 to 25 ms for a long list's page.
     /// → the bytes it holds once it's collected.
     fn collect(&self) -> usize {
         let limit = self.limit.get();
-        let held = block_on(async {
+        block_on(async {
             self.runtime.run_gc().await;
             let held = usize::try_from(self.runtime.memory_usage().await.malloc_size).unwrap_or(0);
             self.runtime.set_gc_threshold((held * 2 + (8 << 20)).min(limit / 2).max(held + (4 << 20))).await;
             held
-        });
-        if held > limit / 4 * 3 && !self.warned.replace(true) {
-            self.send("message", &serde_json::json!({"jsonrpc": "2.0", "method": "notifications/one/memory_warning"}));
-        }
-        if held < limit / 2 {
-            self.warned.set(false);
-        }
-        held
+        })
     }
 
     /// Its tree counts toward the memory it may have, as a browser tab's DOM is its renderer's memory: what its JS may

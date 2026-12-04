@@ -40,7 +40,7 @@ export function createListbox({ onOpen }: { onOpen?: (index: number) => void } =
   const choose = (index: number) => setChosen(Math.max(0, Math.min(count() - 1, index)))
   const keys = (event: Keyed) => {
     if (event.altKey || event.metaKey || event.ctrlKey || !count()) return false
-    const step = stepFor(event.key, "vertical", false)
+    const step = stepFor(event.key, "vertical")
     if (step !== undefined) choose(moveIndex(chosen(), step, count(), false))
     else if (event.key === "Enter" && onOpen) onOpen(chosen())
     else return false
