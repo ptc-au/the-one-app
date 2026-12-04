@@ -62,7 +62,7 @@ const look = styles({
   },
   boxWrong: { boxShadow: { default: tokens.shadow.wrongEdge, focused: tokens.shadow.wrongFocus } },
   lines: { height: "auto", minHeight: tokens.grid[16], paddingBlock: tokens.grid[2] },
-  unfilled: { backgroundColor: "transparent" },
+  unfilled: { backgroundColor: tokens.colour.transparent },
   search: { position: "relative", maxWidth: tokens.length.readable },
   searchText: { paddingStart: tokens.length.control, paddingEnd: tokens.length.control },
   // A sidebar's search is a pill, as macOS's and Raycast's Settings' are.
