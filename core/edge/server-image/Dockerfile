@@ -27,12 +27,15 @@ ARG CLOUDFLARED_URL
 ARG CLOUDFLARED_SHA256
 RUN set -eu; \
   runtime=/data/home/server/runtimes/$RUNTIME_BUILD; mkdir -p "$runtime" /data/bin /data/home/server/home/cloudflared; \
-  curl -fsSL "$RUNTIME_URL" -o /tmp/runtime.tar.gz && echo "$RUNTIME_SHA256  /tmp/runtime.tar.gz" | sha256sum -c - \
-    && tar -xzf /tmp/runtime.tar.gz -C "$runtime" && rm /tmp/runtime.tar.gz; \
-  curl -fsSL "$ONE_URL" -o /tmp/one.gz && echo "$ONE_SHA256  /tmp/one.gz" | sha256sum -c - \
-    && gunzip -c /tmp/one.gz >/data/bin/one && rm /tmp/one.gz; \
+  curl -fsSL "$RUNTIME_URL" -o /tmp/runtime.tar.gz; \
+  echo "$RUNTIME_SHA256  /tmp/runtime.tar.gz" | sha256sum -c -; \
+  tar -xzf /tmp/runtime.tar.gz -C "$runtime"; rm /tmp/runtime.tar.gz; \
+  curl -fsSL "$ONE_URL" -o /tmp/one.gz; \
+  echo "$ONE_SHA256  /tmp/one.gz" | sha256sum -c -; \
+  gunzip -c /tmp/one.gz >/data/bin/one; rm /tmp/one.gz; \
   cloudflared=/data/home/server/home/cloudflared/$CLOUDFLARED_VERSION; \
-  curl -fsSL "$CLOUDFLARED_URL" -o "$cloudflared" && echo "$CLOUDFLARED_SHA256  $cloudflared" | sha256sum -c -; \
+  curl -fsSL "$CLOUDFLARED_URL" -o "$cloudflared"; \
+  echo "$CLOUDFLARED_SHA256  $cloudflared" | sha256sum -c -; \
   chmod 755 /data/bin/one "$cloudflared"
 COPY --chmod=755 entrypoint.sh /entrypoint.sh
 ENTRYPOINT ["/entrypoint.sh"]

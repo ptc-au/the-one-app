@@ -16,7 +16,13 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 repository=ptc-au/the-one-app/server
 image=ghcr.io/$repository
 list=$(curl -fsSL "https://github.com/ptc-au/the-one-app/releases/download/builds/linux-x86_64.json?$(date +%s)")
-runtime=$(jq -r '."server-runtime".sha256' <<<"$list")
+# Each part from the list, which stops here if the list hasn't it.
+part() { jq -er "$1" <<<"$list" || { echo "The core's release names no $1" >&2; exit 1; }; }
+runtime=$(part '."server-runtime".sha256')
+runtime_build=$(part '."server-runtime".build')
+runtime_url=$(part '."server-runtime".link.url')
+one_url=$(part '."one-cli".link.url')
+one_sha256=$(part '."one-cli".sha256')
 
 # Whether the tag's there, asked as anyone asks: a package no one pushed to yet says it's denied.
 pull=$(curl -sSL "https://ghcr.io/token?scope=repository:$repository:pull" | jq -r '.token // empty')
@@ -30,11 +36,11 @@ fi
 pin=$root/core/server/priv/cloudflared.json
 podman build --platform linux/amd64 --pull=newer \
   --label org.opencontainers.image.source=https://github.com/ptc-au/the-one-app \
-  --build-arg RUNTIME_BUILD="$(jq -r '."server-runtime".build' <<<"$list")" \
-  --build-arg RUNTIME_URL="$(jq -r '."server-runtime".link.url' <<<"$list")" \
+  --build-arg RUNTIME_BUILD="$runtime_build" \
+  --build-arg RUNTIME_URL="$runtime_url" \
   --build-arg RUNTIME_SHA256="$runtime" \
-  --build-arg ONE_URL="$(jq -r '."one-cli".link.url' <<<"$list")" \
-  --build-arg ONE_SHA256="$(jq -r '."one-cli".sha256' <<<"$list")" \
+  --build-arg ONE_URL="$one_url" \
+  --build-arg ONE_SHA256="$one_sha256" \
   --build-arg CLOUDFLARED_VERSION="$(jq -r .version "$pin")" \
   --build-arg CLOUDFLARED_URL="https://github.com/cloudflare/cloudflared/releases/download/$(jq -r .version "$pin")/$(jq -r .builds.x86_64.file "$pin")" \
   --build-arg CLOUDFLARED_SHA256="$(jq -r .builds.x86_64.sha256 "$pin")" \
