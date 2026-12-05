@@ -196,6 +196,25 @@ impl ActorHost {
             .collect()
     }
 
+    /// Stops holding each database of `owner`'s (its own, or one under its name), handing each lease on and leaving no
+    /// copy here, as everything of theirs moves to another name (`Server::rename`).
+    pub fn release(&self, owner: &str) {
+        let mut slots = self.slots.lock().unwrap();
+        let theirs: Vec<ActorId> = slots
+            .keys()
+            .filter(|id| id.key.trim_end_matches('/') == owner || id.key.starts_with(&format!("{owner}/")))
+            .cloned()
+            .collect();
+        for id in theirs {
+            if let Some(slot) = slots.remove(&id)
+                && let Some(Held::Here(storage)) = slot.lock().unwrap().take()
+            {
+                storage.stop(false);
+            }
+            let _ = std::fs::remove_dir_all(self.place(&id).folder);
+        }
+    }
+
     /// Takes `id`'s lease from the server holding it, which didn't run a call passed to it, unless that server is
     /// still `connected` to others (so it's this one that's cut off).
     pub fn take_over(&self, id: &ActorId, codec: &Codec, connected: bool) -> std::result::Result<(), StorageError> {

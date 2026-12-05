@@ -65,14 +65,21 @@ impl Server {
     pub async fn rename(&self, old: &str, new: &str) -> Result<Value, String> {
         user(old)?;
         user(new)?;
-        let bucket = self.config.bucket.clone();
+        let (bucket, databases) = (self.config.bucket.clone(), self.actors.bucket.clone());
         let (from, to) = (old.to_string(), new.to_string());
+        // Their databases this server holds are let go first, so nothing written to one lands at the old name.
+        self.actors.release(old);
         let listed = tokio::task::spawn_blocking(move || {
-            // An artifact's blobs are at the bucket's root, as One Core keeps them.
-            if bucket.list(&format!("{to}/")).is_ok_and(|l| !l.is_empty()) {
+            // An artifact's blobs are at the bucket's root, as One Core keeps them; the runtime's databases of theirs
+            // are under its own prefix, as are their alarms' markers (`alarms/<app>/<key>/`).
+            if [&*bucket, &*databases].iter().any(|b| b.list(&format!("{to}/")).is_ok_and(|l| !l.is_empty())) {
                 return Err(refused(format!("{to} has things in the bucket already, so {from} isn't renamed to it")));
             }
             super::bindings::moved(&*bucket, &format!("{from}/"), &format!("{to}/")).map_err(refused)?;
+            super::bindings::moved(&*databases, &format!("{from}/"), &format!("{to}/")).map_err(refused)?;
+            for app in folders(&*databases, "alarms/")? {
+                super::bindings::moved(&*databases, &format!("{app}{from}/"), &format!("{app}{to}/")).map_err(refused)?;
+            }
             if bucket.read("network/owner").map_err(|e| e.to_string())?.is_some_and(|(o, _)| o == from.as_bytes()) {
                 bucket.write("network/owner", to.as_bytes()).map_err(|e| e.to_string())?;
             }
