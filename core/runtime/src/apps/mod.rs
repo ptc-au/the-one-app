@@ -198,8 +198,8 @@ fn checkout(repo: &Path, commit: &str, work: &Path) -> Result<PathBuf> {
     Ok(folder)
 }
 
-/// Builds `app` at `commit` of `repo`, in `work`: installs its `v8/package.json` dependencies and runs its `build`
-/// script, as npm's deploys do (Images builds its WebAssembly so), bundles its `server/index.ts` with them into one ES
+/// Builds `app` at `commit` of `repo`, in `work`: installs its `v8/package.json` dependencies, as npm's deploys do,
+/// bundles its `server/index.ts` with them into one ES
 /// module, and each Worker it starts (`server/*.worker.ts`) into one of its own, beside the `.wasm` files they import,
 /// and lists its screens and each function's bindings. Each file keeps its source's path, so `import.meta.url` and a
 /// Worker's URL lead where they did.
@@ -244,9 +244,9 @@ pub fn build_unpacked(
     bundle(tools, &root.join("v8"), images, commit, app, work).map(Some)
 }
 
-/// An app's `v8/` folder made ready to bundle: its `package.json` dependencies installed and its `build` script run,
-/// once, as npm's deploys do (Images builds its WebAssembly so).
-fn prepare(tools: &Tools, folder: &Path, app: &str, work: &Path) -> Result<()> {
+/// An app's `v8/` folder made ready to bundle: its `package.json` dependencies installed, once, as npm's deploys do.
+/// What an app builds from other languages (Images' WebAssembly) is committed built, so no server compiles it.
+fn prepare(tools: &Tools, folder: &Path, app: &str) -> Result<()> {
     let manifest: Value = std::fs::read(folder.join("package.json"))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
@@ -258,14 +258,6 @@ fn prepare(tools: &Tools, folder: &Path, app: &str, work: &Path) -> Result<()> {
             &format!("{app}'s packages"),
         )?;
     }
-    let built = folder.join(".built");
-    if manifest["scripts"]["build"].is_string() && !built.is_file() {
-        run(
-            Command::new(&tools.bun).args(["run", "build"]).env("CARGO_TARGET_DIR", work.join("cargo")).current_dir(folder),
-            &format!("{app}'s build"),
-        )?;
-        std::fs::write(&built, "")?;
-    }
     Ok(())
 }
 
@@ -274,7 +266,7 @@ fn bundle(tools: &Tools, folder: &Path, images: Option<&Path>, commit: &str, app
     let folder = folder.to_path_buf();
     let server = folder.join("server");
     anyhow::ensure!(server.join("index.ts").is_file(), "{app} has no v8/server/index.ts at {commit}");
-    prepare(tools, &folder, app, work)?;
+    prepare(tools, &folder, app)?;
     let runtime = &tools.runtime;
     let out = work.join(format!("{commit}-{app}"));
     let mut entries = vec!["index.ts".to_string()];
@@ -309,7 +301,7 @@ fn bundle(tools: &Tools, folder: &Path, images: Option<&Path>, commit: &str, app
         app != "images" && std::fs::read_to_string(out.join("index.js")).is_ok_and(|js| js.contains("raster.worker.ts"))
     });
     if let Some(images) = images {
-        prepare(tools, images, "images", work)?;
+        prepare(tools, images, "images")?;
         run(
             Command::new(runtime.join("bundle/node_modules/.bin/esbuild"))
                 .arg(images.join("server/raster.worker.ts"))

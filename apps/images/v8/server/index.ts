@@ -5,7 +5,8 @@
 //   import { render } from "../../../images/v8/server/index.ts";
 //   const { data, width, height } = await render(photo, { max: 1600 });
 //
-// `raster.wasm` is built by the deploy, by `build` in `../package.json`.
+// `raster.wasm` is committed built, by `bun run build:wasm` in `..` after a change to `../raster`, so no server
+// compiles Rust.
 import { defineApp, RefusedError } from "one";
 import type { Answer, Request } from "./raster.worker.ts";
 
