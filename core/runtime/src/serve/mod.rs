@@ -3,6 +3,7 @@
 //! a client's request to (`POST /server/call`, as `core/edge/mcp/origin.ts` sends it) and at `POST /mcp` for an agent.
 //! Every call carries its caller and subject, which a request says in `_meta`.
 pub mod bindings;
+pub mod daemon;
 pub mod device;
 pub mod encryption;
 pub mod events;
@@ -11,16 +12,19 @@ pub mod iroh;
 pub mod listed;
 pub mod network;
 pub mod platform;
+pub mod presence;
 pub mod reach;
 pub mod renames;
 pub mod resources;
 pub mod search;
+pub mod switch;
 pub mod security;
 pub mod servers;
 pub mod skills;
 pub mod tasks;
 pub mod timer;
 pub mod tools;
+pub mod tunnel;
 
 use crate::apps::{self, Built, Route};
 use crate::codemode;
@@ -176,6 +180,8 @@ pub struct Server {
     pub held: bindings::Held,
     /// The listings the apps loaded from the bucket were loaded at, by app (`listed`).
     pub listed: tokio::sync::Mutex<BTreeMap<String, listed::Seen>>,
+    /// The network's update, as the edge last told this server (`notifications/one/update`, `presence`).
+    pub network_update: tokio::sync::watch::Sender<Value>,
 }
 
 impl Server {
@@ -212,6 +218,7 @@ impl Server {
             ringing: Default::default(),
             held,
             listed: Default::default(),
+            network_update: tokio::sync::watch::channel(Value::Null).0,
         });
         let _ = me.set(Arc::downgrade(&server));
         std::fs::create_dir_all(server.config.work.join("builds"))?;
@@ -418,8 +425,12 @@ impl Server {
     /// The answer to one JSON-RPC message, or `None` for a notification. `trusted` is whether it came from the
     /// network's edge or a server acting for whoever asked (`one-origin`).
     pub async fn handle(self: &std::sync::Arc<Self>, message: &Value, trusted: bool) -> Option<Value> {
-        let id = message.get("id")?.clone();
         let method = message["method"].as_str().unwrap_or_default();
+        // What the network's updater says, which the edge tells one of its servers through the tunnel (`presence`).
+        if method == "notifications/one/update" && trusted {
+            self.network_update.send_replace(message["params"].clone());
+        }
+        let id = message.get("id")?.clone();
         let params = &message["params"];
         let meta = &params["_meta"];
         if method == "ping" {
@@ -678,11 +689,10 @@ impl Server {
         Some(out)
     }
 
-    /// Serves HTTP at `listen` on `workers` threads until the process ends.
-    pub fn serve(self: &Arc<Self>, listen: &str, workers: usize) -> Result<()> {
-        let http =
-            Arc::new(tiny_http::Server::http(listen).map_err(|e| anyhow::anyhow!("listening at {listen}: {e}"))?);
-        eprintln!("READY http://{listen}");
+    /// Serves HTTP from `http` on `workers` threads until it's unblocked (`tiny_http::Server::unblock`), each
+    /// finishing the request it took.
+    pub fn serve(self: &Arc<Self>, http: Arc<tiny_http::Server>, workers: usize) -> Result<()> {
+        eprintln!("READY http://{}", http.server_addr());
         let threads: Vec<_> = (0..workers)
             .map(|_| {
                 let (http, me) = (http.clone(), self.clone());

@@ -58,3 +58,9 @@ stateright = "0.31"
 [[test]]
 name = "takeover"
 path = "checks/takeover.rs"
+
+# A network's servers switching between One Core's server and the runtime's, in every order two could start in
+# (`checks/switch.rs`).
+[[test]]
+name = "switch"
+path = "checks/switch.rs"

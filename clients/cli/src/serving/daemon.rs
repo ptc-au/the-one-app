@@ -1,6 +1,7 @@
 //! `one serve run`: the program the system keeps running, which starts the server and watches it.
 
 use super::*;
+use super::runs::Runs;
 
 /// Runs this device's server, as the system runs it: starts the build the record says, within `START`, keeps or goes
 /// back from a pair being verified, and takes the latest builds when the server's asked. It ends when the server
@@ -103,7 +104,9 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
     let (relays, mut relay_told) = relay::Relays::new(here, &address)?;
     #[cfg(not(target_os = "linux"))]
     let (_relays, mut relay_told) = tokio::sync::mpsc::unbounded_channel::<Told>();
+    let runs = switch::Asking::new(here, &address, &who)?.chosen().await;
     let launch = Launch {
+        runs,
         address,
         who,
         program: program.clone(),
@@ -190,6 +193,8 @@ fn started_by_system() -> bool {
 /// What every start of a build of this server is started with: the network's address, who it's for, the `one` running
 /// it, and this device's key.
 pub(super) struct Launch {
+    /// Which server it runs, as its network said as this program started (`switch`): a build taken meanwhile runs the same.
+    runs: Runs,
     address: String,
     who: String,
     pub program: PathBuf,
@@ -219,9 +224,15 @@ impl Launch {
     /// Starts the build of `pair`, told what it is as `record` says, and on `standby` beside the build it takes over
     /// from (`OneCore.Release.take_over/0`).
     pub(super) fn start(&self, here: &Here, pair: &Pair, record: &Record, standby: bool) -> Result<Server> {
-        let mut server = Command::from(command(release(&here.build(&pair.build))));
+        let build = here.build(&pair.build);
+        // The runtime's server ships in the same build as One Core's release.
+        let program = if self.runs == Runs::Elixir { release(&build) } else { build.join("bin/serve") };
+        let mut server = Command::from(command(program));
+        if self.runs == Runs::Elixir {
+            server.args(["eval", "OneCore.Release.serve()"]);
+        }
         server
-            .args(["eval", "OneCore.Release.serve()"])
+            .env("ONE_BUILD", &pair.build)
             .env("ONE_SERVER_HOME", here.folder.join("home"))
             .env("ONE_ADDRESS", &self.address)
             .env("ONE_SUBJECT", &self.who)
@@ -246,9 +257,9 @@ impl Launch {
             server.envs(given.collect::<Result<Vec<_>, _>>().context("its env file isn't one line for each NAME=value")?);
         }
         // What its last start read of the bucket is asked again as it boots, and told it on its input
-        // (`prefetch`), where it kept what that was.
+        // (`prefetch`), where it kept what that was: One Core's alone, as the runtime reads its own.
         #[cfg(unix)]
-        let asks = prefetch::asks(&here.folder.join("home"));
+        let asks = if self.runs == Runs::Elixir { prefetch::asks(&here.folder.join("home")) } else { vec![] };
         #[cfg(unix)]
         if !asks.is_empty() {
             server.env("ONE_PREFETCH", "1");

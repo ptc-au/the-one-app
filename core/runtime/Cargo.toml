@@ -43,7 +43,7 @@ url = "2"
 tiny_http = "0.12"
 # A runtime is a client of its network as every device program is: its key, reaching and being reached over iroh
 # (`one/mcp/1`), and what the Vault seals to a device (`src/device.rs`, `src/serve/device.rs`).
-client = { path = "../client" }
+client = { path = "../client", features = ["relay"] }
 iroh.workspace = true
 # `env.CHROME` talks to Chrome over its DevTools Protocol, on a WebSocket.
 tokio-tungstenite = "0.30"

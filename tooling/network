@@ -421,6 +421,20 @@ start() {
     echo
   } >"$device/server/builds/$build/bin/one_core"
   chmod +x "$device/server/builds/$build/bin/one_core"
+  # The runtime's server beside it, which `one serve run` starts instead where the network's `network/server` says so
+  # (`core/runtime/src/serve/switch.rs`), with every app of this checkout that has a runtime version: built with
+  # `cargo build -p runtime`, which this doesn't, as no network runs it unless switched.
+  local serving=(--owners "users/${owner:-owner}")
+  [[ -z $owner ]] && serving+=(--development)
+  {
+    echo '#!/usr/bin/env bash'
+    printf 'echo $$ >%q\n' "$folder/$1.pid"
+    printf 'exec %q --repo %q --commit HEAD --apps "$(cd %q/apps && ls -d */v8/server/index.ts | cut -d/ -f1 | paste -sd,)" ' \
+      "$from/target/debug/serve" "$from" "$from"
+    printf '%q ' "${serving[@]}"
+    echo
+  } >"$device/server/builds/$build/bin/serve"
+  chmod +x "$device/server/builds/$build/bin/serve"
   # What a live server's env file holds (read by `one serve run` as each build starts, `clients/cli/src/serving/daemon.rs`): the tunnels' tokens and the
   # bucket's keys, and the apps' keys: the Chat app's service account, a key that only has to be one, since the
   # emulator lets any signature in, and the Google client, the emulator's.
@@ -457,8 +471,9 @@ start() {
     start "$1"
   fi
   # `mix network` sets the network up after its server says it's running, as its first owner's client and the apps
-  # it publishes, which what starts next uses: a new network's standby was let in by a client not written yet.
-  wait_for "A server is running" "$folder/$1.log"
+  # it publishes, which what starts next uses: a new network's standby was let in by a client not written yet. A
+  # network that runs the runtime's server was set up by One Core's before it switched, so it's set up once it's running.
+  wait_for "A server is running|^\{\"running\"" "$folder/$1.log"
 }
 # What a program systemd runs tells it (`sd_notify`), each message a line.
 notified='

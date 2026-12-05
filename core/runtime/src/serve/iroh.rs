@@ -52,8 +52,10 @@ impl Server {
     /// which a client in a network being built is told in its `servers`.
     pub async fn listen(self: &Arc<Self>, port: u16) -> anyhow::Result<EndpointAddr> {
         let key = client::key(&self.config.work.join("key"))?;
-        let endpoint = client::endpoint(key, None, port).await?;
-        let address = client::address(&endpoint, None)?;
+        // Reached through the relay at the network's address too, as One Core's servers are, where it has one.
+        let network = self.config.address.clone().map(|address| client::Network { address, token: super::presence::token("network") });
+        let endpoint = client::endpoint(key, network.as_ref(), port).await?;
+        let address = client::address(&endpoint, network.as_ref())?;
         let _ = self.endpoint.set(endpoint.clone());
         self.join(&endpoint.id().to_string(), &address).await?;
         // Once it's on the network's list, which the edge asks of what Sign-In's hook asks it.

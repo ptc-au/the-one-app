@@ -1,0 +1,289 @@
+//! What this server says it is at its network's edge, and what the edge answers (`OneCore.Servers.say/0`): said as
+//! it starts, each time what it is changes, and every 15 s, which is how the edge knows it's here (`SILENT` in
+//! `core/edge/relay/presence.ts`). The edge answers which server is the network's active one, which runs the
+//! network's relay, and where the network's update is, which says what this server is to do of it (`decide`), as the
+//! network's updater (`core/edge/updater`) relies on. A server takes calls through the network's tunnel only while
+//! it's ready, and leaves it first as it stops.
+use super::Server;
+use super::daemon::{self, Daemon};
+use super::tunnel::Tunnel;
+use crate::database::bucket::BucketStore;
+use client::serve::{Said, ServerUpdateStatus, Status};
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// How often it says what it is when nothing changes: a third of how long the edge waits on one that says nothing.
+const EVERY: Duration = Duration::from_secs(15);
+
+/// How long it waits to look at the network's update again where the core's list hasn't the pair it's told to
+/// prepare yet: each kind's list is published apart (`OneCore.Release.look_again/0`).
+const LOOK_AGAIN: Duration = Duration::from_secs(60);
+
+/// A server build and the `one` that runs it, as a server says it's on, checked, or taken to: either may be unsaid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pair {
+    pub build: Option<String>,
+    pub program: Option<String>,
+}
+
+/// What a server does as the network's update tells it something (`decide`).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Decided {
+    /// Say `prepare`, where the core's list has a pair other than this one.
+    Prepare(Pair),
+    Go,
+    Nothing,
+}
+
+pub struct Lifecycle {
+    pub server: Arc<Server>,
+    pub daemon: Arc<Daemon>,
+    pub tunnel: Tunnel,
+    key: iroh::SecretKey,
+    pub network: client::Network,
+    /// Whether it was installed from a release, which alone takes builds: a network being built's servers don't.
+    installed: bool,
+    /// The pair it said `prepare` for, said once until the program says it began.
+    asked: Mutex<Option<Pair>>,
+    looking: AtomicBool,
+    /// The network's update as the updater last said it, and the active server and its epoch as the edge last said.
+    update: Mutex<Option<Value>>,
+    active: Mutex<Option<(Option<String>, i64)>>,
+    /// The status it last wrote in `servers/<key>/build`.
+    written: Mutex<Option<Status>>,
+}
+
+impl Lifecycle {
+    pub fn new(server: Arc<Server>, daemon: Arc<Daemon>, tunnel: Tunnel) -> anyhow::Result<Arc<Lifecycle>> {
+        let key = client::key(&server.config.work.join("key"))?;
+        let address = server.config.address.clone().unwrap_or_default();
+        let network = client::Network { address, token: token("network") };
+        let installed = !server.config.development;
+        Ok(Arc::new(Lifecycle {
+            server,
+            daemon,
+            tunnel,
+            key,
+            network,
+            installed,
+            asked: Mutex::default(),
+            looking: AtomicBool::new(false),
+            update: Mutex::default(),
+            active: Mutex::default(),
+            written: Mutex::default(),
+        }))
+    }
+
+    /// Says what it is at the edge, as it changes and every `EVERY`, until it stops: then it leaves the network's
+    /// tunnel, and says it's stopping.
+    pub async fn run(self: Arc<Self>) {
+        let mut stopping = self.daemon.stopping.subscribe();
+        let mut updates = self.server.network_update.subscribe();
+        loop {
+            let stopped = *stopping.borrow();
+            self.tunnel.takes(self.daemon.ready() && !stopped);
+            if let Err(why) = self.report().await {
+                eprintln!("Couldn't say this server's status at the edge, so it's said again: {why:#}");
+            }
+            if stopped {
+                return;
+            }
+            tokio::select! {
+                () = self.daemon.changed.notified() => {}
+                () = tokio::time::sleep(EVERY) => {}
+                _ = updates.changed() => {
+                    let update = updates.borrow_and_update().clone();
+                    self.clone().instructed(update).await;
+                }
+                () = self.daemon.relay_registered.notified() => {
+                    if let Some(endpoint) = self.server.endpoint.get() {
+                        endpoint.network_change().await;
+                    }
+                }
+                _ = stopping.changed() => {}
+            }
+        }
+    }
+
+    /// Says what it is at the edge, writes it in `servers/<key>/build` where it changed, and acts on what the edge
+    /// answers; then tells the program the edge took it as this build.
+    async fn report(self: &Arc<Self>) -> anyhow::Result<()> {
+        if self.network.address.is_empty() {
+            return Ok(());
+        }
+        let mut devices: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        let told = self.daemon.relay_devices.lock().unwrap().clone();
+        let runs = [told, self.tunnel.devices().await].concat();
+        // A run that says it doesn't answer the device's own tools is a terminal's `one` (`OneCore.Server.Runs`).
+        for (device, run, _) in runs.into_iter().filter(|(_, _, tools)| *tools != Some(false)) {
+            devices.entry(device).or_default().push(run);
+        }
+        let said = daemon::presence(&self.daemon, &self.server.config.name, self.installed, json!(devices), None).to_string();
+        let path = "/presence";
+        let mut request = client::web()?.post(format!("{}{path}", self.network.address.trim_end_matches('/'))).body(said.clone());
+        for (name, value) in self.network.signed(&self.key, path, &said)? {
+            request = request.header(name, value);
+        }
+        let response = request.timeout(Duration::from_secs(10)).send().await?;
+        anyhow::ensure!(response.status().is_success(), "the edge didn't take it: {}", response.status());
+        let heard: Value = response.json().await?;
+        self.write_build().await?;
+        self.heard(heard).await;
+        self.daemon.say(&Said::Reported { build: self.daemon.build.clone() });
+        Ok(())
+    }
+
+    /// Writes what this server says of itself in `servers/<key>/build` (`OneCore.Builds.say/1`), where it changed:
+    /// which build it is, and its status.
+    async fn write_build(&self) -> anyhow::Result<()> {
+        let status = self.daemon.status();
+        if self.written.lock().unwrap().as_ref() == Some(&status) {
+            return Ok(());
+        }
+        let protocol: Value = serde_json::from_str(include_str!("../../../protocol.json"))?;
+        let mut said = json!({
+            "build": self.daemon.build,
+            "target": format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
+            "device": std::env::var("ONE_DEVICE").ok(),
+            "installed": self.installed,
+            "runtime": null,
+            "protocol": protocol,
+        });
+        said.as_object_mut().expect("an object").extend(serde_json::to_value(&status)?.as_object().cloned().unwrap_or_default());
+        let (bucket, blob) = (self.server.config.bucket.clone(), format!("servers/{}/build", self.server.config.key));
+        tokio::task::spawn_blocking(move || bucket.write(&blob, said.to_string().as_bytes())).await??;
+        *self.written.lock().unwrap() = Some(status);
+        Ok(())
+    }
+
+    /// What the edge answered: which server runs the network's relay, which is active, and the network's update.
+    async fn heard(self: &Arc<Self>, heard: Value) {
+        let me = &self.server.config.key;
+        self.tunnel.relay(heard["relay"].as_str() == Some(me), Some(&self.daemon), &self.network, &self.key).await;
+        if let (Some(epoch), key) = (heard["active"]["epoch"].as_i64(), heard["active"]["key"].as_str()) {
+            let mut active = self.active.lock().unwrap();
+            if active.as_ref().is_none_or(|(_, was)| *was < epoch) {
+                *active = Some((key.map(String::from), epoch));
+                self.daemon.say(&Said::Active(key == Some(me.as_str())));
+            }
+        }
+        // Acted on as the run loop hears it, as what the edge tells through the tunnel is (`Server::network_update`).
+        if let Some(update) = heard["update"].as_str().and_then(|u| serde_json::from_str::<Value>(u).ok()) {
+            self.server.network_update.send_replace(update["params"].clone());
+        }
+    }
+
+    /// What the network's updater says, `update`: kept, and what this server is to do of it said to the program
+    /// (`OneCore.Release.instructed/1`).
+    async fn instructed(self: Arc<Self>, update: Value) {
+        if !update.is_object() {
+            return;
+        }
+        *self.update.lock().unwrap() = Some(update.clone());
+        let status = self.daemon.status();
+        let target = target(&update, &status);
+        let told = if self.installed { update["servers"][&self.server.config.key].as_str() } else { None };
+        let asked = self.asked.lock().unwrap().clone();
+        match decide(told, &target, &status, &self.daemon.build, asked.as_ref()) {
+            Decided::Prepare(from) => {
+                if self.looking.load(Ordering::SeqCst) {
+                    return;
+                }
+                if listed(&status, &from).await {
+                    *self.asked.lock().unwrap() = Some(target);
+                    self.daemon.say(&Said::Prepare);
+                } else {
+                    // Looked at again a minute on, as the updater's other changes read nothing of GitHub until then.
+                    self.looking.store(true, Ordering::SeqCst);
+                    tokio::spawn(async move {
+                        tokio::time::sleep(LOOK_AGAIN).await;
+                        self.looking.store(false, Ordering::SeqCst);
+                        let update = self.update.lock().unwrap().clone();
+                        if let Some(update) = update {
+                            self.server.network_update.send_replace(update);
+                        }
+                    });
+                }
+            }
+            Decided::Go => self.daemon.say(&Said::Go),
+            Decided::Nothing => {}
+        }
+    }
+}
+
+/// The token a server shows its network's edge: the list of servers it's on (`OneCore.Edge.token/0`).
+pub fn token(owner: &str) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json!({ "list": format!("{owner}/") }).to_string())
+}
+
+/// The pair the network's update takes a server to, as the server says what runs it (`OneCore.Release.target/2`):
+/// the latest server build, and the latest of its `one`, where the updater says.
+pub fn target(update: &Value, status: &Status) -> Pair {
+    let serving = &update["serving"];
+    let build = serving["server-code"].as_str().or(update["build"].as_str()).map(String::from);
+    let program = status.program_name.as_deref().and_then(|name| serving[name].as_str()).map(String::from);
+    Pair { build, program }
+}
+
+/// What a server does as the network's update tells it `told`, with no I/O (`OneCore.Release.decide/5`, which
+/// `core/edge/checks/update.ts` relies on): given the pair it's taken to, what it is, the build it runs, and the pair
+/// it said `prepare` for already.
+pub fn decide(told: Option<&str>, target: &Pair, status: &Status, running: &str, asked: Option<&Pair>) -> Decided {
+    let at = status.server_update_status;
+    let next = Pair { build: status.next_build.clone(), program: status.next_program.clone() };
+    let checked = at == ServerUpdateStatus::Checked && on(target, &next);
+    let now = Pair { build: Some(running.to_string()), program: status.program.clone() };
+    let from = if at == ServerUpdateStatus::UpToDate && !on(target, &now) {
+        Some(now)
+    } else if at == ServerUpdateStatus::Checked && !checked && older(&next, target) {
+        Some(next)
+    } else {
+        None
+    };
+    match (told, from) {
+        (Some("prepare"), Some(from)) if asked != Some(target) => Decided::Prepare(from),
+        (Some("go"), _) if checked => Decided::Go,
+        _ => Decided::Nothing,
+    }
+}
+
+/// Whether a server on `server` is on `target`: any `one` where either doesn't say, and any as new as the target's.
+fn on(target: &Pair, server: &Pair) -> bool {
+    server.build == target.build
+        && match (&target.program, &server.program) {
+            (Some(want), Some(has)) => count(has) >= count(want),
+            _ => true,
+        }
+}
+
+/// Whether the pair `next` is older than `target` in its build or its `one`.
+fn older(next: &Pair, target: &Pair) -> bool {
+    let count = |b: &Option<String>| b.as_deref().map_or(0, count);
+    count(&next.build) < count(&target.build) || (target.program.is_some() && count(&next.program) < count(&target.program))
+}
+
+/// The count of commits in a build's metadata (`tooling/version`): `0.22.4+3100.abcdef` is 3100, and 0 for none.
+pub fn count(build: &str) -> u64 {
+    let metadata = build.split_once('+').map_or("", |(_, m)| m);
+    metadata.split('.').next().and_then(|n| n.parse().ok()).unwrap_or(0)
+}
+
+/// Whether the core's list of builds for this server's kind of machine has a pair other than `from`
+/// (`OneCore.Release.listed?/2`).
+async fn listed(status: &Status, from: &Pair) -> bool {
+    let Some((program, target)) = status.program_name.as_deref().and_then(|n| n.split_once('/')) else { return false };
+    match daemon::released(target).await {
+        Ok(list) => {
+            let code = list.get("server-runtime").and(list.get("server-code")).and_then(|c| c["build"].as_str()).map(String::from);
+            let one = list.get(program).and_then(|p| p["build"].as_str()).map(String::from);
+            Pair { build: code.or(from.build.clone()), program: one.or(from.program.clone()) } != *from
+        }
+        Err(e) => {
+            eprintln!("Couldn't read the core's list of builds: {e:#}");
+            false
+        }
+    }
+}

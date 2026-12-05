@@ -13,9 +13,16 @@
 //! <folder>` runs the apps' device functions for the servers its client reaches (`ONE_AS` in a network being built).
 use anyhow::{Context, Result};
 use runtime::database::bucket::S3Bucket;
-use runtime::serve::{Config, Server};
+use client::serve::Said;
+use runtime::serve::daemon::Daemon;
+use runtime::serve::presence::Lifecycle;
+use runtime::serve::tunnel::Tunnel;
+use runtime::serve::{Config, Server, switch};
 use std::collections::HashMap;
 use std::sync::Arc;
+
+/// The threads it answers HTTP on.
+const WORKERS: usize = 8;
 
 fn main() -> Result<()> {
     let mut flags: HashMap<String, String> = HashMap::new();
@@ -65,6 +72,11 @@ fn main() -> Result<()> {
         eprintln!("READY device, {} apps in {:?}", apps.len(), started.elapsed());
         return rt.block_on(std::future::pending());
     }
+    // Started by the program keeping a network's server running (`one serve run`), as it starts One Core's release:
+    // what it says in the environment is what isn't given as a flag.
+    let daemon = Daemon::from_env().map(Arc::new);
+    let given = |name: &str, variable: &str| flag(name).or_else(|| daemon.as_ref().and(std::env::var(variable).ok()));
+    let work: std::path::PathBuf = given("work", "ONE_SERVER_HOME").context("--work is needed")?.into();
     let bucket = Arc::new(S3Bucket::new(&env("BUCKET")?, &env("ACCESS_KEY_ID")?, &env("SECRET_ACCESS_KEY")?)?);
     let config = Config {
         tools: {
@@ -74,29 +86,65 @@ fn main() -> Result<()> {
                 ui: flag("ui").map_or(beside.ui, Into::into),
             }
         },
-        work: needed("work")?.into(),
+        work: work.clone(),
         origin_token: std::env::var("TUNNEL_TOKEN").ok(),
-        development: flags.contains_key("development"),
+        // A network being built has its person's commands say who they act as (`ONE_AS`), as One Core's config says.
+        development: flags.contains_key("development") || (daemon.is_some() && std::env::var("ONE_AS").is_ok()),
         owners: list("owners"),
-        address: flag("address"),
-        key: client::key(&std::path::PathBuf::from(needed("work")?).join("key"))?.public().to_string(),
-        bucket,
+        address: given("address", "ONE_ADDRESS"),
+        key: client::key(&work.join("key"))?.public().to_string(),
+        bucket: bucket.clone(),
         prefix: flag("prefix").unwrap_or_else(|| "runtime/".into()),
         outside,
-        name: flag("name").unwrap_or_else(|| "runtime".into()),
+        name: given("name", "ONE_NAME").unwrap_or_else(|| "runtime".into()),
         threads,
         isolate: std::env::current_exe()?.with_file_name("isolate"),
     };
     // The key it answers by, which an owner puts on the network's list of servers (`one add_server --key`).
     eprintln!("server {}", config.key);
-    let listen = flag("listen").unwrap_or_else(|| "127.0.0.1:4100".into());
+    let origin = std::env::var("ONE_ORIGIN_PORT").ok().filter(|_| daemon.is_some()).map_or("0".into(), |p| p);
+    let listen = flag("listen").unwrap_or_else(|| format!("127.0.0.1:{}", if daemon.is_some() { origin } else { "4100".into() }));
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+    if let Some(daemon) = &daemon {
+        daemon.read(rt.handle().clone());
+        let convert = std::env::current_exe()?.with_file_name("convert");
+        // It builds the apps it converts from their source, as given (`--repo`, `--commit`).
+        let mut args = vec![("--repo", needed("repo")?), ("--commit", flag("commit").unwrap_or_else(|| "HEAD".into()))];
+        // The edge and this server's key read the people's encrypted databases (`convert network`).
+        if let Some(address) = &config.address {
+            args.extend([("--address", address.clone()), ("--key", work.join("key").display().to_string())]);
+        }
+        rt.block_on(switch::converted(&bucket, daemon, &config.key, &convert, &work.join("convert"), &args))?;
+    }
     let started = std::time::Instant::now();
     let server = rt.block_on(Server::start(config, rt.handle().clone()))?;
     eprintln!("loaded {} apps in {:?}", server.apps.read().unwrap().len(), started.elapsed());
+    if let Some(daemon) = &daemon {
+        rt.block_on(daemon.take_over());
+    }
+    let http = Arc::new(tiny_http::Server::http(&listen).map_err(|e| anyhow::anyhow!("listening at {listen}: {e}"))?);
     let address = rt.block_on(server.listen(flag("iroh").map(|p| p.parse()).transpose()?.unwrap_or(0)))?;
     if let Some(servers) = flag("servers") {
         std::fs::write(servers, serde_json::to_vec(&[address])?)?;
     }
-    server.serve(&listen, 8)
+    let Some(daemon) = daemon else { return server.serve(http, WORKERS) };
+    let origin = http.server_addr().to_ip().map_or(0, |a| a.port());
+    let tunnel = Tunnel::new(server.config.address.as_deref().unwrap_or_default(), origin, &work);
+    let lifecycle = Lifecycle::new(server.clone(), daemon.clone(), tunnel)?;
+    daemon.say(&Said::Running { key: server.config.key.clone(), switches: false });
+    let reporting = rt.spawn(lifecycle.run());
+    let serving = { let (server, http) = (server.clone(), http.clone()); std::thread::spawn(move || server.serve(http, WORKERS)) };
+    // Its input closed, it stops: it leaves the network's tunnel and says so (`Lifecycle::run`), then takes nothing
+    // new and finishes what it took.
+    let mut stopping = daemon.stopping.subscribe();
+    rt.block_on(async {
+        let _ = stopping.wait_for(|stopping| *stopping).await;
+        let _ = reporting.await;
+    });
+    // Each worker's `recv` is unblocked in turn.
+    for _ in 0..WORKERS {
+        http.unblock();
+    }
+    let _ = serving.join();
+    Ok(())
 }

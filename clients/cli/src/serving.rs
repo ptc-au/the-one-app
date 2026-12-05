@@ -187,6 +187,8 @@ mod prefetch;
 mod record;
 #[cfg(target_os = "linux")]
 mod relay;
+mod runs;
+mod switch;
 mod update;
 
 pub use builds::*;
