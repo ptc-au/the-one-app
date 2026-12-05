@@ -5,11 +5,24 @@
 use super::Server;
 use crate::database::bucket::BucketStore;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How often the servers on the list are asked, in seconds.
 pub const EVERY: u64 = 60;
+
+/// How long what's read of the list and the servers' addresses is kept, if the word of a change (`one/servers`) never came.
+const KEPT: Duration = Duration::from_secs(10 * 60);
+
+/// What this server has read of `network/servers` and each server's address, kept in memory: a server that joins, is
+/// taken off or comes back at another address says so (`one/servers`), and each looks again then.
+#[derive(Default)]
+pub struct Known {
+    at: Option<Instant>,
+    keys: Option<Vec<String>>,
+    addresses: HashMap<String, ::iroh::EndpointAddr>,
+}
 
 /// How long a server has gone without answering, from the first time it didn't, before it's taken off the list: one that's
 /// down for a restart, the night or a week away comes back to it, as a server taken off is put back only by an owner.
@@ -21,28 +34,64 @@ const WITHIN: Duration = Duration::from_secs(5);
 impl Server {
     /// The network's list of servers (`network/servers`).
     pub(super) async fn server_keys(&self) -> Result<Vec<String>, String> {
+        {
+            let mut known = self.known.lock().unwrap();
+            if known.at.is_some_and(|at| at.elapsed() > KEPT) {
+                *known = Known::default();
+            }
+            if let Some(keys) = &known.keys {
+                return Ok(keys.clone());
+            }
+        }
         let bucket = self.config.bucket.clone();
-        Ok(tokio::task::spawn_blocking(move || bucket.read("network/servers"))
+        let keys: Vec<String> = tokio::task::spawn_blocking(move || bucket.read("network/servers"))
             .await
             .map_err(|e| e.to_string())?
             .map_err(|e| e.to_string())?
             .and_then(|(b, _)| serde_json::from_slice(&b).ok())
-            .unwrap_or_default())
+            .unwrap_or_default();
+        let mut known = self.known.lock().unwrap();
+        known.at.get_or_insert_with(Instant::now);
+        known.keys = Some(keys.clone());
+        Ok(keys)
+    }
+
+    /// Reads the list and the addresses again at their next use.
+    pub(super) fn forget_servers(&self) {
+        *self.known.lock().unwrap() = Known::default();
+    }
+
+    /// `one/servers` from another of the network's servers, `from`, which joined, was taken off or is at another address.
+    pub(super) async fn servers_changed(self: &Arc<Self>, from: &str) -> Result<Value, String> {
+        self.forget_servers();
+        if !self.server_keys().await?.iter().any(|k| k == from) {
+            return Err("Only the network's servers say they changed".into());
+        }
+        Ok(json!({}))
     }
 
     /// Where the server `key` said it's reached (`servers/<key>/address`).
     async fn server_address(&self, key: &str) -> Option<::iroh::EndpointAddr> {
+        if let Some(address) = self.known.lock().unwrap().addresses.get(key) {
+            return Some(address.clone());
+        }
         let bucket = self.config.bucket.clone();
         let at = format!("servers/{key}/address");
         let address = tokio::task::spawn_blocking(move || bucket.read(&at).ok().flatten()).await.ok().flatten();
-        address.and_then(|(b, _)| serde_json::from_slice(&b).ok())
+        let address: ::iroh::EndpointAddr = address.and_then(|(b, _)| serde_json::from_slice(&b).ok())?;
+        self.known.lock().unwrap().addresses.insert(key.to_string(), address.clone());
+        Some(address)
     }
 
     /// What the server `key` answers `message` over iroh within `WITHIN`, where it answers at all.
     async fn asked(&self, key: &str, address: &::iroh::EndpointAddr, message: &Value) -> Option<Value> {
-        let reached = self.reach(key, address).await.ok()?;
-        let answer =
-            tokio::time::timeout(WITHIN, reached.ask(message.to_string().as_bytes(), |_| {})).await.ok()?.ok()?;
+        let answer = async {
+            let reached = self.reach(key, address).await.ok()?;
+            tokio::time::timeout(WITHIN, reached.ask(message.to_string().as_bytes(), |_| {})).await.ok()?.ok()
+        }
+        .await;
+        // Where it doesn't answer, it may be at another address now.
+        let Some(answer) = answer else { return self.known.lock().unwrap().addresses.remove(key).and(None) };
         serde_json::from_slice(&answer).ok()
     }
 
@@ -137,6 +186,8 @@ impl Server {
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
+        self.forget_servers();
+        self.tell_servers("one/servers", json!({})).await;
         Ok(())
     }
 }

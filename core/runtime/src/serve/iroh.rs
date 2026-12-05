@@ -60,6 +60,9 @@ impl Server {
         let address = client::address(&endpoint, network.as_ref())?;
         let _ = self.endpoint.set(endpoint.clone());
         self.join(&endpoint.id().to_string(), &address).await?;
+        self.forget_servers();
+        let me = self.clone();
+        tokio::spawn(async move { me.tell_servers("one/servers", json!({})).await });
         // Once it's on the network's list, which the edge asks of what Sign-In's hook asks it. A collect leaves out an
         // app that couldn't answer, as One Core's does (`OneCore.Hooks.collect`): one whose database another server
         // holds, as the network's fallback does while it's active, is told at the next start, and a server that
@@ -111,9 +114,10 @@ impl Server {
         }
         let id = message.get("id").cloned().unwrap_or(Value::Null);
         let method = message["method"].as_str().unwrap_or_default().to_string();
-        if matches!(method.as_str(), "one/runtime" | "one/renamed" | "one/deployed") {
+        if matches!(method.as_str(), "one/runtime" | "one/renamed" | "one/deployed" | "one/servers") {
             let answer = match method.as_str() {
                 "one/runtime" => self.runtime_for(&from.to_string(), &message["params"]).await,
+                "one/servers" => self.servers_changed(&from.to_string()).await,
                 "one/deployed" => self.deployed_elsewhere(&from.to_string()).await,
                 _ => self.renamed_elsewhere(&from.to_string(), &message["params"]).await,
             };
