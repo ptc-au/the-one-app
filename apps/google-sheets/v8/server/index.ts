@@ -23,14 +23,13 @@ export const scopes = onHook({
 
 const spreadsheetId = {
   type: "string",
-  description: "The spreadsheet's id, or its address, like https://docs.google.com/spreadsheets/d/1AbC.../edit. google-drive_files_list finds spreadsheets",
+  description: "The spreadsheet's id, or its address, like https://docs.google.com/spreadsheets/d/1AbC.../edit. google-drive_files_list finds spreadsheets (q mimeType = 'application/vnd.google-apps.spreadsheet' and name contains '...')",
 } as const;
 
 const cellValue = { type: ["string", "number", "boolean", "null"] } as const;
-const rowsSchema = (description: string) =>
-  ({ type: "array", items: { type: "array", items: cellValue }, description }) as const;
-const ROWS_DESC =
-  'rows, each an array of values, like [["Date", "Amount"], ["2026-11-03", 42]]. Text is read as if typed (valueInputOption USER_ENTERED), so =SUM(A1:A3) is a formula and 3/11 a date';
+const rowsSchema = (description: string) => ({ type: "array", items: { type: "array", items: cellValue }, description }) as const;
+const ROWS =
+  'each an array of values, like [["Date", "Amount"], ["2026-11-03", 42]]. Text is read as if typed (valueInputOption USER_ENTERED), so =SUM(A1:A3) is a formula and 3/11 a date';
 
 type RawSheet = {
   readonly spreadsheetId: string;
@@ -64,7 +63,8 @@ async function resolveRange(env: Env<"FETCH">, acct: string | undefined, given: 
 }
 
 export const spreadsheet = query({
-  description: "A spreadsheet's title, address, time zone and sheets (tabs), each with its size. Sheet titles are what ranges start with.",
+  description:
+    "A spreadsheet's title, address, time zone and sheets (tabs), each with its size (Sheets' spreadsheets.get, trimmed): {id, title, url, timeZone, sheets: [{title, id, rows, columns}]}. Sheet titles are what ranges start with.",
   args: { type: "object", properties: { account, spreadsheetId }, required: ["spreadsheetId"] },
   async handler(args, env: Env<"FETCH">) {
     const sheet = await sheetsApi<RawSheet>(env, args.account, "GET", sheetPath(args.spreadsheetId), {
@@ -87,7 +87,8 @@ export const spreadsheet = query({
 });
 
 export const read = query({
-  description: "The values in a range (Sheets' values.get): {range, values}, values a row per array, with the range they came from.",
+  description:
+    "The values in a range (Sheets' values.get): {range, values}, values a row per array, with the range they came from. Read a smaller range for less.",
   args: {
     type: "object",
     properties: {
@@ -120,14 +121,15 @@ export const read = query({
 });
 
 export const append = mutation({
-  description: "Adds rows after the table in a range, or the first sheet (Sheets' values.append), and says where they went. Do it only when the person asked.",
+  description:
+    "Adds rows after the table in a range, or the first sheet (Sheets' values.append), and says where they went. This changes the person's spreadsheet: do it only when they asked.",
   args: {
     type: "object",
     properties: {
       account,
       spreadsheetId,
       range: { type: "string", description: "The table's range or sheet, like Expenses or Expenses!A:E. The first sheet if left out" },
-      values: rowsSchema(`Rows, ${ROWS_DESC.slice(6)}`),
+      values: rowsSchema(`Rows, ${ROWS}`),
     },
     required: ["spreadsheetId", "values"],
   },
@@ -161,7 +163,7 @@ export const update = mutation({
       account,
       spreadsheetId,
       range: { type: "string", description: "Where to write, in A1 notation, like Budget!B2 or Budget!B2:D5" },
-      values: rowsSchema(`Rows, ${ROWS_DESC.slice(6)}`),
+      values: rowsSchema(`Rows, ${ROWS}`),
     },
     required: ["spreadsheetId", "range", "values"],
   },
@@ -183,14 +185,14 @@ export const update = mutation({
 });
 
 export const create = mutation({
-  description: "Makes a spreadsheet in the person's Drive (in My Drive, Sheets' spreadsheets.create), with sheets and first rows if given.",
+  description: "Makes a spreadsheet in the person's Drive (in My Drive, Sheets' spreadsheets.create), with sheets and first rows if given. Gives {id, title, url}.",
   args: {
     type: "object",
     properties: {
       account,
       title: { type: "string", description: "Its title, like Budget 2026" },
       sheets: { type: "array", items: { type: "string" }, description: 'Its sheets\' (tabs\') titles, like ["Income", "Expenses"]. One, Sheet1, if left out' },
-      values: rowsSchema(`Rows to put in the first sheet, from A1: ${ROWS_DESC}`),
+      values: rowsSchema(`Rows to put in the first sheet, from A1: rows, ${ROWS}`),
     },
     required: ["title"],
   },
