@@ -194,8 +194,9 @@ fn cmd_network(args: &[String]) -> Result<()> {
             };
             // Of an app that keeps the network's data alone, a person's or group's database has nowhere to go.
             if app.network && owner != "network" {
-                if old.is_some() {
-                    println!("{prefix}: not converted, as the app keeps only the network's data now");
+                let held = old.as_deref().map(rows_held).transpose()?.unwrap_or_default();
+                if held > 0 {
+                    println!("{prefix}: not converted, as the app keeps only the network's data now, and it holds {held} rows");
                     failed += 1;
                 }
                 continue;
@@ -221,8 +222,10 @@ fn cmd_network(args: &[String]) -> Result<()> {
                         && !k.contains("/keys/")
                         && !k.contains("/contents/")
                 };
+                let named = named_by(map.as_deref().unwrap_or_default())?;
                 keys.iter()
                     .filter(theirs)
+                    .filter(|k| named(k))
                     .map(|k| {
                         let raw = s3.read(k)?.map(|b| b.0).unwrap_or_default();
                         let body = if sealed(k) {
@@ -283,11 +286,24 @@ fn cmd_network(args: &[String]) -> Result<()> {
         .filter(|prefix| !handled.contains(*prefix))
         .collect();
     let mut others = BTreeSet::new();
+    let mut archived = 0;
     for prefix in elsewhere {
         let named = format!("{prefix}log/0");
         let Some((_, app)) = owner_and_app(&named) else { continue };
         if !names.iter().any(|n| n == app) {
             others.insert(app.to_string());
+        } else if prefix.contains("/made/soft-delete/") {
+            // A deleted artifact's database, kept aside whole as Soft Delete restores it by moving it back.
+            archived += 1;
+        } else if !kept.iter().any(|k| k.app == app) {
+            // An app whose runtime version keeps no database: what One Core kept in one is left as it is.
+            let held = {
+                let _ = elixir(&s3, &keys, prefix, &work.join("elixir/other.sqlite"))?;
+                rusqlite::Connection::open(work.join("elixir/other.sqlite")).ok().map(|db| tables(&db, "main"))
+            };
+            if let Some(Ok(tables)) = held.filter(|t| t.as_ref().is_ok_and(|t| !t.is_empty())) {
+                println!("{prefix}: left as it is, as {app} keeps no database now: {tables:?}");
+            }
         } else if let Old::Encrypted = elixir(&s3, &keys, prefix, &work.join("elixir/other.sqlite"))? {
             encrypted.push(prefix.to_string());
         } else {
@@ -303,8 +319,18 @@ fn cmd_network(args: &[String]) -> Result<()> {
             }
         }
     }
+    if archived > 0 {
+        println!("{archived} databases of deleted artifacts (Recently Deleted) left as they are, as Soft Delete restores them whole");
+    }
     if !others.is_empty() && !flags.contains_key("apps") {
         println!("Apps of another checkout, with databases this one doesn't convert: {others:?}");
+    }
+
+    // Git Repos' list of repos, which One Core kept in an artifact of the app's old name, `repos`, and the runtime keeps in its own.
+    for key in keys.iter().filter(|k| k.starts_with("network/own/repos/index/")) {
+        let to = key.replacen("network/own/repos/", "network/own/git-repos/", 1);
+        let (body, _) = s3.read(key)?.context("a repo's entry was removed as it was read")?;
+        s3.write(&to, &body)?;
     }
 
     // Each lease handed on, so the runtime's first server takes it at once.
@@ -350,13 +376,30 @@ impl Drop for Scratch {
 const RUNTIME: &str = "runtime/";
 
 /// What moved between One Core's version of an app and the runtime's, by app (`tooling/cutover/<app>.sql`).
-const MAPS: [(&str, &str); 5] = [
+const MAPS: [(&str, &str); 7] = [
     ("backups", include_str!("../../../../tooling/cutover/backups.sql")),
+    ("containers", include_str!("../../../../tooling/cutover/containers.sql")),
     ("encryption", include_str!("../../../../tooling/cutover/encryption.sql")),
     ("home-screen", include_str!("../../../../tooling/cutover/home-screen.sql")),
     ("soft-delete", include_str!("../../../../tooling/cutover/soft-delete.sql")),
+    ("software-update", include_str!("../../../../tooling/cutover/software-update.sql")),
     ("vault", include_str!("../../../../tooling/cutover/vault.sql")),
 ];
+
+/// Whether a blob is one a map reads, by the `name like '...'` patterns it uses: the rest of an artifact (an installer's file,
+/// a Vault item's contents) isn't read into the map's `temp.blobs`.
+fn named_by(map: &str) -> Result<impl Fn(&str) -> bool> {
+    let patterns: Vec<String> = regex::Regex::new(r"(?i)name\s+like\s+'([^']*)'")?
+        .captures_iter(map)
+        .map(|c| c[1].to_string())
+        .collect();
+    let db = rusqlite::Connection::open_in_memory()?;
+    Ok(move |name: &str| {
+        patterns.iter().any(|pattern| {
+            db.query_row("select ?1 like ?2", [name, pattern.as_str()], |r| r.get::<_, bool>(0)).unwrap_or(false)
+        })
+    })
+}
 
 /// Whose and which app's an artifact's blob is: `network`, `users/<name>` or `groups/<name>`, then `own/<app>/` or
 /// `made/<app>/`.
@@ -529,6 +572,16 @@ fn tables(db: &rusqlite::Connection, schema: &str) -> Result<BTreeSet<String>> {
         "select name from {schema}.sqlite_schema where type = 'table' and name not like 'sqlite_%' and name not in ('actor_alarm', 'database_alarm', 'database_timers', 'database_scheduled', 'events_log')"
     );
     Ok(db.prepare(&sql)?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+}
+
+/// How many rows a database holds in the tables that are an app's.
+fn rows_held(file: &Path) -> Result<i64> {
+    let db = rusqlite::Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut held = 0;
+    for table in tables(&db, "main")? {
+        held += db.query_row(&format!("select count(*) from \"{table}\""), [], |r| r.get::<_, i64>(0))?;
+    }
+    Ok(held)
 }
 
 /// Every table's rows, each as its values, sorted: two databases with the same are the same.
