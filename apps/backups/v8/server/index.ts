@@ -173,6 +173,7 @@ type Db = Env<"DB" | "ENVIRONMENT" | "FETCH" | "ARTIFACTS">;
 const actor = (env: Env<"DB">) => env.DB as Database<Backups>;
 
 async function owner(ctx: CallContext) {
+  if (ctx.subject !== "network") throw new RefusedError("Backups are the network's: ask for the network (ONE_SUBJECT=network).");
   if (!(await ctx.owns("network"))) throw new RefusedError("Only the network's owners see and change its backups.");
 }
 
