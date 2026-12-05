@@ -11,15 +11,16 @@ defmodule GreptimeDB.Rules do
   alias OneCore.{Call, Events}
   require Logger
 
+  # Applied in order, once each, by position: a new one goes at the end, never between.
   @schema [
     "create table if not exists alert_rules (name text primary key, sql text not null, for_seconds integer not null, keep_firing_for integer not null, description text not null, updated_at integer not null, last_error text)",
     "create table if not exists alert_instances (rule text not null, key text not null, alert text not null, primary key (rule, key))",
     "create table if not exists alert_candidates (id integer primary key autoincrement, at integer not null, rule text not null, labels text not null, value real, sent integer, kind text, reason text, model text)",
     "create table if not exists alert_settings (id integer primary key, model text, prompt text, notes text)",
     "alter table alert_candidates add column answers text",
-    "alter table alert_candidates add column judged integer",
     "alter table alert_settings drop column prompt",
-    "alter table alert_settings drop column notes"
+    "alter table alert_settings drop column notes",
+    "alter table alert_candidates add column judged integer"
   ]
 
   # How long candidates are kept, in seconds.
