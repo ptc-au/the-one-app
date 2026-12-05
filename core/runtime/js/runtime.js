@@ -507,7 +507,7 @@ function serverBindings(app) {
       handOver: (secret, to) => platform("secrets.handOver", { secret, to }),
       jwt: (key, claims) => platform("secrets.jwt", { key, claims }),
       async crypt(what, key, data, aad) {
-        const answer = await platform("secrets.crypt", { what, key, data: bytesBase64(new Uint8Array(data)), aad });
+        const answer = await platform("secrets.crypt", { op: what, key, data: bytesBase64(new Uint8Array(data)), aad });
         return Uint8Array.from(base64.atob(answer), (c) => c.charCodeAt(0)).buffer;
       },
       token: (item, request) => platform("secrets.token", { item, request }),

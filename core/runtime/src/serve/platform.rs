@@ -106,7 +106,8 @@ impl Server {
                 }
                 // The app called is told which app called it, for the person (`Caller`'s `app`).
                 let mut who = self.for_subject(&who, args["subject"].as_str()).await?;
-                if who.caller["kind"] == "person" {
+                // An alarm's call for its database's subject is housekeeping, and says its app as a person's does.
+                if matches!(who.caller["kind"].as_str(), Some("person" | "housekeeping")) {
                     who.caller["app"] = json!(call.app);
                 }
                 plain(self.apps_call(app, tool, args["args"].clone(), &who).await?)

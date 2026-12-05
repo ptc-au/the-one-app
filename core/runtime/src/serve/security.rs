@@ -111,7 +111,7 @@ impl Server {
                 self.vault("jwt", body).await?["jwt"].take()
             }
             "secrets.crypt" => {
-                let (what, key) = (args["what"].as_str().unwrap_or_default(), &args["key"]);
+                let (what, key) = (args["op"].as_str().unwrap_or_default(), &args["key"]);
                 if !matches!(what, "encrypt" | "decrypt") {
                     return Err(refused(format!("A key encrypts or decrypts, not {what}")));
                 }
