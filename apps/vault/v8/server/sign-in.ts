@@ -108,6 +108,9 @@ export async function callback(env: SignInEnv, ctx: CallContext, inputs: { state
     owner = null;
   }
   const byLink = ctx.caller.kind === "link" && owner !== null && ctx.caller.link === `${owner}/links/${await hashed(`${owner}/${inputs.state}`)}`;
+  // Its holder runs as itself: once its link is this sign-in's, it finishes in its person's Vault, as Elixir's sets the
+  // call's subject to them.
+  if (byLink && ctx.subject !== owner) return env.APPS.call("vault", "oauth_callback", inputs, { subject: owner as Subject });
   if (owner === null || ctx.subject !== owner || !(byLink || (ctx.caller.kind === "person" && ctx.caller.user === owner)))
     throw new RefusedError("This sign-in isn't one this network began.");
   const signIn = settled(env.DB, row(env.DB, inputs.state) ?? refuse("This sign-in isn't waiting any more. Start it again."));
