@@ -677,15 +677,15 @@ fetched() {
 # archive its Bun comes in.
 kind_files() {
   case $1 in
-    linux-x86_64) hex=amd64 bunzip=bun-linux-x64-baseline.zip ;;
-    linux-aarch64) hex=arm64 bunzip=bun-linux-aarch64.zip ;;
+    linux-x86_64) hex=amd64 bunzip=bun-linux-x64-baseline.zip bunarch=x64 ;;
+    linux-aarch64) hex=arm64 bunzip=bun-linux-aarch64.zip bunarch=arm64 ;;
     *) echo "There's no server for $1: a network's servers run on Linux" >&2 && exit 1 ;;
   esac
 }
 
 # The Bun a kind of machine's server builds apps with, by where it's downloaded from and its SHA-256.
 bun_line() {
-  local hex bunzip
+  local hex bunzip bunarch
   kind_files "$1"
   echo "https://github.com/oven-sh/bun/releases/download/bun-v$bun/$bunzip $(awk -v z="$bunzip" '$2 == z { print $1 }' <<<"$bun_sums")"
 }
@@ -694,7 +694,7 @@ bun_line() {
 # packed as its runtime unless that's the one published, and, for the kind One Core's code is packed from, `$code_kind`,
 # as that, which is the same for every kind. What a kind's runtime is built from is its `runtime_of` and `inputs_of`.
 assemble() {
-  local kind=$1 hex bunzip vm release priv erts emu packs=()
+  local kind=$1 hex bunzip bunarch vm release priv erts emu packs=()
   kind_files "$kind"
   echo "Building the server for $kind"
 
@@ -742,15 +742,27 @@ assemble() {
     cargo zigbuild --release --quiet --target "$(triple "$kind").2.35" -p runtime --bin serve --bin isolate --bin convert
     cp "$target/$(triple "$kind")/release"/{serve,isolate,convert} "$release/v8/"
     bun_line "$kind" >"$release/bun"
+    # The Bun the runtime runs (`v8/bun`) and its tools installed for that machine, so a server installs nothing at start.
+    read -r bun_url bun_sum <<<"$(bun_line "$kind")"
+    unzip -p "$(fetched "$bun_url" "$(basename "$bun_url")" "$bun_sum")" "${bunzip%.zip}/bun" >"$release/v8/bun"
+    chmod +x "$release/v8/bun"
+    for dir in v8/bundle v8/check v8/codemode; do
+      (cd "$release/$dir" && bun install --frozen-lockfile --os linux --cpu "$bunarch" >/dev/null)
+    done
+    (cd "$release/ui/build" && bun install --frozen-lockfile --os linux --cpu "$bunarch" >/dev/null)
     echo "$build" >"$release/runtime"
     echo "${inputs_of[$kind]}" >"$out/server-runtime-$kind.inputs"
-    (cd "$release" && find . -type f ! -path './releases/*' ! -path './ui/*' ! -path './edge/*' ! -path './v8/bundle/*' ! -path './v8/check/*' ! -path './v8/codemode/*' \
-      \( ! -path './lib/one_core-*' -o -path './lib/one_core-*/priv/native/*' \) -print0 |
-      tar -czf "$out/server-runtime-$kind.tar.gz" --null --no-recursion -T -) &
+    # The tools' `node_modules` are for that machine (esbuild's binary), so they're here and not in the code.
+    {
+      (cd "$release" && find . -type f ! -path './releases/*' ! -path './ui/*' ! -path './edge/*' ! -path './v8/bundle/*' ! -path './v8/check/*' ! -path './v8/codemode/*' \
+        \( ! -path './lib/one_core-*' -o -path './lib/one_core-*/priv/native/*' \) -print0
+       find ./v8/bundle/node_modules ./v8/check/node_modules ./v8/codemode/node_modules ./ui/build/node_modules \( -type f -o -type l \) -print0) |
+        tar -czf "$out/server-runtime-$kind.tar.gz" -C "$release" --null --no-recursion -T -
+    } &
     packs+=($!)
   fi
   if [[ $kind == "$code_kind" ]]; then
-    tar -czf "$out/server-code.tar.gz" -C "$release" --exclude='./lib/one_core-*/priv/native' ./releases ./ui ./edge ./v8/bundle ./v8/check ./v8/codemode $(cd "$release" && echo ./lib/one_core-*) &
+    tar -czf "$out/server-code.tar.gz" -C "$release" --exclude='./lib/one_core-*/priv/native' --exclude=node_modules ./releases ./ui ./edge ./v8/bundle ./v8/check ./v8/codemode $(cd "$release" && echo ./lib/one_core-*) &
     packs+=($!)
   fi
   for pack in "${packs[@]}"; do wait "$pack" || { echo "The server for $kind wasn't packed." >&2 && exit 1; }; done

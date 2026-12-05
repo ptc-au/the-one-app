@@ -99,6 +99,7 @@ fn cmd_network(args: &[String]) -> Result<()> {
     let tools = {
         let beside = apps::Tools::beside(&std::env::current_exe()?);
         apps::Tools {
+            bun: beside.bun,
             runtime: flags.get("runtime").map_or(beside.runtime, Into::into),
             ui: flags.get("ui").map_or(beside.ui, Into::into),
         }

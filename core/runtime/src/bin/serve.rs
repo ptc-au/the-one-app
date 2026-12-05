@@ -60,6 +60,7 @@ fn main() -> Result<()> {
         let exe = std::env::current_exe()?;
         let beside = runtime::apps::Tools::beside(&exe);
         runtime::apps::Tools {
+            bun: beside.bun,
             runtime: flag("runtime").map_or(beside.runtime, Into::into),
             ui: flag("ui").map_or(beside.ui, Into::into),
         }
@@ -99,6 +100,7 @@ fn main() -> Result<()> {
         tools: {
             let beside = runtime::apps::Tools::beside(&std::env::current_exe()?);
             runtime::apps::Tools {
+                bun: beside.bun,
                 runtime: flag("runtime").map_or(beside.runtime, Into::into),
                 ui: flag("ui").map_or(beside.ui, Into::into),
             }

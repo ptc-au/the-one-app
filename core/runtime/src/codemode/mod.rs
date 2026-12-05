@@ -17,7 +17,7 @@ pub fn bundle(tools: &crate::apps::Tools) -> Result<&'static str> {
     }
     let dir = tools.runtime.join("codemode");
     let run = |args: &[&str]| -> Result<Vec<u8>> {
-        let out = std::process::Command::new("bun").args(args).current_dir(&dir).output().context("code mode's bundler: couldn't run bun")?;
+        let out = std::process::Command::new(&tools.bun).args(args).current_dir(&dir).output().context("code mode's bundler: couldn't run bun")?;
         anyhow::ensure!(out.status.success(), "code mode's {args:?}: {}{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
         Ok(out.stdout)
     };

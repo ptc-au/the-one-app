@@ -9,11 +9,13 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The runtime's own files, which a server build ships beside its binaries: `runtime` holds the bundler (`bundle/`) and
+/// The runtime's own files, which a server build ships beside its binaries: `bun` is the Bun it runs everything with
+/// (`v8/bun`, or the one on a checkout's PATH), `runtime` holds the bundler (`bundle/`) and
 /// the route lister (`check/`), code mode's interpreter (`codemode/`), and `ui` the UI library's build (`client/`, which a page imports, and `build/`, which
 /// builds a page: `app.js`).
 #[derive(Clone, Debug)]
 pub struct Tools {
+    pub bun: PathBuf,
     pub runtime: PathBuf,
     pub ui: PathBuf,
 }
@@ -22,20 +24,21 @@ impl Tools {
     /// Where a server build has them: `v8/` is the folder the binary is in, and `ui/` is beside it.
     pub fn beside(exe: &Path) -> Tools {
         let runtime = exe.parent().map(Path::to_path_buf).unwrap_or_default();
-        Tools { ui: runtime.join("../ui"), runtime }
+        Tools { bun: runtime.join("bun"), ui: runtime.join("../ui"), runtime }
     }
 
     /// Where a checkout has them, the UI library as `bun core/ui/build.js` builds it.
     pub fn checkout(repo: &Path) -> Tools {
-        Tools { runtime: repo.join("core/runtime"), ui: repo.join("core/ui/dist") }
+        Tools { bun: "bun".into(), runtime: repo.join("core/runtime"), ui: repo.join("core/ui/dist") }
     }
 
-    /// Installs the bundler, the route lister, code mode's interpreter and the page builder where they aren't yet.
+    /// Installs the bundler, the route lister, code mode's interpreter and the page builder where they aren't yet (a server
+    /// build ships them installed).
     pub fn install(&self) -> Result<()> {
         for dir in [self.runtime.join("bundle"), self.runtime.join("check"), self.runtime.join("codemode"), self.ui.join("build")] {
             if !dir.join("node_modules").is_dir() {
                 run(
-                    Command::new("bun").args(["install", "--frozen-lockfile"]).current_dir(&dir),
+                    Command::new(&self.bun).args(["install", "--frozen-lockfile"]).current_dir(&dir),
                     &format!("the tools in {}", dir.display()),
                 )?;
             }
@@ -243,7 +246,7 @@ pub fn build_unpacked(
 
 /// An app's `v8/` folder made ready to bundle: its `package.json` dependencies installed and its `build` script run,
 /// once, as npm's deploys do (Images builds its WebAssembly so).
-fn prepare(folder: &Path, app: &str, work: &Path) -> Result<()> {
+fn prepare(tools: &Tools, folder: &Path, app: &str, work: &Path) -> Result<()> {
     let manifest: Value = std::fs::read(folder.join("package.json"))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
@@ -251,14 +254,14 @@ fn prepare(folder: &Path, app: &str, work: &Path) -> Result<()> {
     let has_dependencies = manifest["dependencies"].as_object().is_some_and(|d| !d.is_empty());
     if has_dependencies && !folder.join("node_modules").is_dir() {
         run(
-            Command::new("bun").args(["install", "--production", "--ignore-scripts"]).current_dir(folder),
+            Command::new(&tools.bun).args(["install", "--production", "--ignore-scripts"]).current_dir(folder),
             &format!("{app}'s packages"),
         )?;
     }
     let built = folder.join(".built");
     if manifest["scripts"]["build"].is_string() && !built.is_file() {
         run(
-            Command::new("bun").args(["run", "build"]).env("CARGO_TARGET_DIR", work.join("cargo")).current_dir(folder),
+            Command::new(&tools.bun).args(["run", "build"]).env("CARGO_TARGET_DIR", work.join("cargo")).current_dir(folder),
             &format!("{app}'s build"),
         )?;
         std::fs::write(&built, "")?;
@@ -271,7 +274,7 @@ fn bundle(tools: &Tools, folder: &Path, images: Option<&Path>, commit: &str, app
     let folder = folder.to_path_buf();
     let server = folder.join("server");
     anyhow::ensure!(server.join("index.ts").is_file(), "{app} has no v8/server/index.ts at {commit}");
-    prepare(&folder, app, work)?;
+    prepare(tools, &folder, app, work)?;
     let runtime = &tools.runtime;
     let out = work.join(format!("{commit}-{app}"));
     let mut entries = vec!["index.ts".to_string()];
@@ -306,7 +309,7 @@ fn bundle(tools: &Tools, folder: &Path, images: Option<&Path>, commit: &str, app
         app != "images" && std::fs::read_to_string(out.join("index.js")).is_ok_and(|js| js.contains("raster.worker.ts"))
     });
     if let Some(images) = images {
-        prepare(images, "images", work)?;
+        prepare(tools, images, "images", work)?;
         run(
             Command::new(runtime.join("bundle/node_modules/.bin/esbuild"))
                 .arg(images.join("server/raster.worker.ts"))
@@ -323,10 +326,10 @@ fn bundle(tools: &Tools, folder: &Path, images: Option<&Path>, commit: &str, app
         )?;
     }
     let routes =
-        run(Command::new("bun").arg(runtime.join("check/routes.ts")).arg(&folder), &format!("{app}'s screens"))?;
+        run(Command::new(&tools.bun).arg(runtime.join("check/routes.ts")).arg(&folder), &format!("{app}'s screens"))?;
     let routes: Vec<Route> = serde_json::from_slice(&routes).context("the screens' list")?;
     let bindings =
-        run(Command::new("bun").arg(runtime.join("check/bindings.ts")).arg(&folder), &format!("{app}'s bindings"))?;
+        run(Command::new(&tools.bun).arg(runtime.join("check/bindings.ts")).arg(&folder), &format!("{app}'s bindings"))?;
     let bindings = serde_json::from_slice(&bindings).context("the bindings' list")?;
     let mut files = BTreeMap::new();
     for entry in &entries {
@@ -362,11 +365,11 @@ pub fn page(tools: &Tools, built: (&str, &str, &Path, &[Route]), work: &Path) ->
     }
     let source = work.join(format!("{commit}-{app}-page"));
     run(
-        Command::new("bun").arg(tools.runtime.join("check/page.ts")).arg(folder).arg(&source).arg(app),
+        Command::new(&tools.bun).arg(tools.runtime.join("check/page.ts")).arg(folder).arg(&source).arg(app),
         "making the screens' page",
     )?;
     run(
-        Command::new("bun")
+        Command::new(&tools.bun)
             .arg(tools.ui.join("build/app.js"))
             .arg(source.join("client"))
             .arg(&out)
