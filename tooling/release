@@ -270,7 +270,7 @@ released() {
         for (const target of kind ? [kind] : TARGETS.filter((target) => lists[target] || builds.some((other) => other.kind === target))) {
           const list = (lists[target] ??= {});
           const was = list[what];
-          if (was && count(was.build) >= count(build)) continue;
+          if (was && count(was.build) > count(build)) continue;
           mine.add(file);
           list[what] = { build, sha256, size, signature, ...(inputs && { inputs }), ...(serves && { serves }), ...(bundle && { bundle }), link: { method: "GET", url: `${at}/${file}`, headers: {} } };
           // Servers run on Linux only, so on any other kind of machine every `one` serves as well as the first.
