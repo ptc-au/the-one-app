@@ -1,0 +1,12 @@
+{
+  "name": "@one/runtime-check",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "bun check.ts"
+  },
+  "dependencies": {
+    "oxc-parser": "^0.72.0",
+    "typescript": "7.0.2"
+  }
+}
