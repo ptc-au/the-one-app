@@ -1,6 +1,7 @@
 // Signing in, by a code, an invitation, a phone code or a passkey, checked in every interleaving its D1 statements could run: `bun tooling/explore/explore.ts
 // apps/sign-in/edge/checks/qr.ts`. Each scenario runs `auth.ts` as it is, on a D1 database made by `migrations/`,
 // with fakes for what the Worker's bindings do. What the environment may and may not do is `assumptions.ts`.
+import { bytesToHex } from "@noble/hashes/utils.js";
 import { betterAuth } from "better-auth";
 import { serializeSignedCookie } from "better-call";
 import { join } from "node:path";
@@ -22,6 +23,7 @@ Bun.plugin({
 const log = console.log;
 console.log = (...said: unknown[]) => void (typeof said[0] === "string" && said[0].startsWith('{"telemetry"') ? null : log(...said));
 const { options, asked, expire } = await import("../auth.ts");
+const { SIGNED } = await import("../signed.ts");
 const { default: worker } = await import("../worker.ts");
 /** The ten minutes' jobs, as the cron trigger runs them. */
 const scheduled = worker.scheduled as () => Promise<void>;
@@ -35,7 +37,9 @@ const MIGRATIONS = join(import.meta.dir, "..", "migrations");
 const ADDRESS = "203.0.113.7";
 const POSTED = ["/browser/token", "/one-time-token/sign-in", "/device/approve"] as const;
 
-export type World = { auth: any; db: ReturnType<typeof d1>; own: Map<string, { data: string }>; token?: string; link?: string; cookie?: string };
+/** A phone of someone's, by its Ed25519 key, which signs a call as `client::signed` does. */
+type Phone = { key: string; sign: (call: string, args: Record<string, unknown>) => Promise<unknown> };
+export type World = { auth: any; db: ReturnType<typeof d1>; own: Map<string, { data: string }>; phones?: Record<string, Phone>; token?: string; link?: string; cookie?: string };
 
 /**
  * The app's own blobs, as the edge's `Own` keeps them (`core/edge/presigner/presigner.ts`): `update` reads one, has
@@ -81,14 +85,26 @@ export function network(contended: string[], seed: (w: World) => Promise<void> =
     const auth = betterAuth({ ...options(ORIGIN, SECRET, db), logger: { disabled: true } });
     const { adapter } = await auth.$context;
     const now = new Date();
+    // Each phone is an app by its key, as the edge keeps one (`device`): a scenario names it `d-<name>`, which `ask` translates.
+    const phones: Record<string, Phone> = {};
     for (const name of ["alice", "mallory"]) {
+      const pair = (await crypto.subtle.generateKey("Ed25519", false, ["sign", "verify"])) as CryptoKeyPair;
+      const key = bytesToHex(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)));
+      phones[`d-${name}`] = {
+        key,
+        sign: async (call, args) => {
+          const payload = JSON.stringify({ name: call, arguments: args, at: Date.now(), nonce: bytesToHex(crypto.getRandomValues(new Uint8Array(16))) });
+          const signature = bytesToHex(new Uint8Array(await crypto.subtle.sign("Ed25519", pair.privateKey, new TextEncoder().encode(SIGNED + payload))));
+          return { by: key, payload, signature };
+        },
+      };
       await adapter.create({ model: "user", data: { id: `u-${name}`, name, email: `${name}@x`, emailVerified: true, createdAt: now, updatedAt: now }, forceAllowId: true });
-      await adapter.create({ model: "device", data: { id: `d-${name}`, userId: `u-${name}`, kind: "app", name: `${name}'s phone`, createdAt: now }, forceAllowId: true });
+      await adapter.create({ model: "device", data: { id: key, userId: `u-${name}`, kind: "app", name: `${name}'s phone`, createdAt: now }, forceAllowId: true });
     }
     await db.prepare(`insert into owner ("userId", "createdAt") values ('u-alice', ?)`).bind(now.toISOString()).run();
     // The sign-in page asked each of these an hour ago, as Better Auth's rate limiter counts it (`post`).
     for (const path of POSTED) await adapter.create({ model: "rateLimit", data: { key: `${ADDRESS}|${path}`, count: 1, lastRequest: now.getTime() - 60 * 60_000 } });
-    const world: World = { auth, db, own: blobs };
+    const world: World = { auth, db, own: blobs, phones };
     await seed(world);
     return world;
   };
@@ -141,7 +157,21 @@ async function laptop(w: World) {
   return { told, in: !!(await w.db.prepare("select id from device where id = 'laptop-key'").first()) };
 }
 
-export const ask = (w: World, what: Record<string, unknown>) => asked(w.auth, ORIGIN, what);
+/** What a phone signs for each ask only a person's own device makes (`PROVEN` in `auth.ts`). */
+const SIGNS: Record<string, (what: any) => [string, Record<string, unknown>]> = {
+  approve: ({ code }) => ["sign-in_approve", { code }],
+  scanned: ({ code }) => ["sign-in_scanned", { code }],
+  phone_code: () => ["sign-in_phone_code", {}],
+  encrypt_for_passkeys: ({ passkey }) => ["sign-in_encrypt_for_passkeys", { passkey }],
+};
+
+/** An ask of the edge, as the person's phone `d-<who>` makes it, signed where it must be, and its `device` a phone's name or a device's id. */
+export async function ask(w: World, what: Record<string, unknown>) {
+  const phone = w.phones?.[`d-${what.who}`];
+  const sign = SIGNS[what.ask as string];
+  const device = w.phones?.[what.device as string]?.key ?? what.device;
+  return asked(w.auth, ORIGIN, { ...what, ...(device !== undefined && { device }), ...(phone && sign && { signed: await phone.sign(...sign(what)) }) } as any);
+}
 
 /** Whether `who` stopped partway, or failed where the network lost one of its calls: what it did is anyone's guess. */
 const unsure = (r: Run, who: string) =>
@@ -470,7 +500,7 @@ export const scenarios: Scenario<World>[] = [
       if (cron?.threw && !unsure(r, "cron")) return `the ten minutes' jobs failed: ${cron.threw}`;
       const ids = (rows: { id: string }[]) => rows.map((row) => row.id).sort().join(", ");
       // Jobs that stopped, or weren't answered by D1, kept what they kept, and the next run keeps the rest.
-      for (const [table, held] of [["user", ["u-alice", "u-mallory"]], ["device", ["d-alice", "d-mallory"]]] as const)
+      for (const [table, held] of [["user", ["u-alice", "u-mallory"]], ["device", ["d-alice", "d-mallory"].map((name) => (r.world as World).phones![name].key)]] as const)
         if (!unsure(r, "cron") && held.some((id) => !cron[table].some((row: { id: string }) => row.id === id))) return `the bucket's copy lost one of ${held.join(", ")}: it has ${ids(cron[table])}`;
       if (ids(again.device) !== ids(query(r, "select id from device"))) return `the jobs run again kept devices ${ids(again.device)}`;
       return null;
