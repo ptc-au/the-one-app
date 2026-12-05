@@ -133,6 +133,8 @@ export type Caller =
       readonly app?: string;
       /** The X-Wing key the calling device published, signed by it: only an app's device has one, not a browser or an assistant. */
       readonly xWing?: string;
+      /** Whether their agent made it over MCP, not they on a screen of theirs or their own device's CLI. */
+      readonly agent?: boolean;
     }
   | { readonly kind: "link"; readonly link: `links/${string}` }
   | { readonly kind: "housekeeping"; readonly permissions: readonly Permission[] };
@@ -315,8 +317,8 @@ export interface Events {
 
 /** `env.HOOKS`: calls the hooks this app offers, answered by every app that subscribes with `onHook`. */
 export interface Hooks {
-  /** Each answering app's answer, by app. Once every app has been asked, it rejects with an `Error` naming each that subscribes and didn't answer, as `app (why)`. */
-  collect<T extends JsonValue = JsonValue>(hook: string, about: JsonObject): Promise<Readonly<Record<string, T>>>;
+  /** `subject` is whom it's answered for, where that isn't this call's (a network app's record of someone's thing). */
+  collect<T extends JsonValue = JsonValue>(hook: string, about: JsonObject, options?: { readonly subject?: Subject }): Promise<Readonly<Record<string, T>>>;
   validate(hook: string, about: JsonObject): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }>;
   mutate<T extends JsonObject = JsonObject>(hook: string, about: T): Promise<T>;
 }
@@ -506,13 +508,29 @@ export interface Network {
 
 /**
  * `env.ARTIFACTS`: every artifact's blobs by their paths in the bucket (`<artifact>/<key>`), for the apps that decide who
- * reaches what (Permissions). Trusted apps only.
+ * reaches what (Permissions) and that keep the whole network (Backups, Recently Deleted). Trusted apps only, which check
+ * the caller first, as nothing else here does.
  */
 export interface Artifacts {
   /** The paths of the blobs whose path starts with `prefix`, such as `users/alice/made/notes/7/`. */
   list(prefix: string): Promise<readonly string[]>;
+  /** A page of the blobs, as R2's `list` gives it: each with its `etag`, which stays the same while the blob does. */
+  list(options: { readonly prefix?: string; readonly startAfter?: string; readonly delimiter?: string; readonly cursor?: string; readonly limit?: number }): Promise<{
+    readonly objects: readonly BlobObject[];
+    readonly truncated: boolean;
+    readonly cursor?: string;
+    /** With `delimiter`, the keys' prefixes up to it, as folders. */
+    readonly delimitedPrefixes: readonly string[];
+  }>;
   /** Moves every blob under `from/` to the same key under `to/`, each moved once and none left behind; run again after a stop, it finishes. */
   move(from: string, to: string): Promise<void>;
+  /** One blob, as an R2 bucket's are: an encrypted one as it's kept, still encrypted. */
+  head(path: string): Promise<BlobObject | null>;
+  get(path: string): Promise<BlobObjectBody | null>;
+  put(path: string, value: ReadableStream<Uint8Array> | ArrayBuffer | ArrayBufferView | string, options?: { readonly onlyIf?: { readonly etagMatches?: string; readonly etagDoesNotMatch?: string } }): Promise<BlobObject | null>;
+  delete(paths: string | readonly string[]): Promise<void>;
+  /** The prefixes of what the network's servers make again when it's missing (caches, built images), which a copy of the bucket leaves out. */
+  readonly remade: readonly string[];
 }
 
 /** `env.ENVIRONMENT`: what this server's environment gives the app, by the names its manifest's `environment` lists. */
