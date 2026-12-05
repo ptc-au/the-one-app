@@ -11,6 +11,7 @@ pub mod network;
 pub mod platform;
 pub mod reach;
 pub mod renames;
+pub mod resources;
 pub mod servers;
 pub mod security;
 pub mod timer;
@@ -429,7 +430,7 @@ impl Server {
             ),
             "tools/list" => mcp::reply(&id, json!({ "tools": self.listed(&who) })),
             "tools/call" => mcp::reply(&id, self.tools_call(params, &who).await),
-            "resources/list" => mcp::reply(&id, json!({ "resources": [] })),
+            "resources/list" => mcp::reply(&id, json!({ "resources": self.resources() })),
             "resources/read" => match self.read(params["uri"].as_str().unwrap_or_default()) {
                 Some(contents) => mcp::reply(&id, json!({ "contents": [contents] })),
                 None => mcp::error(&id, -32002, "There's no such resource."),
@@ -588,6 +589,10 @@ impl Server {
         let rest = uri.strip_prefix("ui://")?;
         let (app, rest) = rest.split_once('/')?;
         let (code, path) = rest.split_once('/')?;
+        if app == "ui" {
+            let (data, _) = self.library_file(code, path)?;
+            return self.contents(uri, &data, path);
+        }
         let served = self.served(app).filter(|s| s.code == code)?;
         if path.contains("..") {
             return None;
@@ -599,7 +604,7 @@ impl Server {
 
     fn contents(&self, uri: &str, data: &[u8], path: &str) -> Option<Value> {
         let data = data.to_vec();
-        let kind = mime(path);
+        let kind = resources::kind(path);
         let mut out = json!({ "uri": uri, "mimeType": kind });
         match String::from_utf8(data) {
             Ok(text) => out["text"] = json!(text),
@@ -688,20 +693,6 @@ pub fn icon(folder: &std::path::Path, path: &str) -> Option<String> {
     let data = std::fs::read(folder.join(path)).ok()?;
     let ext = path.rsplit('.').next().unwrap_or("svg");
     Some(format!("ui://icons/{}/icon.{ext}", hex::encode(Sha256::digest(&data))))
-}
-
-fn mime(path: &str) -> &'static str {
-    match path.rsplit('.').next().unwrap_or_default() {
-        "html" => "text/html",
-        "js" => "text/javascript",
-        "css" => "text/css",
-        "json" => "application/json",
-        "svg" => "image/svg+xml",
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "md" => "text/markdown",
-        _ => "application/octet-stream",
-    }
 }
 
 /// The holder of a sharing link, as tuples name it (`OneCore.User.link/1`): named after whose the link leads to (what

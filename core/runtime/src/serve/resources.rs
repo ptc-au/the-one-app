@@ -1,0 +1,117 @@
+//! MCP's `resources/list` and the UI library's files, as One Core lists them (`OneCore.Mcp`'s `pages/1`): each app's
+//! built page and what it loads (`ui://<app>/<code>/client/<path>`), its first screen an MCP App's page with its name,
+//! icon, category and whether it's trusted, and the UI library every page imports by name
+//! (`ui://ui/<code>/client/solid.js`, at `/ui/client/` of the network's address). A client finds a page's version, and
+//! the edge an app's files, only by what's listed here.
+use super::{Server, icon};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+/// The UI library's build: its id, as an app's code names its version, and each file by its path and SHA-256.
+pub struct Library {
+    pub folder: PathBuf,
+    pub code: String,
+    pub files: Vec<(String, String)>,
+}
+
+/// Every regular file under `folder`, by its path from there, sorted.
+fn files(folder: &Path) -> Vec<String> {
+    fn walk(root: &Path, at: &Path, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(at).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(root, &path, out);
+            } else if let Ok(rel) = path.strip_prefix(root) {
+                out.push(rel.to_string_lossy().into_owned());
+            }
+        }
+    }
+    let mut out = vec![];
+    walk(folder, folder, &mut out);
+    out.sort();
+    out
+}
+
+/// What a client is told a file is, as `OneCore.Apps.Version.kind/1` says it: a page is an MCP App's.
+pub fn kind(path: &str) -> String {
+    match path.rsplit('.').next() {
+        Some("html") => "text/html;profile=mcp-app".into(),
+        Some("map") => "application/json".into(),
+        _ => mime_guess::from_path(path).first_or_octet_stream().to_string(),
+    }
+}
+
+/// Whether a page loads `path`, as `OneCore.Apps.Version.loaded?/1` says: pages, scripts, stylesheets, the style
+/// tables, pictures, sounds, videos and fonts; never TypeScript source or a source map.
+fn loaded(path: &str) -> bool {
+    let kind = kind(path);
+    !path.ends_with(".ts")
+        && (["html", "js", "css", "json"].contains(&path.rsplit('.').next().unwrap_or_default())
+            || ["image/", "audio/", "video/", "font/"].iter().any(|k| kind.starts_with(k)))
+}
+
+impl Server {
+    /// The UI library's build, `core/ui/dist` of the checkout the apps are built from, read once.
+    pub fn library(&self) -> &Library {
+        static LIBRARY: OnceLock<Library> = OnceLock::new();
+        LIBRARY.get_or_init(|| {
+            let folder = self.config.repo.join("core/ui/dist");
+            let files: Vec<(String, String)> = files(&folder)
+                .into_iter()
+                .filter_map(|path| Some((path.clone(), hex::encode(Sha256::digest(std::fs::read(folder.join(&path)).ok()?)))))
+                .collect();
+            let mut all = Sha256::new();
+            for (path, hash) in &files {
+                all.update(format!("{path}\0{hash}\n"));
+            }
+            Library { code: hex::encode(all.finalize()), folder, files }
+        })
+    }
+
+    /// `resources/list`: the UI library's files, then each app's built page and what it loads.
+    pub fn resources(&self) -> Vec<Value> {
+        let library = self.library();
+        let mut out: Vec<Value> = library
+            .files
+            .iter()
+            .filter(|(path, _)| path.starts_with("client/") && loaded(path))
+            .map(|(path, _)| json!({ "uri": format!("ui://ui/{}/{path}", library.code), "name": path, "mimeType": kind(path) }))
+            .collect();
+        for app in self.apps.read().unwrap().values() {
+            let Some(client) = &app.client else { continue };
+            // The app's first screen is what it opens to, as an entrypoint is: under its category, where its route
+            // says one, and otherwise its app's.
+            let first = app.routes.iter().find(|r| r.path().trim_matches('/').is_empty());
+            for path in files(client).into_iter().map(|p| format!("client/{p}")).filter(|p| loaded(p)) {
+                let uri = format!("ui://{}/{}/{path}", app.name, app.code);
+                if path == "client/index.html" {
+                    let mut meta = json!({ "trusted": app.untrusted.is_none() });
+                    if let Some(category) = first.and_then(|r| r.category.clone()) {
+                        meta["category"] = json!(category);
+                    }
+                    let icons: Vec<Value> = app.described["app"]["icon"]
+                        .as_str()
+                        .and_then(|i| icon(&app.folder, i))
+                        .map(|src| json!({ "src": src }))
+                        .into_iter()
+                        .collect();
+                    out.push(json!({ "uri": uri, "name": app.described["app"]["title"], "mimeType": kind(&path), "icons": icons, "_meta": meta }));
+                } else {
+                    // What's in it, so a client that has it from before keeps that rather than read it again.
+                    let data = std::fs::read(client.join(&path["client/".len()..])).unwrap_or_default();
+                    let mime = kind(&path).replace(";profile=mcp-app", "");
+                    out.push(json!({ "uri": uri, "name": path, "mimeType": mime, "_meta": { "sha256": hex::encode(Sha256::digest(&data)) } }));
+                }
+            }
+        }
+        out
+    }
+
+    /// A file of the UI library's build, `ui://ui/<code>/<path>`, where `code` is its build's.
+    pub fn library_file(&self, code: &str, path: &str) -> Option<(Vec<u8>, String)> {
+        let library = self.library();
+        (code == library.code && library.files.iter().any(|(p, _)| p == path)).then(|| Some((std::fs::read(library.folder.join(path)).ok()?, kind(path))))?
+    }
+}
