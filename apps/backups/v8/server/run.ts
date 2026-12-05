@@ -49,8 +49,8 @@ export const MIGRATIONS = [
 // the round trips that cost.
 const PAGE = 1000;
 const READS = 32;
-// How many objects are sent to the storage at once, and how big a blob is that's hashed as it streams and read again to
-// send, rather than held whole.
+// How many objects are sent to the storage at once, and how big a blob is that's read again to send, rather than held
+// whole.
 const UPLOADS = 8;
 const WHOLE = 8_000_000;
 // How often a walk keeps how far it got when no page changed anything, so a cut-short one lists little again.
@@ -268,11 +268,10 @@ export class Run {
       const blob = await this.reach.artifacts.get(one.key);
       // One removed since it was listed isn't there to back up.
       if (!blob) return null;
-      if (blob.size <= WHOLE) {
-        const data = await blob.arrayBuffer();
-        return { key: one.key, tag: blob.etag, size: blob.size, sha256: await digest(data), data };
-      }
-      return { key: one.key, tag: blob.etag, size: blob.size, sha256: (await hashed(blob.body)).sha256, data: null };
+      // Hashed whole by WebCrypto, off the JavaScript thread: the bucket's blob is already in the host, and hashing its
+      // stream here ran one turn past the runtime's cut-off for a big one (personal network, 5 Dec).
+      const data = await blob.arrayBuffer();
+      return { key: one.key, tag: blob.etag, size: blob.size, sha256: await digest(data), data: blob.size <= WHOLE ? data : null };
     });
     const present = got.filter((one) => one !== null);
     const known = new Map(
