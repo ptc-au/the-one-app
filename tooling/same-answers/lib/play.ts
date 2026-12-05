@@ -13,11 +13,11 @@ async function resolve(value: any, answers: Answer[], send: (app: string, bytes:
 }
 
 // Plays a corpus against the network ONE_HOME is a client of, one call after another, as each step's user.
-export async function play(corpus: Corpus, bin: string, home: string): Promise<Played> {
+export async function play(corpus: Corpus, bin: string, home: string, url?: string): Promise<Played> {
   const clients = new Map<string, Client>();
   const client = async ({ as, for: subject }: Step) => {
     const key = `${as}/${subject ?? ""}`;
-    if (!clients.has(key)) clients.set(key, await new Client(bin, { ONE_HOME: home, ONE_AS: as, ...(subject && { ONE_SUBJECT: subject }) }).start());
+    if (!clients.has(key)) clients.set(key, url ? Client.http(url, as, subject) : await new Client(bin, { ONE_HOME: home, ONE_AS: as, ...(subject && { ONE_SUBJECT: subject }) }).start());
     return clients.get(key)!;
   };
   const answers: Answer[] = [];

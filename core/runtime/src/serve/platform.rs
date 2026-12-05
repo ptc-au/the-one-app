@@ -121,7 +121,9 @@ impl Server {
             return Err(refused(format!("There's no app {app} on this network")));
         };
         let user = who.actor.as_deref().and_then(|a| a.strip_prefix("users/"));
-        let mut meta = json!({ "subject": who.subject });
+        // What the server speaks, as the edge stamps what it passes on (`core/edge/origin.ts`).
+        let speaks: Value = serde_json::from_str(include_str!("../../../protocol.json")).expect("core/protocol.json");
+        let mut meta = json!({ "subject": who.subject, "protocol": speaks });
         if let Some(user) = user {
             meta["as"] = json!(user);
         }
@@ -183,13 +185,10 @@ impl Server {
         })
     }
 
-    /// An app's icon, or one of its files', as a client reads it: `ui://<app>/<code>/<path>`.
+    /// An app's icon as a client reads it, by an address named for what's in it (`OneCore.Apps.Icons`):
+    /// `ui://icons/<sha256>/icon.<ext>`, or null where it isn't one of the app's files.
     fn file(&self, app: &Served, path: Option<&str>) -> Value {
-        match path {
-            Some(path) if !path.starts_with("ui://") && !path.starts_with("data:") => json!(format!("ui://{}/{}/{path}", app.name, app.code)),
-            Some(path) => json!(path),
-            None => Value::Null,
-        }
+        path.and_then(|p| super::icon(&app.folder, p)).map_or(Value::Null, Value::String)
     }
 
     fn entrypoints(&self, app: &Served) -> Vec<Value> {
@@ -243,7 +242,7 @@ impl Server {
                     })
                     .collect();
                 json!({
-                    "name": app.name, "app": app.name, "for": "network",
+                    "name": app.name, "app": format!("network/apps/{}", app.name), "for": "network",
                     "title": m["title"], "subtitle": m["subtitle"], "category": m["category"],
                     "icon": self.file(app, m["icon"].as_str()), "code": app.code, "trusted": true,
                     "settings": settings, "entrypoints": self.entrypoints(app), "widgets": self.widgets(app),
@@ -261,7 +260,7 @@ impl Server {
             .map(|app| {
                 let m = &app.described["app"];
                 json!({
-                    "app": app.name, "title": m["title"], "subtitle": m["subtitle"], "about": m["about"],
+                    "app": format!("network/apps/{}", app.name), "title": m["title"], "subtitle": m["subtitle"], "about": m["about"],
                     "category": m["category"], "icon": self.file(app, m["icon"].as_str()),
                     "entrypoints": self.entrypoints(app), "widgets": self.widgets(app),
                     "tools": app.exposed().filter_map(|t| t["name"].as_str().or(t["export"].as_str())).collect::<Vec<_>>(),
@@ -279,7 +278,10 @@ impl Server {
             .unwrap()
             .values()
             .filter(|app| app.folder.join("SKILL.md").is_file())
-            .map(|app| json!({ "uri": format!("skill://{}/SKILL.md", app.name), "resources": [] }))
+            .map(|app| {
+                let uri = format!("skill://{}/SKILL.md", app.name);
+                json!({ "uri": uri, "resources": [{ "uri": uri }] })
+            })
             .collect()
     }
 

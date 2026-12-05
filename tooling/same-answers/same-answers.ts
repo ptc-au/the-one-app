@@ -12,8 +12,10 @@
 //         puts into a network's emulated Google the mail Gmail's corpus is played against (`run` does this itself).
 //     node tooling/same-answers/same-answers.ts play <app> <label> --home <ONE_HOME>
 //         plays the corpus against a network that's already running, such as one the rewritten app is deployed to.
+//         With `--url <address>/mcp` instead, against a server that answers MCP over HTTP as `_meta.as` says (the V8 runtime's `serve`).
 //     node tooling/same-answers/same-answers.ts diff <app> <label> <label>
 //         the differences between two sets of answers, once what legitimately differs is made the same (lib/normalize.ts); exit status 1 if any.
+//         `--apps a,b,...` compares only what's about those apps, for a server that runs only some of a network's apps.
 //
 // `run` and `play` take `--bin <path of one>` (default: target/debug/one, which `tooling/network` builds),
 // `--claims <checkout of Claims's repo>` and `--one-apps <checkout of drevantonder/one-apps>` (for AI Gateway, which Claims requires).
@@ -24,7 +26,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "./lib/mcp.ts";
 import { Builder } from "./lib/generate.ts";
-import { differences, normalize } from "./lib/normalize.ts";
+import { differences, normalize, only } from "./lib/normalize.ts";
 import { play } from "./lib/play.ts";
 import { seedGmail } from "./lib/seed-gmail.ts";
 
@@ -67,7 +69,7 @@ if (command === "weights") {
   await seed(positional[0], resolve(positional[1]));
 } else if (command === "play") {
   const [app, label] = positional;
-  write(answersAt(label, app), await play(read(join(here, "corpus", `${app}.json`)), bin, resolve(flags.home)));
+  write(answersAt(label, app), await play(read(join(here, "corpus", `${app}.json`)), bin, flags.home && resolve(flags.home), flags.url));
 } else if (command === "run") {
   const [app, label] = positional;
   const folder = join(homedir(), ".local/state/same-answers", app);
@@ -98,9 +100,12 @@ if (command === "weights") {
   const [was, now] = [a, b].map((label) => read(answersAt(label, app)));
   const ids = [new Map<string, number>(), new Map<string, number>()];
   const found: string[] = [];
+  // `--apps a,b`: only what's about those apps, where one side runs only them.
+  const apps = flags.apps && new Set<string>(flags.apps.split(","));
+  const kept = (answer: unknown) => (apps ? only(answer, apps) : answer);
   for (const [index, answer] of was.answers.entries()) {
     const other = now.answers[index];
-    for (const line of differences(normalize(answer.answer, ids[0]), normalize(other?.answer, ids[1]))) found.push(`step ${index} ${answer.tool} (as ${answer.as}) ${line}`);
+    for (const line of differences(normalize(kept(answer.answer), ids[0]), normalize(kept(other?.answer), ids[1]))) found.push(`step ${index} ${answer.tool} (as ${answer.as}) ${line}`);
   }
   if (was.answers.length !== now.answers.length) found.push(`${was.answers.length} answers against ${now.answers.length}`);
   console.log(found.slice(0, Number(flags.show ?? 40)).join("\n") || "the same");

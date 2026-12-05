@@ -50,3 +50,14 @@ export function differences(was: unknown, now: unknown, path = "", out: string[]
   } else out.push(`${path}: ${JSON.stringify(was)?.slice(0, 200)} -> ${JSON.stringify(now)?.slice(0, 200)}`);
   return out;
 }
+
+// An answer as it would be on a network that has only `apps`: what's about another app (a list's item whose `app` or
+// `name` is that app's, or a skill named for it) left out. For comparing a server that runs some of a network's apps,
+// as the V8 runtime's `serve` does beside One Core's, with one that runs them all.
+export function only(value: unknown, apps: Set<string>): unknown {
+  const other = (name: unknown) => typeof name === "string" && !apps.has(name.split("/").pop()!.replace(/^localhost-/, ""));
+  if (Array.isArray(value)) return value.filter((item) => !(item && typeof item === "object" && other((item as any).app ?? (item as any).name))).map((item) => only(item, apps));
+  if (value && typeof value === "object")
+    return Object.fromEntries(Object.entries(value).filter(([key]) => !(key.startsWith("localhost-") && other(key))).map(([key, item]) => [key, only(item, apps)]));
+  return value;
+}

@@ -284,8 +284,11 @@ class StatusError extends Error {
   }
 }
 const CATEGORIES = Object.freeze(["Connectors", "Privacy & Security", "Data", "AI", "Agent tools", "Devices", "Developer tools", "Utilities", "Admin"]);
-const query = (def) => Object.freeze({ ...def, kind: "query" });
-const mutation = (def) => Object.freeze({ ...def, kind: "mutation" });
+// Each tool's place in its app's code, as written: a module's namespace lists its exports by name, and an app's tools
+// are listed in the order it wrote them.
+let written = 0;
+const query = (def) => Object.freeze({ ...def, kind: "query", written: written++ });
+const mutation = (def) => Object.freeze({ ...def, kind: "mutation", written: written++ });
 const defineApp = (def) => Object.freeze({ ...def });
 const schedule = (def) => Object.freeze({ ...def, kind: "schedule" });
 const onEvent = (def) => Object.freeze({ ...def, kind: "event" });
@@ -614,7 +617,7 @@ function describe(ns) {
       widgets: widgets?.map((w) => ({ ...w, query: exportOf(w.query) })),
       badge: badge === undefined ? undefined : exportOf(badge),
     },
-    tools,
+    tools: tools.sort((a, b) => a.written - b.written),
     triggers,
   });
 }

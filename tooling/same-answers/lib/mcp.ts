@@ -5,7 +5,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 export type Answer = { error?: unknown; isError?: boolean; structuredContent?: unknown; text?: string; page?: unknown };
 
 export class Client {
-  child: ChildProcess;
+  child!: ChildProcess;
   next = 1;
   waiting = new Map<number, (message: any) => void>();
   constructor(bin: string, env: Record<string, string>) {
@@ -20,6 +20,19 @@ export class Client {
         this.waiting.delete(message.id);
       }
     });
+  }
+  // Over HTTP instead, to a server that answers MCP's JSON-RPC for a network being built, which takes the user as
+  // `_meta.as` (the V8 runtime's `serve`): `url` is its `/mcp`.
+  static http(url: string, as: string, subject?: string): Client {
+    const client = Object.create(Client.prototype) as Client;
+    client.request = async (method, params: any = {}) => {
+      const body = { jsonrpc: "2.0", id: 1, method, params: { ...params, _meta: { as, ...(subject && { subject }) } } };
+      const answer = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      return answer.json();
+    };
+    client.start = async () => client;
+    client.stop = () => {};
+    return client;
   }
   request(method: string, params?: unknown): Promise<any> {
     const id = this.next++;

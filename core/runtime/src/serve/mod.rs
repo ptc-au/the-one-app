@@ -68,12 +68,16 @@ impl Served {
         self.routes.iter().find(|r| r.tool() == tool)
     }
 
-    pub fn exposed(&self) -> impl Iterator<Item = &Value> {
-        self.tools().filter(|t| t["internal"] != true)
+    /// The widget a query (by the name it's listed under) draws: its name and sizes, as a Home Screen card has them.
+    pub fn widget(&self, tool: &str) -> Option<Value> {
+        let export = self.tool(tool)?["export"].as_str()?;
+        let widget = self.described["app"]["widgets"].as_array()?.iter().find(|w| w["query"] == export)?;
+        let name = widget.get("name").unwrap_or(&self.described["app"]["title"]);
+        Some(json!({ "name": name, "sizes": widget["sizes"] }))
     }
 
-    pub fn icon(&self) -> Option<String> {
-        self.described["app"]["icon"].as_str().map(|icon| format!("ui://{}/{}/{icon}", self.name, self.code))
+    pub fn exposed(&self) -> impl Iterator<Item = &Value> {
+        self.tools().filter(|t| t["internal"] != true)
     }
 }
 
@@ -295,14 +299,29 @@ impl Server {
         let given = args.as_object().cloned().unwrap_or_default();
         match self.call(&app, &tool, args, who, false).await {
             Ok(answer) => {
+                let refresh = answer["refresh"].as_f64().filter(|r| *r > 0.0);
                 let mut result = mcp::answered(answer);
-                if let Some(route) = route {
-                    let link = route.link(&app.name, &given);
-                    let meta = mcp::meta(&mut result);
+                let widget = app.widget(&tool);
+                if route.is_none() && widget.is_none() {
+                    return result;
+                }
+                // Which page shows it, as `paged/4` in `mcp.ex` says: a widget's layout on the Home Screen's widget
+                // page, with its name and sizes; a screen's on its app's page, at its path.
+                let meta = mcp::meta(&mut result);
+                meta.insert("tool".into(), json!(name));
+                meta.insert("show".into(), show.unwrap_or(json!(false)));
+                if who.subject != who.actor {
+                    meta.insert("subject".into(), json!(who.subject));
+                }
+                if let Some(widget) = widget {
+                    meta.insert("page".into(), json!("home-screen/client/widget.html"));
+                    meta.insert("widget".into(), widget);
+                    if let Some(refresh) = refresh {
+                        meta.insert("maxAge".into(), json!(refresh));
+                    }
+                } else if let Some(route) = route {
                     meta.insert("page".into(), json!(format!("{}/client/index.html", app.name)));
-                    meta.insert("path".into(), json!(link));
-                    meta.insert("tool".into(), json!(name));
-                    meta.insert("show".into(), show.unwrap_or(json!(false)));
+                    meta.insert("path".into(), json!(route.link(&app.name, &given)));
                 }
                 result
             }
@@ -333,6 +352,14 @@ impl Server {
 
     /// A file of an app's, `ui://<app>/<code>/<path>`, as MCP's `resources/read` gives one.
     pub fn read(&self, uri: &str) -> Option<Value> {
+        if let Some(named) = uri.strip_prefix("ui://icons/") {
+            let apps: Vec<Arc<Served>> = self.apps.read().unwrap().values().cloned().collect();
+            let found = apps.iter().find_map(|app| {
+                let path = app.described["app"]["icon"].as_str()?;
+                (icon(&app.folder, path)?.strip_prefix("ui://icons/")? == named).then(|| app.folder.join(path))
+            })?;
+            return self.contents(uri, &std::fs::read(found).ok()?, named);
+        }
         let rest = uri.strip_prefix("ui://")?;
         let (app, rest) = rest.split_once('/')?;
         let (code, path) = rest.split_once('/')?;
@@ -341,6 +368,11 @@ impl Server {
             return None;
         }
         let data = std::fs::read(served.folder.join(path)).ok()?;
+        self.contents(uri, &data, path)
+    }
+
+    fn contents(&self, uri: &str, data: &[u8], path: &str) -> Option<Value> {
+        let data = data.to_vec();
         let kind = mime(path);
         let mut out = json!({ "uri": uri, "mimeType": kind });
         match String::from_utf8(data) {
@@ -397,6 +429,17 @@ impl Server {
         let header = tiny_http::Header::from_bytes("content-type", "application/json").expect("a header");
         let _ = request.respond(tiny_http::Response::from_string(body).with_status_code(status).with_header(header));
     }
+}
+
+/// The address of an app's icon, the file `path` in its folder: `ui://icons/<sha256>/icon.<ext>`, named for what's in
+/// it, as `OneCore.Apps.Icons` gives one.
+pub fn icon(folder: &std::path::Path, path: &str) -> Option<String> {
+    if path.contains("..") {
+        return None;
+    }
+    let data = std::fs::read(folder.join(path)).ok()?;
+    let ext = path.rsplit('.').next().unwrap_or("svg");
+    Some(format!("ui://icons/{}/icon.{ext}", hex::encode(Sha256::digest(&data))))
 }
 
 fn mime(path: &str) -> &'static str {
