@@ -65,13 +65,21 @@ export async function googleFetch(
     headers["content-type"] ??= "application/json";
     body = JSON.stringify(init.json);
   }
-  const response = await env.FETCH(url, {
-    method,
-    vault: "google-account",
-    account: acct,
-    headers: Object.keys(headers).length > 0 ? headers : undefined,
-    body,
-  });
+  const response = await env
+    .FETCH(url, {
+      method,
+      vault: "google-account",
+      account: acct,
+      headers: Object.keys(headers).length > 0 ? headers : undefined,
+      body,
+    })
+    .catch((error: unknown) => {
+      // The Vault says no account is signed in, in its own words: this app says it of Google.
+      if (error instanceof StatusError && error.reason === "NOT_SIGNED_IN") {
+        throw new StatusError({ code: "failed_precondition", reason: "GOOGLE_ACCOUNT_NOT_SIGNED_IN", message: "Sign in to a Google account first: google-account_sign_in gives the link." });
+      }
+      throw error;
+    });
   if (response.ok) return response;
 
   const text = await response.text();
