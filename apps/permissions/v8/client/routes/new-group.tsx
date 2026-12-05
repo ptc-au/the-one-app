@@ -11,10 +11,7 @@ export const args = {
 } as const;
 
 /** Goes to the screen of People & Groups `inputs` says, in Settings. */
-const show = (inputs: object = {}) =>
-  void open(
-    `settings#section&${new URLSearchParams(Object.entries({ app: "sign-in", section: "people", ...inputs }).filter((pair): pair is [string, string] => typeof pair[1] === "string"))}`,
-  );
+const show = (inputs: object = {}) => open(`settings#/sign-in/people?${new URLSearchParams(Object.entries(inputs).filter((pair): pair is [string, string] => typeof pair[1] === "string"))}`);
 
 export default function NewGroup(props: RouteSectionProps<typeof args>) {
   const People = createMemo(() => component("sign-in", "people").then((module) => module.default));
