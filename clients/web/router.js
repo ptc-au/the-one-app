@@ -140,7 +140,9 @@ async function ask({ id, method, params }) {
   const meta = subject ? { _meta: { subject, ...params?._meta } } : {}
   const answered = await request(id, method, { ...params, ...meta })
   answer(answered.error ? { id, error: answered.error } : { id, result: answered.result })
-  if (answered.error || answered.result?.isError) report("one.page.call", answered.error?.message ?? answered.result?.content?.[0]?.text, { "rpc.method": method, "rpc.tool": method === "tools/call" ? params?.name : undefined })
+  // A tool's own error (`isError`) is its answer to the page, which its server records with the call's outcome: only a
+  // request the network didn't answer is the page's error.
+  if (answered.error) report("one.page.call", answered.error.message, { "rpc.method": method, "rpc.tool": method === "tools/call" ? params?.name : undefined })
   if (method !== "tools/call" || answered.error || answered.result?.isError) return
   const whom = meta._meta?.subject ?? ""
   if (!reading.has(whom)) reading.set(whom, request(0, "tools/list", meta).then(({ result }) => new Set((result?.tools ?? []).filter((tool) => tool.annotations?.readOnlyHint).map((tool) => tool.name))))
