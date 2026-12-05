@@ -32,7 +32,7 @@ impl Server {
         };
         let listed: Vec<Value> = tools
             .iter()
-            .map(|t| json!({ "name": t["name"], "app": t["_meta"]["app"], "description": t["description"], "input": t["inputSchema"], "output": t["outputSchema"] }))
+            .map(|t| sorted(json!({ "name": t["name"], "app": t["_meta"]["app"], "description": t["description"], "input": t["inputSchema"], "output": t["outputSchema"] })))
             .collect();
         let script = json!({ "code": code, "tools": listed, "namespaces": namespaces }).to_string();
         let bundle = tokio::task::spawn_blocking(crate::codemode::bundle).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))?;
@@ -92,9 +92,23 @@ impl Server {
             if result["isError"] == true {
                 json!({ "error": search::texts(&result["content"]) })
             } else {
-                json!({ "ok": search::value(&result) })
+                json!({ "ok": sorted(search::value(&result)) })
             }
         }
         .boxed()
+    }
+}
+
+/// An object's keys in order, as a script has them, wherever they are in `value`. Its order isn't what a tool meant, and a
+/// script that prints a signature or an answer reads the same whichever app wrote it.
+fn sorted(value: Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<(String, Value)> = map.into_iter().map(|(k, v)| (k, sorted(v))).collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            Value::Object(entries.into_iter().collect())
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(sorted).collect()),
+        other => other,
     }
 }
