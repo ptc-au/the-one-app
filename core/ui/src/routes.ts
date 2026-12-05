@@ -35,7 +35,10 @@ function find(routes: Route[], got: string[], params: Record<string, string>): M
     const here: Record<string, string> = { ...params }
     if (!own.every((segment, i) => (isParam(segment) ? ((here[segment.slice(1, -1)] = decodeURIComponent(got[i]!)), true) : segment === got[i]))) continue
     const left = got.slice(own.length)
-    if (!left.length) return [{ route, params: here }]
+    if (!left.length) {
+      const index = route.children?.find((child) => !segments(child.path).length)
+      return index ? [{ route, params: here }, { route: index, params: here }] : [{ route, params: here }]
+    }
     const inside = route.children && find(route.children, left, here)
     if (inside) return [{ route, params: here }, ...inside]
   }

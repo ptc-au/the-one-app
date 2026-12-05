@@ -295,31 +295,31 @@ pub fn page(
     )?;
     let client = source.join("client");
     let mut imports = vec![];
-    // Each route's path from `client/routes/`, without `.tsx` and `index`; a layout's children are the routes beneath it.
-    let paths: Vec<(String, String)> = routes
-        .iter()
-        .enumerate()
-        .map(|(i, r)| {
-            imports.push(format!("import R{i} from \"./routes/{}\"", r.file));
-            (r.route(), format!("R{i}"))
-        })
-        .collect();
-    // A route's layout is the longest other route its path is beneath (none for the first screen, ``).
-    fn parent<'a>(paths: &'a [(String, String)], path: &str) -> Option<&'a str> {
-        paths.iter().map(|(p, _)| p.as_str()).filter(|p| !p.is_empty() && path.starts_with(&format!("{p}/"))).max_by_key(|p| p.len())
+    for (i, r) in routes.iter().enumerate() {
+        imports.push(format!("import R{i} from \"./routes/{}\"", r.file));
     }
-    fn table(paths: &[(String, String)], under: Option<&str>) -> String {
-        let rows: Vec<String> = paths
-            .iter()
-            .filter(|(path, _)| parent(paths, path) == under)
-            .map(|(path, component)| {
+    // SolidStart's layouts: `receipts.tsx` beside a folder `receipts/` draws the routes in that folder, its children; a
+    // route's layout is the longest such file its own is in the folder of. A folder with no file beside it is only a path.
+    let layout = |i: usize| -> Option<usize> {
+        let stem = routes[i].stem();
+        (0..routes.len())
+            .filter(|&j| j != i && stem.starts_with(&format!("{}/", routes[j].stem())))
+            .max_by_key(|&j| routes[j].stem().len())
+    };
+    fn table(routes: &[Route], layout: &dyn Fn(usize) -> Option<usize>, under: Option<usize>) -> String {
+        let rows: Vec<String> = (0..routes.len())
+            .filter(|&i| layout(i) == under)
+            .map(|i| {
                 let at = match under {
-                    Some(under) => path[under.len() + 1..].to_string(),
-                    None => format!("/{path}"),
+                    Some(parent) => {
+                        let inside = &routes[i].stem()[routes[parent].stem().len() + 1..];
+                        inside.split('/').filter(|p| *p != "index").collect::<Vec<_>>().join("/")
+                    }
+                    None => format!("/{}", routes[i].route()),
                 };
-                let children = table(paths, Some(path));
+                let children = table(routes, layout, Some(i));
                 let children = if children == "[]" { String::new() } else { format!(", children: {children}") };
-                format!("{{ path: {at:?}, component: {component}{children} }}")
+                format!("{{ path: {at:?}, component: R{i}{children} }}")
             })
             .collect();
         format!("[{}]", rows.join(", "))
@@ -329,7 +329,7 @@ pub fn page(
         format!(
             "// Made by the runtime from client/routes/.\nimport {{ render, Router }} from \"ui\"\n{}\nconst routes = {}\nrender(() => <Router routes={{routes}} />)\n",
             imports.join("\n"),
-            table(&paths, None)
+            table(routes, &layout, None)
         ),
     )?;
     std::fs::write(client.join("index.html"), "<!doctype html><script type=\"module\" src=\"./app.tsx\"></script>\n")?;
