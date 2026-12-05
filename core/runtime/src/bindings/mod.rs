@@ -520,11 +520,12 @@ pub fn op_sql(
     #[number] task: u64,
     #[string] sql: String,
     #[serde] params: Vec<Value>,
+    reading: bool,
 ) -> Result<serde_json::Value, JsErrorBox> {
     let args = json!({ "sql": sql, "params": params });
     let got = answered(state, task, "sql", args, |host| match database(host, task) {
         Err(e) => Got::Failed(e),
-        Ok((actors, id)) => match actors.exec(&id, &sql, &params) {
+        Ok((actors, id)) => match actors.exec(&id, &sql, &params, reading) {
             Ok((rows, written)) => Got::Value(json!({ "rows": rows, "written": written })),
             Err(e) => Got::Failed(format!("{e:#}")),
         },

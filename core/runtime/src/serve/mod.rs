@@ -2,6 +2,8 @@
 //! `Node`, and answers MCP's JSON-RPC as One Core's server does (`mcp`), at the address the network's edge forwards
 //! a client's request to (`POST /server/call`, as `core/edge/mcp/origin.ts` sends it) and at `POST /mcp` for an agent.
 //! Every call carries its caller and subject, which a request says in `_meta`.
+pub mod device;
+pub mod iroh;
 pub mod platform;
 
 use crate::apps::{self, Built, Route};
@@ -51,6 +53,8 @@ pub struct Served {
     pub code: String,
     pub described: Value,
     pub routes: Vec<Route>,
+    /// The bindings each function names on its `env`, by its export, which say where a `smart` one runs.
+    pub bindings: BTreeMap<String, Vec<String>>,
     pub folder: PathBuf,
     /// Its screens' page, built: what's under `client/` of its files.
     pub client: Option<PathBuf>,
@@ -81,6 +85,34 @@ impl Served {
     pub fn exposed(&self) -> impl Iterator<Item = &Value> {
         self.tools().filter(|t| t["internal"] != true)
     }
+
+    /// Whether a function runs on a device: placed there, or `smart` and using a device's own bindings.
+    pub fn on_device(&self, def: &Value) -> bool {
+        let device = || {
+            let export = def["export"].as_str().unwrap_or_default();
+            self.bindings.get(export).into_iter().flatten().any(|b| DEVICE_BINDINGS.contains(&b.as_str()))
+        };
+        match def["placement"].as_str() {
+            Some("device") => true,
+            Some("server") => false,
+            _ => device(),
+        }
+    }
+}
+
+/// The bindings only a device gives (`one.d.ts`'s `DeviceBinding`).
+pub const DEVICE_BINDINGS: [&str; 7] = ["INSPECTOR", "CHROME", "DESKTOP", "ACCESSIBILITY", "SHELL", "FILES", "DEVICE"];
+
+/// Refuses a version whose function placed on a server uses a device's own binding, which it would never have.
+pub fn placed(app: &str, described: &Value, bindings: &BTreeMap<String, Vec<String>>) -> Result<()> {
+    let functions = described["tools"].as_array().into_iter().chain(described["triggers"].as_array()).flatten();
+    for f in functions.filter(|f| f["placement"] == "server") {
+        let export = f["export"].as_str().unwrap_or_default();
+        if let Some(b) = bindings.get(export).into_iter().flatten().find(|b| DEVICE_BINDINGS.contains(&b.as_str())) {
+            anyhow::bail!("{app}'s {export} is placed on a server and uses env.{b}, which only a device gives");
+        }
+    }
+    Ok(())
 }
 
 /// Who a request is by and for, and who made it, as `ctx.caller` says.
@@ -96,6 +128,11 @@ pub struct Server {
     pub node: Node,
     pub apps: RwLock<BTreeMap<String, Arc<Served>>>,
     pub rt: tokio::runtime::Handle,
+    /// This server's endpoint, once it's reached over iroh (`listen`), the devices that said they're watching, by
+    /// key, and the connection open to each it reached.
+    pub endpoint: OnceLock<::iroh::Endpoint>,
+    pub devices: std::sync::Mutex<BTreeMap<String, iroh::Watching>>,
+    pub reached: std::sync::Mutex<std::collections::HashMap<String, Arc<client::Reached>>>,
 }
 
 impl Server {
@@ -113,7 +150,15 @@ impl Server {
             ..Default::default()
         };
         let node = Node::start(config.threads, 2, options);
-        let server = Arc::new(Server { node, apps: RwLock::default(), rt, config });
+        let server = Arc::new(Server {
+            node,
+            apps: RwLock::default(),
+            rt,
+            config,
+            endpoint: OnceLock::new(),
+            devices: Default::default(),
+            reached: Default::default(),
+        });
         let _ = me.set(Arc::downgrade(&server));
         let builds = server.config.work.join("builds");
         std::fs::create_dir_all(&builds)?;
@@ -128,6 +173,7 @@ impl Server {
     pub async fn load(&self, built: Built) -> Result<()> {
         let code = hex::encode(&Sha256::digest(&built.files[&built.entry])[..8]);
         let described: Value = serde_json::from_str(&self.node.load(&built.app, built.files, &built.entry).await?)?;
+        placed(&built.app, &described, &built.bindings)?;
         let tools: Vec<(String, String)> = described["tools"]
             .as_array()
             .into_iter()
@@ -138,7 +184,7 @@ impl Server {
         let page = (built.app.as_str(), built.commit.as_str(), built.folder.as_path(), built.routes.as_slice());
         let client = apps::page(&self.config.repo, page, &tools, &self.config.work.join("builds"))?;
         let folder = built.folder.parent().map(std::path::Path::to_path_buf).unwrap_or(built.folder);
-        let served = Served { name: built.app.clone(), code, described, routes: built.routes, folder, client };
+        let served = Served { name: built.app.clone(), code, described, routes: built.routes, bindings: built.bindings, folder, client };
         self.apps.write().unwrap().insert(built.app, Arc::new(served));
         Ok(())
     }
@@ -216,10 +262,19 @@ impl Server {
             return Err(json!({ "name": "InvalidInput", "message": why }).to_string());
         }
         let export = def["export"].as_str().unwrap_or(tool);
-        let (_task, answer) = self.node.call_as(&app.name, export, &args, who.subject.as_deref(), Some(&who.caller));
-        let answer = answer.await?;
+        let answer = if app.on_device(def) {
+            let device = self.device_for(who, &name)?;
+            self.device_call(&device, &format!("{}_{export}", app.name), args, who, std::time::Duration::from_secs(60)).await?
+        } else {
+            let (_task, answer) = self.node.call_as(&app.name, export, &args, who.subject.as_deref(), Some(&who.caller));
+            answer.await?
+        };
         if def["returns"].is_object() && answer.get("$file").is_none() {
-            let structured = if answer.is_string() { json!({ "text": answer }) } else { answer.clone() };
+            let structured = match (&answer, answer.get("$result")) {
+                (_, Some(result)) => result["structuredContent"].clone(),
+                (Value::String(_), _) => json!({ "text": answer }),
+                _ => answer.clone(),
+            };
             if let Err(wrong) = mcp::check(&def["returns"], &structured) {
                 let why = format!("{name} answered what its returns don't say, which is its app's to fix:\n{wrong}");
                 eprintln!("runtime: {why}");
@@ -227,6 +282,21 @@ impl Server {
             }
         }
         Ok(answer)
+    }
+
+    /// The device a function placed on one runs on for `who`: the device that asked, if it's one of theirs that's
+    /// online, else the only one of theirs that is.
+    fn device_for(&self, who: &Principal, name: &str) -> Result<String, String> {
+        let refused = |why: String| json!({ "name": "RefusedError", "message": why }).to_string();
+        let online: Vec<String> = self.reachable(who).into_iter().map(|(id, _)| id).collect();
+        if let Some(asking) = who.caller["device"].as_str().filter(|d| online.iter().any(|o| o == d)) {
+            return Ok(asking.to_string());
+        }
+        match online.as_slice() {
+            [only] => Ok(only.clone()),
+            [] => Err(refused(format!("{name} runs on a device, and none of yours with the One App open is online."))),
+            _ => Err(refused(format!("{name} runs on a device, and more than one of yours is online: ask from the one it's to run on."))),
+        }
     }
 
     /// The answer to one JSON-RPC message, or `None` for a notification. `trusted` is whether it came from the

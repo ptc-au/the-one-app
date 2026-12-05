@@ -93,6 +93,8 @@ pub struct Built {
     pub files: BTreeMap<String, Vec<u8>>,
     pub entry: String,
     pub routes: Vec<Route>,
+    /// The bindings each function names on its `env`, by its export (`check/bindings.ts`).
+    pub bindings: BTreeMap<String, Vec<String>>,
     /// Its `v8/` folder in the checkout the build was made from.
     pub folder: PathBuf,
 }
@@ -136,38 +138,59 @@ fn checkout(repo: &Path, commit: &str, work: &Path) -> Result<PathBuf> {
     Ok(folder)
 }
 
-/// Builds `app` at `commit` of `repo`, in `work`: installs its `v8/package.json` dependencies, bundles its
-/// `server/index.ts` with them into one ES module, and lists its screens.
+/// Builds `app` at `commit` of `repo`, in `work`: installs its `v8/package.json` dependencies and runs its `build`
+/// script, as npm's deploys do (Images builds its WebAssembly so), bundles its `server/index.ts` with them into one ES
+/// module, and each Worker it starts (`server/*.worker.ts`) into one of its own, beside the `.wasm` files they import,
+/// and lists its screens and each function's bindings. Each file keeps its source's path, so `import.meta.url` and a
+/// Worker's URL lead where they did.
 pub fn build(repo: &Path, commit: &str, app: &str, work: &Path) -> Result<Built> {
     let root = checkout(repo, commit, work)?;
     let folder = root.join("apps").join(app).join("v8");
-    anyhow::ensure!(folder.join("server/index.ts").is_file(), "{app} has no v8/server/index.ts at {commit}");
-    let manifest = folder.join("package.json");
-    let has_dependencies = std::fs::read(&manifest)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .is_some_and(|p| p["dependencies"].as_object().is_some_and(|d| !d.is_empty()));
+    let server = folder.join("server");
+    anyhow::ensure!(server.join("index.ts").is_file(), "{app} has no v8/server/index.ts at {commit}");
+    let manifest: Value =
+        std::fs::read(folder.join("package.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let has_dependencies = manifest["dependencies"].as_object().is_some_and(|d| !d.is_empty());
     if has_dependencies && !folder.join("node_modules").is_dir() {
         run(
             Command::new("bun").args(["install", "--production", "--ignore-scripts"]).current_dir(&folder),
             &format!("{app}'s packages"),
         )?;
     }
+    let built = folder.join(".built");
+    if manifest["scripts"]["build"].is_string() && !built.is_file() {
+        run(
+            Command::new("bun").args(["run", "build"]).env("CARGO_TARGET_DIR", work.join("cargo")).current_dir(&folder),
+            &format!("{app}'s build"),
+        )?;
+        std::fs::write(&built, "")?;
+    }
     let runtime = runtime_dir();
-    let out = work.join(format!("{commit}-{app}.js"));
+    let out = work.join(format!("{commit}-{app}"));
+    let mut entries = vec!["index.ts".to_string()];
+    let mut wasm = vec![];
+    for file in std::fs::read_dir(&server)? {
+        let name = file?.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".worker.ts") {
+            entries.push(name);
+        } else if name.ends_with(".wasm") {
+            wasm.push(name);
+        }
+    }
     run(
         Command::new(runtime.join("bundle/node_modules/.bin/esbuild"))
-            .arg(folder.join("server/index.ts"))
+            .args(entries.iter().map(|e| server.join(e)))
             .args([
                 "--bundle",
                 "--format=esm",
                 "--platform=neutral",
                 "--main-fields=module,main",
                 "--external:one",
+                "--external:*.wasm",
                 "--log-level=warning",
                 "--legal-comments=none",
             ])
-            .arg(format!("--outfile={}", out.display())),
+            .arg(format!("--outdir={}", out.display())),
         &format!("bundling {app}"),
     )?;
     let routes = run(
@@ -175,8 +198,17 @@ pub fn build(repo: &Path, commit: &str, app: &str, work: &Path) -> Result<Built>
         &format!("{app}'s screens"),
     )?;
     let routes: Vec<Route> = serde_json::from_slice(&routes).context("the screens' list")?;
-    let files = BTreeMap::from([("server.js".to_string(), std::fs::read(&out)?)]);
-    Ok(Built { app: app.into(), commit: commit.into(), files, entry: "server.js".into(), routes, folder })
+    let bindings = run(Command::new("bun").arg(runtime.join("check/bindings.ts")).arg(&folder), &format!("{app}'s bindings"))?;
+    let bindings = serde_json::from_slice(&bindings).context("the bindings' list")?;
+    let mut files = BTreeMap::new();
+    for entry in &entries {
+        let js = out.join(entry.replace(".ts", ".js"));
+        files.insert(format!("server/{entry}"), std::fs::read(&js).with_context(|| format!("{}", js.display()))?);
+    }
+    for name in wasm {
+        files.insert(format!("server/{name}"), std::fs::read(server.join(&name))?);
+    }
+    Ok(Built { app: app.into(), commit: commit.into(), files, entry: "server/index.ts".into(), routes, bindings, folder })
 }
 
 /// Its screens' page, built in `work`: `client/index.html`, whose `app.tsx` draws `<Router routes={routes} />` from a

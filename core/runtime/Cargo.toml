@@ -40,6 +40,18 @@ futures = "0.3"
 rusty-s3 = "0.11"
 url = "2"
 tiny_http = "0.12"
+# A runtime is a client of its network as every device program is: its key, reaching and being reached over iroh
+# (`one/mcp/1`), and what the Vault seals to a device (`src/device.rs`, `src/serve/device.rs`).
+client = { path = "../client" }
+iroh.workspace = true
+dirs = "7"
+# A folder read or written as a gzipped tar of what's in it, keeping its files' modes and links (`env.FILES`).
+flate2 = "1"
+tar = "0.4"
+
+# Stopping a command's whole process group once it runs out of time (`env.SHELL`).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 # DrumBrake, V8's interpreter for WebAssembly on a phone, needs pointer compression, which rusty_v8 has no prebuilt iOS
 # for: `.github/workflows/v8-ios.yml` builds it, `tooling/rusty-v8-ios` fetches it. Other targets keep the prebuilt.

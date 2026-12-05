@@ -70,11 +70,11 @@ class HostBlob {
   async bytes() { return op_blob_read(this.#id, 0, this.#size); }
   async arrayBuffer() { return (await this.bytes()).buffer; }
   async text() { return new encoding.TextDecoder().decode(await this.bytes()); }
-  /** Its bytes 64 KiB at a time. */
+  /** Its bytes 64 KiB at a time. A binding handed the stream unread is handed the blob, so they never enter V8. */
   stream() {
     const id = this.#id, size = this.#size;
     let at = 0;
-    return new streams.ReadableStream({
+    const stream = new streams.ReadableStream({
       pull(c) {
         if (at >= size) return c.close();
         const part = op_blob_read(id, at, 65536);
@@ -82,13 +82,17 @@ class HostBlob {
         c.enqueue(part);
       },
     });
+    hosted.set(stream, this);
+    return stream;
   }
 }
+const hosted = new WeakMap();
 
 /** Bytes or text as a blob in the host, from parts or a stream of them, to send as a request's body; it goes when its
  * task is answered. */
 async function blob(from) {
   if (from instanceof HostBlob) return from;
+  if (hosted.has(from) && !from.locked) return hosted.get(from);
   const parts = [];
   const add = (p) => parts.push(typeof p === "string" ? core.encode(p) : p instanceof ArrayBuffer ? new Uint8Array(p) : p);
   if (typeof from?.getReader === "function") {
@@ -192,11 +196,15 @@ function cursor(rows, written) {
   };
 }
 
-/** A Durable Object's `ctx.storage`, SQLite only: the call's database, whose writes in one turn commit together. */
-function storage() {
+/** A Durable Object's `ctx.storage`, SQLite only: the call's database, whose writes in one turn commit together. A
+ * query's only reads (`reading`), so what it answers is what's written, and can be kept and asked again. */
+function storage(reading = false) {
   const exec = (query, ...bindings) => {
-    const { rows, written } = op_sql(task(), query, bindings);
+    const { rows, written } = op_sql(task(), query, bindings, reading);
     return cursor(rows, written);
+  };
+  const writes = () => {
+    if (reading) throw new Error("A query only reads, so its answers can be kept and asked again: set an alarm in a mutation.");
   };
   return Object.freeze({
     sql: Object.freeze({
@@ -218,8 +226,8 @@ function storage() {
       }
     },
     getAlarm: async () => op_alarm(task(), 0, 0),
-    setAlarm: async (at) => void op_alarm(task(), 1, Number(at instanceof Date ? at.getTime() : at)),
-    deleteAlarm: async () => void op_alarm(task(), 2, 0),
+    setAlarm: async (at) => void (writes(), op_alarm(task(), 1, Number(at instanceof Date ? at.getTime() : at))),
+    deleteAlarm: async () => void (writes(), op_alarm(task(), 2, 0)),
   });
 }
 
@@ -283,6 +291,13 @@ class StatusError extends Error {
     this.reason = reason;
   }
 }
+/** A tool's answer with pictures after it, as MCP's content: `structuredContent`, then an image block for each. */
+class ToolResult {
+  constructor(structuredContent, images) {
+    this.structuredContent = structuredContent;
+    this.images = images;
+  }
+}
 const CATEGORIES = Object.freeze(["Connectors", "Privacy & Security", "Data", "AI", "Agent tools", "Devices", "Developer tools", "Utilities", "Admin"]);
 // Each tool's place in its app's code, as written: a module's namespace lists its exports by name, and an app's tools
 // are listed in the order it wrote them.
@@ -295,7 +310,7 @@ const onEvent = (def) => Object.freeze({ ...def, kind: "event" });
 const onHook = (def) => Object.freeze({ ...def, kind: "hook" });
 const webhook = (def) => Object.freeze({ ...def, kind: "webhook" });
 globalThis[Symbol.for("one.app")] = Object.freeze({
-  query, mutation, defineApp, Actor, schedule, onEvent, onHook, webhook, RefusedError, StatusError, CATEGORIES,
+  query, mutation, defineApp, Actor, schedule, onEvent, onHook, webhook, RefusedError, StatusError, ToolResult, CATEGORIES,
 });
 
 /** The app's database Actor class: the one `defineApp({ database })` names, or the one Actor class it exports. */
@@ -305,10 +320,79 @@ function databaseClass(ns) {
   return (named ?? (actors.length === 1 ? actors[0] : undefined))?.[0];
 }
 
-/** The bindings in `env` for a version of an app and a call's subject. */
-function bindingsFor(ns, app, subject) {
+/**
+ * A device's own bindings (`env.INSPECTOR`, `env.CHROME`, `env.DESKTOP`, `env.ACCESSIBILITY`, `env.SHELL`,
+ * `env.FILES`, `env.DEVICE`), which a function placed on a server is refused, as is any function where this runtime
+ * isn't a device's.
+ */
+function deviceBindings(app, placement) {
+  const here = (name) => {
+    if (placement === "server") throw new RefusedError(`env.${name} is a device's, and this function's placement is "server"`);
+    if (HERE.device === null) throw new RefusedError(`env.${name} is a device's, and this runs on a server`);
+    return HERE.device;
+  };
+  const stream = (r) => new HostBlob(r.blob).stream();
+  return {
+    INSPECTOR: Object.freeze({
+      call: (op, args = {}) => (here("INSPECTOR"), platform("inspector.call", { op, args })),
+    }),
+    CHROME: Object.freeze({
+      version: () => (here("CHROME"), platform("chrome.version")),
+      async launch(session, options = {}) {
+        here("CHROME");
+        const userData = options.userData === undefined ? undefined : (await blob(options.userData)).id;
+        await platform("chrome.launch", { session, headed: options.headed ?? false, blob: userData });
+      },
+      list: () => (here("CHROME"), platform("chrome.list")),
+      send: (session, method, params = {}, options = {}) => (here("CHROME"), platform("chrome.send", { session, method, params, target: options.target })),
+      quit: (session) => (here("CHROME"), platform("chrome.quit", { session })),
+      packed: async (session) => (here("CHROME"), stream(await platform("chrome.packed", { session }))),
+      close: async (session) => void (here("CHROME"), await platform("chrome.close", { session })),
+      downloads: (session) => (here("CHROME"), platform("chrome.downloads", { session })),
+      download: (session, name, options = {}) => (here("CHROME"), platform("chrome.download", { session, name, remove: options.remove ?? false })),
+    }),
+    DESKTOP: Object.freeze({
+      call: (tool, args = {}, options = {}) => (here("DESKTOP"), platform("desktop.call", { tool, args, ...options })),
+      openSettings: (link) => (here("DESKTOP"), platform("desktop.openSettings", { link })),
+      secureInput: () => (here("DESKTOP"), platform("desktop.secureInput")),
+      stream: (request) => (here("DESKTOP"), platform("desktop.stream", { request })),
+    }),
+    ACCESSIBILITY: Object.freeze({
+      screen: () => (here("ACCESSIBILITY"), platform("accessibility.screen")),
+      perform: (action, inputs = {}) => (here("ACCESSIBILITY"), platform("accessibility.perform", { action, inputs })),
+    }),
+    SHELL: Object.freeze({
+      run: (command, options = {}) => (here("SHELL"), platform("shell.run", { command, ...options })),
+    }),
+    FILES: Object.freeze({
+      async read(path) {
+        here("FILES");
+        const { blob: id, ...file } = await platform("files.read", { path });
+        const body = new HostBlob(id);
+        return { ...file, get body() { return body.stream(); } };
+      },
+      async write(path, body, options) {
+        here("FILES");
+        return platform("files.write", { path, blob: (await blob(body)).id, ...options });
+      },
+      copy: (from, to) => (here("FILES"), platform("files.copy", { from, to })),
+      append: async (path, text) => void (here("FILES"), await platform("files.append", { path, text })),
+      get folder() { return `${here("FILES").folder}/${app}`; },
+    }),
+    DEVICE: Object.freeze({
+      get name() { return here("DEVICE").name; },
+      get os() { return here("DEVICE").os; },
+      get sealingKey() { return here("DEVICE").sealingKey; },
+      open: (sealed, handle) => (here("DEVICE"), platform("device.open", { sealed, handle })),
+    }),
+  };
+}
+
+/** The bindings in `env` for a version of an app, a call's subject, and its function: where it's placed, and whether
+ * it's a query, which only reads: its database's, and the queries it calls. */
+function bindingsFor(ns, app, subject, placement, reading = false) {
   const cls = databaseClass(ns);
-  const db = storage();
+  const db = storage(reading);
   const env = {
     FETCH: fetch,
     DB: cls === undefined ? db : new Proxy(database(app, cls, subject), { get: (rpc, k) => (k in db ? db[k] : rpc[k]) }),
@@ -318,7 +402,7 @@ function bindingsFor(ns, app, subject) {
       open: async (name, relation = "viewer") => artifact((await platform("blobs.open", { name, relation })).name),
     }),
     APPS: Object.freeze({
-      call: (app, tool, args = {}, options = {}) => platform("apps.call", { app, tool, args, idempotencyKey: options.idempotencyKey }),
+      call: (app, tool, args = {}, options = {}) => platform("apps.call", { app, tool, args, idempotencyKey: options.idempotencyKey, reading }),
       list: (options = {}) => platform("apps.list", options),
       deployed: () => platform("apps.deployed"),
       skills: () => platform("apps.skills"),
@@ -337,12 +421,15 @@ function bindingsFor(ns, app, subject) {
       address: NETWORK.address,
       servers: () => platform("network.servers"),
     }),
+    ...deviceBindings(app, placement),
   };
   return Object.freeze(env);
 }
 
-/** What the server says of the network it runs for, set as it starts (`network`). */
+/** What the runtime says of where it runs, set as it starts (`network`): the network's address, and the device it's
+ * on, if it's a device's: its name, system, sealing key and the folder its apps' folders are in. */
 const NETWORK = { address: null };
+const HERE = { device: null };
 
 /** A call's context: who it's for and who asked. */
 function contextFor(subject, caller) {
@@ -576,6 +663,7 @@ function errorFrom(text) {
 
 /** A task's answer as plain data: a `Response` (a file) as its type and bytes, in base64. */
 async function plain(value) {
+  if (value instanceof ToolResult) return { $result: { structuredContent: value.structuredContent, images: value.images } };
   if (!(value instanceof Response)) return value;
   const bytes = new Uint8Array(await value.arrayBuffer());
   return { $file: { mimeType: value.headers.get("content-type") ?? "application/octet-stream", size: bytes.length, base64: bytesBase64(bytes) } };
@@ -636,7 +724,7 @@ function start(t, code, kind, actor, member, args, subject, caller) {
     if (kind === 0) {
       const fn = ns[member];
       if (typeof fn?.handler !== "function") throw new Error(`no query or mutation ${member}`);
-      const env = bindingsFor(ns, app, subject);
+      const env = bindingsFor(ns, app, subject, fn.placement, fn.kind === "query");
       const ctx = contextFor(subject, caller === null ? null : JSON.parse(caller));
       result = fn.kind === "schedule" ? fn.handler(env, ctx) : fn.handler(a, env, ctx);
     } else {
@@ -683,9 +771,11 @@ globalThis[Symbol.for("one.runtime")] = {
   code: (id, ns, app) => codes.set(id, { ns, app }),
   /** An app version's manifest, tools and triggers, as JSON. */
   describe: (id) => describe(codes.get(id).ns),
-  /** What the server says of the network it serves: its address. */
-  network: (address) => {
+  /** What the runtime says of where it runs: the network's address, and the device it's on (JSON). */
+  network: (said) => {
+    const { address = null, device = null } = JSON.parse(said);
     NETWORK.address = address;
+    HERE.device = device;
   },
   drop: (id) => {
     codes.delete(id);

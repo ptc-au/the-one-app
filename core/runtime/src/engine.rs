@@ -235,6 +235,9 @@ pub struct Options {
     pub platform: Option<Arc<dyn bindings::Platform>>,
     /// The network's public address, as `env.NETWORK.address`.
     pub address: Option<String>,
+    /// The device this runtime is on, if it's a device's: `{name, os, sealingKey, folder}`, which `env.DEVICE` and
+    /// `env.FILES.folder` say, and which the device's own bindings need.
+    pub device: Option<serde_json::Value>,
 }
 
 impl Default for Options {
@@ -251,6 +254,7 @@ impl Default for Options {
             snapshot: None,
             platform: None,
             address: None,
+            device: None,
         }
     }
 }
@@ -414,11 +418,12 @@ fn isolate(options: &Options, host: &Shared, oom: &Arc<AtomicBool>) -> anyhow::R
             decode: get("decode")?,
         }
     };
-    if let Some(address) = &options.address {
+    {
+        let said = serde_json::json!({ "address": options.address, "device": options.device }).to_string();
         deno_core::scope!(scope, &mut js);
         let f = v8::Local::new(scope, &fns.network);
         let recv = v8::undefined(scope).into();
-        let a = v8::String::new(scope, address).unwrap().into();
+        let a = v8::String::new(scope, &said).unwrap().into();
         f.call(scope, recv, &[a]);
     }
     let watchdog = Watchdog::start(js.v8_isolate().thread_safe_handle(), options.cut_off);

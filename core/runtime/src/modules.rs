@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 pub type Hash = [u8; 32];
 
 /// What an app imports from "one": the runtime's, from `js/runtime.js`.
-const ONE: &str = "export const { query, mutation, defineApp, Actor, schedule, onEvent, onHook, webhook, RefusedError, StatusError, CATEGORIES } = globalThis[Symbol.for(\"one.app\")];";
+const ONE: &str = "export const { query, mutation, defineApp, Actor, schedule, onEvent, onHook, webhook, RefusedError, StatusError, ToolResult, CATEGORIES } = globalThis[Symbol.for(\"one.app\")];";
 
 pub fn hex(h: &Hash) -> String {
     h.iter().map(|b| format!("{b:02x}")).collect()
@@ -55,6 +55,38 @@ thread_local! {
     /// Each module's imports and URL, by its identity hash, for V8's resolve and `import.meta` callbacks; one isolate
     /// per thread.
     static LINKS: RefCell<HashMap<i32, Vec<Linked>>> = RefCell::new(HashMap::new());
+    /// Each `.wasm` file's compiled module, by its synthetic module's identity hash, which it exports as it's evaluated.
+    static WASM: RefCell<HashMap<i32, Vec<(v8::Global<v8::Module>, v8::Global<v8::Value>)>>> = RefCell::new(HashMap::new());
+}
+
+/// A `.wasm` file imported as Workers have it: its default export a `WebAssembly.Module`, compiled once per isolate.
+fn wasm<'s>(scope: &mut v8::PinScope<'s, '_>, path: &str, bytes: &[u8]) -> anyhow::Result<v8::Local<'s, v8::Module>> {
+    let compiled = v8::WasmModuleObject::compile(scope, bytes).ok_or_else(|| anyhow::anyhow!("{path} isn't WebAssembly"))?;
+    let name = v8::String::new(scope, path).unwrap();
+    let default = v8::String::new(scope, "default").unwrap();
+    let module = v8::Module::create_synthetic_module(scope, name, &[default], wasm_exports);
+    let value: v8::Local<v8::Value> = compiled.into();
+    WASM.with(|w| {
+        w.borrow_mut()
+            .entry(module.get_identity_hash().get())
+            .or_default()
+            .push((v8::Global::new(scope, module), v8::Global::new(scope, value)))
+    });
+    Ok(module)
+}
+
+fn wasm_exports<'s>(context: v8::Local<'s, v8::Context>, module: v8::Local<v8::Module>) -> Option<v8::Local<'s, v8::Value>> {
+    v8::callback_scope!(unsafe scope, context);
+    let value = WASM.with(|w| {
+        let w = w.borrow();
+        w.get(&module.get_identity_hash().get())?
+            .iter()
+            .find(|(m, _)| v8::Local::new(scope, m) == module)
+            .map(|(_, v)| v8::Local::new(scope, v))
+    })?;
+    let default = v8::String::new(scope, "default").unwrap();
+    module.set_synthetic_module_export(scope, default, value)?;
+    Some(v8::undefined(scope).into())
 }
 
 /// Populates `import.meta.url` (e.g. `app:///server/index.ts`) so `new URL("./heavy.ts", import.meta.url)` resolves
@@ -221,6 +253,11 @@ impl Modules {
                         linked.retain(|l| l.module != m.global);
                     }
                 });
+                WASM.with(|w| {
+                    for compiled in w.borrow_mut().values_mut() {
+                        compiled.retain(|(module, _)| *module != m.global);
+                    }
+                });
             }
         }
     }
@@ -242,6 +279,29 @@ impl Modules {
             None => anyhow::bail!("no file {path}"),
         };
         let source_hash = sha256(bytes);
+        if path.ends_with(".wasm") {
+            let mut hasher = Sha256::new();
+            hasher.update(path.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(source_hash);
+            let id: Hash = hasher.finalize().into();
+            memo.insert(path.to_string(), id);
+            graph.push(id);
+            if !self.modules.contains_key(&id) {
+                let module = wasm(scope, path, bytes)?;
+                let global = v8::Global::new(scope, module);
+                let url = format!("app:///{path}");
+                LINKS.with(|links| {
+                    links.borrow_mut().entry(module.get_identity_hash().get()).or_default().push(Linked {
+                        module: global.clone(),
+                        url,
+                        imports: HashMap::new(),
+                    })
+                });
+                self.modules.insert(id, Module { global, held: 0 });
+            }
+            return Ok(id);
+        }
         let text = std::str::from_utf8(bytes)?;
         let js = if path.ends_with(".ts") || path.ends_with(".mts") { strip(path, text)? } else { text.to_string() };
         let module = self.compile(scope, path, &source_hash, &js)?;

@@ -69,8 +69,12 @@ fn status(code: &str, reason: &str, why: &str) -> String {
     json!({ "name": "StatusError", "code": code, "reason": reason, "message": why }).to_string()
 }
 
+/// How long a device function called with `env.DEVICES.call` is waited for, where its caller says no less.
+const DEVICE_WAITS: Duration = Duration::from_secs(60);
+
 impl Server {
-    async fn given(self: Arc<Self>, call: PlatformCall) -> PlatformAnswer {
+    /// What a binding the server gives answers, for an app's code here or on a device of the caller's.
+    pub(super) async fn given(&self, call: PlatformCall) -> PlatformAnswer {
         let caller: Value = call.caller.as_deref().and_then(|c| serde_json::from_str(c).ok()).unwrap_or(Value::Null);
         let who = Principal {
             actor: caller["user"].as_str().or(caller["link"].as_str()).map(String::from),
@@ -83,6 +87,10 @@ impl Server {
             "fetch" => self.vault_fetch(&call, &who).await,
             "apps.call" => {
                 let (app, tool) = (args["app"].as_str().unwrap_or_default(), args["tool"].as_str().unwrap_or_default());
+                let mutation = self.served(app).and_then(|s| s.tool(tool).map(|t| t["kind"] == "mutation")).unwrap_or(false);
+                if args["reading"] == true && mutation {
+                    return Err(refused(format!("A query only reads, so it calls no mutation: {app}_{tool} is one.")));
+                }
                 plain(self.apps_call(app, tool, args["args"].clone(), &who).await?)
             }
             "apps.list" => {
@@ -98,8 +106,12 @@ impl Server {
             }
             "owns" => plain(json!(self.owns(&who, args["subject"].as_str().unwrap_or_default()))),
             "network.servers" => plain(json!([{ "key": self.config.key, "device": null }])),
-            "devices.list" => plain(json!([])),
-            "devices.call" => Err(refused(format!("{} isn't a device this server reaches", args["device"]))),
+            "devices.list" => plain(self.devices_list(&who)),
+            "devices.call" => {
+                let tool = format!("{}_{}", call.app, args["tool"].as_str().unwrap_or_default());
+                let device = args["device"].as_str().unwrap_or_default();
+                plain(self.device_call(device, &tool, args["args"].clone(), &who, DEVICE_WAITS).await?)
+            }
             what if what.starts_with("blobs.") => self.blobs(&call, &who).await,
             what => Err(format!("this server has no {what}")),
         }

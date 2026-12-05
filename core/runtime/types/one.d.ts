@@ -451,8 +451,11 @@ export interface Program {
 }
 
 /**
- * `env.DEVICES`: the subject's devices, and calling a tool on one of them: this app's `placement: "device"` functions,
- * or the device's built-in tools (`events_subscriptions`, `events_switch`, `load_now` and `ai-usage_read`, which the One App on a computer and `one` on a server answer).
+ * `env.DEVICES`: the devices the caller may reach (the subject's, and for a network's owner asking for it, every one),
+ * and calling a tool on one of them: this app's `placement: "device"` functions, or the device's built-in tools
+ * (`events_subscriptions`, `events_switch`, `load_now` and `ai-usage_read`, which the One App on a computer and `one` on a
+ * server answer). Its answer, or a `RefusedError` for what the device couldn't do (`{ error }`, as a device's own tools
+ * say it).
  */
 export interface Devices {
   /** The person a device belongs to, or `null` where it's nobody's. */

@@ -7,6 +7,7 @@ pub mod apps;
 pub mod bindings;
 pub mod code;
 pub mod database;
+pub mod device;
 pub mod engine;
 pub mod mcp;
 pub mod modules;

@@ -1,0 +1,230 @@
+//! The runtime's server reached over iroh, as One Core's servers are: by its key, ALPN `one/mcp/1`, a JSON-RPC message
+//! on a stream of its own and its answer back on that stream (`core/client/src/transport.rs`), beside HTTP. A client
+//! (`one mcp`, the app) asks it as it asks any server; a device whose client says it's watching
+//! (`notifications/one/watch`) is one this server reaches back, to call its device functions (`env.DEVICES`, and a
+//! function placed on a device).
+use super::{Principal, Server};
+use client::{CONNECT, LIMIT, Reached};
+use iroh::{Endpoint, EndpointAddr};
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// What a server knows of a device that said it's watching: whose it is, where it's reached, and what it is.
+#[derive(Clone, Debug)]
+pub struct Watching {
+    pub user: String,
+    pub address: EndpointAddr,
+    pub name: String,
+    pub os: String,
+    pub seen: Instant,
+}
+
+/// How long a device that said it's watching is taken to be there without saying so again: a client says it again
+/// as it reconnects, and a server that can't reach it finds out as it asks.
+const THERE: Duration = Duration::from_secs(600);
+
+/// The key of the device a request over a connection from `from` is by: the device whose `one/run/1` attestation
+/// of `from` it carries, as `OneCore.User.device/2` checks one, or `from` itself.
+fn device(from: &iroh::PublicKey, meta: &Value) -> String {
+    let attested = (|| {
+        let device: iroh::PublicKey = meta["device"].as_str()?.parse().ok()?;
+        let signature: [u8; 64] = hex::decode(meta["attestation"].as_str()?).ok()?.try_into().ok()?;
+        device.verify(format!("one/run/1\n{from}").as_bytes(), &iroh::Signature::from_bytes(&signature)).ok()?;
+        Some(device.to_string())
+    })();
+    attested.unwrap_or_else(|| from.to_string())
+}
+
+impl Server {
+    /// Opens this server's endpoint, with the key kept in its work folder, on `port`, and answers what's asked over
+    /// it until the process ends. Gives where it's reached, which a client in a network being built is told in its
+    /// `servers`.
+    pub async fn listen(self: &Arc<Self>, port: u16) -> anyhow::Result<EndpointAddr> {
+        let key = client::key(&self.config.work.join("key"))?;
+        let endpoint = client::endpoint(key, None, port).await?;
+        let address = client::address(&endpoint, None)?;
+        let _ = self.endpoint.set(endpoint.clone());
+        let me = self.clone();
+        tokio::spawn(async move {
+            while let Some(incoming) = endpoint.accept().await {
+                let me = me.clone();
+                tokio::spawn(async move {
+                    let Ok(connection) = incoming.await else { return };
+                    let from = connection.remote_id();
+                    while let Ok((mut send, mut receive)) = connection.accept_bi().await {
+                        let me = me.clone();
+                        tokio::spawn(async move {
+                            let Ok(message) = receive.read_to_end(LIMIT).await else { return };
+                            let answer = match serde_json::from_slice::<Value>(&message) {
+                                Ok(message) => me.over_iroh(&from, message).await,
+                                Err(e) => Some(super::mcp::error(&Value::Null, -32700, &e.to_string())),
+                            };
+                            if let Some(answer) = answer {
+                                let _ = send.write_all(answer.to_string().as_bytes()).await;
+                            }
+                            let _ = send.finish();
+                        });
+                    }
+                });
+            }
+        });
+        Ok(address)
+    }
+
+    /// The answer to a message from the run whose key is `from`: what `handle` answers, with what's only asked over
+    /// iroh first: a device saying it's watching and what it is, and a device function asking for what its server
+    /// gives (`one/platform`).
+    async fn over_iroh(&self, from: &iroh::PublicKey, mut message: Value) -> Option<Value> {
+        let meta = message["params"]["_meta"].clone();
+        let device = device(from, &meta);
+        message["params"]["_meta"]["device"] = json!(device);
+        let id = message.get("id").cloned().unwrap_or(Value::Null);
+        let method = message["method"].as_str().unwrap_or_default().to_string();
+        if !matches!(method.as_str(), "notifications/one/watch" | "one/device" | "one/platform") {
+            return self.handle(&message, false).await;
+        }
+        let who = match self.principal(&meta, false) {
+            Ok(who) => who,
+            Err(why) => return Some(super::mcp::error(&id, -32001, &why)),
+        };
+        let user = who.actor.clone().unwrap_or_default();
+        let params = &message["params"];
+        let answer = match method.as_str() {
+            "notifications/one/watch" => {
+                let mut devices = self.devices.lock().unwrap();
+                match serde_json::from_value::<EndpointAddr>(params["address"].clone()) {
+                    Ok(address) => {
+                        let was = devices.get(&device).cloned();
+                        let (name, os) = was.map(|w| (w.name, w.os)).unwrap_or_default();
+                        devices.insert(device, Watching { user, address, name, os, seen: Instant::now() });
+                    }
+                    Err(_) => {
+                        devices.remove(&device);
+                    }
+                }
+                json!({})
+            }
+            "one/device" => {
+                let mut devices = self.devices.lock().unwrap();
+                if let Some(w) = devices.get_mut(&device).filter(|w| w.user == user) {
+                    w.name = params["name"].as_str().unwrap_or_default().to_string();
+                    w.os = params["os"].as_str().unwrap_or_default().to_string();
+                }
+                json!({})
+            }
+            _ => match self.platform_for_device(&who, params).await {
+                Ok(answer) => answer,
+                Err(why) => return Some(super::mcp::error(&id, -32000, &why)),
+            },
+        };
+        Some(super::mcp::reply(&id, answer))
+    }
+
+    /// What a device function asks of its server (`env.BLOBS`, `env.APPS`, ...), as its person's own request: for the
+    /// subject they may ask for (`principal`), its bytes in base64 each way.
+    async fn platform_for_device(&self, who: &Principal, params: &Value) -> Result<Value, String> {
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let app = params["app"].as_str().unwrap_or_default().to_string();
+        if self.served(&app).is_none() {
+            return Err(format!("There's no app {app} on this network"));
+        }
+        let body = params["body"].as_str().map(|b| b64.decode(b)).transpose().map_err(|e| e.to_string())?.map(Into::into);
+        let call = crate::bindings::PlatformCall {
+            app,
+            subject: who.subject.clone(),
+            caller: Some(who.caller.to_string()),
+            what: params["what"].as_str().unwrap_or_default().to_string(),
+            args: params["args"].clone(),
+            body,
+        };
+        let (value, bytes) = self.given(call).await?;
+        Ok(json!({ "value": value, "body": bytes.map(|b| b64.encode(b)) }))
+    }
+
+    /// The devices `who` may reach, as `env.DEVICES.list()` lists them: the subject's own, or for one of the network's
+    /// owners asking for it, every device.
+    pub(super) fn reachable(&self, who: &Principal) -> Vec<(String, Watching)> {
+        let everyone = who.subject.as_deref() == Some("network") && who.actor.as_deref().is_some_and(|a| self.config.owners.iter().any(|o| o == a));
+        let subject = who.subject.clone().unwrap_or_default();
+        self.devices
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, w)| everyone || w.user == subject)
+            .map(|(k, w)| (k.clone(), w.clone()))
+            .collect()
+    }
+
+    pub(super) fn devices_list(&self, who: &Principal) -> Value {
+        let listed: Vec<Value> = self
+            .reachable(who)
+            .into_iter()
+            .map(|(id, w)| json!({ "id": id, "name": w.name, "os": w.os, "online": w.seen.elapsed() < THERE }))
+            .collect();
+        json!(listed)
+    }
+
+    /// Calls `tool` (`<app>_<function>`) on `device`, for `who`, waiting up to `timeout`: its structured answer, or a
+    /// refusal for what it couldn't do, as it said (`{error}` as the old device tools say it, or a failure as
+    /// `js/runtime.js` writes one).
+    pub(super) async fn device_call(&self, device: &str, tool: &str, args: Value, who: &Principal, timeout: Duration) -> Result<Value, String> {
+        let refused = |why: String| json!({ "name": "RefusedError", "message": why }).to_string();
+        let Some((_, watching)) = self.reachable(who).into_iter().find(|(id, _)| id == device) else {
+            return Err(refused(format!("{device} isn't a device of yours that's online.")));
+        };
+        let reached = self.reach(device, &watching.address).await.map_err(refused)?;
+        let message = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {
+                "name": tool,
+                "arguments": { "args": args, "subject": who.subject, "caller": who.caller },
+                "_meta": { "timeout": timeout.as_millis() as u64 },
+            },
+        });
+        let asked = tokio::time::timeout(timeout, reached.ask(message.to_string().as_bytes(), |_| {})).await;
+        let answer = match asked {
+            Err(_) => return Err(json!({ "name": "StatusError", "code": "deadline_exceeded", "reason": "DEVICE_DIDNT_ANSWER", "message": format!("{} didn't answer in time.", watching.name) }).to_string()),
+            Ok(Err(e)) => {
+                self.reached.lock().unwrap().remove(device);
+                return Err(json!({ "name": "StatusError", "code": "unavailable", "reason": "DEVICE_UNREACHABLE", "message": format!("{} can't be reached: {e:?}", watching.name) }).to_string());
+            }
+            Ok(Ok(answer)) => answer,
+        };
+        let answer: Value = serde_json::from_slice(&answer).map_err(|e| e.to_string())?;
+        if let Some(error) = answer.get("error") {
+            return Err(refused(error["message"].as_str().unwrap_or("the device refused").to_string()));
+        }
+        let result = &answer["result"];
+        let structured = &result["structuredContent"];
+        if result["isError"] == true {
+            return Err(if structured["name"].is_string() {
+                structured.to_string()
+            } else {
+                refused(result["content"][0]["text"].as_str().unwrap_or("the device refused").to_string())
+            });
+        }
+        if let Some(why) = structured["error"].as_str() {
+            return Err(refused(why.to_string()));
+        }
+        Ok(match structured {
+            Value::Null => {
+                let text = result["content"][0]["text"].as_str().unwrap_or_default();
+                serde_json::from_str(text).unwrap_or(Value::String(text.into()))
+            }
+            v => v.clone(),
+        })
+    }
+
+    /// A connection to `device` at `address`: the open one, or a new one.
+    async fn reach(&self, device: &str, address: &EndpointAddr) -> Result<Arc<Reached>, String> {
+        if let Some(open) = self.reached.lock().unwrap().get(device).filter(|r| r.open()) {
+            return Ok(open.clone());
+        }
+        let endpoint: &Endpoint = self.endpoint.get().ok_or("this server isn't reached over iroh, so reaches no device")?;
+        let reached = Arc::new(Reached::connect(endpoint, address.clone(), CONNECT).await.map_err(|e| format!("The device can't be reached: {e:?}"))?);
+        self.reached.lock().unwrap().insert(device.to_string(), reached.clone());
+        Ok(reached)
+    }
+}

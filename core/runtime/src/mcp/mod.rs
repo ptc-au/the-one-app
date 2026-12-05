@@ -52,6 +52,14 @@ pub fn listed_route(app: &str, route: &crate::apps::Route, build: &str) -> Value
 /// What a tool answered, as MCP's `tools/call` result: an object is its `structuredContent` and its JSON as text,
 /// an answer of only `text` is that text, and a file (`$file`) is an image or a resource inside the answer.
 pub fn answered(answer: Value) -> Value {
+    if let Some(result) = answer.get("$result") {
+        let structured = &result["structuredContent"];
+        let mut content = vec![json!({ "type": "text", "text": structured.to_string() })];
+        for image in result["images"].as_array().into_iter().flatten() {
+            content.push(json!({ "type": "image", "mimeType": image["mimeType"], "data": image["data"] }));
+        }
+        return json!({ "content": content, "structuredContent": structured });
+    }
     if let Some(file) = answer.get("$file") {
         let kind = file["mimeType"].as_str().unwrap_or("application/octet-stream").to_string();
         let data = file["base64"].clone();

@@ -85,7 +85,8 @@ impl SqlTx<'_> {
     }
 
     /// `ctx.storage.sql.exec(sql, ...params)`: the rows, each as an object by column name.
-    pub fn exec(&mut self, sql: &str, params: &[Value]) -> Result<Vec<Map<String, Value>>> {
+    /// Runs `sql` with `params`: its rows. With `reading`, as a query's, a statement that would write is refused.
+    pub fn exec(&mut self, sql: &str, params: &[Value], reading: bool) -> Result<Vec<Map<String, Value>>> {
         let params = params.iter().map(|v| match v {
             Value::Null => SqlVal::Null,
             Value::Bool(b) => SqlVal::Integer(*b as i64),
@@ -96,6 +97,7 @@ impl SqlTx<'_> {
             other => SqlVal::Text(other.to_string()),
         });
         let mut stmt = self.conn.prepare_cached(sql).with_context(|| format!("prepare SQL: {sql}"))?;
+        anyhow::ensure!(!reading || stmt.readonly(), "A query only reads, so its answers can be kept and asked again: write in a mutation. ({sql})");
         let names: Vec<String> = stmt.column_names().map(String::from).collect();
         let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
         let mut out = Vec::new();
