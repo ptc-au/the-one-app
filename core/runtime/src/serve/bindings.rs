@@ -268,8 +268,13 @@ impl Server {
             .as_deref()
             .ok_or_else(|| refused("People sign in at a network's address, and this network has none."))?;
         let body = json!({ "ask": "whose", "device": device }).to_string();
-        let (status, answer) =
-            edge::ask(address, "/sign-in/ask", body, &self.secret().map_err(refused)?, self.first_owner()).await?;
+        // A call waits on this, so it has as long as One Core gives it (`OneCore.Hooks` `@answer`): the edge answers
+        // in about a hundredth of that.
+        let secret = self.secret().map_err(refused)?;
+        let asked = edge::ask(address, "/sign-in/ask", body, &secret, self.first_owner());
+        let (status, answer) = tokio::time::timeout(std::time::Duration::from_secs(2), asked)
+            .await
+            .map_err(|_| format!("{address} didn't answer in time"))??;
         if status != 200 {
             return Err(edge::refusal(status, &answer));
         }
