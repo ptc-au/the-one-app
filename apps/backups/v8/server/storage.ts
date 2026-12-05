@@ -26,6 +26,8 @@ export async function hashed(body: ReadableStream<Uint8Array>) {
   for await (const part of body as unknown as AsyncIterable<Uint8Array>) {
     hash.update(part);
     bytes += part.length;
+    // A turn of its own for each part, so hashing a large object never runs past the runtime's time for a step.
+    await new Promise((resolve) => setTimeout(resolve, 0));
   }
   return { bytes, sha256: hex(hash.digest()) };
 }

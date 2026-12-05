@@ -514,7 +514,6 @@ export async function check(reach: Pick<Reach, "sql" | "progress">, opened: Stor
   const began = Date.now();
   const backup = sql.exec<{ name: string; digest: string }>("select name, digest from backups order by at desc limit 1").toArray()[0];
   if (!backup) return { backup: null };
-  const sent = new Map(sql.exec<{ object: string; sha256: string }>("select object, sha256 from objects").toArray().map((row) => [row.object, row.sha256]));
   let blobs: Blob[] = [];
   let listedOk = true;
   try {
@@ -544,7 +543,17 @@ export async function check(reach: Pick<Reach, "sql" | "progress">, opened: Stor
     reach.progress(`Checking: ${Math.min(at + 500 + already.size, held.length)} of ${held.length} objects read back`);
   }
   sql.exec("delete from checked");
-  const wrong = new Set(read.filter((one) => one.digest !== sent.get(one.object)).map((one) => one.object));
+  // Compared a page at a time, so no stretch of work runs long without a turn of its own.
+  const wrong = new Set<string>();
+  for (let at = 0; at < read.length; at += 500) {
+    const some = read.slice(at, at + 500);
+    const sent = new Map(
+      sql.exec<{ object: string; sha256: string }>("select object, sha256 from objects where object in (select value from json_each(?))", marks(some.map((one) => one.object))).toArray()
+        .map((row) => [row.object, row.sha256]),
+    );
+    for (const one of some) if (one.digest !== sent.get(one.object)) wrong.add(one.object);
+    await turn();
+  }
   const bytes = read.reduce((all, one) => all + one.bytes, 0);
   const took = Date.now() - first;
   const keys = blobs.filter((blob) => wrong.has(blob.object)).map((blob) => blob.key);
