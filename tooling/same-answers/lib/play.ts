@@ -32,11 +32,8 @@ export async function play(corpus: Corpus, bin: string, home: string, url?: stri
     };
     if (step.commit) {
       const { execFileSync } = await import("node:child_process");
-      const { writeFileSync } = await import("node:fs");
-      writeFileSync(`${step.commit.repo}/NEWER-${index}.md`, `step ${index}\n`);
       const git = (...args: string[]) => execFileSync("git", ["-C", step.commit!.repo, "-c", "user.name=a", "-c", "user.email=a@a", ...args]);
-      git("add", "-A");
-      git("commit", "--quiet", "-m", `newer ${index}`);
+      git("commit", "--quiet", "--allow-empty", "-m", `newer ${index}`);
     }
     const args = await resolve(step.args, answers, send);
     // A call that never answers is the step's answer, and the play goes on.

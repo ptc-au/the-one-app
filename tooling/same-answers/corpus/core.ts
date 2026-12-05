@@ -144,7 +144,7 @@ function deploys(b: Builder) {
   // Privacy, which both servers run, as an app of its own: its folder is the repo, as an app's repo of its own is.
   cpSync(join(root, "apps/privacy"), repo, { recursive: true, filter: (path) => !path.includes("node_modules") && !path.endsWith("/edge") && !path.includes("/edge/") });
   writeFileSync(join(repo, "SKILL.md"), readFileSync(join(repo, "SKILL.md"), "utf8").replace(/^name: privacy$/m, "name: outsider"));
-  const git = (...args: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=a", "-c", "user.email=a@a", ...args], { encoding: "utf8" }).trim();
+  const git = (...args: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=a", "-c", "user.email=a@a", ...args], { encoding: "utf8", env: { ...process.env, GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z" } }).trim();
   git("init", "--quiet", "-b", "main");
   git("add", "-A");
   git("commit", "--quiet", "-m", "first");
