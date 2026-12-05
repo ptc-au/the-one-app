@@ -97,7 +97,9 @@ async fn listed(native: &Native) -> Vec<Value> {
 }
 
 /// This device's native windows as the runtime's Inspector asks them (`env.INSPECTOR`): each request of the inspector
-/// protocol answered by its window, on the native thread, or on a Mac by the app shim it's in.
+/// protocol answered by its window, on the native thread, or on a Mac by the app shim it's in. A phone carries no
+/// runtime yet.
+#[cfg(not(mobile))]
 impl runtime::native::inspector::Windows for Inspector {
     fn list(&self) -> std::pin::Pin<Box<dyn Future<Output = Vec<Value>> + Send>> {
         Box::pin(async {
