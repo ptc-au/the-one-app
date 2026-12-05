@@ -165,7 +165,15 @@ async function fetched(server: string, asked: { artifact: string; fields: Record
   allowed(url, secret, used);
   const plain = (text: string) => fill(text, values, (value) => value);
   const sent = new Headers();
-  for (const [name, value] of headers) if (name.toLowerCase() !== "accept-encoding") sent.set(plain(name), plain(value));
+  for (const [name, value] of headers) {
+    if (name.toLowerCase() === "accept-encoding") continue;
+    // A value with a line break in it, as a key file's, is no header's (RFC 9110 5.5): a refusal, never this edge's error.
+    try {
+      sent.set(plain(name), plain(value));
+    } catch {
+      throw new Refused(`The header ${name} can't hold that value: a header's value has no line breaks.`);
+    }
+  }
   sent.set("accept-encoding", "identity");
   const method = (request.method ?? "GET").toUpperCase();
   if (!METHODS.includes(method)) throw new Refused("A request's method is GET, POST, PUT, PATCH, DELETE or HEAD.");

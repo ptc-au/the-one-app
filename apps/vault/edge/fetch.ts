@@ -317,6 +317,15 @@ export function site(url: URL): string {
   return url.port && url.port !== "443" ? `${url.hostname}:${url.port}` : url.hostname;
 }
 
+/** Sets a header, refusing a value no header may hold (a line break, as a key file's has, RFC 9110 5.5) rather than failing. */
+function header(headers: Headers, name: string, value: string): void {
+  try {
+    headers.set(name, value);
+  } catch {
+    throw new Refused(`The header ${name} can't hold that value: a header's value has no line breaks.`, 400);
+  }
+}
+
 /** Checks that `url` is allowed for every secret field being injected. */
 export function allowed(url: URL, secretHosts: Record<string, string[]>, used: string[]): void {
   const to = site(url);
@@ -618,7 +627,7 @@ export async function vaultFetch(request: Request, deps: VaultFetchDeps): Promis
     const targetUrl = new URL(req.url);
     const headers = new Headers();
     for (const [k, v] of Object.entries(req.headers ?? {})) {
-      if (k.toLowerCase() !== "accept-encoding") headers.set(k, v);
+      if (k.toLowerCase() !== "accept-encoding") header(headers, k, v);
     }
     headers.set("accept-encoding", "identity");
 
@@ -658,7 +667,7 @@ export async function vaultFetch(request: Request, deps: VaultFetchDeps): Promis
         allowed(targetUrl, { [auth.field]: opened.hosts }, [auth.field]);
         secretValues.push(opened.value);
       }
-      headers.set(auth.name, `${auth.prefix ?? ""}${opened.value}`);
+      header(headers, auth.name, `${auth.prefix ?? ""}${opened.value}`);
     } else if (auth.type === "query") {
       const given = asked.fields?.[auth.field];
       if (!given) throw new Refused(`Missing field ${auth.field}.`, 400);
