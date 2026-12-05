@@ -31,7 +31,14 @@ fn read(bucket: &S3Bucket, key: &str) -> Result<Value> {
 /// Returns once the network's data is the runtime's for the switch `network/server` says: moved by this server, the
 /// key `me`, running `convert` in the folder `work` with `args`, or by another. A network not switched by
 /// `network/server`, as one being built with the runtime beside One Core, isn't converted.
-pub async fn converted(bucket: &S3Bucket, daemon: &Daemon, me: &str, convert: &Path, work: &Path, args: &[(&str, String)]) -> Result<()> {
+pub async fn converted(
+    bucket: &S3Bucket,
+    daemon: &Daemon,
+    me: &str,
+    convert: &Path,
+    work: &Path,
+    args: &[(&str, String)],
+) -> Result<()> {
     let server = read(bucket, SERVER)?;
     if server["runs"] != "runtime" {
         return Ok(());
@@ -58,14 +65,20 @@ pub async fn converted(bucket: &S3Bucket, daemon: &Daemon, me: &str, convert: &P
         std::fs::create_dir_all(work)?;
         let lock = std::fs::File::create(work.join("lock"))?;
         if !claimed || !lock.try_lock().is_ok() {
-            daemon.say(&Said::Waiting { why: "another of the network's servers is moving its data to the runtime".into() });
+            daemon.say(&Said::Waiting {
+                why: "another of the network's servers is moving its data to the runtime".into(),
+            });
             tokio::time::sleep(WAITING).await;
             continue;
         }
         // `convert network` refuses a network that's switched: this switch's data is moved from One Core's again.
         bucket.remove(SWITCHED)?;
         let mut converting = tokio::process::Command::new(convert);
-        converting.arg("network").arg("--work").arg(work).args(args.iter().flat_map(|(flag, value)| [*flag, value.as_str()]));
+        converting
+            .arg("network")
+            .arg("--work")
+            .arg(work)
+            .args(args.iter().flat_map(|(flag, value)| [*flag, value.as_str()]));
         // What it says goes to the log, as this server's stdout is what it says to its program (`Said`).
         converting.stdout(std::io::stderr());
         // It stops with this server, which its program may stop at any time (prctl(2)).
@@ -76,14 +89,18 @@ pub async fn converted(bucket: &S3Bucket, daemon: &Daemon, me: &str, convert: &P
                 _ => Err(std::io::Error::last_os_error()),
             });
         }
-        let mut converting = converting.kill_on_drop(true).spawn().with_context(|| format!("{} couldn't be run", convert.display()))?;
+        let mut converting =
+            converting.kill_on_drop(true).spawn().with_context(|| format!("{} couldn't be run", convert.display()))?;
         let ended = loop {
             tokio::select! {
                 ended = converting.wait() => break ended?,
                 () = tokio::time::sleep(WAITING) => daemon.say(&Said::Waiting { why: "moving the network's data to the runtime".into() }),
             }
         };
-        anyhow::ensure!(ended.success(), "moving the network's data to the runtime failed ({ended}), so it's moved again as this server starts again");
+        anyhow::ensure!(
+            ended.success(),
+            "moving the network's data to the runtime failed ({ended}), so it's moved again as this server starts again"
+        );
         bucket.write(SWITCHED, json!({ "at": at, "server": me }).to_string().as_bytes())?;
         bucket.remove(CONVERTING)?;
         return Ok(());

@@ -58,7 +58,8 @@ impl Daemon {
     /// Whether it's ready: active, one of the network's servers, and running (`OneCore.Server.up?/0`).
     pub fn ready(&self) -> bool {
         let status = self.status();
-        status.server_membership == ServerMembership::Active && status.server_daemon_status == ServerDaemonStatus::Running
+        status.server_membership == ServerMembership::Active
+            && status.server_daemon_status == ServerDaemonStatus::Running
     }
 
     pub fn standby(&self) -> bool {
@@ -93,7 +94,9 @@ impl Daemon {
                 let Ok(line) = line else { break };
                 match serde_json::from_str::<Told>(&line) {
                     Ok(told) => me.told(told, &rt),
-                    Err(e) => eprintln!("The program keeping this server running said what it doesn't read ({e}): {line}"),
+                    Err(e) => {
+                        eprintln!("The program keeping this server running said what it doesn't read ({e}): {line}")
+                    }
                 }
             }
             me.stopping.send_replace(true);

@@ -120,9 +120,11 @@ impl Lifecycle {
         for (device, run, _) in runs.into_iter().filter(|(_, _, tools)| *tools != Some(false)) {
             devices.entry(device).or_default().push(run);
         }
-        let said = daemon::presence(&self.daemon, &self.server.config.name, self.installed, json!(devices), None).to_string();
+        let said =
+            daemon::presence(&self.daemon, &self.server.config.name, self.installed, json!(devices), None).to_string();
         let path = "/presence";
-        let mut request = client::web()?.post(format!("{}{path}", self.network.address.trim_end_matches('/'))).body(said.clone());
+        let mut request =
+            client::web()?.post(format!("{}{path}", self.network.address.trim_end_matches('/'))).body(said.clone());
         for (name, value) in self.network.signed(&self.key, path, &said)? {
             request = request.header(name, value);
         }
@@ -151,7 +153,9 @@ impl Lifecycle {
             "runtime": null,
             "protocol": protocol,
         });
-        said.as_object_mut().expect("an object").extend(serde_json::to_value(&status)?.as_object().cloned().unwrap_or_default());
+        said.as_object_mut()
+            .expect("an object")
+            .extend(serde_json::to_value(&status)?.as_object().cloned().unwrap_or_default());
         let (bucket, blob) = (self.server.config.bucket.clone(), format!("servers/{}/build", self.server.config.key));
         tokio::task::spawn_blocking(move || bucket.write(&blob, said.to_string().as_bytes())).await??;
         *self.written.lock().unwrap() = Some(status);
@@ -262,7 +266,8 @@ fn on(target: &Pair, server: &Pair) -> bool {
 /// Whether the pair `next` is older than `target` in its build or its `one`.
 fn older(next: &Pair, target: &Pair) -> bool {
     let count = |b: &Option<String>| b.as_deref().map_or(0, count);
-    count(&next.build) < count(&target.build) || (target.program.is_some() && count(&next.program) < count(&target.program))
+    count(&next.build) < count(&target.build)
+        || (target.program.is_some() && count(&next.program) < count(&target.program))
 }
 
 /// The count of commits in a build's metadata (`tooling/version`): `0.22.4+3100.abcdef` is 3100, and 0 for none.
@@ -277,7 +282,11 @@ async fn listed(status: &Status, from: &Pair) -> bool {
     let Some((program, target)) = status.program_name.as_deref().and_then(|n| n.split_once('/')) else { return false };
     match daemon::released(target).await {
         Ok(list) => {
-            let code = list.get("server-runtime").and(list.get("server-code")).and_then(|c| c["build"].as_str()).map(String::from);
+            let code = list
+                .get("server-runtime")
+                .and(list.get("server-code"))
+                .and_then(|c| c["build"].as_str())
+                .map(String::from);
             let one = list.get(program).and_then(|p| p["build"].as_str()).map(String::from);
             Pair { build: code.or(from.build.clone()), program: one.or(from.program.clone()) } != *from
         }

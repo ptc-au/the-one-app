@@ -15,7 +15,8 @@ const MATCHES: usize = 6_000;
 const SKILLS: usize = 8_000;
 /// OpenCode's ranking: BM25 (k1 1.2, b 0.75) with each field weighted, a query word of 4 or more letters matching longer
 /// words it starts with at 0.3, and a score raised for a short name.
-const WEIGHTS: [(&str, f64); 5] = [("name", 3.0), ("namespace", 2.0), ("description", 1.0), ("namespaceDescription", 0.4), ("parameters", 0.3)];
+const WEIGHTS: [(&str, f64); 5] =
+    [("name", 3.0), ("namespace", 2.0), ("description", 1.0), ("namespaceDescription", 0.4), ("parameters", 0.3)];
 const K1: f64 = 1.2;
 const B: f64 = 0.75;
 const BREVITY: f64 = 0.5;
@@ -42,7 +43,11 @@ pub struct Entry {
 
 fn split(text: &str) -> Vec<String> {
     let spaced = HUMP.replace_all(text, "$1 $2").to_lowercase();
-    spaced.split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit())).filter(|s| !s.is_empty()).map(String::from).collect()
+    spaced
+        .split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit()))
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
 }
 
 /// Plural endings only: settings is setting, statuses status, vms vm.
@@ -131,7 +136,8 @@ fn inputs(schema: &Value) -> (Vec<(String, Value)>, Vec<(String, Value)>) {
     let required: Vec<&str> = schema["required"].as_array().into_iter().flatten().filter_map(|r| r.as_str()).collect();
     let properties = schema["properties"].as_object().cloned().unwrap_or_default();
     let needed = required.iter().filter_map(|n| properties.get(*n).map(|p| (n.to_string(), p.clone()))).collect();
-    let mut optional: Vec<(String, Value)> = properties.into_iter().filter(|(n, _)| !required.contains(&n.as_str())).collect();
+    let mut optional: Vec<(String, Value)> =
+        properties.into_iter().filter(|(n, _)| !required.contains(&n.as_str())).collect();
     optional.sort_by(|a, b| a.0.cmp(&b.0));
     (needed, optional)
 }
@@ -152,9 +158,11 @@ fn flags(schema: &Value) -> Vec<String> {
     needed
         .iter()
         .map(|(n, i)| format!("--{n} <{}>", ts(i)))
-        .chain(optional.iter().map(|(n, i)| {
-            if i["type"] == "boolean" { format!("[--{n}]") } else { format!("[--{n} <{}>]", ts(i)) }
-        }))
+        .chain(
+            optional
+                .iter()
+                .map(|(n, i)| if i["type"] == "boolean" { format!("[--{n}]") } else { format!("[--{n} <{}>]", ts(i)) }),
+        )
         .collect()
 }
 
@@ -179,8 +187,10 @@ fn fit(described: Vec<String>, room: i64) -> Vec<String> {
     if total(&described) <= room {
         return described;
     }
-    let first: Vec<String> =
-        described.iter().map(|t| format!("{}.", t.splitn(2, ". ").next().unwrap_or_default().trim_end_matches('.'))).collect();
+    let first: Vec<String> = described
+        .iter()
+        .map(|t| format!("{}.", t.splitn(2, ". ").next().unwrap_or_default().trim_end_matches('.')))
+        .collect();
     let share = room / (first.len().max(1) as i64);
     if total(&first) <= room {
         return first;
@@ -261,7 +271,14 @@ impl Server {
     }
 
     /// The answer to `query`: at most `limit` of the tools, their calls written for `mode`.
-    pub(super) fn search_run(&self, query: &str, limit: usize, who: &super::Principal, mode: &str, seen: &super::visible::Seen) -> String {
+    pub(super) fn search_run(
+        &self,
+        query: &str,
+        limit: usize,
+        who: &super::Principal,
+        mode: &str,
+        seen: &super::visible::Seen,
+    ) -> String {
         let tools = self.scripted(who, seen);
         let entries = self.entries(&tools);
         let matches = rank(query, &entries);
@@ -278,7 +295,8 @@ impl Server {
         }
         let calls: Vec<String> = matches.iter().map(|e| call(e.app.as_deref(), e, mode)).collect();
         let room = MATCHES as i64 - calls.iter().map(|c| c.chars().count() as i64 + 4).sum::<i64>();
-        let described = fit(matches.iter().map(|e| SPACES.replace_all(&e.description, " ").trim().to_string()).collect(), room);
+        let described =
+            fit(matches.iter().map(|e| SPACES.replace_all(&e.description, " ").trim().to_string()).collect(), room);
         let mut lines: Vec<String> = matches
             .iter()
             .zip(&calls)
@@ -302,7 +320,10 @@ impl Server {
                 let app = apps.get(*name)?;
                 let (text, _) = self.app_skill(app)?;
                 let body = text.splitn(3, "---").nth(2).unwrap_or(&text).trim().to_string();
-                Some((name.to_string(), format!("## {} ({name})\n\n{body}", app.described["app"]["title"].as_str().unwrap_or(name))))
+                Some((
+                    name.to_string(),
+                    format!("## {} ({name})\n\n{body}", app.described["app"]["title"].as_str().unwrap_or(name)),
+                ))
             })
             .collect();
         let (mut used, mut rest) = (0usize, vec![]);
@@ -311,7 +332,11 @@ impl Server {
             if at == 0 || used <= SKILLS {
                 lines.push(text.clone());
             } else {
-                rest.push(if mode == "cli" { format!("`one {name}`") } else { format!(r#"skills {{ app: "{name}", name: "{name}" }}"#) });
+                rest.push(if mode == "cli" {
+                    format!("`one {name}`")
+                } else {
+                    format!(r#"skills {{ app: "{name}", name: "{name}" }}"#)
+                });
             }
         }
         if !rest.is_empty() {
@@ -339,8 +364,10 @@ fn bm25<'a>(terms: &[String], entries: &'a [Entry]) -> Vec<&'a Entry> {
     if terms.is_empty() {
         return vec![];
     }
-    let fields: Vec<HashMap<&str, Vec<String>>> =
-        entries.iter().map(|e| e.fields.iter().map(|(f, texts)| (*f, texts.iter().flat_map(|t| words(t)).collect())).collect()).collect();
+    let fields: Vec<HashMap<&str, Vec<String>>> = entries
+        .iter()
+        .map(|e| e.fields.iter().map(|(f, texts)| (*f, texts.iter().flat_map(|t| words(t)).collect())).collect())
+        .collect();
     let count = entries.len() as f64;
     let average: HashMap<&str, f64> = WEIGHTS
         .iter()
@@ -366,7 +393,9 @@ fn bm25<'a>(terms: &[String], entries: &'a [Entry]) -> Vec<&'a Entry> {
     for term in terms {
         let mut tries: Vec<(&str, f64)> = vec![(term, 1.0)];
         if term.chars().count() >= 4 {
-            tries.extend(postings.keys().filter(|w| *w != term && w.starts_with(term.as_str())).map(|w| (w.as_str(), PREFIX)));
+            tries.extend(
+                postings.keys().filter(|w| *w != term && w.starts_with(term.as_str())).map(|w| (w.as_str(), PREFIX)),
+            );
         }
         // Each entry counts a query word once, through its best match.
         let mut best: HashMap<usize, f64> = HashMap::new();
@@ -402,7 +431,14 @@ pub fn value(result: &Value) -> Value {
 }
 
 pub fn texts(content: &Value) -> String {
-    content.as_array().into_iter().flatten().filter(|c| c["type"] == "text").filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n")
+    content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["type"] == "text")
+        .filter_map(|c| c["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Not every tool's arguments: a script's call as `call` takes it.

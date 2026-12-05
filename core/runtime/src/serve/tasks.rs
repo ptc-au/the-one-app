@@ -202,6 +202,12 @@ impl Server {
             .await
             .map_err(|e| e.to_string())?
             .map_err(|e| e.to_string())?;
+        let (me, swept) = (self.clone(), subject.clone());
+        self.rt.spawn(async move {
+            if let Err(why) = me.task_sweep(&swept).await {
+                eprintln!("runtime: {swept}'s tasks weren't swept: {why}");
+            }
+        });
         let (me, call, owner, run) = (self.clone(), params.clone(), who.clone(), (subject.clone(), name.clone()));
         let runner = self.rt.spawn(async move { me.tools_call(&call, &owner).await });
         self.held
@@ -226,6 +232,40 @@ impl Server {
         let mut task = shown(&record);
         task["resultType"] = json!("task");
         Ok(task)
+    }
+
+    /// Removes what's kept of `subject`'s tasks that ended over an hour ago, and has those whose server stopped fail, as
+    /// each task made does (`OneCore.Tasks.swept/1`): so none is kept for long, however few are asked about again.
+    async fn task_sweep(&self, subject: &str) -> Result<(), String> {
+        let old = now() - KEPT;
+        let (bucket, prefix) = (self.config.bucket.clone(), self.task_key(subject, ""));
+        let at = prefix.clone();
+        let keys = tokio::task::spawn_blocking(move || bucket.list(&at)).await.map_err(|e| e.to_string())?;
+        for key in keys.map_err(|e| e.to_string())? {
+            let name = &key[prefix.len()..];
+            if !name.split_once('-').and_then(|(c, _)| c.parse::<i64>().ok()).is_some_and(|c| c < old) {
+                continue;
+            }
+            let Some(record) = self.task_read(subject, name).await? else { continue };
+            if expired(&record, now()) {
+                let bucket = self.config.bucket.clone();
+                tokio::task::spawn_blocking(move || bucket.remove(&key))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?;
+            } else if !is_final(&record) {
+                let server = record["server"].as_str().unwrap_or_default();
+                let stopped = if server == self.config.key {
+                    !self.held.tasks.0.lock().unwrap().contains_key(&format!("{subject}/tasks/{name}"))
+                } else {
+                    !self.answers(server).await
+                };
+                if stopped {
+                    self.task_end(subject, name, lost()).await?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Answers `tasks/get`, `tasks/update` or `tasks/cancel` for whoever asked.

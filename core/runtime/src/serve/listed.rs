@@ -126,7 +126,8 @@ impl Server {
             let listing = listing.clone();
             tokio::task::spawn_blocking(move || listing.build(&tools, &root, images.as_deref(), &builds)).await??
         };
-        let built = built.ok_or_else(|| anyhow::anyhow!("it has no v8/server/index.ts, which is what this server runs"))?;
+        let built =
+            built.ok_or_else(|| anyhow::anyhow!("it has no v8/server/index.ts, which is what this server runs"))?;
         self.load(built, listing.from.clone(), listing.trusted, &listing.owner).await?;
         Ok(())
     }
@@ -163,7 +164,11 @@ pub fn wanted(read: Vec<(String, Option<Value>)>) -> BTreeMap<String, Listing> {
 
 impl Listing {
     /// Unpacks the source the bucket keeps of the app this names, under `work`.
-    pub fn unpack(&self, bucket: &(impl BucketStore + ?Sized), work: &std::path::Path) -> anyhow::Result<std::path::PathBuf> {
+    pub fn unpack(
+        &self,
+        bucket: &(impl BucketStore + ?Sized),
+        work: &std::path::Path,
+    ) -> anyhow::Result<std::path::PathBuf> {
         let (commit, generation) =
             self.code.rsplit_once('.').ok_or_else(|| anyhow::anyhow!("its code isn't <commit>.<generation>"))?;
         let key = format!("{}/apps/{}/commits/{commit}/{generation}/source.zip", self.owner, self.name);
