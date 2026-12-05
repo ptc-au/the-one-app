@@ -64,7 +64,7 @@ if (existsSync(join(app, "node_modules"))) symlinkSync(join(app, "node_modules")
 // The packages its screens import, which its client's package.json names, as a server installs them before it builds a page.
 const manifest = join(source, "client/package.json");
 if (existsSync(manifest) && Object.keys(JSON.parse(readFileSync(manifest, "utf8")).dependencies ?? {}).length) {
-  const installed = Bun.spawnSync(["bun", "install", "--frozen-lockfile", "--ignore-scripts"], { cwd: join(source, "client"), stderr: "inherit" });
+  const installed = Bun.spawnSync([process.execPath, "install", "--frozen-lockfile", "--ignore-scripts"], { cwd: join(source, "client"), stderr: "inherit" });
   if (installed.exitCode !== 0) process.exit(1);
 }
 const stubs = toolsOf(app).map(
