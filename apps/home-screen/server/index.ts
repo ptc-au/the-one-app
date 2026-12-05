@@ -85,7 +85,7 @@ const entrypointSchema = {
     entrypoint: { type: "string", description: "Its app's name and its page: notes/client/index.html" },
     app: { type: "string" },
     name: { type: "string" },
-    icon: { type: "string", description: "Where a client reads it, named for what's in it: ui://icons/<sha256>/icon.svg" },
+    icon: { type: ["string", "null"], description: "Where a client reads it, named for what's in it: ui://icons/<sha256>/icon.svg, or null for an app with no icon" },
     category: { type: "string", description: "Its category in the App Library: its own, or else its app's" },
     subject: { type: "string", description: "The group it's opened for, where it's the group's own app; else it opens for whoever opens it" },
     badge: { type: "string", description: "The tool whose answer's `count` is the red count on its icon" },
