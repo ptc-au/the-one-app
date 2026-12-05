@@ -160,7 +160,7 @@ if (what !== "pages") {
   if (what === "dev") symlinkSync(`${root}/core/ui/dist/client`, `${web}/ui/client`);
   else cpSync(`${root}/core/ui/dist/client`, `${web}/ui/client`, { recursive: true });
   // The renderer's frame, with the renderer built for it as WebAssembly.
-  await $`bun build.js ${web}/renderer`.cwd(`${root}/clients/web/renderer`).quiet();
+  await $`bun build.js ${web}/renderer ${web}/ui/client`.cwd(`${root}/clients/web/renderer`).quiet();
 }
 // The app's own page, as its window has it, at `/page/`, which the app keeps and loads from its next start if it's
 // newer than its own and it runs on it (`clients/app/src/page.rs`), with what's said of it in `update.json`: its
@@ -182,8 +182,10 @@ const version = (await $`sh ${root}/tooling/version`.text()).trim();
     files[basename(file)] = new Bun.CryptoHasher("sha256").update(await Bun.file(`${app}/${file}`).bytes()).digest("hex");
   }
   const ui = {};
+  // Not the copies the renderer's frame loads, named by what's in them (`library.json`, clients/web/renderer/build.js).
+  const copies = new Set((await Bun.file(`${web}/renderer/library.json`).json()).map((file) => file.slice("/ui/".length)));
   for (const file of new Glob("client/**/*").scanSync({ cwd: `${web}/ui`, followSymlinks: true })) {
-    if (file.endsWith(".map") || file.endsWith(".txt")) continue;
+    if (file.endsWith(".map") || file.endsWith(".txt") || copies.has(file)) continue;
     ui[file] = new Bun.CryptoHasher("sha256").update(await Bun.file(`${web}/ui/${file}`).bytes()).digest("hex");
   }
   const runtime = Math.max(...(await Promise.all(["tokens", "styles"].map((table) => Bun.file(`${web}/ui/client/${table}.json`).json()))).map((table) => table.v));

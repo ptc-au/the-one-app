@@ -1,4 +1,4 @@
-// Builds the renderer's frame into a folder, `bun build.js <out>`, as the edge serves it at `/renderer/`
+// Builds the renderer's frame into a folder, `bun build.js <out> [<UI library>]`, as the edge serves it at `/renderer/`
 // (core/edge/edge.js): its page and scripts, and the renderer as WebAssembly, built by Cargo, bound to its JS by
 // wasm-bindgen and made smaller by binaryen's wasm-opt (mise.toml has both), each once on this machine for what it's made
 // from (tooling/cached-build); and the same renderer as plain JavaScript, which renderer.js loads instead where a page's
@@ -10,7 +10,7 @@ import { homedir } from "node:os"
 import { fileURLToPath } from "node:url"
 import { brotliCompressSync, constants } from "node:zlib"
 
-const [out] = process.argv.slice(2)
+const [out, library] = process.argv.slice(2)
 const here = (path) => fileURLToPath(new URL(path, import.meta.url))
 const hash = (bytes) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex").slice(0, 16)
 const root = here("../../../")
@@ -100,6 +100,22 @@ const hashed = (/** @type {string} */ file, /** @type {string} */ text) => {
   const name = file.replace(/\.js$/, `-${hash(text)}.js`)
   writeFileSync(`${out}/${name}`, text)
   return name
+}
+// The UI library's files an app's page loads by fixed names (`library`, its `client/` as the edge serves it at
+// `/ui/client/`), each copied beside itself named by what's in it, as its chunks are (`ui-<hash>.js`), which the frame
+// loads (`UI_LIBRARY` in renderer.js) and a browser keeps for good (clients/web/_headers), where it asked each again
+// every time an app opened. `library.json` names the copies, which the app's own page, with its native loader, doesn't
+// take (core/edge/edge.js).
+if (library) {
+  const copies = {}
+  for (const file of ["solid.js", "internal.js", "native/web.js", "native/ui.js", "tokens.json", "styles.json"]) {
+    const bytes = readFileSync(`${library}/${file}`)
+    const named = file.replace(/\.(js|json)$/, `-${hash(bytes)}.$1`)
+    writeFileSync(`${library}/${named}`, bytes)
+    copies[`/ui/client/${file}`] = `/ui/client/${named}`
+  }
+  writeFileSync(`${out}/renderer.js`, readFileSync(`${out}/renderer.js`, "utf8").replace("const UI_LIBRARY = {}", `const UI_LIBRARY = ${JSON.stringify(copies)}`))
+  writeFileSync(`${out}/library.json`, JSON.stringify(Object.values(copies)))
 }
 // The modules it imports are fetched from the start too, beside it, as `modulepreload` has a page say.
 let script = readFileSync(`${out}/renderer.js`, "utf8")

@@ -5,6 +5,12 @@
 // version it needs, and passes what the page and it say to each other (`client`). A classic script, so the import map it
 // writes comes before any module loads; and what it loads is named by its full address, beside this script's, so it
 // draws in any page that loads it, an assistant's chat's too (clients/web/router.js).
+/// The UI library's files a page loads by their fixed names (`/ui/client/solid.js`), each by its copy named by what's in it,
+/// which a browser keeps for good (clients/web/_headers), as `build.js` writes them beside the library and names them here.
+/// A frame built with no library beside it (the renderer's tests') loads them by their fixed names.
+/** @type {Record<string, string>} */
+const UI_LIBRARY = {}
+const libraryFile = (/** @type {string} */ path) => UI_LIBRARY[path] ?? path
 ;(async () => {
   const started = performance.now()
   // A page shown in a browser's tab by itself, as the sign-in and Vault pages are, names itself (`<meta name="page">`),
@@ -26,7 +32,7 @@
   const here = /** @type {HTMLScriptElement} */ (document.currentScript).src
   const javascript = await (async () => WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])))().then(() => false, () => true)
   const compiled = javascript ? undefined : WebAssembly.compileStreaming(fetch(new URL("web_renderer_bg.wasm", here)))
-  const libraryTables = Promise.all(["/ui/client/tokens.json", "/ui/client/styles.json"].map(async (table) => (await got(new URL(table, page))).text()))
+  const libraryTables = Promise.all(["/ui/client/tokens.json", "/ui/client/styles.json"].map(async (table) => (await got(new URL(libraryFile(table), page))).text()))
   /// Each step as it's done, which its client says a page that doesn't draw waits on (`waitedOn` in
   /// clients/app/page/page-machine.js).
   const step = (/** @type {string} */ name) => seen(name, Math.round(performance.now() - started))
@@ -356,15 +362,16 @@ function mapped(page, html) {
   const imports = JSON.parse(parsed.querySelector('script[type="importmap"]')?.textContent || "{}").imports ?? {}
   // The UI library's renderer and components are those built for a native host, as a native host's loader has them,
   // whether a module names them by where they're served or by name.
-  const native = Object.fromEntries(["web.js", "ui.js"].map((file) => [new URL(`/ui/client/${file}`, base).href, new URL(`/ui/client/native/${file}`, base).href]))
+  const native = Object.fromEntries(["web.js", "ui.js"].map((file) => [new URL(`/ui/client/${file}`, base).href, new URL(libraryFile(`/ui/client/native/${file}`), base).href]))
   for (const [name, to] of Object.entries(imports)) imports[name] = native[new URL(to, base).href] ?? new URL(to, base).href
-  Object.assign(imports, native)
+  // Solid and its internals, which the UI library's modules import by their fixed names.
+  const library = Object.fromEntries(["solid.js", "internal.js"].map((file) => [new URL(`/ui/client/${file}`, base).href, new URL(libraryFile(`/ui/client/${file}`), base).href]))
+  Object.assign(imports, native, library)
   document.head.append(Object.assign(document.createElement("script"), { type: "importmap", textContent: JSON.stringify({ imports }) }))
   // What its build says it loads (Vite's `modulepreload` links), and what the UI library's modules import by name, each
   // fetched now beside the page's module, not once the module that imports it has loaded.
   const preloaded = [...parsed.querySelectorAll('link[rel="modulepreload"][href]')].map((link) => new URL(/** @type {string} */ (link.getAttribute("href")), base).href)
-  const library = ["solid.js", "internal.js"].map((file) => new URL(`/ui/client/${file}`, base).href)
-  for (const module of new Set([new URL(script, base).href, ...preloaded, ...library, ...Object.values(imports).filter((to) => to.endsWith(".js"))])) document.head.append(Object.assign(document.createElement("link"), { rel: "modulepreload", href: module, crossOrigin: "anonymous" }))
+  for (const module of new Set([new URL(script, base).href, ...preloaded, ...Object.values(imports).filter((to) => to.endsWith(".js"))])) document.head.append(Object.assign(document.createElement("link"), { rel: "modulepreload", href: module, crossOrigin: "anonymous" }))
   return { base, script }
 }
 
