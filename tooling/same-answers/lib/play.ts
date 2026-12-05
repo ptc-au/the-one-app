@@ -31,7 +31,8 @@ export async function play(corpus: Corpus, bin: string, home: string, url?: stri
       return target.upload;
     };
     const args = await resolve(step.args, answers, send);
-    let answer = await who.call(step.tool, args);
+    // A call that never answers is the step's answer, and the play goes on.
+    let answer = await who.call(step.tool, args).catch((e: Error) => ({ error: e.message }) as unknown as Answer);
     for (let tries = 0; step.until && at(step.until.path, answer) === step.until.isNot; tries++) {
       if (tries === 120) throw new Error(`step ${index}: ${step.until.path} was still ${JSON.stringify(step.until.isNot)} after a minute`);
       await new Promise((done) => setTimeout(done, 500));

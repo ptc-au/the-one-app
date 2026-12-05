@@ -27,7 +27,9 @@ export class Client {
     const client = Object.create(Client.prototype) as Client;
     client.request = async (method, params: any = {}) => {
       const body = { jsonrpc: "2.0", id: 1, method, params: { ...params, _meta: { as, ...(subject && { subject }) } } };
-      const answer = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      // As long as a call over the CLI is waited for (`request`), so one that hangs is an answer, not the end of the play.
+      const signal = AbortSignal.timeout(120_000);
+      const answer = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal });
       return answer.json();
     };
     client.start = async () => client;
