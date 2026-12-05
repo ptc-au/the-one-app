@@ -138,8 +138,22 @@ function makeWorld(opts?: { granted?: boolean; apiRejectsFirstToken?: boolean; o
         return new Response(null, { status: 302, headers: { location: "https://evil.example.com/steal" } });
       }
 
-      if (world.apiRejectsFirstToken && auth === `Bearer ${SECRET_VAL}`) {
+      if ((world.apiRejectsFirstToken || url.includes("/expired")) && auth === `Bearer ${SECRET_VAL}`) {
         return new Response("expired", { status: 401 });
+      }
+
+      if (url.includes("/flaky")) throw new TypeError("connection reset");
+
+      if (url.includes("/echo-binary")) {
+        // A site chooses its content type: one that says bytes still echoes the secret, split across chunks.
+        const full = new TextEncoder().encode(`\u0000\u0001${SECRET_VAL}\u00ff`);
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (let i = 0; i < full.length; i += 5) controller.enqueue(full.slice(i, i + 5));
+            controller.close();
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "content-type": "application/octet-stream", "content-length": String(full.length) } });
       }
 
       if (url.includes("/echo-chunks")) {
@@ -391,6 +405,61 @@ export const scenarios: Scenario<FetchWorld>[] = [
       if (!echo.body.includes("[secret]")) return `expected [secret] placeholder in blotted body: ${echo.body}`;
       if (echo.headers["x-echo"]?.includes(SECRET_VAL)) return `secret leaked in response header: ${echo.headers["x-echo"]}`;
       if (r.world.upstreamCalls.some((c) => c.url.includes("evil.example.com"))) return "evil.example.com was contacted!";
+      return null;
+    },
+  },
+  {
+    name: "a refresh token is spent only for a request its new token may go to, and what it gave comes back even on failure",
+    world: () => makeWorld({ granted: false }),
+    requests: {
+      // The caller names evil.example.com among `oauth.hosts`; the refresh token's own hosts don't have it.
+      refreshForDisallowedHost: (w) =>
+        callEdge(w, SERVER_KEY, {
+          artifact: ALICE_ITEM,
+          subject: "users/alice",
+          signed: { by: ALICE_DEV, at: w.now },
+          fields: {},
+          auth: {
+            type: "oauth_bearer",
+            oauth: { tokenUrl: "https://oauth.example.com/token", clientId: "cid-1", refreshToken: { sealed: "seal:alice:rt" }, hosts: ["evil.example.com"] },
+          },
+          request: { url: "https://evil.example.com/steal" },
+        }),
+      // The token is refused (401), refreshed, then the site can't be reached: the rotated refresh token still comes back.
+      refreshThenUnreachable: (w) =>
+        callEdge(w, SERVER_KEY, {
+          artifact: ALICE_ITEM,
+          subject: "users/alice",
+          signed: { by: ALICE_DEV, at: w.now },
+          fields: { access_token: { sealed: "seal:alice:at" } },
+          auth: {
+            type: "oauth_bearer",
+            oauth: { tokenUrl: "https://oauth.example.com/token", clientId: "cid-1", refreshToken: { sealed: "seal:alice:rt" }, hosts: ["api.example.com"] },
+          },
+          request: { url: "https://api.example.com/expired/flaky" },
+        }),
+      binaryEchoBlotted: (w) =>
+        callEdge(w, SERVER_KEY, {
+          artifact: ALICE_ITEM,
+          subject: "users/alice",
+          signed: { by: ALICE_DEV, at: w.now },
+          fields: { api_key: { sealed: "seal:alice:key" } },
+          auth: { type: "header", name: "authorization", prefix: "Bearer ", field: "api_key" },
+          request: { url: "https://api.example.com/echo-binary" },
+        }),
+    },
+    always: (r) => {
+      const evil = r.results.refreshForDisallowedHost;
+      if (evil && evil.status !== 422) return `refreshForDisallowedHost not refused: ${JSON.stringify(evil)}`;
+      if (r.world.upstreamCalls.some((c) => c.url.includes("evil.example.com"))) return "evil.example.com was contacted!";
+      const flaky = r.results.refreshThenUnreachable;
+      if (flaky && flaky.status !== 502) return `refreshThenUnreachable: ${JSON.stringify(flaky)}`;
+      if (flaky && !flaky.headers["x-one-vault-refreshed"]) return "refreshed tokens were dropped when the request failed after the refresh";
+      // Only the flaky call refreshes: the refresh token was never spent for evil.example.com.
+      if (r.world.oauthCalls.length > 1) return `refresh token spent ${r.world.oauthCalls.length} times: ${JSON.stringify(r.world.oauthCalls)}`;
+      const bin = r.results.binaryEchoBlotted;
+      if (bin && (bin.status !== 200 || bin.body.includes(SECRET_VAL) || !bin.body.includes("[secret]"))) return `binary body not blotted: ${JSON.stringify(bin)}`;
+      if (bin?.headers["content-length"]) return "content-length kept on a blotted body";
       return null;
     },
   },

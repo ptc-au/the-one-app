@@ -2,7 +2,7 @@
 // device) asks this edge to make an outside HTTP request with a Vault item's secret. The edge checks that the caller's
 // subject may use the item (and that a `vault_use` grant covers background use), injects the secret by the item's type
 // (`header`, `query`, or `oauth_bearer`), refreshes OAuth tokens at the edge with the union of scopes apps declare,
-// blots secrets from headers and streamed text responses, and streams the answer back.
+// blots secrets from headers and streamed responses, and streams the answer back.
 //
 // All I/O (time, fetch, WHO, NETWORK) goes through `deps` so `tooling/explore` model-checks the exact production code.
 
@@ -294,50 +294,59 @@ export function blotText(text: string, forms: string[]): string {
   return forms.reduce((acc, form) => acc.split(form).join("[secret]"), text);
 }
 
-function isTextContentType(contentType: string | null): boolean {
-  if (!contentType) return true;
-  const mime = contentType.split(";")[0].trim().toLowerCase();
-  return (
-    mime.startsWith("text/") ||
-    mime === "application/json" ||
-    mime.endsWith("+json") ||
-    mime === "application/xml" ||
-    mime.endsWith("+xml") ||
-    mime === "application/javascript" ||
-    mime === "application/x-www-form-urlencoded"
-  );
+const PLACEHOLDER = new TextEncoder().encode("[secret]");
+
+/** Whether `form` is in `bytes` at `at`. */
+function startsAt(bytes: Uint8Array, at: number, form: Uint8Array): boolean {
+  if (at + form.length > bytes.length) return false;
+  for (let i = 0; i < form.length; i++) if (bytes[at + i] !== form[i]) return false;
+  return true;
 }
 
-/** Streaming UTF-8 secret blotter with a sliding tail so secrets split across chunk boundaries are still blotted. */
+/**
+ * A body with every form of `secrets` blotted out, as bytes, whatever its content type says, since a site chooses
+ * that. A form that starts near the end of a chunk is held back until the next one shows whether it's whole.
+ */
 export function blottingStream(secrets: string[]): TransformStream<Uint8Array, Uint8Array> {
-  const forms = [...new Set(secrets.flatMap(secretForms))].sort((a, b) => b.length - a.length);
-  const maxLen = forms[0]?.length ?? 0;
-  const decoder = new TextDecoder("utf-8", { fatal: false, ignoreBOM: false });
   const encoder = new TextEncoder();
-  let carry = "";
-
+  const forms = [...new Set(secrets.flatMap(secretForms))].sort((a, b) => b.length - a.length).map((form) => encoder.encode(form));
+  const longest = forms[0]?.length ?? 0;
+  // The bytes a form starts with, so most bytes are passed over at a glance.
+  const first = new Uint8Array(256);
+  for (const form of forms) first[form[0]] = 1;
+  let carry = new Uint8Array(0);
+  const blot = (chunk: Uint8Array, last: boolean, controller: TransformStreamDefaultController<Uint8Array>) => {
+    let bytes = chunk;
+    if (carry.length) {
+      bytes = new Uint8Array(carry.length + chunk.length);
+      bytes.set(carry);
+      bytes.set(chunk, carry.length);
+    }
+    // A form starting before `until` ends inside `bytes`; one starting later may run on into the next chunk.
+    const until = last ? bytes.length : bytes.length - longest + 1;
+    let from = 0;
+    let at = 0;
+    while (at < until) {
+      const form = first[bytes[at]] ? forms.find((candidate) => startsAt(bytes, at, candidate)) : undefined;
+      if (!form) {
+        at++;
+        continue;
+      }
+      if (at > from) controller.enqueue(bytes.slice(from, at));
+      controller.enqueue(PLACEHOLDER.slice());
+      at += form.length;
+      from = at;
+    }
+    if (at > from) controller.enqueue(bytes.slice(from, at));
+    carry = bytes.slice(at);
+  };
   return new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
-      if (maxLen === 0) {
-        controller.enqueue(chunk);
-        return;
-      }
-      const text = carry + decoder.decode(chunk, { stream: true });
-      const blotted = blotText(text, forms);
-      const keep = Math.max(0, maxLen - 1);
-      if (blotted.length > keep) {
-        const emit = blotted.slice(0, blotted.length - keep);
-        carry = blotted.slice(blotted.length - keep);
-        controller.enqueue(encoder.encode(emit));
-      } else {
-        carry = blotted;
-      }
+      if (longest === 0) controller.enqueue(chunk);
+      else blot(chunk, false, controller);
     },
     flush(controller) {
-      const tail = carry + decoder.decode();
-      if (tail) {
-        controller.enqueue(encoder.encode(maxLen > 0 ? blotText(tail, forms) : tail));
-      }
+      if (longest > 0) blot(new Uint8Array(0), true, controller);
     },
   });
 }
@@ -395,6 +404,7 @@ async function refreshOAuth(
   oauth: OAuthConfig,
   signed: unknown,
   outside: unknown,
+  target: URL,
 ): Promise<{ accessToken: string; hosts: string[]; refreshed: RefreshedTokens }> {
   if (!oauth.refreshToken) {
     throw new Refused("OAuth item has no refresh token. Sign in again.", 401, { needsSignIn: true });
@@ -420,6 +430,10 @@ async function refreshOAuth(
   if (scopes.length > 0) form.set("scope", scopes.join(" "));
 
   allowed(tokenUrl, secretHosts, Object.keys(secretHosts));
+  // The new access token goes where its refresh token may, so the request it's for must go there too, checked before
+  // the refresh token is spent: a provider that rotates it gives the new one only in this answer.
+  const hosts = secretHosts.refresh_token ?? oauth.hosts;
+  allowed(target, { access_token: hosts }, ["access_token"]);
 
   const doFetch = deps.fetch ?? globalThis.fetch;
   let res: Response;
@@ -446,7 +460,6 @@ async function refreshOAuth(
   }
 
   const now = (deps.now ?? Date.now)();
-  const hosts = secretHosts.refresh_token ?? oauth.hosts;
   const sealed: Record<string, SealedField> = {};
   for (const field of ["access_token", "refresh_token"] as const) {
     if (typeof body[field] === "string") {
@@ -465,6 +478,9 @@ async function refreshOAuth(
     },
   };
 }
+
+/** Refreshed tokens, sealed to this edge, as `x-one-vault-refreshed` carries them back to the caller to keep. */
+const carried = (refreshed: RefreshedTokens) => base64(new TextEncoder().encode(JSON.stringify(refreshed)));
 
 /**
  * Handles `POST /vault/fetch`: authenticates the calling runtime (server or device), authorizes `(subject, owner, background)`,
@@ -487,6 +503,8 @@ export async function vaultFetch(request: Request, deps: VaultFetchDeps): Promis
     return Response.json({ error: "Request body must be valid JSON." }, { status: 400 });
   }
 
+  // Tokens a refresh gave go back even where what follows fails: a rotated refresh token is in no other answer.
+  let refreshed: RefreshedTokens | undefined;
   try {
     const owner = itemOwner(String(asked.artifact ?? ""));
     if (!owner) throw new Refused("That isn't a Vault item.", 400);
@@ -524,7 +542,6 @@ export async function vaultFetch(request: Request, deps: VaultFetchDeps): Promis
           : req.body;
 
     const secretValues: string[] = [];
-    let refreshed: RefreshedTokens | undefined;
     const auth = asked.auth;
     if (!auth || typeof auth !== "object") throw new Refused("Missing auth.", 400);
 
@@ -554,8 +571,7 @@ export async function vaultFetch(request: Request, deps: VaultFetchDeps): Promis
       let tokenHosts: string[] | undefined;
 
       if (oauth && needsTokenRefresh(oauth, Boolean(given), now) && oauth.refreshToken) {
-        allowed(targetUrl, { [field]: oauth.hosts }, [field]);
-        const fresh = await refreshOAuth(deps, asked.artifact, owner, subject, background, oauth, asked.signed, asked.outside);
+        const fresh = await refreshOAuth(deps, asked.artifact, owner, subject, background, oauth, asked.signed, asked.outside, targetUrl);
         accessToken = fresh.accessToken;
         tokenHosts = fresh.hosts;
         refreshed = fresh.refreshed;
@@ -595,9 +611,8 @@ export async function vaultFetch(request: Request, deps: VaultFetchDeps): Promis
     // Reactive OAuth refresh on 401 if we haven't refreshed yet and have a refresh token.
     if (upstream.status === 401 && auth.type === "oauth_bearer" && auth.oauth?.refreshToken && !refreshed) {
       await upstream.body?.cancel().catch(() => {});
-      const fresh = await refreshOAuth(deps, asked.artifact, owner, subject, background, auth.oauth, asked.signed, asked.outside);
+      const fresh = await refreshOAuth(deps, asked.artifact, owner, subject, background, auth.oauth, asked.signed, asked.outside, targetUrl);
       refreshed = fresh.refreshed;
-      allowed(targetUrl, { access_token: fresh.hosts }, ["access_token"]);
       secretValues.push(fresh.accessToken);
       headers.set("authorization", `Bearer ${fresh.accessToken}`);
       try {
@@ -609,26 +624,25 @@ export async function vaultFetch(request: Request, deps: VaultFetchDeps): Promis
 
     const forms = [...new Set(secretValues.flatMap(secretForms))].sort((a, b) => b.length - a.length);
     const outHeaders = new Headers();
-    const textBody = isTextContentType(upstream.headers.get("content-type"));
     upstream.headers.forEach((value, name) => {
       const lower = name.toLowerCase();
       if (HOP_BY_HOP.has(lower)) return;
-      if (lower === "content-length" && textBody && forms.length > 0) return;
+      if (lower === "content-length" && forms.length > 0) return;
       outHeaders.set(name, forms.length > 0 ? blotText(value, forms) : value);
     });
-    if (refreshed) {
-      outHeaders.set("x-one-vault-refreshed", base64(new TextEncoder().encode(JSON.stringify(refreshed))));
-    }
+    if (refreshed) outHeaders.set("x-one-vault-refreshed", carried(refreshed));
 
     const outBody =
-      upstream.body && textBody && secretValues.length > 0
+      upstream.body && secretValues.length > 0
         ? upstream.body.pipeThrough(blottingStream(secretValues))
         : upstream.body;
 
     return new Response(outBody, { status: upstream.status, headers: outHeaders });
   } catch (error) {
     if (error instanceof Refused) {
-      return Response.json({ error: error.message, ...(error.extra ?? {}) }, { status: error.status });
+      const answer = Response.json({ error: error.message, ...(error.extra ?? {}) }, { status: error.status });
+      if (refreshed) answer.headers.set("x-one-vault-refreshed", carried(refreshed));
+      return answer;
     }
     throw error;
   }
