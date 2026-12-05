@@ -66,8 +66,9 @@ impl Server {
         Ok(read.map(|(blob, tag)| (key, tag, serde_json::from_slice(&blob).unwrap_or(Value::Null))))
     }
 
-    /// `deploy`: the app `name` from `inputs` (`files` or `from`, and `new`), for whoever `who` asks for, which is
-    /// the repo's owner where it's one of this network's.
+    /// `deploy`: the app `name` from `inputs` (`files` or `from`, and `new`): over the one of that name the person
+    /// finds here, whoever's it is, or else a new one for whoever they ask for; the repo's owner's where it's one of
+    /// this network's. Whoever deploys stays the person, allowed as its owner or its editor.
     pub(super) async fn deploy_tool(
         self: &Arc<Self>,
         name: &str,
@@ -103,9 +104,11 @@ impl Server {
             }
             None => None,
         };
+        let asked = who.subject.clone().unwrap_or_else(|| "network".into());
         let subject = match &repo {
             Some(repo) => repo.split("/made/").next().unwrap_or_default().to_string(),
-            None => who.subject.clone().unwrap_or_else(|| "network".into()),
+            None if inputs["new"] == true => asked,
+            None => self.found(&actor, &asked, name).await?.unwrap_or(asked),
         };
         let app = self.listed_app(&subject, name)?;
         let trusted = match from["source"].as_str() {
@@ -118,9 +121,6 @@ impl Server {
             (None, Some(_)) => {
                 self.reaches(&actor, "editor", &format!("{subject}/apps/{name}")).await.map_err(refused)?
             }
-        }
-        if app.is_none() && inputs["new"] != true {
-            self.shadows(&actor, &subject, name).await?;
         }
         let source = match (inputs.get("files").filter(|f| !f.is_null()), from["source"].as_str()) {
             (Some(files), _) => files_zip(files, from).map_err(refused)?,
@@ -138,12 +138,13 @@ impl Server {
         Ok(self.deployed_answer(name, trusted))
     }
 
-    /// `apps_update`: the app `name` for `who`'s subject, to the latest commit of the repo it was deployed from.
+    /// `apps_update`: the app `name` the person finds here, to the latest commit of the repo it was deployed from.
     pub(super) async fn update_tool(self: &Arc<Self>, name: &str, who: &Principal) -> Result<Value, String> {
-        let subject = who.subject.clone().unwrap_or_else(|| "network".into());
         let actor = who.actor.clone().ok_or_else(|| refused("An update is for a person"))?;
+        let asked = who.subject.clone().unwrap_or_else(|| "network".into());
+        let subject = self.found(&actor, &asked, name).await?.unwrap_or(asked);
         let Some((_, _, listed)) = self.listed_app(&subject, name)?.filter(|(_, _, l)| l["generation"].is_u64()) else {
-            return Err(refused(format!("There's no app named {name} for {subject}.")));
+            return Err(refused(format!("There's no app named {name} here.")));
         };
         if self.reaches(&actor, "owner", &subject).await.is_err() {
             self.reaches(&actor, "editor", &format!("{subject}/apps/{name}")).await.map_err(refused)?;
@@ -170,37 +171,32 @@ impl Server {
         }))
     }
 
-    /// Refuses a new app named `name` for `subject` where it's already an app of someone else whoever
-    /// finds the new one is in, which would answer first, empty.
-    async fn shadows(&self, actor: &str, subject: &str, name: &str) -> Result<(), String> {
-        let finds = if subject.starts_with("users/") { subject.to_string() } else { actor.to_string() };
+    /// Whose app `name` is, of those `actor` finds here: the one for `subject` where there's one, else the network's,
+    /// a group's they're in or their own, as a call by name finds it. None where they find none.
+    async fn found(&self, actor: &str, subject: &str, name: &str) -> Result<Option<String>, String> {
         let bucket = self.config.bucket.clone();
         let keys = tokio::task::spawn_blocking(move || bucket.list("network/deployed/"))
             .await
             .map_err(|e| e.to_string())?
             .map_err(|e| e.to_string())?;
-        for key in keys {
-            let Some((owner, other)) = key.strip_prefix("network/deployed/").and_then(|k| k.rsplit_once('/')) else {
-                continue;
-            };
-            if other != name || owner == subject {
-                continue;
-            }
-            let visible = owner == "network"
-                || owner == finds
-                || (owner.starts_with("groups/") && self.reaches(&finds, "member", owner).await.is_ok());
-            if visible {
-                let to = if owner == actor {
-                    "for yourself (no ONE_SUBJECT)".to_string()
-                } else {
-                    format!("for {owner} (ONE_SUBJECT={owner})")
-                };
-                return Err(refused(format!(
-                    "{name} is {owner}'s, so this would make a second, empty {name} for {subject} that answers first. To update the one there is, deploy it {to}; to make a second one, say `new: true` (`--new`)."
-                )));
+        let owners: Vec<&str> = keys
+            .iter()
+            .filter_map(|k| k.strip_prefix("network/deployed/")?.rsplit_once('/'))
+            .filter(|(_, other)| *other == name)
+            .map(|(owner, _)| owner)
+            .collect();
+        if owners.contains(&subject) {
+            return Ok(Some(subject.to_string()));
+        }
+        for owner in owners {
+            if owner == "network"
+                || owner == actor
+                || (owner.starts_with("groups/") && self.reaches(actor, "member", owner).await.is_ok())
+            {
+                return Ok(Some(owner.to_string()));
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Fetches the app `name` at `from` (`source`, a `commit` or the `ref` whose commit it is, the default branch's
