@@ -82,12 +82,27 @@ async function declared(env: Env<"APPS">, ctx: CallContext): Promise<DeclaredSec
   return out.sort((a, b) => (a.app < b.app ? -1 : a.app > b.app ? 1 : a.order - b.order || (a.component < b.component ? -1 : a.component > b.component ? 1 : 0)));
 }
 
+// How long each app's badge has to answer, in ms, as One Core gave it (`OneCore.Asks`): one that's slow or stuck counts
+// nothing, and the rest still show.
+const DEADLINE = 8_000;
+
+/** `promise`, or a failure once `ms` have gone by. */
+async function within<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`no answer within ${ms} ms`)), ms)));
+  try {
+    return await Promise.race([promise, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function badgeCounts(env: Env<"APPS">, list: readonly DeclaredSection[]): Promise<Map<string, number>> {
   const keys = [...new Set(list.flatMap((s) => (s.badge ? [`${s.app}\0${s.badge}`] : [])))];
   const results = await Promise.allSettled(
     keys.map(async (k) => {
       const [appName, tool] = k.split("\0");
-      const res = await env.APPS.call<{ count?: unknown }>(appName!, tool!, {});
+      const res = await within(env.APPS.call<{ count?: unknown }>(appName!, tool!, {}), DEADLINE);
       return [k, typeof res?.count === "number" ? res.count : null] as const;
     }),
   );
