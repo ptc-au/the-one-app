@@ -187,7 +187,7 @@ impl Server {
             // An app's event, `<app>.<event>`, to the apps that subscribe to it here (`onEvent`).
             "events.emit" => {
                 let who = self.for_subject(who, args["subject"].as_str()).await?;
-                self.emitted(&call.app, text("event"), &args["payload"], &who).await?;
+                self.emitted(&call.app, text("event"), &args["payload"], args["idempotencyKey"].as_str(), &who).await?;
                 Value::Null
             }
             "webhooks.create" => self.webhook(&call.app, text("name"), who).await?,

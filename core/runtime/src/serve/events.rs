@@ -48,7 +48,7 @@ const CLAIMED: i64 = 60;
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 const SCHEMA: [&str; 4] = [
-    "create table events_log (seq integer primary key, at integer not null, name text not null, occurrence text not null)",
+    "create table events_log (seq integer primary key, at integer not null, name text not null, occurrence text not null, key text unique)",
     "create table events_subscriptions (id text primary key, actor text, name text not null, url text not null, secret text not null, previous_secret text, previous_until integer, arguments text not null, expires_at integer, cursor integer not null, active integer not null, last_delivery_at integer, last_error text, failed_since integer)",
     "create table events_outbox (id text primary key, subscription text not null, body text not null, tries integer not null, at integer not null)",
     "create table events_hooks (seq integer not null, app text not null, export text not null, name text not null, data text not null, caller text not null, subject text not null, tries integer not null, at integer not null, primary key (seq, app, export))",
@@ -311,21 +311,29 @@ impl Server {
         app: &str,
         event: &str,
         data: &Value,
+        key: Option<&str>,
         who: &Principal,
     ) -> Result<(), String> {
         let name = format!("{app}.{event}");
         let (_, declared) = self.declared(&name).map_err(|(_, why)| why)?;
         let subject = who.subject.clone().unwrap_or_else(|| "network".into());
         let hooks = self.hooking(&name);
-        let (caller, data) = (who.caller.to_string(), data.clone());
+        let (caller, data, key) = (who.caller.to_string(), data.clone(), key.map(String::from));
         let (name_kept, app_kept, subject_kept) = (name.clone(), app.to_string(), subject.clone());
-        self.events_db(app, &subject, who.actor.as_deref(), move |tx| {
+        let kept = self.events_db(app, &subject, who.actor.as_deref(), move |tx| {
             let at = now();
+            // An event said again with the key it was said with is the one already kept, which a retry of its app's
+            // own outbox (Google Chat's) relies on.
+            if let Some(key) = &key
+                && !tx.exec("select 1 from events_log where key = ?", &[json!(key)], true)?.is_empty()
+            {
+                return Ok(false);
+            }
             let rows = tx.exec("select coalesce(max(seq), 0) + 1 as seq from events_log", &[], true)?;
             let seq = rows[0]["seq"].as_i64().unwrap_or(1);
             let kept = occurrence(&app_kept, &name_kept, &declared, &subject_kept, &data, seq);
             let body = kept.to_string();
-            tx.exec("insert into events_log (seq, at, name, occurrence) values (?, ?, ?, ?)", &[json!(seq), json!(at), json!(name_kept), json!(body)], false)?;
+            tx.exec("insert into events_log (seq, at, name, occurrence, key) values (?, ?, ?, ?, ?)", &[json!(seq), json!(at), json!(name_kept), json!(body), json!(key)], false)?;
             tx.exec("delete from events_log where seq <= ? or at < ?", &[json!(seq - MOST), json!(at - KEPT)], false)?;
             tx.exec("delete from events_subscriptions where expires_at <= ?", &[json!(at)], false)?;
             for sub in tx.exec("select * from events_subscriptions where name = ?", &[json!(name_kept)], true)? {
@@ -340,9 +348,12 @@ impl Server {
                 tx.exec("insert into events_hooks (seq, app, export, name, data, caller, subject, tries, at) values (?, ?, ?, ?, ?, ?, ?, 0, ?)", &row, false)?;
             }
             alarmed(tx)?;
-            Ok(())
+            Ok(true)
         })
         .await?;
+        if !kept {
+            return Ok(());
+        }
         let me = self.clone();
         let (app, subject) = (app.to_string(), subject);
         self.rt.spawn(async move {
