@@ -245,6 +245,6 @@ impl Windows {
                 })
             })
             .collect();
-        serde_json::json!({"gpu": gpu, "atlas": self.atlas.usage()["bytes"], "windows": windows})
+        serde_json::json!({"background": self.background, "gpu": gpu, "atlas": self.atlas.usage()["bytes"], "windows": windows})
     }
 }

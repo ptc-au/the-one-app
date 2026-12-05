@@ -295,6 +295,9 @@ impl Windows {
         for (id, part) in parts {
             self.input(id, part, if background { Input::SurfaceLost } else { Input::Surface });
         }
+        for window in self.windows.values_mut() {
+            (window.on_event)(Event::Background(background));
+        }
     }
 
     /// The app is active, as a phone's is once its system shows it (UIKit's `didBecomeActive`): each window on the

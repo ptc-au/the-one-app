@@ -152,6 +152,9 @@ pub enum Event {
     PutAway,
     /// A phone's root window was hidden, or shown again, as the page over it shows an app (`Windows::hide`).
     Hidden(bool),
+    /// The app went to the background, or came back (`Windows::background`), as an iPhone's does: what it holds meanwhile
+    /// is what its system weighs it by to end it, so it's measured (`crate::memory`).
+    Background(bool),
     /// Its page was frozen, or resumed (`crate::lifecycle`): what it shows asks nothing meanwhile, as if it were put away.
     Frozen(bool),
     /// Its page began a call or a live video, or ended its last (`Screen::awake`): its person is using it, whatever

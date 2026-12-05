@@ -618,6 +618,11 @@ fn events(kind: &Kind, to: &UnboundedSender<Value>, entrypoint: &str, subject: O
                 visible(&shown, &to, !frozen);
                 crate::memory::changed();
             }
+            // The app is in the background or back: what it holds there is measured, as iOS ends the app by it.
+            Event::Background(now) => {
+                crate::memory::background(now);
+                crate::memory::changed();
+            }
             // A frozen page's views ask nothing as servers say what changed, and ask again as it's resumed, as a window
             // put away's do.
             Event::Frozen(now) => {

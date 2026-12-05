@@ -6,13 +6,13 @@
 //! its heap holds (`heap`: Rust's, QuickJS's and the system's frameworks', where its allocator says), and of that its
 //! pages' JS (`js`); what's left is its code and its threads' stacks; and how many command encoders the GPU holds
 //! (`one.client.gpu.encoders`), each with the state it was in (`one.state`: `background`
-//! with nothing on screen, `launcher` while it's summoned, `windows` with an app's window open) and how many windows
+//! with nothing on screen or the app in an iPhone's background, `launcher` while it's summoned, `windows` with an app's window open) and how many windows
 //! were on screen (`one.windows`) and its system (`os.type`, as Telemetry adds a metric's points up whichever device
 //! they're from), so `telemetry metric` shows each state's over time, and over its state's budget
 //! (`budget`) an error (`one.client.memory.over`), as is a page's JS over a quarter of what it may have
 //! (`one.client.memory.js.over`).
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use renderer::platform::Native;
@@ -34,14 +34,26 @@ fn budget(state: &str) -> u64 {
 /// still a moment, has been collected (`renderer::js`'s `IDLE`, 250 ms).
 const SETTLED: Duration = Duration::from_secs(5);
 
+/// How long after the app goes to the background its memory is measured: its renderers have gone and the GPU has freed
+/// what they held, and iOS suspends it a few seconds after.
+const SETTLED_IN_BACKGROUND: Duration = Duration::from_secs(2);
+
 /// How many times what's on screen has changed: a change measured only once nothing's changed since.
 static CHANGES: AtomicU64 = AtomicU64::new(0);
 
-/// What's on screen changed: it's measured once it's settled.
+/// Whether the app is in the background, where its system gives it a few seconds before it suspends it.
+static BACKGROUND: AtomicBool = AtomicBool::new(false);
+
+/// The app went to the background, or came back (`renderer::platform::Event::Background`).
+pub(crate) fn background(now: bool) {
+    BACKGROUND.store(now, Ordering::Relaxed);
+}
+
+/// What's on screen changed: it's measured once it's settled, in the background sooner, as it's suspended in a few seconds.
 pub(crate) fn changed() {
     let change = CHANGES.fetch_add(1, Ordering::Relaxed) + 1;
     crate::spawn(async move {
-        tokio::time::sleep(SETTLED).await;
+        tokio::time::sleep(if BACKGROUND.load(Ordering::Relaxed) { SETTLED_IN_BACKGROUND } else { SETTLED }).await;
         if CHANGES.load(Ordering::Relaxed) == change {
             measure();
         }
@@ -54,7 +66,9 @@ fn measure() {
         let parts = windows.memory();
         let all = parts["windows"].as_array().cloned().unwrap_or_default();
         let shown: Vec<&Value> = all.iter().filter(|window| window["on_screen"] == true).collect();
-        let state = if shown.iter().any(|window| window["panel"] == false) {
+        let state = if parts["background"] == true {
+            "background"
+        } else if shown.iter().any(|window| window["panel"] == false) {
             "windows"
         } else if shown.is_empty() {
             "background"
