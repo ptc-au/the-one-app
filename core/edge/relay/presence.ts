@@ -353,17 +353,24 @@ export class Presence extends DurableObject<Env> {
     if (!alarm || alarm > at) await this.ctx.storage.setAlarm(at);
   }
 
-  /** Has `edge.<name>` sent to each subscription, as an MCP event is (`OneCore.Events`), since `since`. */
+  /**
+   * Has the alert for there being no server sent to each subscription as the network's servers send theirs (`OneCore.Events`
+   * does: `greptimedb.alert_firing`, then `greptimedb.alert_resolved`, with the same data), since `since`, so whoever
+   * is subscribed to those hears it with no change.
+   */
   async alerted(name: "no_server" | "no_server_resolved", since: number, now: number) {
     const { storage } = this.ctx;
     const [subscriptions, network, outbox] = await Promise.all([storage.get<Subscription[]>("subscriptions"), storage.get<string>("network"), storage.get<Delivery[]>("outbox")]);
     const minutes = Math.round((now - since) / 60_000);
-    const summary = name === "no_server"
+    const firing = name === "no_server";
+    const rule = "edge no server";
+    const description = firing
       ? `No server has answered the network's requests for ${minutes} min, and its fallback server hasn't taken over.`
       : `A server answers the network's requests again, after ${minutes} min with none.`;
-    const data = { network: network ?? null, since: new Date(since).toISOString(), ...(name === "no_server_resolved" && { resolved: new Date(now).toISOString() }), summary };
-    const body = JSON.stringify({ eventId: `evt_${random()}`, name: `edge.${name}`, timestamp: new Date(now).toISOString(), data });
-    told(`edge.${name}`, { "one.subscriptions": (subscriptions ?? []).length });
+    const data = { network: network ?? null, rule, labels: {}, value: minutes, detail: null, since: new Date(since).toISOString(), resolved: firing ? null : new Date(now).toISOString(), kind: "edge", reason: null, summary: `${rule}: ${description}` };
+    const event = firing ? "greptimedb.alert_firing" : "greptimedb.alert_resolved";
+    const body = JSON.stringify({ eventId: `evt_${random()}`, name: event, timestamp: new Date(now).toISOString(), data });
+    told(event, { "one.subscriptions": (subscriptions ?? []).length, "one.rule": rule });
     const queued = (subscriptions ?? []).map((subscription) => ({ id: `msg_${random()}`, subscription, body, tries: 0, at: now }));
     await storage.put("outbox", [...(outbox ?? []), ...queued]);
   }
