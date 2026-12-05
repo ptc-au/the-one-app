@@ -1,0 +1,151 @@
+{
+  "Profile, new": {
+    "page": "client/update.html#update&profile=Work",
+    "answers": {
+      "chrome-profiles_list": {
+        "profiles": [
+          {
+            "profile": "Work"
+          },
+          {
+            "profile": "Personal",
+            "saved": 1767139200000
+          }
+        ]
+      }
+    }
+  },
+  "Profile, saved": {
+    "like": "Profile, new",
+    "answers": {
+      "chrome-profiles_list": {
+        "profiles": [
+          {
+            "profile": "Work",
+            "saved": 1767218400000
+          },
+          {
+            "profile": "Personal",
+            "saved": 1767139200000
+          }
+        ]
+      }
+    }
+  },
+  "Profile, opening": {
+    "like": "Profile, new",
+    "answers": {
+      "chrome-profiles_list": {
+        "profiles": [
+          {
+            "profile": "Work",
+            "saved": 1767218400000,
+            "updating": {
+              "session": "s1",
+              "until": 1767227400000,
+              "state": "opening"
+            }
+          },
+          {
+            "profile": "Personal",
+            "saved": 1767139200000
+          }
+        ]
+      }
+    }
+  },
+  "Profile, open on a computer": {
+    "like": "Profile, new",
+    "answers": {
+      "chrome-profiles_list": {
+        "profiles": [
+          {
+            "profile": "Work",
+            "saved": 1767218400000,
+            "updating": {
+              "session": "s1",
+              "until": 1767227400000,
+              "state": "ready",
+              "window": "Alex's Mac"
+            }
+          },
+          {
+            "profile": "Personal",
+            "saved": 1767139200000
+          }
+        ]
+      }
+    }
+  },
+  "Profile, couldn't open": {
+    "like": "Profile, new",
+    "answers": {
+      "chrome-profiles_list": {
+        "profiles": [
+          {
+            "profile": "Work",
+            "updating": {
+              "session": "s1",
+              "until": 1767227400000,
+              "state": "failed",
+              "why": "Chrome isn't installed on that computer."
+            }
+          },
+          {
+            "profile": "Personal",
+            "saved": 1767139200000
+          }
+        ]
+      }
+    }
+  },
+  "Profile, couldn't save": {
+    "like": "Profile, new",
+    "answers": {
+      "chrome-profiles_list": {
+        "profiles": [
+          {
+            "profile": "Work",
+            "updating": {
+              "session": "s1",
+              "until": 1767227400000,
+              "state": "ready",
+              "window": "Alex's Mac",
+              "why": "The browser closed before it could be saved."
+            }
+          },
+          {
+            "profile": "Personal",
+            "saved": 1767139200000
+          }
+        ]
+      }
+    }
+  },
+  "Profile, saving": {
+    "like": "Profile, new",
+    "answers": {
+      "chrome-profiles_list": {
+        "profiles": [
+          {
+            "profile": "Work",
+            "updating": {
+              "session": "s1",
+              "until": 1767227400000,
+              "state": "saving",
+              "stage": "Packing what's signed in"
+            }
+          },
+          {
+            "profile": "Personal",
+            "saved": 1767139200000
+          }
+        ]
+      }
+    }
+  },
+  "Profile, renaming": {
+    "like": "Profile, saved",
+    "page": "client/update.html#rename&profile=Work&name=Client"
+  }
+}

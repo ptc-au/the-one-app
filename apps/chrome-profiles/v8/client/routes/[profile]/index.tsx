@@ -1,7 +1,7 @@
 import { createSignal } from "solid-js";
 import type { RouteSectionProps } from "one";
 import { leave, navigate } from "ui";
-import ChromeProfile from "../profile.tsx";
+import ChromeProfile from "../../profile.tsx";
 
 export const description = "A profile of your person's: its browser, which they sign in on, then Save, and renaming and deleting it";
 export const args = {
