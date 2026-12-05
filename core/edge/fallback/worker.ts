@@ -55,13 +55,13 @@ const STOP = 30_000;
 /** Cloudflare's longest inactivity timeout for a container, which it's given each time it's looked at. */
 const INACTIVE = 6 * 60 * 60_000;
 /**
- * Its size: Cloudflare's most CPU, 4 vCPU, which is billed only as it's used, and 4 GiB of memory, which is billed by
- * the second it's on, whatever's used. PTC's server used 0.8 GiB and 1.5 GiB of page cache with nobody doing much, and
- * at most 2.8 GiB with the cache as it started after a release (4 Dec, on 12 GiB, ~$78 a month awake). On 1 vCPU and
- * 2 GiB every call took 1.2 s more than on PTC's own machine, at its memory's cap with a Chrome open. It used 1.4 GB of
- * its 8 GB disk at most.
+ * Its size: Cloudflare's most CPU, 4 vCPU, which is billed only as it's used, and 3 GiB of memory, which is billed by
+ * the second it's on, whatever's used. On the runtime, PTC's server used at most 2.1 GiB under every app's checks and a
+ * backup, and 2.3 GiB as it took a new build (5 Dec, Cloudflare's containersMetricsAdaptiveGroups), where One Core used
+ * up to 2.9 GiB; what it writes to its disk counts as memory used. On 1 vCPU and 2 GiB every call took 1.2 s more than
+ * on PTC's own machine, at its memory's cap with a Chrome open. It used 2.4 GB of its disk at most.
  */
-const INSTANCE = { vcpu: 4, memoryMib: 4096, diskMb: 4000 };
+const INSTANCE = { vcpu: 4, memoryMib: 3072, diskMb: 4000 };
 /**
  * How many objects start each new image at once, each on a machine Cloudflare picks: a machine none started it on takes
  * 2 s to start it from the place's cache, where one warm left 1 start in 10 after it on such a machine, and four none
