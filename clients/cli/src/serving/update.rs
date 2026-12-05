@@ -212,11 +212,12 @@ pub(super) async fn prepare(
     said: &mut UnboundedReceiver<Heard>,
     program: &Path,
     reports: &Reports,
+    runs: Runs,
 ) -> Result<()> {
     *record = here.save(server, Record::prepare).await?;
     let prepared = async {
         let builds = own(&reports.client, program, latest_builds(server, said).await?).await?;
-        prepared(&reports.client, here, record, server, program, &builds).await
+        prepared(&reports.client, here, record, server, program, &builds, runs).await
     }
     .await;
     if let Err(error) = prepared {
@@ -238,6 +239,7 @@ pub(super) async fn prepared(
     server: &mut Child,
     program: &Path,
     builds: &Map<String, Value>,
+    runs: Runs,
 ) -> Result<()> {
     let mut next = None;
     *record = here.save(server, |record| next = record.latest(builds)).await?;
@@ -245,7 +247,7 @@ pub(super) async fn prepared(
         println!("This device is on the latest builds already.");
         return Ok(());
     };
-    take(client, here, record, program, builds).await?;
+    take(client, here, record, program, builds, runs).await?;
     let current = record.current.as_ref().context("a build it's on")?;
     let taking = if next.build == current.build { format!("{} {}", client::command(), next.program) } else { next.build.clone() };
     println!("Prepared {taking}");
@@ -394,11 +396,11 @@ pub(super) async fn latest_builds(server: &mut Child, said: &mut UnboundedReceiv
 
 /// Takes the latest server build and `one` among the network's `builds`, which `record` names as `next`: the build put
 /// together and checked, and the program replacing this one, the one before kept to go back to.
-pub(super) async fn take(client: &Client, here: &Here, record: &Record, program: &Path, builds: &Map<String, Value>) -> Result<()> {
+pub(super) async fn take(client: &Client, here: &Here, record: &Record, program: &Path, builds: &Map<String, Value>, runs: Runs) -> Result<()> {
     let current = record.current.as_ref().context("a build it's on")?;
     let next = record.next.as_ref().context("a pair it takes")?;
     if next.build != current.build {
-        here.take(builds, &record.told(ServerDaemonStatus::Running), Some(&current.build)).await?;
+        here.take(builds, &record.told(ServerDaemonStatus::Running), Some(&current.build), runs).await?;
     }
     if next.program != current.program {
         // Both are kept beside the one in place, which they're put in place of only as the pair they're in is taken:

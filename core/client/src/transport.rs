@@ -900,6 +900,25 @@ impl Client {
         theirs.servers.map(Some).context("the network's edge doesn't list its servers yet")
     }
 
+    /// What the network's `network/server` says, which server it runs (`null` where it says none, and in a network
+    /// being built, which has no edge), as its presigner gives it to any device of the network, signed by this one: the
+    /// way a server on no list yet learns which to start.
+    pub async fn network_server(&self) -> Result<Value> {
+        let Some(network) = self.link().network else { return Ok(Value::Null) };
+        let ask = json!({"read": "network/server"}).to_string();
+        let mut request = crate::web()?.post(format!("{}/presigner/read", network.address.trim_end_matches('/'))).timeout(CONNECT * 3).body(ask.clone());
+        for (name, value) in network.signed(&self.key, "/presigner/read", &ask)? {
+            request = request.header(name, value);
+        }
+        let response = request.send().await?;
+        let problem = response.headers().get("content-type").is_some_and(|kind| kind.as_bytes().starts_with(b"application/problem+json"));
+        match response.status().as_u16() {
+            404 if !problem => Ok(Value::Null),
+            200 if !problem => Ok(serde_json::from_slice(&response.bytes().await?).unwrap_or(Value::Null)),
+            status => bail!("the presigner answered {status} for network/server: {}", response.text().await.unwrap_or_default()),
+        }
+    }
+
     /// `data` encrypted to the network's edge, as its edge says its key is now (`/sign-in/mine`, over TLS to it), for
     /// what `about` says: a server passes it on and reads or changes nothing of it.
     pub(crate) async fn sealed_for_edge(&self, about: &str, data: &[u8]) -> Result<String> {

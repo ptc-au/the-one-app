@@ -39,6 +39,7 @@ impl std::error::Error for Unlisted {}
 
 /// The network at `address`, as the server whose folder is `here` and which is for `who` asks it.
 pub(super) struct Asking {
+    client: Arc<Client>,
     network: client::Network,
     key: iroh::SecretKey,
     me: String,
@@ -46,12 +47,12 @@ pub(super) struct Asking {
 }
 
 impl Asking {
-    pub(super) fn new(here: &Here, address: &str, who: &str) -> Result<Self> {
+    pub(super) fn new(client: &Arc<Client>, here: &Here, address: &str, who: &str) -> Result<Self> {
         // The server's own token: the list of servers it's on (`OneCore.Edge.token/0`).
         let token = BASE64URL_NOPAD.encode(json!({"list": format!("{who}/")}).to_string().as_bytes());
         let key = client::key(&here.folder.join("home/key"))?;
         let me = key.public().to_string();
-        Ok(Self { network: client::Network { address: address.to_owned(), token }, key, me, web: client::web()? })
+        Ok(Self { client: client.clone(), network: client::Network { address: address.to_owned(), token }, key, me, web: client::web()? })
     }
 
     fn at(&self, path: &str) -> String {
@@ -148,9 +149,13 @@ impl Asking {
             };
             match chosen.await {
                 Ok((runs, true, _)) => return runs,
-                // A server the network doesn't list yet, as a new network's first or one `one serve on` is adding,
-                // reads none of it: One Core's server lets it in (`OneCore.Servers.joined?/2`).
-                Err(error) if error.is::<Unlisted>() => return Runs::Elixir,
+                // A server the network doesn't list yet, as one `one serve on` is adding, is refused the rest of it, and
+                // reads which server the network runs as this machine's device (`Client::network_server`): none lists
+                // none in a new network's first, which One Core's server lets in (`OneCore.Servers.joined?/2`).
+                Err(error) if error.is::<Unlisted>() => match self.client.network_server().await {
+                    Ok(said) => return Runs::of(&said),
+                    Err(error) => println!("Couldn't ask the network's edge which server it runs, so it's asked again: {error:#}"),
+                },
                 Ok((runs, false, held)) if !held.is_empty() => println!(
                     "Waiting for {} to be gone before it starts the {} server, so the two never serve the network at once",
                     held.join(", "),

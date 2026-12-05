@@ -186,8 +186,8 @@ impl Here {
     /// Takes the latest server build among the network's `builds` (`latest`), put together from its runtime and
     /// its code, and has it say which it is, told what the server is, `told`, which starts its VM and loads its
     /// NIFs: a build that can't do that here goes, as does one older than the build `on`. Gives its name. One that's
-    /// here already is taken as it is.
-    pub(super) async fn take(&self, builds: &Map<String, Value>, told: &Told, on: Option<&str>) -> Result<String> {
+    /// here already is taken as it is. Only the server the network runs, `runs`, is checked.
+    pub(super) async fn take(&self, builds: &Map<String, Value>, told: &Told, on: Option<&str>, runs: Runs) -> Result<String> {
         let name = latest(builds)
             .with_context(|| format!("The network has no server for {} yet: `tooling/release` makes one.", target()))?
             .to_owned();
@@ -204,19 +204,19 @@ impl Here {
         let kept = self.runtime(&builds["server-runtime"]).await?;
         linked(&kept, &unpacking).with_context(|| format!("the build {name} couldn't be put together"))?;
         unpack("server-code", &builds["server-code"], &unpacking).await?;
-        // Each server the build has is checked: One Core's release, and the runtime's (`serve --check`).
+        // The server the network runs is checked (`network/server`): One Core's release, or the runtime's (`serve --check`).
         let mut checks = vec![];
-        if release(&unpacking).exists() {
+        if runs == Runs::Elixir && release(&unpacking).exists() {
             let mut check = command(release(&unpacking));
             check.args(["eval", "OneCore.Release.check()"]).env("ONE_SERVER_STATUS", told.to_string());
             checks.push(check);
         }
-        if unpacking.join("v8/serve").exists() {
+        if runs == Runs::Runtime && unpacking.join("v8/serve").exists() {
             let mut check = command(unpacking.join("v8/serve"));
             check.arg("--check").env("ONE_SERVER_STATUS", told.to_string()).env("ONE_BUILD", &name);
             checks.push(check);
         }
-        ensure!(!checks.is_empty(), "the build {name} has no server to run");
+        ensure!(!checks.is_empty(), "the build {name} has no {} server to run", runs.name());
         let mut output = None;
         for check in checks {
             let done = ran(check, Duration::from_secs(300)).await?;

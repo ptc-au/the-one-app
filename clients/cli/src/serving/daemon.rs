@@ -71,7 +71,7 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
     if record.pair().is_some_and(|pair| !here.build(&pair.build).exists()) {
         let build = match here.newest_build() {
             Some(build) => build,
-            None => here.take(&released().await?, &record.told(ServerDaemonStatus::Starting), None).await?,
+            None => here.take(&released().await?, &record.told(ServerDaemonStatus::Starting), None, Runs::of(&client.network_server().await?)).await?,
         };
         record = here.change(|record| {
             *record = Record {
@@ -104,7 +104,7 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
     let (relays, mut relay_told) = relay::Relays::new(here, &address)?;
     #[cfg(not(target_os = "linux"))]
     let (_relays, mut relay_told) = tokio::sync::mpsc::unbounded_channel::<Told>();
-    let runs = switch::Asking::new(here, &address, &who)?.chosen().await;
+    let runs = switch::Asking::new(client, here, &address, &who)?.chosen().await;
     let launch = Launch {
         runs,
         address,
@@ -141,7 +141,7 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
         tokio::select! {
             _ = &mut taking, if !newer => newer = true,
             heard = server.said.recv() => match heard {
-                Some(Heard { said: Some(Said::Prepare), .. }) => prepare(here, &mut record, &mut server.child, &mut server.said, &program, reports).await?,
+                Some(Heard { said: Some(Said::Prepare), .. }) => prepare(here, &mut record, &mut server.child, &mut server.said, &program, reports, launch.runs).await?,
                 Some(Heard { said: Some(Said::Go), .. }) => {
                     go(here, &mut record, &mut server, &launch, reports).await?;
                     // The build that took over is told who's connected to the relay, which the one before was.

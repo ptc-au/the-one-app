@@ -195,6 +195,7 @@ pub use builds::*;
 pub use daemon::*;
 pub use membership::*;
 use record::*;
+use runs::Runs;
 pub use update::*;
 
 /// What's the server's own of how the system keeps it running (`client::system`): on Linux, where systemd waits for it to
