@@ -189,17 +189,19 @@ export const marketplace = query({
   },
 });
 
+async function findApp(env: Env<"APPS">, artifact: string) {
+  const found = (await buildMarketplace(env)).apps.find((a) => a.app === artifact);
+  if (!found) throw new RefusedError(`${artifact} isn't in the Marketplace. \`marketplace\` lists what is.`);
+  return { app: found };
+}
+
 export const appPage = query({
   name: "app",
   description:
     "An app's page in the Marketplace, by its artifact, as `marketplace` lists it: what it is, who it runs for and what it requires. It's the App Store's screen of it, at /app-store/network%2Fapps%2Fnotes.",
   args: onlyAppArgs,
   returns: { type: "object", required: ["app"], properties: { app: listedSchema } },
-  async handler(args, env: Env<"APPS">) {
-    const found = (await buildMarketplace(env)).apps.find((a) => a.app === args.app);
-    if (!found) throw new RefusedError(`${args.app} isn't in the Marketplace. \`marketplace\` lists what is.`);
-    return { app: found };
-  },
+  handler: (args, env: Env<"APPS">) => findApp(env, args.app),
 });
 
 export const details = query({
@@ -207,11 +209,7 @@ export const details = query({
     "Everything else an app is made of, as `app` gives it, which its tools and whether it's trusted say: the App Store's See All, at /app-store/network%2Fapps%2Fnotes/details.",
   args: onlyAppArgs,
   returns: { type: "object", required: ["app"], properties: { app: listedSchema } },
-  async handler(args, env: Env<"APPS">) {
-    const found = (await buildMarketplace(env)).apps.find((a) => a.app === args.app);
-    if (!found) throw new RefusedError(`${args.app} isn't in the Marketplace. \`marketplace\` lists what is.`);
-    return { app: found };
-  },
+  handler: (args, env: Env<"APPS">) => findApp(env, args.app),
 });
 
 export const app = defineApp({
