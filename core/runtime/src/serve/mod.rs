@@ -249,7 +249,14 @@ impl Server {
     /// own behind the wall, which may use only what its functions' `permissions` name, and only where this machine
     /// can make the wall (`env.RUNTIME.wall`).
     pub async fn load(&self, built: Built, from: Value, trusted: bool, owner: &str) -> Result<()> {
-        let code = hex::encode(&Sha256::digest(&built.files[&built.entry])[..8]);
+        // What a client keeps its files by (`ui://<app>/<code>/…`, which never change): a change to a screen is a new one too.
+        let mut version = Sha256::new();
+        version.update(&built.files[&built.entry]);
+        for (path, bytes) in &built.client {
+            version.update(path.as_bytes());
+            version.update(bytes);
+        }
+        let code = hex::encode(&version.finalize()[..8]);
         let mut untrusted = None;
         let described: Value = if trusted {
             serde_json::from_str(&self.node.load(&built.app, built.files, &built.entry).await?)?

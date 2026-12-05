@@ -60,6 +60,16 @@ impl Server {
         self.tell("changed", params, whose);
     }
 
+    /// Tells the clients watching that the apps moved, as One Core's `OneCore.Apps.changed/5` does: the version each
+    /// app runs at, by who it's for, so a client asks again for its files and loads the open pages that are stale.
+    pub fn told_apps(self: &Arc<Self>) {
+        let mut apps = serde_json::Map::new();
+        for app in self.apps.read().unwrap().values() {
+            apps.entry(app.owner.clone()).or_insert_with(|| json!({}))[&app.name] = json!(app.code);
+        }
+        self.tell("changed", json!({ "library": self.library().code, "apps": apps }), None);
+    }
+
     /// The network's update, told to the clients watching as it changes (`OneCore.Release.instructed/1`), from the
     /// edge or as it says this server's status.
     pub fn tell_updates(self: &Arc<Self>) {

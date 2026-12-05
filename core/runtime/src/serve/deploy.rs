@@ -294,6 +294,7 @@ impl Server {
                     name.to_string(),
                     Seen { key: format!("network/deployed/{subject}/{name}"), code, from: source.from.clone(), why: None },
                 );
+                self.told_apps();
                 Ok(())
             }
             other => {

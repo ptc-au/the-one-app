@@ -110,6 +110,7 @@ impl Server {
             };
             seen.insert(listing.name.clone(), listing.seen(why));
         }
+        self.told_apps();
         Ok(())
     }
 
