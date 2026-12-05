@@ -237,6 +237,8 @@ export interface Artifact {
     readonly truncated: boolean;
     readonly cursor?: string;
   }>;
+  /** A short-lived presigned URL to read or write `key`, with an optional download `filename`. */
+  link(key: string, options?: { readonly method?: "GET" | "PUT"; readonly filename?: string; readonly expiresIn?: number }): Promise<{ readonly url: string }>;
 }
 
 /** `env.BLOBS`: the subject's artifact of this app, and the artifacts it may create and open. */
