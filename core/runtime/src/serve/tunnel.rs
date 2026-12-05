@@ -20,7 +20,7 @@ const AGAIN: Duration = Duration::from_secs(5);
 
 /// The cloudflared it runs, for each kind of machine, with its SHA-256, from Cloudflare's releases: One Core's pin,
 /// which the network server's image is given it from too (`tooling/server-image`).
-const PIN: &str = include_str!("../../../server/priv/cloudflared.json");
+const PIN: &str = include_str!("../../cloudflared.json");
 
 pub struct Tunnel {
     /// Where the edge reaches it: a network on one machine has no tunnels.

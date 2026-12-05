@@ -10,7 +10,7 @@
   // A release tells the edge it has published (`/relay/released`), and every five minutes it reads what the core has
   // released anyway, which the network's servers take (`updater/core.ts`): a network the release doesn't know of hears so.
   "triggers": { "crons": ["*/5 * * * *"] },
-  // The rules every agent is told first, which servers tell it too (`core/server/priv/rules.md`), as text.
+  // The rules every agent is told first (`mcp/rules.md`), as text.
   "rules": [{ "type": "Text", "globs": ["**/*.md"] }],
   // The network's updater (`updater/updater.ts`) and when a list of servers last changed (`Changes` in
   // `presigner/presigner.ts`), which take a deploy's code once they're idle, or after 5 seconds where they're busy; and

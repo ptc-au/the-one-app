@@ -33,7 +33,7 @@ if [[ $status == 200 ]]; then
   exit 0
 fi
 
-pin=$root/core/server/priv/cloudflared.json
+pin=$root/core/runtime/cloudflared.json
 podman build --platform linux/amd64 --pull=newer \
   --label org.opencontainers.image.source=https://github.com/ptc-au/the-one-app \
   --build-arg RUNTIME_BUILD="$runtime_build" \

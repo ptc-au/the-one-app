@@ -15,7 +15,7 @@ import { networkApp } from "../presigner/presigner.ts";
 import { SPEAKS } from "../relay/common.ts";
 import { newest } from "./seen.ts";
 import { Code, http, is, nobody, problem, status, type RpcError } from "../status.ts";
-import rules from "../../server/priv/rules.md";
+import rules from "./rules.md";
 
 /** Who a request is from, as the app that signs people in says. */
 interface Who {

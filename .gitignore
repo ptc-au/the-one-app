@@ -1,17 +1,10 @@
-_build/
-deps/
 target/
 node_modules/
-*.beam
-erl_crash.dump
 __pycache__/
 .DS_Store
-# One Core's Rust NIFs as they're built for the server to load and for each kind of machine beside their source, a
-# app's NIFs and programs as they're built beside their source
-/core/server/priv/native/
 # Code mode's interpreter, bundled (`core/runtime/codemode`)
-/core/server/priv/codemode.js
-/core/server/nif/*/*.so
+/core/runtime/codemode/dist/
+# An app's NIFs and programs as they're built beside their source
 /apps/*/server/nif/*/*.so
 /apps/*/server/bin/*/linux-*
 /apps/*/server/bin/*/macos-*

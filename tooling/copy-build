@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Starts a worktree that hasn't built yet from a copy of the build of the worktree beside it that built last: what
-# Cargo and Mix build into (`target/`, `_build/`, `deps/`). On a file system that shares a copy's blocks, as btrfs does
+# Cargo builds into (`target/`). On a file system that shares a copy's blocks, as btrfs does
 # here, it's copied at once and takes no room. Each tool then builds only what differs, in seconds, rather than every
 # package it uses, in minutes. Where it can't be copied that way, nothing is. Not bun's `node_modules/`, which
 # `bun install` links from its cache in a second: those links are files of the cache, which btrfs won't share with a
 # worktree made with copy-on-write off, as T3's are, and one such file failed the whole copy (23 Nov: first networks of
 # 12 minutes, Rust built from nothing).
-# `tooling/network` and `mix compile` (`core/server/mix.exs`) run it in a worktree with no `target/`; run it yourself
+# `tooling/network` runs it in a worktree with no `target/`; run it yourself
 # before a first `cargo build`. Of the worktrees beside it, the one whose build is fewest commits away is copied first,
 # then of those one that builds from the same Cargo manifests, then the one that built last. Same manifests came first,
 # and a release's checkout, which moves to every commit without building, was copied at 3,113 commits behind over
@@ -32,7 +32,7 @@ here=$(git rev-parse --show-toplevel)
 cd "$here"
 [[ ! -e $own ]] || { echo "$here has a build already." >&2 && exit 1; }
 
-# Cargo and Mix build again what's newer than its build, and a checkout's files are all newer than a build taken from
+# Cargo builds again what's newer than its build, and a checkout's files are all newer than a build taken from
 # elsewhere. So each file that's the same there takes the time it has there, and the rest are newer than anything
 # copied. Same means the same in both working trees, uncommitted changes too.
 differs() { git -C "$1" diff --no-renames --name-only -z HEAD && git -C "$1" ls-files -oz --exclude-standard; }
@@ -41,7 +41,7 @@ head=$(git rev-parse HEAD)
 git worktree list --porcelain | sed -n 's/^worktree //p' | while read -r there; do
   [[ $there != "$here" ]] && built=$(stat -c %Y "$there"/$marker 2>/dev/null) || continue
   same=0 && git -C "$there" diff --quiet "$head" -- Cargo.lock ':(glob)**/Cargo.toml' && same=1
-  # How many commits Cargo and Mix build again here: those between the two checkouts, and those since the build was
+  # How many commits Cargo builds again here: those between the two checkouts, and those since the build was
   # made, which a checkout that was moved without building again (a release's) has more of than its checkout says. A
   # build of a commit weeks away took four minutes to catch up (28 Nov), one of a commit beside it, seconds.
   apart=$(git rev-list --count "$head...$(git -C "$there" rev-parse HEAD)" 2>/dev/null) || continue
@@ -51,11 +51,11 @@ done | sort -k2,2n -k1,1nr -k3,3nr | cut -d' ' -f4- | while read -r there; do
   # Cargo holds this lock while it builds there, and a copy taken meanwhile could be half of a build.
   lock=$there/target/debug/.cargo-build-lock
   [[ -e $lock ]] || continue
-  # What's here already, as `mix deps.get` fetches `deps/`, stays. The edge's builds (`target/edge-*`) are made anew
+  # What's here already stays. The edge's builds (`target/edge-*`) are made anew
   # each time (`core/edge/edge.js`), with bun's links in them, so they're left, and so is what `tooling/release` puts
   # in `target/` that no build starts from (`builds`, `release-builds`, `release-cache`): a release's checkout had 60,000
   # files there, 3 s of every copy (30 Nov).
-  folders=$(git -C "$there" ls-files -oi --exclude-standard --directory | grep -E '(^|/)(target|_build|deps)/$|^clients/app/gen/android/' |
+  folders=$(git -C "$there" ls-files -oi --exclude-standard --directory | grep -E '(^|/)target/$|^clients/app/gen/android/' |
     while read -r folder; do
       if [[ $folder == target/ ]]; then
         for built in "$there"/target/*/; do
@@ -106,7 +106,7 @@ done | sort -k2,2n -k1,1nr -k3,3nr | cut -d' ' -f4- | while read -r there; do
 done
 # Nothing to copy from: the build starts from nothing, in folders that can be cloned from by the next worktree.
 if [[ ! -e target/debug ]]; then
-  for folder in target core/server/_build core/server/deps; do
+  for folder in target; do
     mkdir -p "$folder" && { chattr -C "$folder" 2>/dev/null || true; }
   done
   echo "No build to copy: the first build here is of the whole Rust workspace, which takes many minutes. Once it's built, it's what a new worktree copies." >&2

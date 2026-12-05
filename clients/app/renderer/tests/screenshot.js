@@ -619,23 +619,25 @@ async function scrolling(page, frame, scene, motion) {
 const LATENCY_MS = 150
 const OPENS_WITHIN_MS = 300
 
-// Every app's tools, named as a client calls them (`<app>_<tool>`), as each app's `tools/0` says, and those a client
-// answers from what it keeps as a page opens: those that only read, as those and One Core's own definitions say
-// (`read_only: true`).
+// Every app's tools, named as a client calls them (`<app>_<tool>`), and those a client answers from what it keeps as a
+// page opens: those that only read, One Core's by `readOnlyHint` (`core/runtime/src/serve/tools.json`) and an app's
+// each `query` it exports (`apps/<app>/v8/server/`).
 const { tools, kept } = (() => {
   const [tools, kept] = [new Set(), new Set()]
-  const read = (file, prefix) => {
-    const text = readFileSync(file, "utf8")
-    const named = [...text.matchAll(/name: "([\w-]+)"/g)]
-    named.forEach((match, at) => {
-      if (prefix) tools.add(prefix + match[1])
-      if (/read_only: true/.test(text.slice(match.index, named[at + 1]?.index ?? text.length))) kept.add(prefix + match[1])
-    })
+  for (const tool of JSON.parse(readFileSync(join(root, "core/runtime/src/serve/tools.json"), "utf8"))) {
+    tools.add(tool.name)
+    if (tool.annotations?.readOnlyHint) kept.add(tool.name)
   }
-  read(join(root, "core/server/lib/one_core/tools/definitions.ex"), "")
   for (const app of readdirSync(join(root, "apps"))) {
-    const server = join(root, "apps", app, "server")
-    if (existsSync(server)) for (const file of readdirSync(server, { recursive: true })) if (String(file).endsWith(".ex")) read(join(server, String(file)), `${app}_`)
+    const server = join(root, "apps", app, "v8", "server")
+    if (!existsSync(server)) continue
+    for (const file of readdirSync(server, { recursive: true })) {
+      if (!/\.tsx?$/.test(String(file))) continue
+      for (const [, name, kind] of readFileSync(join(server, String(file)), "utf8").matchAll(/^export const (\w+?)_? = (query|mutation|tool)\(/gm)) {
+        tools.add(`${app}_${name}`)
+        if (kind === "query") kept.add(`${app}_${name}`)
+      }
+    }
   }
   return { tools, kept: [...kept] }
 })()
