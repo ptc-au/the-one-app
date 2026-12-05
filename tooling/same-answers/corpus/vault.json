@@ -142,6 +142,55 @@
   },
   {
    "as": "owner",
+   "tool": "vault_set",
+   "args": {
+    "item": "Token",
+    "field": "token",
+    "value": "abc123",
+    "hosts": [
+     "api.example.com"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "vault_set",
+   "args": {
+    "item": "Token",
+    "field": "token",
+    "value": "abc123"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "vault_set",
+   "args": {
+    "item": "Token",
+    "field": "token",
+    "value": "def456"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "vault_set",
+   "args": {
+    "item": "Token",
+    "field": "token",
+    "value": "ghi789",
+    "if_unmodified_since": 1
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "vault_set",
+   "args": {
+    "item": "Notes",
+    "field": "password",
+    "value": "hunter2"
+   }
+  },
+  {
+   "as": "owner",
    "tool": "vault_list",
    "args": {}
   },

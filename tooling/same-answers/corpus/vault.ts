@@ -26,6 +26,12 @@ export function generate(b: Builder, tools: any[], weights: Record<string, numbe
   // A field kept, and what's done with it.
   b.add("owner", "vault_set", { item: "Notes", field: "username", value: "andre", secret: false, hosts: ["example.com"] });
   b.add("owner", "vault_set", { item: "Notes", field: "username", value: "andre", secret: false });
+  // A secret kept, given again as it is, replaced, refused where the item changed since, and added beside a field.
+  b.add("owner", "vault_set", { item: "Token", field: "token", value: "abc123", hosts: ["api.example.com"] });
+  b.add("owner", "vault_set", { item: "Token", field: "token", value: "abc123" });
+  b.add("owner", "vault_set", { item: "Token", field: "token", value: "def456" });
+  b.add("owner", "vault_set", { item: "Token", field: "token", value: "ghi789", if_unmodified_since: 1 });
+  b.add("owner", "vault_set", { item: "Notes", field: "password", value: "hunter2" });
   b.add("owner", "vault_list");
   b.add("owner", "vault_access", { item: "Notes", who: "agents" });
   b.add("owner", "vault_access", { item: "Notes", who: "agents", on: false });
