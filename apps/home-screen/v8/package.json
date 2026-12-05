@@ -1,0 +1,7 @@
+{
+  "name": "home-screen",
+  "private": true,
+  "dependencies": {
+    "xstate": "5.33.3"
+  }
+}

@@ -1,14 +1,16 @@
-// General, as Settings draws it: whether the desktop app opens at login.
-import { createSignal, Show } from "solid-js";
-import { client, List, Row, Screen, Section, Switch, toast } from "ui";
+// General, as Settings draws it: what the app does on this computer by itself, which a phone has none of: whether it
+// opens at login, and the launcher's shortcut (shortcut.tsx, as onboarding's Open from anywhere has it).
+import { createSignal, Show } from "solid-js"
+import { client, List, Row, Screen, Section, Switch, toast } from "ui"
+import { shortcut, ShortcutControl } from "./shortcut.tsx"
 
-const [login, setLogin] = createSignal<boolean | null>();
-client().then((now) => setLogin(now.login ?? null));
+const [login, setLogin] = createSignal<boolean | null>()
+client().then((now) => setLogin(now.login ?? null))
 const choose = (on: boolean) =>
   client({ login: on }).then(
     () => setLogin(on),
     (error: Error) => toast(error.message),
-  );
+  )
 
 export default function General() {
   return (
@@ -20,6 +22,11 @@ export default function General() {
           </List>
         </Section>
       </Show>
+      <Show when={shortcut()}>
+        <Section heading="Launcher Shortcut">
+          <ShortcutControl />
+        </Section>
+      </Show>
     </Screen>
-  );
+  )
 }

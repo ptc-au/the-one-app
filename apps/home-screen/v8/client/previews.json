@@ -1,0 +1,97 @@
+{
+ "App Library": {
+  "like": "Home, two pages",
+  "page": "client/index.html#/library",
+  "motions": {
+   "Open a category": {
+    "$ref": "#/$defs/d58"
+   },
+   "Open a category with less motion": {
+    "from": {
+     "role": "group",
+     "name": "Utilities"
+    },
+    "gesture": {
+     "moves": [
+      {
+       "ms": 90
+      }
+     ]
+    },
+    "follow": {
+     "$ref": "#/$defs/d59"
+    },
+    "reducedMotion": true
+   }
+  }
+ },
+ "Launcher, App Library": {
+  "like": "Home, two pages",
+  "page": "client/index.html#/library",
+  "size": [
+   1040,
+   671
+  ],
+  "answers": {
+   "$ref": "#/$defs/d60"
+  },
+  "motions": {
+   "Open a category on a loaded Mac": {
+    "from": {
+     "role": "group",
+     "name": "Utilities"
+    },
+    "gesture": {
+     "moves": []
+    },
+    "frameMs": 92
+   },
+   "Open a category": {
+    "$ref": "#/$defs/d58"
+   }
+  }
+ },
+ "App Library, a held app's menu, its Add to": {
+  "like": "Home, three groups",
+  "page": "client/index.html#/library",
+  "answers": {
+   "home-screen_pages": {
+    "who": "users/mira",
+    "arranges": true,
+    "pages": [
+     {
+      "$ref": "#/$defs/d2"
+     },
+     {
+      "items": [
+       {
+        "$ref": "#/$defs/d22"
+       },
+       {
+        "$ref": "#/$defs/d24"
+       },
+       {
+        "$ref": "#/$defs/d26"
+       }
+      ],
+      "hidden": false
+     }
+    ],
+    "library": {
+     "$ref": "#/$defs/d30"
+    },
+    "widgets": [],
+    "apps": {
+     "$ref": "#/$defs/d55"
+    }
+   }
+  },
+  "taps": [
+   {
+    "role": "button",
+    "name": "Journal",
+    "hold": 600
+   }
+  ]
+ }
+}
