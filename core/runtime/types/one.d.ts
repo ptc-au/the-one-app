@@ -252,7 +252,8 @@ export interface Blobs extends Artifact {
 
 /**
  * `env.FETCH`: `fetch`, recorded. With `vault`, the edge adds that Vault item's secret or OAuth token (refreshed with
- * the scopes apps ask for), so app code never sees it; `account` picks one where the item holds several.
+ * the scopes apps ask for), so app code never sees it; `account` picks one where the item holds several. For an item
+ * of named fields (a key's id and token), a `{{field}}` in the URL or a header is replaced by that field's value.
  */
 export type Fetch = (
   input: string | URL | Request,
