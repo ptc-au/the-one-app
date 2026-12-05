@@ -2857,5 +2857,25 @@
     "taps": [
       "Alex's Laptop"
     ]
+  },
+  "A device, holding your key": {
+    "like": "A Device's Key, Slow",
+    "latency": 0,
+    "taps": [
+      "Alex's Laptop"
+    ]
+  },
+  "A device, not holding your key": {
+    "like": "A device, holding your key",
+    "answers": {
+      "encryption_key": {
+        "slot": null,
+        "devices": [],
+        "asking": []
+      }
+    },
+    "taps": [
+      "Alex's Laptop"
+    ]
   }
 }
