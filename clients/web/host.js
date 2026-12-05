@@ -966,10 +966,29 @@ export const invoke = (command, ...args) => {
 export const address = (view) => {
   const [app, ...page] = view.entrypoint.split("/")
   const version = versions.get(view.subject)?.get(app)
+  if (version) preload(view, app, version)
   const at = `${apps}/${view.host}/${version ? `${app}@${version}` : app}/${page.join("/")}`
   // It's drawn by the renderer, in its frame (`renderer/`), which loads the page's own and says what it needs.
   const runtime = runtimes.get(`${view.subject ?? ""}|${view.entrypoint}`) ?? 0
   return `${location.origin}/renderer/?runtime=${runtime}#${at}`
+}
+
+/// The files of apps' versions this tab has asked for ahead of their pages, by address, each once.
+/** @type {Set<string>} */
+const preloaded = new Set()
+/// Asks the edge for every file of `app`'s `version` as its page opens, as a page preloads what it loads next: what the
+/// edge hasn't kept it reads from a server now, beside the frame starting, where it read each the first time an app
+/// opened, as the file before it had loaded and named it, one server's answer after another. The frame, whose origin
+/// is its own, loads each itself, so what comes back here is dropped, and one that fails is the frame's to say.
+/** @param {{ subject?: string, host: string }} view @param {string} app @param {string} version */
+function preload({ subject, host }, app, version) {
+  const prefix = `ui://${app}/${version}/`
+  for (const { uri } of kept.lists[subject ?? ""]?.resources ?? []) {
+    const at = `${apps}/${host}/${app}@${version}/${uri.slice(prefix.length)}`
+    if (!uri.startsWith(prefix) || preloaded.has(at)) continue
+    preloaded.add(at)
+    fetch(at).then((response) => response.body?.cancel(), () => {})
+  }
 }
 
 /// What an app's frame may do. Its address is this page's, so it's given an origin of its own, which reaches

@@ -641,10 +641,16 @@ function withCookies(answer: Response, cookies: string[] = []) {
  * last part first (`notes.family.groups`).
  *
  * `<app>@<version>` in place of the second `<app>` is that version's file, which never changes, so it's kept in
- * Cloudflare's cache for whoever asked and answered from there, with no server asked. A page asked for by its app's
- * name alone loads the rest by its version, as its `<base>` says: its frame's origin is its own and opaque, which
- * browsers give no HTTP cache, so this cache is the only one its files have.
+ * Cloudflare's cache for whoever asked and answered from there, with no server asked, and in the browser's (`private,
+ * immutable`). A page asked for by its app's name alone loads the rest by its version, as its `<base>` says.
+ *
+ * A file is read from a server once at a time in an isolate: the web client asks for all of a version's files as its
+ * page opens (`preload` in clients/web/host.js), and the page's frame, asking for one as it's read, is answered by
+ * that read.
  */
+/** The apps' files this isolate is reading from a server, by where each is kept, so one asked for while it's read waits for that read (`file`). */
+const reading = new Map<string, Promise<Response>>();
+
 async function file(request: Request, env: Env, url: URL, ctx: ExecutionContext) {
   const [session, host, named, ...path] = url.pathname.slice("/apps/".length).split("/");
   const [app, pinned] = named.split("@");
@@ -671,16 +677,24 @@ async function file(request: Request, env: Env, url: URL, ctx: ExecutionContext)
   if (!version) return failed(404, `There's nothing at ${where}`);
   // Kept for whoever it was read for, as a server may answer another person otherwise.
   const kept = new Request(`${url.origin}/apps/${who.who}/${host}/${app}@${version}/${path.join("/")}`);
-  let found = await caches.default.match(kept);
-  if (!found) {
-    const read = await ask<{ contents: { blob?: string; text?: string; mimeType: string }[] }>("resources/read", { uri: `ui://${app}/${version}/${path.join("/")}` });
-    if (read instanceof Response) return read;
-    const content = read.contents?.[0];
-    if (!content) return failed(404, `There's nothing at ${where}`);
-    const body = content.blob ? Uint8Array.from(atob(content.blob), (char) => char.charCodeAt(0)) : content.text;
-    found = new Response(body, { headers: { "content-type": content.mimeType.replace(";profile=mcp-app", ""), "cache-control": "public, max-age=31536000, immutable" } });
-    ctx.waitUntil(caches.default.put(kept, found.clone()));
+  let loading = reading.get(kept.url);
+  if (!loading) {
+    loading = (async () => {
+      const found = await caches.default.match(kept);
+      if (found) return found;
+      const read = await ask<{ contents: { blob?: string; text?: string; mimeType: string }[] }>("resources/read", { uri: `ui://${app}/${version}/${path.join("/")}` });
+      if (read instanceof Response) return read;
+      const content = read.contents?.[0];
+      if (!content) return failed(404, `There's nothing at ${where}`);
+      const body = content.blob ? Uint8Array.from(atob(content.blob), (char) => char.charCodeAt(0)) : content.text;
+      const made = new Response(body, { headers: { "content-type": content.mimeType.replace(";profile=mcp-app", ""), "cache-control": "public, max-age=31536000, immutable" } });
+      ctx.waitUntil(caches.default.put(kept, made.clone()));
+      return made;
+    })().finally(() => reading.delete(kept.url));
+    reading.set(kept.url, loading);
   }
+  const found = (await loading).clone();
+  if (!found.ok) return found;
   const headers = {
     "content-type": found.headers.get("content-type") ?? "",
     // What an app's page may load, which is what an MCP App may by default and what the app lets one
