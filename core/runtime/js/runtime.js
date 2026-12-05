@@ -588,7 +588,8 @@ class Request {
     this.url = String(input);
     this.method = init.method ?? "GET";
     this.headers = new Headers(init.headers ?? {});
-    this.#body = new Response(init.body ?? null);
+    this.body = init.body ?? null;
+    this.#body = new Response(this.body);
   }
   #body;
   text() { return this.#body.text(); }
@@ -684,10 +685,13 @@ const crypto = {
  * body goes from the host, and the response's body stays there until it's read.
  */
 async function fetch(input, init = {}) {
+  // A Request is what it says (`aws4fetch` signs one), where `init` overrides it.
+  const request = input instanceof Request ? input : null;
   const href = typeof input === "string" ? input : input instanceof url.URL ? input.href : input.url;
   const headers = {};
-  for (const [k, v] of new Headers(init.headers ?? {})) headers[k] = v;
-  const args = { url: href, method: init.method ?? "GET", headers };
+  for (const [k, v] of new Headers(init.headers ?? request?.headers ?? {})) headers[k] = v;
+  init = { ...init, body: init.body ?? request?.body };
+  const args = { url: href, method: init.method ?? request?.method ?? "GET", headers };
   if (typeof init.vault === "string") args.vault = init.vault;
   if (typeof init.account === "string") args.account = init.account;
   if (init.query != null) args.query = init.query;
@@ -707,8 +711,15 @@ class Headers {
   get(k) { return this.#map.get(String(k).toLowerCase()) ?? null; }
   has(k) { return this.#map.has(String(k).toLowerCase()); }
   set(k, v) { this.#map.set(String(k).toLowerCase(), String(v)); }
+  append(k, v) {
+    const name = String(k).toLowerCase();
+    this.#map.set(name, this.#map.has(name) ? `${this.#map.get(name)}, ${v}` : String(v));
+  }
   delete(k) { this.#map.delete(String(k).toLowerCase()); }
   entries() { return this.#map.entries(); }
+  keys() { return this.#map.keys(); }
+  values() { return this.#map.values(); }
+  forEach(callback, thisArg) { for (const [k, v] of this.#map) callback.call(thisArg, v, k, this); }
   [Symbol.iterator]() { return this.#map.entries(); }
 }
 
