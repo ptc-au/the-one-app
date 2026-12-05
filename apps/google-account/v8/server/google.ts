@@ -75,12 +75,13 @@ export async function googleFetch(
   if (response.ok) return response;
 
   const text = await response.text();
-  const msg = googleErrorMessage(text) ?? (text.trim() || `${response.status}`);
+  const msg = googleErrorMessage(text) ?? `${response.status}`;
+  const email = response.headers.get("one-vault-account") ?? acct;
   if (response.status === 401 || (response.status === 403 && /insufficient|scope/i.test(msg))) {
     throw new StatusError({
       code: "failed_precondition",
       reason: "GOOGLE_ACCOUNT_NEEDS_SIGN_IN",
-      message: `${acct ? `${acct} needs` : "Google account needs"} signing in again, to let ${service} in: google-account_sign_in${acct ? ` with account ${acct}` : ""}.`,
+      message: `${email ? `${email} needs` : "Google account needs"} signing in again, to let ${service} in: google-account_sign_in${email ? ` with account ${email}` : ""}.`,
     });
   }
   if (init.missing && (response.status === 404 || response.status === 410 || /invalid id value/i.test(msg))) {
@@ -88,7 +89,7 @@ export async function googleFetch(
   }
   if (init.missing && response.status === 403) {
     throw new RefusedError(
-      `Can't open it (${msg.replace(/\.$/, "")}): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.`,
+      `${email ? `${email} can't` : "Can't"} open it (${msg.replace(/\.$/, "")}): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.`,
     );
   }
   if (init.hint && response.status === 400) {

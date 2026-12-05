@@ -357,8 +357,9 @@ impl Server {
         }
         let response = request.send().await.map_err(|e| e.to_string())?;
         let status = response.status().as_u16();
-        let headers: serde_json::Map<String, Value> =
+        let mut headers: serde_json::Map<String, Value> =
             response.headers().iter().map(|(k, v)| (k.to_string(), json!(v.to_str().unwrap_or_default()))).collect();
+        headers.insert("one-vault-account".into(), json!(email));
         let bytes = response.bytes().await.map_err(|e| e.to_string())?;
         Ok((json!({ "status": status, "headers": headers }), Some(bytes)))
     }

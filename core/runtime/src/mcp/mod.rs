@@ -115,9 +115,12 @@ pub fn failure(why: &str) -> Value {
             failed(message, code, why["reason"].as_str())
         }
         Some("RefusedError") => failed(message, 2, None),
+        // What the app threw as an `Error` says itself, as a `raise` of a message does in One Core; anything else (a
+        // `TypeError`, a `ReferenceError`) is a fault, said only to an agent (`OneCore.Apps.fault/1`).
+        Some("Error") => failed(message, 2, None),
         _ => {
             eprintln!("runtime: {}", why["stack"].as_str().unwrap_or(message));
-            failed(&format!("Something went wrong: {message}"), 2, None)
+            failed(&format!("Something went wrong.\n\n{}: {message}", why["name"].as_str().unwrap_or("Error")), 2, None)
         }
     }
 }
@@ -245,6 +248,16 @@ fn walk(schema: &Value, value: &Value, at: &str, wrong: &mut Vec<String>) {
                     } else if key == "maximum" && n > bound {
                         wrong.push(format!("{at} is {shown} or less."));
                     }
+                }
+            }
+            // As ExJsonSchema checks it (Elixir's strict `Base.decode64`), and says it, the rule's own words after where.
+            "contentEncoding" => {
+                use base64::Engine;
+                if let (Some("base64"), Some(text)) = (rule.as_str(), value.as_str())
+                    && base64::engine::general_purpose::STANDARD.decode(text).is_err()
+                {
+                    let words = "Expected the content to be base64-encoded.";
+                    wrong.push(if at.is_empty() { words.to_string() } else { format!("{at}: {words}") });
                 }
             }
             "minLength" | "maxLength" => {
