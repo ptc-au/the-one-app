@@ -105,4 +105,4 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: >
-          gh release create rusty-v8-ios-${{ needs.version.outputs.version }} assets/* --repo ${{ github.repository }} --title "rusty_v8 ${{ needs.version.outputs.version }} for iPhone" --notes "Built by v8-ios.yml, with WebAssembly (DrumBrake), jitless, pointer compression."
+          gh release create rusty-v8-ios-${{ needs.version.outputs.version }} assets/* --repo ${{ github.repository }} --latest=false --title "rusty_v8 ${{ needs.version.outputs.version }} for iPhone" --notes "Built by v8-ios.yml, with WebAssembly (DrumBrake), jitless, pointer compression."

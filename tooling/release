@@ -106,10 +106,8 @@ export BUILD_SIGNING_KEY
 # and a new network's first server is installed from (`one serve on --address`): each file by its SHA-256, and for each
 # kind of machine, `<target>.json`, the latest of each name for it, `server-code` in every one, with its link there.
 # A `one` keeps `serving`, the build that first had what a server runs of it (`serves`), so one that changed only the
-# app around `one serve run` restarts no server. A build a publish replaces in a list stays for an hour, as a machine may
-# be downloading it as the next is published (20 Nov, releases minutes apart: 404 on four of five): its file is labelled
-# with when it was replaced, and the publish after that hour deletes it. Only those go: a file no list names for any
-# other reason stays, as a list that lost builds it should name lost them by a mistake (5 Dec), not by a newer build.
+# app around `one serve run` restarts no server. No file is deleted, as the lists of the release per tag (`released`)
+# link to them.
 # A server and a client release publish one at a time, each reading the lists as the one before left them, by GitHub's
 # API: at once, or reading them by their links, which give them a minute or more old, each wrote lists from before the
 # other published, so the other's builds went from them, and its files with them (20 Nov: server-code back from 0.34.18
@@ -201,17 +199,133 @@ publish() {
         if (now[`${target}.json`]) api("-X", "DELETE", `repos/${REPO}/releases/assets/${now[`${target}.json`].id}`);
         api("-X", "PATCH", `repos/${REPO}/releases/assets/${now[`next-${target}.json`].id}`, "-f", `name=${target}.json`);
       }
-      const names = (all) => new Set(Object.values(all).flatMap((list) => Object.values(list ?? {}).map(({ sha256 }) => sha256)));
-      const named = names(lists);
-      for (const sha256 of names(before)) if (!named.has(sha256) && asset[sha256]) api("-X", "PATCH", `repos/${REPO}/releases/assets/${asset[sha256].id}`, "-f", `label=replaced ${new Date().toISOString()}`);
-      for (const { id, name, label } of assets) {
-        const replaced = /^replaced (.+)$/.exec(label ?? "")?.[1];
-        if (replaced && !named.has(name) && Date.now() - Date.parse(replaced) > 3_600_000) api("-X", "DELETE", `repos/${REPO}/releases/assets/${id}`);
-      }
     } finally {
       rmSync(out, { recursive: true, force: true });
     }
     for (const { name, size } of builds) console.log(published.has(name) ? `${name}  ${BUILD}  ${(size / 1e6).toFixed(1)} MB` : `${name}  ${BUILD} is older than the build published, which stays`);
+  ' "$@"
+  released "$@"
+}
+
+# Publishes the builds in each of the folders given as a GitHub Release of their own, tagged `server-v<build>` where
+# it has a server's and `client-v<build>` where it has only clients', which is never edited once it's published, and
+# which is GitHub's latest: every network reads what it takes from `releases/latest/download/<target>.json`. Readers
+# with no GitHub token (each network's edge, on Cloudflare's shared addresses, and a server in the network's
+# Cloudflare fallback) can't list releases through GitHub's API, so the latest's lists carry the newest of everything:
+# its own builds, and each other one from the newest server and client releases, linked where it was published. A
+# build older than the one already published is left out, so a release that ends late takes nothing back. It's made
+# a draft, which no one reads, its files uploaded, and published once it's whole: a run cut off leaves the draft, which
+# the run again fills in. Two releases publishing in the same second may leave the second's lists without the
+# first's builds: it says so, and the next release of either carries both.
+released() {
+  REPO=$repo BUILD=$build COMMIT=$commit bun -e '
+    const { REPO, BUILD, COMMIT, BUILD_SIGNING_KEY } = process.env;
+    const { readdirSync, mkdtempSync, writeFileSync, rmSync } = require("node:fs");
+    const { tmpdir } = require("node:os");
+    const { createPrivateKey, sign } = require("node:crypto");
+    const run = (args) => {
+      const ran = Bun.spawnSync(["gh", ...args], { stderr: "inherit" });
+      if (ran.exitCode !== 0) throw new Error(`gh ${args.slice(0, 2).join(" ")} failed`);
+      return ran.stdout.toString();
+    };
+    const api = (...args) => run(["api", ...args]);
+    const count = (build) => Number(/\+(\d+)\./.exec(build)?.[1] ?? 0);
+    const key = createPrivateKey({ key: Buffer.from(BUILD_SIGNING_KEY, "base64"), format: "der", type: "pkcs8" });
+    const files = process.argv.slice(1).flatMap((out) => readdirSync(out).filter((file) => /\.(gz|exe)$/.test(file)).map((file) => `${out}/${file}`));
+    const tag = `${files.some((path) => /\/server-[^/]*$/.test(path)) ? "server" : "client"}-v${BUILD}`;
+    const at = `https://github.com/${REPO}/releases/download/${encodeURIComponent(tag)}`;
+    const builds = await Promise.all(files.map(async (path) => {
+      const bytes = await Bun.file(path).bytes();
+      const file = path.split("/").pop();
+      const [, what, kind] = file.match(/^(server-runtime|server-code|one-setup|one-cli|one)-?(.*?)(\.tar\.gz|\.gz|\.exe)$/);
+      const said = async (ext) => { const one = Bun.file(path.replace(/(\.tar\.gz|\.gz|\.exe)$/, ext)); return (await one.exists()) ? (await one.text()).trim() : undefined; };
+      const bundle = JSON.parse((await said(".bundle")) ?? "null") ?? undefined;
+      const name = kind ? `${what}/${kind}` : what;
+      const sha256 = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+      const signature = sign(null, Buffer.from(`${name} ${BUILD} ${sha256}`), key).toString("base64");
+      return { path, file, what, kind, build: BUILD, inputs: await said(".inputs"), serves: await said(".serves"), bundle, sha256, signature, size: bytes.length };
+    }));
+    const TARGETS = ["linux-x86_64", "linux-aarch64", "macos-aarch64", "windows-x86_64", "android-aarch64"];
+    // The newest 100 releases, drafts too, by the API, which lists them newest first.
+    const releases = () => JSON.parse(api(`repos/${REPO}/releases?per_page=100`));
+    const asset = (one) => JSON.parse(api("-H", "Accept: application/octet-stream", `repos/${REPO}/releases/assets/${one.id}`));
+    // The newest published server and client releases, and where there are none yet, the lists `publish` keeps.
+    const newest = (all) => ["server-v", "client-v"].map((prefix) =>
+      all.filter((one) => !one.draft && one.tag_name.startsWith(prefix)).sort((a, b) => count(b.tag_name) - count(a.tag_name))[0]).filter(Boolean);
+    const read = (from) => {
+      const lists = Object.fromEntries(TARGETS.map((target) => [target, null]));
+      const sources = from.length ? from : [JSON.parse(api(`repos/${REPO}/releases/tags/builds`))];
+      for (const source of sources) for (const target of TARGETS) {
+        const listed = source.assets.find(({ name }) => name === `${target}.json`);
+        if (!listed) continue;
+        const list = (lists[target] ??= {});
+        for (const [what, entry] of Object.entries(asset(listed))) if (!list[what] || count(entry.build) > count(list[what].build)) list[what] = entry;
+      }
+      return lists;
+    };
+    // What this release adds to the lists `lists`: each build newer than the one it has, by the count in its name.
+    const merged = (lists) => {
+      const mine = new Set();
+      for (const { file, what, kind, build, inputs, serves, bundle, sha256, signature, size } of builds) {
+        for (const target of kind ? [kind] : TARGETS.filter((target) => lists[target] || builds.some((other) => other.kind === target))) {
+          const list = (lists[target] ??= {});
+          const was = list[what];
+          if (was && count(was.build) >= count(build)) continue;
+          mine.add(file);
+          list[what] = { build, sha256, size, signature, ...(inputs && { inputs }), ...(serves && { serves }), ...(bundle && { bundle }), link: { method: "GET", url: `${at}/${file}`, headers: {} } };
+          // Servers run on Linux only, so on any other kind of machine every `one` serves as well as the first.
+          if (serves) list[what].serving = !target.startsWith("linux-") ? "0.0.0" : was?.serves === serves ? (was.serving ?? was.build) : build;
+        }
+      }
+      return mine;
+    };
+    let all = releases();
+    let from = newest(all);
+    let lists = read(from);
+    const mine = merged(lists);
+    if (!mine.size) {
+      console.log(`${tag}: every build is published already, or a newer one is`);
+      process.exit(0);
+    }
+    if (all.some((one) => one.tag_name === tag && !one.draft)) {
+      console.log(`${tag} is published already`);
+      process.exit(0);
+    }
+    // A draft of an older build of the same part is one a run left that a newer has replaced.
+    for (const one of all) if (one.draft && one.tag_name.split("-v")[0] === tag.split("-v")[0] && count(one.tag_name) < count(BUILD)) api("-X", "DELETE", `repos/${REPO}/releases/${one.id}`);
+    const draft = all.find((one) => one.tag_name === tag && one.draft) ??
+      JSON.parse(api("-X", "POST", `repos/${REPO}/releases`, "-f", `tag_name=${tag}`, "-f", `target_commitish=${COMMIT}`, "-f", `name=${tag}`, "-F", "draft=true",
+        "-f", "body=Builds every network takes, and a new network'"'"'s first server is installed from: `one serve on --address <address> --owner <name>` (core/edge/README.md). Each list, `<target>.json`, names the newest of each build, linked where it was published."));
+    const there = new Set(draft.assets.map(({ name }) => name));
+    const out = mkdtempSync(`${tmpdir()}/release-`);
+    try {
+      const uploads = builds.filter(({ file }) => mine.has(file) && !there.has(file)).map(({ path }) => path);
+      if (uploads.length) run(["release", "upload", tag, ...uploads, "-R", REPO]);
+      // Its lists, as they are just before it is published: replaced in the draft while another release published since.
+      for (;;) {
+        for (const one of draft.assets.filter(({ name }) => /^[a-z0-9_-]+\.json$/.test(name))) api("-X", "DELETE", `repos/${REPO}/releases/assets/${one.id}`);
+        const written = TARGETS.filter((target) => lists[target]).map((target) => {
+          writeFileSync(`${out}/${target}.json`, JSON.stringify(lists[target], null, 2));
+          return `${out}/${target}.json`;
+        });
+        run(["release", "upload", tag, ...written, "--clobber", "-R", REPO]);
+        all = releases();
+        const now = newest(all);
+        if (now.map(({ id }) => id).join() === from.map(({ id }) => id).join()) break;
+        console.log(`${now.map(({ tag_name }) => tag_name).join(" and ")} published as this did: its lists are read again`);
+        from = now;
+        lists = read(from);
+        merged(lists);
+        draft.assets = all.find((one) => one.id === draft.id).assets;
+      }
+      const began = Date.now();
+      api("-X", "PATCH", `repos/${REPO}/releases/${draft.id}`, "-F", "draft=false", "-f", "make_latest=true");
+      const raced = releases().filter((one) => !one.draft && one.id !== draft.id && !from.some(({ id }) => id === one.id) && /^(server|client)-v/.test(one.tag_name) && Date.parse(one.published_at) >= began - 5000);
+      if (raced.length) console.error(`${raced.map(({ tag_name }) => tag_name).join(", ")} published in the same seconds, so the latest may lack the builds of one of them: the next release of either carries both`);
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+    console.log(`Published ${tag}: ${[...mine].join(", ")}`);
   ' "$@"
   # The network server's image for the release's runtime, where it's new (`tooling/server-image`), before the edges
   # hear of it, as their deploys copy it: from here, or by GitHub's Actions where it can't be built or pushed here.
