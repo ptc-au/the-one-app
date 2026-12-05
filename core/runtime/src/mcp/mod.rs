@@ -248,24 +248,38 @@ fn walk(schema: &Value, value: &Value, at: &str, wrong: &mut Vec<String>) {
                     }
                 }
             }
-            "minimum" | "maximum" => {
+            "minimum" | "maximum" | "exclusiveMinimum" | "exclusiveMaximum" => {
                 if let (Some(n), Some(bound)) = (value.as_f64(), rule.as_f64()) {
                     let shown = rule.to_string();
-                    if key == "minimum" && n < bound {
-                        wrong.push(format!("{at} is {shown} or more."));
-                    } else if key == "maximum" && n > bound {
-                        wrong.push(format!("{at} is {shown} or less."));
+                    match key.as_str() {
+                        "minimum" if n < bound => wrong.push(format!("{at} is {shown} or more.")),
+                        "maximum" if n > bound => wrong.push(format!("{at} is {shown} or less.")),
+                        "exclusiveMinimum" if n <= bound => wrong.push(format!("{at} is more than {shown}.")),
+                        "exclusiveMaximum" if n >= bound => wrong.push(format!("{at} is less than {shown}.")),
+                        _ => {}
                     }
                 }
             }
-            // As ExJsonSchema checks it (Elixir's strict `Base.decode64`), and says it, the rule's own words after where.
+            // The rarer rules are said as ExJsonSchema says them, the rule's own words after where.
+            "pattern" => {
+                if let (Some(pattern), Some(text)) = (rule.as_str(), value.as_str())
+                    && regex::Regex::new(pattern).is_ok_and(|r| !r.is_match(text))
+                {
+                    wrong.push(rare(at, &format!("Does not match pattern {}.", Value::from(pattern))));
+                }
+            }
+            "const" => {
+                if rule != value {
+                    wrong.push(rare(at, &format!("Expected data to be {rule}.")));
+                }
+            }
+            // As ExJsonSchema checks it: Elixir's strict `Base.decode64`.
             "contentEncoding" => {
                 use base64::Engine;
                 if let (Some("base64"), Some(text)) = (rule.as_str(), value.as_str())
                     && base64::engine::general_purpose::STANDARD.decode(text).is_err()
                 {
-                    let words = "Expected the content to be base64-encoded.";
-                    wrong.push(if at.is_empty() { words.to_string() } else { format!("{at}: {words}") });
+                    wrong.push(rare(at, "Expected the content to be base64-encoded."));
                 }
             }
             "minLength" | "maxLength" => {
@@ -303,14 +317,24 @@ fn walk(schema: &Value, value: &Value, at: &str, wrong: &mut Vec<String>) {
             "anyOf" | "oneOf" => {
                 if let Some(options) = rule.as_array() {
                     let fits = options.iter().filter(|o| check(o, value).is_ok()).count();
-                    if (key == "anyOf" && fits == 0) || (key == "oneOf" && fits != 1) {
-                        wrong.push(format!("{} isn't one of what it can be.", named(at)));
+                    if key == "anyOf" && fits == 0 {
+                        wrong.push(rare(at, "Expected any of the schemata to match but none did."));
+                    } else if key == "oneOf" && fits == 0 {
+                        wrong.push(rare(at, "Expected exactly one of the schemata to match, but none of them did."));
+                    } else if key == "oneOf" && fits > 1 {
+                        let fit: Vec<String> = options.iter().enumerate().filter(|(_, o)| check(o, value).is_ok()).map(|(i, _)| i.to_string()).collect();
+                        wrong.push(rare(at, &format!("Expected exactly one of the schemata to match, but the schemata at the following indexes did: {}.", fit.join(", "))));
                     }
                 }
             }
             _ => {}
         }
     }
+}
+
+/// What's wrong with the input at `at`, by a rule Elixir's checker words itself (`OneCore.Apps.Calls`).
+fn rare(at: &str, words: &str) -> String {
+    if at.is_empty() { words.to_string() } else { format!("{at}: {words}") }
 }
 
 /// The tools of `listed` a sharing link's holder may call: those that say `byLink`.

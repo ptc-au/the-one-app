@@ -45,6 +45,7 @@ tiny_http = "0.12"
 client = { path = "../client" }
 iroh.workspace = true
 dirs = "7"
+regex = "1"
 # A folder read or written as a gzipped tar of what's in it, keeping its files' modes and links (`env.FILES`).
 flate2 = "1"
 tar = "0.4"

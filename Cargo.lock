@@ -9639,6 +9639,7 @@ dependencies = [
  "hex",
  "iroh",
  "libc",
+ "regex",
  "reqwest",
  "rusqlite",
  "rusty-s3",
