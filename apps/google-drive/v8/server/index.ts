@@ -42,7 +42,7 @@ const fieldsArg = (defaults: string) =>
 const metadataArg = (what: string) =>
   ({
     type: "object",
-    description: `${what}, as Drive's File resource: name, parents (folder ids, like ["root"]), mimeType (application/vnd.google-apps.folder for a folder), description, appProperties, id (from google-drive_generate_ids)`,
+    description: `${what}, as Drive's File resource: name (like "Budget 2026.pdf"), parents (folder ids, like ["root"]), mimeType (application/vnd.google-apps.folder for a folder), description, appProperties (your app's own key-value pairs), id (one from google-drive_generate_ids, so a retry never makes two)`,
   }) as const;
 
 const drive = <T>(env: Env<"FETCH">, acct: string | undefined, method: string, path: string, init?: GoogleInit) =>
@@ -60,7 +60,7 @@ function decodeBase64(data: string): Uint8Array<ArrayBuffer> {
 }
 
 export const files_get = query({
-  description: `One file's or folder's metadata, as Drive's files.get gives it: ${ONE_FILE} if fields is left out. Google Docs and Sheets read their contents.`,
+  description: `One file's or folder's metadata, as Drive's files.get gives it: ${ONE_FILE} if fields is left out (webViewLink opens it, size is in bytes, times are ISO 8601). Google Docs and Sheets read their contents; other files' contents aren't read here.`,
   args: { type: "object", properties: { account, fileId, fields: fieldsArg(ONE_FILE) }, required: ["fileId"] },
   handler(args, env: Env<"FETCH">) {
     return drive<JsonObject>(env, args.account, "GET", `files/${segment(args.fileId)}`, {
@@ -72,7 +72,8 @@ export const files_get = query({
 });
 
 export const drives_list = query({
-  description: "The shared drives you can read, by name, as Drive's drives.list gives them: each one's id and name.",
+  description:
+    "The shared drives you can read, by name, as Drive's drives.list gives them: each one's id and name. Give one's id to files_list with corpora drive to search its files.",
   args: {
     type: "object",
     properties: {
@@ -91,17 +92,24 @@ export const drives_list = query({
 });
 
 export const files_list = query({
-  description: "Finds and searches files and folders with Drive's search (files.list). A shared drive's files are only listed with corpora drive and its driveId, from drives_list.",
+  description:
+    "Finds and searches files and folders with Drive's search (files.list): each one's id, name, mimeType, parents, modifiedTime and webViewLink if fields is left out. When nextPageToken is there, give it as pageToken, with the same q, for the rest. A shared drive's files are only listed with corpora drive and its driveId, from drives_list.",
   args: {
     type: "object",
     properties: {
       account,
-      q: { type: "string", description: "Drive's search query, like name contains 'budget' and trashed = false, or 'FOLDER_ID' in parents and trashed = false" },
+      q: { type: "string", description:
+          "Drive's search query, like name contains 'budget' and trashed = false, or 'FOLDER_ID' in parents and trashed = false, or mimeType = 'application/vnd.google-apps.folder', or fullText contains 'invoice', or modifiedTime > '2026-10-01T00:00:00'. Every file if left out, trashed ones too",
+      },
       fields: fieldsArg(LIST),
-      orderBy: { type: "string", description: "How to sort, like modifiedTime desc, or folder,name, or name" },
+      orderBy: {
+        type: "string",
+        description:
+          "How to sort, like modifiedTime desc, or folder,name, or name. Keys: createdTime, folder, modifiedByMeTime, modifiedTime, name, quotaBytesUsed, recency, sharedWithMeTime, starred, viewedByMeTime",
+      },
       pageSize: { type: "integer", description: "At most this many files, 1 to 1000. 100 if left out" },
       pageToken: { type: "string", description: "The nextPageToken the last files_list gave, with the same q, for the next page" },
-      corpora: { type: "string", enum: ["user", "domain", "drive", "allDrives"], description: "Which drives to search: user (default), domain, drive, or allDrives" },
+      corpora: { type: "string", enum: ["user", "domain", "drive", "allDrives"], description: "Which drives to search, as Drive's corpora: user (My Drive and what's shared with you, the default), domain, drive (only the shared drive driveId names), or allDrives" },
       driveId: { type: "string", description: "The shared drive to search, with corpora drive: from drives_list" },
       includeItemsFromAllDrives: { type: "boolean", description: "Search shared drives too, with corpora user or domain. False if left out" },
     },
@@ -152,7 +160,7 @@ export const files_upload = mutation({
     properties: {
       account,
       metadata: metadataArg('The new file\'s metadata, like {"name": "receipt.pdf", "parents": ["FOLDER_ID"]}'),
-      upload: { type: "string", format: "upload", description: "The file to upload: its name, as the upload tool answers once the file is sent" },
+      upload: { type: "string", format: "upload", description: "The file to upload: its name, as the upload tool answers once the file is sent (the command's --upload-from does both)" },
       data: { type: "string", contentEncoding: "base64", description: "Or its bytes, in base64, for a small one" },
       type: { type: "string", description: "Its MIME type, like application/pdf. metadata's mimeType if left out" },
       fields: fieldsArg(FILE_FIELDS),
@@ -161,7 +169,7 @@ export const files_upload = mutation({
   },
   async handler(args, env: Env<"FETCH" | "BLOBS">) {
     let body: BodyInit;
-    if (args.upload) {
+    if (args.upload !== undefined) {
       const blob = await env.BLOBS.get(args.upload);
       if (!blob) {
         throw new RefusedError(
@@ -169,7 +177,7 @@ export const files_upload = mutation({
         );
       }
       body = blob.body;
-    } else if (args.data) {
+    } else if (args.data !== undefined) {
       body = decodeBase64(args.data);
     } else {
       throw new RefusedError("Give upload, or data in base64: what to upload.");
@@ -197,13 +205,17 @@ export const files_upload = mutation({
 });
 
 export const files_update = mutation({
-  description: `Renames, moves or trashes a file or folder (files.update). Its id and links stay. Gives ${FILE_FIELDS} if fields is left out.`,
+  description: `Renames, moves or trashes a file or folder (files.update). Its id and links stay. Gives ${FILE_FIELDS} if fields is left out. Moving: addParents the new folder, removeParents the old one (its parents, from files_get).`,
   args: {
     type: "object",
     properties: {
       account,
       fileId,
-      body: { type: "object", description: 'What changes, as Drive\'s File resource, like {"name": "Budget 2026.pdf"}, {"trashed": true}, description, appProperties' },
+      body: {
+        type: "object",
+        description:
+          'What changes, as Drive\'s File resource, like {"name": "Budget 2026.pdf"}, {"trashed": true} (to the trash, where it stays 30 days) or {"trashed": false} (back out), description, appProperties',
+      },
       addParents: { type: "string", description: "Folder ids to put it in, comma-separated, from google-drive_files_list (root is My Drive)" },
       removeParents: { type: "string", description: "Folder ids to take it out of, comma-separated, as files_get gives its parents" },
       fields: fieldsArg(FILE_FIELDS),
@@ -226,7 +238,7 @@ export const files_update = mutation({
 });
 
 export const generate_ids = query({
-  description: "Ids for files not made yet ({ids}), to give files_create or files_upload as metadata's id: making one twice with the same id never makes two.",
+  description: "Ids for files not made yet ({ids}), to give files_create or files_upload as metadata's id: making one twice with the same id, as a retry does, never makes two.",
   args: {
     type: "object",
     properties: { account, count: { type: "integer", description: "How many, 1 to 1000" } },
