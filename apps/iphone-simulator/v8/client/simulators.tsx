@@ -1,4 +1,4 @@
-// iPhone Simulator: your simulators on every Mac, and one of them live, to use as a phone, start, stop or remove.
+// iPhone Simulator: your simulators on every Mac, and one of them live, to use as an iPhone, start, stop or remove.
 import { action, createMemo, createSignal, Match, refresh, Show, Switch } from "solid-js";
 import { Button, confirm, Empty, Errored, List, LiveScreen, Loading, Menu, navigate, Problem, Row, Screen, since, Spinner, Split, Status, Steps, toast } from "ui";
 import { list, remove, screen, start, stop } from "../server/index.ts";
@@ -114,7 +114,7 @@ export function Simulators(props: { opened?: string }) {
         <Split
           open={!!opened()}
           onClose={() => open()}
-          pick="Pick an simulator to use it."
+          pick="Pick a simulator to use it."
           detail={
             <Show when={opened()}>
               <Detail simulator={opened()!} again={() => refresh(answer)} />

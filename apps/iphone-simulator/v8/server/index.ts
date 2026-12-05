@@ -708,8 +708,9 @@ type Word = string;
 type Inputs = { x?: number; y?: number; button?: "left" | "right" | "middle"; path?: readonly { x: number; y: number }[]; direction?: "up" | "down" | "left" | "right"; amount?: number; text?: string; keys?: string };
 
 function plays(action: string, a: Inputs): Word[][] {
+  const more = () => new RefusedError(`${action} needs more: Computer Use's tools say what each action takes`);
   const need = (): { x: number; y: number } => {
-    if (a.x === undefined || a.y === undefined) throw new RefusedError(`${action} needs more: Computer Use's tools say what each action takes`);
+    if (a.x === undefined || a.y === undefined) throw more();
     return { x: a.x, y: a.y };
   };
   const at = (x: number, y: number): Word[] => [`px:${x}`, `px:${y}`];
@@ -726,22 +727,25 @@ function plays(action: string, a: Inputs): Word[][] {
     case "drag": {
       const first = a.path?.[0];
       const last = a.path?.[a.path.length - 1];
-      if (!first || !last || a.path!.length < 2) throw new RefusedError("drag needs more: Computer Use's tools say what each action takes");
+      if (!first || !last || a.path!.length < 2) throw more();
       return [["swipe", ...at(first.x, first.y), ...at(last.x, last.y), "--duration", "0.5"]];
     }
     // A scroll is a swipe the other way, as a finger scrolls: 80 pixels for each step, at most 600.
     case "scroll": {
       const { x, y } = need();
+      if (a.direction === undefined) throw more();
       const far = Math.min(80 * (a.amount ?? 5), 600);
-      const d = { up: [0, far], down: [0, -far], left: [far, 0], right: [-far, 0] }[a.direction ?? "down"]!;
+      const d = { up: [0, far], down: [0, -far], left: [far, 0], right: [-far, 0] }[a.direction];
       return [["swipe", ...at(x, y), ...at(Math.max(x + d[0]!, 0), Math.max(y + d[1]!, 0)), "--duration", "0.3"]];
     }
     case "type":
-      return [["text", a.text ?? ""]];
+      if (a.text === undefined) throw more();
+      return [["text", a.text]];
     case "key":
-      return (a.keys ?? "").split(/\s+/).filter(Boolean).map(key);
+      if (a.keys === undefined) throw more();
+      return a.keys.split(/\s+/).filter(Boolean).map(key);
     default:
-      throw new RefusedError(`${action} needs more: Computer Use's tools say what each action takes`);
+      throw more();
   }
 }
 
@@ -812,6 +816,9 @@ export const screen = mutation({
     },
   },
   handler: async (args, env: Env<"DB" | "DEVICES" | "BLOBS" | "APPS">) => {
+    if (args.action === "move") return { done: "An iPhone has no pointer to move: nothing to do" };
+    // An action that doesn't say enough is refused before its simulator is looked for.
+    const played = ["screenshot", "stream"].includes(args.action) ? [] : plays(args.action, args);
     const { s, mac } = await simulator(env, args.simulator);
     if (args.action === "stream") {
       // Both are given only to whoever reaches the simulator, as everything here is.
@@ -821,22 +828,33 @@ export const screen = mutation({
       const sender = await env.APPS.call("webrtc", "sender", {});
       return ask(env, mac, "stream", { udid: s.udid, request: { ...ice, offer: args.offer, sender } as JsonObject });
     }
-    if (args.action === "move") return { done: "An iPhone has no pointer to move: nothing to do" };
     touch(env, s.udid);
-    if (args.action === "screenshot") {
-      // Its screen is a file on its Mac, too big for what a call answers: the Mac puts it in the app's artifact.
-      const key = `shots/${crypto.randomUUID()}`;
-      try {
-        await ask(env, mac, "screenshot", { udid: s.udid, key });
-        const png = await env.BLOBS.get(key);
-        if (!png) throw new Error("The screenshot didn't arrive.");
-        return new Response(await png.arrayBuffer(), { headers: { "content-type": "image/png" } });
-      } finally {
-        await env.BLOBS.delete(key);
-      }
-    }
-    await ask(env, mac, "act", { udid: s.udid, plays: plays(args.action, args) });
+    if (args.action === "screenshot") return picture(env, s, mac);
+    await ask(env, mac, "act", { udid: s.udid, plays: played });
     return { done: did(args.action, args) };
+  },
+});
+
+// Its screen is a file on its Mac, too big for what a call answers: the Mac puts it in the app's artifact.
+async function picture(env: Env<"DEVICES" | "BLOBS">, s: Shown, mac: Machine) {
+  const key = `shots/${crypto.randomUUID()}`;
+  try {
+    await ask(env, mac, "screenshot", { udid: s.udid, key });
+    const png = await env.BLOBS.get(key);
+    if (!png) throw new Error("The screenshot didn't arrive.");
+    return new Response(await png.arrayBuffer(), { headers: { "content-type": "image/png" } });
+  } finally {
+    await env.BLOBS.delete(key);
+  }
+}
+
+/** A screenshot of the simulator, as `screen` takes one, for Computer Use's looks, which only read: it's no use of it. */
+export const look = query({
+  internal: true,
+  args: { type: "object", required: ["simulator"], properties: { simulator: simulatorArg } },
+  handler: async (args, env: Env<"DB" | "DEVICES" | "BLOBS">) => {
+    const { s, mac } = await simulator(env, args.simulator);
+    return picture(env, s, mac);
   },
 });
 
@@ -884,12 +902,23 @@ export const screens_ = onHook({
   hook: "computer-use.screens",
   handler: async (_about, env: Env<"DB" | "DEVICES">) => {
     const { shown, failed } = await simulators(env);
-    const out: JsonObject[] = [];
-    for (const s of shown.filter((x) => x.state === "running")) {
-      const sizes = await ask<Record<string, { width: number; height: number }>>(env, { id: s.machine, name: s.machineName }, "screens", { udids: [s.udid] }).catch(() => ({}) as Record<string, { width: number; height: number }>);
+    const running = shown.filter((x) => x.state === "running");
+    // Each Mac is asked once, for all its running simulators, and the Macs together.
+    const sizes: Record<string, { width: number; height: number }> = {};
+    await Promise.all(
+      [...new Set(running.map((s) => s.machine))].map(async (id) => {
+        const on = running.filter((s) => s.machine === id);
+        try {
+          Object.assign(sizes, await ask(env, { id, name: on[0]!.machineName }, "screens", { udids: on.map((s) => s.udid) }));
+        } catch (why) {
+          failed[on[0]!.machineName] = said(why).replace(`${on[0]!.machineName}: `, "");
+        }
+      }),
+    );
+    const out = running.flatMap((s) => {
       const size = sizes[s.udid];
-      if (size) out.push({ name: s.name, description: `${s.description}, an ${s.model} simulator on ${s.machineName}`, width: size.width, height: size.height, tool: "screen", inputs: { simulator: s.name } });
-    }
+      return size ? [{ name: s.name, description: `${s.description}, an ${s.model} simulator on ${s.machineName}`, width: size.width, height: size.height, tool: "screen", look: "look", inputs: { simulator: s.name } }] : [];
+    });
     return { screens: out, failed };
   },
 });
