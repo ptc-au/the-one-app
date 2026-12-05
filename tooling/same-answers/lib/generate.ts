@@ -22,8 +22,8 @@ export class Builder {
     this.rnd = random(seed);
   }
   // Adds a call and says which step it is, for a later call to use what it answered.
-  add(as: string, tool: string, args: Record<string, unknown> = {}, subject?: string, until?: Step["until"]) {
-    this.steps.push({ as, ...(subject && { for: subject }), tool, args, ...(until && { until }) });
+  add(as: string, tool: string, args: Record<string, unknown> = {}, subject?: string, until?: Step["until"], commit?: Step["commit"]) {
+    this.steps.push({ as, ...(subject && { for: subject }), tool, args, ...(until && { until }), ...(commit && { commit }) });
     return this.steps.length - 1;
   }
   pick<T>(items: T[]): T {

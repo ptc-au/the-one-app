@@ -67,6 +67,7 @@ impl OnDevice {
                 serde_json::from_str(&runtime.node.load(&built.app, built.files, &built.entry).await?)?;
             super::placed(app, &described, &built.bindings)?;
             let served = Served {
+                owner: "network".into(),
                 name: app.clone(),
                 code,
                 described,

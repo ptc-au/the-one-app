@@ -28,7 +28,7 @@ pub fn listed(mode: Option<&str>) -> Vec<Value> {
 }
 
 /// The owner a subject's things are: `users/<name>`, `groups/<name>` or `network`, or none (`OneCore.User.owner/1`).
-fn owner(who: &str) -> Option<String> {
+pub(super) fn owner(who: &str) -> Option<String> {
     let mut parts = who.split('/');
     match (parts.next(), parts.next()) {
         (Some(kind @ ("users" | "groups")), Some(name)) => Some(format!("{kind}/{name}")),
@@ -46,10 +46,11 @@ impl Server {
         }
         let refused = |why: String| mcp::failure(&json!({ "name": "RefusedError", "message": why }).to_string());
         Some(match name {
-            "apps" => mcp::answered(self.apps_listed(args["name"].as_str(), who)),
+            "apps" => mcp::answered(self.apps_listed(args["name"].as_str(), who).await),
             "search" => {
                 let limit = args["limit"].as_u64().unwrap_or(8) as usize;
-                mcp::answered(json!({ "text": self.search_run(args["query"].as_str().unwrap_or_default(), limit, who, mode) }))
+                let seen = self.seen(who.subject.as_deref()).await;
+                mcp::answered(json!({ "text": self.search_run(args["query"].as_str().unwrap_or_default(), limit, who, mode, &seen) }))
             }
             "deploy" => match self.deploy_tool(args["name"].as_str().unwrap_or_default(), args, who).await {
                 Ok(answer) => mcp::answered(answer),
@@ -114,7 +115,8 @@ impl Server {
 
     /// `apps`: the apps that run for whoever asks, by name, with their trust, where each came from and which others
     /// need it, directly or through another.
-    fn apps_listed(&self, name: Option<&str>, who: &Principal) -> Value {
+    async fn apps_listed(&self, name: Option<&str>, who: &Principal) -> Value {
+        let seen = self.seen(who.subject.as_deref()).await;
         let apps = self.apps.read().unwrap();
         let requires = |app: &super::Served| -> Map<String, Value> {
             app.described["app"]["requires"].as_object().cloned().unwrap_or_default()
@@ -139,12 +141,13 @@ impl Server {
         let listed: Vec<Value> = apps
             .iter()
             .filter(|(app, _)| name.is_none_or(|n| n == app.as_str()))
-            .map(|(app, served)| {
+            .filter_map(|(app, served)| Some((app, served, seen.get(app.as_str())?)))
+            .map(|(app, served, whose)| {
                 let from = if served.from.is_null() { Value::Null } else { served.from.clone() };
                 json!({
                     "name": app,
-                    "for": "network",
-                    "app": format!("network/apps/{app}"),
+                    "for": whose,
+                    "app": format!("{}/apps/{app}", served.owner),
                     "commit": from["commit"],
                     "trusted": served.untrusted.is_none(),
                     "requires": requires(served),
@@ -167,7 +170,7 @@ impl Server {
             Value::Array(list) => list.clone(),
             one => vec![one.clone()],
         };
-        let named = search::named(&self.entries(&self.scripted(who)));
+        let named = search::named(&self.entries(&self.scripted(who, &self.seen(who.subject.as_deref()).await)));
         let answers = futures::future::join_all(list.iter().map(|request| async {
             let path = request["path"].as_str().unwrap_or_default().to_string();
             let Some(name) = named.get(&path).and_then(Value::as_str) else {

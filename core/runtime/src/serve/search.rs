@@ -201,8 +201,8 @@ fn fit(described: Vec<String>, room: i64) -> Vec<String> {
 impl Server {
     /// The tools a script has, and `search` finds among: those every client is listed but code mode's own, and but those
     /// a device fills in with what only it holds, which a script on a server has none of.
-    pub(super) fn scripted(&self, who: &super::Principal) -> Vec<Value> {
-        self.listed(who, None)
+    pub(super) fn scripted(&self, who: &super::Principal, seen: &super::visible::Seen) -> Vec<Value> {
+        self.listed(who, None, seen)
             .into_iter()
             .filter(|t| {
                 !t["inputSchema"]["properties"]
@@ -261,14 +261,14 @@ impl Server {
     }
 
     /// The answer to `query`: at most `limit` of the tools, their calls written for `mode`.
-    pub(super) fn search_run(&self, query: &str, limit: usize, who: &super::Principal, mode: &str) -> String {
-        let tools = self.scripted(who);
+    pub(super) fn search_run(&self, query: &str, limit: usize, who: &super::Principal, mode: &str, seen: &super::visible::Seen) -> String {
+        let tools = self.scripted(who, seen);
         let entries = self.entries(&tools);
         let matches = rank(query, &entries);
         let matches: Vec<&Entry> = matches.into_iter().take(limit.max(1)).collect();
         let apps = self.apps.read().unwrap();
         if matches.is_empty() {
-            let names: Vec<&str> = apps.keys().map(String::as_str).collect();
+            let names: Vec<&str> = apps.keys().filter(|a| seen.contains_key(a.as_str())).map(String::as_str).collect();
             let make = if mode == "cli" {
                 "If no app does it yet, make one: `one building-apps` says how.".to_string()
             } else {

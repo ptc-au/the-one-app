@@ -7,6 +7,9 @@
 //   { "$in": 3600 }                                    an ISO time this many seconds from when the step plays
 //   { "$upload": { "app": "claims", "png": 7 } }       a file sent with the upload tool, as `one <app> <tool> --<input>-from` does
 //
+// A step with `commit` is preceded by a new commit in that git repo (a file added), so an update finds something newer.
+//   { "tool": "apps_update", "args": { ... }, "commit": { "repo": "/path/to/repo" } }
+//
 // A step with `until` is made again, every half second for a minute, until its answer's `path` is no longer `isNot`: for
 // what an app does in the background, like AI reading a receipt, which a corpus waits out so every build is asked after
 // it. Only the last answer is kept.
@@ -21,6 +24,7 @@ export type Step = {
   tool: string;
   args: Record<string, unknown>;
   until?: { path: string; isNot: unknown };
+  commit?: { repo: string };
   wait?: { tool: string; args: Record<string, unknown>; path: string; is: unknown };
 };
 export type Corpus = { app: string; seed: number; steps: Step[] };

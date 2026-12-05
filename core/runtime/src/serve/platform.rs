@@ -114,7 +114,8 @@ impl Server {
             }
             "apps.list" => {
                 let subject = args["subject"].as_str().map(String::from).or(who.subject.clone());
-                plain(Value::Array(self.installed(subject.as_deref())))
+                let seen = self.seen(subject.as_deref()).await;
+                plain(Value::Array(self.installed(&seen)))
             }
             "apps.deployed" => plain(Value::Array(self.deployed())),
             "apps.skills" => plain(Value::Array(self.skills())),
@@ -284,13 +285,14 @@ impl Server {
             .collect()
     }
 
-    /// `env.APPS.list()`: the apps that run for a subject. Every app here runs for the whole network.
-    fn installed(&self, _subject: Option<&str>) -> Vec<Value> {
+    /// `env.APPS.list()`: the apps that run for a subject (`seen`), each for whoever it runs for.
+    fn installed(&self, seen: &super::visible::Seen) -> Vec<Value> {
         self.apps
             .read()
             .unwrap()
             .values()
-            .map(|app| {
+            .filter_map(|app| Some((app, seen.get(&app.name)?)))
+            .map(|(app, whose)| {
                 let m = &app.described["app"];
                 let settings: Vec<Value> = m["settings"]
                     .as_array()
@@ -307,7 +309,7 @@ impl Server {
                     })
                     .collect();
                 json!({
-                    "name": app.name, "app": format!("network/apps/{}", app.name), "for": "network",
+                    "name": app.name, "app": format!("{}/apps/{}", app.owner, app.name), "for": whose,
                     "title": m["title"], "subtitle": m["subtitle"], "category": m["category"],
                     "icon": self.file(app, m["icon"].as_str()), "code": app.code, "trusted": app.untrusted.is_none(),
                     "settings": settings, "entrypoints": self.entrypoints(app), "widgets": self.widgets(app),
@@ -326,12 +328,12 @@ impl Server {
             .map(|app| {
                 let m = &app.described["app"];
                 json!({
-                    "app": format!("network/apps/{}", app.name), "title": m["title"], "subtitle": m["subtitle"], "about": m["about"],
+                    "app": format!("{}/apps/{}", app.owner, app.name), "title": m["title"], "subtitle": m["subtitle"], "about": m["about"],
                     "category": m["category"], "icon": self.file(app, m["icon"].as_str()),
                     "entrypoints": self.entrypoints(app), "widgets": self.widgets(app),
                     "tools": app.exposed().filter_map(|t| t["name"].as_str().or(t["export"].as_str())).collect::<Vec<_>>(),
                     "trusted": app.untrusted.is_none(), "requires": m["requires"].as_object().cloned().unwrap_or_default(),
-                    "runsFor": ["network"], "from": app.from,
+                    "runsFor": [app.owner], "from": app.from,
                 })
             })
             .collect()

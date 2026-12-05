@@ -115,7 +115,7 @@ impl Server {
             tokio::task::spawn_blocking(move || listing.build(&tools, &root, images.as_deref(), &builds)).await??
         };
         let Some(built) = built else { return Ok(false) };
-        self.load(built, listing.from.clone(), listing.trusted).await?;
+        self.load(built, listing.from.clone(), listing.trusted, &listing.owner).await?;
         Ok(true)
     }
 }

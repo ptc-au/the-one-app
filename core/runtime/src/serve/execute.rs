@@ -17,7 +17,7 @@ use futures::future::{AbortHandle, Abortable, BoxFuture, FutureExt};
 impl Server {
     /// Runs `code` with the tools whoever asks has, as them: what it returned or what went wrong, with what it logged.
     pub(super) async fn execute(self: &Arc<Self>, code: &str, who: &Principal) -> Result<String, String> {
-        let tools: Vec<Value> = self.scripted(who);
+        let tools: Vec<Value> = self.scripted(who, &self.seen(who.subject.as_deref()).await);
         // An app's tool is tools.<app>.<tool>, in a namespace that says what the app is for.
         let namespaces: Map<String, Value> = {
             let apps = self.apps.read().unwrap();

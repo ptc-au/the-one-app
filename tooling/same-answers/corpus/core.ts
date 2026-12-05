@@ -161,6 +161,8 @@ function deploys(b: Builder) {
   b.add("owner", "outsider_sections", {}, "network");
   b.add("owner", "deploy", { name: "outsider", from: { source: repo, commit: first } }, "network");
   b.add("owner", "apps_update", { name: "outsider" }, "network");
+  b.add("owner", "apps_update", { name: "outsider" }, "network", undefined, { repo });
+  b.add("owner", "apps", { name: "outsider" }, "network");
   b.add("owner", "deploy", { name: "gmail", from }, "users/owner");
   b.add("owner", "apps_update", { name: "nothing-by-this-name" }, "network");
   b.add("owner", "apps_update", { name: "gmail" }, "network");

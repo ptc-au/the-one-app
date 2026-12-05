@@ -25,7 +25,7 @@ const UNTRUSTED: [&str; 6] =
     ["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "credential.helper="];
 
 /// The repo of this network's Git Repos a source names, `<owner>/made/git-repos/<name>`, as `<transport>::<address>`.
-fn network_repo(source: &str) -> Option<String> {
+pub(super) fn network_repo(source: &str) -> Option<String> {
     let pattern =
         regex::Regex::new(r"^[a-z][a-z0-9+.-]*::((?:users/[^/]+|groups/[^/]+|network)/made/git-repos/[^/]+)$")
             .expect("a pattern");
@@ -218,7 +218,8 @@ impl Server {
             None
         };
         let (work, from, name, source) = (self.config.work.clone(), from.clone(), name.to_string(), source.to_string());
-        tokio::task::spawn_blocking(move || read_repo(&work, &name, &from, &source, trusted, bundle))
+        let bucket = self.config.bucket.clone();
+        tokio::task::spawn_blocking(move || read_repo(&work, &bucket, &name, &from, &source, trusted, bundle))
             .await
             .map_err(|e| e.to_string())?
     }
@@ -233,6 +234,13 @@ impl Server {
         was: Option<(String, String, Value)>,
     ) -> Result<(), String> {
         let mut seen = self.listed.lock().await;
+        // The runtime serves one app of a name, whoever it's for: a second one would replace the first for everyone.
+        if let Some(other) = self.served(name).filter(|s| s.owner != subject) {
+            return Err(refused(format!(
+                "{name} wasn't deployed: this server already serves a {name} of {}'s, and doesn't serve two of a name yet.",
+                other.owner
+            )));
+        }
         let generation = was.as_ref().and_then(|(_, _, l)| l["generation"].as_u64()).unwrap_or(0) + 1;
         let code = format!("{}.{generation}", source.commit);
         let (work, tools, images, builds) =
@@ -250,7 +258,7 @@ impl Server {
                 "{name} wasn't deployed: it has no v8/server/index.ts, which is what this server runs."
             )));
         };
-        self.load(built, source.from.clone(), trusted)
+        self.load(built, source.from.clone(), trusted, subject)
             .await
             .map_err(|e| refused(format!("{name} wasn't deployed: {e:#}")))?;
         let listing = json!({
@@ -298,6 +306,16 @@ impl Server {
     fn deployed_answer(&self, name: &str, trusted: bool) -> Value {
         let Some(app) = self.served(name) else { return Value::Null };
         let m = &app.described["app"];
+        // What a person reads of it where it's listed: its icon as a `data:` address, as One Core's listing has it, so
+        // it needs nothing else to be drawn.
+        let icon = m["icon"].as_str().and_then(|path| icon_data(&app.folder, path)).map_or(Value::Null, Value::String);
+        let entrypoints: Vec<Value> = self
+            .entrypoints(&app)
+            .iter()
+            .map(|e| json!({ "name": e["name"], "icon": icon, "category": e["category"] }))
+            .collect();
+        let widgets: Vec<Value> =
+            m["widgets"].as_array().into_iter().flatten().map(|w| json!({ "name": w.get("name").unwrap_or(&m["title"]), "sizes": w["sizes"] })).collect();
         json!({
             "name": name,
             "commit": app.commit.rsplit_once('.').map_or(app.commit.as_str(), |(c, _)| c),
@@ -305,11 +323,113 @@ impl Server {
             "requires": m["requires"].as_object().cloned().unwrap_or_default(),
             "warnings": null,
             "listing": {
-                "title": m["title"], "icon": self.file(&app, m["icon"].as_str()), "subtitle": m["subtitle"], "about": m["about"],
-                "category": m["category"], "entrypoints": self.entrypoints(&app), "widgets": self.widgets(&app),
+                "title": m["title"], "icon": icon.clone(), "subtitle": m["subtitle"], "about": m["about"],
+                "category": m["category"], "entrypoints": entrypoints, "widgets": widgets,
             },
         })
     }
+}
+
+/// The git repo a deploy's `from` names, written one way however it was given: `owner/repo` for GitHub's, as
+/// `one deploy` takes it (`OneCore.Apps.Store.repo/1`).
+fn repo_of(from: &Value) -> Option<String> {
+    let source = from["source"].as_str()?.to_lowercase();
+    let source = source.trim_end_matches('/').trim_end_matches(".git");
+    let github = regex::Regex::new(r"^(https?://|ssh://git@|git@)github\.com[/:]").expect("a pattern");
+    Some(github.replace(source, "").into_owned())
+}
+
+/// An app's folder in a repo at `commit`: the repo itself where it has a `SKILL.md`, `apps/<name>` otherwise.
+fn folder(copy: &Path, commit: &str, name: &str) -> String {
+    let skill = format!("{commit}:SKILL.md");
+    if git(copy, &[], &["rev-parse", "--verify", "--quiet", "--end-of-options", &skill]).is_ok() {
+        String::new()
+    } else {
+        format!("apps/{name}")
+    }
+}
+
+/// The app that the app deployed from `from` at `path` is a fork of, as GitHub has a fork (`OneCore.Apps.Lifecycle`):
+/// an app of another repo, itself no fork, at the same folder of a repo whose history this one's shares, by their first
+/// commit, or for one deployed before that was kept, by its commit being in this one's history, which git is asked of
+/// all at once. Its artifact, or none.
+fn fork(
+    bucket: &crate::database::bucket::S3Bucket,
+    copy: &Path,
+    roots: &[&str],
+    from: &Value,
+    path: &str,
+) -> Result<Option<String>, String> {
+    let repo = repo_of(from);
+    let mut apps: Vec<(String, Value)> = vec![];
+    for key in bucket.list("network/deployed/").map_err(|e| e.to_string())? {
+        let Some((owner, name)) = key.strip_prefix("network/deployed/").and_then(|k| k.rsplit_once('/')) else {
+            continue;
+        };
+        let Some((blob, _)) = bucket.read(&key).map_err(|e| e.to_string())? else { continue };
+        let Ok(listing) = serde_json::from_slice::<Value>(&blob) else { continue };
+        let theirs = &listing["from"];
+        let shared = theirs["path"].is_null() || theirs["path"] == path;
+        if theirs["commit"].is_string() && theirs["fork"].is_null() && repo_of(theirs).is_some_and(|t| Some(&t) != repo.as_ref()) && shared {
+            apps.push((format!("{owner}/apps/{name}"), theirs.clone()));
+        }
+    }
+    let commits: Vec<&str> =
+        apps.iter().filter(|(_, f)| f["root"].is_null()).filter_map(|(_, f)| f["commit"].as_str()).collect();
+    let present = present(copy, &commits)?;
+    Ok(apps.into_iter().find_map(|(artifact, theirs)| {
+        let commit = theirs["commit"].as_str()?;
+        let shares = match theirs["root"].as_str() {
+            Some(root) => roots.contains(&root),
+            None => present.contains(commit),
+        };
+        let name = artifact.rsplit('/').next().unwrap_or_default();
+        let folder = match theirs["path"].as_str() {
+            Some(path) => path.to_string(),
+            None => folder(copy, commit, name),
+        };
+        (shares && folder == path).then_some(artifact)
+    }))
+}
+
+/// Which of `commits` a copy has in its history, in one run of git: a run for each takes 0.3 s where it hasn't the
+/// commit, and one a blob-less clone hasn't it fetches from the remote first, which has none of it either.
+fn present(copy: &Path, commits: &[&str]) -> Result<std::collections::HashSet<String>, String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    if commits.is_empty() {
+        return Ok(Default::default());
+    }
+    let mut run = Command::new("git")
+        .arg("-C")
+        .arg(copy)
+        .args(BYTES)
+        .args(["cat-file", "--batch-check=%(objectname) %(objecttype)"])
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("couldn't run git: {e}"))?;
+    let mut wants = run.stdin.take().ok_or("git has no input")?;
+    let list: String = commits.iter().map(|c| format!("{c}\n")).collect();
+    let writer = std::thread::spawn(move || wants.write_all(list.as_bytes()));
+    let out = run.wait_with_output().map_err(|e| e.to_string())?;
+    let _ = writer.join();
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| line.strip_suffix(" commit").map(String::from))
+        .collect())
+}
+
+/// An icon, the file `path` of an app's folder, as a `data:` address (`OneCore.Apps.Version`'s `icon`).
+fn icon_data(folder: &Path, path: &str) -> Option<String> {
+    if path.contains("..") {
+        return None;
+    }
+    let bytes = std::fs::read(folder.join(path)).ok()?;
+    let kind = mime_guess::from_path(path).first_or_octet_stream();
+    Some(format!("data:{kind};base64,{}", base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes)))
 }
 
 /// A network being built is sent an app's files: each one's text, or `{base64}` for one that isn't, as a zip.
@@ -345,6 +465,7 @@ fn files_zip(files: &Value, from: &Value) -> Result<Source, String> {
 /// Clones the repo, reads the commit and the app's folder at it as a zip.
 fn read_repo(
     work: &Path,
+    bucket: &crate::database::bucket::S3Bucket,
     name: &str,
     from: &Value,
     source: &str,
@@ -409,6 +530,10 @@ fn read_repo(
         let kept_from = json!({ "commit": commit, "path": path, "root": roots.lines().next() });
         for (k, v) in kept_from.as_object().into_iter().flatten() {
             kept[k] = v.clone();
+        }
+        let roots: Vec<&str> = roots.lines().collect();
+        if let Some(fork) = fork(bucket, &copy, &roots, &kept, &path)? {
+            kept["fork"] = json!(fork);
         }
         Ok(Source { zip, from: kept, commit })
     })();

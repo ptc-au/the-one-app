@@ -12,6 +12,7 @@ pub mod events;
 pub mod execute;
 pub mod iroh;
 pub mod listed;
+pub mod visible;
 pub mod network;
 pub mod platform;
 pub mod presence;
@@ -71,6 +72,9 @@ pub struct Config {
 /// screens, and its code's id, which its files are served under (`ui://<app>/<code>/<path>`).
 pub struct Served {
     pub name: String,
+    /// Whose it is, as its listing says: `users/<name>`, `groups/<name>` or `network`. It runs for the network, or for
+    /// whoever sees it as theirs (`visible`).
+    pub owner: String,
     pub code: String,
     pub described: Value,
     pub routes: Vec<Route>,
@@ -232,7 +236,7 @@ impl Server {
     /// Loads a build of an app: calls from now on run its code. An app that isn't `trusted` runs in a process of its
     /// own behind the wall, which may use only what its functions' `permissions` name, and only where this machine
     /// can make the wall (`env.RUNTIME.wall`).
-    pub async fn load(&self, built: Built, from: Value, trusted: bool) -> Result<()> {
+    pub async fn load(&self, built: Built, from: Value, trusted: bool, owner: &str) -> Result<()> {
         let code = hex::encode(&Sha256::digest(&built.files[&built.entry])[..8]);
         let mut untrusted = None;
         let described: Value = if trusted {
@@ -262,6 +266,7 @@ impl Server {
         }
         let served = Served {
             name: built.app.clone(),
+            owner: owner.to_string(),
             code,
             described,
             routes: built.routes,
@@ -458,7 +463,10 @@ impl Server {
                 Ok(token) => mcp::reply(&id, token),
                 Err(why) => mcp::error(&id, -32602, &why),
             },
-            "tools/list" => mcp::reply(&id, json!({ "tools": self.listed(&who, meta["mode"].as_str()) })),
+            "tools/list" => {
+                let seen = self.seen(who.subject.as_deref()).await;
+                mcp::reply(&id, json!({ "tools": self.listed(&who, meta["mode"].as_str(), &seen) }))
+            }
             "tools/call" => {
                 let name = params["name"].as_str().unwrap_or_default();
                 // A person's client that takes tasks is answered one for a tool its app made a task; one that doesn't is
@@ -515,13 +523,13 @@ impl Server {
         client::build().to_string()
     }
 
-    /// Every tool of every app this server runs, as whoever asks may call them: a sharing link's holder, only those
+    /// Every tool of the apps that run for whoever asks (`seen`), as they may call them: a sharing link's holder, only those
     /// that say `byLink`.
-    pub fn listed(&self, who: &Principal, mode: Option<&str>) -> Vec<Value> {
+    pub fn listed(&self, who: &Principal, mode: Option<&str>, seen: &visible::Seen) -> Vec<Value> {
         let link = who.actor.as_deref().is_some_and(is_link);
         let build = self.build();
         let mut out = vec![];
-        for app in self.apps.read().unwrap().values() {
+        for app in self.apps.read().unwrap().values().filter(|a| seen.contains_key(&a.name)) {
             // A screen whose name is a query's is that query's: its answer is what the screen shows.
             for tool in app.exposed().filter(|t| !link || mcp::by_link(t)) {
                 let mut listed = mcp::listed_tool(&app.name, tool);
@@ -581,6 +589,10 @@ impl Server {
             return result;
         }
         let Some((app, tool)) = self.of(name) else { return mcp::failed(&format!("There's no tool {name}."), 2, None) };
+        // An app runs only for whoever it's deployed for (`visible`): for anyone else it isn't there.
+        if self.viewer(who.subject.as_deref()).sees(&app).await.is_none() {
+            return mcp::failed(&format!("There's no tool {name}."), 2, None);
+        }
         let route = app.route(&tool).cloned();
         if let Some(route) = &route
             && app.tool(&tool).is_none()
