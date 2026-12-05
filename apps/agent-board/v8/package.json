@@ -1,0 +1,7 @@
+{
+  "name": "agent-board",
+  "private": true,
+  "dependencies": {
+    "@cfworker/json-schema": "^4.1.1"
+  }
+}
