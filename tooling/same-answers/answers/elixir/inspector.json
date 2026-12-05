@@ -1,0 +1,894 @@
+{
+ "app": "inspector",
+ "seed": 1,
+ "answers": [
+  {
+   "step": 0,
+   "as": "owner",
+   "tool": "inspector_windows",
+   "answer": {
+    "structuredContent": {
+     "failed": {},
+     "windows": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 1,
+   "as": "alice",
+   "tool": "inspector_windows",
+   "answer": {
+    "structuredContent": {
+     "failed": {},
+     "windows": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 2,
+   "as": "owner",
+   "tool": "inspector_tree",
+   "answer": {
+    "isError": true,
+    "text": "window is a whole number, not text.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "ede3cca479cddebfc48a5924cf441955"
+       }
+      ],
+      "message": "window is a whole number, not text."
+     }
+    }
+   }
+  },
+  {
+   "step": 3,
+   "as": "owner",
+   "tool": "inspector_snap",
+   "answer": {
+    "isError": true,
+    "text": "window is a whole number, not text.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "b354ec76f3d2a8ec25b9e48aff9961c1"
+       }
+      ],
+      "message": "window is a whole number, not text."
+     }
+    }
+   }
+  },
+  {
+   "step": 4,
+   "as": "owner",
+   "tool": "inspector_tap",
+   "answer": {
+    "isError": true,
+    "text": "window is a whole number, not text.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "bbf8aa95f1a7ddb10c0a688553a1aa42"
+       }
+      ],
+      "message": "window is a whole number, not text."
+     }
+    }
+   }
+  },
+  {
+   "step": 5,
+   "as": "owner",
+   "tool": "inspector_clock",
+   "answer": {
+    "isError": true,
+    "text": "window is a whole number, not text.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "64b53a767a5b577e4585b12f49f876cf"
+       }
+      ],
+      "message": "window is a whole number, not text."
+     }
+    }
+   }
+  },
+  {
+   "step": 6,
+   "as": "owner",
+   "tool": "inspector_host",
+   "answer": {
+    "isError": true,
+    "text": "None of your devices called golf kilo november delta has a native window open.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "7ec2f508dd77b598c8711b0d7c7a0fc8"
+       }
+      ],
+      "message": "None of your devices called golf kilo november delta has a native window open."
+     }
+    }
+   }
+  },
+  {
+   "step": 7,
+   "as": "alice",
+   "tool": "inspector_profile",
+   "answer": {
+    "isError": true,
+    "text": "window is a whole number, not text.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "54f968eafa410ec5a6cfaaf7a07848e7"
+       }
+      ],
+      "message": "window is a whole number, not text."
+     }
+    }
+   }
+  },
+  {
+   "step": 8,
+   "as": "alice",
+   "tool": "inspector_scroll",
+   "answer": {
+    "isError": true,
+    "text": "window is a whole number, not text.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "9922b740649699151e5487a687bd551e"
+       }
+      ],
+      "message": "window is a whole number, not text."
+     }
+    }
+   }
+  },
+  {
+   "step": 9,
+   "as": "alice",
+   "tool": "inspector_settle",
+   "answer": {
+    "isError": true,
+    "text": "window is a whole number, not text.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "eba8e1a0c3c25fa35ea11cddd0e673b0"
+       }
+      ],
+      "message": "window is a whole number, not text."
+     }
+    }
+   }
+  },
+  {
+   "step": 10,
+   "as": "alice",
+   "tool": "inspector_snap",
+   "answer": {
+    "isError": true,
+    "text": "window is a whole number, not text.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "aab889f3099344b0f874e5cf20ab5693"
+       }
+      ],
+      "message": "window is a whole number, not text."
+     }
+    }
+   }
+  },
+  {
+   "step": 11,
+   "as": "alice",
+   "tool": "inspector_record",
+   "answer": {
+    "isError": true,
+    "text": "window is a whole number, not text.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "4bf7ca1035c79b1ced959c262e0396ed"
+       }
+      ],
+      "message": "window is a whole number, not text."
+     }
+    }
+   }
+  },
+  {
+   "step": 12,
+   "as": "alice",
+   "tool": "inspector_host",
+   "answer": {
+    "isError": true,
+    "text": "None of your devices has a native window open.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d77c50babc6807ed5cd9704e1d60b07c"
+       }
+      ],
+      "message": "None of your devices has a native window open."
+     }
+    }
+   }
+  },
+  {
+   "step": 13,
+   "as": "alice",
+   "tool": "inspector_close",
+   "answer": {
+    "isError": true,
+    "text": "None of your devices called mike bravo delta mike has a native window open.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d0ee7c30df710c24b99174e079aa0c26"
+       }
+      ],
+      "message": "None of your devices called mike bravo delta mike has a native window open."
+     }
+    }
+   }
+  },
+  {
+   "step": 14,
+   "as": "owner",
+   "tool": "inspector_replay",
+   "answer": {
+    "isError": true,
+    "text": "None of your devices called kilo foxtrot delta charlie has a native window open.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "f0d9ae55c4a4236042680e3575bc0705"
+       }
+      ],
+      "message": "None of your devices called kilo foxtrot delta charlie has a native window open."
+     }
+    }
+   }
+  },
+  {
+   "step": 15,
+   "as": "owner",
+   "tool": "inspector_settle",
+   "answer": {
+    "isError": true,
+    "text": "None of your devices called lima alpha charlie india has a native window open.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "cad172e05183a059703a6f9c2ae0fbc9"
+       }
+      ],
+      "message": "None of your devices called lima alpha charlie india has a native window open."
+     }
+    }
+   }
+  },
+  {
+   "step": 16,
+   "as": "owner",
+   "tool": "inspector_close",
+   "answer": {
+    "isError": true,
+    "text": "window is a whole number, not text.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "073cfee4c82e1deaac2af6db5f97c426"
+       }
+      ],
+      "message": "window is a whole number, not text."
+     }
+    }
+   }
+  },
+  {
+   "step": 17,
+   "as": "alice",
+   "tool": "inspector_tree",
+   "answer": {
+    "isError": true,
+    "text": "None of your devices has a native window open.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d9d290f46a205c90f0cae1b26f1d25e2"
+       }
+      ],
+      "message": "None of your devices has a native window open."
+     }
+    }
+   }
+  },
+  {
+   "step": 18,
+   "as": "alice",
+   "tool": "inspector_profile",
+   "answer": {
+    "isError": true,
+    "text": "None of your devices called echo hotel mike bravo has a native window open.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "01d3ddd0fd8e91e85a7cad3f9d7bae20"
+       }
+      ],
+      "message": "None of your devices called echo hotel mike bravo has a native window open."
+     }
+    }
+   }
+  },
+  {
+   "step": 19,
+   "as": "owner",
+   "tool": "inspector_query",
+   "answer": {
+    "isError": true,
+    "text": "name is text, not a set of named values.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d7f23534c66c212eb388962faa4efd3a"
+       }
+      ],
+      "message": "name is text, not a set of named values."
+     }
+    }
+   }
+  },
+  {
+   "step": 20,
+   "as": "alice",
+   "tool": "inspector_windows",
+   "answer": {
+    "isError": true,
+    "text": "device is text, not a set of named values.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "3d8debab247172dd7a4abd8317b598a0"
+       }
+      ],
+      "message": "device is text, not a set of named values."
+     }
+    }
+   }
+  },
+  {
+   "step": 21,
+   "as": "owner",
+   "tool": "inspector_scroll",
+   "answer": {
+    "isError": true,
+    "text": "None of your devices that answered has a native window open. d88152dc6a2a89359b6f395523e8be212a7d8245b4f1b3dc986d4ee9cdab69fb: The device's app isn't running, or didn't answer.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "4bae6536b6cefd9dfe40f97d8fe9a23a"
+       }
+      ],
+      "message": "None of your devices that answered has a native window open. d88152dc6a2a89359b6f395523e8be212a7d8245b4f1b3dc986d4ee9cdab69fb: The device's app isn't running, or didn't answer."
+     }
+    }
+   }
+  },
+  {
+   "step": 22,
+   "as": "owner",
+   "tool": "inspector_tap",
+   "answer": {
+    "isError": true,
+    "text": "None of your devices that answered has a native window open. d88152dc6a2a89359b6f395523e8be212a7d8245b4f1b3dc986d4ee9cdab69fb: The device's app isn't running, or didn't answer.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "ebb905b48aef1b2cc87eb4502f763649"
+       }
+      ],
+      "message": "None of your devices that answered has a native window open. d88152dc6a2a89359b6f395523e8be212a7d8245b4f1b3dc986d4ee9cdab69fb: The device's app isn't running, or didn't answer."
+     }
+    }
+   }
+  },
+  {
+   "step": 23,
+   "as": "owner",
+   "tool": "inspector_query",
+   "answer": {
+    "isError": true,
+    "text": "window is a whole number, not text.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "2cb3b171cb8d74af15efb4e4682b51b9"
+       }
+      ],
+      "message": "window is a whole number, not text."
+     }
+    }
+   }
+  },
+  {
+   "step": 24,
+   "as": "alice",
+   "tool": "inspector_drag",
+   "answer": {
+    "isError": true,
+    "text": "None of your devices has a native window open.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d76f0e7cdd59ad6df807a46e56179eda"
+       }
+      ],
+      "message": "None of your devices has a native window open."
+     }
+    }
+   }
+  },
+  {
+   "step": 25,
+   "as": "alice",
+   "tool": "inspector_tree",
+   "answer": {
+    "isError": true,
+    "text": "window is a whole number, not text.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "957cedc7199708c378c01fa4b6e0c279"
+       }
+      ],
+      "message": "window is a whole number, not text."
+     }
+    }
+   }
+  },
+  {
+   "step": 26,
+   "as": "owner",
+   "tool": "inspector_type",
+   "answer": {
+    "isError": true,
+    "text": "window is a whole number, not text.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "73649bb0576855757f9378d9766537de"
+       }
+      ],
+      "message": "window is a whole number, not text."
+     }
+    }
+   }
+  },
+  {
+   "step": 27,
+   "as": "owner",
+   "tool": "inspector_key",
+   "answer": {
+    "isError": true,
+    "text": "window is a whole number, not text.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "cdca0a19522b21df1b017409dfde3456"
+       }
+      ],
+      "message": "window is a whole number, not text."
+     }
+    }
+   }
+  },
+  {
+   "step": 28,
+   "as": "owner",
+   "tool": "inspector_key",
+   "answer": {
+    "isError": true,
+    "text": "window is a whole number, not text.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "55205a154726aaf972f32f1b88512d1c"
+       }
+      ],
+      "message": "window is a whole number, not text."
+     }
+    }
+   }
+  },
+  {
+   "step": 29,
+   "as": "alice",
+   "tool": "inspector_replay",
+   "answer": {
+    "isError": true,
+    "text": "None of your devices called bravo india november mike has a native window open.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "9865976fe705e3e1de4f305e223b1504"
+       }
+      ],
+      "message": "None of your devices called bravo india november mike has a native window open."
+     }
+    }
+   }
+  },
+  {
+   "step": 30,
+   "as": "alice",
+   "tool": "inspector_tap",
+   "answer": {
+    "isError": true,
+    "text": "None of your devices has a native window open.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "50642d1ac867cd8eda6a14ad0f87d023"
+       }
+      ],
+      "message": "None of your devices has a native window open."
+     }
+    }
+   }
+  },
+  {
+   "step": 31,
+   "as": "owner",
+   "tool": "inspector_clock",
+   "answer": {
+    "isError": true,
+    "text": "None of your devices that answered has a native window open. d88152dc6a2a89359b6f395523e8be212a7d8245b4f1b3dc986d4ee9cdab69fb: The device's app isn't running, or didn't answer.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e4a2bdcde16c3d7c7f0e8444dda34538"
+       }
+      ],
+      "message": "None of your devices that answered has a native window open. d88152dc6a2a89359b6f395523e8be212a7d8245b4f1b3dc986d4ee9cdab69fb: The device's app isn't running, or didn't answer."
+     }
+    }
+   }
+  },
+  {
+   "step": 32,
+   "as": "alice",
+   "tool": "inspector_snap",
+   "answer": {
+    "isError": true,
+    "text": "None of your devices called foxtrot hotel foxtrot juliet has a native window open.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "747057ef9afa56e388b6a1bb9ada4aa4"
+       }
+      ],
+      "message": "None of your devices called foxtrot hotel foxtrot juliet has a native window open."
+     }
+    }
+   }
+  },
+  {
+   "step": 33,
+   "as": "alice",
+   "tool": "inspector_drag",
+   "answer": {
+    "isError": true,
+    "text": "window is a whole number, not text.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "8482bb5ec7c5f087d4ac019d1a0fe56e"
+       }
+      ],
+      "message": "window is a whole number, not text."
+     }
+    }
+   }
+  },
+  {
+   "step": 34,
+   "as": "owner",
+   "tool": "inspector_clock",
+   "answer": {
+    "isError": true,
+    "text": "None of your devices called alpha delta alpha kilo has a native window open.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "96dfda4ced2ef5b96f5f0b1ea4e5f2bb"
+       }
+      ],
+      "message": "None of your devices called alpha delta alpha kilo has a native window open."
+     }
+    }
+   }
+  },
+  {
+   "step": 35,
+   "as": "alice",
+   "tool": "inspector_record",
+   "answer": {
+    "isError": true,
+    "text": "None of your devices called juliet mike mike bravo has a native window open.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "a48ccf7d69f2bcce183e14b5110f9b5d"
+       }
+      ],
+      "message": "None of your devices called juliet mike mike bravo has a native window open."
+     }
+    }
+   }
+  },
+  {
+   "step": 36,
+   "as": "owner",
+   "tool": "inspector_windows",
+   "answer": {
+    "isError": true,
+    "text": "None of your devices called alpha lima charlie juliet has a native window open.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "527e93c63cee3c0db8524fbc520684db"
+       }
+      ],
+      "message": "None of your devices called alpha lima charlie juliet has a native window open."
+     }
+    }
+   }
+  },
+  {
+   "step": 37,
+   "as": "owner",
+   "tool": "inspector_type",
+   "answer": {
+    "isError": true,
+    "text": "None of your devices called foxtrot hotel bravo november has a native window open.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "68c7256d7b454301acd0b126b7627fbb"
+       }
+      ],
+      "message": "None of your devices called foxtrot hotel bravo november has a native window open."
+     }
+    }
+   }
+  }
+ ]
+}

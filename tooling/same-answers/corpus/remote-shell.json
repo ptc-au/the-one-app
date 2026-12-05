@@ -1,0 +1,157 @@
+{
+ "app": "remote-shell",
+ "seed": 1,
+ "steps": [
+  {
+   "as": "owner",
+   "tool": "remote-shell_run",
+   "args": {
+    "command": "echo hi"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "remote-shell_run",
+   "args": {
+    "command": "echo hi",
+    "device": "nope"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "remote-shell_run",
+   "args": {
+    "command": "echo hi",
+    "timeout": 99999
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "remote-shell_run",
+   "args": {
+    "command": "echo $T",
+    "secrets": {
+     "T": "not-a-handle"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "remote-shell_copy",
+   "args": {
+    "from": "a:/tmp/x",
+    "to": "b:/tmp/y"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "remote-shell_copy",
+   "args": {
+    "from": "/tmp/x",
+    "to": "b:/tmp/y"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "remote-shell_download",
+   "args": {
+    "path": "~/shot.png"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "remote-shell_upload",
+   "args": {
+    "file": "uploads/0123456789abcdef0123456789abcdef",
+    "path": "/tmp/a"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "remote-shell_upload",
+   "args": {
+    "file": "/etc/passwd",
+    "path": "/tmp/a"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "remote-shell_upload",
+   "args": {
+    "file": "uploads/0123456789abcdef0123456789abcdef",
+    "path": "/tmp/"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "remote-shell_copy",
+   "args": {
+    "to": "kilo foxtrot november golf",
+    "from": "golf bravo foxtrot delta"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "remote-shell_run",
+   "args": {
+    "timeout": 115,
+    "command": "alpha foxtrot india lima",
+    "device": "echo charlie juliet hotel",
+    "secrets": {}
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "remote-shell_upload",
+   "args": {
+    "file": "uploads/0123456789abcdef0123456789abcdef",
+    "path": "kilo november delta kilo",
+    "device": "charlie echo foxtrot delta"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "remote-shell_upload",
+   "args": {
+    "file": "uploads/0123456789abcdef0123456789abcdef",
+    "path": "delta alpha india mike",
+    "device": "delta november kilo foxtrot"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "remote-shell_download",
+   "args": {
+    "path": "mike juliet mike lima"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "remote-shell_copy",
+   "args": {
+    "to": "alpha mike echo mike",
+    "from": "hotel november juliet charlie"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "remote-shell_run",
+   "args": {
+    "timeout": 71,
+    "command": "foxtrot echo juliet hotel",
+    "dir": "hotel bravo lima lima",
+    "secrets": {}
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "remote-shell_download",
+   "args": {
+    "path": {
+     "wrong": true
+    },
+    "device": "hotel echo bravo bravo"
+   }
+  }
+ ]
+}

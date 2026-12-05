@@ -1,0 +1,402 @@
+{
+ "app": "remote-shell",
+ "seed": 1,
+ "answers": [
+  {
+   "step": 0,
+   "as": "owner",
+   "tool": "remote-shell_run",
+   "answer": {
+    "isError": true,
+    "text": "None of your devices with the One App open answered.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "None of your devices with the One App open answered.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "c519ae7119d96c6f07773ddb1cfd92f1"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 1,
+   "as": "alice",
+   "tool": "remote-shell_run",
+   "answer": {
+    "isError": true,
+    "text": "None of your devices with the One App open answered.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "None of your devices with the One App open answered.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "dc36bd59d134167d3ea7b8df107027af"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 2,
+   "as": "owner",
+   "tool": "remote-shell_run",
+   "answer": {
+    "isError": true,
+    "text": "timeout is 600 or less.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "timeout is 600 or less.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "f802195cb11894557e327221315887f2"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 3,
+   "as": "owner",
+   "tool": "remote-shell_run",
+   "answer": {
+    "isError": true,
+    "text": "None of your devices with the One App open answered.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "None of your devices with the One App open answered.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "88eb8d3977b7a0b53e1c43b920c756ba"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 4,
+   "as": "owner",
+   "tool": "remote-shell_copy",
+   "answer": {
+    "isError": true,
+    "text": "None of your devices with the One App open answered.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "None of your devices with the One App open answered.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "15985f01ab8bc6c964d097650d0568a4"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 5,
+   "as": "owner",
+   "tool": "remote-shell_copy",
+   "answer": {
+    "isError": true,
+    "text": "Give \"<device>:<path>\", like \"MacBook:~/Desktop/shot.png\".",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Give \"<device>:<path>\", like \"MacBook:~/Desktop/shot.png\".",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "adfb01c0cf9db7fc04b9228fad03eac9"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 6,
+   "as": "owner",
+   "tool": "remote-shell_download",
+   "answer": {
+    "isError": true,
+    "text": "None of your devices with the One App open answered.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "None of your devices with the One App open answered.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "3b4a77a774b123a80bf5361cc72e5253"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 7,
+   "as": "owner",
+   "tool": "remote-shell_upload",
+   "answer": {
+    "isError": true,
+    "text": "The uploaded file uploads/0123456789abcdef0123456789abcdef wasn't found. Send it with the upload tool first.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "The uploaded file uploads/0123456789abcdef0123456789abcdef wasn't found. Send it with the upload tool first.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "1ae377a424c65b6269475a297a546189"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 8,
+   "as": "owner",
+   "tool": "remote-shell_upload",
+   "answer": {
+    "isError": true,
+    "text": "file is the name of a file the `upload` tool took (`uploads/…`), not a path or a file's name. Send the file with `upload`, or with `--file-from <path>` in a command.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "file is the name of a file the `upload` tool took (`uploads/…`), not a path or a file's name. Send the file with `upload`, or with `--file-from <path>` in a command.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "2a16a9d86ae82389799022767d1e3d01"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 9,
+   "as": "owner",
+   "tool": "remote-shell_upload",
+   "answer": {
+    "isError": true,
+    "text": "Give a file path for path, not a folder ending in /.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Give a file path for path, not a folder ending in /.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "bff26921877d73e2203e54488c6726b9"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 10,
+   "as": "owner",
+   "tool": "remote-shell_copy",
+   "answer": {
+    "isError": true,
+    "text": "Give \"<device>:<path>\", like \"MacBook:~/Desktop/shot.png\".",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Give \"<device>:<path>\", like \"MacBook:~/Desktop/shot.png\".",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "45d6c214f7dd52d8f07b755e45a2ed5d"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 11,
+   "as": "owner",
+   "tool": "remote-shell_run",
+   "answer": {
+    "isError": true,
+    "text": "None of your devices with the One App open answered.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "None of your devices with the One App open answered.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e1d7356547a184e0d68f5d29c1f0fd3f"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 12,
+   "as": "alice",
+   "tool": "remote-shell_upload",
+   "answer": {
+    "isError": true,
+    "text": "The uploaded file uploads/0123456789abcdef0123456789abcdef wasn't found. Send it with the upload tool first.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "The uploaded file uploads/0123456789abcdef0123456789abcdef wasn't found. Send it with the upload tool first.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "96c06308e9b66137ddb801cfc681b750"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 13,
+   "as": "alice",
+   "tool": "remote-shell_upload",
+   "answer": {
+    "isError": true,
+    "text": "The uploaded file uploads/0123456789abcdef0123456789abcdef wasn't found. Send it with the upload tool first.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "The uploaded file uploads/0123456789abcdef0123456789abcdef wasn't found. Send it with the upload tool first.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "3121ddef1ee2d61af7175f84b1df3170"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 14,
+   "as": "owner",
+   "tool": "remote-shell_download",
+   "answer": {
+    "isError": true,
+    "text": "None of your devices with the One App open answered.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "None of your devices with the One App open answered.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "ad919e432a952b6fda1b1bedd51cbd58"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 15,
+   "as": "alice",
+   "tool": "remote-shell_copy",
+   "answer": {
+    "isError": true,
+    "text": "Give \"<device>:<path>\", like \"MacBook:~/Desktop/shot.png\".",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Give \"<device>:<path>\", like \"MacBook:~/Desktop/shot.png\".",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "7791a9a541689ce55572d220a47818d2"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 16,
+   "as": "owner",
+   "tool": "remote-shell_run",
+   "answer": {
+    "isError": true,
+    "text": "None of your devices with the One App open answered.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "None of your devices with the One App open answered.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "0213057afc602d2942a0b639b6e2ce63"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 17,
+   "as": "alice",
+   "tool": "remote-shell_download",
+   "answer": {
+    "isError": true,
+    "text": "path is text, not a set of named values.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "path is text, not a set of named values.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "365f36e656f1982d8eafb18a14330b45"
+       }
+      ]
+     }
+    }
+   }
+  }
+ ]
+}
