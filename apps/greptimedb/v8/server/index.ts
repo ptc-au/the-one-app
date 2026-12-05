@@ -87,7 +87,9 @@ export const measured = onHook({
   hook: "measured",
   async handler(raw: JsonObject, env: Env<"DB" | "TELEMETRY">) {
     const about = raw as { device: string; who?: string | null; otlp?: { signal: Signal; otlp: string }[]; records?: { attributes?: unknown }[] };
-    const proved = { "one.device": about.device, "one.for": about.who?.startsWith("users/") ? about.who : "link" };
+    // Whose it is, by the owner `who` names (`users/alice` of `users/alice/...`, a group, the network), else a link's.
+    const owner = /^(?:(?:users|groups)\/[^/]+|network)(?=\/|$)/.exec(about.who ?? "")?.[0] ?? "link";
+    const proved = { "one.device": about.device, "one.for": owner };
     for (const { signal, otlp } of about.otlp ?? []) {
       if (SIGNALS.includes(signal)) actor(env).hold(signal, b64(stamp(unb64(otlp), proved)));
     }
