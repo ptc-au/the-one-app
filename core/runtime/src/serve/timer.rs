@@ -58,6 +58,11 @@ impl Server {
                         eprintln!("the listings of the apps deployed: {e:#}");
                     }
                 }
+                if ticks % super::servers::EVERY == 0 {
+                    if let Err(e) = me.prune(super::servers::DEAD_AFTER).await {
+                        eprintln!("the network's servers: {e}");
+                    }
+                }
                 ticks += 1;
                 me.schedules(now, &mut looked);
             }

@@ -18,11 +18,13 @@ pub struct Held {
     pub reach: super::reach::Kept,
     /// The network's edge key and its signed X-Wing key, cached once read (`/encryption/keys/edge`).
     pub edge: std::sync::Mutex<Option<(String, String)>>,
+    /// When each server on the network's list was first found not answering, until it answers (`prune`).
+    pub silent: std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
 }
 
 impl Held {
     pub fn new(key: &str) -> Self {
-        Self { observe: Arc::default(), containers: Containers::new(key), programs: Default::default(), reach: Default::default(), edge: Default::default() }
+        Self { observe: Arc::default(), containers: Containers::new(key), programs: Default::default(), reach: Default::default(), edge: Default::default(), silent: Default::default() }
     }
 }
 
