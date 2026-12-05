@@ -10,7 +10,7 @@
 //! - runtime-neutral hashes (survey row 3): `version`, `asked`, `etag`, `skills` via RFC 8785 JCS + SHA-256.
 //!
 //! Usage (the bucket from `BUCKET`, `ACCESS_KEY_ID` and `SECRET_ACCESS_KEY`, as `serve`'s):
-//!   convert network --repo <checkout> --work <folder> [--commit <rev>] [--apps a,b] [--maps <folder>]
+//!   convert network --repo <checkout> --work <folder> [--commit <rev>] [--apps a,b] [--maps <folder>] [--address <edge>] [--key <server-key>]
 //!   convert token <base64-erlang-token>
 //!   convert hash <version|asked|etag|skills> [json-file]
 use anyhow::{Context, Result, anyhow, bail};
@@ -20,12 +20,13 @@ use runtime::actor::{ActorHost, ActorId};
 use runtime::apps;
 use runtime::database::bucket::{BucketStore, Codec, S3Bucket};
 use runtime::database::format::{
-    FolderToken, LogEntry, SQLITE_MAGIC, decode_snapshot, log_key, parse_numbered_key, skills_fingerprint_hash,
+    FolderToken, LogEntry, SQLITE_MAGIC, log_key, parse_numbered_key, skills_fingerprint_hash,
     snapshot_key, tools_etag_hash, version_code_hash, writes_asked_hash,
 };
 use runtime::database::lease::Seen;
 use runtime::database::storage::{apply_entries, migrate};
 use runtime::node::Node;
+use runtime::serve::encryption::{edge_codec, read_back_encrypted_runtime_db, rebuild_encrypted_elixir_db};
 use runtime::serve::platform::Prefixed;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,12 +50,13 @@ fn main() -> Result<()> {
     }
 }
 
-/// One app of the checkout whose runtime version keeps a database: its migrations, and whether it keeps the network's
-/// data alone (`own: "network"`).
+/// One app of the checkout whose runtime version keeps a database: its migrations, whether it keeps the network's
+/// data alone (`own: "network"`), and the artifact whose keys encrypt it (relative to its owner), if encrypted.
 struct Kept {
     app: String,
     network: bool,
     migrations: Vec<String>,
+    encrypted: Option<String>,
 }
 
 /// A database One Core kept, as it is in the bucket: none, its file rebuilt here, or encrypted.
@@ -104,6 +106,15 @@ fn cmd_network(args: &[String]) -> Result<()> {
     };
     let kept = kept(&repo, &commit, &names, &work)?;
     let maps = flags.get("maps").map(PathBuf::from).unwrap_or_else(|| repo.join("tooling/cutover"));
+    let edge_auth: Option<(String, iroh::SecretKey)> = match (flags.get("address"), flags.get("key")) {
+        (Some(address), Some(key_path)) => Some((address.clone(), client::key(Path::new(key_path))?)),
+        (None, None) => None,
+        _ => bail!("--address and --key must be given together to convert encrypted databases"),
+    };
+    let rt = edge_auth
+        .as_ref()
+        .map(|_| tokio::runtime::Builder::new_current_thread().enable_all().build())
+        .transpose()?;
 
     // Every key of the bucket but the runtime's own, once: a network's few hundred thousand fit in memory.
     let started = std::time::Instant::now();
@@ -129,14 +140,57 @@ fn cmd_network(args: &[String]) -> Result<()> {
             let prefix = format!("{owner}/own/{}/", app.app);
             let file = |folder: &str| work.join(folder).join(format!("{}_{}.sqlite", owner.replace('/', "_"), app.app));
             handled.insert(prefix.clone());
-            let old = elixir(&s3, &keys, &prefix, &file("elixir"))?;
-            if matches!(old, Old::Encrypted) {
-                encrypted.push(prefix);
-                continue;
-            }
-            let old = match old {
-                Old::Plain(path) => Some(path),
-                _ => None,
+            let (old, codec) = if let Some(ref rel) = app.encrypted {
+                let enc_artifact = format!("{owner}/{rel}");
+                let enc_prefix = format!("{enc_artifact}/");
+                handled.insert(enc_prefix.clone());
+                let has_db = keys.range(enc_prefix.clone()..).take_while(|k| k.starts_with(&enc_prefix)).any(|k| {
+                    let rest = &k[enc_prefix.len()..];
+                    rest.starts_with("log/") || rest.starts_with("snapshot/")
+                });
+                if !has_db {
+                    (None, Codec::Plain)
+                } else if let Some((ref address, ref secret)) = edge_auth {
+                    match rt.as_ref().unwrap().block_on(edge_codec(s3.as_ref(), address, secret, &enc_artifact)) {
+                        Ok((codec, _epoch)) => {
+                            let rebuilt = file("elixir");
+                            match rebuild_encrypted_elixir_db(
+                                s3.as_ref(),
+                                &enc_prefix,
+                                &codec,
+                                &rebuilt,
+                                decode_erlang_log_entry,
+                            ) {
+                                Ok(true) => (Some(rebuilt), codec),
+                                Ok(false) => (None, codec),
+                                Err(e) => {
+                                    println!("{enc_prefix}: couldn't rebuild encrypted database: {e:#}");
+                                    failed += 1;
+                                    continue;
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            println!("{enc_prefix}: couldn't get keys from edge: {e}");
+                            encrypted.push(enc_prefix);
+                            continue;
+                        }
+                    }
+                } else {
+                    encrypted.push(enc_prefix);
+                    continue;
+                }
+            } else {
+                let old = elixir(&s3, &keys, &prefix, &file("elixir"))?;
+                if matches!(old, Old::Encrypted) {
+                    encrypted.push(prefix);
+                    continue;
+                }
+                let old = match old {
+                    Old::Plain(path) => Some(path),
+                    _ => None,
+                };
+                (old, Codec::Plain)
             };
             // Of an app that keeps the network's data alone, a person's or group's database has nowhere to go.
             if app.network && owner != "network" {
@@ -147,7 +201,7 @@ fn cmd_network(args: &[String]) -> Result<()> {
                 continue;
             }
             let uses_blobs = map.as_deref().is_some_and(|m| m.contains("blobs"));
-            if old.is_none() && !uses_blobs {
+            if old.is_none() && (!uses_blobs || app.encrypted.is_some()) {
                 continue;
             }
             let blobs = || -> Result<Vec<(String, Vec<u8>)>> {
@@ -156,7 +210,18 @@ fn cmd_network(args: &[String]) -> Result<()> {
                     (k.starts_with(&prefix) && !k[prefix.len()..].starts_with("log/") && !k[prefix.len()..].starts_with("snapshot/"))
                         || k.starts_with(&made)
                 };
-                keys.iter().filter(theirs).map(|k| Ok((k.clone(), s3.read(k)?.map(|b| b.0).unwrap_or_default()))).collect()
+                keys.iter()
+                    .filter(theirs)
+                    .map(|k| {
+                        let raw = s3.read(k)?.map(|b| b.0).unwrap_or_default();
+                        let body = if matches!(codec, Codec::Encrypted { .. }) && !k.contains("/keys/") && raw.first() == Some(&1) {
+                            codec.open(k, &raw).unwrap_or(raw)
+                        } else {
+                            raw
+                        };
+                        Ok((k.clone(), body))
+                    })
+                    .collect()
             };
             let built = file("built");
             let alarm = match build(app, old.as_deref(), map.as_deref(), blobs, &built) {
@@ -182,14 +247,14 @@ fn cmd_network(args: &[String]) -> Result<()> {
             }
             let schema: Vec<&str> = app.migrations.iter().map(String::as_str).collect();
             let id = ActorId::new(app.app.clone(), owner.clone());
-            match host.call(&id, &Codec::Plain, &schema, Seen::Any, |tx| {
+            match host.call(&id, &codec, &schema, Seen::Any, |tx| {
                 tx.copy_from(&built)?;
                 if alarm.is_some() {
                     tx.set_alarm(alarm)?;
                 }
                 Ok(())
             }) {
-                Ok(_) => written.push((prefix, built)),
+                Ok(_) => written.push((prefix, built, codec)),
                 Err(e) => {
                     println!("{prefix}: couldn't write it: {e}");
                     failed += 1;
@@ -226,9 +291,9 @@ fn cmd_network(args: &[String]) -> Result<()> {
 
     // Read back as the runtime will, from its own log and snapshot, and compared row for row with what was built.
     let mut same = 0;
-    for (prefix, built) in &written {
+    for (prefix, built, codec) in &written {
         let back = work.join("back.sqlite");
-        read_back(runtime.as_ref(), prefix, &back)?;
+        read_back_encrypted_runtime_db(runtime.as_ref(), prefix, codec, &back)?;
         if rows(&back)? == rows(built)? {
             same += 1;
         } else {
@@ -285,7 +350,12 @@ fn kept(repo: &Path, commit: &str, names: &[String], work: &Path) -> Result<Vec<
             .filter_map(|m| m.as_str().map(String::from))
             .collect();
         if !migrations.is_empty() {
-            kept.push(Kept { app: app.clone(), network: described["app"]["own"] == "network", migrations });
+            let encrypted = match &described["app"]["encrypted"] {
+                Value::Bool(true) => Some(format!("own/{app}")),
+                Value::String(rel) => Some(rel.clone()),
+                _ => None,
+            };
+            kept.push(Kept { app: app.clone(), network: described["app"]["own"] == "network", migrations, encrypted });
         }
     }
     Ok(kept)
@@ -403,27 +473,6 @@ fn tables(db: &rusqlite::Connection, schema: &str) -> Result<BTreeSet<String>> {
         "select name from {schema}.sqlite_schema where type = 'table' and name not like 'sqlite_%' and name not in ('actor_alarm', 'database_alarm', 'database_timers', 'database_scheduled', 'events_log')"
     );
     Ok(db.prepare(&sql)?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
-}
-
-/// The runtime's database at `prefix`, from its newest snapshot and the log after it, into `file`.
-fn read_back(bucket: &dyn BucketStore, prefix: &str, file: &Path) -> Result<()> {
-    let numbers = |kind: &str| -> Result<Vec<u64>> {
-        let mut n: Vec<u64> = bucket.list(&format!("{prefix}{kind}/"))?.iter().filter_map(|k| parse_numbered_key(k)).collect();
-        n.sort();
-        Ok(n)
-    };
-    let _ = fs::remove_file(file);
-    let from = numbers("snapshot")?.last().copied().unwrap_or(0);
-    if from > 0 {
-        let (raw, _) = bucket.read(&snapshot_key(prefix, from))?.context("its snapshot is gone")?;
-        decode_snapshot(raw.as_slice(), fs::File::create(file)?)?;
-    }
-    let mut entries = vec![];
-    for number in numbers("log")?.into_iter().filter(|n| *n > from) {
-        let (raw, _) = bucket.read(&log_key(prefix, number))?.context("a log entry is gone")?;
-        entries.push(LogEntry::decode(&raw)?);
-    }
-    apply_entries(&entries, file)
 }
 
 /// Every table's rows, each as its values, sorted: two databases with the same are the same.
