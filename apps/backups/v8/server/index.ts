@@ -131,7 +131,9 @@ export class Backups extends Actor<Bound> {
     const told = sql.exec("select at from told").toArray().length > 0;
     if (standing.needs && !told) {
       const ago = standing.last === null ? "The network hasn't been backed up yet." : `The last backup was ${since(Date.now() - standing.last)}.`;
-      await this.env.NOTIFY.send({ title: standing.problem ? "Backups couldn't complete the backup" : "Backup overdue", body: ago, subject: "network", tag: "backups" });
+      // To the network's first owner: a call the clock makes as nobody can't list who else owns it.
+      const to = await this.env.NETWORK.firstOwner();
+      if (to) await this.env.NOTIFY.send({ title: standing.problem ? "Backups couldn't complete the backup" : "Backup overdue", body: ago, subject: to, tag: "backups" });
       sql.exec("insert or replace into told (id, at) values (1, ?)", Date.now());
     } else if (!standing.needs && told) sql.exec("delete from told");
   }
