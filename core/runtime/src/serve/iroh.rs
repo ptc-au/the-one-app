@@ -102,8 +102,12 @@ impl Server {
         }
         let id = message.get("id").cloned().unwrap_or(Value::Null);
         let method = message["method"].as_str().unwrap_or_default().to_string();
-        if method == "one/runtime" {
-            return Some(match self.runtime_for(&from.to_string(), &message["params"]).await {
+        if method == "one/runtime" || method == "one/renamed" {
+            let answer = match method.as_str() {
+                "one/runtime" => self.runtime_for(&from.to_string(), &message["params"]).await,
+                _ => self.renamed_elsewhere(&from.to_string(), &message["params"]).await,
+            };
+            return Some(match answer {
                 Ok(answer) => super::mcp::reply(&id, answer),
                 Err(why) => super::mcp::error(&id, -32000, &why),
             });

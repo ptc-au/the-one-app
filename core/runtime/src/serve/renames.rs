@@ -67,8 +67,13 @@ impl Server {
         user(new)?;
         let (bucket, databases) = (self.config.bucket.clone(), self.actors.bucket.clone());
         let (from, to) = (old.to_string(), new.to_string());
-        // Their databases this server holds are let go first, so nothing written to one lands at the old name.
+        // Their databases are let go first, here and on each of the network's other servers, so nothing written to one
+        // lands at the old name; and once all is moved, the others read again what names them.
         self.actors.release(old);
+        let unheard = self.tell_servers("one/renamed", json!({ "who": old })).await;
+        if !unheard.is_empty() {
+            eprintln!("renaming {old}: {unheard:?} didn't let go of what they hold of theirs");
+        }
         let listed = tokio::task::spawn_blocking(move || {
             // An artifact's blobs are at the bucket's root, as One Core keeps them; the runtime's databases of theirs
             // are under its own prefix, as are their alarms' markers (`alarms/<app>/<key>/`).
@@ -132,6 +137,7 @@ impl Server {
         .await
         .map_err(|e| e.to_string())??;
         self.forget_reach();
+        self.tell_servers("one/renamed", json!({ "who": old, "moved": true })).await;
         // Asked for them, for the network and for each group, whose apps keep what they did there too.
         let scopes = [new.to_string(), "network".to_string()]
             .into_iter()
