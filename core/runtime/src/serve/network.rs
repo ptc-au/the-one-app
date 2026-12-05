@@ -96,4 +96,13 @@ impl Server {
             v => v.clone(),
         })
     }
+
+    /// Tells the apps that hook `owner` who the network's first owner is (`network/owner`), as One Core does each time
+    /// the network is set up, so Permissions' tuple that makes them its owner is there.
+    pub(super) async fn tell_owner(&self) -> anyhow::Result<()> {
+        let Value::String(who) = self.network_owner().await.map_err(anyhow::Error::msg)? else { return Ok(()) };
+        let network = Principal { actor: None, subject: Some(NETWORK.into()), caller: json!({ "kind": "housekeeping", "permissions": [] }) };
+        self.hook("collect", "owner", json!({ "who": who }), &network).await.map_err(anyhow::Error::msg)?;
+        Ok(())
+    }
 }

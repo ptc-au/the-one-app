@@ -487,7 +487,7 @@ fn moved(bucket: &dyn BucketStore, from: &str, to: &str) -> Result<(), String> {
 impl Server {
     /// `env.NETWORK.firstOwner()`: as the bucket's `network/owner` says now, which One Core writes as the network's first
     /// owner is set.
-    async fn network_owner(&self) -> Result<Value, String> {
+    pub(super) async fn network_owner(&self) -> Result<Value, String> {
         let bucket = self.config.bucket.clone();
         let read = tokio::task::spawn_blocking(move || bucket.read("network/owner")).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
         Ok(read.map(|(who, _)| String::from_utf8_lossy(&who).to_string()).filter(|w| w.starts_with("users/")).map_or(Value::Null, Value::String))

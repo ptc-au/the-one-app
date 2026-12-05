@@ -1,17 +1,17 @@
 // What two builds of an app legitimately answer differently, made the same so a diff shows only what's wrong:
-//  - an id (`msg_` and the like, or a long hex string) is random: it becomes `<id 1>`, `<id 2>` in the order it first
+//  - an id (`msg_` and the like, a long hex string, or a group named for nothing it's called) is random: it becomes `<id 1>`, `<id 2>` in the order it first
 //    appears in the answers, so the same ids in the same places stay the same and a wrong one is still a difference;
 //  - a time is the clock's: an ISO time becomes `<time>`, as does a number under a key that names a time (`*_at`,
 //    `lease_until`, `expires`) when it's a time in seconds or milliseconds;
-//  - a token or secret an app makes, and the id of a request an error says it was, is random: `<secret>`;
+//  - a token, secret or sharing link an app makes, and the id of a request an error says it was, is random: `<secret>`;
 //  - a list an app keeps as a set, not in an order (`needs`, `readied`: Elixir's maps give them in a random id's order), is sorted.
 //  - a pair of duplicate receipts (`a`, `b`, `keep`) and the list of pairs (`duplicates`) are in the order of their random ids, so
 //    each is put in the order of what it says, with its ids and times left out.
 // Everything else, the order of a list included, has to match.
-const ID = /(?<![A-Za-z0-9_-])(?:[a-v0-9]{26}|[a-z]{2,8}_[A-Za-z0-9_-]{10,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|r-\d{12,}|[0-9a-f]{16,}|uploads\/[0-9a-f]{32})(?![A-Za-z0-9_-])/g;
+const ID = /(?<![A-Za-z0-9_-])(?:[a-v0-9]{26}|[a-z]{2,8}_[A-Za-z0-9_-]{10,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|r-\d{12,}|[0-9a-f]{16,}|uploads\/[0-9a-f]{32}|group-[a-z0-9]{8})(?![A-Za-z0-9_-])/g;
 const TIME = /\b\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)\b/g;
 const TIME_KEY = /(?:_at|_until|_by|at|until|expires|expiry|deadline|time|timestamp|due)$/i;
-const SECRET_KEY = /^(?:token|secret|password|key|requestId)$/i;
+const SECRET_KEY = /^(?:token|secret|password|key|requestId|link)$/i;
 const SETS = new Set(["needs", "readied"]);
 
 // What something says, without its random ids and its times, to put what comes in a random id's order in one order.
