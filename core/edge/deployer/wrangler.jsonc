@@ -9,8 +9,7 @@
   // What it runs in the Container (`run.js`), as text it's started with.
   "rules": [{ "type": "Text", "globs": ["**/*run.js"], "fallthrough": true }],
   // Bun's own image, as it's published, which the deploy installs Wrangler into: `deploy.js` needs nothing else. 1 vCPU
-  // and 6 GiB, as the deploy unpacks the core's release for the fallback server's image, a few hundred MB: a deploy
-  // used 2.7 GiB at most. A size asked as it starts is ignored (5 Dec: named here, it ran on 6 GiB; with none named, on
+  // and 6 GiB: a deploy used 2.7 GiB at most when it unpacked the whole core's release for the fallback server's image, as it no longer does (`deploy.js`'s `released` adds the runtime once), so less now. A size asked as it starts is ignored (5 Dec: named here, it ran on 6 GiB; with none named, on
   // the smallest, where no deploy finished in its 10 minutes), and only enterprise plans name their own here. Two instances,
   // as a deploy starting right after the one before (`deployer.ts` stops its Container first) needs one while that
   // one's still stopping, which the limit counts (`container-max-instances` in `checks/assumptions.ts`).
